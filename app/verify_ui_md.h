@@ -211,3 +211,117 @@ static i32 vui_scen_drag_text_and_keep_in_view(VuiSession *s, const char *name) 
     }
     return viols;
 }
+
+static i32 vui_scen_md_wrap_click_hscroll_and_overlays(VuiSession *s, const char *name) {
+    i32 viols = 0;
+    NoteApp *app = s->app;
+    app->active_tab = 0;
+    app->word_wrap = 1;
+    app->wide_margin = NOTE_MARGIN_OFF;
+    app->show_line_numbers = 1;
+    NoteTab *tab = note_app_active_tab(app);
+    if (!tab) return 1;
+
+    /* 1. Markdown backtick selection wrapping (inline & multiline) */
+    tab->lang = SYN_LANG_MARKDOWN;
+    tab->md_wysiwyg = 1;
+    doc_set_text_mem(&tab->doc, STR("say hello world\n"));
+    tab->doc.sel_anchor = 4;
+    tab->doc.cursor = 9;
+    tab->doc.has_sel = 1;
+    s->inp.text_utf8[0] = '`';
+    s->inp.text_len = 1;
+    viols += vui_step_frame(s, name);
+    {
+        u8 buf[64];
+        i64 n = doc_read_line(&tab->doc, 0, buf, (i64)sizeof(buf), 0, 0);
+        if (!str_eq(str_make(buf, (isize)n), STR("say `hello` world")) ||
+            !tab->doc.has_sel || tab->doc.sel_anchor != 5 || tab->doc.cursor != 10) {
+            vui_printf(1, "ASSERT_FAIL %s backtick wrap failed ('%.*s' sel=%d %lld..%lld)\n",
+                       name, (i32)n, (const char *)buf, tab->doc.has_sel, tab->doc.sel_anchor, tab->doc.cursor);
+            viols++;
+        }
+    }
+
+    /* 2. Clicking WYSIWYG heading and holding mouse stationary must NOT accidentally select text */
+    doc_set_text_mem(&tab->doc, STR("# Heading One\n**Bold** prose line\n- Neutral bullet\n"));
+    tab->top_line = 0;
+    tab->scroll_px_off = 0.0f;
+    doc_move_cursor(&tab->doc, tab->doc.total_bytes, 0);
+    viols += vui_step_frame(s, name);
+
+    Rect er = app->anchors.editor_rect;
+    s->inp.mouse_x = er.x + 120;
+    s->inp.mouse_y = er.y + 18;
+    s->inp.btn_down[OS_MBTN_LEFT] = 1;
+    s->inp.btn_pressed[OS_MBTN_LEFT] = 1;
+    viols += vui_step_frame(s, name);
+    /* Hold stationary across 2 more frames while line is now MD_ROW_RAW */
+    s->inp.btn_down[OS_MBTN_LEFT] = 1;
+    viols += vui_step_frame(s, name);
+    s->inp.btn_down[OS_MBTN_LEFT] = 0;
+    s->inp.btn_released[OS_MBTN_LEFT] = 1;
+    viols += vui_step_frame(s, name);
+    if (tab->doc.has_sel) {
+        vui_printf(1, "ASSERT_FAIL %s stationary click on WYSIWYG heading created accidental selection %lld..%lld\n",
+                   name, tab->doc.sel_anchor, tab->doc.cursor);
+        viols++;
+    }
+
+    /* 3. Manual user-set language indicator renders cleanly */
+    tab->lang = SYN_LANG_RUST;
+    tab->lang_manual = 1;
+    tab->md_wysiwyg = 0;
+    viols += vui_step_frame(s, name);
+
+    /* 4. Unwrapped horizontal scrolling follows End/Home & typing */
+    app->word_wrap = 0;
+    ArenaTemp tmp = scratch_begin(0, 0);
+    char *lbuf = arena_push_raw(tmp.arena, char, 320);
+    for (i32 i = 0; i < 240; ++i) lbuf[i] = (char)('a' + (i % 26));
+    lbuf[240] = '\n';
+    doc_set_text_mem(&tab->doc, str_make(lbuf, 241));
+    scratch_end(tmp);
+    tab->scroll_x = 0;
+    doc_move_cursor(&tab->doc, 0, 0);
+    viols += vui_step_frame(s, name);
+
+    vui_send_key(s, OS_KEY_END, 0);
+    viols += vui_step_frame(s, name);
+    if (tab->scroll_x <= 0) {
+        vui_printf(1, "ASSERT_FAIL %s pressing End on 240-char unwrapped line did not scroll_x (%d)\n",
+                   name, tab->scroll_x);
+        viols++;
+    }
+    vui_send_key(s, OS_KEY_HOME, 0);
+    viols += vui_step_frame(s, name);
+    if (tab->scroll_x != 0) {
+        vui_printf(1, "ASSERT_FAIL %s pressing Home did not reset scroll_x to 0 (%d)\n",
+                   name, tab->scroll_x);
+        viols++;
+    }
+
+    /* 5. Agent overlays & inlay hints render cleanly and cycle/clear via Alt+] / Alt+Escape */
+    app->word_wrap = 1;
+    doc_set_text_mem(&tab->doc, STR("let alpha = 1;\nlet beta = 2;\nlet gamma = 3;\n"));
+    app->overlay_count = 3;
+    app->overlay_cur = 0;
+    app->overlays[0] = (NoteOverlay){ app->active_tab, 0, 4, 9, OVL_INFO, "var alpha" };
+    app->overlays[1] = (NoteOverlay){ app->active_tab, 1, 4, 8, OVL_WARN, "unused beta" };
+    app->overlays[2] = (NoteOverlay){ app->active_tab, 2, 4, 9, OVL_HINT, "hint gamma" };
+    viols += vui_step_frame(s, name);
+
+    vui_send_key(s, OS_KEY_RBRACKET, OS_MOD_ALT);
+    viols += vui_step_frame(s, name);
+    if (app->overlay_cur != 1) {
+        vui_printf(1, "ASSERT_FAIL %s Alt+] did not advance overlay_cur (got %d)\n", name, app->overlay_cur);
+        viols++;
+    }
+    vui_send_key(s, OS_KEY_ESCAPE, OS_MOD_ALT);
+    viols += vui_step_frame(s, name);
+    if (app->overlay_count != 0) {
+        vui_printf(1, "ASSERT_FAIL %s Alt+Escape did not clear overlays (cnt=%d)\n", name, app->overlay_count);
+        viols++;
+    }
+    return viols;
+}

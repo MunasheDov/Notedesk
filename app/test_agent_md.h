@@ -169,6 +169,99 @@ static void test_drag_move_checkbox_codefont_and_agent(void) {
         os_mem_free(resp_buf);
     }
 
+    /* 17e. Per-file sparse prefs ([file_prefs]) + bold manual lang preservation */
+    {
+        mock_vfs_reset();
+        CHECK(mock_vfs_put("/work/buildfile", (const u8 *)"echo hello\n", 11));
+        CHECK(mock_vfs_put("/work/other.txt", (const u8 *)"plain notes\n", 12));
+
+        NoteApp *app = (NoteApp *)os_mem_calloc(1, sizeof(NoteApp));
+        CHECK(app != 0);
+        note_app_init(app);
+        CHECK(note_app_open_path_ex(app, "/work/buildfile", 0, 1) >= 0);
+        NoteTab *t = note_app_active_tab(app);
+        CHECK(t != 0);
+        t->lang = SYN_LANG_PYTHON;
+        t->lang_manual = 1;
+        t->indent_detected = 1;
+        t->indent_manual = 1;
+        t->tab_use_spaces = 0;
+        t->tab_indent_width = 2;
+        note_app_save_file_pref(app, t, FPREF_LANG | FPREF_INDENT);
+        CHECK(note_app_save_config(app));
+        note_app_shutdown(app);
+        os_mem_free(app);
+
+        NoteApp *app2 = (NoteApp *)os_mem_calloc(1, sizeof(NoteApp));
+        CHECK(app2 != 0);
+        note_app_init(app2);
+        app2->restore_session = 0;
+        CHECK(note_app_open_path_ex(app2, "/work/buildfile", 0, 1) >= 0);
+        NoteTab *t2 = note_app_active_tab(app2);
+        CHECK(t2 != 0 && t2->lang == SYN_LANG_PYTHON && t2->lang_manual == 1);
+        CHECK(t2->indent_manual == 1 && t2->tab_use_spaces == 0 && t2->tab_indent_width == 2);
+
+        /* Global defaults unaffected for an unseen file */
+        CHECK(note_app_open_path_ex(app2, "/work/other.txt", 0, 0) >= 0);
+        NoteTab *t3 = note_app_active_tab(app2);
+        CHECK(t3 != 0 && t3->lang == SYN_LANG_PLAIN && t3->lang_manual == 0);
+
+        note_app_shutdown(app2);
+        os_mem_free(app2);
+    }
+
+    /* 17f. Expanded Agent GET/PUT, Frame/Tree Dump, Overlays & --usage */
+    {
+        mock_vfs_reset();
+        CHECK(mock_vfs_put("/work/demo.c", (const u8 *)"int foo = 1;\nint bar = foo + 2;\nreturn foo;\n", 44));
+        NoteApp *app = (NoteApp *)os_mem_calloc(1, sizeof(NoteApp));
+        char *resp_buf = (char *)os_mem_alloc(65536);
+        CHECK(app != 0 && resp_buf != 0);
+        note_app_init(app);
+        app->last_mouse_x = 321;
+        app->last_mouse_y = 123;
+        app->last_mouse_in = 1;
+
+        Str usage = note_agent_usage_text();
+        CHECK(str_find_nocase_from(usage, STR("GET_FRAME"), 0) >= 0);
+        CHECK(str_find_nocase_from(usage, STR("OVERLAY_MARK_ALL"), 0) >= 0);
+
+        StrBuf out = sb_from_buf(resp_buf, 65536);
+        b32 quit = 0;
+        Str batch = STR(
+            "PUT_OPEN /work/demo.c;"
+            "GET_MOUSE;"
+            "GET_CURSOR;"
+            "GET_LINE 2;"
+            "GET_VISIBLE;"
+            "GET_SCROLL;"
+            "GET_WIDGET_TREE;"
+            "GET_FRAME /work/shot.png;"
+            "PUT_LINE 1 \"int foo = 99;\";"
+            "PUT_SCROLL 2 40;"
+            "OVERLAY_MARK_ALL \"foo\" 1 warn \"Hit\";"
+            "GET_OVERLAYS;"
+            "OVERLAY_NEXT;"
+            "OVERLAY_CLEAR;"
+            "END"
+        );
+        CHECK(note_agent_exec_batch(app, batch, &out, &quit, 70.0));
+        Str r = str_make(out.buf, out.len);
+        CHECK(str_find_nocase_from(r, STR("mouse_x=321"), 0) >= 0);
+        CHECK(str_find_nocase_from(r, STR("int bar = foo + 2;"), 0) >= 0);
+        CHECK(str_find_nocase_from(r, STR("OK GET_WIDGET_TREE"), 0) >= 0);
+        CHECK(str_find_nocase_from(r, STR("OK GET_FRAME"), 0) >= 0);
+        CHECK(mock_vfs_exists("/work/shot.png"));
+        CHECK(str_find_nocase_from(r, STR("OK OVERLAY_MARK_ALL count=3"), 0) >= 0);
+        CHECK(str_find_nocase_from(r, STR("OK OVERLAY_NEXT"), 0) >= 0);
+        CHECK(str_find_nocase_from(r, STR("OK OVERLAY_CLEAR"), 0) >= 0);
+        CHECK(app->overlay_count == 0);
+
+        note_app_shutdown(app);
+        os_mem_free(app);
+        os_mem_free(resp_buf);
+    }
+
     CHECK(g_mock_open_maps == 0);
     mock_vfs_reset();
 }

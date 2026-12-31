@@ -619,6 +619,7 @@ int main(int argc, char **argv) {
         "polish_popovers_and_hscroll", "command_palette_and_drop", "markdown_raw_and_wysiwyg",
         "previews_and_click_open", "visual_nav_and_scroll_clamp",
         "md_codeblock_images_and_checkbox", "drag_text_and_keep_in_view",
+        "md_wrap_click_hscroll_and_overlays",
     };
 
     char vui_cfg[128];
@@ -718,8 +719,9 @@ int main(int argc, char **argv) {
             { "markdown_raw_and_wysiwyg",    800,  600,  1.0f },
             { "previews_and_click_open",          800,  600,  1.0f },
             { "visual_nav_and_scroll_clamp",      800,  600,  1.0f },
-            { "md_codeblock_images_and_checkbox", 800,  600,  1.0f },
-            { "drag_text_and_keep_in_view",       800,  600,  1.0f },
+            { "md_codeblock_images_and_checkbox",   800,  600,  1.0f },
+            { "drag_text_and_keep_in_view",         800,  600,  1.0f },
+            { "md_wrap_click_hscroll_and_overlays", 800,  600,  1.0f },
             { "dark_editor",   1920, 1080, 1.5f },
             { "light_editor",  1920, 1080, 1.5f },
             { "settings",      1920, 1080, 1.5f },

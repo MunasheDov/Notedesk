@@ -888,6 +888,7 @@ static i32 vui_run_extra_scenario(VuiSession *s, const char *name, b32 *out_matc
     if (cstr_eq(name, "visual_nav_and_scroll_clamp"))     return vui_scen_visual_nav_and_scroll_clamp(s, name);
     if (cstr_eq(name, "md_codeblock_images_and_checkbox")) return vui_scen_md_codeblock_images_and_checkbox(s, name);
     if (cstr_eq(name, "drag_text_and_keep_in_view"))      return vui_scen_drag_text_and_keep_in_view(s, name);
+    if (cstr_eq(name, "md_wrap_click_hscroll_and_overlays")) return vui_scen_md_wrap_click_hscroll_and_overlays(s, name);
     *out_matched = 0;
     return 0;
 }

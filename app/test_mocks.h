@@ -379,6 +379,19 @@ b32   os_ipc_listen(OS_IpcServer *srv, const char *endpoint) { return 0; }
 void  os_ipc_close(OS_IpcServer *srv) { if (srv) mem_zero(srv, sizeof(*srv)); }
 isize os_ipc_poll_req(OS_IpcServer *srv, u8 *out_buf, isize cap) { return 0; }
 b32   os_ipc_reply(OS_IpcServer *srv, const u8 *data, isize len) { return 0; }
+Str   os_window_take_dropped_text(Arena *a) { return STR_EMPTY; }
+b32   os_window_begin_drag_text(Str utf8_text) { return utf8_text.len > 0 ? 1 : 0; }
+b32   os_window_begin_drag_file(const char *abs_path) { return (abs_path && abs_path[0]) ? 1 : 0; }
+b32   os_encode_png(const u32 *pixels, i32 w, i32 h, u8 **out_data, isize *out_len) {
+    if (!pixels || w <= 0 || h <= 0 || !out_data || !out_len) return 0;
+    static const u8 kStubPng[8] = { 0x89u, 'P', 'N', 'G', 0x0Du, 0x0Au, 0x1Au, 0x0Au };
+    u8 *p = (u8 *)os_mem_alloc(sizeof(kStubPng));
+    if (!p) return 0;
+    mem_copy(p, kStubPng, sizeof(kStubPng));
+    *out_data = p;
+    *out_len = (isize)sizeof(kStubPng);
+    return 1;
+}
 isize os_font_list_families(OS_FontFamily *out_families, isize max_families) {
     static const char *const kFonts[] = { "JetBrains Mono", "DejaVu Sans Mono", "Consolas" };
     isize n = isize_min((isize)countof(kFonts), max_families);
