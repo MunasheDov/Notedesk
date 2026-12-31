@@ -29,6 +29,7 @@ enum {
     OS_KEY_F2,
     OS_KEY_F3,
     OS_KEY_F5,
+    OS_KEY_F10,
     OS_KEY_F11,
     OS_KEY_PLUS,
     OS_KEY_MINUS,
@@ -102,6 +103,7 @@ typedef struct {
 enum {
     OS_INPUT_KEY_CAP   = 32,
     OS_INPUT_TEXT_CAP  = 128,
+    OS_IME_TEXT_CAP    = 256,
     OS_ASCII_GLYPH_CAP = 96,
     OS_DIR_NAME_CAP    = 256,
 };
@@ -132,6 +134,14 @@ typedef struct {
 
     u8    text_utf8[OS_INPUT_TEXT_CAP];
     isize text_len;
+
+    u8    ime_preedit[OS_IME_TEXT_CAP];
+    isize ime_len;
+    isize ime_cursor;
+    isize ime_target_start;
+    isize ime_target_end;
+    b32   ime_active;
+    b32   ime_changed;
 
     b32   drag_hovering;
     b32   has_dropped_files;
@@ -478,6 +488,12 @@ b32   os_window_get_placement(OS_WindowPlacement *out);
 void  os_window_set_custom_chrome(b32 enabled);
 b32   os_window_has_custom_chrome(void);
 void  os_window_set_caption_rect(i32 x, i32 y, i32 w, i32 h);
+void  os_window_set_ime_spot(i32 x, i32 y, i32 w, i32 h);
+void  os_window_ime_commit(void);
+void  os_window_set_frame_theme(b32 is_dark, u32 border_rgb);
+void  os_window_set_bg_color(u32 bg_rgb);
+void  os_window_set_resize_cb(void (*cb)(void *ctx), void *ctx);
+void  os_font_set_embedded_cjk(const u8 *data, usize len);
 void  os_window_minimize(void);
 void  os_window_hide(void);
 void  os_window_toggle_maximize(void);
@@ -595,7 +611,7 @@ static const f64 OS_ANIM_PACE_FRAC  = 0.97;
 
 static inline b32 os_loop_input_changed(const OS_Loop *lp, const OS_Input *inp) {
     if (inp->exposed || inp->key_count > 0 || inp->text_len > 0 ||
-        inp->has_dropped_files || inp->has_dropped_text) return 1;
+        inp->ime_changed || inp->has_dropped_files || inp->has_dropped_text) return 1;
     if (f32_abs(inp->scroll_y) > OS_SCROLL_EPS || f32_abs(inp->scroll_x) > OS_SCROLL_EPS) return 1;
     for (i32 i = 0; i < OS_MBTN_COUNT; ++i) {
         if (inp->btn_pressed[i] || inp->btn_released[i]) return 1;

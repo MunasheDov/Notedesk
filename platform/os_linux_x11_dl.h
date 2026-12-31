@@ -94,6 +94,9 @@ static const f64 X11_MIN_REFRESH_HZ        = 24.0;
 static const f64 X11_MAX_REFRESH_HZ        = 480.0;
 static const f64 X11_CLIP_GET_TIMEOUT_SEC  = 0.12;
 static const f64 X11_CLIP_INCR_TIMEOUT_SEC = 15.0;
+static const u32 X11_BG_FILL_DEFAULT       = 0xFF16191Fu;
+static const u32 X11_XRGB_ALPHA_MASK       = 0xFF000000u;
+static const u32 X11_XRGB_RGB_MASK         = 0x00FFFFFFu;
 
 typedef XID            X11_RRMode;
 typedef XID            X11_RRCrtc;
@@ -193,9 +196,14 @@ static struct {
     int      (*connection_number)(Display *);
     long     (*max_request_size)(Display *);
     long     (*extended_max_request_size)(Display *);
-    XIM      (*open_im)(Display *, void *, char *, char *);
-    XIC      (*create_ic)(XIM, ...);
-    void     (*destroy_ic)(XIC);
+    XIM           (*open_im)(Display *, void *, char *, char *);
+    XIC           (*create_ic)(XIM, ...);
+    char         *(*set_ic_values)(XIC, ...);
+    XVaNestedList (*va_create_nested_list)(int, ...);
+    void          (*set_ic_focus)(XIC);
+    void          (*unset_ic_focus)(XIC);
+    char         *(*utf8_reset_ic)(XIC);
+    void          (*destroy_ic)(XIC);
     int      (*close_im)(XIM);
     Bool     (*filter_event)(XEvent *, Window);
     int      (*utf8_lookup_string)(XIC, XKeyPressedEvent *, char *, int, KeySym *, Status *);
@@ -294,6 +302,11 @@ static b32 x11_load_symbols(void) {
         DL_OPT_ENTRY(g_x11.extended_max_request_size, "XExtendedMaxRequestSize"),
         DL_OPT_ENTRY(g_x11.open_im,                   "XOpenIM"),
         DL_OPT_ENTRY(g_x11.create_ic,                 "XCreateIC"),
+        DL_OPT_ENTRY(g_x11.set_ic_values,             "XSetICValues"),
+        DL_OPT_ENTRY(g_x11.va_create_nested_list,     "XVaCreateNestedList"),
+        DL_OPT_ENTRY(g_x11.set_ic_focus,              "XSetICFocus"),
+        DL_OPT_ENTRY(g_x11.unset_ic_focus,            "XUnsetICFocus"),
+        DL_OPT_ENTRY(g_x11.utf8_reset_ic,             "Xutf8ResetIC"),
         DL_OPT_ENTRY(g_x11.destroy_ic,                "XDestroyIC"),
         DL_OPT_ENTRY(g_x11.close_im,                  "XCloseIM"),
         DL_OPT_ENTRY(g_x11.filter_event,              "XFilterEvent"),
@@ -485,6 +498,7 @@ static inline OS_Key x11_translate_key(KeySym ks) {
         case XK_F2:                              return OS_KEY_F2;
         case XK_F3:                              return OS_KEY_F3;
         case XK_F5:                              return OS_KEY_F5;
+        case XK_F10:                             return OS_KEY_F10;
         case XK_F11:                             return OS_KEY_F11;
         case XK_plus:  case XK_equal:      case XK_KP_Add:      return OS_KEY_PLUS;
         case XK_minus: case XK_underscore: case XK_KP_Subtract: return OS_KEY_MINUS;

@@ -188,6 +188,134 @@ void os_window_set_caption_rect(i32 x, i32 y, i32 w, i32 h) {
     g_win.cap_h = i32_max(0, h);
 }
 
+static void x11_ensure_xim(void) {
+    if (g_win.xim_tried || !g_win.dpy || !g_win.win) return;
+    g_win.xim_tried = 1;
+    if (!g_x11.open_im || !g_x11.create_ic) return;
+    g_win.xim = g_x11.open_im(g_win.dpy, 0, 0, 0);
+    if (!g_win.xim) return;
+    if (g_x11.va_create_nested_list) {
+        XPoint spot = {
+            (short)(g_win.has_ime_spot ? g_win.ime_x : 0),
+            (short)(g_win.has_ime_spot ? (g_win.ime_y + g_win.ime_h) : 0),
+        };
+        XVaNestedList preedit = g_x11.va_create_nested_list(0, XNSpotLocation, &spot, (void *)0);
+        if (preedit) {
+            g_win.xic = g_x11.create_ic(
+                g_win.xim,
+                XNInputStyle, XIMPreeditPosition | XIMStatusNothing,
+                XNClientWindow, g_win.win,
+                XNFocusWindow, g_win.win,
+                XNPreeditAttributes, preedit,
+                (void *)0);
+            g_x11.xfree(preedit);
+            if (g_win.xic) {
+                g_win.xic_has_spot = 1;
+            }
+        }
+    }
+    if (!g_win.xic) {
+        g_win.xic_has_spot = 0;
+        g_win.xic = g_x11.create_ic(
+            g_win.xim,
+            XNInputStyle, XIMPreeditNothing | XIMStatusNothing,
+            XNClientWindow, g_win.win,
+            XNFocusWindow, g_win.win,
+            (void *)0);
+    }
+    if (g_win.xic && g_win.focused && g_x11.set_ic_focus) {
+        g_x11.set_ic_focus(g_win.xic);
+    }
+}
+
+void os_window_set_ime_spot(i32 x, i32 y, i32 w, i32 h) {
+    if (g_win.has_ime_spot &&
+        g_win.ime_x == x && g_win.ime_y == y &&
+        g_win.ime_w == w && g_win.ime_h == h) {
+        return;
+    }
+    g_win.ime_x = x;
+    g_win.ime_y = y;
+    g_win.ime_w = w;
+    g_win.ime_h = h;
+    g_win.has_ime_spot = 1;
+    if (g_win.xic && g_win.xic_has_spot && g_x11.set_ic_values && g_x11.va_create_nested_list) {
+        XPoint spot = { (short)x, (short)(y + h) };
+        XVaNestedList preedit = g_x11.va_create_nested_list(0, XNSpotLocation, &spot, (void *)0);
+        if (preedit) {
+            (void)g_x11.set_ic_values(g_win.xic, XNPreeditAttributes, preedit, (void *)0);
+            g_x11.xfree(preedit);
+        }
+    }
+}
+
+void os_window_ime_commit(void) {
+    if (g_win.xic && g_x11.utf8_reset_ic) {
+        char *r = g_x11.utf8_reset_ic(g_win.xic);
+        if (r && g_x11.xfree) g_x11.xfree(r);
+    }
+}
+
+void os_window_set_frame_theme(b32 is_dark, u32 border_rgb) {
+    (void)is_dark;
+    (void)border_rgb;
+}
+
+void os_window_set_bg_color(u32 bg_rgb) {
+    g_win.bg_fill_xrgb = X11_XRGB_ALPHA_MASK | (bg_rgb & X11_XRGB_RGB_MASK);
+    if (g_win.dpy && g_win.win && g_x11.change_window_attributes) {
+        XSetWindowAttributes swa = {0};
+        swa.background_pixel = (unsigned long)(g_win.bg_fill_xrgb & X11_XRGB_RGB_MASK);
+        g_x11.change_window_attributes(g_win.dpy, g_win.win, CWBackPixel, &swa);
+    }
+}
+
+void os_window_set_resize_cb(void (*cb)(void *ctx), void *ctx) {
+    g_win.resize_cb = cb;
+    g_win.resize_ctx = ctx;
+}
+
+static void x11_fb_fill_and_preserve(u32 *dst, i32 w, i32 h, const u32 *old_px, i32 old_w, i32 old_h) {
+    u32 fill = g_win.bg_fill_xrgb ? g_win.bg_fill_xrgb : X11_BG_FILL_DEFAULT;
+    i32 cw = (old_px && old_w > 0 && old_h > 0) ? i32_min(old_w, w) : 0;
+    i32 ch = (old_px && old_w > 0 && old_h > 0) ? i32_min(old_h, h) : 0;
+    for (i32 y = 0; y < ch; ++y) {
+        u32 *row = dst + (usize)y * (usize)w;
+        mem_copy(row, old_px + (usize)y * (usize)old_w, (usize)cw * sizeof(u32));
+        for (i32 x = cw; x < w; ++x) row[x] = fill;
+    }
+    for (i32 y = ch; y < h; ++y) {
+        u32 *row = dst + (usize)y * (usize)w;
+        for (i32 x = 0; x < w; ++x) row[x] = fill;
+    }
+}
+
+static void x11_fb_ensure(i32 w, i32 h) {
+    w = i32_clamp(1, w, X11_FB_MAX_DIM);
+    h = i32_clamp(1, h, X11_FB_MAX_DIM);
+    if (g_win.fb[0].ximg && g_win.fb_w == w && g_win.fb_h == h) return;
+
+    Visual *vis = DefaultVisual(g_win.dpy, g_win.screen);
+    unsigned int depth = (unsigned int)DefaultDepth(g_win.dpy, g_win.screen);
+    X11FrameBuf new_fb = {0};
+    if (!x11_fb_alloc_one(&new_fb, vis, depth, w, h, g_win.has_shm_ext)) return;
+
+    i32 src_idx = (g_win.fb_last_presented >= 0 && g_win.fb_last_presented < 2 &&
+                   g_win.fb[g_win.fb_last_presented].pixels) ? g_win.fb_last_presented : 0;
+    const u32 *old_px = g_win.fb[src_idx].pixels;
+    x11_fb_fill_and_preserve(new_fb.pixels, w, h, old_px, g_win.fb_w, g_win.fb_h);
+    x11_fb_destroy();
+
+    g_win.fb[0] = new_fb;
+    g_win.fb_cur = 0;
+    g_win.fb_last_presented = 0;
+    g_win.fb_pixels = g_win.fb[0].pixels;
+    g_win.fb_w = w;
+    g_win.fb_h = h;
+    g_win.fb1_tried = 0;
+    g_win.fb_dirty_full = 1;
+}
+
 void os_window_minimize(void) {
     if (!g_win.dpy || !g_win.win || !g_x11.iconify_window) return;
     g_x11.iconify_window(g_win.dpy, g_win.win, g_win.screen);

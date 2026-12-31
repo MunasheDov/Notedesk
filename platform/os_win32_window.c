@@ -297,6 +297,7 @@ typedef struct {
     HMODULE    dwm_dll;
     HRESULT    (WINAPI *dwm_flush)(void);
     void      *dwm_extend_frame_raw;
+    void      *dwm_set_attr_raw;
     b32        custom_chrome;
     i32        cap_x, cap_y, cap_w, cap_h;
     b32        mouse_in_window;
@@ -315,6 +316,11 @@ typedef struct {
     b32             com_init, title_applied, fb_dirty_full;
     b32             fullscreen;
     WINDOWPLACEMENT fs_prev_placement;
+    u32             bg_fill_xrgb;
+    void          (*resize_cb)(void *ctx);
+    void           *resize_ctx;
+    b32             in_size_move;
+    b32             in_resize_cb;
 } WinWindowState;
 
 static WinWindowState     g_win = {0};
@@ -377,6 +383,7 @@ void os_set_cursor(OS_Cursor cursor) {
 }
 
 #include "platform/os_win32_clip.h"
+#include "platform/os_win32_ime.h"
 #include "platform/os_win32_chrome.h"
 
 static void win32_do_toggle_fullscreen(void);
@@ -399,6 +406,7 @@ static void win32_fb_ensure(i32 w, i32 h) {
     void *bits = 0;
     HBITMAP new_dib = CreateDIBSection(g_win.mem_dc, &bmi, DIB_RGB_COLORS, &bits, 0, 0);
     if (new_dib && bits) {
+        win32_fb_fill_and_preserve((u32 *)bits, w, h, g_win.pixels, g_win.fb_w, g_win.fb_h);
         HBITMAP old_dib = g_win.dib;
         HGDIOBJ prev = SelectObject(g_win.mem_dc, new_dib);
         if (!old_dib && !g_win.orig_dib) g_win.orig_dib = prev;
@@ -438,6 +446,7 @@ static OS_Key win32_translate_vk(WPARAM vk) {
         case VK_F2:              return OS_KEY_F2;
         case VK_F3:              return OS_KEY_F3;
         case VK_F5:              return OS_KEY_F5;
+        case VK_F10:             return OS_KEY_F10;
         case VK_F11:             return OS_KEY_F11;
         case VK_OEM_PLUS:
         case VK_ADD:             return OS_KEY_PLUS;
@@ -478,9 +487,24 @@ static LRESULT CALLBACK win32_wndproc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
             if (win32_handle_nccalcsize(hwnd, wp, lp, &nc_res)) return nc_res;
             break;
         }
+        case WM_NCACTIVATE:
+            if (g_win.custom_chrome && !g_win.fullscreen) {
+                return DefWindowProcW(hwnd, msg, wp, (LPARAM)-1);
+            }
+            break;
         case WM_NCHITTEST: {
             LRESULT ht_res = 0;
             if (win32_handle_nchittest(hwnd, wp, lp, &ht_res)) return ht_res;
+            break;
+        }
+        case WM_IME_SETCONTEXT:
+        case WM_IME_STARTCOMPOSITION:
+        case WM_IME_COMPOSITION:
+        case WM_IME_ENDCOMPOSITION:
+        case WM_IME_NOTIFY:
+        case WM_IME_REQUEST: {
+            LRESULT ime_res = 0;
+            if (win32_ime_handle_msg(hwnd, msg, wp, lp, inp, &ime_res)) return ime_res;
             break;
         }
         case WM_DWMCOMPOSITIONCHANGED:
@@ -520,6 +544,9 @@ static LRESULT CALLBACK win32_wndproc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
         case WM_ERASEBKGND:
             return 1; // zero flicker
         case WM_PAINT: {
+            if (g_win.in_size_move && g_win.fb_dirty_full) {
+                win32_invoke_resize_cb();
+            }
             PAINTSTRUCT ps = {0};
             HDC hdc = BeginPaint(hwnd, &ps);
             if (g_win.mem_dc && g_win.dib) {
@@ -540,6 +567,7 @@ static LRESULT CALLBACK win32_wndproc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
             i32 nh = (i32)(short)HIWORD(lp);
             if (nw > 0 && nh > 0) {
                 win32_fb_ensure(nw, nh);
+                win32_invoke_resize_cb();
             }
             return 0;
         }
@@ -547,7 +575,11 @@ static LRESULT CALLBACK win32_wndproc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
         case WM_MOVE:
             g_win.refresh_hz = 0.0f;
             return 0;
+        case WM_ENTERSIZEMOVE:
+            g_win.in_size_move = 1;
+            return 0;
         case WM_EXITSIZEMOVE:
+            g_win.in_size_move = 0;
             g_win.exposed = 1;
             return 0;
         case WM_SETCURSOR:
@@ -914,39 +946,6 @@ void os_window_wait_event(i32 timeout_ms) {
     }
 }
 
-void os_window_set_extra_wait_fd_ex(i32 fd, b32 want_write) {
-    (void)fd;
-    (void)want_write;
-}
-
-void os_window_set_extra_wait_fd(i32 fd) {
-    os_window_set_extra_wait_fd_ex(fd, 0);
-}
-
-f32 os_window_refresh_hz(void) {
-    if (g_win.refresh_hz > 1.0f) return g_win.refresh_hz;
-    f32 hz = WIN32_REFRESH_DEF_HZ;
-    HMONITOR mon = g_win.hwnd ? MonitorFromWindow(g_win.hwnd, MONITOR_DEFAULTTONEAREST) : 0;
-    if (mon) {
-        MONITORINFOEXW mi = {0};
-        mi.cbSize = sizeof(mi);
-        if (GetMonitorInfoW(mon, (MONITORINFO *)&mi)) {
-            DEVMODEW dm = {0};
-            dm.dmSize = sizeof(dm);
-            if (EnumDisplaySettingsW(mi.szDevice, ENUM_CURRENT_SETTINGS, &dm) &&
-                dm.dmDisplayFrequency >= WIN32_REFRESH_MIN_HZ && dm.dmDisplayFrequency <= WIN32_REFRESH_MAX_HZ) {
-                hz = (f32)dm.dmDisplayFrequency;
-            }
-        }
-    }
-    g_win.refresh_hz = hz;
-    return hz;
-}
-
-b32 os_window_wait_vsync(void) {
-    return win32_wait_vsync_impl();
-}
-
 void os_window_poll(OS_Input *inp) {
     if (!inp) return;
     mem_zero(inp->btn_pressed, sizeof(inp->btn_pressed));
@@ -983,15 +982,6 @@ void os_window_poll(OS_Input *inp) {
     inp->refresh_hz = os_window_refresh_hz();
     inp->mods = win32_mods();
     win32_dnd_fill_input(inp);
+    win32_ime_fill_input(inp);
     g_win.exposed = 0;
-}
-
-u32 *os_window_pixels(i32 *out_w, i32 *out_h) {
-    if (out_w) *out_w = g_win.fb_w;
-    if (out_h) *out_h = g_win.fb_h;
-    return g_win.pixels;
-}
-
-void os_window_present(void) {
-    os_window_present_rects(0, 0);
 }

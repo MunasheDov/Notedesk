@@ -6,6 +6,7 @@
  */
 
 #include "base_draw.h"
+#include "base_ui_ime.h"
 
 /* ---- Scale Helpers ---- */
 
@@ -273,8 +274,7 @@ static inline b32 textbox_delete_range(TextBox *tb, isize lo, isize hi) {
 }
 
 static inline b32 textbox_delete_sel(TextBox *tb) {
-    isize lo = 0;
-    isize hi = 0;
+    isize lo = 0, hi = 0;
     if (!textbox_sel_range(tb, &lo, &hi)) return 0;
     return textbox_delete_range(tb, lo, hi);
 }
@@ -354,14 +354,14 @@ static inline b32 textbox_handle_input(TextBox *tb, const OS_Input *inp, Arena *
     b32 changed = 0;
     if (out_submit) *out_submit = 0;
     if (inp->text_len > 0) changed |= textbox_insert(tb, inp->text_utf8, inp->text_len);
+    if (inp->ime_active) return changed;
 
     for (isize i = 0; i < inp->key_count; ++i) {
         OS_Key k = inp->keys[i].key;
         u32 m = inp->keys[i].mods;
         b32 ctrl  = (m & OS_MOD_CTRL) != 0;
         b32 shift = (m & OS_MOD_SHIFT) != 0;
-        isize lo = 0;
-        isize hi = 0;
+        isize lo = 0, hi = 0;
         if (k == OS_KEY_RETURN) {
             if (out_submit) *out_submit = 1;
         } else if (k == OS_KEY_BACKSPACE) {
@@ -656,6 +656,7 @@ static inline b32 ui_textbox_impl(const UiFrame *ui, Rect r, TextBox *tb, Str pl
     if (hot) {
         if (ui->cursor) *ui->cursor = OS_CURSOR_IBEAM;
         if (ui->inp->btn_pressed[OS_MBTN_LEFT]) {
+            if (ui->inp->ime_active) os_window_ime_commit();
             clicked = 1;
             isize hit_pos = textbox_pos_from_x(tb, px, ui->inp->mouse_x - (r.x + pad_x) + tb->scroll_x);
             f64 now_t = os_now_sec();
@@ -742,10 +743,10 @@ static inline b32 ui_textbox_impl(const UiFrame *ui, Rect r, TextBox *tb, Str pl
     OS_FontMetrics fm = os_font_metrics(OS_FONT_REGULAR, px);
     i32 ty = r.y + (r.h - fm.line_height) / 2;
     i32 tx = r.x + pad_x - tb->scroll_x;
-    canvas_push_clip(ui->c, rect_make(r.x + clip_x, r.y + 1, i32_max(0, r.w - clip_x * 2), i32_max(0, r.h - 2)));
+    Rect inner_clip = rect_make(r.x + clip_x, r.y + 1, i32_max(0, r.w - clip_x * 2), i32_max(0, r.h - 2));
+    canvas_push_clip(ui->c, inner_clip);
     if (tb->len > 0) {
-        isize lo = 0;
-        isize hi = 0;
+        isize lo = 0, hi = 0;
         if (focused && textbox_sel_range(tb, &lo, &hi)) {
             i32 sx0 = tx + os_text_width(OS_FONT_REGULAR, px, str_make(tb->buf, lo));
             i32 sx1 = tx + os_text_width(OS_FONT_REGULAR, px, str_make(tb->buf, hi));
@@ -754,16 +755,15 @@ static inline b32 ui_textbox_impl(const UiFrame *ui, Rect r, TextBox *tb, Str pl
             draw_rect_fill(ui->c, rect_make(sx0, r.y + caret_pad, i32_max(1, sx1 - sx0), i32_max(UI_CARET_MIN_H, r.h - caret_pad * 2)), sel_col);
         }
         draw_text(ui->c, OS_FONT_REGULAR, px, tx, ty, textbox_str(tb), st->text);
-        if (focused) {
-            draw_rect_fill(ui->c, rect_make(tx + caret_rel, r.y + caret_pad, caret_w, i32_max(UI_CARET_MIN_H, r.h - caret_pad * 2)), st->text);
-        }
-    } else {
+    } else if (!(focused && ui->inp->ime_active && ui->inp->ime_len > 0)) {
         Color ph = st->muted;
         ph.a = UI_PLACEHOLDER_A;
         draw_text(ui->c, OS_FONT_REGULAR, px, r.x + pad_x, ty, placeholder, ph);
-        if (focused) {
-            draw_rect_fill(ui->c, rect_make(r.x + pad_x, r.y + caret_pad, caret_w, i32_max(UI_CARET_MIN_H, r.h - caret_pad * 2)), st->text);
-        }
+    }
+    if (focused) {
+        i32 cx = (tb->len > 0) ? (tx + caret_rel) : (r.x + pad_x);
+        ui_textbox_draw_caret_or_ime(ui->c, ui->inp, st->input_bg, st->input_border, st->text,
+                                     st->muted, st->accent_bg, r, inner_clip, px, cx, caret_pad, caret_w);
     }
     canvas_pop_clip(ui->c);
     UI_KIT_END(ui->c);

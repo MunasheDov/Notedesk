@@ -21,7 +21,7 @@ typedef HRESULT (WINAPI *DWriteCreateFactoryFn)(DWRITE_FACTORY_TYPE, REFIID, IUn
 
 enum {
     WIN_FALLBACK_MAX      = 10,
-    WIN_PRIV_FONT_MAX     = 8,
+    WIN_PRIV_FONT_MAX     = 9,
     WIN_FONT_FILE_MAX_MB  = 16,
     WIN_PRIV_FONT_FILES   = 5,
     WIN_PRIV_IDX_ARIMO_B  = 1,
@@ -51,6 +51,7 @@ typedef struct {
     i32               px;
     HFONT             primary;
     HFONT             fallbacks[WIN_FALLBACK_MAX];
+    HFONT             cjk_fallback;
     OS_FontAtlas      atlas;
 } WinFontBucket;
 
@@ -77,6 +78,15 @@ static wchar_t             g_code_family_w[OS_FONT_NAME_CAP] = L"JetBrains Mono"
 static char                g_code_family_utf8[OS_FONT_NAME_CAP] = "JetBrains Mono";
 static OS_FontRenderMode   g_render_mode = OS_FONT_RENDER_AUTO;
 static OS_ScreenFontInfo   g_screen_info = { OS_FONT_RENDER_GRAYSCALE, OS_SCREEN_REASON_DEFAULT, 0, 0, 0 };
+static const u8           *g_embedded_cjk_data = 0;
+static usize               g_embedded_cjk_len = 0;
+static b32                 g_embedded_cjk_loaded = 0;
+static IDWriteFontFace    *g_dw_embedded_cjk = 0;
+
+void os_font_set_embedded_cjk(const u8 *data, usize len) {
+    g_embedded_cjk_data = data;
+    g_embedded_cjk_len = len;
+}
 
 static const wchar_t *const kWinFallbackFamilies[WIN_FALLBACK_MAX] = {
     L"Segoe UI",
@@ -236,6 +246,10 @@ static void win_bucket_release_handles(WinFontBucket *b) {
             DeleteObject(b->fallbacks[fi]);
             b->fallbacks[fi] = 0;
         }
+    }
+    if (b->cjk_fallback) {
+        DeleteObject(b->cjk_fallback);
+        b->cjk_fallback = 0;
     }
 }
 
@@ -398,6 +412,10 @@ void os_font_shutdown(void) {
             }
         }
     }
+    if (g_dw_embedded_cjk) {
+        IDWriteFontFace_Release(g_dw_embedded_cjk);
+        g_dw_embedded_cjk = 0;
+    }
     if (g_dw_interop) {
         IDWriteGdiInterop_Release(g_dw_interop);
         g_dw_interop = 0;
@@ -421,6 +439,7 @@ void os_font_shutdown(void) {
         }
     }
     g_priv_font_count = 0;
+    g_embedded_cjk_loaded = 0;
     g_loaded_arimo = 0;
     g_loaded_roboto = 0;
     g_loaded_jbmono = 0;
@@ -438,6 +457,29 @@ static HFONT create_font_w(const wchar_t *family, i32 px, b32 bold) {
     lf.lfPitchAndFamily = DEFAULT_PITCH | FF_DONTCARE;
     wstr_copy(lf.lfFaceName, LF_FACESIZE, family);
     return CreateFontIndirectW(&lf);
+}
+
+static void win_ensure_embedded_cjk(void) {
+    if (g_embedded_cjk_loaded) return;
+    g_embedded_cjk_loaded = 1;
+    if (!g_embedded_cjk_data || g_embedded_cjk_len == 0) return;
+    DWORD installed = 0;
+    HANDLE fh = AddFontMemResourceEx((void *)g_embedded_cjk_data, (DWORD)g_embedded_cjk_len, 0, &installed);
+    if (!fh || installed == 0) {
+        if (fh) RemoveFontMemResourceEx(fh);
+        return;
+    }
+    if (g_priv_font_count < WIN_PRIV_FONT_MAX) {
+        g_priv_font_handles[g_priv_font_count++] = fh;
+    } else {
+        RemoveFontMemResourceEx(fh);
+        return;
+    }
+    HFONT hf = create_font_w(L"Droid Sans Fallback", WIN_FACE_REF_PX, 0);
+    if (hf) {
+        g_dw_embedded_cjk = dw_face_from_hfont(hf);
+        DeleteObject(hf);
+    }
 }
 
 static const wchar_t *win_primary_family_name(OS_FontStyle style) {
@@ -627,6 +669,16 @@ static b32 dw_rasterize_glyph(WinFontBucket *b, u32 cp, i32 phase, OS_GlyphSlot 
                 break;
             }
         }
+        if (gid == 0) {
+            win_ensure_embedded_cjk();
+            if (g_dw_embedded_cjk) {
+                UINT16 fgid = 0;
+                if (SUCCEEDED(IDWriteFontFace_GetGlyphIndices(g_dw_embedded_cjk, &ucp, 1, &fgid)) && fgid != 0) {
+                    face = g_dw_embedded_cjk;
+                    gid = fgid;
+                }
+            }
+        }
         if (gid == 0 && cp != '?') {
             UINT32 qcp = '?';
             IDWriteFontFace_GetGlyphIndices(primary, &qcp, 1, &gid);
@@ -744,6 +796,16 @@ static void win_rasterize_glyph(WinFontBucket *b, u32 cp, i32 phase, OS_GlyphSlo
                     found = 1;
                     break;
                 }
+            }
+        }
+        if (!found) {
+            win_ensure_embedded_cjk();
+            if (!b->cjk_fallback && g_embedded_cjk_data && g_embedded_cjk_len > 0) {
+                b->cjk_fallback = create_font_w(L"Droid Sans Fallback", b->px, 0);
+            }
+            if (b->cjk_fallback && font_has_codepoint(b->cjk_fallback, cp, &gid)) {
+                chosen = b->cjk_fallback;
+                found = 1;
             }
         }
         if (!found) {

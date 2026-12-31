@@ -104,6 +104,29 @@ static char                g_cur_mono_family[OS_FONT_NAME_CAP] = {0};
 static char                g_cur_code_family[OS_FONT_NAME_CAP] = {0};
 static OS_FontRenderMode   g_render_mode = OS_FONT_RENDER_AUTO;
 static OS_ScreenFontInfo   g_screen_info = { OS_FONT_RENDER_RGB, OS_SCREEN_REASON_DEFAULT, 0, 0, 0 };
+static const u8           *g_embedded_cjk_data = 0;
+static usize               g_embedded_cjk_len = 0;
+static FT_Face             g_ft_embedded_cjk = 0;
+static b32                 g_ft_embedded_cjk_tried = 0;
+
+void os_font_set_embedded_cjk(const u8 *data, usize len) {
+    g_embedded_cjk_data = data;
+    g_embedded_cjk_len = len;
+}
+
+static FT_Face ft_ensure_embedded_cjk(void) {
+    if (g_ft_embedded_cjk_tried) return g_ft_embedded_cjk;
+    g_ft_embedded_cjk_tried = 1;
+    if (!g_ft.ok || !g_ft_lib || !g_ft.new_memory_face ||
+        !g_embedded_cjk_data || g_embedded_cjk_len == 0) {
+        return 0;
+    }
+    if (g_ft.new_memory_face(g_ft_lib, (const FT_Byte *)g_embedded_cjk_data,
+                             (FT_Long)g_embedded_cjk_len, 0, &g_ft_embedded_cjk) != 0) {
+        g_ft_embedded_cjk = 0;
+    }
+    return g_ft_embedded_cjk;
+}
 
 static b32 fc_ensure_loaded_locked(void) {
     if (g_fc_tried) return g_fc.ok;
@@ -629,9 +652,14 @@ void os_font_shutdown(void) {
                 g_ft_fallbacks[i] = 0;
             }
         }
+        if (g_ft_embedded_cjk) {
+            g_ft.done_face(g_ft_embedded_cjk);
+            g_ft_embedded_cjk = 0;
+        }
     }
     g_ft_fallback_count = 0;
     g_ft_fallback_probed = 0;
+    g_ft_embedded_cjk_tried = 0;
     if (g_ft.ok && g_ft_lib && g_ft.done_freetype) {
         g_ft.done_freetype(g_ft_lib);
         g_ft_lib = 0;
@@ -744,6 +772,16 @@ static OS_Glyph font_rasterize_into_atlas(FontSizeBucket *b, u32 codepoint, i32 
                     face = nf;
                     gid = fgid;
                     break;
+                }
+            }
+        }
+        if (!gid) {
+            FT_Face cjk = ft_ensure_embedded_cjk();
+            if (cjk) {
+                FT_UInt fgid = g_ft.get_char_index(cjk, codepoint);
+                if (fgid) {
+                    face = cjk;
+                    gid = fgid;
                 }
             }
         }

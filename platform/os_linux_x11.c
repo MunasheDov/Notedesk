@@ -74,7 +74,8 @@ static struct {
     GC              gc;
     XIM             xim;
     XIC             xic;
-    b32             xim_tried;
+    b32             xim_tried, xic_has_spot, has_ime_spot;
+    i32             ime_x, ime_y, ime_w, ime_h;
     Atom            wm_delete, atom_net_wm_name, atom_net_wm_icon_name, atom_clipboard;
     Atom            atom_utf8, atom_text_plain_utf8, atom_targets, atom_timestamp, atom_incr;
     Atom            atom_image_png, atom_image_bmp, atom_image_xbmp, atom_image_msbmp;
@@ -101,6 +102,9 @@ static struct {
     u32            *fb_pixels;
     i32             fb_w;
     i32             fb_h;
+    u32             bg_fill_xrgb;
+    void          (*resize_cb)(void *ctx);
+    void           *resize_ctx;
 
     int                wake_pipe[2];
     int                extra_wait_fd;
@@ -290,24 +294,6 @@ static b32 x11_fb_alloc_one(X11FrameBuf *b, Visual *vis, unsigned int depth,
     return 1;
 }
 
-static void x11_fb_ensure(i32 w, i32 h) {
-    w = i32_clamp(1, w, X11_FB_MAX_DIM);
-    h = i32_clamp(1, h, X11_FB_MAX_DIM);
-    if (g_win.fb[0].ximg && g_win.fb_w == w && g_win.fb_h == h) return;
-    x11_fb_destroy();
-
-    Visual *vis = DefaultVisual(g_win.dpy, g_win.screen);
-    unsigned int depth = (unsigned int)DefaultDepth(g_win.dpy, g_win.screen);
-    if (!x11_fb_alloc_one(&g_win.fb[0], vis, depth, w, h, g_win.has_shm_ext)) return;
-    g_win.fb_cur = 0;
-    g_win.fb_last_presented = 0;
-    g_win.fb_pixels = g_win.fb[0].pixels;
-    g_win.fb_w = w;
-    g_win.fb_h = h;
-    g_win.fb1_tried = 0;
-    g_win.fb_dirty_full = 1;
-}
-
 u32 *os_window_pixels(i32 *out_w, i32 *out_h) {
     if (out_w) *out_w = g_win.fb_w;
     if (out_h) *out_h = g_win.fb_h;
@@ -376,18 +362,6 @@ static void x11_set_wm_class(const char *title) {
     mem_copy(prop + ni + 1, cls, (usize)nc + 1u);
     g_x11.change_property(g_win.dpy, g_win.win, XA_WM_CLASS, XA_STRING, X11_PROP_FMT_8,
                           PropModeReplace, (const unsigned char *)prop, (int)(ni + nc + 2));
-}
-
-static void x11_ensure_xim(void) {
-    if (g_win.xim_tried || !g_win.dpy || !g_win.win) return;
-    g_win.xim_tried = 1;
-    if (g_x11.open_im && g_x11.create_ic) {
-        g_win.xim = g_x11.open_im(g_win.dpy, 0, 0, 0);
-        if (g_win.xim) {
-            g_win.xic = g_x11.create_ic(g_win.xim, XNInputStyle, XIMPreeditNothing | XIMStatusNothing,
-                                        XNClientWindow, g_win.win, (void *)0);
-        }
-    }
 }
 
 static void x11_sync_wm_state(void) {
@@ -512,8 +486,9 @@ b32 os_window_init(i32 w, i32 h, const char *title) {
     b32 want_max = (g_has_init_placement && g_init_placement.maximized) ? 1 : 0;
 
     PROF_BEGIN("x11_create_atoms");
+    u32 bg_rgb = (g_win.bg_fill_xrgb ? g_win.bg_fill_xrgb : X11_BG_FILL_DEFAULT) & X11_XRGB_RGB_MASK;
     g_win.win = g_x11.create_simple_window(g_win.dpy, root, (int)req_x, (int)req_y,
-                                           (unsigned int)req_w, (unsigned int)req_h, 0, 0, X11_WIN_BG_COLOR);
+                                           (unsigned int)req_w, (unsigned int)req_h, 0, 0, (unsigned long)bg_rgb);
     if (!g_win.win) {
         g_x11.close_display(g_win.dpy);
         g_win.dpy = 0;
@@ -522,9 +497,9 @@ b32 os_window_init(i32 w, i32 h, const char *title) {
     }
     if (g_x11.change_window_attributes) {
         XSetWindowAttributes swa = {0};
-        swa.background_pixmap = None;
+        swa.background_pixel = (unsigned long)bg_rgb;
         swa.bit_gravity = NorthWestGravity;
-        g_x11.change_window_attributes(g_win.dpy, g_win.win, CWBackPixmap | CWBitGravity, &swa);
+        g_x11.change_window_attributes(g_win.dpy, g_win.win, CWBackPixel | CWBitGravity, &swa);
     }
     long mask = ExposureMask | StructureNotifyMask | VisibilityChangeMask | PropertyChangeMask |
                 KeyPressMask | KeyReleaseMask | ButtonPressMask | ButtonReleaseMask |
@@ -649,6 +624,9 @@ void os_window_shutdown(void) {
         if (g_win.xim && g_x11.close_im) g_x11.close_im(g_win.xim);
         g_win.xic = 0;
         g_win.xim = 0;
+        g_win.xim_tried = 0;
+        g_win.xic_has_spot = 0;
+        g_win.has_ime_spot = 0;
         for (i32 i = 0; i < X11_CURSOR_COUNT; ++i) {
             if (g_win.cursors[i]) g_x11.free_cursor(g_win.dpy, g_win.cursors[i]);
             g_win.cursors[i] = 0;
@@ -817,6 +795,12 @@ void os_window_poll(OS_Input *inp) {
     inp->scroll_is_smooth = 0;
     inp->key_count = 0;
     inp->text_len = 0;
+    inp->ime_len = 0;
+    inp->ime_cursor = 0;
+    inp->ime_target_start = 0;
+    inp->ime_target_end = 0;
+    inp->ime_active = 0;
+    inp->ime_changed = 0;
     inp->exposed = 0;
 
     if (g_win.wake_pipe[0] >= 0) {
@@ -895,9 +879,11 @@ void os_window_poll(OS_Input *inp) {
                 break;
             case FocusIn:
                 g_win.focused = 1;
+                if (g_win.xic && g_x11.set_ic_focus) g_x11.set_ic_focus(g_win.xic);
                 break;
             case FocusOut:
                 g_win.focused = 0;
+                if (g_win.xic && g_x11.unset_ic_focus) g_x11.unset_ic_focus(g_win.xic);
                 break;
             case ButtonPress: {
                 if (!ev.xbutton.send_event && ev.xbutton.time != CurrentTime) {
