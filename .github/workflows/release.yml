@@ -1,0 +1,92 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: release-${{ github.ref_name }}
+  cancel-in-progress: false
+
+jobs:
+  release:
+    runs-on: ubuntu-22.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Verify tag matches NOTE_VERSION_STR
+        id: ver
+        run: |
+          ver=$(sed -n 's/^#define NOTE_VERSION_STR[[:space:]]*"\([^"]*\)".*/\1/p' app/note_version.h)
+          test -n "$ver"
+          echo "version=$ver" >> "$GITHUB_OUTPUT"
+          if [ "$GITHUB_EVENT_NAME" = "push" ] && [ "$GITHUB_REF_NAME" != "v$ver" ]; then
+            echo "Tag '$GITHUB_REF_NAME' does not match NOTE_VERSION_STR 'v$ver' in app/note_version.h" >&2
+            exit 1
+          fi
+
+      - name: Install build headers and MinGW cross-compiler
+        run: |
+          pkgs=()
+          for p in libx11-dev libxext-dev libfreetype-dev gcc-mingw-w64-x86-64; do
+            if ! dpkg-query -W -f='${Status}' "$p" 2>/dev/null | grep -qx 'install ok installed'; then
+              pkgs+=("$p")
+            fi
+          done
+          if ((${#pkgs[@]})); then
+            sudo apt-get update -qq
+            sudo apt-get install -y --no-install-recommends "${pkgs[@]}"
+          fi
+
+      - name: Build, test, lint, and package dist
+        run: |
+          cc -std=c11 -O2 -I. -o nob nob.c
+          ./nob test
+          ./nob kit-check win
+          ./nob dist
+          ls -lh dist/notedesk-manifest.ini dist/notedesk-linux-x64 dist/notedesk-win64.exe
+          cat dist/notedesk-manifest.ini
+
+      - name: Publish GitHub Release
+        if: github.event_name == 'push'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          tag="$GITHUB_REF_NAME"
+          ver="${{ steps.ver.outputs.version }}"
+          awk -v ver="$ver" '
+            /^## / {
+              if (in_sec) exit
+              if ($0 ~ "^## \\[?v?" ver "(\\]|[[:space:]]|$)") { in_sec = 1; next }
+            }
+            in_sec { print }
+          ' CHANGELOG.md > dist/release-notes.md || true
+          assets=(
+            dist/notedesk-manifest.ini
+            dist/notedesk-win64.exe
+            dist/notedesk-linux-x64
+          )
+          if gh release view "$tag" >/dev/null 2>&1; then
+            gh release upload "$tag" --clobber "${assets[@]}"
+            if [ -s dist/release-notes.md ]; then
+              gh release edit "$tag" --notes-file dist/release-notes.md
+            fi
+          elif [ -s dist/release-notes.md ]; then
+            gh release create "$tag" "${assets[@]}" \
+              --title "NoteDesk $tag" \
+              --latest \
+              --notes-file dist/release-notes.md
+          else
+            gh release create "$tag" "${assets[@]}" \
+              --title "NoteDesk $tag" \
+              --latest \
+              --generate-notes
+          fi

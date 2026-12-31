@@ -1,0 +1,11 @@
+# Build & packaging outputs
+build/
+bin/
+dist/
+nob
+nob.exe
+nob.old
+*.o
+*.d
+*.spall
+*.tmp
