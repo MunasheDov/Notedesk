@@ -187,6 +187,7 @@ static void editor_calc_max_scroll_md(NoteApp *app, const NoteTab *tab, i64 tota
                                       i64 *out_max_line, i32 *out_max_sub);
 
 #include "app/note_editor_bars.h"
+#include "app/note_links.h"
 #include "app/note_md_wysiwyg.h"
 
 static i32 md_wrap_and_pad_line(const NoteDoc *doc, i64 line_idx, Str line, MdLineInfo *info,
@@ -679,7 +680,14 @@ static void draw_editor_viewport(NoteUi *ui, NoteTab *tab, Rect er) {
         md_consumed = md_handle_interactions(ui, tab, rows, row_lines, row_count, text_r,
                                              base_x, text_pad_x, fpx, dpi, eff_tab_w);
     }
+    NoteLinkSpan link_hl = {0};
+    i64 link_hl_line = IDX_NONE;
     if (hot && !md_consumed && !in_right_m) {
+        md_consumed = note_links_editor_hover_and_click(ui, tab, rows, row_lines, row_count,
+                                                        &hit_ctx, hot, md_wy,
+                                                        &link_hl, &link_hl_line);
+    }
+    if (hot && !md_consumed && !in_right_m && link_hl_line == IDX_NONE) {
         editor_drag_text_hover_cursor(ui, tab, rows, row_lines, row_count, has_sel, sel_lo, sel_hi, &hit_ctx);
     }
 
@@ -853,7 +861,7 @@ static void draw_editor_viewport(NoteUi *ui, NoteTab *tab, Rect er) {
         }
 
         /* Gutter line number */
-        if (gutter_w > 0 && vr->subrow == 0) {
+        if (gutter_w > 0 && vr->subrow == 0 && vr->md_kind != MD_ROW_TABLE_SEP) {
             Str num_s = str_fmt(&app->frame, "%lld", vr->line_idx + 1);
             i32 nw = os_text_width(OS_FONT_MONO, fpx, num_s);
             i32 nx = gutter_r.x + gutter_r.w - gutter_pad_x - nw;
@@ -938,6 +946,10 @@ static void draw_editor_viewport(NoteUi *ui, NoteTab *tab, Rect er) {
                                  vr->syn_base_off >= 0 ? vr->syn_base_off : 0,
                                  vr->is_last_subrow, tab->doc.eol,
                                  !row_hl, is_cur_ln ? bg_cur_px : bg_norm_px);
+            if (link_hl_line == vr->line_idx) {
+                note_links_draw_row_underline(c, th, vr, lstr, &link_hl, link_hl_line,
+                                              base_x, vr->y, lh, fpx, eff_tab_w);
+            }
 
             /* Agent inlay hint pills / Tufte margin capture */
             if (tufte_mode) {
