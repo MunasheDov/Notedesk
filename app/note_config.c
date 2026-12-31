@@ -224,7 +224,6 @@ const ThemePalette *note_theme_get(ThemeId id) {
     if (id >= THEME_COUNT) id = THEME_DARK;
     return &kNoteThemes[id];
 }
-const ThemePalette *note_app_theme(const NoteApp *app) { return note_theme_get(app ? app->theme_id : THEME_DARK); }
 UiStyle note_make_ui_style(const ThemePalette *th) {
     if (!th) th = &kNoteThemes[THEME_DARK];
     UiStyle s = {
@@ -387,6 +386,8 @@ static i64 note_ini_parse_pos_i64(Str s) {
 
 #include "app/note_file_prefs.h"
 #include "app/note_keybinds.h"
+#include "app/note_data_menus.h"
+#include "app/note_data_themes.h"
 
 static void note_ini_apply_setting(NoteApp *app, Str key, Str val, b32 load_win,
                                    u32 *win_pos_mask, const NoteTweaks *tw,
@@ -394,18 +395,7 @@ static void note_ini_apply_setting(NoteApp *app, Str key, Str val, b32 load_win,
     i64 iv = 0;
     f32 fv = 0.0f;
     if (str_eq_nocase(key, STR("theme"))) {
-        if (str_eq_nocase(val, STR("slate_dark")) || str_eq_nocase(val, STR("slate"))) {
-            app->theme_id = THEME_DARK;
-        } else if (str_eq_nocase(val, STR("paper_light")) || str_eq_nocase(val, STR("paper"))) {
-            app->theme_id = THEME_LIGHT;
-        } else {
-            for (ThemeId i = 0; i < THEME_COUNT; ++i) {
-                if (str_eq_nocase(val, str_from_cstr(kNoteThemes[i].id))) {
-                    app->theme_id = i;
-                    break;
-                }
-            }
-        }
+        note_data_apply_config_theme(app, val);
     } else if (str_eq_nocase(key, STR("wide_margin"))) {
         for (NoteMarginMode i = 0; i < NOTE_MARGIN_COUNT; ++i) {
             if (str_eq_nocase(val, str_from_cstr(kNoteMarginKeys[i]))) {
@@ -581,6 +571,7 @@ static void note_app_load_config_ex(NoteApp *app, NoteSessionList *dst_sess) {
     }
 
     app->keybind_count = 0;
+    app->tw = note_tweaks_defaults();
     app->config_mtime_sec = os_fs_mtime_sec(cfg_path);
     app->last_saved_cfg_mtime = 0;
     u8 *data = 0;
@@ -591,6 +582,7 @@ static void note_app_load_config_ex(NoteApp *app, NoteSessionList *dst_sess) {
                                app->editor_font, app->code_font, dst_sess);
     }
     os_mem_free(data);
+    note_data_sync_base_tweaks(app);
     scratch_end(scratch);
 }
 
@@ -655,7 +647,7 @@ b32 note_app_save_config(NoteApp *app) {
     if (app->saved_win.has_pos) sb_fmt(&sb, "win_x = %d\nwin_y = %d\n", app->saved_win.x, app->saved_win.y);
     sb_fmt(&sb, "win_max = %d\n", app->saved_win.maximized ? 1 : 0);
 
-    note_tweaks_write_ini(&sb, &app->tw);
+    note_tweaks_write_ini(&sb, note_data_tweaks_for_save(app));
 
     if (app->recent_count > 0) {
         sb_cstr(&sb, "\n[recent]\n");
@@ -700,6 +692,7 @@ void note_app_poll_config_reload(NoteApp *app, f64 now_sec) {
     if (!app || app->no_config) return;
     if (app->next_config_poll_t > 0.0 && now_sec < app->next_config_poll_t) return;
     app->next_config_poll_t = now_sec + app->tw.config_reload_sec;
+    (void)note_data_layer_poll_reload(app, now_sec);
 
     ArenaTemp scratch = scratch_begin(0, 0);
     char *cfg_path = arena_push(scratch.arena, char, PATH_CAP);
@@ -733,6 +726,7 @@ void note_app_poll_config_reload(NoteApp *app, f64 now_sec) {
 
             note_parse_config_text(app, str_make(data, len), 1, tmp_tw, tmp_font, tmp_cfont, 0);
             app->tw = *tmp_tw;
+            note_data_sync_base_tweaks(app);
             app->zoom = f32_clamp(app->tw.zoom_min, app->zoom, app->tw.zoom_max);
             app->scroll_speed = f32_clamp(app->tw.scroll_speed_min, app->scroll_speed, app->tw.scroll_speed_max);
 
@@ -752,15 +746,13 @@ void note_app_poll_config_reload(NoteApp *app, f64 now_sec) {
         }
     }
     os_mem_free(data);
+    note_data_sync_base_tweaks(app);
     scratch_end(scratch);
 }
 
 /* ---- Settings & Font Mutators ---- */
 void note_app_set_theme(NoteApp *app, ThemeId id) {
-    if (!app || id >= THEME_COUNT) return;
-    app->theme_id = id;
-    note_app_mark_config_dirty(app, 1, app->last_time_sec);
-    note_app_set_status_fmt(app, "Theme: %s", kNoteThemes[id].label);
+    note_app_set_theme_idx(app, (i32)id);
 }
 void note_app_toggle_theme(NoteApp *app) {
     if (!app) return;
@@ -924,6 +916,7 @@ void note_app_init_opts(NoteApp *app, b32 secondary_instance, b32 no_config) {
     app->img_scale_cache = (ImgScaleCache *)os_mem_calloc(1, sizeof(ImgScaleCache));
     app->overlay_cur = IDX_NONE;
     if (!app->no_config) {
+        note_data_layer_init(app);
         ArenaTemp scratch = scratch_begin(0, 0);
         NoteSessionList sess = { .items = arena_push(scratch.arena, NoteSessionEntry, NOTE_MAX_TABS) };
         note_app_load_config_ex(app, &sess);
@@ -963,6 +956,7 @@ void note_app_shutdown(NoteApp *app) {
     note_diff_free(app);
     note_keybinds_free(app);
     note_macro_free(app);
+    note_data_layer_free(app);
     if (app->tabs) {
         for (i32 i = 0; i < app->tab_count; ++i) {
             note_tab_free_diff_view(&app->tabs[i]);

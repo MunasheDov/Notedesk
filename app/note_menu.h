@@ -21,7 +21,7 @@ b32  note_menu_process_key(NoteApp *app, OS_Key k, u32 mods, f64 now_sec, b32 *o
 #ifdef NOTE_MENU_IMPL
 
 enum {
-    NMENU_MAX_ITEMS      = 28,
+    NMENU_MAX_ITEMS      = 48,
     NMENU_BAR_COUNT      = 5,
     NMENU_BTN_PAD_MIN    = 10,
     NMENU_STRIPE_H       = 2,
@@ -51,7 +51,8 @@ enum {
 };
 
 typedef struct {
-    const char *label;
+    Str         label;
+    Str         plugin_op;
     u32         cmd_id;
     u8          mnemonic;
     u8          is_sep;
@@ -114,13 +115,15 @@ static void note_menu_draw_mnemonic_ul(SwCanvas *c, OS_FontStyle fst, i32 fpx,
 
 /* ---- Menu Item Construction ---- */
 
-static void note_menu_push(NoteMenuItem *items, i32 *io_count, const char *label,
+static void note_menu_push(const NoteApp *app, NotePopoverKind kind,
+                           NoteMenuItem *items, i32 *io_count, const char *label,
                            u32 cmd_id, u8 mnem, b32 is_toggle, b32 checked,
                            b32 enabled, i32 custom_act, const char *fallback_sc) {
     if (*io_count >= NMENU_MAX_ITEMS) return;
+    if (cmd_id != CMD_NONE && note_data_menu_is_hidden(app, kind, cmd_id)) return;
     NoteMenuItem *it = &items[(*io_count)++];
     mem_zero(it, sizeof(*it));
-    it->label = label;
+    it->label = str_from_cstr(label);
     it->cmd_id = cmd_id;
     it->mnemonic = mnem;
     it->is_toggle = is_toggle ? 1u : 0u;
@@ -172,8 +175,9 @@ static b32 note_menu_rule_enabled(u8 rule, const NoteApp *app, const NoteTab *ta
     }
 }
 
-static void note_menu_emit_specs(NoteMenuItem *items, i32 *io_count, const NoteMenuSpec *specs,
-                                 isize spec_count, const NoteApp *app, const NoteTab *tab) {
+static void note_menu_emit_specs(NotePopoverKind kind, NoteMenuItem *items, i32 *io_count,
+                                 const NoteMenuSpec *specs, isize spec_count,
+                                 const NoteApp *app, const NoteTab *tab) {
     b32 is_text = (tab && !tab->is_diff) ? 1 : 0;
     NoteEol eol = is_text ? tab->doc.eol : NOTE_EOL_LF;
     for (isize i = 0; i < spec_count; ++i) {
@@ -191,7 +195,7 @@ static void note_menu_emit_specs(NoteMenuItem *items, i32 *io_count, const NoteM
                           (sp->cmd_id == CMD_EOL_CRLF && eol == NOTE_EOL_CRLF) ||
                           (sp->cmd_id == CMD_EOL_CR && eol == NOTE_EOL_CR)));
         b32 en = note_menu_rule_enabled(sp->en_rule, app, tab);
-        note_menu_push(items, io_count, sp->label, sp->cmd_id, sp->mnemonic,
+        note_menu_push(app, kind, items, io_count, sp->label, sp->cmd_id, sp->mnemonic,
                        is_tog, chk, en, (i32)sp->custom_act, sp->fallback_sc);
     }
 }
@@ -199,50 +203,50 @@ static void note_menu_emit_specs(NoteMenuItem *items, i32 *io_count, const NoteM
 static i32 note_menu_build_view(const NoteApp *app, const NoteTab *tab, NoteMenuItem *items) {
     i32 n = 0;
     b32 is_text = (tab && !tab->is_diff) ? 1 : 0;
-    note_menu_push(items, &n, "Word Wrap", CMD_TOGGLE_WORD_WRAP, 'W', 1, app->word_wrap, 1, NMENU_ACT_NONE, 0);
-    note_menu_push(items, &n, "Line Numbers", CMD_TOGGLE_LINE_NUMBERS, 'L', 1, app->show_line_numbers, 1, NMENU_ACT_NONE, 0);
-    note_menu_push(items, &n, "Show Whitespace", CMD_TOGGLE_WHITESPACE, 'S', 1, app->show_whitespace, 1, NMENU_ACT_NONE, 0);
+    note_menu_push(app, POP_MENU_VIEW, items, &n, "Word Wrap", CMD_TOGGLE_WORD_WRAP, 'W', 1, app->word_wrap, 1, NMENU_ACT_NONE, 0);
+    note_menu_push(app, POP_MENU_VIEW, items, &n, "Line Numbers", CMD_TOGGLE_LINE_NUMBERS, 'L', 1, app->show_line_numbers, 1, NMENU_ACT_NONE, 0);
+    note_menu_push(app, POP_MENU_VIEW, items, &n, "Show Whitespace", CMD_TOGGLE_WHITESPACE, 'S', 1, app->show_whitespace, 1, NMENU_ACT_NONE, 0);
     if (is_text && syn_lang_has_wysiwyg(tab->lang)) {
         b32 is_tbl = syn_lang_is_table(tab->lang);
-        note_menu_push(items, &n, is_tbl ? "Table Grid" : "Markdown WYSIWYG",
+        note_menu_push(app, POP_MENU_VIEW, items, &n, is_tbl ? "Table Grid" : "Markdown WYSIWYG",
                        CMD_TOGGLE_MD_WYSIWYG, 'M', 1, tab->md_wysiwyg, 1, NMENU_ACT_NONE, 0);
         if (is_tbl && tab->md_wysiwyg) {
-            note_menu_push(items, &n, "Sticky Header Row", CMD_TABLE_TOGGLE_HEADER, 'H', 1,
+            note_menu_push(app, POP_MENU_VIEW, items, &n, "Sticky Header Row", CMD_TABLE_TOGGLE_HEADER, 'H', 1,
                            tab->table ? tab->table->has_header : 1, 1, NMENU_ACT_NONE, 0);
         }
     }
     note_menu_push_sep(items, &n);
-    note_menu_push(items, &n, "Word Processing Mode", CMD_TOGGLE_WORD_MODE, 'D', 1,
+    note_menu_push(app, POP_MENU_VIEW, items, &n, "Word Processing Mode", CMD_TOGGLE_WORD_MODE, 'D', 1,
                    is_text && tab->word_mode, is_text, NMENU_ACT_NONE, 0);
-    note_menu_push(items, &n, "Page Layout", CMD_WORD_PAGE_LAYOUT, 'G', 1,
+    note_menu_push(app, POP_MENU_VIEW, items, &n, "Page Layout", CMD_WORD_PAGE_LAYOUT, 'G', 1,
                    is_text && tab->word_page_layout, is_text && tab->word_mode, NMENU_ACT_NONE, 0);
-    note_menu_push(items, &n, "Reveal Codes", CMD_WORD_REVEAL_CODES, 'R', 1,
+    note_menu_push(app, POP_MENU_VIEW, items, &n, "Reveal Codes", CMD_WORD_REVEAL_CODES, 'R', 1,
                    app->show_reveal_codes, is_text, NMENU_ACT_NONE, 0);
-    note_menu_push(items, &n, "Document Outline", CMD_WORD_OUTLINE, 'U', 1,
+    note_menu_push(app, POP_MENU_VIEW, items, &n, "Document Outline", CMD_WORD_OUTLINE, 'U', 1,
                    app->show_outline, is_text, NMENU_ACT_NONE, 0);
-    note_menu_push(items, &n, "Hex View", CMD_TOGGLE_HEX_VIEW, 'X', 1,
+    note_menu_push(app, POP_MENU_VIEW, items, &n, "Hex View", CMD_TOGGLE_HEX_VIEW, 'X', 1,
                    is_text && tab->hex_mode, is_text, NMENU_ACT_NONE, 0);
-    note_menu_push(items, &n, "JSON Tree View", CMD_TOGGLE_JSON_TREE, 'J', 1,
+    note_menu_push(app, POP_MENU_VIEW, items, &n, "JSON Tree View", CMD_TOGGLE_JSON_TREE, 'J', 1,
                    is_text && tab->view_id == VIEW_JSON_TREE,
                    is_text && !tab->doc.is_binary && tab->lang == SYN_LANG_JSON,
                    NMENU_ACT_NONE, 0);
     note_menu_push_sep(items, &n);
-    note_menu_push(items, &n, "Split Editor", CMD_SPLIT_TOGGLE, 'T', 1,
+    note_menu_push(app, POP_MENU_VIEW, items, &n, "Split Editor", CMD_SPLIT_TOGGLE, 'T', 1,
                    app->split_active, 1, NMENU_ACT_NONE, 0);
-    note_menu_push(items, &n, "Split Same File", CMD_SPLIT_SAME_FILE, 'E', 0,
+    note_menu_push(app, POP_MENU_VIEW, items, &n, "Split Same File", CMD_SPLIT_SAME_FILE, 'E', 0,
                    0, is_text, NMENU_ACT_NONE, 0);
-    note_menu_push(items, &n, "Word Count", CMD_TOGGLE_WORD_COUNT, 'N', 1,
+    note_menu_push(app, POP_MENU_VIEW, items, &n, "Word Count", CMD_TOGGLE_WORD_COUNT, 'N', 1,
                    app->show_word_count, 1, NMENU_ACT_NONE, 0);
     note_menu_push_sep(items, &n);
-    note_menu_push(items, &n, "Zoom In", CMD_FONT_SIZE_INC, 'I', 0, 0, 1, NMENU_ACT_NONE, 0);
-    note_menu_push(items, &n, "Zoom Out", CMD_FONT_SIZE_DEC, 'O', 0, 0, 1, NMENU_ACT_NONE, 0);
-    note_menu_push(items, &n, "Reset Zoom", CMD_FONT_SIZE_RESET, '0', 0, 0, 1, NMENU_ACT_NONE, 0);
+    note_menu_push(app, POP_MENU_VIEW, items, &n, "Zoom In", CMD_FONT_SIZE_INC, 'I', 0, 0, 1, NMENU_ACT_NONE, 0);
+    note_menu_push(app, POP_MENU_VIEW, items, &n, "Zoom Out", CMD_FONT_SIZE_DEC, 'O', 0, 0, 1, NMENU_ACT_NONE, 0);
+    note_menu_push(app, POP_MENU_VIEW, items, &n, "Reset Zoom", CMD_FONT_SIZE_RESET, '0', 0, 0, 1, NMENU_ACT_NONE, 0);
     note_menu_push_sep(items, &n);
-    note_menu_push(items, &n, "Distraction-Free", CMD_TOGGLE_DISTRACTION_FREE, 'F', 1, app->distraction_free, 1, NMENU_ACT_NONE, 0);
-    note_menu_push(items, &n, "Command Palette\xE2\x80\xA6", CMD_OPEN_PALETTE, 'P', 0, 0, 1, NMENU_ACT_NONE, 0);
+    note_menu_push(app, POP_MENU_VIEW, items, &n, "Distraction-Free", CMD_TOGGLE_DISTRACTION_FREE, 'F', 1, app->distraction_free, 1, NMENU_ACT_NONE, 0);
+    note_menu_push(app, POP_MENU_VIEW, items, &n, "Command Palette\xE2\x80\xA6", CMD_OPEN_PALETTE, 'P', 0, 0, 1, NMENU_ACT_NONE, 0);
     if (note_diff_is_active(app)) {
         note_menu_push_sep(items, &n);
-        note_menu_push(items, &n, "Close Diff Tab", CMD_DIFF_CLOSE, 'C', 0, 0, 1, NMENU_ACT_NONE, 0);
+        note_menu_push(app, POP_MENU_VIEW, items, &n, "Close Diff Tab", CMD_DIFF_CLOSE, 'C', 0, 0, 1, NMENU_ACT_NONE, 0);
     }
     return n;
 }
@@ -337,11 +341,31 @@ static i32 note_menu_build(const NoteApp *app, NotePopoverKind kind, NoteMenuIte
                              ? &app->tabs[app->active_tab]
                              : 0;
     i32 n = 0;
-    if (kind == POP_MENU_FILE) note_menu_emit_specs(items, &n, kFileMenu, countof(kFileMenu), app, tab);
-    else if (kind == POP_MENU_EDIT) note_menu_emit_specs(items, &n, kEditMenu, countof(kEditMenu), app, tab);
-    else if (kind == POP_MENU_VIEW) return note_menu_build_view(app, tab, items);
-    else if (kind == POP_TOOLS) note_menu_emit_specs(items, &n, kToolsMenu, countof(kToolsMenu), app, tab);
-    else if (kind == POP_MENU_HELP) note_menu_emit_specs(items, &n, kHelpMenu, countof(kHelpMenu), app, tab);
+    if (kind == POP_MENU_FILE) note_menu_emit_specs(kind, items, &n, kFileMenu, countof(kFileMenu), app, tab);
+    else if (kind == POP_MENU_EDIT) note_menu_emit_specs(kind, items, &n, kEditMenu, countof(kEditMenu), app, tab);
+    else if (kind == POP_MENU_VIEW) n = note_menu_build_view(app, tab, items);
+    else if (kind == POP_TOOLS) note_menu_emit_specs(kind, items, &n, kToolsMenu, countof(kToolsMenu), app, tab);
+    else if (kind == POP_MENU_HELP) note_menu_emit_specs(kind, items, &n, kHelpMenu, countof(kHelpMenu), app, tab);
+
+    i32 custom_n = note_data_menu_custom_count(app, kind);
+    for (i32 ci = 0; ci < custom_n && n < NMENU_MAX_ITEMS; ++ci) {
+        Str clbl = STR_EMPTY;
+        Str cplug = STR_EMPTY;
+        u32 ccid = CMD_NONE;
+        b32 csep = 0;
+        if (!note_data_menu_custom_get(app, kind, ci, &clbl, &ccid, &csep, &cplug)) continue;
+        if (csep) {
+            note_menu_push_sep(items, &n);
+        } else if (clbl.len > 0 && (ccid != CMD_NONE || cplug.len > 0)) {
+            NoteMenuItem *it = &items[n++];
+            mem_zero(it, sizeof(*it));
+            it->label = clbl;
+            it->plugin_op = cplug;
+            it->cmd_id = ccid;
+            it->enabled = 1;
+        }
+    }
+    while (n > 0 && items[n - 1].is_sep) n--;
     return n;
 }
 
@@ -391,9 +415,11 @@ static void note_menu_open(NoteApp *app, NotePopoverKind kind, b32 kb_active) {
     app->menu_prev_my = app->last_mouse_y;
     app->menu_prev_valid = 1;
     if (kb_active) {
-        NoteMenuItem items[NMENU_MAX_ITEMS];
+        ArenaTemp sc = scratch_begin(0, 0);
+        NoteMenuItem *items = arena_push(sc.arena, NoteMenuItem, NMENU_MAX_ITEMS);
         i32 n = note_menu_build(app, kind, items);
         app->menu_sel_idx = note_menu_first_enabled(items, n);
+        scratch_end(sc);
     } else {
         app->menu_sel_idx = IDX_NONE;
     }
@@ -403,6 +429,7 @@ static void note_menu_exec_item(NoteApp *app, const NoteMenuItem *it, f64 now_se
     if (!app || !it || it->is_sep || !it->enabled) return;
     u32 cid = it->cmd_id;
     i32 act = it->custom_act;
+    Str plug = it->plugin_op;
     note_app_close_popover(app, 0);
     if (act == NMENU_ACT_RECENT) {
         note_app_toggle_popover(app, POP_RECENT);
@@ -414,6 +441,10 @@ static void note_menu_exec_item(NoteApp *app, const NoteMenuItem *it, f64 now_se
     }
     if (act == NMENU_ACT_EXIT) {
         note_app_request_quit(app);
+        return;
+    }
+    if (plug.len > 0) {
+        note_app_set_status_fmt(app, "Plugin action pending: %.*s", (i32)plug.len, plug.cdata);
         return;
     }
     if (cid != CMD_NONE) {
@@ -596,9 +627,13 @@ static Rect note_menu_anchor_rect(const ChromeAnchors *ca, NotePopoverKind kind)
 
 static Rect note_menu_calc_rect(const NoteApp *app, const ChromeAnchors *ca,
                                 i32 win_w, i32 win_h, f32 z) {
-    NoteMenuItem items[NMENU_MAX_ITEMS];
+    ArenaTemp sc = scratch_begin(0, 0);
+    NoteMenuItem *items = arena_push(sc.arena, NoteMenuItem, NMENU_MAX_ITEMS);
     i32 count = note_menu_build(app, app->popover, items);
-    if (count <= 0) return rect_make(0, 0, 0, 0);
+    if (count <= 0) {
+        scratch_end(sc);
+        return rect_make(0, 0, 0, 0);
+    }
 
     i32 nav_bot = ca->tabs_h + ca->tool_h;
     i32 f12 = ui_font_px(z, app->tw.font_ui_sm);
@@ -616,13 +651,14 @@ static Rect note_menu_calc_rect(const NoteApp *app, const ChromeAnchors *ca,
             continue;
         }
         want_h += row_h;
-        i32 lw = os_text_width(OS_FONT_REGULAR, f12, str_from_cstr(items[i].label));
+        i32 lw = os_text_width(OS_FONT_REGULAR, f12, items[i].label);
         char sc_buf[NMENU_SC_CAP];
-        Str sc = note_menu_item_shortcut(app, &items[i], sc_buf, (isize)sizeof(sc_buf));
-        i32 kw = (sc.len > 0) ? os_text_width(OS_FONT_REGULAR, f12, sc) : 0;
+        Str sc_s = note_menu_item_shortcut(app, &items[i], sc_buf, (isize)sizeof(sc_buf));
+        i32 kw = (sc_s.len > 0) ? os_text_width(OS_FONT_REGULAR, f12, sc_s) : 0;
         i32 rw = chk_col + lw + (kw > 0 ? (key_gap + kw) : 0) + text_pad;
         if (rw > widest) widest = rw;
     }
+    scratch_end(sc);
 
     i32 avail_w = i32_max(1, win_w);
     i32 min_w = ui_sc(z, NMENU_W_DP, NMENU_MIN_W);
@@ -644,9 +680,13 @@ static void note_menu_draw(NoteUi *ui, UiFrame *puf, Rect pop_rect, b32 pop_allo
     const ThemePalette *th = ui->th;
     f32 z = puf->scale;
 
-    NoteMenuItem items[NMENU_MAX_ITEMS];
+    ArenaTemp sc = scratch_begin(0, 0);
+    NoteMenuItem *items = arena_push(sc.arena, NoteMenuItem, NMENU_MAX_ITEMS);
     i32 count = note_menu_build(app, app->popover, items);
-    if (count <= 0) return;
+    if (count <= 0) {
+        scratch_end(sc);
+        return;
+    }
 
     i32 f12 = ui_font_px(z, app->tw.font_ui_sm);
     i32 pad = ui_sc(z, POP_PAD_DP, POP_PAD_MIN);
@@ -657,7 +697,7 @@ static void note_menu_draw(NoteUi *ui, UiFrame *puf, Rect pop_rect, b32 pop_allo
     i32 key_gap = ui_sc(z, NMENU_KEY_GAP_DP, NMENU_KEY_GAP_MIN);
 
     Rect inner = rect_pad(pop_rect, pad);
-    Rect row_rects[NMENU_MAX_ITEMS];
+    Rect *row_rects = arena_push(sc.arena, Rect, NMENU_MAX_ITEMS);
     i32 vis_count = 0;
     {
         Rect rem = inner;
@@ -744,7 +784,7 @@ static void note_menu_draw(NoteUi *ui, UiFrame *puf, Rect pop_rect, b32 pop_allo
         row_f.style = &row_st;
         row_f.allow_input = (puf->allow_input && it->enabled) ? 1 : 0;
 
-        Str lbl = str_from_cstr(it->label);
+        Str lbl = it->label;
         UiBtnResult rres = ui_list_row(&row_f, rr, lbl, STR_EMPTY, f12, is_sel, pop_allow_click);
         if (rres.clicked) exec_idx = i;
 
@@ -786,9 +826,13 @@ static void note_menu_draw(NoteUi *ui, UiFrame *puf, Rect pop_rect, b32 pop_allo
     canvas_pop_clip(c);
 
     if (exec_idx >= 0 && exec_idx < count) {
-        note_menu_exec_item(app, &items[exec_idx], ui->now_sec);
+        NoteMenuItem chosen = items[exec_idx];
+        scratch_end(sc);
+        note_menu_exec_item(app, &chosen, ui->now_sec);
         *ui->f.needs_redraw = 1;
+        return;
     }
+    scratch_end(sc);
 }
 
 /* ---- Windows Menu Hotkeys & Keyboard Navigation ---- */
@@ -852,15 +896,20 @@ b32 note_menu_handle_key(NoteApp *app, OS_Key k, u32 mods, f64 now_sec, b32 *out
         return 1;
     }
 
-    NoteMenuItem items[NMENU_MAX_ITEMS];
+    ArenaTemp sc = scratch_begin(0, 0);
+    NoteMenuItem *items = arena_push(sc.arena, NoteMenuItem, NMENU_MAX_ITEMS);
     i32 count = note_menu_build(app, app->popover, items);
-    if (count <= 0) return 0;
+    if (count <= 0) {
+        scratch_end(sc);
+        return 0;
+    }
 
     if (!ctrl && !alt && (k == OS_KEY_DOWN || k == OS_KEY_UP)) {
         app->menu_sel_idx = note_menu_step_enabled(items, count, app->menu_sel_idx,
                                                    (k == OS_KEY_DOWN) ? 1 : -1);
         app->menu_kb_active = 1;
         if (out_redraw) *out_redraw = 1;
+        scratch_end(sc);
         return 1;
     }
     if (!ctrl && !alt && (k == OS_KEY_HOME || k == OS_KEY_END)) {
@@ -868,11 +917,16 @@ b32 note_menu_handle_key(NoteApp *app, OS_Key k, u32 mods, f64 now_sec, b32 *out
                                                : note_menu_last_enabled(items, count);
         app->menu_kb_active = 1;
         if (out_redraw) *out_redraw = 1;
+        scratch_end(sc);
         return 1;
     }
     if (!ctrl && !alt && k == OS_KEY_RETURN) {
         if (app->menu_sel_idx >= 0 && app->menu_sel_idx < count) {
-            note_menu_exec_item(app, &items[app->menu_sel_idx], now_sec);
+            NoteMenuItem chosen = items[app->menu_sel_idx];
+            scratch_end(sc);
+            note_menu_exec_item(app, &chosen, now_sec);
+        } else {
+            scratch_end(sc);
         }
         if (out_redraw) *out_redraw = 1;
         return 1;
@@ -885,13 +939,16 @@ b32 note_menu_handle_key(NoteApp *app, OS_Key k, u32 mods, f64 now_sec, b32 *out
         if (ch != 0) {
             for (i32 i = 0; i < count; ++i) {
                 if (!items[i].is_sep && items[i].enabled && items[i].mnemonic == ch) {
-                    note_menu_exec_item(app, &items[i], now_sec);
+                    NoteMenuItem chosen = items[i];
+                    scratch_end(sc);
+                    note_menu_exec_item(app, &chosen, now_sec);
                     if (out_redraw) *out_redraw = 1;
                     return 1;
                 }
             }
         }
     }
+    scratch_end(sc);
     return 0;
 }
 

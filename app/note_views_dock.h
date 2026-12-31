@@ -12,6 +12,7 @@
 #include "app/note_word_fmt.h"
 #include "app/note_word_bar.h"
 #include "app/note_word_ruler.h"
+#include "app/note_data_langs.h"
 #include "app/note_word_outline.h"
 #include "app/note_word_codes.h"
 #include "app/note_prose_ir.h"

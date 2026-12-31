@@ -264,7 +264,8 @@ static void note_handle_editor_keys(NoteApp *app, NoteTab *tab, const OS_Input *
         } else if (ctrl && shift && k == OS_KEY_K) {
             if (doc_delete_line(&tab->doc, now_sec)) edited = 1;
         } else if (ctrl && k == OS_KEY_SLASH) {
-            Str pfx = syn_line_comment_prefix(tab->lang);
+            Str cpfx = (tab->custom_lang_id > 0) ? note_data_lang_comment_prefix(app, tab->custom_lang_id) : STR_EMPTY;
+            Str pfx = (cpfx.len > 0) ? cpfx : syn_line_comment_prefix(tab->lang);
             if (doc_toggle_line_comment(&tab->doc, pfx, now_sec)) edited = 1;
         } else if (k == OS_KEY_RETURN && !alt) {
             if (tab->lang == SYN_LANG_MARKDOWN && md_handle_enter_key(app, tab, shift, ctrl, now_sec)) {
@@ -504,7 +505,7 @@ static b32 note_try_fast_paint(NoteUi *ui, NoteTab *tab, ChromeAnchors *ca) {
     i64 lread = doc_read_line(&tab->doc, cur_ln, lbuf, NOTE_LINE_READ_CAP, &lstart, &lfull);
     Str lstr = str_make(lbuf, (isize)lread);
 
-    b32 do_syn = app->syntax_highlight && tab->lang != SYN_LANG_PLAIN;
+    b32 do_syn = app->syntax_highlight && (tab->lang != SYN_LANG_PLAIN || tab->custom_lang_id > 0);
     b32 has_ml = note_line_has_ml_delim(lstr);
     if (do_syn && (fp->cur_line_has_ml_delim || has_ml || !fp->cur_line_syn_clean)) return 0;
 
@@ -523,7 +524,9 @@ static b32 note_try_fast_paint(NoteUi *ui, NoteTab *tab, ChromeAnchors *ca) {
     i32 span_count = 0;
     if (do_syn && lread > 0) {
         spans = arena_push_raw(&app->frame, SynSpan, NE_SYN_SPAN_CAP);
-        span_count = syn_tokenize(lstr, tab->lang, spans, NE_SYN_SPAN_CAP);
+        span_count = (tab->custom_lang_id > 0)
+                         ? note_data_lang_tokenize(app, tab->custom_lang_id, lstr, spans, NE_SYN_SPAN_CAP)
+                         : syn_tokenize(lstr, tab->lang, spans, NE_SYN_SPAN_CAP);
     }
 
     f32 dpi = editor_dpi(app);
@@ -679,6 +682,7 @@ b32 note_app_update_and_render(NoteApp *app, const OS_Input *inp, SwCanvas *canv
     if (!app->skip_bg_in_render) {
         if (note_updater_poll(&app->updater)) pre_redraw = 1;
         note_app_poll_config_reload(app, now_sec);
+        if (note_data_langs_poll_reload(app, now_sec)) pre_redraw = 1;
         note_app_flush_scratches_and_undo(app, now_sec, 0);
 
         if (app->config_save_state == CFG_SAVE_IMMEDIATE ||

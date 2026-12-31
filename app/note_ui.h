@@ -278,3 +278,30 @@ enum {
     TBL_COL_RULE_DEDUPE_ROW = 5,
     TBL_COL_RULE_DROP_EMPTY = 6,
 };
+
+/* ---- Wave 9: Live-Reloading Data-Driven Themes, Tweaks, Grammars & Menus ---- */
+
+void note_data_layer_init(NoteApp *app);
+void note_data_layer_free(NoteApp *app);
+b32  note_data_layer_poll_reload(NoteApp *app, f64 now_sec);
+i32  note_theme_total_count(const NoteApp *app);
+const ThemePalette *note_theme_at(const NoteApp *app, i32 idx);
+i32  note_theme_active_idx(const NoteApp *app);
+void note_app_apply_theme_idx_live(NoteApp *app, i32 idx);
+void note_app_set_theme_idx(NoteApp *app, i32 idx);
+
+b32  note_data_menu_is_hidden(const NoteApp *app, NotePopoverKind menu_kind, u32 cmd_id);
+i32  note_data_menu_custom_count(const NoteApp *app, NotePopoverKind menu_kind);
+b32  note_data_menu_custom_get(const NoteApp *app, NotePopoverKind menu_kind, i32 idx,
+                               Str *out_label, u32 *out_cmd_id, b32 *out_is_sep, Str *out_plugin_op);
+
+void note_data_langs_init(NoteApp *app);
+void note_data_langs_free(NoteApp *app);
+b32  note_data_langs_poll_reload(NoteApp *app, f64 now_sec);
+i32  note_data_lang_count(const NoteApp *app);
+i32  note_data_lang_find_by_path(const NoteApp *app, const char *path);
+Str  note_data_lang_label(const NoteApp *app, i32 custom_id);
+Str  note_data_lang_comment_prefix(const NoteApp *app, i32 custom_id);
+Str  note_data_lang_heading_prefix(const NoteApp *app, i32 custom_id);
+i32  note_data_lang_tokenize(const NoteApp *app, i32 custom_id, Str line,
+                             SynSpan *out_spans, i32 max_spans);

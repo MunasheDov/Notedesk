@@ -488,6 +488,7 @@ typedef struct {
     void           *md_fence_cache;
     void           *syn_cache;
     void           *json_tree;
+    i32             custom_lang_id;
     i64             last_scroll_top_line;
     i32             last_scroll_top_sub;
     i32             last_scroll_px_int;
@@ -842,6 +843,9 @@ typedef struct {
     ImgScaleCache       *img_scale_cache;
     void                *md_img_cache;
     void                *link_meta_cache;
+    void                *data_layer;
+    void                *data_langs;
+    char                 custom_theme_id[NOTE_TITLE_CAP];
     NoteFilePref        *file_prefs;
     i32                  file_pref_count;
     NoteKeybindOverride *keybinds;

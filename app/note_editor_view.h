@@ -88,30 +88,24 @@ typedef struct {
 static inline f32 editor_dpi(const NoteApp *app) {
     return (app && app->dpi_scale > 0.0f) ? app->dpi_scale : 1.0f;
 }
-
 static i32 editor_font_px(const NoteApp *app) {
     i32 base = app ? i32_clamp(NOTE_FONT_SIZE_MIN, app->editor_font_size, NOTE_FONT_SIZE_MAX)
                    : NOTE_FONT_SIZE_DEF;
     f32 dpi = editor_dpi(app);
     return i32_clamp(NE_FONT_PX_MIN, (i32)((f32)base * dpi + NE_HALF_ROUND), NE_FONT_PX_MAX);
 }
-
 static inline i32 editor_line_pad_y(const NoteApp *app) {
     return ui_sc(editor_dpi(app), (f32)NE_LINE_PAD_Y, NE_LINE_PAD_Y);
 }
-
 static inline i32 editor_gutter_pad_x(const NoteApp *app) {
     return ui_sc(editor_dpi(app), (f32)NE_GUTTER_PAD_X, NE_GUTTER_PAD_X);
 }
-
 static inline i32 editor_text_pad_x(const NoteApp *app) {
     return ui_sc(editor_dpi(app), (f32)NE_TEXT_PAD_X, NE_TEXT_PAD_X);
 }
-
 static inline i32 editor_text_pad_y(const NoteApp *app) {
     return ui_sc(editor_dpi(app), (f32)NE_TEXT_PAD_Y, NE_TEXT_PAD_Y);
 }
-
 static i32 editor_line_height(const NoteApp *app) {
     i32 fpx = editor_font_px(app);
     OS_FontMetrics fm = os_font_metrics(OS_FONT_MONO, fpx);
@@ -620,7 +614,10 @@ static void draw_editor_viewport(NoteUi *ui, NoteTab *tab, Rect er) {
     /* Collect visible lines into frame arena for single-pass syntax tokenization + rendering */
     u8 *syn_buf = 0;
     i32 syn_len = 0;
-    b32 do_syn = app->syntax_highlight && tab->lang != SYN_LANG_PLAIN;
+    if (!tab->lang_manual && tab->custom_lang_id <= 0 && tab->path[0] && note_data_lang_count(app) > 0) {
+        tab->custom_lang_id = note_data_lang_find_by_path(app, tab->path);
+    }
+    b32 do_syn = app->syntax_highlight && (tab->lang != SYN_LANG_PLAIN || tab->custom_lang_id > 0);
     if (do_syn) syn_buf = arena_push_raw(&app->frame, u8, NE_SYN_BUF_CAP);
 
     i64 sel_lo = 0;
@@ -808,7 +805,10 @@ static void draw_editor_viewport(NoteUi *ui, NoteTab *tab, Rect er) {
     if (do_syn && syn_buf && syn_len > 0) {
         PROF_BEGIN("note_editor_syn");
         spans = arena_push_raw(&app->frame, SynSpan, NE_SYN_SPAN_CAP);
-        if (tab->lang == SYN_LANG_MARKDOWN) {
+        if (tab->custom_lang_id > 0) {
+            span_count = note_data_lang_tokenize(app, tab->custom_lang_id, str_make(syn_buf, syn_len),
+                                                 spans, NE_SYN_SPAN_CAP);
+        } else if (tab->lang == SYN_LANG_MARKDOWN) {
             span_count = syn_tokenize_markdown(str_make(syn_buf, syn_len), md_fs.in_fence, md_fs.lang,
                                                md_fs.ch, md_fs.len, spans, NE_SYN_SPAN_CAP);
         } else {

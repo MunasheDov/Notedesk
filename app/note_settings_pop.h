@@ -36,6 +36,7 @@ enum {
     POP_SET_CHK_STEP_MIN = 16,
     POP_SET_DIV_MIN     = 5,
     SPOP_SUB_SPEC_COUNT = 3,
+    SPOP_THEME_LIST_CAP = 36,
 };
 
 static const f32 SPOP_ROW_H_DP       = 20.0f;
@@ -80,6 +81,10 @@ typedef struct {
     const char *const *labels;
 } SettingsSubSpec;
 
+static SettingsSubSpec g_theme_sub_spec = {
+    SETTINGS_SUB_THEME, PREVIEW_THEME, THEME_COUNT, 1, 0,
+};
+
 static const SettingsSubSpec kSettingsSubSpecs[SPOP_SUB_SPEC_COUNT] = {
     { SETTINGS_SUB_THEME,       PREVIEW_THEME,       THEME_COUNT,          1, 0 },
     { SETTINGS_SUB_FONT_RENDER, PREVIEW_FONT_RENDER, OS_FONT_RENDER_COUNT, 0, kNoteFontRenderLabels },
@@ -87,22 +92,39 @@ static const SettingsSubSpec kSettingsSubSpecs[SPOP_SUB_SPEC_COUNT] = {
 };
 
 static const SettingsSubSpec *note_settings_sub_spec(SettingsSubKind kind) {
+    if (kind == SETTINGS_SUB_THEME) return &g_theme_sub_spec;
     for (i32 i = 0; i < SPOP_SUB_SPEC_COUNT; ++i) {
         if (kSettingsSubSpecs[i].sub == kind) return &kSettingsSubSpecs[i];
     }
     return 0;
 }
 
-static const char *const *note_settings_sub_labels(const SettingsSubSpec *sp, const char **theme_buf) {
+static i32 note_settings_sub_count(const NoteApp *app, const SettingsSubSpec *sp) {
+    if (!sp) return 0;
+    if (sp->sub == SETTINGS_SUB_THEME) {
+        i32 n = i32_min(note_theme_total_count(app), SPOP_THEME_LIST_CAP);
+        g_theme_sub_spec.count = n;
+        return n;
+    }
+    return sp->count;
+}
+
+static const char *const *note_settings_sub_labels(const NoteApp *app, const SettingsSubSpec *sp,
+                                                   const char **theme_buf, i32 *out_count) {
+    i32 n = note_settings_sub_count(app, sp);
+    if (out_count) *out_count = n;
     if (sp->labels) return sp->labels;
-    for (i32 i = 0; i < THEME_COUNT; ++i) theme_buf[i] = note_theme_get((ThemeId)i)->label;
+    for (i32 i = 0; i < n; ++i) {
+        const ThemePalette *th = note_theme_at(app, i);
+        theme_buf[i] = (th && th->label) ? th->label : "";
+    }
     return theme_buf;
 }
 
 static void note_settings_sub_get_state(const NoteApp *app, SettingsSubKind kind,
                                         i32 *out_cur, i32 *out_orig) {
     if (kind == SETTINGS_SUB_THEME) {
-        *out_cur = (i32)app->theme_id;
+        *out_cur = note_theme_active_idx(app);
         *out_orig = (i32)app->preview_orig_theme;
     } else if (kind == SETTINGS_SUB_FONT_RENDER) {
         *out_cur = (i32)app->font_render_mode;
@@ -116,8 +138,8 @@ static void note_settings_sub_get_state(const NoteApp *app, SettingsSubKind kind
 static void note_settings_sub_apply(NoteApp *app, SettingsSubKind kind, i32 val,
                                     b32 commit, const ThemePalette **io_th) {
     if (kind == SETTINGS_SUB_THEME) {
-        if (commit) note_app_set_theme(app, (ThemeId)val);
-        else app->theme_id = (ThemeId)val;
+        if (commit) note_app_set_theme_idx(app, val);
+        else note_app_apply_theme_idx_live(app, val);
         if (io_th) *io_th = note_app_theme(app);
     } else if (kind == SETTINGS_SUB_FONT_RENDER) {
         if (commit) note_app_set_font_render(app, (OS_FontRenderMode)val);
@@ -163,7 +185,7 @@ typedef struct {
 } NoteSettingsAppearLayout;
 
 static void note_settings_sub_save_orig(NoteApp *app, SettingsSubKind kind) {
-    if (kind == SETTINGS_SUB_THEME) app->preview_orig_theme = app->theme_id;
+    if (kind == SETTINGS_SUB_THEME) app->preview_orig_theme = (ThemeId)note_theme_active_idx(app);
     else if (kind == SETTINGS_SUB_FONT_RENDER) app->preview_orig_font_render = app->font_render_mode;
     else if (kind == SETTINGS_SUB_MARGIN) app->preview_orig_margin = app->wide_margin;
 }
@@ -242,7 +264,7 @@ static void note_settings_revert_preview(NoteApp *app, const ThemePalette **io_t
     if (!app) return;
     note_settings_clear_font_debounce(app);
     if (app->preview_kind == PREVIEW_THEME) {
-        app->theme_id = app->preview_orig_theme;
+        note_app_apply_theme_idx_live(app, (i32)app->preview_orig_theme);
         if (io_th) *io_th = note_app_theme(app);
     } else if (app->preview_kind == PREVIEW_FONT) {
         note_app_apply_editor_font_live(app, app->preview_orig_font);
@@ -393,15 +415,17 @@ static Rect note_settings_sub_rect(const NoteApp *app, Rect pop_rect, Rect bound
     const SettingsSubSpec *sp = note_settings_sub_spec(app->settings_sub_open);
     if (sp) {
         i32 row_h = ui_sc(z, SPOP_MENU_ROW_DP, SPOP_MENU_ROW_MIN);
-        const char *tbuf[THEME_COUNT];
-        const char *const *lbls = note_settings_sub_labels(sp, tbuf);
+        const char *tbuf[SPOP_THEME_LIST_CAP];
+        i32 cnt = 0;
+        const char *const *lbls = note_settings_sub_labels(app, sp, tbuf, &cnt);
         anchor = (sp->sub == SETTINGS_SUB_THEME)       ? lay.th_dd
                : (sp->sub == SETTINGS_SUB_FONT_RENDER) ? lay.fr_dd
                                                        : lay.mg_dd;
-        sw = note_pop_menu_width(lbls, sp->count, sp->use_md_font ? f13 : f12, pop_pad_s, z,
+        sw = note_pop_menu_width(lbls, cnt, sp->use_md_font ? f13 : f12, pop_pad_s, z,
                                  i32_max(anchor.w, ui_sc(z, SPOP_SUB_W_DP, SPOP_THEME_MIN_W)),
                                  c_w - SPOP_EDGE_PAD, SPOP_THEME_MIN_W);
-        sh = sp->count * row_h + pop_pad_s * 2;
+        sh = i32_min(cnt * row_h + pop_pad_s * 2,
+                     i32_max(row_h + pop_pad_s * 2, bounds.h - SPOP_EDGE_PAD));
     } else if (note_settings_is_font_sub(app->settings_sub_open)) {
         anchor = (app->settings_sub_open == SETTINGS_SUB_CODE_FONT) ? lay.cfn_dd : lay.fn_dd;
         sw = i32_min(i32_max(anchor.w, ui_sc(z, SPOP_FONT_W_DP, SPOP_FONT_MIN_W)),
@@ -559,20 +583,21 @@ static void note_draw_settings_submenu(NoteUi *ui, ChromeAnchors *ca, Rect sub_r
         note_draw_settings_font_submenu(ui, ca, sub_r, puf, pop_allow_click, in_sub);
     } else if (sp) {
         i32 row_h = ui_sc(z, SPOP_MENU_ROW_DP, SPOP_MENU_ROW_MIN);
-        const char *tbuf[THEME_COUNT];
-        const char *const *lbls = note_settings_sub_labels(sp, tbuf);
+        const char *tbuf[SPOP_THEME_LIST_CAP];
+        i32 cnt = 0;
+        const char *const *lbls = note_settings_sub_labels(app, sp, tbuf, &cnt);
         i32 cur_val = 0;
         i32 orig_val = 0;
         note_settings_sub_get_state(app, sp->sub, &cur_val, &orig_val);
         i32 orig_idx = (app->preview_kind == sp->pv) ? orig_val : cur_val;
-        i32 hi_idx = (app->pop_kbd_idx >= 0 && app->pop_kbd_idx < sp->count)
+        i32 hi_idx = (app->pop_kbd_idx >= 0 && app->pop_kbd_idx < cnt)
                          ? app->pop_kbd_idx : orig_idx;
         UiMenuResult mr = ui_menu_list(puf, sub_r, pop_pad_s, row_h,
                                        sp->use_md_font ? f13 : f12,
-                                       lbls, sp->count, hi_idx, pop_allow_click);
+                                       lbls, cnt, hi_idx, pop_allow_click);
         if (app->preview_kind == sp->pv) {
             i32 want = note_settings_sub_want_idx(mr.hovered_idx, app->pop_kbd_idx,
-                                                  sp->count, in_sub, cur_val, orig_val);
+                                                  cnt, in_sub, cur_val, orig_val);
             if (want != cur_val) {
                 note_settings_sub_apply(app, sp->sub, want, 0, &ui->th);
                 *ui->f.needs_redraw = 1;
@@ -744,6 +769,7 @@ static void note_settings_toggle_sub(NoteUi *ui, ChromeAnchors *ca, SettingsSubK
     note_settings_revert_preview(app, &ui->th);
     const SettingsSubSpec *sp = note_settings_sub_spec(kind);
     if (sp) {
+        (void)note_settings_sub_count(app, sp);
         app->preview_kind = sp->pv;
         note_settings_sub_save_orig(app, kind);
         if (app->focus == FOCUS_FONT_SEARCH) app->focus = FOCUS_EDITOR;

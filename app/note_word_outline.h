@@ -52,6 +52,8 @@ typedef struct {
     u64             tab_uid;
     u64             edit_gen;
     SynLang         lang;
+    i32             custom_lang_id;
+    u64             data_lang_gen;
     b32             word_mode;
     i32             count;
     WordOutlineItem items[WOUT_MAX_ITEMS];
@@ -154,6 +156,50 @@ static b32 word_outline_match_prefix_head(Str line, u8 marker, Str *out_title, u
     return 1;
 }
 
+static b32 word_outline_match_custom_head(Str line, Str prefix, Str *out_title, u8 *out_lvl) {
+    if (prefix.len <= 0 || line.len <= prefix.len) return 0;
+    isize p = 0;
+    while (p < line.len && p < WOUT_MAX_HEAD_IND && line.data[p] == ' ') p++;
+    if (p + prefix.len >= line.len) return 0;
+    if (!mem_eq(line.data + p, prefix.data, (usize)prefix.len)) return 0;
+
+    u8 ch = prefix.data[0];
+    b32 uniform = 1;
+    for (isize i = 1; i < prefix.len; ++i) {
+        if (prefix.data[i] != ch) {
+            uniform = 0;
+            break;
+        }
+    }
+
+    isize hp = p;
+    i32 lvl = 1;
+    if (uniform) {
+        isize max_run = prefix.len + (isize)(WOUT_MAX_HEAD_LVL - 1);
+        while (hp < line.len && line.data[hp] == ch && hp - p < max_run) hp++;
+        lvl = i32_clamp(1, (i32)((hp - p) - prefix.len) + 1, WOUT_MAX_HEAD_LVL);
+    } else {
+        i32 reps = 0;
+        while (reps < WOUT_MAX_HEAD_LVL && hp + prefix.len <= line.len &&
+               mem_eq(line.data + hp, prefix.data, (usize)prefix.len)) {
+            hp += prefix.len;
+            reps++;
+        }
+        lvl = i32_clamp(1, reps, WOUT_MAX_HEAD_LVL);
+    }
+
+    if (hp >= line.len || (line.data[hp] != ' ' && line.data[hp] != '\t')) return 0;
+    Str title = str_trim(str_slice(line, hp, line.len));
+    if (uniform) {
+        while (title.len > 0 && title.data[title.len - 1] == ch) title.len--;
+        title = str_trim(title);
+    }
+    if (title.len <= 0) return 0;
+    *out_title = title;
+    *out_lvl = (u8)lvl;
+    return 1;
+}
+
 static b32 word_outline_is_rst_adorn(Str line, u8 *out_ch) {
     Str t = str_trim(line);
     if (t.len < WOUT_RST_ADORN_MIN) return 0;
@@ -218,25 +264,34 @@ static b32 word_outline_match_latex_head(Str line, Str *out_title, u8 *out_lvl) 
     return 0;
 }
 
-static WordOutlineCache *word_outline_sync(const NoteTab *tab) {
+static WordOutlineCache *word_outline_sync(const NoteApp *app, const NoteTab *tab) {
     if (!tab || tab->is_diff || tab->doc.is_binary) return 0;
     if (!g_word_outline_cache) {
         g_word_outline_cache = (WordOutlineCache *)os_mem_calloc(1, sizeof(WordOutlineCache));
         if (!g_word_outline_cache) return 0;
     }
+    i32 custom_id = tab->custom_lang_id;
+    if (custom_id <= 0 && !tab->lang_manual && tab->path[0] && note_data_lang_count(app) > 0) {
+        custom_id = note_data_lang_find_by_path(app, tab->path);
+    }
+    u64 lang_gen = note_data_langs_gen(app);
     WordOutlineCache *oc = g_word_outline_cache;
     if (oc->tab_uid == tab->tab_uid && oc->edit_gen == tab->doc.edit_gen &&
-        oc->lang == tab->lang && oc->word_mode == tab->word_mode) {
+        oc->lang == tab->lang && oc->custom_lang_id == custom_id &&
+        oc->data_lang_gen == lang_gen && oc->word_mode == tab->word_mode) {
         return oc;
     }
 
     oc->tab_uid = tab->tab_uid;
     oc->edit_gen = tab->doc.edit_gen;
     oc->lang = tab->lang;
+    oc->custom_lang_id = custom_id;
+    oc->data_lang_gen = lang_gen;
     oc->word_mode = tab->word_mode;
     oc->count = 0;
 
-    b32 is_md = (tab->lang == SYN_LANG_MARKDOWN || tab->word_mode) ? 1 : 0;
+    Str custom_hp = (custom_id > 0) ? note_data_lang_heading_prefix(app, custom_id) : STR_EMPTY;
+    b32 is_md = (custom_hp.len <= 0 && (tab->lang == SYN_LANG_MARKDOWN || tab->word_mode)) ? 1 : 0;
     i64 total = i64_min(doc_total_lines(&tab->doc), (i64)WOUT_SCAN_LINES);
     i64 bytes_seen = 0;
 
@@ -254,7 +309,13 @@ static WordOutlineCache *word_outline_sync(const NoteTab *tab) {
         bytes_seen += lread + 1;
         Str line = str_make(lbuf, (isize)lread);
 
-        if (is_md) {
+        if (custom_hp.len > 0) {
+            Str title = STR_EMPTY;
+            u8 lvl = 1u;
+            if (word_outline_match_custom_head(line, custom_hp, &title, &lvl)) {
+                word_outline_push(oc, li, lvl, title);
+            }
+        } else if (is_md) {
             i32 fstep = md_fence_step(&fs, line, li);
             if (fstep != 0 || fs.in_fence) continue;
             isize p = 0;
@@ -347,7 +408,7 @@ void note_word_draw_outline(NoteUi *ui, Rect side_r) {
         canvas_pop_clip(c);
     }
 
-    WordOutlineCache *oc = word_outline_sync(tab);
+    WordOutlineCache *oc = word_outline_sync(app, tab);
     if (!oc || oc->count <= 0) {
         Str empty = STR("No headings or symbols");
         i32 ew = os_text_width(OS_FONT_REGULAR, f11, empty);
