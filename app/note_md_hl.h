@@ -201,6 +201,212 @@ static void md_hl_span_valid_run(Str seg, isize r0, isize r1, OS_FontStyle style
     md_hl_span_mark_pt(sq, r1, *io_pen, 0, 1);
 }
 
+static inline void md_emit_piece(SwCanvas *c, OS_FontStyle style, i32 px, i32 *io_pen, u32 *io_prev,
+                                 i32 y, Str s, Color col, TextDeco deco, b32 has_bg, u32 bg_px) {
+    if (c) (void)draw_text_pen_26_6(c, style, px, io_pen, io_prev, y, s, col, deco, has_bg, bg_px);
+    else {
+        *io_pen += os_text_width(style, px, s) << OS_FONT_ADV_SHIFT;
+        *io_prev = 0u;
+    }
+}
+
+static void md_emit_valid_run(SwCanvas *c, OS_FontStyle style, i32 px, i32 *io_pen, u32 *io_prev,
+                              i32 y, Str text, Color col, TextDeco deco, b32 has_bg, u32 bg_px, i32 tab_w, i32 base_26_6) {
+    if (text.len <= 0) return;
+    i32 sp_adv = note_space_adv_26_6(os_font_page(style, px), style, px);
+    isize pos = 0;
+    while (pos < text.len) {
+        u8 b = text.data[pos];
+        if (b == '\t') {
+            *io_pen += note_tab_advance_26_6(*io_pen - base_26_6, sp_adv, tab_w);
+            *io_prev = 0u;
+            pos++;
+            continue;
+        }
+        if (b < NE_ASCII_CTRL_MAX || b == NE_ASCII_DEL ||
+            (b >= UTF8_ASCII_LIMIT && editor_utf8_strict_len(text.data + pos, text.data + text.len, 0) <= 0)) {
+            md_emit_piece(c, style, px, io_pen, io_prev, y, (b >= UTF8_ASCII_LIMIT) ? STR("\xEF\xBF\xBD") : STR("\xC2\xB7"), col, deco, has_bg, bg_px);
+            *io_prev = 0u;
+            pos++;
+            continue;
+        }
+        isize r0 = pos;
+        while (pos < text.len) {
+            u8 ch = text.data[pos];
+            if (ch < NE_ASCII_CTRL_MAX || ch == NE_ASCII_DEL) break;
+            i32 step = (ch >= UTF8_ASCII_LIMIT) ? editor_utf8_strict_len(text.data + pos, text.data + text.len, 0) : 1;
+            if (step <= 0) break;
+            pos += step;
+        }
+        if (pos > r0) md_emit_piece(c, style, px, io_pen, io_prev, y, str_slice(text, r0, pos), col, deco, has_bg, bg_px);
+    }
+}
+
+static inline void md_run_or_hit(SwCanvas *c, OS_FontStyle style, i32 px, i32 *io_pen, u32 *io_prev,
+                                 i32 y, Str seg, isize r0, isize r1, Color col, TextDeco deco,
+                                 b32 has_bg, u32 bg_px, i32 tab_w, i32 base_26_6, MdLinkHit *out_link) {
+    if (out_link && out_link->want_offset) {
+        (void)md_hit_valid_run(seg, r0, r1, style, px, tab_w, base_26_6, io_pen, out_link);
+        *io_prev = 0u;
+    } else if (out_link && out_link->span_q.active) {
+        md_hl_span_valid_run(seg, r0, r1, style, px, tab_w, base_26_6, io_pen, &out_link->span_q);
+        *io_prev = 0u;
+    } else {
+        md_emit_valid_run(c, style, px, io_pen, io_prev, y, str_slice(seg, r0, r1), col, deco, has_bg, bg_px, tab_w, base_26_6);
+    }
+}
+
+static inline Color md_blend_color(Color a, Color b, i32 pct_b) {
+    i32 pa = MD_BLEND_DEN - pct_b;
+    return rgba((u8)(((i32)a.r * pa + (i32)b.r * pct_b + MD_BLEND_ROUND) / MD_BLEND_DEN),
+                (u8)(((i32)a.g * pa + (i32)b.g * pct_b + MD_BLEND_ROUND) / MD_BLEND_DEN),
+                (u8)(((i32)a.b * pa + (i32)b.b * pct_b + MD_BLEND_ROUND) / MD_BLEND_DEN), RGBA_MAX);
+}
+
+static inline i32 md_fence_card_x(Rect text_r, i32 text_pad_x, i32 *out_w) {
+    if (out_w) *out_w = i32_max(1, text_r.w - text_pad_x * 2);
+    return text_r.x + text_pad_x;
+}
+
+static Rect md_fence_copy_rect(Rect text_r, i32 text_pad_x, i32 row_y, i32 row_h, i32 fpx, f32 dpi) {
+    i32 lpx = i32_max(UI_FONT_PX_MIN, fpx - ui_sc(dpi, (f32)MD_PAD_XS, 1));
+    i32 px = ui_sc(dpi, (f32)MD_COPY_BTN_PAD_X, MD_COPY_BTN_PAD_MIN);
+    i32 py = ui_sc(dpi, (f32)MD_PAD_XS, 1);
+    i32 mx = ui_sc(dpi, (f32)MD_PAD_MD, MD_PAD_SM);
+    i32 bw = os_text_width(OS_FONT_REGULAR, lpx, STR("Copy")) + px * 2;
+    i32 bh = i32_min(i32_max(UI_FONT_PX_MIN, row_h - py * 2), os_font_metrics(OS_FONT_REGULAR, lpx).line_height + py * 2);
+    i32 cw = 0;
+    i32 cx = md_fence_card_x(text_r, text_pad_x, &cw);
+    return rect_make(i32_max(cx + mx, cx + cw - mx - bw), row_y + (row_h - bh) / 2, bw, bh);
+}
+
+static inline void md_draw_card_strip(SwCanvas *c, i32 x, i32 y, i32 w, i32 h, Color bg, Color border, b32 draw_top, b32 draw_bot) {
+    draw_rect_fill(c, rect_make(x, y, w, h), bg);
+    if (draw_top) draw_rect_fill(c, rect_make(x, y, w, 1), border);
+    draw_rect_fill(c, rect_make(x, y, 1, h), border);
+    draw_rect_fill(c, rect_make(x + w - 1, y, 1, h), border);
+    if (draw_bot) draw_rect_fill(c, rect_make(x, y + h - 1, w, 1), border);
+}
+
+static i32 md_draw_code_text_row(SwCanvas *c, const ThemePalette *th, Str line, i32 seg_start, i32 seg_end,
+                                 i32 base_x, i32 row_y, i32 lh, i32 fpx, f32 dpi, i32 tab_w, b32 show_ws,
+                                 const SynSpan *spans, i32 span_count, i32 syn_base_off, b32 is_last_subrow,
+                                 NoteEol eol, b32 has_bg, u32 bg_px) {
+    const OS_FontPage *pg = os_font_page(OS_FONT_CODE, fpx);
+    OS_FontMetrics cfm = pg ? pg->metrics : os_font_metrics(OS_FONT_CODE, fpx);
+    i32 text_y = row_y + (lh - cfm.line_height) / 2;
+    i32 sp_adv = note_space_adv_26_6(pg, OS_FONT_CODE, fpx);
+    i32 span_i = 0;
+    i32 base_26_6 = base_x * (1 << OS_FONT_ADV_SHIFT);
+    i32 pen_26_6 = base_26_6;
+    i32 pos = seg_start;
+    u32 prev_cp = 0u;
+    while (pos < seg_end) {
+        i32 abs_p = syn_base_off + pos;
+        i32 lim = seg_end;
+        while (span_i < span_count && spans[span_i].end <= abs_p) span_i++;
+        Color col = th->text;
+        if (span_i < span_count) {
+            if (abs_p >= spans[span_i].start && abs_p < spans[span_i].end) {
+                col = (spans[span_i].kind < SYN_KIND_COUNT) ? th->syn[spans[span_i].kind] : th->text;
+                lim = i32_min(lim, spans[span_i].end - syn_base_off);
+            } else if (spans[span_i].start > abs_p) {
+                lim = i32_min(lim, spans[span_i].start - syn_base_off);
+            }
+        }
+        if (lim <= pos) lim = pos + 1;
+        if (show_ws && (line.data[pos] == '\t' || line.data[pos] == ' ')) {
+            u8 b = line.data[pos++];
+            i32 px0 = (pen_26_6 + OS_FONT_ADV_HALF) >> OS_FONT_ADV_SHIFT;
+            pen_26_6 += (b == '\t') ? note_tab_advance_26_6(pen_26_6 - base_26_6, sp_adv, tab_w) : sp_adv;
+            i32 pw = i32_max(1, ((pen_26_6 + OS_FONT_ADV_HALF) >> OS_FONT_ADV_SHIFT) - px0);
+            if (b == '\t') editor_draw_ws_tab(c, px0, row_y, pw, lh, dpi, th->ws_glyph);
+            else editor_draw_ws_space(c, px0, row_y, pw, lh, dpi, th->ws_glyph);
+            prev_cp = (b == ' ') ? (u32)ASCII_SPACE : 0u;
+            continue;
+        }
+        i32 r0 = pos;
+        if (show_ws) {
+            while (pos < lim && line.data[pos] != ' ' && line.data[pos] != '\t') pos++;
+        } else {
+            pos = lim;
+        }
+        md_emit_valid_run(c, OS_FONT_CODE, fpx, &pen_26_6, &prev_cp, text_y, str_slice(line, r0, pos), col, DECO_NONE, has_bg, bg_px, tab_w, base_26_6);
+    }
+    i32 end_x = (pen_26_6 + OS_FONT_ADV_HALF) >> OS_FONT_ADV_SHIFT;
+    if (show_ws && is_last_subrow) {
+        Str em = (eol == NOTE_EOL_CRLF) ? STR("CRLF") : ((eol == NOTE_EOL_CR) ? STR("CR") : STR("LF"));
+        i32 epx = i32_max(UI_FONT_PX_MIN, fpx - ui_sc(dpi, (f32)NE_EOL_FONT_SUB, NE_EOL_FONT_SUB));
+        i32 ex = end_x + ui_sc(dpi, (f32)NE_EOL_GAP_X, NE_EOL_GAP_X);
+        end_x = ex + draw_text(c, OS_FONT_REGULAR, epx, ex, row_y + (lh - os_font_metrics(OS_FONT_REGULAR, epx).line_height) / 2, em, th->ws_glyph);
+    }
+    return end_x;
+}
+
+static i32 md_draw_fence_row(NoteUi *ui, const NoteTab *tab, const VisRowInfo *vr, Str lstr, Rect text_r,
+                             i32 text_pad_x, i32 lh, i32 fpx, f32 dpi, i32 eff_tab_w, b32 hot,
+                             const SynSpan *spans, i32 span_count, Str find_q, i64 sel_lo, i64 sel_hi, b32 has_sel) {
+    NoteApp *app = ui->app;
+    SwCanvas *c = ui->f.c;
+    const ThemePalette *th = ui->th;
+    i32 card_w = 0;
+    i32 card_x = md_fence_card_x(text_r, text_pad_x, &card_w);
+    Color card_bg = md_blend_color(th->bg, th->bar_bg, MD_BLEND_CARD_PCT);
+    if (vr->md_kind == MD_ROW_FENCE_OPEN) {
+        md_draw_card_strip(c, card_x, vr->y, card_w, vr->row_h, md_blend_color(th->bg, th->bar_bg, MD_BLEND_HDR_PCT), th->bar_border, 1, 1);
+        (void)ovl_draw_line_tint_rect(app, c, th, vr->line_idx, rect_make(card_x + 1, vr->y + 1, i32_max(0, card_w - 2), i32_max(0, vr->row_h - 2)), dpi, 0, 0);
+        i32 lpx = i32_max(UI_FONT_PX_MIN, fpx - ui_sc(dpi, (f32)MD_PAD_XS, 1));
+        Str lbl = (vr->md_fence_lang != SYN_LANG_PLAIN) ? syn_lang_label((SynLang)vr->md_fence_lang) : STR("Code");
+        draw_text(c, OS_FONT_BOLD, lpx, card_x + ui_sc(dpi, (f32)MD_CODE_PAD_X, MD_CODE_PAD_MIN),
+                  vr->y + (vr->row_h - os_font_metrics(OS_FONT_BOLD, lpx).line_height) / 2, lbl, th->muted_text);
+        Rect cr = md_fence_copy_rect(text_r, text_pad_x, vr->y, vr->row_h, fpx, dpi);
+        b32 chot = hot && ui_region_contains(cr, ui->f.inp->mouse_x, ui->f.inp->mouse_y);
+        draw_rect_fill(c, cr, chot ? th->hover_bg : md_blend_color(th->bar_bg, th->active_bg, MD_BLEND_PILL_PCT));
+        draw_rect_outline(c, cr, chot ? th->accent_bg : th->bar_border, 1);
+        Str ctxt = STR("Copy");
+        draw_text(c, OS_FONT_REGULAR, lpx, cr.x + (cr.w - os_text_width(OS_FONT_REGULAR, lpx, ctxt)) / 2,
+                  cr.y + (cr.h - os_font_metrics(OS_FONT_REGULAR, lpx).line_height) / 2, ctxt, chot ? th->text : th->muted_text);
+        return card_x + card_w;
+    }
+    if (vr->md_kind == MD_ROW_FENCE_CLOSE) {
+        i32 sh = i32_clamp(MD_PAD_MD, vr->row_h / 2, i32_max(MD_PAD_MD, vr->row_h - MD_PAD_SM));
+        md_draw_card_strip(c, card_x, vr->y, card_w, sh, card_bg, th->bar_border, 0, 1);
+        (void)ovl_draw_line_tint_rect(app, c, th, vr->line_idx, rect_make(card_x + 1, vr->y, i32_max(0, card_w - 2), i32_max(0, sh - 1)), dpi, 0, 0);
+        return card_x + card_w;
+    }
+    md_draw_card_strip(c, card_x, vr->y, card_w, vr->row_h, card_bg, th->bar_border, 0, 0);
+    i32 code_x = card_x + ui_sc(dpi, (f32)MD_CODE_PAD_X, MD_CODE_PAD_MIN) - (app->word_wrap ? 0 : tab->scroll_x);
+    i32 body_y = vr->y + vr->md_pad_top;
+    Rect clip_r = rect_make(card_x + 1, vr->y, i32_max(0, card_w - 2), vr->row_h);
+    canvas_push_clip(c, clip_r);
+    b32 row_hl = editor_draw_row_overlay_bg_style(app, c, th, lstr, vr->line_idx, vr->seg_start, vr->seg_end,
+                                                  body_y, lh, clip_r, code_x, OS_FONT_CODE, fpx, dpi, eff_tab_w);
+    if (find_q.len > 0 && md_hl_find_on_styled_row(c, th, lstr, vr->seg_start, vr->seg_end, vr->line_doc_start,
+                                                   find_q, app->find_case_sensitive, app->find_whole_word,
+                                                   sel_lo, sel_hi, has_sel, code_x, body_y, lh, OS_FONT_CODE, fpx, eff_tab_w)) {
+        row_hl = 1;
+    }
+    const SynSpan *use_sp = (vr->syn_base_off >= 0) ? spans : 0;
+    i32 use_n = (vr->syn_base_off >= 0) ? span_count : 0;
+    i32 use_b = (vr->syn_base_off >= 0) ? vr->syn_base_off : 0;
+    if (app->syntax_highlight && vr->md_level == 1u && vr->md_fence_lang != SYN_LANG_PLAIN && lstr.len > 0) {
+        b32 cov = 0;
+        for (i32 i = 0; use_sp && i < use_n && use_sp[i].start < use_b + (i32)lstr.len; ++i) {
+            if (use_sp[i].end > use_b) cov = 1;
+        }
+        if (!cov) {
+            SynSpan *ls = arena_push_raw(&app->frame, SynSpan, MD_LINE_SPAN_CAP);
+            use_n = syn_tokenize(lstr, (SynLang)vr->md_fence_lang, ls, MD_LINE_SPAN_CAP);
+            use_sp = ls;
+            use_b = 0;
+        }
+    }
+    i32 end_x = md_draw_code_text_row(c, th, lstr, vr->seg_start, vr->seg_end, code_x, body_y, lh, fpx, dpi, eff_tab_w,
+                                      app->show_whitespace, use_sp, use_n, use_b, vr->is_last_subrow, tab->doc.eol, !row_hl, color_pack_xrgb(card_bg));
+    canvas_pop_clip(c);
+    return end_x;
+}
+
 static b32 md_hl_draw_in_clip(SwCanvas *c, Rect clip_r, const MdHlRect *hls, i32 hl_count) {
     if (!c || !hls || hl_count <= 0 || clip_r.w <= 0 || clip_r.h <= 0) return 0;
     b32 any = 0;
@@ -450,85 +656,16 @@ static inline void md_hl_draw_cell_box(SwCanvas *c, Rect clip_r, b32 *io_clipped
     ovl_draw_span_box(c, x0, x1, inner.y, inner.h, base_c, is_cur);
 }
 
-static i32 md_hl_nearest_col_span(const i32 *rs_arr, const i32 *re_arr, i32 lim,
-                                  i32 ncols, i32 col_s, i32 col_e) {
-    if (ncols <= 0) return IDX_NONE;
-    for (i32 c = 0; c < lim; ++c) {
-        if (re_arr[c] > rs_arr[c] && col_s < re_arr[c] && col_e > rs_arr[c]) return IDX_NONE;
-    }
-    i32 best = 0;
-    i32 best_d = I32_MAX;
-    for (i32 c = 0; c < lim; ++c) {
-        i32 d = (col_s < rs_arr[c]) ? (rs_arr[c] - col_s)
-              : ((col_s > re_arr[c]) ? (col_s - re_arr[c]) : 0);
-        if (d < best_d) {
-            best_d = d;
-            best = c;
-        }
-    }
-    return i32_clamp(0, best, ncols - 1);
-}
-
-static i32 md_hl_md_tbl_fallback_col(const MdTblCellSpan *spans, i32 nc, i32 ncols,
-                                     i32 col_s, i32 col_e) {
-    i32 lim = i32_min(i32_min(nc, ncols), NOTE_TBL_MAX_COLS);
-    i32 rs[NOTE_TBL_MAX_COLS];
-    i32 re[NOTE_TBL_MAX_COLS];
-    for (i32 c = 0; c < lim; ++c) {
-        rs[c] = spans[c].raw_s;
-        re[c] = spans[c].raw_e;
-    }
-    return md_hl_nearest_col_span(rs, re, lim, ncols, col_s, col_e);
-}
-
-static void md_hl_md_tbl_cell(const NoteApp *app, SwCanvas *c, const ThemePalette *th,
-                              const VisRowInfo *vr, const MdTblCellSpan *spans, i32 nc, i32 ncols,
-                              i32 col, Str txt, Str fit, OS_FontStyle st, i32 fpx, f32 dpi,
-                              i32 tx, Rect cr, Rect clip_r, Str find_q, i64 sel_lo, i64 sel_hi, b32 has_sel) {
-    Rect inner = rect_pad(cr, 1);
-    if (inner.w <= 0 || inner.h <= 0 || clip_r.w <= 0 || clip_r.h <= 0) return;
-
-    if (app && app->overlays && app->overlay_count > 0) {
-        i32 bar_w = ui_sc(dpi, (f32)OVL_BAR_W, OVL_BAR_W_MIN);
-        b32 clipped = 0;
-        for (i32 oi = 0; oi < app->overlay_count; ++oi) {
-            const NoteOverlay *ov = &app->overlays[oi];
-            if (ov->tab_idx >= 0 && ov->tab_idx != app->active_tab) continue;
-            if (ov->line != vr->line_idx) continue;
-
-            b32 is_cur = (oi == app->overlay_cur) ? 1 : 0;
-            Color base_c = ovl_kind_color(th, ov->kind);
-            if (ov->col_end <= ov->col_start) {
-                if (!clipped) {
-                    canvas_push_clip(c, clip_r);
-                    clipped = 1;
-                }
-                ovl_draw_row_tint(c, inner, (col == 0) ? bar_w : 0, base_c, is_cur);
-                continue;
-            }
-            if (col < nc && spans[col].raw_e > spans[col].raw_s &&
-                ov->col_start < spans[col].raw_e && ov->col_end > spans[col].raw_s) {
-                isize u0 = md_tbl_raw_rel_to_clean(spans[col].raw, i32_max(ov->col_start, spans[col].raw_s) - spans[col].raw_s, txt.len);
-                isize u1 = md_tbl_raw_rel_to_clean(spans[col].raw, i32_min(ov->col_end, spans[col].raw_e) - spans[col].raw_s, txt.len);
-                i32 x0 = inner.x;
-                i32 x1 = inner.x;
-                md_hl_cell_span_px(txt, fit, u0, u1, st, fpx, tx, inner, &x0, &x1);
-                md_hl_draw_cell_box(c, clip_r, &clipped, x0, x1, inner, base_c, is_cur);
-            } else if (col == md_hl_md_tbl_fallback_col(spans, nc, ncols, ov->col_start, ov->col_end)) {
-                md_hl_draw_cell_box(c, clip_r, &clipped, inner.x, inner.x + inner.w, inner, base_c, is_cur);
-            }
-        }
-        if (clipped) canvas_pop_clip(c);
-    }
-
-    b32 cur_cell = (has_sel && col < nc &&
-                    sel_lo < vr->line_doc_start + (i64)spans[col].raw_e &&
-                    sel_hi > vr->line_doc_start + (i64)spans[col].raw_s);
-    md_hl_draw_cell_find(c, th, txt, fit, st, fpx, tx, inner, clip_r,
-                         find_q, app->find_case_sensitive, app->find_whole_word, cur_cell);
-}
-
-/* ---- CSV/TSV Spreadsheet Table Overlay, Find & Badge Helpers ---- */
+typedef struct {
+    const MdTblCellSpan *md_spans;
+    const NoteTblCell   *csv_cells;
+    Str                  csv_line;
+    i32                  nc;
+    i32                  ncols;
+    i64                  row_idx;
+    b32                  draw_row_tint;
+    f32                  dpi;
+} MdHlTblRowCtx;
 
 static i32 md_hl_csv_read_parse(const NoteDoc *doc, i64 row, u8 delim,
                                 u8 *lbuf, NoteTblCell *cells, u8 *tbuf, Str *out_line) {
@@ -562,16 +699,90 @@ static isize md_hl_csv_raw_to_clean(Str line, NoteTblCell cell, i32 raw_off) {
     return (isize)i32_clamp(0, u, cell.text_len);
 }
 
-static i32 md_hl_csv_fallback_col(const NoteTblCell *cells, i32 nc, i32 col_count,
-                                  i32 col_s, i32 col_e) {
-    i32 lim = i32_min(i32_min(nc, col_count), NOTE_TBL_MAX_COLS);
-    i32 rs[NOTE_TBL_MAX_COLS];
-    i32 re[NOTE_TBL_MAX_COLS];
+static i32 md_hl_tbl_fallback_col(const MdHlTblRowCtx *rc, i32 col_s, i32 col_e) {
+    if (rc->ncols <= 0) return IDX_NONE;
+    i32 lim = i32_min(i32_min(rc->nc, rc->ncols), NOTE_TBL_MAX_COLS);
     for (i32 c = 0; c < lim; ++c) {
-        rs[c] = cells[c].raw_s;
-        re[c] = cells[c].raw_e;
+        i32 rs = rc->md_spans ? rc->md_spans[c].raw_s : rc->csv_cells[c].raw_s;
+        i32 re = rc->md_spans ? rc->md_spans[c].raw_e : rc->csv_cells[c].raw_e;
+        if (re > rs && col_s < re && col_e > rs) return IDX_NONE;
     }
-    return md_hl_nearest_col_span(rs, re, lim, col_count, col_s, col_e);
+    i32 best = 0;
+    i32 best_d = I32_MAX;
+    for (i32 c = 0; c < lim; ++c) {
+        i32 rs = rc->md_spans ? rc->md_spans[c].raw_s : rc->csv_cells[c].raw_s;
+        i32 re = rc->md_spans ? rc->md_spans[c].raw_e : rc->csv_cells[c].raw_e;
+        i32 d = (col_s < rs) ? (rs - col_s) : ((col_s > re) ? (col_s - re) : 0);
+        if (d < best_d) {
+            best_d = d;
+            best = c;
+        }
+    }
+    return i32_clamp(0, best, rc->ncols - 1);
+}
+
+static void md_hl_tbl_cell_common(const NoteApp *app, SwCanvas *c, const ThemePalette *th,
+                                  const MdHlTblRowCtx *rc, i32 col, Str txt, Str fit,
+                                  OS_FontStyle st, i32 fpx, i32 tx, Rect cr, Rect clip_r,
+                                  Str find_q, b32 is_cur_cell) {
+    Rect inner = rect_pad(cr, 1);
+    if (inner.w <= 0 || inner.h <= 0 || clip_r.w <= 0 || clip_r.h <= 0) return;
+
+    if (app && app->overlays && app->overlay_count > 0) {
+        i32 bar_w = rc->draw_row_tint ? ui_sc(rc->dpi, (f32)OVL_BAR_W, OVL_BAR_W_MIN) : 0;
+        b32 clipped = 0;
+        for (i32 oi = 0; oi < app->overlay_count; ++oi) {
+            const NoteOverlay *ov = &app->overlays[oi];
+            if (ov->tab_idx >= 0 && ov->tab_idx != app->active_tab) continue;
+            if (ov->line != rc->row_idx) continue;
+
+            b32 is_cur = (oi == app->overlay_cur) ? 1 : 0;
+            Color base_c = ovl_kind_color(th, ov->kind);
+            if (ov->col_end <= ov->col_start) {
+                if (rc->draw_row_tint) {
+                    if (!clipped) {
+                        canvas_push_clip(c, clip_r);
+                        clipped = 1;
+                    }
+                    ovl_draw_row_tint(c, inner, (col == 0) ? bar_w : 0, base_c, is_cur);
+                }
+                continue;
+            }
+            i32 rs = (col < rc->nc) ? (rc->md_spans ? rc->md_spans[col].raw_s : rc->csv_cells[col].raw_s) : 0;
+            i32 re = (col < rc->nc) ? (rc->md_spans ? rc->md_spans[col].raw_e : rc->csv_cells[col].raw_e) : 0;
+            if (col < rc->nc && re > rs && ov->col_start < re && ov->col_end > rs) {
+                i32 c0 = i32_max(ov->col_start, rs);
+                i32 c1 = i32_min(ov->col_end, re);
+                isize u0 = rc->md_spans
+                               ? md_tbl_raw_rel_to_clean(rc->md_spans[col].raw, c0 - rs, txt.len)
+                               : md_hl_csv_raw_to_clean(rc->csv_line, rc->csv_cells[col], c0);
+                isize u1 = rc->md_spans
+                               ? md_tbl_raw_rel_to_clean(rc->md_spans[col].raw, c1 - rs, txt.len)
+                               : md_hl_csv_raw_to_clean(rc->csv_line, rc->csv_cells[col], c1);
+                i32 x0 = inner.x;
+                i32 x1 = inner.x;
+                md_hl_cell_span_px(txt, fit, u0, u1, st, fpx, tx, inner, &x0, &x1);
+                md_hl_draw_cell_box(c, clip_r, &clipped, x0, x1, inner, base_c, is_cur);
+            } else if (col == md_hl_tbl_fallback_col(rc, ov->col_start, ov->col_end)) {
+                md_hl_draw_cell_box(c, clip_r, &clipped, inner.x, inner.x + inner.w, inner, base_c, is_cur);
+            }
+        }
+        if (clipped) canvas_pop_clip(c);
+    }
+
+    md_hl_draw_cell_find(c, th, txt, fit, st, fpx, tx, inner, clip_r,
+                         find_q, app->find_case_sensitive, app->find_whole_word, is_cur_cell);
+}
+
+static void md_hl_md_tbl_cell(const NoteApp *app, SwCanvas *c, const ThemePalette *th,
+                              const VisRowInfo *vr, const MdTblCellSpan *spans, i32 nc, i32 ncols,
+                              i32 col, Str txt, Str fit, OS_FontStyle st, i32 fpx, f32 dpi,
+                              i32 tx, Rect cr, Rect clip_r, Str find_q, i64 sel_lo, i64 sel_hi, b32 has_sel) {
+    MdHlTblRowCtx rc = { spans, 0, STR_EMPTY, nc, ncols, vr->line_idx, 1, dpi };
+    b32 cur_cell = (has_sel && col < nc &&
+                    sel_lo < vr->line_doc_start + (i64)spans[col].raw_e &&
+                    sel_hi > vr->line_doc_start + (i64)spans[col].raw_s);
+    md_hl_tbl_cell_common(app, c, th, &rc, col, txt, fit, st, fpx, tx, cr, clip_r, find_q, cur_cell);
 }
 
 static void md_hl_csv_row_tint(const NoteApp *app, SwCanvas *c, const ThemePalette *th,
@@ -591,35 +802,9 @@ static void md_hl_csv_cell_hl(const NoteApp *app, SwCanvas *c, const ThemePalett
                               i64 row_idx, Str line, const NoteTblCell *cells, i32 nc, i32 col_count,
                               i32 col, Str txt, Str fit, OS_FontStyle st, i32 fpx,
                               i32 tx, Rect cr, Rect row_clip, Str find_q, b32 is_cur_cell) {
-    Rect inner = rect_pad(cr, 1);
-    Rect clip_r = rect_intersect(row_clip, inner);
-    if (inner.w <= 0 || inner.h <= 0 || clip_r.w <= 0 || clip_r.h <= 0) return;
-
-    if (app && app->overlays && app->overlay_count > 0) {
-        b32 clipped = 0;
-        for (i32 oi = 0; oi < app->overlay_count; ++oi) {
-            const NoteOverlay *ov = &app->overlays[oi];
-            if (ov->tab_idx >= 0 && ov->tab_idx != app->active_tab) continue;
-            if (ov->line != row_idx || ov->col_end <= ov->col_start) continue;
-            b32 is_cur = (oi == app->overlay_cur) ? 1 : 0;
-            Color base_c = ovl_kind_color(th, ov->kind);
-            if (col < nc && cells[col].raw_e > cells[col].raw_s &&
-                ov->col_start < cells[col].raw_e && ov->col_end > cells[col].raw_s) {
-                isize u0 = md_hl_csv_raw_to_clean(line, cells[col], i32_max(ov->col_start, cells[col].raw_s));
-                isize u1 = md_hl_csv_raw_to_clean(line, cells[col], i32_min(ov->col_end, cells[col].raw_e));
-                i32 x0 = inner.x;
-                i32 x1 = inner.x;
-                md_hl_cell_span_px(txt, fit, u0, u1, st, fpx, tx, inner, &x0, &x1);
-                md_hl_draw_cell_box(c, clip_r, &clipped, x0, x1, inner, base_c, is_cur);
-            } else if (col == md_hl_csv_fallback_col(cells, nc, col_count, ov->col_start, ov->col_end)) {
-                md_hl_draw_cell_box(c, clip_r, &clipped, inner.x, inner.x + inner.w, inner, base_c, is_cur);
-            }
-        }
-        if (clipped) canvas_pop_clip(c);
-    }
-
-    md_hl_draw_cell_find(c, th, txt, fit, st, fpx, tx, inner, clip_r,
-                         find_q, app->find_case_sensitive, app->find_whole_word, is_cur_cell);
+    MdHlTblRowCtx rc = { 0, cells, line, nc, col_count, row_idx, 0, 1.0f };
+    Rect clip_r = rect_intersect(row_clip, rect_pad(cr, 1));
+    md_hl_tbl_cell_common(app, c, th, &rc, col, txt, fit, st, fpx, tx, cr, clip_r, find_q, is_cur_cell);
 }
 
 static void md_hl_csv_row_badges(NoteUi *ui, i64 row_idx, i32 ry, i32 rh, Rect clip_r,

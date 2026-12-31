@@ -71,6 +71,14 @@ static i32 note_compare_step_idx(const NoteApp *app, i32 cur, i32 delta) {
     return IDX_NONE;
 }
 
+static void note_compare_open_clip_side(NoteApp *app, i32 tab_idx, b32 clip_on_left) {
+    if (!note_diff_open_clipboard(app, tab_idx)) return;
+    NoteDiffView *dv = note_diff_get(app);
+    if (!dv || !dv->active) return;
+    b32 is_left = (dv->left.kind == DIFF_SRC_CLIPBOARD) ? 1 : 0;
+    if (is_left != clip_on_left) note_diff_swap_sides(app);
+}
+
 static void note_compare_exec_item(NoteApp *app, i32 idx) {
     if (!app || !note_compare_item_enabled(app, idx)) return;
     i32 pick_side = app->diff_pick_side;
@@ -111,15 +119,7 @@ static void note_compare_exec_item(NoteApp *app, i32 idx) {
 
     if (idx == CMPOP_ACT_CLIPBOARD) {
         if (base_ti < 0 || base_ti >= app->tab_count) return;
-        if (note_diff_open_clipboard(app, base_ti)) {
-            dv = note_diff_get(app);
-            if (dv && dv->active) {
-                if ((pick_side == 0 && dv->right.kind == DIFF_SRC_CLIPBOARD) ||
-                    (pick_side == 1 && dv->left.kind == DIFF_SRC_CLIPBOARD)) {
-                    note_diff_swap_sides(app);
-                }
-            }
-        }
+        note_compare_open_clip_side(app, base_ti, (pick_side == 0) ? 1 : 0);
         return;
     }
 
@@ -133,21 +133,12 @@ static void note_compare_exec_item(NoteApp *app, i32 idx) {
         const NoteDiffSide *other = (pick_side == 0) ? &dv->right : &dv->left;
         i32 oti = (other->kind == DIFF_SRC_TAB) ? note_app_find_tab_by_uid(app, other->tab_uid) : IDX_NONE;
         if (oti >= 0 && oti < app->tab_count && !app->tabs[oti].is_diff) {
-            if (pick_side == 0) (void)note_diff_open_tabs(app, ti, oti);
-            else (void)note_diff_open_tabs(app, oti, ti);
+            (void)note_diff_open_tabs(app, pick_side == 0 ? ti : oti, pick_side == 0 ? oti : ti);
         } else if ((other->kind == DIFF_SRC_FILE || other->kind == DIFF_SRC_SAVED) && other->path[0]) {
             const char *path_cp = str_to_cstr(&app->frame, str_from_cstr(other->path));
             (void)note_diff_open_file(app, ti, path_cp, (pick_side == 0) ? 1 : 0);
         } else if (other->kind == DIFF_SRC_CLIPBOARD) {
-            if (note_diff_open_clipboard(app, ti)) {
-                dv = note_diff_get(app);
-                if (dv && dv->active) {
-                    if ((pick_side == 0 && dv->left.kind == DIFF_SRC_CLIPBOARD) ||
-                        (pick_side == 1 && dv->right.kind == DIFF_SRC_CLIPBOARD)) {
-                        note_diff_swap_sides(app);
-                    }
-                }
-            }
+            note_compare_open_clip_side(app, ti, (pick_side == 1) ? 1 : 0);
         } else if (base_ti >= 0) {
             (void)note_diff_open_tabs(app, pick_side == 0 ? ti : base_ti,
                                       pick_side == 0 ? base_ti : ti);
@@ -183,16 +174,18 @@ static b32 note_compare_handle_keys(NoteApp *app, const OS_Input *inp, f64 now_s
 
     for (isize i = 0; i < inp->key_count; ++i) {
         OS_Key k = inp->keys[i].key;
-        if (k == OS_KEY_ESCAPE) {
-            note_app_close_popover(app, 0);
-            if (out_redraw) *out_redraw = 1;
-            return 1;
-        }
         if (k == OS_KEY_UP || k == OS_KEY_DOWN) {
             app->pop_kbd_idx = note_compare_step_idx(app, app->pop_kbd_idx, (k == OS_KEY_DOWN) ? 1 : -1);
             if (out_redraw) *out_redraw = 1;
             consumed = 1;
-        } else if (k == OS_KEY_RETURN) {
+            continue;
+        }
+        i32 nav = note_pop_list_nav_key(app, k, 0, 0, 0, 0, 1, out_redraw);
+        if (nav == POP_NAV_ESCAPE) {
+            note_app_close_popover(app, 0);
+            return 1;
+        }
+        if (nav == POP_NAV_COMMIT) {
             i32 pick = (app->pop_kbd_idx >= 0 && app->pop_kbd_idx < count &&
                         note_compare_item_enabled(app, app->pop_kbd_idx))
                            ? app->pop_kbd_idx
@@ -218,7 +211,6 @@ static void note_compare_draw_sec_hdr(SwCanvas *c, const ThemePalette *th, Rect 
 static void note_draw_compare_popover(NoteUi *ui, UiFrame *puf, Rect pop_rect, b32 pop_allow_click) {
     NoteApp *app = ui->app;
     SwCanvas *c = ui->f.c;
-    const OS_Input *inp = ui->f.inp;
     const ThemePalette *th = ui->th;
     f32 z = ui->f.scale;
 
@@ -249,13 +241,13 @@ static void note_draw_compare_popover(NoteUi *ui, UiFrame *puf, Rect pop_rect, b
     i32 ntabs = note_compare_collect_tabs(app, tab_ids);
     f32 tot_h = (f32)(sec_h + CMPOP_QUICK_COUNT * row_h + gap + 1 + gap + sec_h + i32_max(1, ntabs) * row_h);
     Rect list_sb = {0};
-    b32 need_sb = note_pop_split_sb(&inner, tot_h, sb_w, &list_sb);
+    b32 need_sb = 0;
+    UiFrame list_f = {0};
+    if (!note_pop_begin_scroll_list(ui, puf, &inner, tot_h, sb_w, pop_allow_click,
+                                    &app->lang_pop_scroll, &list_sb, &need_sb, &list_f)) {
+        return;
+    }
     Rect list_r = inner;
-    if (list_r.w < 1 || list_r.h < 1) return;
-
-    note_pop_step_scroll(ui, list_r, tot_h, &app->lang_pop_scroll);
-    UiFrame list_f = *puf;
-    list_f.allow_input = pop_allow_click && ui_region_contains(list_r, inp->mouse_x, inp->mouse_y);
 
     i32 clicked_idx = IDX_NONE;
     b32 can_saved = note_compare_can_saved(app);

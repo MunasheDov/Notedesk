@@ -8,18 +8,15 @@
  */
 
 enum {
-    NE_EMPTY_PAD_X         = 16,
-    NE_EMPTY_PAD_MIN       = 8,
-    NE_DRAG_TEXT_THRESH_PX = 4,
-    NE_SEL_DRAG_THRESH_PX  = 3,
-    NE_DRAG_OUT_MAX_BYTES  = 4 * 1024 * 1024,
-    NE_MAX_SCROLL_MARGIN   = 4,
-    NE_MAX_SCROLL_DEL_LIM  = 16,
+    NE_EMPTY_PAD_X = 16, NE_EMPTY_PAD_MIN = 8, NE_DRAG_TEXT_THRESH_PX = 4, NE_SEL_DRAG_THRESH_PX = 3,
+    NE_DRAG_OUT_MAX_BYTES = 4 * 1024 * 1024, NE_MAX_SCROLL_MARGIN = 4, NE_MAX_SCROLL_DEL_LIM = 16,
 };
 
 static const f32 NE_AUTOSCROLL_BASE_PX = 180.0f;
 static const f32 NE_AUTOSCROLL_GAIN    = 6.0f;
 static const f32 NE_AUTOSCROLL_MAX_PX  = 2400.0f;
+static const f32 NE_SCROLL_TAIL_PX     = 0.5f;
+static const f32 NE_SCROLL_TAIL_VEL    = 20.0f;
 
 static inline Color editor_sbar_thumb_color(const ThemePalette *th, b32 dragging, b32 hot) {
     if (dragging) return th->accent_bg;
@@ -467,43 +464,36 @@ static b32 editor_scroll_shift_px(NoteApp *app, NoteTab *tab, f32 delta_px, i32 
 static b32 editor_smooth_scroll_step(NoteApp *app, NoteTab *tab, f32 dt, i32 lh,
                                      i64 max_top_line, i32 max_top_sub, i32 fpx,
                                      i32 wrap_w, i32 tab_w) {
-    f32 x0 = -tab->scroll_rem_px;
-    if (!app->scroll_smooth ||
-        (f32_abs(x0) < UI_SCROLL_SETTLE_PX && f32_abs(tab->scroll_vel_px) < UI_SCROLL_SETTLE_VEL)) {
-        b32 moved = (f32_abs(tab->scroll_rem_px) >= UI_SCROLL_SETTLE_PX);
-        if (moved) {
-            (void)editor_scroll_shift_px(app, tab, tab->scroll_rem_px, lh,
-                                         max_top_line, max_top_sub, fpx, wrap_w, tab_w);
+    b32 settled = !app->scroll_smooth ||
+                  (f32_abs(tab->scroll_rem_px) < NE_SCROLL_TAIL_PX && f32_abs(tab->scroll_vel_px) < NE_SCROLL_TAIL_VEL);
+    b32 active = 0;
+    if (settled) {
+        if (f32_abs(tab->scroll_rem_px) >= UI_SCROLL_SETTLE_PX) {
+            (void)editor_scroll_shift_px(app, tab, tab->scroll_rem_px, lh, max_top_line, max_top_sub, fpx, wrap_w, tab_w);
         }
         tab->scroll_rem_px = 0.0f;
         tab->scroll_vel_px = 0.0f;
-        return 0;
+    } else {
+        f32 rem = tab->scroll_rem_px;
+        f32 vel = tab->scroll_vel_px;
+        f32 move_px = smooth_scroll_spring_delta(&rem, &vel, dt);
+        b32 hit = editor_scroll_shift_px(app, tab, move_px, lh, max_top_line, max_top_sub, fpx, wrap_w, tab_w);
+        if (hit || (f32_abs(rem) < NE_SCROLL_TAIL_PX && f32_abs(vel) < NE_SCROLL_TAIL_VEL)) {
+            if (!hit && f32_abs(rem) > 0.0f) {
+                (void)editor_scroll_shift_px(app, tab, rem, lh, max_top_line, max_top_sub, fpx, wrap_w, tab_w);
+            }
+            tab->scroll_rem_px = 0.0f;
+            tab->scroll_vel_px = 0.0f;
+        } else {
+            tab->scroll_rem_px = rem;
+            tab->scroll_vel_px = vel;
+            active = 1;
+        }
     }
-
-    f32 step_dt = f32_clamp(UI_SCROLL_DT_MIN, dt > 0.0f ? dt : UI_SCROLL_DT_DEF, UI_SCROLL_DT_MAX);
-    f32 wt = UI_SCROLL_SPRING_W * step_dt;
-    f32 decay = 1.0f / (1.0f + wt + NE_HALF_ROUND * wt * wt + UI_SCROLL_EXP_C3 * wt * wt * wt);
-    f32 b = tab->scroll_vel_px + UI_SCROLL_SPRING_W * x0;
-    f32 next_x = (x0 + b * step_dt) * decay;
-    f32 next_v = (tab->scroll_vel_px - UI_SCROLL_SPRING_W * b * step_dt) * decay;
-    f32 move_px = next_x - x0;
-
-    b32 hit = editor_scroll_shift_px(app, tab, move_px, lh, max_top_line, max_top_sub,
-                                     fpx, wrap_w, tab_w);
-    if (hit) {
-        tab->scroll_rem_px = 0.0f;
-        tab->scroll_vel_px = 0.0f;
-        return 0;
-    }
-    tab->scroll_rem_px = -next_x;
-    tab->scroll_vel_px = next_v;
-    if (f32_abs(tab->scroll_rem_px) < UI_SCROLL_SETTLE_PX &&
-        f32_abs(tab->scroll_vel_px) < UI_SCROLL_SETTLE_VEL) {
-        tab->scroll_rem_px = 0.0f;
-        tab->scroll_vel_px = 0.0f;
-        return 0;
-    }
-    return 1;
+    tab->last_scroll_top_line = tab->top_line;
+    tab->last_scroll_top_sub = tab->top_subrow;
+    tab->last_scroll_px_int = (i32)(tab->scroll_px_off + NE_HALF_ROUND);
+    return active;
 }
 
 static b32 editor_edge_autoscroll(const NoteUi *ui, NoteTab *tab, Rect text_r, i32 lh,
@@ -587,7 +577,10 @@ static b32 editor_highlight_find_on_row_ex(SwCanvas *c, const ThemePalette *th, 
                                            i32 base_x, i32 row_y, i32 lh, i32 fpx, i32 tab_w) {
     if (query.len <= 0 || query.len > seg_end - seg_start) return 0;
     b32 hit = 0;
-    i32 lim = seg_end - (i32)query.len;
+    i32 qlen = (i32)query.len;
+    i32 lim = seg_end - qlen;
+    i32 pen_byte = seg_start;
+    i32 pen_26_6 = 0;
     for (i32 p = seg_start; p <= lim; ) {
         b32 ok = 1;
         for (isize k = 0; k < query.len; ++k) {
@@ -600,17 +593,23 @@ static b32 editor_highlight_find_on_row_ex(SwCanvas *c, const ThemePalette *th, 
         }
         if (ok && whole_word) {
             b32 left_ok = (p == 0) || !note_polish_is_word_byte((u8)line.data[p - 1]);
-            b32 right_ok = (p + (i32)query.len >= line.len) || !note_polish_is_word_byte((u8)line.data[p + (i32)query.len]);
+            b32 right_ok = (p + qlen >= line.len) || !note_polish_is_word_byte((u8)line.data[p + qlen]);
             if (!left_ok || !right_ok) ok = 0;
         }
         if (ok) {
-            i32 x0 = base_x + note_measure_span_px(line, seg_start, p, 0, OS_FONT_MONO, fpx, tab_w);
-            i32 x1 = base_x + note_measure_span_px(line, seg_start, p + (i32)query.len, 0, OS_FONT_MONO, fpx, tab_w);
+            if (p > pen_byte) {
+                pen_26_6 += note_measure_span_26_6(line, pen_byte, p, pen_26_6, OS_FONT_MONO, fpx, tab_w);
+                pen_byte = p;
+            }
+            i32 x0 = base_x + ((pen_26_6 + OS_FONT_ADV_HALF) >> OS_FONT_ADV_SHIFT);
+            pen_26_6 += note_measure_span_26_6(line, pen_byte, p + qlen, pen_26_6, OS_FONT_MONO, fpx, tab_w);
+            pen_byte = p + qlen;
+            i32 x1 = base_x + ((pen_26_6 + OS_FONT_ADV_HALF) >> OS_FONT_ADV_SHIFT);
             i64 doc_lo = line_doc_start + p;
             b32 is_cur = has_sel && doc_lo == sel_lo && (doc_lo + query.len) == sel_hi;
             draw_rect_fill(c, rect_make(x0, row_y, i32_max(2, x1 - x0), lh), is_cur ? th->find_cur_bg : th->find_match_bg);
             hit = 1;
-            p += (i32)query.len;
+            p += qlen;
         } else {
             p++;
         }

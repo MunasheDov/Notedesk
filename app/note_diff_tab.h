@@ -414,10 +414,20 @@ void note_diff_set_opts(NoteApp *app, i32 unified, i32 ignore_ws, i32 changes_on
 }
 
 static i32 diff_find_hunk_vis(const NoteDiffView *dv, i32 hi) {
-    for (i32 v = 0; v < dv->vis_count; ++v) {
-        if (dv->vis[v].hunk_idx == hi) return v;
+    if (!dv || hi < 0 || hi >= dv->hunk_count || dv->vis_count <= 0) return IDX_NONE;
+    i32 target_raw = dv->hunks[hi].first_row;
+    if (!dv->unified && !dv->changes_only && target_raw >= 0 && target_raw < dv->vis_count &&
+        dv->vis[target_raw].hunk_idx == hi) {
+        return target_raw;
     }
-    return IDX_NONE;
+    i32 lo = 0;
+    i32 hi_i = dv->vis_count;
+    while (lo < hi_i) {
+        i32 mid = lo + (hi_i - lo) / 2;
+        if (dv->vis[mid].raw_row < target_raw) lo = mid + 1;
+        else hi_i = mid;
+    }
+    return (lo < dv->vis_count && dv->vis[lo].hunk_idx == hi) ? lo : IDX_NONE;
 }
 
 void note_diff_scroll_to_hunk(NoteDiffView *dv, i32 hunk_idx, i32 vis_rows) {

@@ -153,10 +153,6 @@ static b32 agent_ckpt_capture_tab(const NoteTab *tab, i32 tab_idx, NoteCkptTabSn
     return 1;
 }
 
-static b32 agent_ckpt_ovl_matches_tab(const NoteApp *app, const NoteOverlay *o, i32 tab_idx) {
-    return (o->tab_idx == tab_idx) || (o->tab_idx < 0 && tab_idx == app->active_tab);
-}
-
 static b32 agent_ckpt_capture_overlays(const NoteApp *app, b32 is_app, i32 tab_idx,
                                        NoteOverlay **out_ov, i32 *out_cnt, i32 *out_cur) {
     *out_ov = 0;
@@ -165,14 +161,14 @@ static b32 agent_ckpt_capture_overlays(const NoteApp *app, b32 is_app, i32 tab_i
     if (!app || !app->overlays || app->overlay_count <= 0) return 1;
     i32 cnt = 0;
     for (i32 i = 0; i < app->overlay_count; ++i) {
-        if (is_app || agent_ckpt_ovl_matches_tab(app, &app->overlays[i], tab_idx)) cnt++;
+        if (is_app || agent_ovl_matches_tab(app, &app->overlays[i], tab_idx)) cnt++;
     }
     if (cnt <= 0) return 1;
     NoteOverlay *buf = (NoteOverlay *)os_mem_alloc((usize)cnt * sizeof(NoteOverlay));
     if (!buf) return 0;
     i32 k = 0;
     for (i32 i = 0; i < app->overlay_count; ++i) {
-        if (!is_app && !agent_ckpt_ovl_matches_tab(app, &app->overlays[i], tab_idx)) continue;
+        if (!is_app && !agent_ovl_matches_tab(app, &app->overlays[i], tab_idx)) continue;
         buf[k] = app->overlays[i];
         if (!is_app) buf[k].tab_idx = tab_idx;
         if (i == app->overlay_cur) *out_cur = k;
@@ -242,6 +238,14 @@ static b32 agent_ckpt_doc_differs(const NoteDoc *doc, const u8 *data, isize len)
     return diff;
 }
 
+static void agent_ckpt_replace_doc_if_diff(NoteDoc *doc, const u8 *data, isize len, f64 now) {
+    if (!agent_ckpt_doc_differs(doc, data, len)) return;
+    doc_select_all(doc);
+    if (len > 0 || doc->has_sel) {
+        (void)doc_insert_text(doc, str_make(data, len), now, 0);
+    }
+}
+
 static void agent_ckpt_apply_tab_state(NoteTab *tab, const NoteCkptTabSnap *ts) {
     tab->doc.eol = ts->eol;
     tab->lang = ts->lang;
@@ -267,7 +271,7 @@ static void agent_ckpt_restore_tab_overlays(NoteApp *app, i32 target_tab, const 
         i32 dst = 0;
         i32 new_cur = IDX_NONE;
         for (i32 i = 0; i < app->overlay_count; ++i) {
-            if (agent_ckpt_ovl_matches_tab(app, &app->overlays[i], target_tab)) {
+            if (agent_ovl_matches_tab(app, &app->overlays[i], target_tab)) {
                 if (i == app->overlay_cur) removed_cur = 1;
                 continue;
             }
@@ -300,12 +304,7 @@ static i32 agent_ckpt_do_restore_tab(AgentCtx *c, NoteTab *tab, const NoteCkptEn
         return agent_err(c->out, "RESTORE", "no target tab");
     }
     const NoteCkptTabSnap *ts = &e->tabs[0];
-    if (agent_ckpt_doc_differs(&tab->doc, ts->data, ts->len)) {
-        doc_select_all(&tab->doc);
-        if (ts->len > 0 || tab->doc.has_sel) {
-            (void)doc_insert_text(&tab->doc, str_make(ts->data, ts->len), c->now, 0);
-        }
-    }
+    agent_ckpt_replace_doc_if_diff(&tab->doc, ts->data, ts->len, c->now);
     agent_ckpt_apply_tab_state(tab, ts);
     agent_ckpt_restore_tab_overlays(c->app, c->target_tab, e);
     agent_mark_edited(c->app, tab, c->now);
@@ -330,12 +329,7 @@ static i32 agent_ckpt_do_restore_app(AgentCtx *c, const NoteCkptEntry *e) {
         NoteTab *t = &app->tabs[i];
         const NoteCkptTabSnap *ts = &e->tabs[i];
         if (cstr_eq(t->path, ts->path) && t->is_scratch == ts->is_scratch) {
-            if (agent_ckpt_doc_differs(&t->doc, ts->data, ts->len)) {
-                doc_select_all(&t->doc);
-                if (ts->len > 0 || t->doc.has_sel) {
-                    (void)doc_insert_text(&t->doc, str_make(ts->data, ts->len), c->now, 0);
-                }
-            }
+            agent_ckpt_replace_doc_if_diff(&t->doc, ts->data, ts->len, c->now);
         } else {
             note_tab_free_diff_snaps(t);
             note_tab_free_table_state(t);

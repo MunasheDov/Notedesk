@@ -8,27 +8,32 @@
  * Zero libc/POSIX headers, Win64 -Wstack-usage=4096 safe, zero verify-ui violations.
  */
 
+#include "app/note_jobs.h"
+
 enum {
     MD_IMG_CACHE_SLOTS      = 16, MD_IMG_MAX_FILE_BYTES  = 16 * 1024 * 1024,
-    MD_IMG_MAX_W            = 1920, MD_IMG_MAX_H         = 1080, MD_IMG_MAX_TOTAL_BYTES = 32 * 1024 * 1024,
+    MD_IMG_MAX_W            = 1280, MD_IMG_MAX_H         = 1080, MD_IMG_MAX_TOTAL_BYTES = 64 * 1024 * 1024,
     MD_IMG_DISP_MIN_H       = 140, MD_IMG_CARD_PAD       = 6, MD_IMG_CARD_PAD_MIN       = 4,
     MD_IMG_PLACEHOLDER_H    = 36, MD_IMG_PLACEHOLDER_MIN = 28, MD_IMG_CAP_FONT_SUB      = 2,
     MD_IMG_CAP_GAP          = 4, MD_IMG_CAP_GAP_MIN      = 2, MD_IMG_MIN_SYNTAX_LEN     = 5,
-    MD_IMG_BYTES_PER_PX     = 4, MD_IMG_FILE_SCHEME_LEN  = 7, MD_IMG_LOCALHOST_LEN      = 9,
-    MD_IMG_WIN_URI_MIN_LEN  = 4, MD_IMG_DRIVE_PREFIX_LEN = 3, MD_IMG_URI_ESC_LEN        = 3,
-    MD_IMG_HEX_SHIFT        = 4, MD_IMG_HEX_DEC_BASE     = 10, MD_IMG_KIB               = 1024,
-    MD_IMG_MIB              = 1024 * 1024, MD_IMG_PCT_DEN = 100, MD_IMG_SIZE_BUF_CAP    = 32,
-    MD_IMG_EMBED_BUF_CAP    = PATH_CAP * 2,
+    MD_IMG_BYTES_PER_PX     = 4, MD_IMG_DRIVE_PREFIX_LEN = 3, MD_IMG_DEC_BASE           = 10,
+    MD_IMG_KIB              = 1024, MD_IMG_MIB           = 1024 * 1024,
+    MD_IMG_PCT_DEN          = 100, MD_IMG_SIZE_BUF_CAP   = 32, MD_IMG_EMBED_BUF_CAP     = PATH_CAP * 2,
 };
 
 static const f32 MD_IMG_DISP_MAX_H_DP = 500.0f;
+static const f64 MD_IMG_STAT_TTL_SEC  = 2.0;
 
 typedef struct {
     b32             used;
     b32             failed;
+    b32             pending;
+    b32             stat_ok;
+    u64             req_id;
     char            path[PATH_CAP];
     i64             mtime_sec;
     i64             file_bytes;
+    f64             last_stat_sec;
     u64             last_use;
     usize           bytes;
     OS_DecodedImage img;
@@ -37,6 +42,7 @@ typedef struct {
 typedef struct {
     MdImageEntry slots[MD_IMG_CACHE_SLOTS];
     u64          clock;
+    u64          next_req_id;
     usize        total_bytes;
 } MdImageCache;
 
@@ -64,10 +70,12 @@ static inline b32 md_img_is_abs_path(Str s) {
     return s.len >= MD_IMG_DRIVE_PREFIX_LEN && ascii_is_alpha(s.data[0]) &&
            s.data[1] == ':' && md_img_is_sep(s.data[2]);
 }
-static inline i32 md_img_hex_val(u8 c) {
-    if (c >= '0' && c <= '9') return (i32)(c - '0');
-    if (c >= 'a' && c <= 'f') return (i32)(c - 'a') + MD_IMG_HEX_DEC_BASE;
-    if (c >= 'A' && c <= 'F') return (i32)(c - 'A') + MD_IMG_HEX_DEC_BASE;
+static inline isize md_find_close_bracket(Str s, isize from) {
+    for (isize i = from; i < s.len; ++i) {
+        if (s.data[i] == '\\' && i + 1 < s.len) i++;
+        else if (s.data[i] == '[') return IDX_NONE;
+        else if (s.data[i] == ']') return i;
+    }
     return IDX_NONE;
 }
 static b32 md_img_valid_title_tail(Str tail) {
@@ -88,12 +96,7 @@ static b32 md_parse_image_line(Str line, Str *out_alt, Str *out_path) {
     if (s.len < MD_IMG_MIN_SYNTAX_LEN || s.data[0] != '!' || s.data[1] != '[' || s.data[s.len - 1] != ')') {
         return 0;
     }
-    isize rb = IDX_NONE;
-    for (isize i = 2; i < s.len && rb == IDX_NONE; ++i) {
-        if (s.data[i] == '\\' && i + 1 < s.len) i++;
-        else if (s.data[i] == '[') return 0;
-        else if (s.data[i] == ']') rb = i;
-    }
+    isize rb = md_find_close_bracket(s, 2);
     if (rb == IDX_NONE || rb + 2 >= s.len || s.data[rb + 1] != '(') return 0;
     Str inner = str_trim(str_slice(s, rb + 2, s.len - 1));
     if (inner.len <= 0) return 0;
@@ -136,35 +139,10 @@ static b32 md_resolve_local_image_path(const NoteApp *app, const NoteTab *tab, S
     Str s = str_trim(raw_path);
     if (s.len <= 0 || md_img_is_remote_url(s)) return 0;
 
-    if (str_starts_with_nocase(s, STR("file://"))) {
-        s = str_slice(s, MD_IMG_FILE_SCHEME_LEN, s.len);
-        if (str_starts_with_nocase(s, STR("localhost/"))) s = str_slice(s, MD_IMG_LOCALHOST_LEN, s.len);
-        if (s.len >= MD_IMG_WIN_URI_MIN_LEN && s.data[0] == '/' && ascii_is_alpha(s.data[1]) &&
-            s.data[2] == ':' && md_img_is_sep(s.data[MD_IMG_DRIVE_PREFIX_LEN])) {
-            s = str_slice(s, 1, s.len);
-        }
-    }
-    if (s.len <= 0) return 0;
-
     ArenaTemp scratch = scratch_begin(0, 0);
     char *dec_buf = arena_push_raw(scratch.arena, char, PATH_CAP);
-    StrBuf db = sb_from_buf(dec_buf, PATH_CAP);
-    for (isize i = 0; i < s.len; ++i) {
-        if (s.data[i] == '%' && i + MD_IMG_URI_ESC_LEN <= s.len) {
-            i32 hi = md_img_hex_val(s.data[i + 1]);
-            i32 lo = md_img_hex_val(s.data[i + 2]);
-            if (hi >= 0 && lo >= 0) {
-                u8 ch = (u8)((hi << MD_IMG_HEX_SHIFT) | lo);
-                if (ch != 0) {
-                    sb_char(&db, (char)ch);
-                    i += 2;
-                    continue;
-                }
-            }
-        }
-        sb_char(&db, (char)s.data[i]);
-    }
-    Str decoded = str_make(db.buf, db.len);
+    isize dec_len = str_uri_decode_file_path(s, dec_buf, PATH_CAP);
+    Str decoded = str_make(dec_buf, dec_len);
     if (decoded.len <= 0) {
         scratch_end(scratch);
         return 0;
@@ -226,6 +204,37 @@ static void md_img_slot_release(MdImageCache *cache, MdImageEntry *slot) {
     slot->bytes = 0;
 }
 
+static b32 md_img_commit_decoded(MdImageCache *cache, MdImageEntry *slot, OS_DecodedImage *dec, i64 fsize) {
+    if (!cache || !slot || !dec || !dec->pixels || dec->w <= 0 || dec->h <= 0) {
+        if (dec && dec->pixels) os_decoded_image_free(dec);
+        return 0;
+    }
+    usize frames = (dec->frame_count > 1) ? (usize)dec->frame_count : 1u;
+    usize img_bytes = (usize)dec->w * (usize)dec->h * (usize)MD_IMG_BYTES_PER_PX * frames;
+    if (img_bytes > (usize)MD_IMG_MAX_TOTAL_BYTES) {
+        os_decoded_image_free(dec);
+        return 0;
+    }
+    while (cache->total_bytes + img_bytes > (usize)MD_IMG_MAX_TOTAL_BYTES) {
+        MdImageEntry *ev = 0;
+        for (i32 i = 0; i < MD_IMG_CACHE_SLOTS; ++i) {
+            MdImageEntry *e = &cache->slots[i];
+            if (e != slot && e->used && e->bytes > 0 && (!ev || e->last_use < ev->last_use)) ev = e;
+        }
+        if (!ev) break;
+        md_img_slot_release(cache, ev);
+        mem_zero(ev, sizeof(*ev));
+    }
+    slot->img = *dec;
+    mem_zero(dec, sizeof(*dec));
+    slot->bytes = img_bytes;
+    slot->failed = 0;
+    slot->pending = 0;
+    if (fsize > 0) slot->file_bytes = fsize;
+    cache->total_bytes += img_bytes;
+    return 1;
+}
+
 static const MdImageEntry *md_img_cache_get_entry(NoteApp *app, const NoteTab *tab, Str raw_path) {
     if (!app || raw_path.len <= 0) return 0;
     ArenaTemp scratch = scratch_begin(0, 0);
@@ -242,15 +251,11 @@ static const MdImageEntry *md_img_cache_get_entry(NoteApp *app, const NoteTab *t
         }
     }
     MdImageCache *cache = (MdImageCache *)app->md_img_cache;
-    i64 stat_size = 0, mtime = 0;
-    b32 is_dir = 0;
-    b32 stat_ok = os_fs_stat(resolved, &stat_size, &mtime, &is_dir) && !is_dir;
-    if (!stat_ok) {
-        mtime = 0;
-        stat_size = 0;
-    }
-
-    MdImageEntry *slot = 0, *empty = 0, *oldest = 0;
+    f64 now_sec = app->last_time_sec;
+    MdImageEntry *slot = 0;
+    MdImageEntry *empty = 0;
+    MdImageEntry *oldest = 0;
+    MdImageEntry *oldest_idle = 0;
     for (i32 i = 0; i < MD_IMG_CACHE_SLOTS; ++i) {
         MdImageEntry *e = &cache->slots[i];
         if (!e->used) {
@@ -262,59 +267,73 @@ static const MdImageEntry *md_img_cache_get_entry(NoteApp *app, const NoteTab *t
             break;
         }
         if (!oldest || e->last_use < oldest->last_use) oldest = e;
+        if (!e->pending && (!oldest_idle || e->last_use < oldest_idle->last_use)) oldest_idle = e;
     }
-    if (slot && slot->mtime_sec == mtime &&
-        (stat_ok ? (!slot->failed || slot->file_bytes == stat_size) : slot->failed)) {
-        slot->last_use = ++cache->clock;
-        scratch_end(scratch);
-        return slot;
+    if (slot) {
+        b32 ttl_fresh = (now_sec > 0.0 && slot->last_stat_sec > 0.0 &&
+                         now_sec >= slot->last_stat_sec &&
+                         (now_sec - slot->last_stat_sec) < MD_IMG_STAT_TTL_SEC) ? 1 : 0;
+        if (slot->pending || ttl_fresh) {
+            slot->last_use = ++cache->clock;
+            scratch_end(scratch);
+            return slot;
+        }
     }
-    if (slot) md_img_slot_release(cache, slot);
-    else if (empty) slot = empty;
-    else {
-        slot = oldest;
+
+    i64 stat_size = 0;
+    i64 mtime = 0;
+    b32 is_dir = 0;
+    b32 stat_ok = os_fs_stat(resolved, &stat_size, &mtime, &is_dir) && !is_dir;
+    if (!stat_ok) {
+        mtime = 0;
+        stat_size = 0;
+    }
+    if (slot) {
+        slot->last_stat_sec = now_sec;
+        slot->stat_ok = stat_ok;
+        if (slot->mtime_sec == mtime &&
+            (stat_ok ? (!slot->failed || slot->file_bytes == stat_size) : slot->failed)) {
+            slot->last_use = ++cache->clock;
+            scratch_end(scratch);
+            return slot;
+        }
+        md_img_slot_release(cache, slot);
+    } else if (empty) {
+        slot = empty;
+    } else {
+        slot = oldest_idle ? oldest_idle : oldest;
         md_img_slot_release(cache, slot);
     }
 
     mem_zero(slot, sizeof(*slot));
     slot->used = 1;
     slot->failed = 1;
+    slot->stat_ok = stat_ok;
     slot->mtime_sec = mtime;
     slot->file_bytes = stat_size;
+    slot->last_stat_sec = now_sec;
     slot->last_use = ++cache->clock;
     cstr_copy_cstr(slot->path, PATH_CAP, resolved);
 
     if (stat_ok) {
-        u8 *raw = 0;
-        isize raw_len = 0;
-        if (os_fs_read_file(resolved, MD_IMG_MAX_FILE_BYTES, &raw, &raw_len) && raw && raw_len > 0) {
-            slot->file_bytes = (i64)raw_len;
-            OS_DecodedImage dec;
-            mem_zero(&dec, sizeof(dec));
-            if (os_decode_image(raw, raw_len, MD_IMG_MAX_W, MD_IMG_MAX_H, &dec) && dec.pixels && dec.w > 0 && dec.h > 0) {
-                usize frames = (dec.frame_count > 1) ? (usize)dec.frame_count : 1u;
-                usize img_bytes = (usize)dec.w * (usize)dec.h * (usize)MD_IMG_BYTES_PER_PX * frames;
-                if (img_bytes <= (usize)MD_IMG_MAX_TOTAL_BYTES) {
-                    while (cache->total_bytes + img_bytes > (usize)MD_IMG_MAX_TOTAL_BYTES) {
-                        MdImageEntry *ev = 0;
-                        for (i32 i = 0; i < MD_IMG_CACHE_SLOTS; ++i) {
-                            MdImageEntry *e = &cache->slots[i];
-                            if (e != slot && e->used && e->bytes > 0 && (!ev || e->last_use < ev->last_use)) ev = e;
-                        }
-                        if (!ev) break;
-                        md_img_slot_release(cache, ev);
-                        mem_zero(ev, sizeof(*ev));
-                    }
-                    slot->img = dec;
-                    slot->bytes = img_bytes;
-                    slot->failed = 0;
-                    cache->total_bytes += img_bytes;
-                } else {
-                    os_decoded_image_free(&dec);
+        u64 req_id = ++cache->next_req_id;
+        if (!app->skip_bg_in_render && note_jobs_decode_img_async(resolved, MD_IMG_MAX_W, MD_IMG_MAX_H, req_id)) {
+            slot->pending = 1;
+            slot->failed = 0;
+            slot->req_id = req_id;
+        } else {
+            u8 *raw = 0;
+            isize raw_len = 0;
+            if (os_fs_read_file(resolved, MD_IMG_MAX_FILE_BYTES, &raw, &raw_len) && raw && raw_len > 0) {
+                slot->file_bytes = (i64)raw_len;
+                OS_DecodedImage dec;
+                mem_zero(&dec, sizeof(dec));
+                if (os_decode_image(raw, raw_len, MD_IMG_MAX_W, MD_IMG_MAX_H, &dec)) {
+                    (void)md_img_commit_decoded(cache, slot, &dec, (i64)raw_len);
                 }
             }
+            if (raw) os_mem_free(raw);
         }
-        if (raw) os_mem_free(raw);
     }
     scratch_end(scratch);
     return slot;
@@ -322,7 +341,7 @@ static const MdImageEntry *md_img_cache_get_entry(NoteApp *app, const NoteTab *t
 
 static const OS_DecodedImage *md_img_cache_get(NoteApp *app, const NoteTab *tab, Str raw_path) {
     const MdImageEntry *slot = md_img_cache_get_entry(app, tab, raw_path);
-    return (slot && !slot->failed && slot->img.pixels && slot->img.w > 0 && slot->img.h > 0) ? &slot->img : 0;
+    return (slot && !slot->failed && !slot->pending && slot->img.pixels && slot->img.w > 0 && slot->img.h > 0) ? &slot->img : 0;
 }
 
 static void md_image_layout_rects(i32 img_w, i32 img_h, Str alt, i32 vr_y, i32 vr_h, i32 card_x, i32 card_w,
@@ -346,8 +365,8 @@ static void md_image_format_size(i64 bytes, char *buf, isize cap) {
     if (bytes < (i64)MD_IMG_KIB) cstr_fmt(buf, cap, "%lld B", bytes);
     else if (bytes < (i64)MD_IMG_MIB) cstr_fmt(buf, cap, "%lld KB", (bytes + (i64)MD_IMG_KIB / 2) / (i64)MD_IMG_KIB);
     else {
-        i64 tenths = (bytes * (i64)MD_IMG_HEX_DEC_BASE + (i64)MD_IMG_MIB / 2) / (i64)MD_IMG_MIB;
-        cstr_fmt(buf, cap, "%lld.%lld MB", tenths / (i64)MD_IMG_HEX_DEC_BASE, tenths % (i64)MD_IMG_HEX_DEC_BASE);
+        i64 tenths = (bytes * (i64)MD_IMG_DEC_BASE + (i64)MD_IMG_MIB / 2) / (i64)MD_IMG_MIB;
+        cstr_fmt(buf, cap, "%lld.%lld MB", tenths / (i64)MD_IMG_DEC_BASE, tenths % (i64)MD_IMG_DEC_BASE);
     }
 }
 
@@ -364,6 +383,10 @@ static Str md_image_format_tooltip(NoteApp *app, const NoteTab *tab, Str raw_pat
     }
     Str name = md_img_basename(trimmed);
     const MdImageEntry *slot = md_img_cache_get_entry(app, tab, trimmed);
+    if (slot && slot->pending) {
+        sb_fmt(&sb, "%.*s — Loading image...", (i32)name.len, name.cdata);
+        return str_make(sb.buf, sb.len);
+    }
     if (slot && !slot->failed && slot->img.pixels && slot->img.w > 0 && slot->img.h > 0) {
         char sz[MD_IMG_SIZE_BUF_CAP];
         md_image_format_size(slot->file_bytes, sz, (isize)sizeof(sz));
@@ -408,7 +431,7 @@ static b32 md_image_handle_hover_and_click(NoteUi *ui, NoteTab *tab, const VisRo
     const OS_Input *inp = ui->f.inp;
     i32 cpx = i32_max(UI_FONT_PX_MIN, fpx - ui_sc(dpi, (f32)MD_IMG_CAP_FONT_SUB, 1)), dw = 0, dh = 0;
     const MdImageEntry *slot = md_img_cache_get_entry(app, tab, img_raw);
-    b32 ok_img = (slot && !slot->failed && slot->img.pixels && slot->img.w > 0 && slot->img.h > 0);
+    b32 ok_img = (slot && !slot->failed && !slot->pending && slot->img.pixels && slot->img.w > 0 && slot->img.h > 0);
     Rect card_r = {0};
     md_image_layout_rects(ok_img ? slot->img.w : 0, ok_img ? slot->img.h : 0, img_alt,
                           vr->y, vr->row_h, card_x, card_w, cpx, dpi, &card_r, 0, &dw, &dh);
@@ -419,25 +442,15 @@ static b32 md_image_handle_hover_and_click(NoteUi *ui, NoteTab *tab, const VisRo
         char *tip_buf = arena_push_raw(scratch.arena, char, NOTE_TIP_CAP);
         Str tip = md_image_format_tooltip(app, tab, img_raw, dw, dh, tip_buf, NOTE_TIP_CAP);
         if (tip.len > 0) {
-            u64 h = hash64_bytes(tip.data, tip.len);
-            if (h != app->hover_tooltip.hover_hash) {
-                app->hover_tooltip.hover_hash = h;
-                app->hover_tooltip.hover_since_sec = ui->now_sec;
-            }
-            app->hover_tooltip.active = 1;
-            app->hover_tooltip.anchor_x = inp->mouse_x;
-            app->hover_tooltip.anchor_y = card_r.y;
-            app->hover_tooltip.place_below = 0;
-            cstr_copy(app->hover_tooltip.text, NOTE_TIP_CAP, tip);
-            app->anchors.hit_tooltip = 1;
+            note_set_hover_tooltip(app, tip, inp->mouse_x, card_r.y, 0, ui->now_sec);
         }
     }
 
     Str trimmed = str_trim(img_raw);
-    b32 is_http = md_img_is_http_url(trimmed), is_dir = 0;
+    b32 is_http = md_img_is_http_url(trimmed);
     char *rpath = arena_push_raw(scratch.arena, char, PATH_CAP);
-    b32 ok_path = !is_http && md_resolve_local_image_path(app, tab, img_raw, rpath, PATH_CAP) &&
-                  os_fs_stat(rpath, 0, 0, &is_dir) && !is_dir;
+    b32 ok_path = (!is_http && slot && slot->stat_ok && slot->path[0] != 0) ? 1 : 0;
+    if (ok_path) cstr_copy_cstr(rpath, PATH_CAP, slot->path);
 
     if ((inp->mods & OS_MOD_CTRL) != 0u) {
         if (ui->f.cursor) *ui->f.cursor = OS_CURSOR_HAND;
@@ -498,8 +511,11 @@ static void md_draw_image_row(NoteUi *ui, const NoteTab *tab, const VisRowInfo *
     (void)md_parse_image_line(lstr, &alt, &raw_path);
     i32 pad = ui_sc(dpi, (f32)MD_IMG_CARD_PAD, MD_IMG_CARD_PAD_MIN);
     i32 cpx = i32_max(UI_FONT_PX_MIN, fpx - ui_sc(dpi, (f32)MD_IMG_CAP_FONT_SUB, 1));
-    const OS_DecodedImage *img = md_img_cache_get(ui->app, tab, raw_path);
-    b32 ok = (img && img->pixels && img->w > 0 && img->h > 0);
+    const MdImageEntry *slot = md_img_cache_get_entry(ui->app, tab, raw_path);
+    const OS_DecodedImage *img = (slot && !slot->failed && !slot->pending &&
+                                  slot->img.pixels && slot->img.w > 0 && slot->img.h > 0) ? &slot->img : 0;
+    b32 ok = (img != 0);
+    b32 pending = (slot && slot->pending) ? 1 : 0;
     Rect card_r = {0}, img_r = {0};
     md_image_layout_rects(ok ? img->w : 0, ok ? img->h : 0, alt, vr->y, vr->row_h, card_x, card_w,
                           cpx, dpi, &card_r, &img_r, 0, 0);
@@ -522,6 +538,13 @@ static void md_draw_image_row(NoteUi *ui, const NoteTab *tab, const VisRowInfo *
             draw_text(c, OS_FONT_REGULAR, cpx, cap_x,
                       img_r.y + img_r.h + ui_sc(dpi, (f32)MD_IMG_CAP_GAP_MIN, 1), alt, th->muted_text);
         }
+    } else if (pending) {
+        Str shown = (alt.len > 0) ? alt : md_img_basename(str_trim(raw_path));
+        Str msg = (shown.len > 0)
+                      ? str_fmt(&ui->app->frame, "Loading image: %.*s...", (i32)shown.len, shown.cdata)
+                      : STR("Loading image...");
+        i32 lh_c = os_font_metrics(OS_FONT_REGULAR, cpx).line_height;
+        draw_text(c, OS_FONT_REGULAR, cpx, card_r.x + pad, card_r.y + (card_r.h - lh_c) / 2, msg, th->muted_text);
     } else {
         Str shown = (raw_path.len > 0) ? raw_path : alt;
         const char *pfx = md_img_is_remote_url(raw_path) ? "Remote image (local only): " : "Image not found: ";
@@ -536,6 +559,48 @@ static void md_draw_image_row(NoteUi *ui, const NoteTab *tab, const VisRowInfo *
 }
 
 #ifdef NOTE_MD_IMG_IMPL
+
+void note_md_img_poll_async(NoteApp *app) {
+    if (!app) return;
+    b32 any = 0;
+    for (;;) {
+        u64 req_id = 0;
+        b32 ok = 0;
+        OS_DecodedImage dec;
+        mem_zero(&dec, sizeof(dec));
+        i64 mtime = 0;
+        i64 fsize = 0;
+        if (!note_jobs_poll_img(&req_id, &ok, &dec, &mtime, &fsize)) break;
+        MdImageCache *cache = (MdImageCache *)app->md_img_cache;
+        MdImageEntry *slot = 0;
+        if (cache) {
+            for (i32 i = 0; i < MD_IMG_CACHE_SLOTS; ++i) {
+                if (cache->slots[i].used && cache->slots[i].pending && cache->slots[i].req_id == req_id) {
+                    slot = &cache->slots[i];
+                    break;
+                }
+            }
+        }
+        if (!slot) {
+            if (dec.pixels) os_decoded_image_free(&dec);
+            continue;
+        }
+        slot->pending = 0;
+        slot->req_id = 0;
+        if (mtime != 0) slot->mtime_sec = mtime;
+        if (fsize > 0) slot->file_bytes = fsize;
+        slot->last_stat_sec = app->last_time_sec;
+        if (!ok || !md_img_commit_decoded(cache, slot, &dec, fsize)) {
+            if (dec.pixels) os_decoded_image_free(&dec);
+            slot->failed = 1;
+        }
+        any = 1;
+    }
+    if (any) {
+        app->fast_paint.valid = 0;
+        app->immediate_redraw = 1;
+    }
+}
 
 void note_md_img_cache_free(NoteApp *app) {
     if (!app) return;

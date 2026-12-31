@@ -310,6 +310,44 @@ b32 note_jobs_poll_fonts(OS_FontFamily *out_families, isize cap, isize *out_coun
 void note_jobs_prune_undo_async(const char *cache_dir) {
     (void)cache_dir;
 }
+b32 note_jobs_save_undo_async(const NoteDoc *d, const char *path) {
+    (void)d;
+    (void)path;
+    return 0;
+}
+b32 note_jobs_undo_save_busy(void) {
+    return 0;
+}
+void note_jobs_wait_undo_save(void) {
+}
+b32 note_jobs_write_file_async(const char *path, const u8 *data, isize len, b32 fast_atomic) {
+    (void)fast_atomic;
+    return os_fs_write_file_atomic(path, data, len);
+}
+void note_jobs_prune_scratches_async(const char *scratch_dir, const char *const *keep_paths,
+                                     isize keep_count) {
+    (void)scratch_dir;
+    (void)keep_paths;
+    (void)keep_count;
+}
+b32 note_jobs_decode_img_async(const char *path, i32 max_w, i32 max_h, u64 req_id) {
+    (void)path;
+    (void)max_w;
+    (void)max_h;
+    (void)req_id;
+    return 0;
+}
+b32 note_jobs_poll_img(u64 *out_req_id, b32 *out_ok, OS_DecodedImage *out_img,
+                       i64 *out_mtime, i64 *out_fsize) {
+    (void)out_req_id;
+    (void)out_ok;
+    (void)out_img;
+    (void)out_mtime;
+    (void)out_fsize;
+    return 0;
+}
+void note_jobs_flush_io(void) {
+}
 
 b32 os_decode_image(const u8 *data, isize len, i32 max_w, i32 max_h, OS_DecodedImage *out) {
     if (!data || len < 8 || !out) return 0;

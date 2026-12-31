@@ -7,7 +7,9 @@
  * Zero libc/POSIX, Win64 -Wstack-usage=4096 safe.
  */
 
-#include "app/note_diff.h"
+enum {
+    NOTE_AGENT_USAGE_CAP = 8192,
+};
 
 static void agent_diff_emit_summary(StrBuf *out, const char *tag, const NoteApp *app,
                                     const NoteDiffView *dv) {
@@ -23,17 +25,15 @@ static void agent_diff_emit_summary(StrBuf *out, const char *tag, const NoteApp 
 static i32 agent_cmd_diff_mode(AgentCtx *c, NoteTab *tab) {
     Str cmd = c->argv[0];
     if (agent_is(cmd, "DIFF_TABS")) {
-        i64 a = 0;
-        i64 b = 0;
-        if (c->argc < NOTE_AGENT_ARG_THREE ||
-            !str_parse_i64(c->argv[1], &a) || !str_parse_i64(c->argv[2], &b) ||
-            a < 0 || b < 0 || a >= (i64)c->app->tab_count || b >= (i64)c->app->tab_count) {
+        i64 ab[2];
+        if (!agent_parse_i64_n(c, 1, 2, ab) || ab[0] < 0 || ab[1] < 0 ||
+            ab[0] >= (i64)c->app->tab_count || ab[1] >= (i64)c->app->tab_count) {
             return agent_err(c->out, "DIFF_TABS", "invalid tab indices");
         }
-        if (c->app->tabs[a].is_diff || c->app->tabs[b].is_diff) {
+        if (c->app->tabs[ab[0]].is_diff || c->app->tabs[ab[1]].is_diff) {
             return agent_err(c->out, "DIFF_TABS", "cannot compare diff tabs");
         }
-        if (!note_diff_open_tabs(c->app, (i32)a, (i32)b)) {
+        if (!note_diff_open_tabs(c->app, (i32)ab[0], (i32)ab[1])) {
             return agent_err(c->out, "DIFF_TABS", "failed to open diff");
         }
         c->app->fast_paint.valid = 0;
@@ -169,4 +169,175 @@ static i32 agent_cmd_diff_mode(AgentCtx *c, NoteTab *tab) {
         return 1;
     }
     return NOTE_AGENT_UNHANDLED;
+}
+
+/* ---- Unified Single-Source-of-Truth Command Table (Dispatch + tab=<idx> + HELP + --usage) ---- */
+
+static const AgentCmdSpec kAgentCmds[] = {
+    /* files */
+    { "NEW", 0, "files", 1, agent_cmd_files, "NEW", "Open a new empty scratch tab", "NEW", "OK NEW tab=<idx>" },
+    { "OPEN", "PUT_OPEN", "files", 2, agent_cmd_files, "OPEN <path>", "Open file replacing current tab (alias: PUT_OPEN)", "OPEN notes.md", "OK OPEN tab=<idx>" },
+    { "OPEN_NEW", "PUT_OPEN_NEW", "files", 2, agent_cmd_files, "OPEN_NEW <path>", "Open file in a new tab (alias: PUT_OPEN_NEW)", "OPEN_NEW main.c", "OK OPEN_NEW tab=<idx>" },
+    { "SAVE", 0, "files", 1, agent_cmd_files, "SAVE", "Save active tab to disk", "SAVE", "OK SAVE" },
+    { "SAVE_AS", 0, "files", 2, agent_cmd_files, "SAVE_AS <path>", "Save active tab to a new path", "SAVE_AS /tmp/out.txt", "OK SAVE_AS" },
+    { "CLOSE", 0, "files", 1, agent_cmd_files, "CLOSE [idx]", "Close tab by index or active tab", "CLOSE 0", "OK CLOSE tab=<idx>" },
+    { "TAB", "PUT_TAB", "files", 1, agent_cmd_files, "TAB <idx>", "Switch active tab (alias: PUT_TAB)", "TAB 1", "OK TAB <idx>" },
+    { "PUT_TAB_ORDER", 0, "files", 1, agent_cmd_put_ext, "PUT_TAB_ORDER <from> <to>", "Reorder tab from index to target index", "PUT_TAB_ORDER 2 0", "OK PUT_TAB_ORDER from=<a> to=<b> active=<c>" },
+    { "TABS", "GET_TABS", "files", 1, agent_cmd_files, "TABS", "List all open tabs with gen (alias: GET_TABS)", "TABS", "TAB ... lines + OK TABS count=<N>" },
+    { "WITH_TAB", 0, "files", 1, 0, "WITH_TAB <idx> <cmd> [args...]", "Execute any command on tab <idx> without switching active tab (or pass tab=<idx>)", "WITH_TAB 1 GET_STATE", "command output for tab <idx>" },
+    { "RECENT", 0, "files", 1, agent_cmd_read, "RECENT", "List recent files and scratches", "RECENT", "RECENT ... lines + OK RECENT count=<N>" },
+    /* read */
+    { "GET_STATE", 0, "read", 1, agent_cmd_read, "GET_STATE", "Inspect active tab, cursor, theme, settings, status", "GET_STATE", "key=val lines + OK GET_STATE" },
+    { "GET_CURSOR", 0, "read", 1, agent_cmd_get_ext, "GET_CURSOR", "Get cursor byte offset, 1-based line/col, selection", "GET_CURSOR", "cursor/line/col/sel + OK GET_CURSOR" },
+    { "GET_LINE", 0, "read", 1, agent_cmd_get_ext, "GET_LINE [line_1based]", "Read single line without line ending", "GET_LINE 1", "DATA_BEGIN..DATA_END + OK GET_LINE line=<L>" },
+    { "GET_LINES", 0, "read", 1, agent_cmd_diff_lines, "GET_LINES <start> <end> [numbered=1]", "Read 1-based line range, optionally prefixed with <ln>: ", "GET_LINES 1 20 numbered=1", "DATA_BEGIN..DATA_END + OK GET_LINES start=<S> end=<E> count=<N>" },
+    { "GET_VISIBLE", 0, "read", 1, agent_cmd_get_ext, "GET_VISIBLE", "Read currently visible editor lines", "GET_VISIBLE", "top_line/end_line + DATA_BEGIN..DATA_END + OK GET_VISIBLE" },
+    { "GET_SCROLL", 0, "read", 1, agent_cmd_get_ext, "GET_SCROLL", "Get vertical and horizontal scroll position", "GET_SCROLL", "top_line/top_subrow/scroll_x + OK GET_SCROLL" },
+    { "GET_SELECTION", 0, "read", 1, agent_cmd_read, "GET_SELECTION", "Read selected byte range and text", "GET_SELECTION", "SEL <lo> <hi> + DATA_BEGIN..DATA_END + OK GET_SELECTION" },
+    { "GET_MOUSE", 0, "read", 1, agent_cmd_get_ext, "GET_MOUSE", "Get last mouse coordinates and window flag", "GET_MOUSE", "mouse_x/mouse_y/in_window + OK GET_MOUSE" },
+    { "GET_IDLE", 0, "read", 1, agent_cmd_get_ext, "GET_IDLE", "Get real user input/edit idle ms, focus & typing state", "GET_IDLE", "idle_ms/edit_idle_ms/focused/typing + OK GET_IDLE" },
+    { "GET_WIDGET_TREE", 0, "read", 1, agent_cmd_get_ext, "GET_WIDGET_TREE", "Dump UI widget rects and focus/popover state", "GET_WIDGET_TREE", "DATA_BEGIN..DATA_END + OK GET_WIDGET_TREE" },
+    { "GET_FRAME", 0, "read", 2, agent_cmd_get_ext, "GET_FRAME <png_path> [x y w h | editor | toolbar | status | tabs]", "Capture full or cropped UI frame as PNG", "GET_FRAME /tmp/ed.png editor", "OK GET_FRAME path=<p> w=<w> h=<h> bytes=<N>" },
+    { "READ", 0, "read", 1, agent_cmd_read, "READ [start_line [end_line]]", "Read full document or 1-based line range (alias: GET_TEXT)", "READ 1 50", "DATA_BEGIN..DATA_END + OK READ bytes=<N>" },
+    { "GET_TEXT", 0, "read", 1, agent_cmd_read, "GET_TEXT [start_line [end_line]]", "Read full document or 1-based line range (alias for READ)", "GET_TEXT", "DATA_BEGIN..DATA_END + OK GET_TEXT bytes=<N>" },
+    { "READ_BYTES", 0, "read", 1, agent_cmd_read, "READ_BYTES <off> <len>", "Read raw byte slice at offset", "READ_BYTES 0 256", "DATA_BEGIN..DATA_END + OK READ_BYTES offset=<O> bytes=<N>" },
+    { "FIND_ALL", 0, "read", 2, agent_cmd_read, "FIND_ALL <query> [case=0|1] [max=N]", "Find all occurrences of query in active tab", "FIND_ALL \"TODO\" case=1", "MATCH lines + OK FIND_ALL count=<N>" },
+    { "LIST_COMMANDS", 0, "read", 1, agent_cmd_read, "LIST_COMMANDS", "List all palette/shortcut commands", "LIST_COMMANDS", "CMD lines + OK LIST_COMMANDS count=<N>" },
+    /* edit */
+    { "CURSOR", 0, "edit", 1, agent_cmd_nav_edit, "CURSOR <off>", "Move cursor to byte offset (alias: PUT_CURSOR)", "CURSOR 0", "OK CURSOR <off>" },
+    { "PUT_CURSOR", 0, "edit", 1, agent_cmd_put_ext, "PUT_CURSOR <off>", "Move cursor to byte offset and scroll into view", "PUT_CURSOR 0", "OK PUT_CURSOR cursor=<off>" },
+    { "GOTO", 0, "edit", 1, agent_cmd_nav_edit, "GOTO <line> [col]", "Move cursor to 1-based line and column", "GOTO 10 1", "OK GOTO line=<L> col=<C> cursor=<O>" },
+    { "SELECT", 0, "edit", 1, agent_cmd_nav_edit, "SELECT <lo> <hi>", "Select byte range [lo, hi]", "SELECT 0 10", "OK SELECT lo=<lo> hi=<hi>" },
+    { "SELECT_ALL", 0, "edit", 1, agent_cmd_nav_edit, "SELECT_ALL", "Select entire document", "SELECT_ALL", "OK SELECT_ALL lo=0 hi=<N>" },
+    { "SELECT_LINE", 0, "edit", 1, agent_cmd_nav_edit, "SELECT_LINE", "Select current line", "SELECT_LINE", "OK SELECT_LINE lo=<lo> hi=<hi>" },
+    { "SELECT_LINES", 0, "edit", 1, agent_cmd_put_ext, "SELECT_LINES <start_line> <end_line>", "Select 1-based inclusive line range (before final newline)", "SELECT_LINES 23 26", "OK SELECT_LINES start=<S> end=<E> lo=<lo> hi=<hi>" },
+    { "SELECT_POS", 0, "edit", 1, agent_cmd_put_ext, "SELECT_POS <l0> <c0> <l1> <c1>", "Select between 1-based line/UTF-8 col positions", "SELECT_POS 1 1 2 5", "OK SELECT_POS lo=<lo> hi=<hi>" },
+    { "INSERT", 0, "edit", 2, agent_cmd_nav_edit, "INSERT <text>", "Insert text at cursor (replaces selection)", "INSERT \"hello\"", "OK INSERT bytes=<N> cursor=<C>" },
+    { "APPEND", 0, "edit", 2, agent_cmd_nav_edit, "APPEND <text>", "Append text to end of document", "APPEND \"\\nmore\"", "OK APPEND bytes=<N> cursor=<C>" },
+    { "PUT_TEXT", "SET_TEXT", "edit", 2, agent_cmd_nav_edit, "PUT_TEXT <text>", "Replace entire document text (alias: SET_TEXT)", "PUT_TEXT @5\\nhello", "OK PUT_TEXT bytes=<N> cursor=<C>" },
+    { "PUT_LINE", 0, "edit", NOTE_AGENT_ARG_THREE, agent_cmd_put_ext, "PUT_LINE <line_1based> <text>", "Replace contents of a single line", "PUT_LINE 1 \"# Title\"", "OK PUT_LINE line=<L> bytes=<N>" },
+    { "PUT_SELECTION", 0, "edit", 2, agent_cmd_put_ext, "PUT_SELECTION <text>", "Replace current selection with text", "PUT_SELECTION \"new\"", "OK PUT_SELECTION bytes=<N> cursor=<C>" },
+    { "PUT_BYTES", 0, "edit", NOTE_AGENT_ARG_FOUR, agent_cmd_put_ext, "PUT_BYTES <off> <del_len> <text>", "Replace byte span [off, off+del_len) with text", "PUT_BYTES 0 4 \"int \"", "OK PUT_BYTES off=<O> bytes=<N>" },
+    { "PUT_SCROLL", 0, "edit", 1, agent_cmd_put_ext, "PUT_SCROLL <line_1based> [scroll_x]", "Scroll viewport to top line and horizontal offset", "PUT_SCROLL 100 0", "OK PUT_SCROLL top_line=<L> scroll_x=<X>" },
+    { "DELETE", 0, "edit", 1, agent_cmd_nav_edit, "DELETE <off> <len>", "Delete len bytes starting at offset", "DELETE 0 5", "OK DELETE deleted=<N>" },
+    { "DELETE_SEL", 0, "edit", 1, agent_cmd_nav_edit, "DELETE_SEL", "Delete active selection", "DELETE_SEL", "OK DELETE_SEL deleted=<N>" },
+    { "FIND", 0, "edit", 2, agent_cmd_nav_edit, "FIND <q> [case=0|1] [prev=0|1]", "Find and select next or previous match", "FIND \"foo\" case=1", "OK FIND found=0|1 ..." },
+    { "REPLACE", 0, "edit", NOTE_AGENT_ARG_THREE, agent_cmd_nav_edit, "REPLACE <q> <r> [case=0|1]", "Replace current match", "REPLACE \"old\" \"new\"", "OK REPLACE replaced=0|1" },
+    { "REPLACE_ALL", 0, "edit", NOTE_AGENT_ARG_THREE, agent_cmd_nav_edit, "REPLACE_ALL <q> <r> [case=0|1]", "Replace all matches in document", "REPLACE_ALL \"old\" \"new\"", "OK REPLACE_ALL count=<N>" },
+    { "UNDO", 0, "edit", 1, agent_cmd_nav_edit, "UNDO", "Undo last edit or atomic patch group", "UNDO", "OK UNDO applied=0|1" },
+    { "REDO", 0, "edit", 1, agent_cmd_nav_edit, "REDO", "Redo last undone edit group", "REDO", "OK REDO applied=0|1" },
+    { "PATCH_BEGIN", 0, "edit", 1, agent_cmd_patch, "PATCH_BEGIN", "Start atomic multi-span patch transaction", "PATCH_BEGIN", "OK PATCH_BEGIN" },
+    { "SPAN", 0, "edit", NOTE_AGENT_ARG_FIVE, agent_cmd_patch, "SPAN <line> <col0> <col1> <payload>", "Queue 1-based line, 0-based byte col replacement", "SPAN 2 0 3 \"bar\"", "OK SPAN idx=<i> off0=<a0> off1=<a1>" },
+    { "SPAN_BYTES", 0, "edit", NOTE_AGENT_ARG_FOUR, agent_cmd_patch, "SPAN_BYTES <off0> <off1> <payload>", "Queue byte-range [off0, off1] replacement", "SPAN_BYTES 10 15 \"world\"", "OK SPAN_BYTES idx=<i> off0=<a0> off1=<a1>" },
+    { "PATCH_END", 0, "edit", 1, agent_cmd_patch, "PATCH_END", "Validate, apply all spans descending in 1 undo group", "PATCH_END", "OK PATCH spans=<N> gen=<G> bytes=<B>" },
+    { "TOGGLE_CHECKBOX", 0, "edit", 1, agent_cmd_nav_edit, "TOGGLE_CHECKBOX [line_1based]", "Toggle Markdown task checkbox on line", "TOGGLE_CHECKBOX 3", "OK TOGGLE_CHECKBOX line=<L> toggled=0|1" },
+    { "EMBED_IMAGE", 0, "edit", 2, agent_cmd_nav_edit, "EMBED_IMAGE <path>", "Insert Markdown image link at cursor", "EMBED_IMAGE img.png", "OK EMBED_IMAGE" },
+    /* overlays */
+    { "OVERLAY_ADD", "ADD_OVERLAY", "overlays", 1, agent_cmd_overlays, "OVERLAY_ADD <line> [col0 col1] [info|warn|err|hint] [\"<label>\"] [author=<name>]", "Add sticky diagnostic overlay/hint (alias: ADD_OVERLAY)", "OVERLAY_ADD 5 0 8 warn \"Check\" author=\"Helium\"", "OK OVERLAY_ADD idx=<i> count=<N>" },
+    { "OVERLAY_MARK_ALL", 0, "overlays", 2, agent_cmd_overlays, "OVERLAY_MARK_ALL <query> [case=0|1] [kind] [\"<label>\"] [author=<name>]", "Highlight all matches with sticky overlays", "OVERLAY_MARK_ALL \"TODO\" warn \"Fix\" author=\"Claude\"", "OK OVERLAY_MARK_ALL count=<N>" },
+    { "OVERLAY_REMOVE", 0, "overlays", 1, agent_cmd_overlays, "OVERLAY_REMOVE <idx | author=<name>>", "Remove one overlay by index or all overlays by author", "OVERLAY_REMOVE author=\"Helium\"", "OK OVERLAY_REMOVE [removed=<N>] count=<R>" },
+    { "OVERLAY_NEXT", 0, "overlays", 1, agent_cmd_overlays, "OVERLAY_NEXT", "Jump to next overlay", "OVERLAY_NEXT", "OK OVERLAY_NEXT cur=<i> count=<N>" },
+    { "OVERLAY_PREV", 0, "overlays", 1, agent_cmd_overlays, "OVERLAY_PREV", "Jump to previous overlay", "OVERLAY_PREV", "OK OVERLAY_PREV cur=<i> count=<N>" },
+    { "OVERLAY_GOTO", 0, "overlays", 1, agent_cmd_overlays, "OVERLAY_GOTO <idx>", "Jump to specific overlay index", "OVERLAY_GOTO 0", "OK OVERLAY_GOTO cur=<i> count=<N>" },
+    { "OVERLAY_CLEAR", 0, "overlays", 1, agent_cmd_overlays, "OVERLAY_CLEAR", "Clear all overlays", "OVERLAY_CLEAR", "OK OVERLAY_CLEAR" },
+    { "GET_OVERLAYS", 0, "overlays", 1, agent_cmd_get_ext, "GET_OVERLAYS", "List all active overlays", "GET_OVERLAYS", "OVERLAY lines + OK GET_OVERLAYS count=<N> cur=<i>" },
+    /* input */
+    { "INPUT_CLICK", 0, "input", 1, agent_cmd_input, "INPUT_CLICK <x> <y> [left|middle|right]", "Inject synthetic mouse press + next-frame release", "INPUT_CLICK 200 120 left", "OK INPUT_CLICK x=<x> y=<y> btn=<b>" },
+    { "INPUT_MOVE", 0, "input", 1, agent_cmd_input, "INPUT_MOVE <x> <y>", "Inject synthetic mouse hover position", "INPUT_MOVE 150 60", "OK INPUT_MOVE x=<x> y=<y>" },
+    { "INPUT_SCROLL", 0, "input", 1, agent_cmd_input, "INPUT_SCROLL <dx> <dy>", "Inject synthetic scroll wheel delta", "INPUT_SCROLL 0 -3", "OK INPUT_SCROLL dx=<dx> dy=<dy>" },
+    { "INPUT_KEY", 0, "input", 1, agent_cmd_input, "INPUT_KEY <key> [mods]", "Inject key event (mods: ctrl, shift, alt)", "INPUT_KEY S ctrl", "OK INPUT_KEY key=<k> mods=<m>" },
+    { "INPUT_TEXT", 0, "input", 2, agent_cmd_input, "INPUT_TEXT <payload>", "Inject UTF-8 text input into focused widget", "INPUT_TEXT \"hello\"", "OK INPUT_TEXT bytes=<N>" },
+    /* diff */
+    { "MARK", 0, "diff", 1, agent_cmd_diff_lines, "MARK", "Save document diff mark (up to 8 per tab, max 2 MiB)", "MARK", "OK MARK gen=<G> lines=<L> bytes=<B>" },
+    { "GET_DIFF", 0, "diff", 1, agent_cmd_diff_lines, "GET_DIFF [since_gen]", "Diff current document against mark (or instant 0 if gen matches)", "GET_DIFF", "OK DIFF from_gen=<g0> to_gen=<g1> changes=<K> + hunks" },
+    { "DIFF_TABS", 0, "diff", 1, agent_cmd_diff_mode, "DIFF_TABS <tabA> <tabB>", "Open Diff mode comparing two open tabs", "DIFF_TABS 0 1", "OK DIFF_TABS hunks=<H> added=<A> removed=<R> modified=<M>" },
+    { "DIFF_OPEN", 0, "diff", NOTE_AGENT_ARG_THREE, agent_cmd_diff_mode, "DIFF_OPEN <pathA> <pathB>", "Open Diff mode comparing two files on disk", "DIFF_OPEN a.txt b.txt", "OK DIFF_OPEN hunks=<H> added=<A> removed=<R> modified=<M>" },
+    { "DIFF_SAVED", 0, "diff", 1, agent_cmd_diff_mode, "DIFF_SAVED", "Compare target tab against its saved version on disk", "DIFF_SAVED", "OK DIFF_SAVED hunks=<H> added=<A> removed=<R> modified=<M>" },
+    { "DIFF_CLIPBOARD", 0, "diff", 1, agent_cmd_diff_mode, "DIFF_CLIPBOARD", "Compare target tab against current clipboard text", "DIFF_CLIPBOARD", "OK DIFF_CLIPBOARD hunks=<H> added=<A> removed=<R> modified=<M>" },
+    { "DIFF_CLOSE", 0, "diff", 1, agent_cmd_diff_mode, "DIFF_CLOSE", "Exit Diff / Compare mode", "DIFF_CLOSE", "OK DIFF_CLOSE" },
+    { "DIFF_NEXT", 0, "diff", 1, agent_cmd_diff_mode, "DIFF_NEXT", "Jump to next diff hunk", "DIFF_NEXT", "OK DIFF_NEXT hunk=<cur> count=<H>" },
+    { "DIFF_PREV", 0, "diff", 1, agent_cmd_diff_mode, "DIFF_PREV", "Jump to previous diff hunk", "DIFF_PREV", "OK DIFF_PREV hunk=<cur> count=<H>" },
+    { "DIFF_SET", 0, "diff", 1, agent_cmd_diff_mode, "DIFF_SET [unified=0|1] [ignore_ws=0|1] [changes_only=0|1]", "Configure Diff view options", "DIFF_SET unified=1 ignore_ws=1", "OK DIFF_SET unified=<U> ignore_ws=<W> changes_only=<C> hunks=<H>" },
+    { "DIFF_APPLY", 0, "diff", 1, agent_cmd_diff_mode, "DIFF_APPLY <hunk_idx> <ltr|rtl>", "Merge diff hunk left-to-right or right-to-left", "DIFF_APPLY 0 ltr", "OK DIFF_APPLY hunk=<i> dir=<d> hunks=<H>" },
+    { "GET_DIFF_VIEW", 0, "diff", 1, agent_cmd_diff_mode, "GET_DIFF_VIEW", "Inspect active Diff view state, options, stats and titles", "GET_DIFF_VIEW", "key=val lines + OK GET_DIFF_VIEW" },
+    /* checkpoint */
+    { "CHECKPOINT", 0, "checkpoint", 1, agent_cmd_ckpt, "CHECKPOINT [tab|app] [name]", "Save tab-level (or app) savepoint with doc, cursor, scroll & overlays", "CHECKPOINT before_edit", "OK CHECKPOINT id=<id> scope=tab tab=<i> gen=<G> bytes=<B> name=\"<n>\"" },
+    { "CHECKPOINT_APP", 0, "checkpoint", 1, agent_cmd_ckpt, "CHECKPOINT_APP [name]", "Save whole-app savepoint (all tabs, overlays, view settings)", "CHECKPOINT_APP workspace", "OK CHECKPOINT_APP id=<id> scope=app tabs=<N> active=<A> bytes=<B> name=\"<n>\"" },
+    { "RESTORE", 0, "checkpoint", 1, agent_cmd_ckpt, "RESTORE [name|id]", "Restore tab savepoint (undoable) or app savepoint if matched", "RESTORE before_edit", "OK RESTORE id=<id> scope=tab tab=<i> bytes=<B>" },
+    { "RESTORE_APP", 0, "checkpoint", 1, agent_cmd_ckpt, "RESTORE_APP [name|id]", "Restore whole-app savepoint (tabs, docs, overlays, view settings)", "RESTORE_APP workspace", "OK RESTORE_APP id=<id> tabs=<N> active=<A>" },
+    { "CHECKPOINTS", "GET_CHECKPOINTS", "checkpoint", 1, agent_cmd_ckpt, "CHECKPOINTS", "List saved tab and app checkpoints (alias: GET_CHECKPOINTS)", "CHECKPOINTS", "CKPT lines + OK CHECKPOINTS count=<N>" },
+    { "CHECKPOINT_DROP", "DROP_CHECKPOINT", "checkpoint", 1, agent_cmd_ckpt, "CHECKPOINT_DROP <name|id|all>", "Delete matching checkpoint or all (alias: DROP_CHECKPOINT)", "CHECKPOINT_DROP all", "OK CHECKPOINT_DROP dropped=<N> remaining=<R>" },
+    /* settings */
+    { "SET", "PUT_SETTING", "settings", NOTE_AGENT_ARG_THREE, agent_cmd_app, "SET <key> <val>", "Change setting (alias: PUT_SETTING)", "SET theme light", "OK SET <key>" },
+    { "CMD", 0, "settings", 2, agent_cmd_app, "CMD <id|label>", "Execute built-in command by id or label", "CMD \"Toggle Word Wrap\"", "OK CMD id=<id>" },
+    { "HELP", 0, "settings", 1, agent_cmd_help, "HELP [category|command]", "Show progressive command help", "HELP edit", "help text + OK HELP" },
+    { "QUIT", 0, "settings", 1, agent_cmd_app, "QUIT", "Request NoteDesk exit", "QUIT", "OK QUIT" },
+};
+
+static const AgentCmdSpec *agent_cmd_table(isize *out_count) {
+    if (out_count) *out_count = countof(kAgentCmds);
+    return kAgentCmds;
+}
+
+static const AgentCmdSpec *agent_find_cmd_spec(Str name) {
+    for (isize i = 0; i < countof(kAgentCmds); ++i) {
+        if (agent_is(name, kAgentCmds[i].name) ||
+            (kAgentCmds[i].alias && agent_is(name, kAgentCmds[i].alias))) {
+            return &kAgentCmds[i];
+        }
+    }
+    return 0;
+}
+
+static inline Str note_agent_usage_text(void) {
+    static char s_buf[NOTE_AGENT_USAGE_CAP];
+    static isize s_len = 0;
+    if (s_len > 0) return str_make(s_buf, s_len);
+    static const struct { const char *cat; const char *hdr; } kSec[] = {
+        { "files", "FILES & TABS" }, { "read", "INSPECTION (GET_* & READ)" },
+        { "edit", "NAVIGATION, EDITING & PATCH" }, { "diff", "COMPARE / DIFF MODE" },
+        { "checkpoint", "SAVEPOINTS / CHECKPOINTS" }, { "input", "SYNTHETIC INPUT" },
+        { "overlays", "LIVE OVERLAYS" }, { "settings", "SETTINGS & COMMANDS" },
+    };
+    StrBuf sb = sb_from_buf(s_buf, (isize)sizeof(s_buf));
+    sb_cstr(&sb,
+            "NoteDesk — Pure C11 Native Notepad & Agent-Controllable Editor\n\n"
+            "USAGE:\n  notedesk [options] [file ...]\n\n"
+            "CLI FLAGS:\n"
+            "  -h, --help, --usage        Print this CLI and Agent Protocol reference and exit\n"
+            "  --ctl[=<endpoint>] [cmd]   Send IPC command(s) to live NoteDesk and exit (no GUI;\n"
+            "                             optional --endpoint <path>; @- substitutes raw stdin)\n"
+            "  --agent                    Headless stdin/stdout agent control loop (no GUI)\n"
+            "  --agent-ipc[=<endpoint>]   Force-enable or override live IPC endpoint (enabled by default;\n"
+            "                             toggle in Settings or config.ini agent_ipc = 0|1)\n"
+            "  --no-agent-ipc             Disable the live IPC agent server for this session\n"
+            "  --diff <fileA> <fileB>     Launch directly in side-by-side Diff / Compare mode\n"
+            "  --bench-startup[=<path>]   Measure TTU startup timings and exit\n"
+            "  --prof=<path>              Write Spall profiling trace\n\n"
+            "AGENT PROTOCOL FRAMING:\n"
+            "  - Commands separated by ';' or '\\n', END-terminated; use 'HELP [topic]' for details.\n"
+            "  - \"...\" escapes \\n/\\r/\\t/\\\"/\\\\; '...' ('' -> ') and r\"...\" disable backslash escaping.\n"
+            "  - Raw/binary literal: @<bytes>\\n<exact bytes> (zero escaping, up to 16 MB; --ctl accepts @-).\n"
+            "  - Target any tab: prefix 'WITH_TAB <idx> <cmd...>' or pass 'tab=<idx>'.\n"
+            "  - Read-outs: DATA_BEGIN <bytes>\\n<payload>\\nDATA_END\\n; status: OK/ERR <CMD> ...\n");
+    for (isize si = 0; si < countof(kSec); ++si) {
+        sb_fmt(&sb, "\n%s:\n", kSec[si].hdr);
+        for (isize i = 0; i < countof(kAgentCmds); ++i) {
+            if (!cstr_eq(kAgentCmds[i].cat, kSec[si].cat)) continue;
+            if (kAgentCmds[i].alias) sb_fmt(&sb, "  %s (alias: %s)\n", kAgentCmds[i].syntax, kAgentCmds[i].alias);
+            else sb_fmt(&sb, "  %s\n", kAgentCmds[i].syntax);
+        }
+    }
+    sb_cstr(&sb,
+            "\nSET KEYS:\n"
+            "  theme, editor_font, code_font, font_size, word_wrap, line_numbers, whitespace,\n"
+            "  syntax, auto_indent, use_spaces, tab_width, scroll_smooth, wide_margin,\n"
+            "  md_wysiwyg, lang, restore_session, agent_ipc, zoom\n\n"
+            "EXAMPLES:\n"
+            "  notedesk --ctl \"GET_STATE\"\n"
+            "  printf 'raw; text\\n' | notedesk --ctl \"PUT_TEXT @-\"\n"
+            "  notedesk --ctl \"GET_FRAME /tmp/ed.png editor\"\n"
+            "  printf 'OPEN notes.md; MARK; PUT_LINE 1 \"# New\"; GET_DIFF; END\\n' | notedesk --agent\n");
+    s_len = sb.len;
+    return str_make(s_buf, s_len);
 }

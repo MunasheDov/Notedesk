@@ -15,6 +15,10 @@ enum {
     POP_HDR_CLOSE_HEX   = 0xE81123u,
     POP_HDR_CLOSE_DN    = 0xC4101Eu,
     POP_HDR_CLOSE_FG    = 0xFFFFFFu,
+    POP_NAV_NONE        = 0,
+    POP_NAV_MOVED       = 1,
+    POP_NAV_COMMIT      = 2,
+    POP_NAV_ESCAPE      = 3,
 };
 
 static const f32 POP_HDR_H_DP        = 28.0f;
@@ -30,12 +34,14 @@ static i32 note_pop_hdr_height(f32 z) {
     return ui_sc(z, POP_HDR_H_DP, POP_HDR_MIN_H);
 }
 
-static void note_pop_step_scroll(NoteUi *ui, Rect list_r, f32 tot_h, ScrollState *sc) {
+static void note_pop_step_scroll_ex(NoteUi *ui, Rect hit_r, f32 tot_h, f32 view_h,
+                                    f32 wheel_dp, b32 allow_wheel, ScrollState *sc) {
     NoteApp *app = ui->app;
     const OS_Input *inp = ui->f.inp;
-    f32 max_s = f32_max(0.0f, tot_h - (f32)list_r.h);
-    if (ui_region_contains(list_r, inp->mouse_x, inp->mouse_y) && f32_abs(inp->scroll_y) > POP_EPS_TINY) {
-        f32 step = inp->scroll_y * POP_WHEEL_STEP_DP * ui->f.scale * note_effective_scroll_speed(app);
+    f32 max_s = f32_max(0.0f, tot_h - view_h);
+    if (allow_wheel && ui_region_contains(hit_r, inp->mouse_x, inp->mouse_y) &&
+        f32_abs(inp->scroll_y) > POP_EPS_TINY) {
+        f32 step = inp->scroll_y * wheel_dp * ui->f.scale * note_effective_scroll_speed(app);
         f32 next_t = f32_clamp(0.0f, sc->target_y + step, max_s);
         if (next_t == sc->target_y &&
             ((next_t <= 0.0f && step < 0.0f) || (next_t >= max_s && step > 0.0f))) {
@@ -46,6 +52,10 @@ static void note_pop_step_scroll(NoteUi *ui, Rect list_r, f32 tot_h, ScrollState
     if (smooth_scroll_step(sc, max_s, ui->f.dt, app->scroll_smooth)) {
         app->animating = 1;
     }
+}
+
+static void note_pop_step_scroll(NoteUi *ui, Rect list_r, f32 tot_h, ScrollState *sc) {
+    note_pop_step_scroll_ex(ui, list_r, tot_h, (f32)list_r.h, POP_WHEEL_STEP_DP, 1, sc);
 }
 
 static i32 note_pop_step_kbd_idx(i32 cur, i32 delta, i32 count) {
@@ -75,6 +85,80 @@ static b32 note_pop_split_sb(Rect *inner, f32 tot_h, i32 sb_w, Rect *out_sb) {
     *out_sb = rect_cut_right(inner, sb_w);
     (void)rect_cut_right(inner, 2);
     return 1;
+}
+
+static b32 note_pop_begin_scroll_list(NoteUi *ui, const UiFrame *puf, Rect *io_inner, f32 tot_h,
+                                      i32 sb_w, b32 pop_allow_click, ScrollState *sc,
+                                      Rect *out_sb, b32 *out_need_sb, UiFrame *out_list_f) {
+    *out_need_sb = note_pop_split_sb(io_inner, tot_h, sb_w, out_sb);
+    if (io_inner->w < 1 || io_inner->h < 1) return 0;
+    note_pop_step_scroll(ui, *io_inner, tot_h, sc);
+    *out_list_f = *puf;
+    out_list_f->allow_input = pop_allow_click &&
+                              ui_region_contains(*io_inner, ui->f.inp->mouse_x, ui->f.inp->mouse_y);
+    return 1;
+}
+
+typedef struct {
+    b32 focused_click;
+    b32 cleared;
+} NotePopSearchRes;
+
+static NotePopSearchRes note_pop_draw_search_box(NoteUi *ui, UiFrame *puf, ChromeAnchors *ca,
+                                                 Rect search_r, TextBox *tb, Str placeholder,
+                                                 NoteFocusKind focus_kind, b32 is_focused,
+                                                 i32 clear_gap, b32 flat_clear,
+                                                 ScrollState *reset_scroll) {
+    NotePopSearchRes res = {0};
+    NoteApp *app = ui->app;
+    Rect clr_r = {0};
+    if (tb->len > 0 && search_r.w > search_r.h * 2) {
+        clr_r = rect_cut_right(&search_r, search_r.h);
+        if (clear_gap > 0) (void)rect_cut_right(&search_r, clear_gap);
+    }
+    if (ui_textbox(puf, search_r, tb, placeholder, is_focused)) {
+        app->focus = focus_kind;
+        if (ca) ca->textbox_clicked = 1;
+        *ui->f.needs_redraw = 1;
+        res.focused_click = 1;
+    }
+    if (clr_r.w > 0 && ui_icon_button(puf, clr_r, DRAW_ICON_CLOSE, 1, 0, 0, flat_clear).clicked) {
+        textbox_clear(tb);
+        if (reset_scroll) mem_zero(reset_scroll, sizeof(*reset_scroll));
+        app->focus = focus_kind;
+        if (ca) ca->textbox_clicked = 1;
+        *ui->f.needs_redraw = 1;
+        res.cleared = 1;
+    }
+    return res;
+}
+
+static i32 note_pop_list_nav_key(NoteApp *app, OS_Key k, i32 count, ScrollState *sc,
+                                 i32 row_h, i32 view_h, b32 handle_esc, b32 *out_redraw) {
+    if (handle_esc && k == OS_KEY_ESCAPE) {
+        if (out_redraw) *out_redraw = 1;
+        return POP_NAV_ESCAPE;
+    }
+    if (k == OS_KEY_UP || k == OS_KEY_DOWN) {
+        if (count > 0) {
+            app->pop_kbd_idx = note_pop_step_kbd_idx(app->pop_kbd_idx,
+                                                     (k == OS_KEY_DOWN) ? 1 : -1, count);
+            if (sc && row_h > 0 && view_h > 0) {
+                note_pop_scroll_to_idx(sc, app->pop_kbd_idx, count,
+                                       row_h, view_h, app->scroll_smooth);
+            }
+            if (out_redraw) *out_redraw = 1;
+        }
+        return POP_NAV_MOVED;
+    }
+    if (k == OS_KEY_RETURN) return POP_NAV_COMMIT;
+    return POP_NAV_NONE;
+}
+
+static void note_pop_draw_divider(SwCanvas *c, const ThemePalette *th, Rect *inner) {
+    Rect div_r = rect_cut_top(inner, CPOP_DIV_H);
+    draw_rect_fill(c, rect_make(div_r.x + CPOP_DIV_PAD, div_r.y + CPOP_DIV_PAD,
+                                i32_max(0, div_r.w - CPOP_DIV_PAD * 2), 1), th->bar_border);
 }
 
 static Rect note_pop_hdr_begin(SwCanvas *c, const ThemePalette *th, Rect pop_rect,
@@ -164,6 +248,7 @@ static void note_pop_fast_paint_capture(NoteApp *app, const OS_Input *inp, const
     pfp->focused          = inp->focused;
     pfp->had_status_msg   = app->status_msg[0] ? 1 : 0;
     pfp->updater_stage    = app->updater.stage;
+    pfp->had_save_toast   = app->save_toast.active ? 1 : 0;
     pfp->pop_rect         = pop_rect;
 }
 
@@ -185,6 +270,7 @@ static b32 note_pop_fast_paint_eligible(const NoteApp *app, const OS_Input *inp,
     if (app->theme_id != pfp->theme_id || app->dpi_scale != pfp->dpi_scale ||
         app->zoom != pfp->zoom || app->font_render_mode != pfp->font_render_mode) return 0;
     if (inp->focused != pfp->focused || app->updater.stage != pfp->updater_stage) return 0;
+    if (app->save_toast.active || pfp->had_save_toast != (app->save_toast.active ? 1 : 0)) return 0;
     if (app->status_msg[0] || pfp->had_status_msg || app->hover_tooltip.visible_now) return 0;
     if (inp->key_count > 0 || inp->text_len > 0) return 0;
     for (i32 i = 0; i < OS_MBTN_COUNT; ++i) {

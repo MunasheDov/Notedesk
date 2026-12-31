@@ -71,6 +71,7 @@ enum {
     OVL_AUTHOR_GAP_MIN     = 2,
     OVL_AUTHOR_BG_A        = 20,
     OVL_AUTHOR_SEP_A       = 56,
+    OVL_ELLIPSIZE_EXTRA    = 8,
 };
 
 typedef struct {
@@ -258,6 +259,7 @@ void note_overlays_doc_edit_cb(void *ctx, const NoteDoc *doc, i64 off, i64 del_l
         NoteOverlay *ov = &app->overlays[i];
         i32 ov_ti = (ov->tab_idx >= 0) ? ov->tab_idx : app->active_tab;
         if (ov_ti != tab_idx || !ov->anchored) continue;
+        if (ov->end_off < off) continue;
 
         b32 swallowed = (del_len > 0 && off <= ov->start_off && del_end >= ov->end_off &&
                          (ov->end_off > ov->start_off || off < ov->start_off || del_end > ov->end_off));
@@ -390,19 +392,10 @@ b32 note_overlays_step(NoteApp *app, i32 delta) {
 }
 
 static Str ovl_fit_label_style(Arena *a, OS_FontStyle style, i32 px, Str s, i32 max_w) {
-    if (s.len <= 0 || max_w <= 0) return STR_EMPTY;
-    if (os_text_width(style, px, s) <= max_w) return s;
-    i32 ell_w = os_text_width(style, px, STR("..."));
-    if (ell_w >= max_w) return STR_EMPTY;
-    isize keep = 0;
-    for (isize i = 0; i < s.len;) {
-        isize nxt = i + 1;
-        while (nxt < s.len && (s.data[nxt] & UTF8_CONT_MASK) == UTF8_CONT_TAG) nxt++;
-        if (os_text_width(style, px, str_slice(s, 0, nxt)) + ell_w > max_w) break;
-        keep = nxt;
-        i = nxt;
-    }
-    return (keep > 0) ? str_fmt(a, "%.*s...", (i32)keep, s.cdata) : STR_EMPTY;
+    if (!a || s.len <= 0 || max_w <= 0) return STR_EMPTY;
+    isize cap = s.len + OVL_ELLIPSIZE_EXTRA;
+    char *buf = arena_push_raw(a, char, (usize)cap);
+    return ui_ellipsize_text(s, style, px, max_w, buf, cap);
 }
 
 static Str ovl_fit_label(Arena *a, i32 px, Str s, i32 max_w) {
@@ -414,6 +407,8 @@ static i32 ovl_wrap_label_ex(Arena *a, i32 px, Str s, i32 first_w, i32 rest_w,
     if (out_truncated) *out_truncated = 0;
     if (s.len <= 0 || first_w <= 0 || rest_w <= 0 || max_lines <= 0) return 0;
 
+    const OS_FontPage *pg = os_font_page(OS_FONT_REGULAR, px);
+    i32 tab_w = ui_font_tab_w_26_6(pg, OS_FONT_REGULAR, px);
     i32 count = 0;
     isize pos = 0;
     while (pos < s.len && count < max_lines) {
@@ -421,34 +416,43 @@ static i32 ovl_wrap_label_ex(Arena *a, i32 px, Str s, i32 first_w, i32 rest_w,
         if (pos >= s.len) break;
 
         i32 lim_w = (count == 0) ? first_w : rest_w;
-        Str rem = str_slice(s, pos, s.len);
-        if (os_text_width(OS_FONT_REGULAR, px, rem) <= lim_w) {
-            out_lines[count++] = rem;
-            pos = s.len;
-            break;
-        }
         if (count == max_lines - 1) {
+            Str rem = str_slice(s, pos, s.len);
             Str fitted = ovl_fit_label(a, px, rem, lim_w);
             if (fitted.len > 0) out_lines[count++] = fitted;
-            if (out_truncated) *out_truncated = 1;
+            if (out_truncated && (fitted.len != rem.len || !str_eq(fitted, rem))) {
+                *out_truncated = 1;
+            }
             break;
         }
 
+        const u8 *p = s.data + pos;
+        const u8 *end = s.data + s.len;
+        i32 w_26_6 = 0;
+        u32 prev_cp = 0u;
         isize last_ws = IDX_NONE;
         isize fit_end = pos;
-        for (isize cur = pos; cur < s.len;) {
-            isize nxt = cur + 1;
-            while (nxt < s.len && (s.data[nxt] & UTF8_CONT_MASK) == UTF8_CONT_TAG) nxt++;
-            if (os_text_width(OS_FONT_REGULAR, px, str_slice(s, pos, nxt)) > lim_w) break;
-            fit_end = nxt;
-            if (s.data[cur] == ' ' || s.data[cur] == '\t') {
-                last_ws = cur;
+        b32 all_fit = 1;
+        while (p < end) {
+            isize cur = (isize)(p - s.data);
+            u32 cp = utf8_next(&p, end);
+            w_26_6 += ui_advance_cp_26_6(pg, OS_FONT_REGULAR, px, prev_cp, cp, tab_w);
+            prev_cp = (cp == '\n' || cp == '\r' || cp == '\t') ? 0u : cp;
+            if (((w_26_6 + OS_FONT_ADV_HALF) >> OS_FONT_ADV_SHIFT) > lim_w) {
+                all_fit = 0;
+                break;
             }
-            cur = nxt;
+            fit_end = (isize)(p - s.data);
+            if (cp == ' ' || cp == '\t') last_ws = cur;
+        }
+        if (all_fit) {
+            out_lines[count++] = str_slice(s, pos, s.len);
+            break;
         }
         if (fit_end <= pos) {
-            fit_end = pos + 1;
-            while (fit_end < s.len && (s.data[fit_end] & UTF8_CONT_MASK) == UTF8_CONT_TAG) fit_end++;
+            const u8 *p1 = s.data + pos;
+            (void)utf8_next(&p1, end);
+            fit_end = (isize)(p1 - s.data);
         }
 
         isize line_end = (last_ws > pos) ? last_ws : fit_end;

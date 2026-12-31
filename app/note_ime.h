@@ -60,23 +60,27 @@ static inline b32 note_ime_has_text_focus(const NoteApp *app, const OS_Input *in
     return (app->focus == FOCUS_EDITOR) ? 1 : 0;
 }
 
-static inline void note_ime_draw_and_spot(const NoteApp *app, SwCanvas *c, const ThemePalette *th,
+static inline void note_ime_draw_and_spot(NoteApp *app, SwCanvas *c, const ThemePalette *th,
                                           const OS_Input *inp, OS_FontStyle font, i32 fpx,
                                           i32 cx, i32 y, i32 lh, Rect clip_r, i32 caret_w, Color bg) {
+    i32 spot_x = cx;
+    i32 spot_w = caret_w;
     if (inp && inp->ime_active && inp->ime_len > 0) {
         UiImeStyle ist = { bg, th->bar_border, th->text, th->muted_text, th->accent_bg, th->caret, caret_w };
         i32 pre_w = 0;
         Rect box = ui_draw_ime_preedit(c, font, fpx, cx, y, lh, clip_r, inp, &ist, &pre_w);
-        os_window_set_ime_spot(box.x, y, i32_max(caret_w, pre_w), lh);
-    } else {
-        if (app->caret_visible) {
-            draw_rect_fill(c, rect_make(cx, y + 1, caret_w, i32_max(UI_IME_CARET_MIN_H, lh - 2)), th->caret);
-        }
-        os_window_set_ime_spot(cx, y, caret_w, lh);
+        spot_x = box.x;
+        spot_w = i32_max(caret_w, pre_w);
+    } else if (app->caret_visible) {
+        draw_rect_fill(c, rect_make(cx, y + 1, caret_w, i32_max(UI_IME_CARET_MIN_H, lh - 2)), th->caret);
     }
+    os_window_set_ime_spot(spot_x, y, spot_w, lh);
+    app->caret_anchor_rect = rect_make(spot_x, y, i32_max(2, spot_w), lh);
+    app->caret_anchor_tab = app->active_tab;
+    app->caret_anchor_valid = 1;
 }
 
-static inline void note_ime_draw_editor_caret(const NoteApp *app, const NoteTab *tab,
+static inline void note_ime_draw_editor_caret(NoteApp *app, const NoteTab *tab,
                                               SwCanvas *c, const ThemePalette *th,
                                               const OS_Input *inp, Str lstr,
                                               i64 line_doc_start, i32 seg_start, i32 seg_end,

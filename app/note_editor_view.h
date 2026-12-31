@@ -452,6 +452,7 @@ static i32 editor_collect_vis_rows(NoteApp *app, const NoteTab *tab, const Edito
 static void draw_editor_viewport(NoteUi *ui, NoteTab *tab, Rect er) {
     PROF_BEGIN("note_editor_viewport");
     NoteApp *app = ui->app;
+    app->caret_anchor_valid = 0;
     if (app->distraction_free) {
         app->anchors.tabs_rect = rect_make(0, 0, 0, 0);
         app->anchors.toolbar_rect = rect_make(0, 0, 0, 0);
@@ -701,6 +702,7 @@ static void draw_editor_viewport(NoteUi *ui, NoteTab *tab, Rect er) {
             i64 r_off = editor_hit_doc_offset(rows, row_lines, row_count, inp->mouse_x,
                                               inp->mouse_y, &hit_ctx, 0);
             doc_move_cursor(&tab->doc, r_off, 0);
+            note_undo_break_coalesce(&tab->doc);
             tab->preferred_x_px = IDX_NONE;
         }
         note_app_open_context_menu(app, CTX_EDITOR, inp->mouse_x, inp->mouse_y, app->active_tab);
@@ -709,6 +711,7 @@ static void draw_editor_viewport(NoteUi *ui, NoteTab *tab, Rect er) {
 
     if (hot && !md_consumed && !in_right_m && inp->btn_pressed[OS_MBTN_LEFT] && row_count > 0) {
         if (inp->ime_active) os_window_ime_commit();
+        note_undo_break_coalesce(&tab->doc);
         b32 had_pop = (app->popover != POP_NONE);
         note_app_close_popover(app, 1);
         app->focus = FOCUS_EDITOR;
@@ -819,7 +822,7 @@ static void draw_editor_viewport(NoteUi *ui, NoteTab *tab, Rect er) {
     }
 
     Str find_q = app->find_open ? textbox_str(&app->find_box) : STR_EMPTY;
-    app->has_bracket_match = !tab->doc.is_binary && note_find_matching_bracket(&tab->doc, tab->doc.cursor, &app->bracket_a_off, &app->bracket_b_off);
+    app->has_bracket_match = note_tab_matching_bracket(tab, &app->bracket_a_off, &app->bracket_b_off);
 
     i32 caret_w = ui_sc(dpi, (f32)NE_CARET_W_MIN, NE_CARET_W_MIN);
     i32 text_dy = (lh - fm.line_height) / 2;
@@ -950,7 +953,7 @@ static void draw_editor_viewport(NoteUi *ui, NoteTab *tab, Rect er) {
             if (tufte_mode) {
                 ovl_collect_margin_items(app, vr->line_idx, vr->y, lh,
                                          m_items, &m_count, app->overlay_count);
-            } else {
+            } else if (app->overlay_count > 0 && vr->is_last_subrow) {
                 i32 raw_end_x = base_x + note_measure_span_px(lstr, vr->seg_start, vr->seg_end, 0,
                                                               OS_FONT_MONO, fpx, eff_tab_w);
                 editor_draw_row_overlays(ui, vr->line_idx, vr->y, lh,

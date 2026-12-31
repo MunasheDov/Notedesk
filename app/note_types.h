@@ -369,8 +369,35 @@ typedef struct {
     void           *diff_snaps;
     NoteTableState *table;
     void           *md_tbl_edit;
+    void           *md_tbl_cache;
+    void           *md_fence_cache;
     void           *syn_cache;
+    i64             last_scroll_top_line;
+    i32             last_scroll_top_sub;
+    i32             last_scroll_px_int;
+    u64             sel_stat_gen;
+    i64             sel_stat_lo;
+    i64             sel_stat_hi;
+    char            sel_stat_buf[NOTE_STATUS_CAP];
+    u64             brk_cache_gen;
+    i64             brk_cache_cur;
+    i64             brk_cache_a;
+    i64             brk_cache_b;
+    b32             brk_cache_has;
 } NoteTab;
+
+typedef struct {
+    b32  active;
+    i32  tab_idx;
+    i32  anchor_x;
+    i32  anchor_y;
+    i32  anchor_h;
+    f64  start_sec;
+    f64  fade_sec;
+    f64  until_sec;
+    u64  edit_gen;
+    char text[NOTE_TITLE_CAP];
+} NoteSaveToast;
 
 typedef u8 NoteAutoScrollMode;
 enum {
@@ -441,6 +468,7 @@ typedef struct {
     b32               focused;
     b32               had_status_msg;
     UpdaterStage      updater_stage;
+    b32               had_save_toast;
     Rect              pop_rect;
 } NotePopFastPaint;
 
@@ -465,6 +493,7 @@ typedef struct {
     i32             mouse_x;
     i32             mouse_y;
     b32             had_status_msg;
+    b32             had_save_toast;
     b32             had_sel;
     b32             doc_dirty;
     b32             scratch_has_file;
@@ -633,6 +662,7 @@ typedef struct {
     b32             goto_open;
     b32             find_case_sensitive;
     b32             find_whole_word;
+    b32             find_regex;
     TextBox         find_box;
     TextBox         replace_box;
     TextBox         goto_box;
@@ -663,6 +693,7 @@ typedef struct {
     b32             updater_source_open;
 
     /* Markdown image cache, Link meta cache, Per-file overrides, Keybindings, Agent overlays & IPC */
+    ImgScaleCache       *img_scale_cache;
     void                *md_img_cache;
     void                *link_meta_cache;
     NoteFilePref        *file_prefs;
@@ -719,6 +750,10 @@ typedef struct {
     f64             deferred_probe_at_sec;
     f64             undo_prune_at_sec;
     HoverTooltip        hover_tooltip;
+    NoteSaveToast       save_toast;
+    Rect                caret_anchor_rect;
+    i32                 caret_anchor_tab;
+    b32                 caret_anchor_valid;
     NoteAutoScrollState autoscroll;
     ChromeAnchors       anchors;
     b32             undo_pruned;

@@ -39,6 +39,7 @@ static void note_live_resize_cb(void *ctx) {
                       .refresh_hz = (rc->refresh_hz > 1.0f) ? rc->refresh_hz : OS_HZ_DEFAULT };
     SwCanvas canvas = {0};
     canvas_init(&canvas, px, rw, rh);
+    canvas.img_cache = app->img_scale_cache;
     b32 prev_skip = app->skip_bg_in_render;
     app->skip_bg_in_render = 1;
     (void)note_app_update_and_render(app, &rinp, &canvas, os_now_sec());
@@ -139,11 +140,20 @@ static f64 note_next_timer_deadline(const NoteApp *app, b32 focused, f64 now) {
     if (!app->deferred_probe_done && app->deferred_probe_at_sec > 0.0) note_min_deadline(&next_t, app->deferred_probe_at_sec);
     if (app->update_auto_check && !app->update_auto_checked && app->update_auto_check_at > 0.0) note_min_deadline(&next_t, app->update_auto_check_at);
     if (app->status_msg[0] && app->status_until_sec > 0.0) note_min_deadline(&next_t, app->status_until_sec);
+    if (app->save_toast.active) {
+        if (app->save_toast.fade_sec > 0.0 && now < app->save_toast.fade_sec) {
+            note_min_deadline(&next_t, app->save_toast.fade_sec);
+        } else if (app->save_toast.until_sec > 0.0) {
+            note_min_deadline(&next_t, app->save_toast.until_sec);
+        }
+    }
     if (app->hover_tooltip.active && !app->hover_tooltip.visible_now && app->hover_tooltip.hover_since_sec > 0.0) note_min_deadline(&next_t, app->hover_tooltip.hover_since_sec + NOTE_TIP_DELAY_SEC);
     note_min_deadline(&next_t, note_tab_hover_due_sec(app));
     note_min_deadline(&next_t, note_recent_hover_due_sec(app));
     if (app->font_preview_due_sec > 0.0) note_min_deadline(&next_t, app->font_preview_due_sec);
-    if (app->agent_ipc_active && os_ipc_wait_fd(&app->agent_ipc) < 0) note_min_deadline(&next_t, now + NOTE_AGENT_IPC_POLL_SEC);
+    if (app->agent_ipc_active && os_ipc_wait_fd(&app->agent_ipc) < 0 && !os_ipc_wait_handle(&app->agent_ipc)) {
+        note_min_deadline(&next_t, now + NOTE_AGENT_IPC_POLL_SEC);
+    }
     if (focused && app->focus == FOCUS_EDITOR && app->tw.caret_blink_sec > 0.0) {
         f64 p = app->tw.caret_blink_sec;
         f64 el = (now >= app->caret_blink_epoch) ? (now - app->caret_blink_epoch) : 0.0;
@@ -228,34 +238,28 @@ static void note_poll_agent_ipc(NoteApp *app, f64 now, b32 *out_dirty) {
     if (quit) os_window_request_quit();
 }
 
+isize note_scratch_collect_keep_paths(const NoteApp *app, const char **out_keep, isize cap);
+
+static void note_queue_prune_scratches(const NoteApp *app) {
+    if (!app || !app->scratch_dir[0]) return;
+    ArenaTemp scratch = scratch_begin(0, 0);
+    isize cap = (isize)NOTE_MAX_TABS + (isize)NOTE_MAX_RECENT;
+    const char **keep = arena_push(scratch.arena, const char *, cap);
+    isize cnt = note_scratch_collect_keep_paths(app, keep, cap);
+    note_jobs_prune_scratches_async(app->scratch_dir, keep, cnt);
+    scratch_end(scratch);
+}
+
 static void note_tick_flush_periodic(NoteApp *app, f64 now) {
-    u32 deferred = 0u;
-    for (i32 i = 0; app->tabs && i < app->tab_count; ++i) {
-        NoteTab *t = &app->tabs[i];
-        if (!t->doc.undo_dirty) continue;
-        if (t->doc.undo_dirty_since <= 0.0) t->doc.undo_dirty_since = now;
-        if (now - t->doc.undo_dirty_since < app->tw.undo_flush_sec) continue;
-        b32 by_path = (!t->is_scratch || t->scratch_has_file) && t->path[0];
-        note_undo_make_cache_path(app->cache_dir, by_path ? t->path : 0, by_path ? 0 : t->scratch_id,
-                                  t->undo_cache_path, (isize)sizeof(t->undo_cache_path));
-        if (!t->undo_cache_path[0] || note_jobs_save_undo_async(&t->doc, t->undo_cache_path)) {
-            t->doc.undo_dirty = 0;
-            t->doc.undo_dirty_since = 0.0;
-        } else {
-            t->doc.undo_dirty = 0;
-            deferred |= (1u << (u32)i);
-        }
-    }
     note_app_flush_scratches_and_undo(app, now, 0);
-    for (i32 i = 0; deferred && app->tabs && i < app->tab_count; ++i) {
-        if (deferred & (1u << (u32)i)) app->tabs[i].doc.undo_dirty = 1;
-    }
 }
 
 static void note_tick_background(NoteApp *app, f64 now, b32 *out_dirty) {
     PROF_BEGIN("note_bg_tick");
     app->last_time_sec = now;
     note_poll_agent_ipc(app, now, out_dirty);
+    note_md_img_poll_async(app);
+    if (app->immediate_redraw) *out_dirty = 1;
     if (note_updater_poll(&app->updater)) *out_dirty = 1;
     note_upd_maybe_auto_check(app, now);
 
@@ -301,7 +305,7 @@ static void note_tick_background(NoteApp *app, f64 now, b32 *out_dirty) {
         app->undo_pruned = 1;
         app->undo_prune_at_sec = 0.0;
         if (app->cache_dir[0]) note_jobs_prune_undo_async(app->cache_dir);
-        if (!app->is_secondary_instance) note_app_prune_orphan_scratches(app);
+        if (!app->is_secondary_instance) note_queue_prune_scratches(app);
     }
     if (app->config_save_state == CFG_SAVE_IMMEDIATE ||
         (app->config_save_state == CFG_SAVE_DEBOUNCED &&
@@ -397,6 +401,7 @@ static void note_sync_agent_ipc(NoteApp *app, const NoteCliOpts *opts,
                 os_ipc_abort_client(&app->agent_ipc, msg.data, msg.len);
             }
             os_window_set_extra_wait_fd_ex(IDX_NONE, 0);
+            os_window_set_extra_wait_handle(0);
             os_ipc_close(&app->agent_ipc);
             app->agent_ipc_active = 0;
         }
@@ -405,6 +410,7 @@ static void note_sync_agent_ipc(NoteApp *app, const NoteCliOpts *opts,
 
     if (app->agent_ipc_active && !prev_en && !os_ipc_is_alive(&app->agent_ipc)) {
         os_window_set_extra_wait_fd_ex(IDX_NONE, 0);
+        os_window_set_extra_wait_handle(0);
         os_ipc_close(&app->agent_ipc);
         app->agent_ipc_active = 0;
     }
@@ -415,6 +421,7 @@ static void note_sync_agent_ipc(NoteApp *app, const NoteCliOpts *opts,
     if (app->agent_ipc_active) {
         os_window_set_extra_wait_fd_ex(os_ipc_wait_fd(&app->agent_ipc),
                                        os_ipc_want_write(&app->agent_ipc));
+        os_window_set_extra_wait_handle(os_ipc_wait_handle(&app->agent_ipc));
     }
 }
 
@@ -497,6 +504,7 @@ static i32 note_run_app(const NoteCliOpts *opts) {
         i32 rc = note_agent_run_stdio(app);
         note_jobs_wait_undo_save();
         note_app_flush_scratches_and_undo(app, os_now_sec(), 1);
+        note_jobs_flush_io();
         if (app->config_save_state != CFG_SAVE_CLEAN) {
             note_app_save_config(app);
             app->config_save_state = CFG_SAVE_CLEAN;
@@ -574,6 +582,7 @@ static i32 note_run_app(const NoteCliOpts *opts) {
     if (pixels && fb_w > 0 && fb_h > 0) {
         SwCanvas canvas = {0};
         canvas_init(&canvas, pixels, fb_w, fb_h);
+        canvas.img_cache = app->img_scale_cache;
         app->skip_bg_in_render = 1;
         PROF_BEGIN("note_frame");
         loop.animating = note_app_update_and_render(app, &inp, &canvas, now0);
@@ -662,19 +671,23 @@ static i32 note_run_app(const NoteCliOpts *opts) {
             }
         }
         if (act == OS_STEP_RENDER) {
+            b32 save_toast_due = app->save_toast.active &&
+                                 ((app->save_toast.fade_sec > 0.0 && now >= app->save_toast.fade_sec) ||
+                                  (app->save_toast.until_sec > 0.0 && now >= app->save_toast.until_sec));
             b32 need_render = prev_loop.dirty || prev_loop.immediate || prev_loop.animating ||
                               loop.dirty || os_loop_input_changed(&prev_loop, &inp) ||
                               app->has_synth_inp || app->synth_click_release_pending ||
                               note_caret_will_flip(app, inp.focused, now) ||
                               note_hover_tip_due(app, now) ||
-                              (app->font_preview_due_sec > 0.0 && now >= app->font_preview_due_sec);
+                              (app->font_preview_due_sec > 0.0 && now >= app->font_preview_due_sec) ||
+                              save_toast_due;
             b32 bg_ran = 0;
-            if (!need_render) {
-                b32 bg_dirty = 0;
+            if (!need_render || woke) {
+                b32 bg_dirty = woke ? 1 : 0;
                 note_tick_background(app, now, &bg_dirty);
                 bg_ran = 1;
                 if (os_window_should_close()) break;
-                need_render = bg_dirty;
+                need_render = need_render || bg_dirty;
             }
             if (need_render) {
                 loop.dirty = 0;
@@ -682,6 +695,7 @@ static i32 note_run_app(const NoteCliOpts *opts) {
                 if (fb && fb_w > 0 && fb_h > 0) {
                     SwCanvas canvas = {0};
                     canvas_init(&canvas, fb, fb_w, fb_h);
+                    canvas.img_cache = app->img_scale_cache;
                     app->skip_bg_in_render = 1;
                     PROF_BEGIN("note_frame");
                     loop.animating = note_app_update_and_render(app, &inp, &canvas, now);
@@ -732,9 +746,11 @@ static i32 note_run_app(const NoteCliOpts *opts) {
     }
     if (app->agent_ipc_active) {
         os_window_set_extra_wait_fd_ex(IDX_NONE, 0);
+        os_window_set_extra_wait_handle(0);
         os_ipc_close(&app->agent_ipc);
         app->agent_ipc_active = 0;
     }
+    note_jobs_flush_io();
     prof_shutdown();
 
     char bench_path[PATH_CAP];

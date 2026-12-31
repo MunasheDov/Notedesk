@@ -79,6 +79,8 @@ static b32 note_app_reload_tab_idx(NoteApp *app, i32 idx, b32 preserve_view) {
     t->scroll_vel_px = 0.0f;
     t->max_scroll_valid = 0;
     t->preferred_x_px = IDX_NONE;
+    t->sel_stat_gen = 0;
+    t->brk_cache_gen = 0;
     note_tab_free_diff_snaps(t);
     note_tab_free_md_tbl_edit(t);
 
@@ -136,7 +138,11 @@ b32 note_app_reload_active_tab(NoteApp *app) {
 }
 
 static void note_polish_on_focus_change(NoteApp *app, b32 focused, f64 now_sec) {
-    if (app->prev_focused_state && !focused) note_app_flush_scratches_and_undo(app, now_sec, 1);
+    if (app->prev_focused_state && !focused) {
+        NoteTab *t = note_app_active_tab(app);
+        if (t) note_undo_break_coalesce(&t->doc);
+        if (!app->skip_bg_in_render) note_app_flush_scratches_and_undo(app, now_sec, 1);
+    }
     if (!app->prev_focused_state && focused && !app->skip_bg_in_render) {
         note_app_check_external_changes(app, now_sec);
     }
@@ -315,12 +321,19 @@ static Str note_fmt_bytes_compact(Arena *a, i64 bytes) {
     return str_fmt(a, "%lld B", bytes);
 }
 
-static Str note_format_sel_status(Arena *a, const NoteTab *tab) {
+static Str note_format_sel_status(Arena *a, NoteTab *tab) {
     if (!a || !tab) return STR_EMPTY;
     if (syn_lang_is_table(tab->lang) && tab->md_wysiwyg && tab->table) return STR_EMPTY;
     i64 lo = 0;
     i64 hi = 0;
     if (!doc_sel_range(&tab->doc, &lo, &hi) || hi <= lo) return STR_EMPTY;
+
+    u64 gen_key = tab->doc.edit_gen + 1ULL;
+    if (gen_key == 0ULL) gen_key = 1ULL;
+    if (tab->sel_stat_gen == gen_key && tab->sel_stat_lo == lo &&
+        tab->sel_stat_hi == hi && tab->sel_stat_buf[0]) {
+        return str_from_cstr(tab->sel_stat_buf);
+    }
 
     i64 chars = 0;
     i64 words = 0;
@@ -328,13 +341,20 @@ static Str note_format_sel_status(Arena *a, const NoteTab *tab) {
     note_count_utf8_words_chars(&tab->doc, lo, hi, &chars, &words, &approx);
     if (approx) {
         Str sz = note_fmt_bytes_compact(a, hi - lo);
-        return str_fmt(a, "Sel: %.*s", (i32)sz.len, sz.cdata);
+        cstr_fmt(tab->sel_stat_buf, (isize)sizeof(tab->sel_stat_buf),
+                 "Sel: %.*s", (i32)sz.len, sz.cdata);
+    } else {
+        Str cs = note_fmt_commas_i64(a, chars);
+        Str ws = note_fmt_commas_i64(a, words);
+        cstr_fmt(tab->sel_stat_buf, (isize)sizeof(tab->sel_stat_buf),
+                 "Sel: %.*s %s (%.*s %s)",
+                 (i32)cs.len, cs.cdata, chars == 1 ? "char" : "chars",
+                 (i32)ws.len, ws.cdata, words == 1 ? "word" : "words");
     }
-    Str cs = note_fmt_commas_i64(a, chars);
-    Str ws = note_fmt_commas_i64(a, words);
-    return str_fmt(a, "Sel: %.*s %s (%.*s %s)",
-                   (i32)cs.len, cs.cdata, chars == 1 ? "char" : "chars",
-                   (i32)ws.len, ws.cdata, words == 1 ? "word" : "words");
+    tab->sel_stat_gen = gen_key;
+    tab->sel_stat_lo = lo;
+    tab->sel_stat_hi = hi;
+    return str_from_cstr(tab->sel_stat_buf);
 }
 
 static Str note_format_doc_stats_tooltip(Arena *a, const NoteTab *tab) {
@@ -569,9 +589,31 @@ static b32 note_draw_bracket_match_row(const NoteApp *app, SwCanvas *c, const Th
     return hit;
 }
 
-static b32 note_polish_fast_paint_blocked(const NoteApp *app, const NoteTab *tab) {
+static b32 note_tab_matching_bracket(NoteTab *tab, i64 *out_a, i64 *out_b) {
+    if (out_a) *out_a = 0;
+    if (out_b) *out_b = 0;
+    if (!tab || tab->doc.is_binary) return 0;
+    u64 gen_key = tab->doc.edit_gen + 1ULL;
+    if (gen_key == 0ULL) gen_key = 1ULL;
+    if (tab->brk_cache_gen != gen_key || tab->brk_cache_cur != tab->doc.cursor) {
+        i64 ba = 0;
+        i64 bb = 0;
+        tab->brk_cache_has = note_find_matching_bracket(&tab->doc, tab->doc.cursor, &ba, &bb);
+        tab->brk_cache_a = ba;
+        tab->brk_cache_b = bb;
+        tab->brk_cache_gen = gen_key;
+        tab->brk_cache_cur = tab->doc.cursor;
+    }
+    if (tab->brk_cache_has) {
+        if (out_a) *out_a = tab->brk_cache_a;
+        if (out_b) *out_b = tab->brk_cache_b;
+    }
+    return tab->brk_cache_has;
+}
+
+static b32 note_polish_fast_paint_blocked(const NoteApp *app, NoteTab *tab) {
     if (app->has_bracket_match) return 1;
-    if (tab && !tab->doc.is_binary && note_find_matching_bracket(&tab->doc, tab->doc.cursor, 0, 0)) {
+    if (tab && note_tab_matching_bracket(tab, 0, 0)) {
         return 1;
     }
     return 0;

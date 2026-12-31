@@ -14,7 +14,9 @@ enum {
     NDIFF_ADD_BG_A_LIGHT  = 34,   NDIFF_ADD_BG_A_DARK   = 38,   NDIFF_ADD_EM_A_LIGHT  = 88,   NDIFF_ADD_EM_A_DARK   = 96,
     NDIFF_DEL_R           = 229,  NDIFF_DEL_G           = 72,   NDIFF_DEL_B           = 77,   NDIFF_DEL_BG_A_LIGHT  = 34,
     NDIFF_DEL_BG_A_DARK   = 40,   NDIFF_DEL_EM_A_LIGHT  = 88,   NDIFF_DEL_EM_A_DARK   = 102,  NDIFF_ADD_SOLID_HEX   = 0x2EA043u,
-    NDIFF_DEL_SOLID_HEX   = 0xE5484Du, NDIFF_MOD_SOLID_HEX = 0xD29922u, NDIFF_HATCH_ALPHA = 55, NDIFF_HATCH_STEP_PX = 10,
+    NDIFF_DEL_SOLID_HEX   = 0xE5484Du, NDIFF_MOD_SOLID_HEX = 0xD29922u, NDIFF_HATCH_ALPHA = 55, NDIFF_HATCH_STEP = 8,
+    NDIFF_HATCH_MASK      = 7,    NDIFF_RULER_DEL_BIT   = 1,    NDIFF_RULER_INS_BIT   = 2,    NDIFF_INTRA_CACHE_N   = 64,
+    NDIFF_INTRA_CACHE_MSK = 63,   NDIFF_RGB_R_SHIFT     = 16,
     NDIFF_THUMB_OVERLAY_A = 190,  NDIFF_HUNK_BAR_W      = 3,    NDIFF_TOGGLE_BAR_H    = 2,    NDIFF_CLOSE_HEX       = 0xE81123u,
     NDIFF_CLOSE_DN_HEX    = 0xC4101Eu, NDIFF_CLOSE_FG_HEX = 0xFFFFFFu, NDIFF_HDR_H_MIN = 26,  NDIFF_CLOSE_MIN_W     = 26,
     NDIFF_NAV_MIN_W       = 24,   NDIFF_BTN_PAD_MIN     = 6,    NDIFF_ICON_MIN        = 8,    NDIFF_SIDE_MIN_W      = 72,
@@ -27,7 +29,7 @@ enum {
 static const f32 NDIFF_HDR_H_DP = 32.0f, NDIFF_CLOSE_W_DP = 32.0f, NDIFF_NAV_W_DP = 28.0f, NDIFF_BTN_PAD_DP = 9.0f;
 static const f32 NDIFF_ICON_DP = 10.0f, NDIFF_DIV_W_DP = 26.0f, NDIFF_DIV_DUAL_W_DP = 38.0f, NDIFF_SIGN_COL_DP = 20.0f;
 static const f32 NDIFF_PILL_PAD_DP = 7.0f, NDIFF_PILL_GAP_DP = 6.0f, NDIFF_SPLIT_MIN = 0.22f, NDIFF_SPLIT_MAX = 0.78f;
-static const f32 NDIFF_SPLIT_DEF = 0.5f, NDIFF_HALF = 0.5f, NDIFF_HATCH_THICK = 1.0f;
+static const f32 NDIFF_SPLIT_DEF = 0.5f, NDIFF_HALF = 0.5f;
 
 typedef struct {
     Color ins_bg, ins_em, del_bg, del_em, ins_solid, del_solid, mod_solid, hatch;
@@ -45,12 +47,25 @@ typedef struct {
     i32     *row_syn_off;
 } NoteDiffSideSyn;
 typedef struct {
-    i32 apply_hunk;
-    i32 toggle_fold;
-    i32 jump_line;
+    i32 apply_hunk, toggle_fold, jump_line;
     u64 jump_tab_uid;
     b32 apply_l2r;
 } NoteDiffBodyAct;
+typedef struct {
+    u64       l_hash, r_hash;
+    const u8 *l_data, *r_data;
+    i32       l_len, r_len, raw_row;
+    b32       ignore_ws;
+} NoteDiffIntraKey;
+typedef struct {
+    NoteDiffIntraKey  key;
+    b32               valid;
+    i32               nl, nr;
+    NoteDiffIntraSpan sp_l[NOTE_DIFF_MAX_INTRA_SPANS], sp_r[NOTE_DIFF_MAX_INTRA_SPANS];
+} NoteDiffIntraSlot;
+
+static NoteDiffIntraSlot g_ndiff_intra_cache[NDIFF_INTRA_CACHE_N];
+
 static NoteDiffPalette note_diff_palette(const ThemePalette *th) {
     NoteDiffPalette p;
     b32 lt = (((i32)th->bg.r + (i32)th->bg.g + (i32)th->bg.b) > NDIFF_LIGHT_LUMA_SUM) ? 1 : 0;
@@ -64,19 +79,33 @@ static NoteDiffPalette note_diff_palette(const ThemePalette *th) {
     p.hatch     = rgba(th->bar_border.r, th->bar_border.g, th->bar_border.b, NDIFF_HATCH_ALPHA);
     return p;
 }
+static const NoteDiffIntraSlot *note_diff_get_intraline(const NoteDiffView *dv, i32 raw_row,
+                                                        i32 left_line, i32 right_line, Str ls, Str rs) {
+    NoteDiffIntraSlot *sl = &g_ndiff_intra_cache[(u32)raw_row & (u32)NDIFF_INTRA_CACHE_MSK];
+    u64 lh = (dv->left.line_hashes && left_line >= 0 && left_line < dv->left.line_count) ? dv->left.line_hashes[left_line] : 0u;
+    u64 rh = (dv->right.line_hashes && right_line >= 0 && right_line < dv->right.line_count) ? dv->right.line_hashes[right_line] : 0u;
+    NoteDiffIntraKey k = { lh, rh, ls.data, rs.data, (i32)ls.len, (i32)rs.len, raw_row, dv->ignore_ws };
+    if (sl->valid && mem_eq(&sl->key, &k, sizeof(k))) return sl;
+    sl->key = k;
+    sl->valid = 1;
+    sl->nl = sl->nr = 0;
+    note_diff_compute_intraline(ls, rs, dv->ignore_ws, sl->sp_l, NOTE_DIFF_MAX_INTRA_SPANS, &sl->nl,
+                                sl->sp_r, NOTE_DIFF_MAX_INTRA_SPANS, &sl->nr);
+    return sl;
+}
 static void note_diff_draw_hatch(SwCanvas *c, Rect r, Color bg, Color line_col) {
     if (r.w <= 0 || r.h <= 0) return;
     draw_rect_fill(c, r, bg);
-    Rect cl = rect_intersect(r, c->clip);
+    if (!c->pixels || line_col.a == 0) return;
+    Rect cl = rect_intersect(rect_intersect(r, c->clip), rect_make(0, 0, c->w, c->h));
     if (cl.w <= 0 || cl.h <= 0) return;
-    canvas_push_clip(c, cl);
-    i32 start_x = cl.x - cl.h;
-    i32 phase = (start_x + cl.y) % NDIFF_HATCH_STEP_PX;
-    if (phase < 0) phase += NDIFF_HATCH_STEP_PX;
-    for (i32 x = start_x - phase; x <= cl.x + cl.w; x += NDIFF_HATCH_STEP_PX) {
-        draw_line_aa(c, (f32)x, (f32)(cl.y + cl.h), (f32)(x + cl.h), (f32)cl.y, NDIFF_HATCH_THICK, line_col);
+    i32 x1 = cl.x + cl.w, y1 = cl.y + cl.h;
+    u32 s_rb = ((u32)line_col.r << NDIFF_RGB_R_SHIFT) | (u32)line_col.b, sg = (u32)line_col.g, sa = (u32)line_col.a;
+    for (i32 y = cl.y; y < y1; ++y) {
+        u32 *row = c->pixels + (usize)y * (usize)c->w;
+        i32 x = cl.x + ((NDIFF_HATCH_STEP - ((cl.x + y) & NDIFF_HATCH_MASK)) & NDIFF_HATCH_MASK);
+        for (; x < x1; x += NDIFF_HATCH_STEP) row[x] = blend_xrgb_rb(row[x], s_rb, sg, sa);
     }
-    canvas_pop_clip(c);
 }
 static i32 note_diff_gutter_width(const NoteApp *app, const NoteDiffView *dv, i32 fpx) {
     if (!app->show_line_numbers) return 0;
@@ -103,28 +132,24 @@ static b32 note_diff_shift_scroll_px(NoteDiffView *dv, f32 delta_px, i32 lh, i32
     return (raw <= 0.0 || raw >= max_p) ? 1 : 0;
 }
 static b32 note_diff_smooth_scroll_step(const NoteApp *app, NoteDiffView *dv, f32 dt, i32 lh, i32 max_sr) {
-    f32 x0 = -dv->scroll_rem_px;
     if (!app->scroll_smooth ||
-        (f32_abs(x0) < UI_SCROLL_SETTLE_PX && f32_abs(dv->scroll_vel_px) < UI_SCROLL_SETTLE_VEL)) {
+        (f32_abs(dv->scroll_rem_px) < UI_SCROLL_SETTLE_PX && f32_abs(dv->scroll_vel_px) < UI_SCROLL_SETTLE_VEL)) {
         if (f32_abs(dv->scroll_rem_px) >= UI_SCROLL_SETTLE_PX) (void)note_diff_shift_scroll_px(dv, dv->scroll_rem_px, lh, max_sr);
         dv->scroll_rem_px = 0.0f;
         dv->scroll_vel_px = 0.0f;
         return 0;
     }
-    f32 sdt = f32_clamp(UI_SCROLL_DT_MIN, dt > 0.0f ? dt : UI_SCROLL_DT_DEF, UI_SCROLL_DT_MAX);
-    f32 wt = UI_SCROLL_SPRING_W * sdt;
-    f32 dec = 1.0f / (1.0f + wt + NDIFF_HALF * wt * wt + UI_SCROLL_EXP_C3 * wt * wt * wt);
-    f32 b = dv->scroll_vel_px + UI_SCROLL_SPRING_W * x0;
-    f32 nx = (x0 + b * sdt) * dec;
-    f32 nv = (dv->scroll_vel_px - UI_SCROLL_SPRING_W * b * sdt) * dec;
-    if (note_diff_shift_scroll_px(dv, nx - x0, lh, max_sr) ||
-        (f32_abs(nx) < UI_SCROLL_SETTLE_PX && f32_abs(nv) < UI_SCROLL_SETTLE_VEL)) {
+    f32 rem = dv->scroll_rem_px;
+    f32 vel = dv->scroll_vel_px;
+    f32 delta = smooth_scroll_spring_delta(&rem, &vel, dt);
+    if (note_diff_shift_scroll_px(dv, delta, lh, max_sr) ||
+        (f32_abs(rem) < UI_SCROLL_SETTLE_PX && f32_abs(vel) < UI_SCROLL_SETTLE_VEL)) {
         dv->scroll_rem_px = 0.0f;
         dv->scroll_vel_px = 0.0f;
         return 0;
     }
-    dv->scroll_rem_px = -nx;
-    dv->scroll_vel_px = nv;
+    dv->scroll_rem_px = rem;
+    dv->scroll_vel_px = vel;
     return 1;
 }
 static void note_diff_jump_to_tab_line(NoteApp *app, u64 tab_uid, i32 line_idx) {
@@ -148,24 +173,23 @@ static void note_diff_jump_to_tab_line(NoteApp *app, u64 tab_uid, i32 line_idx) 
 b32 note_diff_exec_cmd(NoteApp *app, u32 cmd_id, f64 now_sec) {
     (void)now_sec;
     if (!app) return 0;
-    if (cmd_id == CMD_DIFF_COMPARE) {
+    switch (cmd_id) {
+    case CMD_DIFF_COMPARE:
         app->diff_pick_side = IDX_NONE;
         note_app_toggle_popover(app, POP_COMPARE);
         return 1;
-    }
-    if (cmd_id == CMD_DIFF_WITH_SAVED) {
+    case CMD_DIFF_WITH_SAVED:
         (void)note_diff_open_saved(app, app->active_tab);
         return 1;
-    }
-    if (cmd_id == CMD_DIFF_WITH_CLIPBOARD) {
+    case CMD_DIFF_WITH_CLIPBOARD:
         (void)note_diff_open_clipboard(app, app->active_tab);
         return 1;
-    }
-    if (cmd_id == CMD_DIFF_CLOSE) {
+    case CMD_DIFF_CLOSE:
         note_diff_close(app);
         return 1;
-    }
-    if (cmd_id == CMD_DIFF_NEXT_HUNK || cmd_id == CMD_DIFF_PREV_HUNK || cmd_id == CMD_DIFF_TOGGLE_UNIFIED) {
+    case CMD_DIFF_NEXT_HUNK:
+    case CMD_DIFF_PREV_HUNK:
+    case CMD_DIFF_TOGGLE_UNIFIED: {
         NoteDiffView *dv = note_diff_get(app);
         if (!dv || !dv->active) note_app_set_status(app, "No active diff comparison");
         else if (cmd_id == CMD_DIFF_TOGGLE_UNIFIED) {
@@ -176,7 +200,8 @@ b32 note_diff_exec_cmd(NoteApp *app, u32 cmd_id, f64 now_sec) {
         }
         return 1;
     }
-    return 0;
+    default: return 0;
+    }
 }
 
 static void note_diff_handle_keys(NoteApp *app, const OS_Input *inp, f64 now_sec, b32 *out_redraw) {
@@ -456,8 +481,32 @@ static NoteDiffSideSyn note_diff_tokenize_visible(NoteApp *app, const NoteDiffVi
     }
     return out;
 }
-static void note_diff_draw_vbar(NoteUi *ui, NoteDiffView *dv, const NoteDiffGeom *g,
-                                const NoteDiffPalette *pal) {
+static i32 note_diff_hunk_vis_start(const NoteDiffView *dv, i32 hi, i32 v_lo) {
+    i32 target_raw = dv->hunks[hi].first_row;
+    if (!dv->unified && !dv->changes_only && target_raw >= 0 && target_raw < dv->vis_count &&
+        dv->vis[target_raw].hunk_idx == hi) return target_raw;
+    i32 lo = v_lo, hi_i = dv->vis_count;
+    while (lo < hi_i) {
+        i32 mid = lo + (hi_i - lo) / 2;
+        if (dv->vis[mid].raw_row < target_raw) lo = mid + 1;
+        else hi_i = mid;
+    }
+    return lo;
+}
+static void note_diff_flush_ruler_span(SwCanvas *c, Rect trk, i32 y0, i32 y1, u32 fl, const NoteDiffPalette *pal) {
+    i32 th_px = y1 - y0;
+    if (th_px <= 0 || fl == 0u) return;
+    b32 has_del = (fl & (u32)NDIFF_RULER_DEL_BIT) != 0u, has_ins = (fl & (u32)NDIFF_RULER_INS_BIT) != 0u;
+    if (has_del && has_ins && trk.w >= NDIFF_RULER_SPLIT_W) {
+        i32 hw = trk.w / 2;
+        draw_rect_fill(c, rect_make(trk.x, y0, hw, th_px), pal->del_solid);
+        draw_rect_fill(c, rect_make(trk.x + hw, y0, trk.w - hw, th_px), pal->ins_solid);
+    } else {
+        Color rc = (has_del && has_ins) ? pal->mod_solid : (has_ins ? pal->ins_solid : pal->del_solid);
+        draw_rect_fill(c, rect_make(trk.x, y0, trk.w, th_px), rc);
+    }
+}
+static void note_diff_draw_vbar(NoteUi *ui, NoteDiffView *dv, const NoteDiffGeom *g, const NoteDiffPalette *pal) {
     SwCanvas *c = ui->f.c;
     const OS_Input *inp = ui->f.inp;
     f32 z = ui->f.scale;
@@ -468,29 +517,30 @@ static void note_diff_draw_vbar(NoteUi *ui, NoteDiffView *dv, const NoteDiffGeom
     b32 hot_trk = hot && ui_region_contains(trk, inp->mouse_x, inp->mouse_y);
 
     if (dv->vis_count > 0 && dv->hunk_count > 0 && trk.h > NE_VBAR_MIN_H) {
-        for (i32 i = 0; i < dv->vis_count; ) {
-            i32 hi = dv->vis[i].hunk_idx;
-            if (hi < 0 || hi >= dv->hunk_count) {
-                i++;
-                continue;
-            }
-            i32 start = i;
-            while (i + 1 < dv->vis_count && dv->vis[i + 1].hunk_idx == hi) i++;
-            i32 end = i++;
+        i32 v_lo = 0, pend_y0 = 0, pend_y1 = 0;
+        u32 pend_fl = 0u;
+        for (i32 hi = 0; hi < dv->hunk_count; ++hi) {
             const NoteDiffHunk *h = &dv->hunks[hi];
-            i32 y0 = trk.y + (i32)((i64)start * (i64)trk.h / (i64)dv->vis_count);
-            i32 y1 = trk.y + (i32)((i64)(end + 1) * (i64)trk.h / (i64)dv->vis_count);
-            i32 th_px = i32_max(NDIFF_RULER_MIN_H, y1 - y0);
+            i32 vs = note_diff_hunk_vis_start(dv, hi, v_lo);
+            if (vs >= dv->vis_count) break;
+            i32 ve = i32_min(dv->vis_count, vs + i32_max(1, dv->unified ? (1 + h->left_count + h->right_count) : h->row_count));
+            v_lo = ve;
+            i32 y0 = trk.y + (i32)((i64)vs * (i64)trk.h / (i64)dv->vis_count);
+            i32 th_px = i32_max(NDIFF_RULER_MIN_H, trk.y + (i32)((i64)ve * (i64)trk.h / (i64)dv->vis_count) - y0);
             if (y0 + th_px > trk.y + trk.h) y0 = i32_max(trk.y, trk.y + trk.h - th_px);
-            if (h->has_del && h->has_ins && trk.w >= NDIFF_RULER_SPLIT_W) {
-                i32 hw = trk.w / 2;
-                draw_rect_fill(c, rect_make(trk.x, y0, hw, th_px), pal->del_solid);
-                draw_rect_fill(c, rect_make(trk.x + hw, y0, trk.w - hw, th_px), pal->ins_solid);
+            i32 sy1 = y0 + th_px;
+            u32 fl = (h->has_del ? (u32)NDIFF_RULER_DEL_BIT : 0u) | (h->has_ins ? (u32)NDIFF_RULER_INS_BIT : 0u);
+            if (pend_fl != 0u && y0 <= pend_y1 && (fl == pend_fl || (y0 == pend_y0 && sy1 <= pend_y1))) {
+                pend_y1 = i32_max(pend_y1, sy1);
+                pend_fl |= fl;
             } else {
-                Color rc = (h->has_del && h->has_ins) ? pal->mod_solid : (h->has_ins ? pal->ins_solid : pal->del_solid);
-                draw_rect_fill(c, rect_make(trk.x, y0, trk.w, th_px), rc);
+                note_diff_flush_ruler_span(c, trk, pend_y0, pend_y1, pend_fl, pal);
+                pend_y0 = y0;
+                pend_y1 = sy1;
+                pend_fl = fl;
             }
         }
+        note_diff_flush_ruler_span(c, trk, pend_y0, pend_y1, pend_fl, pal);
     }
 
     if (g->max_scroll_row <= 0 || trk.h <= NE_VBAR_MIN_H) {
@@ -704,8 +754,6 @@ static void note_diff_draw_body(NoteUi *ui, NoteDiffView *dv, const NoteDiffGeom
     i32 max_rows = i32_min(dv->vis_count - first, i32_min(NDIFF_MAX_VIS_CACHE, g->vis_rows + 2));
     NoteDiffSideSyn syn_l = note_diff_tokenize_visible(app, dv, &dv->left, 0, first, max_rows);
     NoteDiffSideSyn syn_r = note_diff_tokenize_visible(app, dv, &dv->right, 1, first, max_rows);
-    NoteDiffIntraSpan *sp_l = arena_push_raw(&app->frame, NoteDiffIntraSpan, NOTE_DIFF_MAX_INTRA_SPANS);
-    NoteDiffIntraSpan *sp_r = arena_push_raw(&app->frame, NoteDiffIntraSpan, NOTE_DIFF_MAX_INTRA_SPANS);
 
     NoteDiffBodyAct act = { IDX_NONE, IDX_NONE, 0, 0, 0 };
     b32 div_btn_hit = 0;
@@ -731,19 +779,20 @@ static void note_diff_draw_body(NoteUi *ui, NoteDiffView *dv, const NoteDiffGeom
             b32 has_r = (vr->right_line >= 0 && vr->right_line < dv->right.line_count) ? 1 : 0;
             Str ls = has_l ? note_diff_side_line(&dv->left, vr->left_line) : STR_EMPTY;
             Str rs = has_r ? note_diff_side_line(&dv->right, vr->right_line) : STR_EMPTY;
-            i32 nl = 0, nr = 0;
+            const NoteDiffIntraSlot *isl = 0;
             if (vr->kind == DIFF_ROW_MOD && has_l && has_r) {
-                note_diff_compute_intraline(ls, rs, dv->ignore_ws, sp_l, NOTE_DIFF_MAX_INTRA_SPANS, &nl,
-                                            sp_r, NOTE_DIFF_MAX_INTRA_SPANS, &nr);
+                isl = note_diff_get_intraline(dv, vr->raw_row, vr->left_line, vr->right_line, ls, rs);
             }
             i32 lw_px = note_diff_draw_split_side(ui, dv, g, pal, g->left_pane, g->left_gut, g->left_txt,
                                                   ry, ri, vr->left_line, has_l, ls,
                                                   (vr->kind == DIFF_ROW_DEL || vr->kind == DIFF_ROW_MOD),
-                                                  pal->del_bg, pal->del_em, is_cur_h, sp_l, nl, &syn_l, dpi, tab_w);
+                                                  pal->del_bg, pal->del_em, is_cur_h,
+                                                  isl ? isl->sp_l : 0, isl ? isl->nl : 0, &syn_l, dpi, tab_w);
             i32 rw_px = note_diff_draw_split_side(ui, dv, g, pal, g->right_pane, g->right_gut, g->right_txt,
                                                   ry, ri, vr->right_line, has_r, rs,
                                                   (vr->kind == DIFF_ROW_INS || vr->kind == DIFF_ROW_MOD),
-                                                  pal->ins_bg, pal->ins_em, is_cur_h, sp_r, nr, &syn_r, dpi, tab_w);
+                                                  pal->ins_bg, pal->ins_em, is_cur_h,
+                                                  isl ? isl->sp_r : 0, isl ? isl->nr : 0, &syn_r, dpi, tab_w);
             vis_max_px = i32_max(vis_max_px, i32_max(lw_px, rw_px));
 
             b32 first_h = (vr->hunk_idx >= 0 && (vi == first || dv->vis[vi - 1].hunk_idx != vr->hunk_idx)) ? 1 : 0;
@@ -818,17 +867,17 @@ static void note_diff_draw_body(NoteUi *ui, NoteDiffView *dv, const NoteDiffGeom
         if (is_cur_h) draw_rect_fill(c, rect_make(g->body_r.x, ry, NDIFF_HUNK_BAR_W, g->lh), th->accent_bg);
 
         Str line = is_ins ? note_diff_side_line(&dv->right, vr->right_line) : note_diff_side_line(&dv->left, vr->left_line);
-        i32 nl = 0, nr = 0;
+        const NoteDiffIntraSlot *isl = 0;
         if ((is_del || is_ins) && vr->raw_row >= 0 && vr->raw_row < dv->row_count &&
             dv->rows[vr->raw_row].kind == DIFF_ROW_MOD) {
             const NoteDiffRow *raw = &dv->rows[vr->raw_row];
-            note_diff_compute_intraline(note_diff_side_line(&dv->left, raw->left_line),
-                                        note_diff_side_line(&dv->right, raw->right_line),
-                                        dv->ignore_ws, sp_l, NOTE_DIFF_MAX_INTRA_SPANS, &nl,
-                                        sp_r, NOTE_DIFF_MAX_INTRA_SPANS, &nr);
+            isl = note_diff_get_intraline(dv, vr->raw_row, raw->left_line, raw->right_line,
+                                          note_diff_side_line(&dv->left, raw->left_line),
+                                          note_diff_side_line(&dv->right, raw->right_line));
         }
         i32 upx = note_diff_draw_code_line(ui, dv, g, g->uni_txt, ry, ri, line,
-                                           is_ins ? sp_r : sp_l, is_ins ? nr : (is_del ? nl : 0),
+                                           isl ? (is_ins ? isl->sp_r : isl->sp_l) : 0,
+                                           isl ? (is_ins ? isl->nr : (is_del ? isl->nl : 0)) : 0,
                                            is_ins ? pal->ins_em : pal->del_em,
                                            is_ins ? &syn_r : &syn_l, dpi, tab_w);
         vis_max_px = i32_max(vis_max_px, upx);

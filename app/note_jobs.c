@@ -761,7 +761,7 @@ void note_jobs_init(void) {
 }
 
 void note_jobs_shutdown(void) {
-    note_undo_save_shutdown();
+    note_io_shutdown();
     if (!g_jobs.running) {
         os_mem_free(g_jobs.fonts_buf);
         g_jobs.fonts_buf = 0;
@@ -783,10 +783,13 @@ void note_jobs_shutdown(void) {
 }
 
 b32 note_jobs_take_wakeup(void) {
-    if (!g_jobs.running) return 0;
+    b32 woke = note_io_take_wakeup();
+    if (!g_jobs.running) return woke;
     os_mutex_lock(g_jobs.mu);
-    b32 woke = g_jobs.wakeup_pending;
-    g_jobs.wakeup_pending = 0;
+    if (g_jobs.wakeup_pending) {
+        woke = 1;
+        g_jobs.wakeup_pending = 0;
+    }
     os_mutex_unlock(g_jobs.mu);
     return woke;
 }

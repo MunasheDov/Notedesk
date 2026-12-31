@@ -218,17 +218,11 @@ static b32 note_palette_handle_keys(NoteApp *app, const OS_Input *inp, f64 now_s
 
     b32 consumed = 0;
     for (isize i = 0; i < inp->key_count; ++i) {
-        OS_Key k = inp->keys[i].key;
-        if (k == OS_KEY_UP || k == OS_KEY_DOWN) {
-            if (count > 0) {
-                i32 delta = (k == OS_KEY_DOWN) ? 1 : -1;
-                app->pop_kbd_idx = note_pop_step_kbd_idx(app->pop_kbd_idx, delta, count);
-                note_pop_scroll_to_idx(&app->palette_scroll, app->pop_kbd_idx, count,
-                                       row_h, view_h, app->scroll_smooth);
-                if (out_redraw) *out_redraw = 1;
-            }
+        i32 nav = note_pop_list_nav_key(app, inp->keys[i].key, count, &app->palette_scroll,
+                                        row_h, view_h, 1, out_redraw);
+        if (nav == POP_NAV_MOVED) {
             consumed = 1;
-        } else if (k == OS_KEY_RETURN) {
+        } else if (nav == POP_NAV_COMMIT) {
             if (count > 0) {
                 i32 pick = (app->pop_kbd_idx >= 0 && app->pop_kbd_idx < count) ? app->pop_kbd_idx : 0;
                 NoteCmdId cid = table[matches[pick].cmd_idx].id;
@@ -238,9 +232,8 @@ static b32 note_palette_handle_keys(NoteApp *app, const OS_Input *inp, f64 now_s
             }
             consumed = 1;
             break;
-        } else if (k == OS_KEY_ESCAPE) {
+        } else if (nav == POP_NAV_ESCAPE) {
             note_app_close_popover(app, 1);
-            if (out_redraw) *out_redraw = 1;
             consumed = 1;
             break;
         }
@@ -253,7 +246,6 @@ static b32 note_palette_handle_keys(NoteApp *app, const OS_Input *inp, f64 now_s
 static void note_draw_palette_popover(NoteUi *ui, UiFrame *puf, Rect pop_rect, b32 pop_allow_click) {
     NoteApp *app = ui->app;
     SwCanvas *c = ui->f.c;
-    const OS_Input *inp = ui->f.inp;
     const ThemePalette *th = ui->th;
     f32 z = ui->f.scale;
 
@@ -268,22 +260,11 @@ static void note_draw_palette_popover(NoteUi *ui, UiFrame *puf, Rect pop_rect, b
 
     Rect inner = rect_pad(pop_rect, pad);
     Rect search_r = rect_cut_top(&inner, search_h);
-    Rect clr_r = rect_make(0, 0, 0, 0);
-    if (app->palette_box.len > 0 && search_r.w > search_r.h * 2) {
-        clr_r = rect_cut_right(&search_r, search_r.h);
-    }
-    if (ui_textbox(puf, search_r, &app->palette_box, STR("Type a command…"),
-                   app->focus == FOCUS_PALETTE)) {
-        app->focus = FOCUS_PALETTE;
-        *ui->f.needs_redraw = 1;
-    }
-    if (clr_r.w > 0 && ui_icon_button(puf, clr_r, DRAW_ICON_CLOSE, 1, 0, 0, 1).clicked) {
-        textbox_clear(&app->palette_box);
-        app->pop_kbd_idx = 0;
-        mem_zero(&app->palette_scroll, sizeof(app->palette_scroll));
-        app->focus = FOCUS_PALETTE;
-        *ui->f.needs_redraw = 1;
-    }
+    NotePopSearchRes sr = note_pop_draw_search_box(ui, puf, 0, search_r, &app->palette_box,
+                                                   STR("Type a command…"), FOCUS_PALETTE,
+                                                   app->focus == FOCUS_PALETTE, 0, 1,
+                                                   &app->palette_scroll);
+    if (sr.cleared) app->pop_kbd_idx = 0;
 
     (void)rect_cut_top(&inner, gap);
     draw_rect_fill(c, rect_cut_top(&inner, 1), th->bar_border);
@@ -308,13 +289,13 @@ static void note_draw_palette_popover(NoteUi *ui, UiFrame *puf, Rect pop_rect, b
 
     f32 tot_h = (f32)(count * row_h);
     Rect list_sb = {0};
-    b32 need_sb = note_pop_split_sb(&inner, tot_h, sb_w, &list_sb);
+    b32 need_sb = 0;
+    UiFrame list_f = {0};
+    if (!note_pop_begin_scroll_list(ui, puf, &inner, tot_h, sb_w, pop_allow_click,
+                                    &app->palette_scroll, &list_sb, &need_sb, &list_f)) {
+        return;
+    }
     Rect list_r = inner;
-    if (list_r.w < 1 || list_r.h < 1) return;
-
-    note_pop_step_scroll(ui, list_r, tot_h, &app->palette_scroll);
-    UiFrame list_f = *puf;
-    list_f.allow_input = pop_allow_click && ui_region_contains(list_r, inp->mouse_x, inp->mouse_y);
     NoteCmdId clicked_cmd = CMD_NONE;
 
     canvas_push_clip(c, list_r);

@@ -47,9 +47,13 @@ static void note_fast_paint_capture(NoteApp *app, const NoteTab *tab, const OS_I
     mem_zero(fp, sizeof(*fp));
     if (!tab || !inp || !c || cur_nseg <= 0 || cur_y < text_r.y) return;
     if (inp->ime_active || inp->ime_changed) return;
-    if (tab->md_wysiwyg || syn_lang_has_wysiwyg(tab->lang)) return;
+    if (tab->md_wysiwyg) return;
     if (app->popover != POP_NONE || app->find_open || app->goto_open || app->hover_tooltip.active ||
         app->autoscroll.mode != NOTE_AUTOSCROLL_IDLE) return;
+    if (app->save_toast.active) {
+        fp->had_save_toast = 1;
+        return;
+    }
     if (tab->scroll_px_off != 0.0f || tab->scroll_rem_px != 0.0f || tab->scroll_vel_px != 0.0f) return;
 
     b32 syn_clean = 1;
@@ -87,6 +91,7 @@ static void note_fast_paint_capture(NoteApp *app, const NoteTab *tab, const OS_I
     fp->mouse_x               = inp->mouse_x;
     fp->mouse_y               = inp->mouse_y;
     fp->had_status_msg        = app->status_msg[0] ? 1 : 0;
+    fp->had_save_toast        = app->save_toast.active ? 1 : 0;
     fp->had_sel               = has_sel;
     fp->doc_dirty             = tab->doc.dirty;
     fp->scratch_has_file      = tab->scratch_has_file;
@@ -132,10 +137,11 @@ static b32 note_fast_paint_can_run(const NoteApp *app, const NoteTab *tab,
     const NoteFastPaint *fp = &app->fast_paint;
     if (!fp->valid || !tab || !os_window_fb_preserved() || inp->exposed) return 0;
     if (inp->ime_active || inp->ime_changed) return 0;
-    if (tab->md_wysiwyg || syn_lang_has_wysiwyg(tab->lang)) return 0;
+    if (tab->md_wysiwyg) return 0;
     if (app->popover != POP_NONE || app->find_open || app->goto_open ||
         app->autoscroll.mode != NOTE_AUTOSCROLL_IDLE) return 0;
     if (app->focus != FOCUS_EDITOR || app->status_msg[0] || fp->had_status_msg) return 0;
+    if (app->save_toast.active || fp->had_save_toast) return 0;
     if (c->w != fp->win_w || c->h != fp->win_h) return 0;
     if (app->active_tab != fp->active_tab || app->tab_count != fp->tab_count) return 0;
     if (app->theme_id != fp->theme_id || app->dpi_scale != fp->dpi_scale || app->zoom != fp->zoom) return 0;
@@ -144,10 +150,17 @@ static b32 note_fast_paint_can_run(const NoteApp *app, const NoteTab *tab,
     if (app->show_whitespace != fp->show_whitespace || app->syntax_highlight != fp->syntax_highlight) return 0;
     if (app->distraction_free != fp->distraction_free) return 0;
     if (inp->focused != fp->focused || inp->mouse_in_window != fp->mouse_in_window) return 0;
-    if (inp->mouse_x != fp->mouse_x || inp->mouse_y != fp->mouse_y) return 0;
     if (f32_abs(inp->scroll_x) > OS_SCROLL_EPS || f32_abs(inp->scroll_y) > OS_SCROLL_EPS) return 0;
     for (i32 i = 0; i < OS_MBTN_COUNT; ++i) {
         if (inp->btn_pressed[i] || inp->btn_released[i] || inp->btn_down[i]) return 0;
+    }
+    if (inp->mouse_x != fp->mouse_x || inp->mouse_y != fp->mouse_y) {
+        b32 prev_in = ui_region_contains(fp->text_r, fp->mouse_x, fp->mouse_y);
+        b32 cur_in = ui_region_contains(fp->text_r, inp->mouse_x, inp->mouse_y);
+        if (!prev_in || !cur_in || app->hover_tooltip.active ||
+            (inp->mods & OS_MOD_CTRL) != 0u) {
+            return 0;
+        }
     }
     if (tab->doc.has_sel || fp->had_sel) return 0;
     if (tab->doc.dirty != fp->doc_dirty || tab->scratch_has_file != fp->scratch_has_file) return 0;

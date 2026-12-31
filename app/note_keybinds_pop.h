@@ -28,7 +28,6 @@ enum {
     KBPOP_SB_MIN_W      = 10,
     KBPOP_CONFLICT_BG_A = 34,
     KBPOP_FMT_CAP       = 64,
-    KBPOP_TIP_HASH_SH   = 32,
 };
 
 static const f32 KBPOP_HALF        = 0.5f;
@@ -139,23 +138,12 @@ static b32 note_kb_matches_filter(const NoteApp *app, const NoteCmdDef *cmd, Str
 
 static void note_kb_set_conflict_tip(NoteUi *ui, ChromeAnchors *ca, Rect anchor,
                                      u32 other_id, i32 conflicts) {
-    NoteApp *app = ui->app;
     const NoteCmdDef *odef = note_kb_find_cmd_def(other_id);
     const char *olbl = odef ? odef->label : "another command";
     Str tip = (conflicts > 1)
-                  ? str_fmt(&app->frame, "Conflicts with: %s (+%d more)", olbl, conflicts - 1)
-                  : str_fmt(&app->frame, "Conflicts with: %s", olbl);
-    u64 h = hash64_bytes(tip.data, tip.len) ^
-            ((u64)(u32)anchor.x << KBPOP_TIP_HASH_SH) ^ (u64)(u32)anchor.y;
-    if (h != app->hover_tooltip.hover_hash) {
-        app->hover_tooltip.hover_hash = h;
-        app->hover_tooltip.hover_since_sec = ui->now_sec;
-    }
-    app->hover_tooltip.active = 1;
-    app->hover_tooltip.anchor_x = anchor.x + anchor.w / 2;
-    app->hover_tooltip.anchor_y = anchor.y;
-    app->hover_tooltip.place_below = 0;
-    cstr_copy(app->hover_tooltip.text, (isize)sizeof(app->hover_tooltip.text), tip);
+                  ? str_fmt(&ui->app->frame, "Conflicts with: %s (+%d more)", olbl, conflicts - 1)
+                  : str_fmt(&ui->app->frame, "Conflicts with: %s", olbl);
+    note_set_hover_tooltip(ui->app, tip, anchor.x + anchor.w / 2, anchor.y, 0, ui->now_sec);
     ca->hit_tooltip = 1;
 }
 
@@ -205,26 +193,11 @@ static void note_draw_keybinds_popover(NoteUi *ui, UiFrame *puf, ChromeAnchors *
     /* Search box strip + full-width separator */
     Rect search_band = rect_cut_top(&client, search_h + gap * 2);
     Rect search_r = rect_pad_xy(search_band, pad, gap);
-    Rect clr_r = rect_make(0, 0, 0, 0);
-    if (app->keybind_search_box.len > 0 && search_r.w > search_r.h * 2) {
-        clr_r = rect_cut_right(&search_r, search_r.h);
-        (void)rect_cut_right(&search_r, 2);
-    }
-    if (ui_textbox(puf, search_r, &app->keybind_search_box, STR("Filter commands…"),
-                   app->focus == FOCUS_KEYBIND_SEARCH && app->keybind_rec_cmd == 0)) {
-        app->keybind_rec_cmd = 0;
-        app->focus = FOCUS_KEYBIND_SEARCH;
-        ca->textbox_clicked = 1;
-        *ui->f.needs_redraw = 1;
-    }
-    if (clr_r.w > 0 && ui_icon_button(puf, clr_r, DRAW_ICON_CLOSE, 1, 0, 0, 1).clicked) {
-        textbox_clear(&app->keybind_search_box);
-        mem_zero(&app->keybind_scroll, sizeof(app->keybind_scroll));
-        app->keybind_rec_cmd = 0;
-        app->focus = FOCUS_KEYBIND_SEARCH;
-        ca->textbox_clicked = 1;
-        *ui->f.needs_redraw = 1;
-    }
+    NotePopSearchRes sr = note_pop_draw_search_box(
+        ui, puf, ca, search_r, &app->keybind_search_box, STR("Filter commands…"),
+        FOCUS_KEYBIND_SEARCH, app->focus == FOCUS_KEYBIND_SEARCH && app->keybind_rec_cmd == 0,
+        2, 1, &app->keybind_scroll);
+    if (sr.focused_click || sr.cleared) app->keybind_rec_cmd = 0;
     draw_rect_fill(c, rect_cut_top(&client, 1), th->bar_border);
 
     /* Footer hint strip + full-width separator */

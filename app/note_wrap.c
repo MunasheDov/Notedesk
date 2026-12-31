@@ -354,6 +354,24 @@ static i64 note_cp_advance_26_6(const OS_FontPage *pg, OS_FontStyle style, i32 f
     return kern + (adv > 0 ? adv : 0);
 }
 
+static inline i64 note_ascii_advance_26_6(const OS_FontPage *pg, OS_FontStyle style, i32 font_px,
+                                          u8 b0, u32 *io_prev_cp) {
+    u32 cp = (u32)b0;
+    u32 idx = cp - (u32)ASCII_SPACE;
+    u32 prev_cp = *io_prev_cp;
+    i64 kern = 0;
+    if (prev_cp >= (u32)ASCII_SPACE && prev_cp <= (u32)NOTE_ASCII_PRINT_MAX) {
+        kern = (i64)pg->ascii_kern_26_6[prev_cp - (u32)ASCII_SPACE][idx];
+    } else if (prev_cp != 0u) {
+        kern = (i64)os_font_kerning_26_6(style, font_px, prev_cp, cp);
+    }
+    i64 adv = (pg->ascii_adv_26_6[idx] > 0)
+                  ? (i64)pg->ascii_adv_26_6[idx]
+                  : ((pg->ascii_adv[idx] > 0) ? ((i64)pg->ascii_adv[idx] << OS_FONT_ADV_SHIFT) : 0);
+    *io_prev_cp = cp;
+    return kern + (adv > 0 ? adv : 0);
+}
+
 static i64 note_measure_span_26_6_i64(Str line, isize start_byte, isize end_byte, i64 start_x_26_6,
                                       OS_FontStyle style, i32 font_px, i32 tab_width) {
     if (!line.data || line.len <= 0) return 0;
@@ -371,18 +389,7 @@ static i64 note_measure_span_26_6_i64(Str line, isize start_byte, isize end_byte
     while (pos < end_byte) {
         u8 b0 = line.data[pos];
         if (pg && b0 >= (u8)ASCII_SPACE && b0 <= (u8)NOTE_ASCII_PRINT_MAX) {
-            u32 cp = (u32)b0;
-            u32 idx = cp - (u32)ASCII_SPACE;
-            if (prev_cp >= (u32)ASCII_SPACE && prev_cp <= (u32)NOTE_ASCII_PRINT_MAX) {
-                cur_x += (i64)pg->ascii_kern_26_6[prev_cp - (u32)ASCII_SPACE][idx];
-            } else if (prev_cp != 0u) {
-                cur_x += (i64)os_font_kerning_26_6(style, font_px, prev_cp, cp);
-            }
-            i64 adv = (pg->ascii_adv_26_6[idx] > 0)
-                          ? (i64)pg->ascii_adv_26_6[idx]
-                          : ((pg->ascii_adv[idx] > 0) ? ((i64)pg->ascii_adv[idx] << OS_FONT_ADV_SHIFT) : 0);
-            if (adv > 0) cur_x += adv;
-            prev_cp = cp;
+            cur_x += note_ascii_advance_26_6(pg, style, font_px, b0, &prev_cp);
             pos++;
         } else {
             u32 cp = 0;
@@ -431,16 +438,7 @@ isize note_byte_from_x_px(Str line, isize seg_start, isize seg_end, i32 target_x
     while (pos < seg_end) {
         u8 b0 = line.data[pos];
         if (pg && b0 >= (u8)ASCII_SPACE && b0 <= (u8)NOTE_ASCII_PRINT_MAX) {
-            u32 cp = (u32)b0;
-            u32 idx = cp - (u32)ASCII_SPACE;
-            i64 kern = (prev_cp >= (u32)ASCII_SPACE && prev_cp <= (u32)NOTE_ASCII_PRINT_MAX)
-                           ? (i64)pg->ascii_kern_26_6[prev_cp - (u32)ASCII_SPACE][idx]
-                           : (prev_cp != 0u ? (i64)os_font_kerning_26_6(style, font_px, prev_cp, cp) : 0);
-            i64 adv = (pg->ascii_adv_26_6[idx] > 0)
-                          ? (i64)pg->ascii_adv_26_6[idx]
-                          : ((pg->ascii_adv[idx] > 0) ? ((i64)pg->ascii_adv[idx] << OS_FONT_ADV_SHIFT) : 0);
-            adv = kern + (adv > 0 ? adv : 0);
-            prev_cp = cp;
+            i64 adv = note_ascii_advance_26_6(pg, style, font_px, b0, &prev_cp);
             if (adv > 0 && target_26_6 < cur_x + adv) {
                 return ((target_26_6 - cur_x) * (i64)NOTE_MID_SCALE < adv) ? pos : (pos + 1);
             }
@@ -523,51 +521,25 @@ i32 note_wrap_line(Str line, OS_FontStyle style, i32 font_px, i32 tab_width,
         while (pos < line.len) {
             isize cp_byte = pos;
             u8 b0 = line.data[pos];
+            u32 cp = 0;
+            isize next_byte = pos + 1;
+            i64 adv = 0;
             if (pg && b0 >= (u8)ASCII_SPACE && b0 <= (u8)NOTE_ASCII_PRINT_MAX &&
                 prev_cp < UTF8_ASCII_LIMIT) {
-                u32 cp = (u32)b0;
-                u32 idx = cp - (u32)ASCII_SPACE;
-                i64 kern = (kern_prev >= (u32)ASCII_SPACE && kern_prev <= (u32)NOTE_ASCII_PRINT_MAX)
-                               ? (i64)pg->ascii_kern_26_6[kern_prev - (u32)ASCII_SPACE][idx]
-                               : 0;
-                i64 adv = (pg->ascii_adv_26_6[idx] > 0)
-                              ? (i64)pg->ascii_adv_26_6[idx]
-                              : ((pg->ascii_adv[idx] > 0) ? ((i64)pg->ascii_adv[idx] << OS_FONT_ADV_SHIFT) : 0);
-                adv = kern + (adv > 0 ? adv : 0);
-                kern_prev = cp;
-                if (cp_byte > seg_start && adv > 0 && cur_x + adv > max_w_26_6) {
-                    isize break_byte = (last_break_byte > seg_start) ? last_break_byte : cp_byte;
-                    i64 break_w = (last_break_byte > seg_start) ? last_break_w : cur_x;
-                    out_segs[seg_count].start = (i32)seg_start;
-                    out_segs[seg_count].end = (i32)break_byte;
-                    out_segs[seg_count].width_px = (i32)i64_clamp(0, (break_w + OS_FONT_ADV_HALF) >> OS_FONT_ADV_SHIFT, (i64)I32_MAX);
-                    seg_count++;
-                    seg_start = break_byte;
-                    wrapped = 1;
-                    break;
-                }
-                cur_x += adv;
-                if (b0 == ' ' || note_cp_is_break_after_punct(cp)) {
-                    last_break_byte = pos + 1;
+                cp = (u32)b0;
+                adv = note_ascii_advance_26_6(pg, style, font_px, b0, &kern_prev);
+            } else {
+                isize step = 1;
+                note_decode_display_cp(line.data, line.len, pos, &cp, &step);
+                if (step <= 0) step = 1;
+                next_byte = pos + step;
+                if (b0 < NOTE_ASCII_CTRL_LIMIT || b0 == NOTE_ASCII_DEL) kern_prev = 0u;
+                adv = note_cp_advance_26_6(pg, style, font_px, cp, &kern_prev, cur_x, space_adv, tab_width);
+                if (b0 < NOTE_ASCII_CTRL_LIMIT || b0 == NOTE_ASCII_DEL) kern_prev = 0u;
+                if (has_prev && note_can_break_between(prev_cp, cp)) {
+                    last_break_byte = cp_byte;
                     last_break_w = cur_x;
                 }
-                prev_cp = cp;
-                has_prev = 1;
-                pos++;
-                continue;
-            }
-            u32 cp = 0;
-            isize step = 1;
-            note_decode_display_cp(line.data, line.len, pos, &cp, &step);
-            if (step <= 0) step = 1;
-            isize next_byte = pos + step;
-            if (b0 < NOTE_ASCII_CTRL_LIMIT || b0 == NOTE_ASCII_DEL) kern_prev = 0u;
-            i64 adv = note_cp_advance_26_6(pg, style, font_px, cp, &kern_prev, cur_x, space_adv, tab_width);
-            if (b0 < NOTE_ASCII_CTRL_LIMIT || b0 == NOTE_ASCII_DEL) kern_prev = 0u;
-
-            if (has_prev && note_can_break_between(prev_cp, cp)) {
-                last_break_byte = cp_byte;
-                last_break_w = cur_x;
             }
 
             if (cp_byte > seg_start && adv > 0 && cur_x + adv > max_w_26_6) {
@@ -583,12 +555,10 @@ i32 note_wrap_line(Str line, OS_FontStyle style, i32 font_px, i32 tab_width,
             }
 
             cur_x += adv;
-
             if (note_cp_is_wrap_ws(cp) || note_cp_is_break_after_punct(cp)) {
                 last_break_byte = next_byte;
                 last_break_w = cur_x;
             }
-
             prev_cp = cp;
             has_prev = 1;
             pos = next_byte;

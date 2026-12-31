@@ -9,6 +9,7 @@
  */
 
 #include "app/note_commands.h"
+#include "app/note_diff.h"
 
 enum {
     NOTE_AGENT_MAX_ARGS       = 16,
@@ -45,11 +46,27 @@ typedef struct {
     AgentPatchBuf *patch;
     i32            target_tab;
     b32            tab_scoped;
+    b32            quit;
 } AgentCtx;
 typedef struct {
     const char *name;
     u32         val;
 } AgentEnumMap;
+typedef i32 (*AgentCmdFn)(AgentCtx *c, NoteTab *tab);
+typedef struct {
+    const char *name;
+    const char *alias;
+    const char *cat;
+    u8          tab_opt_at;
+    AgentCmdFn  fn;
+    const char *syntax;
+    const char *desc;
+    const char *example;
+    const char *ret;
+} AgentCmdSpec;
+
+static const AgentCmdSpec *agent_find_cmd_spec(Str name);
+static const AgentCmdSpec *agent_cmd_table(isize *out_count);
 
 static i64 agent_idle_ms(const NoteApp *app, f64 now) {
     f64 base = (app->last_user_input_sec > 0.0) ? app->last_user_input_sec : app->app_start_sec;
@@ -99,6 +116,12 @@ static void agent_mark_edited(NoteApp *app, NoteTab *tab, f64 now_sec) {
     note_app_refresh_tab_meta(app, tab);
     if (tab == note_app_active_tab(app)) note_app_sync_window_title(app);
     app->fast_paint.valid = 0;
+}
+static void agent_insert_and_mark(AgentCtx *c, NoteTab *tab, Str text) {
+    if (text.len > 0 || tab->doc.has_sel) {
+        (void)doc_insert_text(&tab->doc, text, c->now, 0);
+        agent_mark_edited(c->app, tab, c->now);
+    }
 }
 static void agent_set_sel(NoteApp *app, NoteTab *tab, i64 lo, i64 hi) {
     tab->doc.sel_anchor = lo;
@@ -225,53 +248,45 @@ static b32 agent_next_cmd_slice(Str stream, isize *io_pos, Str *out_cmd, b32 *ou
     *out_cmd = STR_EMPTY;
     return 0;
 }
+static b32 agent_read_quoted(Arena *a, Str cmd, isize pfx_start, isize pfx_len,
+                             isize *io_pos, u8 q, Str *out_arg) {
+    isize pos = *io_pos;
+    u8 *dst = arena_push_raw(a, u8, pfx_len + (cmd.len - pos) + 1);
+    if (pfx_len > 0) mem_copy(dst, cmd.data + pfx_start, (usize)pfx_len);
+    isize dlen = pfx_len;
+    b32 closed = 0;
+    while (pos < cmd.len) {
+        u8 ch = cmd.data[pos++];
+        if (ch == q) {
+            if (q == '\'' && pos < cmd.len && cmd.data[pos] == '\'') {
+                dst[dlen++] = '\'';
+                pos++;
+                continue;
+            }
+            closed = 1;
+            break;
+        }
+        if (q == '"' && ch == '\\' && pos < cmd.len) {
+            u8 e = cmd.data[pos++];
+            ch = (e == 'n') ? '\n' : (e == 'r') ? '\r' : (e == 't') ? '\t' : e;
+        }
+        dst[dlen++] = ch;
+    }
+    if (!closed) return 0;
+    dst[dlen] = 0;
+    *io_pos = pos;
+    *out_arg = str_make(dst, dlen);
+    return 1;
+}
 static b32 agent_tokenize_cmd(Arena *a, Str cmd, Str *out_args, i32 max_args, i32 *out_argc) {
     i32 argc = 0;
     isize pos = 0;
     while (pos < cmd.len && argc < max_args) {
         while (pos < cmd.len && ascii_is_space(cmd.data[pos])) pos++;
         if (pos >= cmd.len) break;
-        if (cmd.data[pos] == '"') {
-            pos++;
-            u8 *dst = arena_push_raw(a, u8, (cmd.len - pos) + 1);
-            isize dlen = 0;
-            b32 closed = 0;
-            while (pos < cmd.len) {
-                u8 ch = cmd.data[pos++];
-                if (ch == '"') {
-                    closed = 1;
-                    break;
-                }
-                if (ch == '\\' && pos < cmd.len) {
-                    u8 e = cmd.data[pos++];
-                    ch = (e == 'n') ? '\n' : (e == 'r') ? '\r' : (e == 't') ? '\t' : e;
-                }
-                dst[dlen++] = ch;
-            }
-            if (!closed) return 0;
-            dst[dlen] = 0;
-            out_args[argc++] = str_make(dst, dlen);
-        } else if (cmd.data[pos] == '\'') {
-            pos++;
-            u8 *dst = arena_push_raw(a, u8, (cmd.len - pos) + 1);
-            isize dlen = 0;
-            b32 closed = 0;
-            while (pos < cmd.len) {
-                u8 ch = cmd.data[pos++];
-                if (ch == '\'') {
-                    if (pos < cmd.len && cmd.data[pos] == '\'') {
-                        dst[dlen++] = '\'';
-                        pos++;
-                        continue;
-                    }
-                    closed = 1;
-                    break;
-                }
-                dst[dlen++] = ch;
-            }
-            if (!closed) return 0;
-            dst[dlen] = 0;
-            out_args[argc++] = str_make(dst, dlen);
+        if (cmd.data[pos] == '"' || cmd.data[pos] == '\'') {
+            u8 q = cmd.data[pos++];
+            if (!agent_read_quoted(a, cmd, 0, 0, &pos, q, &out_args[argc++])) return 0;
         } else if ((cmd.data[pos] == 'r' || cmd.data[pos] == 'R') &&
                    pos + 1 < cmd.len && cmd.data[pos + 1] == '"') {
             pos += 2;
@@ -305,30 +320,7 @@ static b32 agent_tokenize_cmd(Arena *a, Str cmd, Str *out_args, i32 max_args, i3
                 u8 q = cmd.data[pos + 1];
                 isize klen = (pos - start) + 1;
                 pos += 2;
-                u8 *dst = arena_push_raw(a, u8, klen + (cmd.len - pos) + 1);
-                mem_copy(dst, cmd.data + start, (usize)klen);
-                isize dlen = klen;
-                b32 closed = 0;
-                while (pos < cmd.len) {
-                    u8 ch = cmd.data[pos++];
-                    if (ch == q) {
-                        if (q == '\'' && pos < cmd.len && cmd.data[pos] == '\'') {
-                            dst[dlen++] = '\'';
-                            pos++;
-                            continue;
-                        }
-                        closed = 1;
-                        break;
-                    }
-                    if (q == '"' && ch == '\\' && pos < cmd.len) {
-                        u8 e = cmd.data[pos++];
-                        ch = (e == 'n') ? '\n' : (e == 'r') ? '\r' : (e == 't') ? '\t' : e;
-                    }
-                    dst[dlen++] = ch;
-                }
-                if (!closed) return 0;
-                dst[dlen] = 0;
-                out_args[argc++] = str_make(dst, dlen);
+                if (!agent_read_quoted(a, cmd, start, klen, &pos, q, &out_args[argc++])) return 0;
             } else {
                 out_args[argc++] = str_make(cmd.data + start, pos - start);
             }
@@ -357,6 +349,13 @@ static b32 agent_find_batch_end(const u8 *buf, isize len, b32 at_eof, isize *out
     if (!at_eof || !any) return 0;
     *out_blen = len;
     *out_con = len;
+    return 1;
+}
+static b32 agent_parse_i64_n(const AgentCtx *c, i32 first, i32 n, i64 *out) {
+    if (c->argc < first + n) return 0;
+    for (i32 i = 0; i < n; ++i) {
+        if (!str_parse_i64(c->argv[first + i], &out[i])) return 0;
+    }
     return 1;
 }
 static b32 agent_parse_bool(Str s, b32 *out) {
@@ -507,10 +506,12 @@ static i32 agent_cmd_read(AgentCtx *c, NoteTab *tab) {
         i64 len = tab->doc.total_bytes;
         i64 cap = is_rb || is_sel ? (i64)NOTE_AGENT_READ_BYTES_MAX : (i64)NOTE_AGENT_READ_MAX;
         if (is_rb) {
-            if (c->argc < NOTE_AGENT_ARG_THREE || !str_parse_i64(c->argv[1], &off) ||
-                !str_parse_i64(c->argv[2], &len) || off < 0 || len < 0) {
+            i64 args[2];
+            if (!agent_parse_i64_n(c, 1, 2, args) || args[0] < 0 || args[1] < 0) {
                 return agent_err(c->out, tag, "invalid arguments");
             }
+            off = args[0];
+            len = args[1];
         } else if (is_sel) {
             i64 lo = tab->doc.cursor;
             i64 hi = tab->doc.cursor;
@@ -658,12 +659,10 @@ static i32 agent_cmd_nav_edit(AgentCtx *c, NoteTab *tab) {
         if (all) doc_select_all(&tab->doc);
         else if (ln) doc_select_line(&tab->doc);
         else {
-            i64 lo = 0;
-            i64 hi = 0;
-            if (c->argc < NOTE_AGENT_ARG_THREE || !str_parse_i64(c->argv[1], &lo) || !str_parse_i64(c->argv[2], &hi)) {
-                return agent_err(c->out, tag, "invalid range");
-            }
-            agent_set_sel(c->app, tab, i64_clamp(0, lo, tab->doc.total_bytes), i64_clamp(0, hi, tab->doc.total_bytes));
+            i64 args[2];
+            if (!agent_parse_i64_n(c, 1, 2, args)) return agent_err(c->out, tag, "invalid range");
+            agent_set_sel(c->app, tab, i64_clamp(0, args[0], tab->doc.total_bytes),
+                          i64_clamp(0, args[1], tab->doc.total_bytes));
         }
         c->app->fast_paint.valid = 0;
         i64 lo = tab->doc.cursor;
@@ -699,10 +698,7 @@ static i32 agent_cmd_nav_edit(AgentCtx *c, NoteTab *tab) {
         if (!tab || c->argc < 2) return agent_err(c->out, tag, "missing text");
         if (is_set) doc_select_all(&tab->doc);
         else if (agent_is(cmd, "APPEND")) doc_move_cursor(&tab->doc, tab->doc.total_bytes, 0);
-        if (c->argv[1].len > 0 || tab->doc.has_sel) {
-            (void)doc_insert_text(&tab->doc, c->argv[1], c->now, 0);
-            agent_mark_edited(c->app, tab, c->now);
-        }
+        agent_insert_and_mark(c, tab, c->argv[1]);
         sb_fmt(c->out, "OK %s bytes=%lld cursor=%lld\n", tag, (i64)tab->doc.total_bytes, (i64)tab->doc.cursor);
         return 1;
     }
@@ -716,10 +712,12 @@ static i32 agent_cmd_nav_edit(AgentCtx *c, NoteTab *tab) {
             if (!tab) return agent_err(c->out, tag, "no active tab");
             if (doc_sel_range(&tab->doc, &a, &b)) del_n = b - a;
         } else {
-            if (!tab || c->argc < NOTE_AGENT_ARG_THREE || !str_parse_i64(c->argv[1], &a) ||
-                !str_parse_i64(c->argv[2], &b) || a < 0 || b < 0) return agent_err(c->out, tag, "invalid arguments");
-            i64 lo = i64_clamp(0, a, tab->doc.total_bytes);
-            del_n = i64_min(b, tab->doc.total_bytes - lo);
+            i64 args[2];
+            if (!tab || !agent_parse_i64_n(c, 1, 2, args) || args[0] < 0 || args[1] < 0) {
+                return agent_err(c->out, tag, "invalid arguments");
+            }
+            i64 lo = i64_clamp(0, args[0], tab->doc.total_bytes);
+            del_n = i64_min(args[1], tab->doc.total_bytes - lo);
             if (del_n > 0) agent_set_sel(c->app, tab, lo, lo + del_n);
         }
         if (del_n > 0) {
@@ -770,7 +768,7 @@ static i32 agent_cmd_nav_edit(AgentCtx *c, NoteTab *tab) {
     return NOTE_AGENT_UNHANDLED;
 }
 
-static i32 agent_cmd_app(AgentCtx *c, NoteTab *tab, b32 *out_quit) {
+static i32 agent_cmd_app(AgentCtx *c, NoteTab *tab) {
     static const AgentEnumMap kThemes[] = {
         { "dark", THEME_DARK }, { "slate", THEME_DARK }, { "slate_dark", THEME_DARK },
         { "light", THEME_LIGHT }, { "paper", THEME_LIGHT }, { "paper_light", THEME_LIGHT },
@@ -783,7 +781,7 @@ static i32 agent_cmd_app(AgentCtx *c, NoteTab *tab, b32 *out_quit) {
     Str cmd = c->argv[0];
     NoteApp *app = c->app;
     if (agent_is(cmd, "QUIT")) {
-        if (out_quit) *out_quit = 1;
+        c->quit = 1;
         sb_cstr(c->out, "OK QUIT\n");
         return 1;
     }
@@ -918,21 +916,16 @@ static b32 note_agent_exec_batch_ex(NoteApp *app, Str batch, StrBuf *out, b32 *o
                 continue;
             }
             AgentCtx ctx = { app, scratch.arena, argv, argc, now_sec, out,
-                             live_px, live_w, live_h, &patch, target_tab, tab_scoped };
+                             live_px, live_w, live_h, &patch, target_tab, tab_scoped, 0 };
             NoteTab *tab = (target_tab >= 0 && target_tab < app->tab_count) ? &app->tabs[target_tab] : 0;
-            i32 res = agent_cmd_files(&ctx, tab);
-            if (res == NOTE_AGENT_UNHANDLED) res = agent_cmd_read(&ctx, tab);
-            if (res == NOTE_AGENT_UNHANDLED) res = agent_cmd_nav_edit(&ctx, tab);
-            if (res == NOTE_AGENT_UNHANDLED) res = agent_cmd_app(&ctx, tab, &quit_now);
-            if (res == NOTE_AGENT_UNHANDLED) res = agent_cmd_ext(&ctx, tab);
-            if (res == NOTE_AGENT_UNHANDLED) res = agent_cmd_adv(&ctx, tab);
-            if (res == NOTE_AGENT_UNHANDLED) res = agent_cmd_ckpt(&ctx, tab);
-            if (res == NOTE_AGENT_UNHANDLED) res = agent_cmd_diff_mode(&ctx, tab);
+            const AgentCmdSpec *sp = agent_find_cmd_spec(argv[0]);
+            i32 res = (sp && sp->fn) ? sp->fn(&ctx, tab) : NOTE_AGENT_UNHANDLED;
             if (res == NOTE_AGENT_UNHANDLED) {
                 sb_fmt(out, "ERR %.*s unknown command\n", (i32)argv[0].len, argv[0].cdata);
                 res = 0;
             }
             if (res == 0) all_ok = 0;
+            quit_now = ctx.quit;
         }
         scratch_end(scratch);
         if (quit_now) {

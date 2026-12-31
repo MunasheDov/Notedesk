@@ -181,10 +181,81 @@ static i32 note_updater_changelog_layout(SwCanvas *c, const ThemePalette *th, St
     return y;
 }
 
+/* Measures changelog content height inside box_r, shrinking inner if scrollbar is needed. */
+static i32 note_changelog_measure_box(NoteApp *app, const ThemePalette *th, Str cl,
+                                      Rect box_r, i32 f12, i32 f11, f32 z, NoteWrapSeg *segs,
+                                      Rect *out_inner, b32 *out_need_sb) {
+    i32 box_pad = ui_sc(z, UPOP_BOX_PAD_DP, UPOP_BOX_PAD_MIN);
+    i32 sbar_w  = ui_sc(z, UPOP_SBAR_W_DP, UPOP_SBAR_MIN_W);
+    Rect inner = rect_pad(box_r, box_pad);
+    if (inner.w < UPOP_BOX_EMPTY_MIN) inner.w = UPOP_BOX_EMPTY_MIN;
+    if (inner.h < 1) inner.h = 1;
+    i32 ch = note_updater_changelog_layout(0, th, cl, NOTE_VERSION_STR, f12, f11, z,
+                                           inner, 0, 0, segs, UPOP_WRAP_SEG_CAP);
+    b32 need_sb = (ch > inner.h) ? 1 : 0;
+    if (need_sb) {
+        (void)rect_cut_right(&inner, sbar_w + 2);
+        if (inner.w < UPOP_BOX_EMPTY_MIN) inner.w = UPOP_BOX_EMPTY_MIN;
+        ch = note_updater_changelog_layout(0, th, cl, NOTE_VERSION_STR, f12, f11, z,
+                                           inner, 0, 0, segs, UPOP_WRAP_SEG_CAP);
+    }
+    if (out_inner) *out_inner = inner;
+    if (out_need_sb) *out_need_sb = need_sb;
+    return ch;
+}
+
+/* Shared scrollable changelog box used by both Updater popover and Changelog modal. */
+static void note_draw_changelog_box(NoteUi *ui, UiFrame *puf, Rect box_r, Str cl,
+                                    Str empty_fallback, ScrollState *sc,
+                                    i32 f12, i32 f11, f32 z) {
+    NoteApp *app = ui->app;
+    SwCanvas *c = ui->f.c;
+    const ThemePalette *th = ui->th;
+    if (box_r.h < UPOP_BOX_EMPTY_MIN) box_r.h = UPOP_BOX_EMPTY_MIN;
+    draw_rect_fill(c, box_r, th->input_bg);
+    draw_rect_outline(c, box_r, th->bar_border, 1);
+
+    if (cl.len > 0) {
+        NoteWrapSeg *segs = arena_push_raw(&app->frame, NoteWrapSeg, UPOP_WRAP_SEG_CAP);
+        Rect inner = {0};
+        b32 need_sb = 0;
+        i32 content_h = note_changelog_measure_box(app, th, cl, box_r, f12, f11, z,
+                                                   segs, &inner, &need_sb);
+        note_pop_step_scroll_ex(ui, box_r, (f32)content_h, (f32)inner.h,
+                                UPOP_WHEEL_STEP, puf->allow_input, sc);
+        i32 sc_px = (i32)(sc->cur_y + 0.5f);
+        canvas_push_clip(c, inner);
+        (void)note_updater_changelog_layout(c, th, cl, NOTE_VERSION_STR, f12, f11, z,
+                                            inner, sc_px, 1, segs, UPOP_WRAP_SEG_CAP);
+        canvas_pop_clip(c);
+        if (need_sb) {
+            i32 sbar_w = ui_sc(z, UPOP_SBAR_W_DP, UPOP_SBAR_MIN_W);
+            Rect sbr = rect_get_right(rect_pad(box_r, 1), sbar_w);
+            ui_scrollbar(puf, sbr, (f32)content_h, (f32)inner.h, sc);
+        }
+    } else if (empty_fallback.len > 0) {
+        i32 box_pad = ui_sc(z, UPOP_BOX_PAD_DP, UPOP_BOX_PAD_MIN);
+        Rect inner = rect_pad(box_r, box_pad);
+        if (inner.w < 1) inner.w = 1;
+        if (inner.h < 1) inner.h = 1;
+        canvas_push_clip(c, inner);
+        draw_text(c, OS_FONT_REGULAR, f12, inner.x, inner.y, empty_fallback, th->muted_text);
+        canvas_pop_clip(c);
+    }
+}
+
+static void note_pop_draw_url_row(NoteUi *ui, UiFrame *puf, ChromeAnchors *ca, Rect r,
+                                  TextBox *tb, Str placeholder, NoteFocusKind focus_kind) {
+    if (ui_textbox(puf, r, tb, placeholder, ui->app->focus == focus_kind)) {
+        ca->textbox_clicked = 1;
+        ui->app->focus = focus_kind;
+        *ui->f.needs_redraw = 1;
+    }
+}
+
 static void note_draw_updater_popover(NoteUi *ui, UiFrame *puf, ChromeAnchors *ca, Rect pop_rect) {
     NoteApp *app = ui->app;
     SwCanvas *c = ui->f.c;
-    const OS_Input *inp = ui->f.inp;
     const ThemePalette *th = ui->th;
     f32 z = ui->f.scale;
 
@@ -198,8 +269,6 @@ static void note_draw_updater_popover(NoteUi *ui, UiFrame *puf, ChromeAnchors *c
     i32 gap     = ui_sc(z, UPOP_GAP_DP, UPOP_GAP_MIN);
     i32 src_h   = ui_sc(z, UPOP_SRC_ROW_DP, UPOP_SRC_ROW_MIN);
     i32 chk_h   = ui_sc(z, UPOP_CHK_ROW_DP, UPOP_CHK_ROW_MIN);
-    i32 box_pad = ui_sc(z, UPOP_BOX_PAD_DP, UPOP_BOX_PAD_MIN);
-    i32 sbar_w  = ui_sc(z, UPOP_SBAR_W_DP, UPOP_SBAR_MIN_W);
 
     canvas_push_clip(c, rect_pad(pop_rect, 1));
     Rect client = {0};
@@ -282,64 +351,15 @@ static void note_draw_updater_popover(NoteUi *ui, UiFrame *puf, ChromeAnchors *c
     Rect chk_r = rect_cut_bottom(&body, chk_h);
     (void)rect_cut_bottom(&body, gap);
 
-    Rect box_r = body;
-    if (box_r.h < UPOP_BOX_EMPTY_MIN) box_r.h = UPOP_BOX_EMPTY_MIN;
-    draw_rect_fill(c, box_r, th->input_bg);
-    draw_rect_outline(c, box_r, th->bar_border, 1);
-
     Str cl = str_from_cstr(app->updater.changelog);
     if (cl.len <= 0 && kNoteBundledChangelogLen > 0) {
         cl = str_make(kNoteBundledChangelog, kNoteBundledChangelogLen);
     }
-    if (cl.len > 0) {
-        NoteWrapSeg *segs = arena_push_raw(&app->frame, NoteWrapSeg, UPOP_WRAP_SEG_CAP);
-        Rect inner = rect_pad(box_r, box_pad);
-        if (inner.w < UPOP_BOX_EMPTY_MIN) inner.w = UPOP_BOX_EMPTY_MIN;
-        if (inner.h < 1) inner.h = 1;
-        i32 content_h = note_updater_changelog_layout(c, th, cl, NOTE_VERSION_STR, f12, f11, z,
-                                                      inner, 0, 0, segs, UPOP_WRAP_SEG_CAP);
-        b32 need_sb = (content_h > inner.h);
-        if (need_sb) {
-            (void)rect_cut_right(&inner, sbar_w + 2);
-            if (inner.w < UPOP_BOX_EMPTY_MIN) inner.w = UPOP_BOX_EMPTY_MIN;
-            content_h = note_updater_changelog_layout(c, th, cl, NOTE_VERSION_STR, f12, f11, z,
-                                                      inner, 0, 0, segs, UPOP_WRAP_SEG_CAP);
-        }
-        f32 max_s = f32_max(0.0f, (f32)(content_h - inner.h));
-        if (puf->allow_input && f32_abs(inp->scroll_y) > POP_EPS_TINY &&
-            ui_region_contains(box_r, inp->mouse_x, inp->mouse_y)) {
-            f32 step = inp->scroll_y * UPOP_WHEEL_STEP * ui->f.scale * note_effective_scroll_speed(app);
-            f32 next_t = f32_clamp(0.0f, app->updater_pop_scroll.target_y + step, max_s);
-            if (next_t == app->updater_pop_scroll.target_y &&
-                ((next_t <= 0.0f && step < 0.0f) || (next_t >= max_s && step > 0.0f))) {
-                app->updater_pop_scroll.vel_y = 0.0f;
-            }
-            app->updater_pop_scroll.target_y = next_t;
-        }
-        if (smooth_scroll_step(&app->updater_pop_scroll, max_s, ui->f.dt, app->scroll_smooth)) {
-            app->animating = 1;
-        }
-        i32 sc_px = (i32)(app->updater_pop_scroll.cur_y + 0.5f);
-        canvas_push_clip(c, inner);
-        (void)note_updater_changelog_layout(c, th, cl, NOTE_VERSION_STR, f12, f11, z,
-                                            inner, sc_px, 1, segs, UPOP_WRAP_SEG_CAP);
-        canvas_pop_clip(c);
-        if (need_sb) {
-            Rect sbr = rect_get_right(rect_pad(box_r, 1), sbar_w);
-            ui_scrollbar(puf, sbr, (f32)content_h, (f32)inner.h, &app->updater_pop_scroll);
-        }
-    } else {
-        Str fallback = (app->updater.stage == UPD_STAGE_CHECKING)
-                           ? STR("Checking for release notes…")
-                           : (app->updater.notes[0] ? str_from_cstr(app->updater.notes)
-                                                    : STR("No changelog available."));
-        Rect inner = rect_pad(box_r, box_pad);
-        if (inner.w < 1) inner.w = 1;
-        if (inner.h < 1) inner.h = 1;
-        canvas_push_clip(c, inner);
-        draw_text(c, OS_FONT_REGULAR, f12, inner.x, inner.y, fallback, th->muted_text);
-        canvas_pop_clip(c);
-    }
+    Str fallback = (app->updater.stage == UPD_STAGE_CHECKING)
+                       ? STR("Checking for release notes…")
+                       : (app->updater.notes[0] ? str_from_cstr(app->updater.notes)
+                                                : STR("No changelog available."));
+    note_draw_changelog_box(ui, puf, body, cl, fallback, &app->updater_pop_scroll, f12, f11, z);
 
     if (ui_checkbox(puf, chk_r, STR("Auto-check for updates"), f12, app->update_auto_check)) {
         app->update_auto_check = !app->update_auto_check;
@@ -360,20 +380,10 @@ static void note_draw_updater_popover(NoteUi *ui, UiFrame *puf, ChromeAnchors *c
     }
 
     if (show_src) {
-        if (ui_textbox(puf, url_r, &app->updater_url_box,
-                       STR("Primary manifest URL…"),
-                       app->focus == FOCUS_UPDATER_URL)) {
-            ca->textbox_clicked = 1;
-            app->focus = FOCUS_UPDATER_URL;
-            *ui->f.needs_redraw = 1;
-        }
-        if (ui_textbox(puf, fb_r, &app->updater_fallback_box,
-                       STR("Fallback manifest URL (optional)…"),
-                       app->focus == FOCUS_UPDATER_FALLBACK)) {
-            ca->textbox_clicked = 1;
-            app->focus = FOCUS_UPDATER_FALLBACK;
-            *ui->f.needs_redraw = 1;
-        }
+        note_pop_draw_url_row(ui, puf, ca, url_r, &app->updater_url_box,
+                              STR("Primary manifest URL…"), FOCUS_UPDATER_URL);
+        note_pop_draw_url_row(ui, puf, ca, fb_r, &app->updater_fallback_box,
+                              STR("Fallback manifest URL (optional)…"), FOCUS_UPDATER_FALLBACK);
     }
 
     b32 busy = (app->updater.stage == UPD_STAGE_CHECKING ||

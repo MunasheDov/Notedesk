@@ -206,66 +206,40 @@ static b32 md_try_link(const u8 *d, i32 len, i32 end, i32 *io_i,
     return 1;
 }
 
-static b32 md_try_double_delim(const u8 *d, i32 len, i32 seg_start, i32 end, i32 *io_i,
-                               u8 ch, SynTokKind kind, SynSpan *out, i32 *io_n, i32 cap) {
+static b32 md_try_delim(const u8 *d, i32 len, i32 seg_start, i32 end, i32 *io_i,
+                        u8 ch, i32 dlen, SynTokKind kind, SynSpan *out, i32 *io_n, i32 cap) {
     i32 i = *io_i;
-    if (i + 2 >= end || d[i] != ch || d[i + 1] != ch) return 0;
+    if (i + dlen >= end || d[i] != ch) return 0;
+    if (dlen == 2 && d[i + 1] != ch) return 0;
     if (ch == '_' && i > seg_start && md_is_word_char(d[i - 1])) return 0;
-    if (d[i + 2] == ' ' || d[i + 2] == '\t') return 0;
-    if (ch != '*' && d[i + 2] == ch) return 0;
+    if (d[i + dlen] == ' ' || d[i + dlen] == '\t') return 0;
+    if ((dlen == 1 || ch != '*') && d[i + dlen] == ch) return 0;
 
     i32 lim = i32_min(end, i + MD_INLINE_MAX_SCAN);
-    i32 q = i + 2;
+    i32 q = i + dlen;
     b32 has_content = 0;
-    for (i32 s = 0; s < lim - (i + 2) && q + 1 < lim; ++s) {
+    for (i32 s = 0; s < lim - (i + dlen) && q + dlen - 1 < lim; ++s) {
         if (d[q] == '\\' && q + 1 < lim) {
             has_content = 1;
             q += 2;
             continue;
         }
-        if (d[q] == ch && d[q + 1] == ch && has_content &&
-            d[q - 1] != ' ' && d[q - 1] != '\t') {
-            if (ch == '*' && d[i + 2] == '*' && q + 2 < lim && d[q + 2] == '*') {
+        b32 close_ok = (d[q] == ch && (dlen == 1 || d[q + 1] == ch));
+        b32 non_empty = (dlen == 2) ? has_content : (q > i + 1);
+        if (close_ok && non_empty && d[q - 1] != ' ' && d[q - 1] != '\t') {
+            if (dlen == 2 && ch == '*' && d[i + 2] == '*' && q + 2 < lim && d[q + 2] == '*') {
                 q++;
                 continue;
             }
-            if (ch == '_' && q + 2 < end && md_is_word_char(d[q + 2])) {
+            if (ch == '_' && q + dlen < end && md_is_word_char(d[q + dlen])) {
                 q++;
                 continue;
             }
-            syn_push_span(out, io_n, cap, i, q + 2, kind, len);
-            *io_i = q + 2;
+            syn_push_span(out, io_n, cap, i, q + dlen, kind, len);
+            *io_i = q + dlen;
             return 1;
         }
         if (d[q] != ch) has_content = 1;
-        q++;
-    }
-    return 0;
-}
-
-static b32 md_try_single_delim(const u8 *d, i32 len, i32 seg_start, i32 end, i32 *io_i,
-                               u8 ch, SynTokKind kind, SynSpan *out, i32 *io_n, i32 cap) {
-    i32 i = *io_i;
-    if (i + 1 >= end || d[i] != ch) return 0;
-    if (ch == '_' && i > seg_start && md_is_word_char(d[i - 1])) return 0;
-    if (d[i + 1] == ' ' || d[i + 1] == '\t' || d[i + 1] == ch) return 0;
-
-    i32 lim = i32_min(end, i + MD_INLINE_MAX_SCAN);
-    i32 q = i + 1;
-    for (i32 s = 0; s < lim - (i + 1) && q < lim; ++s) {
-        if (d[q] == '\\' && q + 1 < lim) {
-            q += 2;
-            continue;
-        }
-        if (d[q] == ch && q > i + 1 && d[q - 1] != ' ' && d[q - 1] != '\t') {
-            if (ch == '_' && q + 1 < end && md_is_word_char(d[q + 1])) {
-                q++;
-                continue;
-            }
-            syn_push_span(out, io_n, cap, i, q + 1, kind, len);
-            *io_i = q + 1;
-            return 1;
-        }
         q++;
     }
     return 0;
@@ -286,12 +260,12 @@ static void md_tokenize_inline(const u8 *d, i32 len, i32 seg_start, i32 end,
                 i++;
             }
         } else if (c == '*' || c == '_') {
-            if (!md_try_double_delim(d, len, seg_start, end, &i, c, SYN_TYPE, out, io_n, cap) &&
-                !md_try_single_delim(d, len, seg_start, end, &i, c, SYN_KEYWORD, out, io_n, cap)) {
+            if (!md_try_delim(d, len, seg_start, end, &i, c, 2, SYN_TYPE, out, io_n, cap) &&
+                !md_try_delim(d, len, seg_start, end, &i, c, 1, SYN_KEYWORD, out, io_n, cap)) {
                 i++;
             }
         } else if (c == '~') {
-            if (!md_try_double_delim(d, len, seg_start, end, &i, '~', SYN_COMMENT, out, io_n, cap)) {
+            if (!md_try_delim(d, len, seg_start, end, &i, '~', 2, SYN_COMMENT, out, io_n, cap)) {
                 i++;
             }
         } else {

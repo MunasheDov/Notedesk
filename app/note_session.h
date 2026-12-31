@@ -5,6 +5,15 @@
  * Included exclusively by app/note_scratch.h (via app/note_config.c).
  */
 
+enum {
+    NOTE_SESS_F_KIND      = 0,
+    NOTE_SESS_F_CUR       = 1,
+    NOTE_SESS_F_TOP       = 2,
+    NOTE_SESS_F_WYS       = 3,
+    NOTE_SESS_F_PATH      = 4,
+    NOTE_SESSION_FIELDS_N = 5,
+};
+
 static b32 note_tab_persistable(const NoteTab *t) {
     if (!t || t->is_diff || !t->path[0]) return 0;
     return (!t->is_scratch) || t->scratch_has_file;
@@ -20,32 +29,17 @@ static void note_ini_parse_session(NoteSessionList *sess, Str key, Str val) {
     if (sess->count >= NOTE_MAX_TABS) return;
     if (key.len <= NOTE_SESSION_TAB_PREFIX_N || !str_starts_with_nocase(key, STR("tab_"))) return;
 
-    Cut c1 = str_cut(val, '|');
-    if (!c1.ok) return;
-    Cut c2 = str_cut(c1.tail, '|');
-    if (!c2.ok) return;
-    Cut c3 = str_cut(c2.tail, '|');
-    if (!c3.ok) return;
-    Cut c4 = str_cut(c3.tail, '|');
-    if (!c4.ok) return;
-
-    Str skind = str_trim(c1.head);
-    Str scur  = str_trim(c2.head);
-    Str stop  = str_trim(c3.head);
-    Str swys  = str_trim(c4.head);
-    Str spath = str_trim(c4.tail);
-    if (spath.len <= 0) return;
+    Str f[NOTE_SESSION_FIELDS_N];
+    if (!note_ini_split_pipes(val, f, NOTE_SESSION_FIELDS_N)) return;
 
     NoteSessionEntry *e = &sess->items[sess->count];
     mem_zero(e, sizeof(*e));
-    e->is_scratch = (skind.len > 0 && (skind.data[0] == 'S' || skind.data[0] == 's')) ? 1 : 0;
-    i64 cv = 0;
-    if (str_parse_i64(scur, &cv) && cv > 0) e->cursor = cv;
-    i64 tv = 0;
-    if (str_parse_i64(stop, &tv) && tv > 0) e->top_line = tv;
+    e->is_scratch = note_ini_is_scratch_tag(f[NOTE_SESS_F_KIND]);
+    e->cursor = note_ini_parse_pos_i64(f[NOTE_SESS_F_CUR]);
+    e->top_line = note_ini_parse_pos_i64(f[NOTE_SESS_F_TOP]);
     i64 wv = 0;
-    if (str_parse_i64(swys, &wv)) e->md_wysiwyg = (wv != 0) ? 1 : 0;
-    isize plen = note_cstr_unescape_field(e->path, (isize)sizeof(e->path), spath);
+    if (str_parse_i64(f[NOTE_SESS_F_WYS], &wv)) e->md_wysiwyg = (wv != 0) ? 1 : 0;
+    isize plen = note_cstr_unescape_field(e->path, (isize)sizeof(e->path), f[NOTE_SESS_F_PATH]);
     if (plen <= 0) {
         mem_zero(e, sizeof(*e));
         return;

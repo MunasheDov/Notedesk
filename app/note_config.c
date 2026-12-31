@@ -204,9 +204,10 @@ enum {
     NOTE_CFG_SCROLL_OVR   = 1u << 2,
     NOTE_CFG_SCROLL_SPD   = 1u << 3,
     NOTE_RECENT_PREFIX_N  = 7,
+    NOTE_REC_F_KIND = 0, NOTE_REC_F_MTIME = 1, NOTE_REC_F_LABEL = 2, NOTE_REC_F_PATH = 3,
+    NOTE_RECENT_FIELDS_N  = 4,
     NOTE_HEX_SHIFT        = 4,
     NOTE_HEX_MASK         = 0x0Fu,
-    NOTE_HEX_ALPHA_BASE   = 10,
 };
 
 static const f32 NOTE_SCALE_MIN        = 0.5f;
@@ -333,13 +334,6 @@ static b32 note_make_config_path(const NoteApp *app, char *out, isize cap) {
     return n > 0 && n < cap;
 }
 
-static i32 note_hex_val(u8 c) {
-    if (c >= '0' && c <= '9') return (i32)(c - '0');
-    if (c >= 'a' && c <= 'f') return (i32)(c - 'a') + NOTE_HEX_ALPHA_BASE;
-    if (c >= 'A' && c <= 'F') return (i32)(c - 'A') + NOTE_HEX_ALPHA_BASE;
-    return IDX_NONE;
-}
-
 static void note_sb_escape_field(StrBuf *sb, const char *s) {
     static const char kHex[] = "0123456789ABCDEF";
     if (!sb || !s) return;
@@ -368,8 +362,8 @@ static isize note_cstr_unescape_field(char *dst, isize dst_cap, Str src) {
     isize out = 0;
     for (isize i = 0; i < src.len && out + 1 < dst_cap; ++i) {
         if (src.data[i] == '%' && i + 2 < src.len) {
-            i32 hi = note_hex_val(src.data[i + 1]);
-            i32 lo = note_hex_val(src.data[i + 2]);
+            i32 hi = str_hex_val(src.data[i + 1]);
+            i32 lo = str_hex_val(src.data[i + 2]);
             if (hi >= 0 && lo >= 0) {
                 u8 b = (u8)((hi << NOTE_HEX_SHIFT) | lo);
                 if (b != 0) dst[out++] = (char)b;
@@ -381,6 +375,27 @@ static isize note_cstr_unescape_field(char *dst, isize dst_cap, Str src) {
     }
     dst[out] = 0;
     return out;
+}
+
+static b32 note_ini_split_pipes(Str val, Str *out_fields, i32 count) {
+    Str rem = val;
+    for (i32 i = 0; i < count - 1; ++i) {
+        Cut c = str_cut(rem, '|');
+        if (!c.ok) return 0;
+        out_fields[i] = str_trim(c.head);
+        rem = c.tail;
+    }
+    out_fields[count - 1] = str_trim(rem);
+    return out_fields[count - 1].len > 0;
+}
+
+static b32 note_ini_is_scratch_tag(Str s) {
+    return (s.len > 0 && (s.data[0] == 'S' || s.data[0] == 's')) ? 1 : 0;
+}
+
+static i64 note_ini_parse_pos_i64(Str s) {
+    i64 v = 0;
+    return (str_parse_i64(s, &v) && v > 0) ? v : 0;
 }
 
 #include "app/note_file_prefs.h"
@@ -492,30 +507,19 @@ static void note_ini_apply_setting(NoteApp *app, Str key, Str val, b32 load_win,
 static void note_ini_parse_recent(NoteApp *app, Str key, Str val) {
     if (app->recent_count >= NOTE_MAX_RECENT) return;
     if (key.len <= NOTE_RECENT_PREFIX_N || !str_starts_with_nocase(key, STR("recent_"))) return;
-    Cut c1 = str_cut(val, '|');
-    if (!c1.ok) return;
-    Cut c2 = str_cut(c1.tail, '|');
-    if (!c2.ok) return;
-    Cut c3 = str_cut(c2.tail, '|');
-    if (!c3.ok) return;
-
-    Str skind  = str_trim(c1.head);
-    Str smtime = str_trim(c2.head);
-    Str slabel = str_trim(c3.head);
-    Str spath  = str_trim(c3.tail);
-    if (spath.len <= 0) return;
+    Str f[NOTE_RECENT_FIELDS_N];
+    if (!note_ini_split_pipes(val, f, NOTE_RECENT_FIELDS_N)) return;
 
     NoteRecentItem *it = &app->recent[app->recent_count];
     mem_zero(it, sizeof(*it));
-    it->is_scratch = (skind.len > 0 && (skind.data[0] == 'S' || skind.data[0] == 's')) ? 1 : 0;
-    i64 mt = 0;
-    if (str_parse_i64(smtime, &mt) && mt > 0) it->mtime_sec = mt;
-    isize plen = note_cstr_unescape_field(it->path, (isize)sizeof(it->path), spath);
+    it->is_scratch = note_ini_is_scratch_tag(f[NOTE_REC_F_KIND]);
+    it->mtime_sec = note_ini_parse_pos_i64(f[NOTE_REC_F_MTIME]);
+    isize plen = note_cstr_unescape_field(it->path, (isize)sizeof(it->path), f[NOTE_REC_F_PATH]);
     if (plen <= 0) {
         mem_zero(it, sizeof(*it));
         return;
     }
-    isize llen = note_cstr_unescape_field(it->label, (isize)sizeof(it->label), slabel);
+    isize llen = note_cstr_unescape_field(it->label, (isize)sizeof(it->label), f[NOTE_REC_F_LABEL]);
     if (llen <= 0) cstr_copy_cstr(it->label, (isize)sizeof(it->label), "Untitled");
     app->recent_count++;
 }
@@ -686,7 +690,7 @@ b32 note_app_save_config(NoteApp *app) {
     }
 
     u64 cfg_hash = hash64_bytes(sb.buf, sb.len);
-    b32 saved = os_fs_write_file_atomic(cfg_path, sb.buf, sb.len);
+    b32 saved = os_fs_write_file_atomic_fast(cfg_path, sb.buf, sb.len);
     if (saved) {
         i64 mt = os_fs_mtime_sec(cfg_path);
         app->last_saved_cfg_mtime = mt;
@@ -937,6 +941,7 @@ void note_app_init_ex(NoteApp *app, b32 secondary_instance) {
     app->recent_meta = arena_push(&app->perm, NoteRecentMeta, NOTE_MAX_RECENT);
     app->file_prefs = arena_push(&app->perm, NoteFilePref, NOTE_MAX_FILE_PREFS);
     app->overlays = arena_push(&app->perm, NoteOverlay, NOTE_MAX_OVERLAYS);
+    app->img_scale_cache = (ImgScaleCache *)os_mem_calloc(1, sizeof(ImgScaleCache));
     app->overlay_cur = IDX_NONE;
 
     ArenaTemp scratch = scratch_begin(0, 0);
@@ -956,11 +961,17 @@ void note_app_init(NoteApp *app) { note_app_init_ex(app, 0); }
 void note_app_shutdown(NoteApp *app) {
     if (!app) return;
     note_app_flush_scratches_and_undo(app, os_now_sec(), 1);
+    note_jobs_flush_io();
     if (app->config_save_state != CFG_SAVE_CLEAN) {
         note_app_save_config(app);
         app->config_save_state = CFG_SAVE_CLEAN;
     }
     os_instance_release(&app->instance_lock);
+    if (app->img_scale_cache) {
+        img_scale_cache_shutdown(app->img_scale_cache);
+        os_mem_free(app->img_scale_cache);
+        app->img_scale_cache = 0;
+    }
     note_md_img_cache_free(app);
     note_app_free_agent_ckpts(app);
     note_diff_free(app);
@@ -970,6 +981,7 @@ void note_app_shutdown(NoteApp *app) {
             note_tab_free_diff_view(&app->tabs[i]);
             note_tab_free_diff_snaps(&app->tabs[i]);
             note_tab_free_table_state(&app->tabs[i]);
+            note_tab_free_md_caches(&app->tabs[i]);
             note_tab_free_syn_cache(&app->tabs[i]);
             doc_free(&app->tabs[i].doc);
         }

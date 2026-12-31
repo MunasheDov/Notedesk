@@ -68,6 +68,7 @@ enum {
 static const f64 NPREV_RECENT_DWELL_SEC = 0.20;
 static const f64 NPREV_WARM_SEC         = 0.45;
 static const f64 NPREV_TAB_DWELL_SEC    = 0.45;
+static const f64 NPREV_STAT_TTL_SEC     = 2.0;
 static const f32 NPREV_GAP6_DP          = 6.0f;
 static const f32 NPREV_CARD_PAD_DP      = 10.0f;
 static const f32 NPREV_ROW_GAP_DP       = 4.0f;
@@ -212,18 +213,8 @@ static inline isize note_prev_sanitize_line(u8 *dst, isize dst_cap, Str src, i32
 
 static inline Str note_prev_ellipsize(Arena *a, OS_FontStyle style, i32 px, Str s, i32 max_w) {
     if (s.len <= 0 || max_w <= 0) return STR_EMPTY;
-    if (os_text_width(style, px, s) <= max_w) return s;
-    i32 ell_w = os_text_width(style, px, STR("…"));
-    if (ell_w >= max_w) return STR_EMPTY;
-    isize best = 0;
-    for (isize pos = 0; pos < s.len;) {
-        isize next = pos + 1;
-        while (next < s.len && (s.data[next] & UTF8_CONT_MASK) == UTF8_CONT_TAG) next++;
-        if (os_text_width(style, px, str_slice(s, 0, next)) + ell_w > max_w) break;
-        best = next;
-        pos = next;
-    }
-    return str_fmt(a, "%.*s…", (i32)best, s.cdata);
+    isize cap = s.len + UTF8_LEN_4 + 1;
+    return ui_ellipsize_text(s, style, px, max_w, arena_push_raw(a, char, cap), cap);
 }
 
 static inline Str note_prev_path_part(Str path, b32 want_base) {
@@ -328,14 +319,26 @@ static inline void note_prev_extract_preview(const u8 *data, i64 len, char *dst,
 }
 
 static inline const NoteRecentMeta *note_recent_ensure_meta(NoteApp *app, i32 idx) {
+    static const NoteApp *s_stat_app = 0;
+    static f64 s_stat_sec[NOTE_MAX_RECENT];
     if (!app || !app->recent_meta || idx < 0 || idx >= app->recent_count || idx >= NOTE_MAX_RECENT) return 0;
-    if (app->recent_meta_dirty) {
-        for (i32 i = 0; i < NOTE_MAX_RECENT; ++i) app->recent_meta[i].loaded = 0;
-        app->recent_meta_dirty = 0;
+    if (app->recent_meta_dirty || s_stat_app != app) {
+        if (app->recent_meta_dirty) {
+            for (i32 i = 0; i < NOTE_MAX_RECENT; ++i) app->recent_meta[i].loaded = 0;
+            app->recent_meta_dirty = 0;
+        }
+        mem_zero(s_stat_sec, sizeof(s_stat_sec));
+        s_stat_app = app;
     }
     const NoteRecentItem *item = &app->recent[idx];
     NoteRecentMeta *meta = &app->recent_meta[idx];
+    f64 now = (app->last_time_sec > 0.0) ? app->last_time_sec : os_now_sec();
+    if (meta->loaded && cstr_eq(meta->path, item->path)) {
+        f64 age = now - s_stat_sec[idx];
+        if (s_stat_sec[idx] > 0.0 && age >= 0.0 && age < NPREV_STAT_TTL_SEC) return meta;
+    }
     i64 live_mtime = item->path[0] ? os_fs_mtime_sec(item->path) : 0;
+    s_stat_sec[idx] = now;
     if (meta->loaded && cstr_eq(meta->path, item->path) && meta->mtime_sec == live_mtime) return meta;
 
     mem_zero(meta, sizeof(*meta));
@@ -582,8 +585,31 @@ static inline void note_draw_tab_preview_card(NoteUi *ui) {
     note_format_bytes_short(tab->doc.total_bytes, sz_buf, (isize)sizeof(sz_buf));
     dt_buf[0] = 0;
     if (tab->path[0] && (!tab->is_scratch || tab->scratch_has_file)) {
-        i64 mt = os_fs_mtime_sec(tab->path);
-        if (mt > 0) note_format_date_short(mt, os_unix_time_sec(), os_utc_offset_sec(), dt_buf, (isize)sizeof(dt_buf));
+        static struct {
+            const NoteApp *app;
+            u64 tab_uid;
+            u64 saved_gen;
+            f64 hover_since;
+            f64 stat_sec;
+            i64 mtime_sec;
+        } s_tab_mt = {0};
+        f64 age = ui->now_sec - s_tab_mt.stat_sec;
+        b32 fresh = (s_tab_mt.app == app && s_tab_mt.tab_uid == tab->tab_uid &&
+                     s_tab_mt.saved_gen == tab->doc.saved_gen &&
+                     s_tab_mt.hover_since == app->tab_hover_since_sec &&
+                     s_tab_mt.stat_sec > 0.0 && age >= 0.0 && age < NPREV_STAT_TTL_SEC);
+        if (!fresh) {
+            s_tab_mt.app = app;
+            s_tab_mt.tab_uid = tab->tab_uid;
+            s_tab_mt.saved_gen = tab->doc.saved_gen;
+            s_tab_mt.hover_since = app->tab_hover_since_sec;
+            s_tab_mt.stat_sec = ui->now_sec;
+            s_tab_mt.mtime_sec = os_fs_mtime_sec(tab->path);
+        }
+        if (s_tab_mt.mtime_sec > 0) {
+            note_format_date_short(s_tab_mt.mtime_sec, os_unix_time_sec(), os_utc_offset_sec(),
+                                   dt_buf, (isize)sizeof(dt_buf));
+        }
     }
     Str meta_s = str_fmt(&app->frame, "%.*s · %lld %s · %s · %s", (i32)lang_s.len, lang_s.cdata,
                          tot_lines, (tot_lines == 1) ? "line" : "lines", sz_buf, dt_buf[0] ? dt_buf : "Unsaved");

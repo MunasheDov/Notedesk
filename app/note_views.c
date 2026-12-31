@@ -12,6 +12,7 @@
 #include "app/note_chrome.h"
 #include "app/note_fast_paint.h"
 #include "app/note_ime.h"
+#include "app/note_toast.h"
 #include "app/note_autoscroll.h"
 static void note_sync_cursor_horiz(NoteApp *app, NoteTab *tab, i64 cur_ln, b32 center_x);
 static void note_table_draw_viewport(NoteUi *ui, NoteTab *tab, Rect ed_r);
@@ -351,6 +352,10 @@ static b32 note_handle_global_shortcuts(NoteApp *app, NoteTab *tab, const OS_Inp
             consumed = 1;
             continue;
         }
+        if (k == OS_KEY_ESCAPE && app->save_toast.active) {
+            app->save_toast.active = 0;
+            *out_redraw = 1;
+        }
         if (k == OS_KEY_ESCAPE && app->popover != POP_NONE) {
             note_app_close_popover(app, 1);
             *out_redraw = 1;
@@ -373,22 +378,6 @@ static b32 note_handle_global_shortcuts(NoteApp *app, NoteTab *tab, const OS_Inp
         }
     }
     return consumed;
-}
-
-static Str note_fit_tooltip_text(Arena *a, OS_FontStyle style, i32 px, Str s, i32 max_w) {
-    if (s.len <= 0 || max_w <= 0) return STR_EMPTY;
-    if (os_text_width(style, px, s) <= max_w) return s;
-    i32 ell_w = os_text_width(style, px, STR("..."));
-    if (ell_w >= max_w) return STR_EMPTY;
-    isize keep = 0;
-    for (isize i = 0; i < s.len;) {
-        isize nxt = i + 1;
-        while (nxt < s.len && (s.data[nxt] & UTF8_CONT_MASK) == UTF8_CONT_TAG) nxt++;
-        if (os_text_width(style, px, str_slice(s, 0, nxt)) + ell_w > max_w) break;
-        keep = nxt;
-        i = nxt;
-    }
-    return str_fmt(a, "%.*s...", (i32)keep, s.cdata);
 }
 
 static void note_draw_hover_tooltip(NoteUi *ui) {
@@ -414,9 +403,9 @@ static void note_draw_hover_tooltip(NoteUi *ui) {
     i32 gap = ui_sc(z, (f32)NV_TIP_GAP, NV_TIP_GAP_MIN);
     i32 margin = ui_sc(z, (f32)NV_TIP_MARGIN, NV_TIP_MARGIN_MIN);
     i32 max_w = i32_max(pad_x * 2 + 1, c->w - margin * 2);
-    Str tip = note_fit_tooltip_text(&app->frame, OS_FONT_REGULAR, f11,
-                                    str_from_cstr(app->hover_tooltip.text),
-                                    i32_max(1, max_w - pad_x * 2));
+    char *tip_buf = arena_push_raw(&app->frame, char, NOTE_TIP_CAP);
+    Str tip = ui_ellipsize_text(str_from_cstr(app->hover_tooltip.text), OS_FONT_REGULAR, f11,
+                                i32_max(1, max_w - pad_x * 2), tip_buf, NOTE_TIP_CAP);
     if (tip.len <= 0) return;
     i32 tw = i32_min(max_w, os_text_width(OS_FONT_REGULAR, f11, tip) + pad_x * 2);
     i32 th_px = fm11.line_height + pad_y * 2;
@@ -469,9 +458,10 @@ static void note_draw_drop_overlay(NoteUi *ui) {
                       ? STR("Files open in tabs \xC2\xB7 Images embed at cursor")
                       : STR("Files open in new tabs");
     i32 inner_w = i32_max(1, card.w - pad * 2);
-    Str title = note_fit_tooltip_text(&app->frame, OS_FONT_BOLD, f14,
-                                      STR("Drop files to open in NoteDesk"), inner_w);
-    Str sub = note_fit_tooltip_text(&app->frame, OS_FONT_REGULAR, f12, sub_txt, inner_w);
+    char *tbuf = arena_push_raw(&app->frame, char, NOTE_TIP_CAP);
+    char *sbuf = arena_push_raw(&app->frame, char, NOTE_TIP_CAP);
+    Str title = ui_ellipsize_text(STR("Drop files to open in NoteDesk"), OS_FONT_BOLD, f14, inner_w, tbuf, NOTE_TIP_CAP);
+    Str sub = ui_ellipsize_text(sub_txt, OS_FONT_REGULAR, f12, inner_w, sbuf, NOTE_TIP_CAP);
     i32 tw = os_text_width(OS_FONT_BOLD, f14, title);
     i32 sw = os_text_width(OS_FONT_REGULAR, f12, sub);
     i32 tot_h = fm14.line_height + gap + fm12.line_height;
@@ -578,6 +568,8 @@ static b32 note_try_fast_paint(NoteUi *ui, NoteTab *tab, ChromeAnchors *ca) {
         app->present_rects[app->present_rect_count++] = (OS_Rect){ 0, c->h - ca->status_h, c->w, ca->status_h };
     }
 
+    fp->mouse_x = inp->mouse_x;
+    fp->mouse_y = inp->mouse_y;
     fp->cursor = tab->doc.cursor;
     fp->edit_gen = tab->doc.edit_gen;
     fp->cur_line_has_ml_delim = has_ml;
@@ -886,6 +878,7 @@ b32 note_app_update_and_render(NoteApp *app, const OS_Input *inp, SwCanvas *canv
     draw_find_goto_bar(&ui, tab, ca);
     PROF_END();
 
+    note_toast_tick_dismiss(app, now_sec);
     draw_editor_viewport(&ui, tab, ca->editor_rect);
     PROF_BEGIN("note_status_popovers");
     if (!app->distraction_free) draw_status_bar(&ui, tab, ca);
@@ -894,6 +887,12 @@ b32 note_app_update_and_render(NoteApp *app, const OS_Input *inp, SwCanvas *canv
         ui.f.allow_input = 1;
         note_draw_popovers(&ui, ca);
         app->fast_paint.valid = 0;
+    }
+    note_toast_tick_and_draw(app, canvas, th, now_sec);
+    if (app->save_toast.active) {
+        app->fast_paint.valid = 0;
+        app->fast_paint.had_save_toast = 1;
+        app->pop_fast_paint.valid = 0;
     }
     if (inp->drag_hovering) {
         note_draw_drop_overlay(&ui);

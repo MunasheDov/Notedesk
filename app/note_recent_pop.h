@@ -94,13 +94,11 @@ static Rect note_recent_calc_rect(const NoteApp *app, const ChromeAnchors *ca,
 }
 
 static Str note_recent_shorten_parent(Arena *a, Str path, Str home) {
-    isize sep = IDX_NONE;
-    for (isize i = 0; i < path.len; ++i) {
-        if (path.data[i] == '/' || path.data[i] == '\\') sep = i;
+    Str dir = note_prev_path_part(path, 0);
+    if (dir.len <= 0) {
+        return (path.len > 0 && (path.data[0] == '/' || path.data[0] == '\\'))
+                   ? str_slice(path, 0, 1) : STR_EMPTY;
     }
-    if (sep < 0) return STR_EMPTY;
-    if (sep == 0) return str_slice(path, 0, 1);
-    Str dir = str_slice(path, 0, sep);
     while (home.len > 1 &&
            (home.data[home.len - 1] == '/' || home.data[home.len - 1] == '\\')) {
         home.len--;
@@ -196,6 +194,12 @@ static void note_recent_cols_layout(Rect list_r, f32 z, i32 text_pad, NoteRecent
     out->mod_w = i32_max(1, w_mod);
 }
 
+static void note_recent_draw_col_r(SwCanvas *c, i32 f11, i32 x, i32 w, i32 hy,
+                                   Str lbl, Color col) {
+    i32 tw = os_text_width(OS_FONT_BOLD, f11, lbl);
+    if (w >= tw) draw_text(c, OS_FONT_BOLD, f11, x + w - tw, hy, lbl, col);
+}
+
 static void note_recent_draw_col_hdr(SwCanvas *c, const ThemePalette *th, Rect col_hdr_r,
                                      Rect col_rule_r, const NoteRecentCols *cols,
                                      i32 f11, OS_FontMetrics fm11) {
@@ -207,18 +211,8 @@ static void note_recent_draw_col_hdr(SwCanvas *c, const ThemePalette *th, Rect c
     if (cols->show_loc && cols->loc_w > POP_ROW_MIN_SZ) {
         draw_text(c, OS_FONT_BOLD, f11, cols->loc_x, hy, STR("Location"), th->muted_text);
     }
-    Str lbl_ln = STR("Lines");
-    i32 ln_w = os_text_width(OS_FONT_BOLD, f11, lbl_ln);
-    if (cols->lines_w >= ln_w) {
-        draw_text(c, OS_FONT_BOLD, f11, cols->lines_x + cols->lines_w - ln_w,
-                  hy, lbl_ln, th->muted_text);
-    }
-    Str lbl_mod = STR("Modified");
-    i32 md_w = os_text_width(OS_FONT_BOLD, f11, lbl_mod);
-    if (cols->mod_w >= md_w) {
-        draw_text(c, OS_FONT_BOLD, f11, cols->mod_x + cols->mod_w - md_w,
-                  hy, lbl_mod, th->muted_text);
-    }
+    note_recent_draw_col_r(c, f11, cols->lines_x, cols->lines_w, hy, STR("Lines"), th->muted_text);
+    note_recent_draw_col_r(c, f11, cols->mod_x, cols->mod_w, hy, STR("Modified"), th->muted_text);
     canvas_pop_clip(c);
 }
 
@@ -286,13 +280,15 @@ static void note_draw_recent_popover(NoteUi *ui, UiFrame *puf, Rect pop_rect, b3
 
     f32 tot_h = (f32)(app->recent_count * row_h);
     Rect list_sb = {0};
-    b32 need_sb = note_pop_split_sb(&inner, tot_h, sb_w, &list_sb);
-    Rect list_r = inner;
-    if (list_r.w < 1 || list_r.h < 1) {
+    b32 need_sb = 0;
+    UiFrame list_f = {0};
+    if (!note_pop_begin_scroll_list(ui, puf, &inner, tot_h, sb_w, pop_allow_click,
+                                    &app->recent_pop_scroll, &list_sb, &need_sb, &list_f)) {
         app->recent_hover_idx = IDX_NONE;
         app->recent_hover_since_sec = 0.0;
         return;
     }
+    Rect list_r = inner;
 
     NoteRecentCols cols = {0};
     note_recent_cols_layout(list_r, z, text_pad, &cols);
@@ -300,9 +296,6 @@ static void note_draw_recent_popover(NoteUi *ui, UiFrame *puf, Rect pop_rect, b3
         note_recent_draw_col_hdr(c, th, col_hdr_r, col_rule_r, &cols, f11, fm11);
     }
 
-    note_pop_step_scroll(ui, list_r, tot_h, &app->recent_pop_scroll);
-    UiFrame list_f = *puf;
-    list_f.allow_input = pop_allow_click && ui_region_contains(list_r, inp->mouse_x, inp->mouse_y);
     if (list_f.allow_input && app->pop_kbd_idx >= 0) {
         i32 rel_y = inp->mouse_y - (list_r.y - (i32)app->recent_pop_scroll.cur_y);
         if (rel_y >= 0 && rel_y < app->recent_count * row_h) {
