@@ -591,6 +591,10 @@ static void draw_editor_viewport(NoteUi *ui, NoteTab *tab, Rect er) {
         }
     }
 
+    f32 as_dpx = 0.0f;
+    if (note_autoscroll_step_delta(ui, max_top_line > 0 || max_top_sub > 0, &as_dpx)) {
+        if (!editor_scroll_shift_px(app, tab, as_dpx, lh, max_top_line, max_top_sub, fpx, wrap_w, eff_tab_w)) app->animating = 1;
+    }
     if (editor_smooth_scroll_step(app, tab, ui->f.dt, lh, max_top_line, max_top_sub,
                                   fpx, wrap_w, eff_tab_w)) {
         app->animating = 1;
@@ -675,6 +679,7 @@ static void draw_editor_viewport(NoteUi *ui, NoteTab *tab, Rect er) {
         editor_drag_text_hover_cursor(ui, tab, rows, row_lines, row_count, has_sel, sel_lo, sel_hi, &hit_ctx);
     }
 
+    if (hot && !md_consumed) note_maybe_start_autoscroll(ui, tab, er, max_top_line > 0 || max_top_sub > 0);
     /* Handle mouse click / double-click / triple-click / drag selection & right-click menu */
     if (hot && inp->btn_pressed[OS_MBTN_RIGHT]) {
         if (inp->ime_active) os_window_ime_commit();
@@ -975,6 +980,7 @@ static void draw_editor_viewport(NoteUi *ui, NoteTab *tab, Rect er) {
                             eff_tab_w, cur_line, has_sel, fp_cur_y, fp_cur_nseg,
                             fp_cur_syn_off, fp_cur_str, spans, span_count);
 
+    note_draw_autoscroll_anchor(ui, er);
     note_editor_canvas_end(c);
 
     vb_ctx.total_lines = doc_total_lines(&tab->doc);

@@ -363,6 +363,21 @@ typedef struct {
     void           *md_tbl_edit;
 } NoteTab;
 
+typedef u8 NoteAutoScrollMode;
+enum {
+    NOTE_AUTOSCROLL_IDLE    = 0,
+    NOTE_AUTOSCROLL_PRESSED = 1,
+    NOTE_AUTOSCROLL_LOCKED  = 2,
+};
+
+typedef struct {
+    NoteAutoScrollMode mode;
+    i32                anchor_x;
+    i32                anchor_y;
+    b32                dragged;
+    i32                tab_idx;
+} NoteAutoScrollState;
+
 typedef struct {
     b32  active;
     i32  anchor_x;
@@ -402,6 +417,7 @@ typedef struct {
     b32  clicked_chrome_toggle;
     b32  textbox_clicked;
     b32  hit_tooltip;
+    b32  autoscroll_swallow;
 } ChromeAnchors;
 
 typedef struct {
@@ -682,8 +698,9 @@ typedef struct {
     b32             distraction_free;
     b32             deferred_init_done;
     f64             undo_prune_at_sec;
-    HoverTooltip    hover_tooltip;
-    ChromeAnchors   anchors;
+    HoverTooltip        hover_tooltip;
+    NoteAutoScrollState autoscroll;
+    ChromeAnchors       anchors;
     b32             undo_pruned;
     b32             quit_requested;
     b32             animating;

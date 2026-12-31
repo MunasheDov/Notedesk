@@ -12,6 +12,7 @@
 #include "app/note_chrome.h"
 #include "app/note_fast_paint.h"
 #include "app/note_ime.h"
+#include "app/note_autoscroll.h"
 static void note_sync_cursor_horiz(NoteApp *app, NoteTab *tab, i64 cur_ln, b32 center_x);
 static void note_table_draw_viewport(NoteUi *ui, NoteTab *tab, Rect ed_r);
 #include "app/note_overlays.h"
@@ -839,6 +840,7 @@ b32 note_app_update_and_render(NoteApp *app, const OS_Input *inp, SwCanvas *canv
     ca->clicked_chrome_toggle = 0;
     ca->textbox_clicked = 0;
     ca->hit_tooltip = 0;
+    ca->autoscroll_swallow = note_tick_autoscroll(app, tab, inp, &pre_redraw);
     ca->tabs_h = app->distraction_free ? 0 : ui_sc(z, app->tw.tab_bar_h, NV_MIN_TAB_H);
     ca->tool_h = app->distraction_free ? 0 : ui_sc(z, app->tw.tool_bar_h, NV_MIN_TOOL_H);
     ca->status_h = app->distraction_free ? 0 : ui_sc(z, app->tw.status_bar_h, NV_MIN_STATUS_H);
@@ -855,7 +857,8 @@ b32 note_app_update_and_render(NoteApp *app, const OS_Input *inp, SwCanvas *canv
     NoteUi ui = {
         .app = app, .th = th, .now_sec = now_sec,
         .f = { .c = canvas, .inp = inp, .style = &uist, .scale = z, .dt = frame_dt,
-               .allow_input = (app->popover == POP_NONE) ? 1 : 0,
+               .allow_input = (app->popover == POP_NONE && !ca->autoscroll_swallow &&
+                               app->autoscroll.mode == NOTE_AUTOSCROLL_IDLE) ? 1 : 0,
                .cursor = &cursor, .needs_redraw = &mid_redraw },
     };
 

@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.1.2
+- Added ChanDesk-style middle-mouse autoscroll with hold-to-drag and click-to-lock modes, deadzone + linear/quadratic speed curve, click-cancel swallowing, `Esc` cancel, scroll cursors, and premultiplied anti-aliased anchor icon.
+- Deflate-compressed the embedded CJK fallback font (`DroidSansFallbackFull.ttf.z`), shrinking Linux and Win64 release binaries from ~4.8 MB to ~2.85 MB while preserving lazy zero-startup-cost decoding.
+- Upgraded the self-updater with `.ndpatch` binary delta patching and automatic verified full-binary fallback, 2-attempt boot healthcheck with crash-loop rollback & quarantine, deferred background auto-check, monotonic sequence/expiry anti-replay policy, fallback manifest URL, optional Ed25519 signature verification, and immediate check when clicking the status-bar version pill or Check for Updates.
+- Added a dedicated `Help` dropdown menu (`Alt+H`), upgraded the `F1` Help Card, added an offline-ready scrollable Changelog modal, fixed topbar dropdown hover glitches and zero-gap flush attachment, and wired all remaining UI tooltips, tips, and status hints live to the keybinding registry.
+- Unified popup/modal headers with full-bleed window-chrome bars and flush top-right buttons, matched the Keybindings scrollbar (`16dp` flush right-edge) to the main editor, and eliminated modal scroll lag via O(1) partially-indexed line caching, VSync-locked popover wheel scroll, modal scroll fast-paint, and SSE2 alpha blending.
+
 ## 0.1.1
 - First-class Windows IMM32/TSF and Linux XIM IME support: inline preedit composition with active-clause underlines, cursor-anchored candidate/emoji popups (`CFS_EXCLUDE` + `IMR_QUERYCHARPOSITION`), and clean click-to-commit across the editor, text boxes, and table cells.
 - Embedded CJK fallback font (`DroidSansFallbackFull.ttf`) bundled directly inside the `notedesk` / `notedesk.exe` binaries with lazy zero-startup-cost loading.

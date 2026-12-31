@@ -48,7 +48,8 @@ static void note_fast_paint_capture(NoteApp *app, const NoteTab *tab, const OS_I
     if (!tab || !inp || !c || cur_nseg <= 0 || cur_y < text_r.y) return;
     if (inp->ime_active || inp->ime_changed) return;
     if (tab->md_wysiwyg || syn_lang_has_wysiwyg(tab->lang)) return;
-    if (app->popover != POP_NONE || app->find_open || app->goto_open || app->hover_tooltip.active) return;
+    if (app->popover != POP_NONE || app->find_open || app->goto_open || app->hover_tooltip.active ||
+        app->autoscroll.mode != NOTE_AUTOSCROLL_IDLE) return;
     if (tab->scroll_px_off != 0.0f || tab->scroll_rem_px != 0.0f || tab->scroll_vel_px != 0.0f) return;
 
     b32 syn_clean = 1;
@@ -132,7 +133,8 @@ static b32 note_fast_paint_can_run(const NoteApp *app, const NoteTab *tab,
     if (!fp->valid || !tab || !os_window_fb_preserved() || inp->exposed) return 0;
     if (inp->ime_active || inp->ime_changed) return 0;
     if (tab->md_wysiwyg || syn_lang_has_wysiwyg(tab->lang)) return 0;
-    if (app->popover != POP_NONE || app->find_open || app->goto_open) return 0;
+    if (app->popover != POP_NONE || app->find_open || app->goto_open ||
+        app->autoscroll.mode != NOTE_AUTOSCROLL_IDLE) return 0;
     if (app->focus != FOCUS_EDITOR || app->status_msg[0] || fp->had_status_msg) return 0;
     if (c->w != fp->win_w || c->h != fp->win_h) return 0;
     if (app->active_tab != fp->active_tab || app->tab_count != fp->tab_count) return 0;

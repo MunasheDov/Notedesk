@@ -885,6 +885,83 @@ static void test_polish_deflate_delta_ed25519_and_help_menu(void) {
         doc_free(&doc);
     }
 
+    /* 10. ChanDesk-style middle-mouse autoscroll (hold-drag, click-lock, cancel-swallow, Esc) */
+    {
+        NoteApp *as_app = (NoteApp *)os_mem_calloc(1, sizeof(NoteApp));
+        CHECK(as_app != 0);
+        note_app_init(as_app);
+        NoteTab *t = note_app_active_tab(as_app);
+        CHECK(t != 0);
+        char *lines = (char *)os_mem_alloc(KB(64));
+        CHECK(lines != 0);
+        StrBuf sb = { (u8 *)lines, KB(64), 0 };
+        for (i32 i = 0; i < 200; ++i) sb_fmt(&sb, "Line %03d of autoscroll test content\n", i);
+        doc_insert_text(&t->doc, str_make(sb.buf, sb.len), 1.0, 0);
+        os_mem_free(lines);
+        doc_move_cursor(&t->doc, 0, 0);
+        t->top_line = 0;
+
+        enum { AS_W = 900, AS_H = 500 };
+        u32 *fb = (u32 *)os_mem_calloc((usize)AS_W * (usize)AS_H, sizeof(u32));
+        SwCanvas cv = {0};
+        OS_Input inp = { .win_w = AS_W, .win_h = AS_H, .focused = 1, .visible = 1,
+                         .mouse_in_window = 1, .refresh_hz = OS_HZ_DEFAULT };
+
+        /* Hold-drag down scrolls and stops on release */
+        inp.mouse_x = 200;
+        inp.mouse_y = 200;
+        inp.btn_down[OS_MBTN_MIDDLE] = 1;
+        inp.btn_pressed[OS_MBTN_MIDDLE] = 1;
+        canvas_init(&cv, fb, AS_W, AS_H);
+        note_app_update_and_render(as_app, &inp, &cv, 1.0);
+        CHECK(as_app->autoscroll.mode == NOTE_AUTOSCROLL_PRESSED && !as_app->autoscroll.dragged);
+
+        inp.btn_pressed[OS_MBTN_MIDDLE] = 0;
+        inp.mouse_y = 340;
+        canvas_init(&cv, fb, AS_W, AS_H);
+        b32 anim = note_app_update_and_render(as_app, &inp, &cv, 1.05);
+        CHECK(as_app->autoscroll.mode == NOTE_AUTOSCROLL_PRESSED && as_app->autoscroll.dragged);
+        CHECK(anim && (t->top_line > 0 || t->scroll_px_off > 0.0f));
+        i64 scrolled_line = t->top_line;
+
+        inp.btn_down[OS_MBTN_MIDDLE] = 0;
+        canvas_init(&cv, fb, AS_W, AS_H);
+        note_app_update_and_render(as_app, &inp, &cv, 1.10);
+        CHECK(as_app->autoscroll.mode == NOTE_AUTOSCROLL_IDLE);
+
+        /* Quick middle-click release enters LOCKED; move up scrolls back; left-click cancels & swallows */
+        inp.mouse_y = 260;
+        inp.btn_down[OS_MBTN_MIDDLE] = 1;
+        inp.btn_pressed[OS_MBTN_MIDDLE] = 1;
+        canvas_init(&cv, fb, AS_W, AS_H);
+        note_app_update_and_render(as_app, &inp, &cv, 1.15);
+        CHECK(as_app->autoscroll.mode == NOTE_AUTOSCROLL_PRESSED);
+
+        inp.btn_pressed[OS_MBTN_MIDDLE] = 0;
+        inp.btn_down[OS_MBTN_MIDDLE] = 0;
+        canvas_init(&cv, fb, AS_W, AS_H);
+        note_app_update_and_render(as_app, &inp, &cv, 1.20);
+        CHECK(as_app->autoscroll.mode == NOTE_AUTOSCROLL_LOCKED);
+
+        inp.mouse_y = 120;
+        canvas_init(&cv, fb, AS_W, AS_H);
+        note_app_update_and_render(as_app, &inp, &cv, 1.25);
+        CHECK(t->top_line < scrolled_line || t->scroll_px_off == 0.0f);
+
+        i64 cur_before = t->doc.cursor;
+        inp.mouse_y = 220;
+        inp.btn_down[OS_MBTN_LEFT] = 1;
+        inp.btn_pressed[OS_MBTN_LEFT] = 1;
+        canvas_init(&cv, fb, AS_W, AS_H);
+        note_app_update_and_render(as_app, &inp, &cv, 1.30);
+        CHECK(as_app->autoscroll.mode == NOTE_AUTOSCROLL_IDLE);
+        CHECK(t->doc.cursor == cur_before);
+
+        os_mem_free(fb);
+        note_app_shutdown(as_app);
+        os_mem_free(as_app);
+    }
+
     arena_destroy(&scratch);
     mock_vfs_reset();
 }
