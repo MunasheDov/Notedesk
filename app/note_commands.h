@@ -96,6 +96,11 @@ enum {
     CMD_OPEN_UPDATER,
     CMD_TOGGLE_RESTORE_SESSION,
 
+    /* Agent */
+    CMD_OVERLAY_NEXT,
+    CMD_OVERLAY_PREV,
+    CMD_OVERLAY_CLEAR,
+
     CMD_COUNT,
 };
 
@@ -267,6 +272,14 @@ static const NoteCmdDef kNoteCommands[] = {
     { CMD_OPEN_UPDATER, "Settings", "Check for Updates", "", OS_KEY_NONE, 0, CMD_F_PALETTE },
     { CMD_TOGGLE_RESTORE_SESSION, "Settings", "Restore Open Tabs on Startup", "",
       OS_KEY_NONE, 0, CMD_F_PALETTE },
+
+    /* Agent */
+    { CMD_OVERLAY_NEXT, "Agent", "Next Overlay Hint", "Alt+]",
+      OS_KEY_RBRACKET, OS_MOD_ALT, CMD_F_GLOBAL | CMD_F_PALETTE | CMD_F_HELP },
+    { CMD_OVERLAY_PREV, "Agent", "Previous Overlay Hint", "Alt+[",
+      OS_KEY_LBRACKET, OS_MOD_ALT, CMD_F_GLOBAL | CMD_F_PALETTE | CMD_F_HELP },
+    { CMD_OVERLAY_CLEAR, "Agent", "Clear Overlay Hints", "Alt+Escape",
+      OS_KEY_ESCAPE, OS_MOD_ALT, CMD_F_GLOBAL | CMD_F_PALETTE | CMD_F_HELP },
 };
 
 const NoteCmdDef *note_commands_table(isize *out_count) {
@@ -330,6 +343,7 @@ void note_app_toggle_md_wysiwyg(NoteApp *app) {
     if (!tab) return;
     tab->md_wysiwyg = !tab->md_wysiwyg;
     app->fast_paint.valid = 0;
+    note_app_save_file_pref(app, tab, FPREF_WYSIWYG);
     note_app_mark_config_dirty(app, 0, app->last_time_sec);
     note_app_set_status(app, tab->md_wysiwyg ? "Markdown WYSIWYG: On" : "Markdown WYSIWYG: Off");
 }
@@ -684,6 +698,13 @@ b32 note_cmd_exec(NoteApp *app, NoteCmdId id, f64 now_sec) {
             return 1;
         case CMD_TOGGLE_RESTORE_SESSION:
             note_app_set_restore_session(app, !app->restore_session);
+            return 1;
+        case CMD_OVERLAY_NEXT:
+            return note_overlays_step(app, 1);
+        case CMD_OVERLAY_PREV:
+            return note_overlays_step(app, -1);
+        case CMD_OVERLAY_CLEAR:
+            note_overlays_clear(app);
             return 1;
         default:
             return 0;

@@ -26,6 +26,7 @@ enum {
 };
 
 typedef struct {
+    b32         show_help;
     b32         bench_startup;
     b32         agent_stdio;
     b32         agent_ipc;
@@ -159,7 +160,11 @@ static void note_poll_agent_ipc(NoteApp *app, f64 now, u8 *req_buf, b32 *out_dir
     if (!out_mem) return;
     StrBuf out_sb = sb_from_buf(out_mem, NOTE_AGENT_OUT_CAP);
     b32 quit = 0;
-    (void)note_agent_exec_batch(app, str_make(req_buf, got), &out_sb, &quit, now);
+    i32 fb_w = 0;
+    i32 fb_h = 0;
+    const u32 *live_px = os_window_pixels(&fb_w, &fb_h);
+    (void)note_agent_exec_batch_ex(app, str_make(req_buf, got), &out_sb, &quit, now,
+                                   live_px, fb_w, fb_h);
     (void)os_ipc_reply(&app->agent_ipc, out_sb.buf, out_sb.len);
     os_mem_free(out_mem);
     *out_dirty = 1;
@@ -288,6 +293,11 @@ static void note_start_agent_ipc(NoteApp *app, const char *override_ep) {
 }
 
 static i32 note_run_app(const NoteCliOpts *opts) {
+    if (opts && opts->show_help) {
+        Str help = note_agent_usage_text();
+        (void)os_stdio_write(help.data, help.len);
+        return 0;
+    }
     b32 bench_startup = opts ? opts->bench_startup : 0;
     const char *bench_out = opts ? opts->bench_out : 0;
     const char *prof_out = opts ? opts->prof_out : 0;
@@ -533,7 +543,9 @@ static i32 note_run_app(const NoteCliOpts *opts) {
 
 static void note_parse_cli_arg(NoteCliOpts *opts, const char *arg) {
     if (!opts || !arg || !arg[0]) return;
-    if (cstr_eq(arg, "--bench-startup")) {
+    if (cstr_eq(arg, "-h") || cstr_eq(arg, "--help") || cstr_eq(arg, "--usage")) {
+        opts->show_help = 1;
+    } else if (cstr_eq(arg, "--bench-startup")) {
         opts->bench_startup = 1;
     } else if (cstr_starts_with(arg, "--bench-startup=")) {
         opts->bench_startup = 1;
