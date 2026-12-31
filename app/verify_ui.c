@@ -529,6 +529,40 @@ static i32 vui_run_scenario(VuiSession *s, const char *name, i32 w, i32 h, f32 z
         }
         note_app_toggle_popover(app, POP_HELP);
         viols += vui_step_frame(s, name);
+        {
+            /* Verify flush top-right window-chrome buttons on POP_HELP (0px gap, full header h) */
+            i32 close_i = IDX_NONE;
+            i32 cl_i = IDX_NONE;
+            i32 kb_i = IDX_NONE;
+            for (i32 ni = 1; ni <= s->verify->node_count; ++ni) {
+                const UiWidgetNode *nd = &s->verify->nodes[ni];
+                Str nid = str_from_cstr(nd->id);
+                if (nd->type_id == NOTE_WT_WIN_BTN && str_contains_nocase(nid, STR("close")) &&
+                    nd->rect.y > app->anchors.tabs_h) {
+                    close_i = ni;
+                } else if (nd->type_id == UI_WT_BUTTON &&
+                           str_contains_nocase(nid, STR("Changelog\xE2\x80\xA6"))) {
+                    cl_i = ni;
+                } else if (nd->type_id == UI_WT_BUTTON &&
+                           str_contains_nocase(nid, STR("Keybindings\xE2\x80\xA6"))) {
+                    kb_i = ni;
+                }
+            }
+            if (close_i < 0 || cl_i < 0 || kb_i < 0) {
+                vui_printf(1, "ASSERT_FAIL %s missing POP_HELP header buttons (c=%d cl=%d kb=%d)\n",
+                           name, close_i, cl_i, kb_i);
+                viols++;
+            } else {
+                UiVRect cr = s->verify->nodes[close_i].rect;
+                UiVRect lr = s->verify->nodes[cl_i].rect;
+                UiVRect kr = s->verify->nodes[kb_i].rect;
+                if (lr.y != cr.y || lr.h != cr.h || lr.x + lr.w != cr.x ||
+                    kr.y != cr.y || kr.h != cr.h || kr.x + kr.w != lr.x) {
+                    vui_printf(1, "ASSERT_FAIL %s POP_HELP header buttons not flush/contiguous\n", name);
+                    viols++;
+                }
+            }
+        }
         note_app_toggle_popover(app, POP_CHANGELOG);
         viols += vui_step_frame(s, name);
         note_app_close_popover(app, 0);

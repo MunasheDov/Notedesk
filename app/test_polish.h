@@ -797,6 +797,39 @@ static void test_polish_deflate_delta_ed25519_and_help_menu(void) {
     note_app_toggle_distraction_free(app);
     note_keybinds_reset_all(app);
 
+    /* 7. Opening Updater immediately checks when Idle/Up-to-date/Error, preserves Available/Ready */
+    note_app_close_popover(app, 0);
+    g_mock_upd_check_calls = 0;
+    app->updater.stage = UPD_STAGE_IDLE;
+    CHECK(note_cmd_exec(app, CMD_OPEN_UPDATER, 1.0));
+    CHECK(app->popover == POP_UPDATER);
+    CHECK(app->updater.stage == UPD_STAGE_CHECKING);
+    CHECK(g_mock_upd_check_calls == 1);
+
+    note_app_close_popover(app, 0);
+    app->updater.stage = UPD_STAGE_UP_TO_DATE;
+    note_app_toggle_popover(app, POP_UPDATER);
+    CHECK(app->updater.stage == UPD_STAGE_CHECKING);
+    CHECK(g_mock_upd_check_calls == 2);
+
+    note_app_close_popover(app, 0);
+    app->updater.stage = UPD_STAGE_ERROR;
+    note_app_toggle_popover(app, POP_UPDATER);
+    CHECK(app->updater.stage == UPD_STAGE_CHECKING);
+    CHECK(g_mock_upd_check_calls == 3);
+
+    note_app_close_popover(app, 0);
+    app->updater.stage = UPD_STAGE_AVAILABLE;
+    note_app_toggle_popover(app, POP_UPDATER);
+    CHECK(app->updater.stage == UPD_STAGE_AVAILABLE);
+    CHECK(g_mock_upd_check_calls == 3);
+
+    note_app_close_popover(app, 0);
+    app->updater.stage = UPD_STAGE_READY_RESTART;
+    note_app_toggle_popover(app, POP_UPDATER);
+    CHECK(app->updater.stage == UPD_STAGE_READY_RESTART);
+    CHECK(g_mock_upd_check_calls == 3);
+
     note_app_shutdown(app);
     os_mem_free(app);
 

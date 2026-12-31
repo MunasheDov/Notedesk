@@ -559,7 +559,11 @@ void note_updater_get_check_opts(char *out_fallback, isize fb_cap, char *out_pub
     if (out_pubkey && pk_cap > 0) out_pubkey[0] = 0;
     if (out_cache_dir && cd_cap > 0) out_cache_dir[0] = 0;
 }
-void note_updater_check_async(const char *manifest_url) {}
+static i32 g_mock_upd_check_calls = 0;
+void note_updater_check_async(const char *manifest_url) {
+    (void)manifest_url;
+    g_mock_upd_check_calls++;
+}
 void note_updater_download_async(const char *asset_url, const char *expected_sha256,
                                  i64 expected_size, const char *cache_dir) {}
 b32  note_updater_poll(UpdaterInfo *out_info) { return 0; }

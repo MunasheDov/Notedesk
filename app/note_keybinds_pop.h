@@ -10,8 +10,6 @@ enum {
     KBPOP_MIN_W         = 320,
     KBPOP_MIN_H         = 220,
     KBPOP_PAD_MIN       = 6,
-    KBPOP_HDR_MIN       = 20,
-    KBPOP_CLOSE_MIN     = 18,
     KBPOP_SEARCH_MIN_H  = 20,
     KBPOP_FTR_MIN_H     = 16,
     KBPOP_ROW_MIN_H     = 22,
@@ -35,8 +33,6 @@ enum {
 static const f32 KBPOP_W_DP        = 560.0f;
 static const f32 KBPOP_H_DP        = 480.0f;
 static const f32 KBPOP_PAD_DP      = 10.0f;
-static const f32 KBPOP_HDR_DP      = 26.0f;
-static const f32 KBPOP_CLOSE_DP    = 22.0f;
 static const f32 KBPOP_SEARCH_DP   = 26.0f;
 static const f32 KBPOP_FTR_DP      = 20.0f;
 static const f32 KBPOP_ROW_H_DP    = 28.0f;
@@ -170,14 +166,11 @@ static void note_draw_keybinds_popover(NoteUi *ui, UiFrame *puf, ChromeAnchors *
 
     i32 f11 = ui_font_px(z, app->tw.font_ui_xs);
     i32 f12 = ui_font_px(z, app->tw.font_ui_sm);
-    i32 f14 = ui_font_px(z, app->tw.font_ui_lg);
+    i32 f13 = ui_font_px(z, app->tw.font_ui_md);
     OS_FontMetrics fm11 = os_font_metrics(OS_FONT_REGULAR, f11);
     OS_FontMetrics fm12 = os_font_metrics(OS_FONT_REGULAR, f12);
-    OS_FontMetrics fm14 = os_font_metrics(OS_FONT_BOLD, f14);
 
     i32 pad = ui_sc(z, KBPOP_PAD_DP, KBPOP_PAD_MIN);
-    i32 hdr_h = ui_sc(z, KBPOP_HDR_DP, KBPOP_HDR_MIN);
-    i32 close_sz = ui_sc(z, KBPOP_CLOSE_DP, KBPOP_CLOSE_MIN);
     i32 search_h = ui_sc(z, KBPOP_SEARCH_DP, KBPOP_SEARCH_MIN_H);
     i32 ftr_h = ui_sc(z, KBPOP_FTR_DP, KBPOP_FTR_MIN_H);
     i32 row_h = ui_sc(z, KBPOP_ROW_H_DP, KBPOP_ROW_MIN_H);
@@ -187,42 +180,26 @@ static void note_draw_keybinds_popover(NoteUi *ui, UiFrame *puf, ChromeAnchors *
     i32 text_pad = ui_sc(z, POP_ROW_PAD_DP, POP_ROW_PAD_MIN);
 
     canvas_push_clip(c, rect_pad(pop_rect, 1));
-    Rect inner = rect_pad(pop_rect, pad);
-
-    /* Header: Title + Reset All + Close */
-    Rect hdr_r = rect_cut_top(&inner, hdr_h);
-    Rect close_r = rect_center_y(rect_cut_right(&hdr_r, close_sz), close_sz);
-    (void)rect_cut_right(&hdr_r, gap);
-
-    Str rst_all_lbl = STR("Reset All");
-    i32 rst_all_w = os_text_width(OS_FONT_REGULAR, f11, rst_all_lbl) + btn_pad * 2;
-    if (hdr_r.w > rst_all_w + KBPOP_TITLE_MIN_W) {
-        Rect rst_all_r = rect_center_y(rect_cut_right(&hdr_r, rst_all_w), close_sz);
-        (void)rect_cut_right(&hdr_r, gap);
-        if (ui_button(puf, rst_all_r, rst_all_lbl, f11, app->keybind_count > 0, 0, 0, 0).clicked) {
-            note_keybinds_reset_all(app);
-            app->keybind_rec_cmd = 0;
-            note_app_set_status(app, "Reset all keybindings to defaults");
-            *ui->f.needs_redraw = 1;
-        }
-    }
-
-    Str raw_hdr = (app->keybind_count > 0)
-                      ? str_fmt(&app->frame, "Keybindings (%d custom)", app->keybind_count)
-                      : STR("Keybindings");
-    Str fit_hdr = note_pop_ellipsize(&app->frame, OS_FONT_BOLD, f14, raw_hdr, i32_max(1, hdr_r.w));
-    draw_text(c, OS_FONT_BOLD, f14, hdr_r.x, hdr_r.y + (hdr_r.h - fm14.line_height) / 2,
-              fit_hdr, th->text);
-    if (ui_icon_button(puf, close_r, DRAW_ICON_CLOSE, 1, 0, 0, 1).clicked) {
+    Rect client = {0};
+    Rect hdr_r = note_pop_hdr_begin(c, th, pop_rect, z, &client);
+    if (note_pop_hdr_close(puf, th, &hdr_r)) {
         note_app_close_popover(app, 0);
         *ui->f.needs_redraw = 1;
         canvas_pop_clip(c);
         return;
     }
-
-    (void)rect_cut_top(&inner, gap);
-    draw_rect_fill(c, rect_cut_top(&inner, 1), th->bar_border);
-    (void)rect_cut_top(&inner, gap);
+    if (note_pop_hdr_btn(puf, th, &hdr_r, STR("Reset All"), f11,
+                         app->keybind_count > 0, KBPOP_TITLE_MIN_W)) {
+        note_keybinds_reset_all(app);
+        app->keybind_rec_cmd = 0;
+        note_app_set_status(app, "Reset all keybindings to defaults");
+        *ui->f.needs_redraw = 1;
+    }
+    Str raw_hdr = (app->keybind_count > 0)
+                      ? str_fmt(&app->frame, "Keybindings (%d custom)", app->keybind_count)
+                      : STR("Keybindings");
+    note_pop_hdr_title(app, c, th, hdr_r, z, f13, raw_hdr);
+    Rect inner = rect_pad(client, pad);
 
     /* Search box */
     Rect search_r = rect_cut_top(&inner, search_h);

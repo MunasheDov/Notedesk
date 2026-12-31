@@ -35,10 +35,10 @@ enum {
 
     POP_RECENT_MIN_W     = 240,
     POP_RECENT_MIN_H     = 140,
-    POP_RECENT_HDR_MIN   = 18,
     POP_RECENT_FTR_MIN   = 16,
     POP_RECENT_TAG_NUM   = 3,
     POP_RECENT_TAG_DEN   = 5,
+    POP_RECENT_TITLE_MIN = 80,
     POP_LANG_MIN_W       = 150,
     POP_LANG_MIN_H       = 140,
     POP_EOL_MIN_W        = 150,
@@ -77,7 +77,6 @@ static const f32 POP_ROW_PAD_DP      = 8.0f;
 
 static const f32 POP_RECENT_W_DP     = 460.0f;
 static const f32 POP_RECENT_H_DP     = 310.0f;
-static const f32 POP_RECENT_HDR_DP   = 24.0f;
 static const f32 POP_RECENT_FTR_DP   = 20.0f;
 static const f32 POP_LANG_W_DP       = 190.0f;
 static const f32 POP_LANG_H_DP       = 300.0f;
@@ -214,6 +213,7 @@ static Rect note_pop_anchor_above(Rect btn, i32 pw, i32 ph, i32 win_w, i32 win_h
     return rect_make(px, py, pw, ph);
 }
 
+#include "app/note_pop_hdr.h"
 #include "app/note_settings_pop.h"
 #include "app/note_updater_pop.h"
 #include "app/note_palette.h"
@@ -284,6 +284,14 @@ void note_app_toggle_popover(NoteApp *app, NotePopoverKind kind) {
         const char *ref = app->update_url[0] ? app->update_url : NOTE_DEFAULT_UPDATE_URL;
         textbox_set(&app->updater_url_box, str_from_cstr(ref));
         textbox_set(&app->updater_fallback_box, str_from_cstr(app->update_fallback_url));
+        if (app->updater.stage != UPD_STAGE_CHECKING &&
+            app->updater.stage != UPD_STAGE_DOWNLOADING &&
+            app->updater.stage != UPD_STAGE_AVAILABLE &&
+            app->updater.stage != UPD_STAGE_READY_RESTART) {
+            app->updater.stage = UPD_STAGE_CHECKING;
+            app->updater.error[0] = 0;
+            note_jobs_start_update_check(app);
+        }
     } else if (kind == POP_CHANGELOG) {
         mem_zero(&app->changelog_scroll, sizeof(app->changelog_scroll));
     } else if (kind == POP_KEYBINDS) {
@@ -358,6 +366,8 @@ void note_handle_popover_text_input(NoteApp *app, const OS_Input *inp, b32 *out_
             if (out_needs_redraw) *out_needs_redraw = 1;
         }
         if (submit) {
+            app->updater.stage = UPD_STAGE_CHECKING;
+            app->updater.error[0] = 0;
             note_jobs_start_update_check(app);
             if (out_needs_redraw) *out_needs_redraw = 1;
         }
@@ -370,6 +380,8 @@ void note_handle_popover_text_input(NoteApp *app, const OS_Input *inp, b32 *out_
             if (out_needs_redraw) *out_needs_redraw = 1;
         }
         if (submit) {
+            app->updater.stage = UPD_STAGE_CHECKING;
+            app->updater.error[0] = 0;
             note_jobs_start_update_check(app);
             if (out_needs_redraw) *out_needs_redraw = 1;
         }
@@ -436,37 +448,23 @@ static void note_draw_recent_popover(NoteUi *ui, UiFrame *puf, Rect pop_rect, b3
     i32 f13 = ui_font_px(z, app->tw.font_ui_md);
     OS_FontMetrics fm11 = os_font_metrics(OS_FONT_REGULAR, f11);
     OS_FontMetrics fm12 = os_font_metrics(OS_FONT_REGULAR, f12);
-    OS_FontMetrics fm13 = os_font_metrics(OS_FONT_BOLD, f13);
     i32 pad = ui_sc(z, POP_LIST_PAD_DP, POP_SEARCH_GAP_MIN);
-    i32 hdr_h = ui_sc(z, POP_RECENT_HDR_DP, POP_RECENT_HDR_MIN);
     i32 ftr_h = ui_sc(z, POP_RECENT_FTR_DP, POP_RECENT_FTR_MIN);
     i32 row_h = ui_sc(z, POP_ROW_H_DP, POP_ROW_MIN_SZ);
     i32 sb_w = ui_sc(z, POP_SB_W_DP, POP_SB_MIN_W);
     i32 text_pad = ui_sc(z, UI_MENU_TEXT_PAD, UI_MENU_TEXT_PAD_MIN);
 
-    Rect inner = rect_pad(pop_rect, pad);
-    Rect hdr_r = rect_cut_top(&inner, hdr_h);
-    if (app->scratch_dir[0]) {
-        Str sbtn_lbl = STR("Open Scratches");
-        i32 sbtn_w = os_text_width(OS_FONT_REGULAR, f11, sbtn_lbl) + text_pad * 2;
-        if (hdr_r.w > sbtn_w + POP_ROW_MIN_SZ * 2) {
-            Rect sbtn_r = rect_cut_right(&hdr_r, sbtn_w);
-            (void)rect_cut_right(&hdr_r, POP_ROW_PAD_MIN);
-            UiBtnResult sres = ui_button(puf, sbtn_r, sbtn_lbl, f11, 1, 0, 0, 1);
-            if (sres.clicked) {
-                note_app_open_scratch_folder(app);
-                note_app_close_popover(app, 0);
-                *ui->f.needs_redraw = 1;
-                return;
-            }
-        }
+    Rect client = {0};
+    Rect hdr_r = note_pop_hdr_begin(c, th, pop_rect, z, &client);
+    if (app->scratch_dir[0] &&
+        note_pop_hdr_btn(puf, th, &hdr_r, STR("Open Scratches"), f11, 1, POP_RECENT_TITLE_MIN)) {
+        note_app_open_scratch_folder(app);
+        note_app_close_popover(app, 0);
+        *ui->f.needs_redraw = 1;
+        return;
     }
-    Str hdr_lbl = note_pop_ellipsize(&app->frame, OS_FONT_BOLD, f13, STR("Recent Files & Scratches"),
-                                     i32_max(1, hdr_r.w - POP_ROW_PAD_MIN));
-    draw_text(c, OS_FONT_BOLD, f13, hdr_r.x + POP_ROW_PAD_MIN,
-              hdr_r.y + (hdr_r.h - fm13.line_height) / 2, hdr_lbl, th->text);
-    draw_rect_fill(c, rect_cut_top(&inner, 1), th->bar_border);
-    (void)rect_cut_top(&inner, POP_PAD_MIN);
+    note_pop_hdr_title(app, c, th, hdr_r, z, f13, STR("Recent Files & Scratches"));
+    Rect inner = rect_pad(client, pad);
 
     if (app->recent_count <= 0) {
         app->recent_hover_idx = IDX_NONE;
@@ -713,7 +711,18 @@ static void note_draw_confirm_close_popover(NoteUi *ui, UiFrame *puf, Rect pop_r
     i32 msg_gap = ui_sc(z, POP_CONF_MSG_GAP_DP, POP_CONF_MSG_GAP_MIN);
 
     canvas_push_clip(c, rect_pad(pop_rect, 1));
-    Rect body = rect_pad(pop_rect, pad);
+    Rect client = {0};
+    Rect hdr_r = note_pop_hdr_begin(c, th, pop_rect, z, &client);
+    if (note_pop_hdr_close(puf, th, &hdr_r)) {
+        app->confirm_replace_path[0] = 0;
+        app->confirm_replace_scratch = 0;
+        note_app_close_popover(app, 0);
+        *ui->f.needs_redraw = 1;
+        canvas_pop_clip(c);
+        return;
+    }
+    note_pop_hdr_title(app, c, th, hdr_r, z, f12, STR("Unsaved Changes"));
+    Rect body = rect_pad(client, pad);
 
     const char *tab_title = "document";
     if (app->confirm_close_tab >= 0 && app->confirm_close_tab < app->tab_count) {
@@ -806,11 +815,11 @@ static Rect note_calc_popover_rect(const NoteApp *app, const ChromeAnchors *ca,
         case POP_MENU_HELP:
             return note_menu_calc_rect(app, ca, win_w, win_h, z);
         case POP_RECENT: {
-            i32 hdr_h = ui_sc(z, POP_RECENT_HDR_DP, POP_RECENT_HDR_MIN);
+            i32 hdr_h = note_pop_hdr_height(z);
             i32 ftr_h = ui_sc(z, POP_RECENT_FTR_DP, POP_RECENT_FTR_MIN);
             i32 lpad = ui_sc(z, POP_LIST_PAD_DP, POP_SEARCH_GAP_MIN);
             i32 extra_ftr = (app->recent_count > 0) ? (1 + ftr_h) : 0;
-            i32 want_h = lpad * 2 + hdr_h + 1 + POP_PAD_MIN +
+            i32 want_h = 2 + hdr_h + 1 + lpad * 2 +
                          i32_max(1, app->recent_count) * row_h + extra_ftr;
             i32 pop_top = i32_max(0, nav_bot - 1);
             i32 avail_h = i32_max(1, win_h - pop_top);
@@ -840,6 +849,7 @@ static Rect note_calc_popover_rect(const NoteApp *app, const ChromeAnchors *ca,
         case POP_UPDATER:
             return note_updater_calc_rect(app, ca, win_w, win_h, z);
         case POP_CONFIRM_CLOSE: {
+            i32 hdr_h = note_pop_hdr_height(z);
             i32 lh14 = os_font_metrics(OS_FONT_BOLD, f14).line_height;
             i32 lh12 = os_font_metrics(OS_FONT_REGULAR, f12).line_height;
             i32 cpad = ui_sc(z, POP_CONF_PAD_DP, POP_CONF_PAD_MIN);
@@ -847,7 +857,8 @@ static Rect note_calc_popover_rect(const NoteApp *app, const ChromeAnchors *ca,
             i32 gap = ui_sc(z, POP_CONF_GAP_DP, POP_CONF_GAP_MIN);
             i32 msg_gap = ui_sc(z, POP_CONF_MSG_GAP_DP, POP_CONF_MSG_GAP_MIN);
             i32 pw = note_pop_fit_dim(z, POP_CONF_W_DP, POP_CONF_MIN_W, avail_w);
-            i32 ph = i32_max(POP_CONF_MIN_H, cpad * 2 + lh14 + gap + lh12 + msg_gap + btn_h);
+            i32 ph = i32_max(POP_CONF_MIN_H,
+                             2 + hdr_h + 1 + cpad * 2 + lh14 + gap + lh12 + msg_gap + btn_h);
             ph = i32_min(ph, i32_max(POP_CONF_MIN_H, win_h - POP_EDGE_PAD));
             return rect_clamp_in(rect_make((win_w - pw) / 2, (win_h - ph) / 2, pw, ph),
                                  rect_make(0, 0, win_w, win_h), POP_CLAMP_MARGIN);
