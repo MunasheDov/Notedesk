@@ -25,18 +25,14 @@ void note_app_set_restore_session(NoteApp *app, b32 enabled) {
     if (!app) return;
     app->restore_session = enabled ? 1 : 0;
     note_app_mark_config_dirty(app, 1, app->last_time_sec);
-    note_app_set_status(app, app->restore_session
-                                 ? "Restore open tabs on startup: On"
-                                 : "Restore open tabs on startup: Off");
+    note_app_set_status(app, app->restore_session ? "Restore open tabs on startup: On" : "Restore open tabs on startup: Off");
 }
 
 void note_app_set_agent_ipc(NoteApp *app, b32 enabled) {
     if (!app) return;
     app->agent_ipc_enabled = enabled ? 1 : 0;
     note_app_mark_config_dirty(app, 1, app->last_time_sec);
-    note_app_set_status(app, app->agent_ipc_enabled
-                                 ? "Agent interface (IPC): On"
-                                 : "Agent interface (IPC): Off");
+    note_app_set_status(app, app->agent_ipc_enabled ? "Agent interface (IPC): On" : "Agent interface (IPC): Off");
 }
 
 void note_app_invalidate_recent_meta(NoteApp *app) {
@@ -256,12 +252,8 @@ i32 note_tab_effective_tab_width(const NoteApp *app, const NoteTab *tab) {
 }
 
 b32 note_tab_effective_use_spaces(const NoteApp *app, const NoteTab *tab) {
-    if (tab && tab->indent_manual) {
-        return tab->tab_use_spaces;
-    }
-    if (tab && tab->lang != SYN_LANG_PLAIN && tab->indent_detected) {
-        return tab->tab_use_spaces;
-    }
+    if (tab && tab->indent_manual) return tab->tab_use_spaces;
+    if (tab && tab->lang != SYN_LANG_PLAIN && tab->indent_detected) return tab->tab_use_spaces;
     return app ? app->use_spaces : 1;
 }
 
@@ -275,12 +267,15 @@ void note_app_refresh_tab_meta(NoteApp *app, NoteTab *t) {
         note_build_scratch_preview(&t->doc, t->display_title, (isize)sizeof(t->display_title));
     }
 
+    t->doc.on_edit = note_overlays_doc_edit_cb;
+    t->doc.on_edit_ctx = app;
+
     SynLang prev_lang = t->lang;
     if (!t->lang_manual) {
-        if (t->doc.is_binary || t->is_scratch) {
+        if (t->doc.is_binary) {
             t->lang = SYN_LANG_PLAIN;
         } else {
-            Str path_s = str_from_cstr(t->path);
+            Str path_s = t->is_scratch ? STR_EMPTY : str_from_cstr(t->path);
             SynLang by_ext = path_s.len > 0 ? syn_detect_lang_by_path(path_s, STR_EMPTY) : SYN_LANG_PLAIN;
             if (by_ext != SYN_LANG_PLAIN) {
                 t->lang = by_ext;
@@ -332,6 +327,8 @@ i32 note_app_new_scratch_tab(NoteApp *app, b32 switch_to) {
     NoteTab *t = &app->tabs[idx];
     mem_zero(t, sizeof(*t));
     doc_init(&t->doc);
+    t->doc.on_edit = note_overlays_doc_edit_cb;
+    t->doc.on_edit_ctx = app;
 
     t->is_scratch = 1;
     t->scratch_has_file = 0;
@@ -471,6 +468,7 @@ i32 note_app_open_path_ex(NoteApp *app, const char *path, b32 is_scratch, b32 re
         if (cur_empty_scratch && t->undo_cache_path[0]) {
             (void)os_fs_remove(t->undo_cache_path);
         }
+        note_tab_free_diff_snaps(t);
         doc_free(&t->doc);
     }
     mem_zero(t, sizeof(*t));
@@ -602,9 +600,7 @@ b32 note_app_save_tab(NoteApp *app, i32 idx, b32 force_save_as) {
     }
 
     if (force_save_as || !t->path[0]) {
-        const char *def_name = (!t->is_scratch && t->path[0])
-                                   ? note_path_basename(t->path)
-                                   : "untitled.txt";
+        const char *def_name = (!t->is_scratch && t->path[0]) ? note_path_basename(t->path) : "untitled.txt";
         if (note_jobs_save_dialog_async(idx, app->last_open_dir, def_name)) {
             scratch_end(scratch);
             return 1;
@@ -639,9 +635,7 @@ void note_app_flush_scratches_and_undo(NoteApp *app, f64 now_sec, b32 force_all)
     for (i32 i = 0; i < app->tab_count; ++i) {
         NoteTab *t = &app->tabs[i];
         if (t->is_scratch && t->doc.dirty && (t->doc.total_bytes > 0 || t->scratch_has_file)) {
-            if (t->scratch_dirty_since <= 0.0) {
-                t->scratch_dirty_since = now_sec;
-            }
+            if (t->scratch_dirty_since <= 0.0) t->scratch_dirty_since = now_sec;
             if (force_all || (now_sec - t->scratch_dirty_since >= app->tw.scratch_save_sec)) {
                 os_fs_mkdir_p(app->scratch_dir);
                 err[0] = 0;
@@ -654,14 +648,10 @@ void note_app_flush_scratches_and_undo(NoteApp *app, f64 now_sec, b32 force_all)
             }
         }
         if (t->doc.undo_dirty) {
-            if (t->doc.undo_dirty_since <= 0.0) {
-                t->doc.undo_dirty_since = now_sec;
-            }
+            if (t->doc.undo_dirty_since <= 0.0) t->doc.undo_dirty_since = now_sec;
             if (force_all || (now_sec - t->doc.undo_dirty_since >= app->tw.undo_flush_sec)) {
                 note_update_tab_undo_path(app, t);
-                if (t->undo_cache_path[0]) {
-                    (void)note_undo_save_disk(&t->doc, t->undo_cache_path);
-                }
+                if (t->undo_cache_path[0]) (void)note_undo_save_disk(&t->doc, t->undo_cache_path);
                 t->doc.undo_dirty = 0;
             }
         }
@@ -758,11 +748,10 @@ void note_app_close_tab(NoteApp *app, i32 idx, b32 force_discard) {
         return;
     } else if (!force_discard && t->doc.undo_dirty) {
         note_update_tab_undo_path(app, t);
-        if (t->undo_cache_path[0]) {
-            (void)note_undo_save_disk(&t->doc, t->undo_cache_path);
-        }
+        if (t->undo_cache_path[0]) (void)note_undo_save_disk(&t->doc, t->undo_cache_path);
     }
 
+    note_tab_free_diff_snaps(t);
     doc_free(&t->doc);
     i32 tail = app->tab_count - idx - 1;
     if (tail > 0) {

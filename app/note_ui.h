@@ -96,8 +96,24 @@ void note_app_apply_file_prefs(NoteApp *app, NoteTab *tab);
 void note_overlays_clear(NoteApp *app);
 b32  note_overlays_step(NoteApp *app, i32 delta);
 b32  note_overlays_goto(NoteApp *app, i32 idx);
+void note_overlays_doc_edit_cb(void *ctx, const NoteDoc *doc, i64 off, i64 del_len, i64 ins_len);
+void note_overlays_sync_offsets(const NoteApp *app, NoteOverlay *ov);
+void note_overlays_sync_line_cols(const NoteApp *app, NoteOverlay *ov);
 b32  note_app_save_frame_png(NoteApp *app, const u32 *live_px, i32 live_w, i32 live_h,
                              const char *png_path, i32 *out_w, i32 *out_h, isize *out_bytes);
+b32  note_app_save_frame_png_rect(NoteApp *app, const u32 *live_px, i32 live_w, i32 live_h,
+                                  const Rect *crop_rect, const char *png_path,
+                                  i32 *out_w, i32 *out_h, isize *out_bytes);
+void note_tab_free_diff_snaps(NoteTab *tab);
+void note_keybinds_set(NoteApp *app, u32 cmd_id, OS_Key key, u32 mods, b32 unbound);
+void note_keybinds_reset(NoteApp *app, u32 cmd_id);
+void note_keybinds_reset_all(NoteApp *app);
+b32  note_keybinds_get(const NoteApp *app, u32 cmd_id, OS_Key *out_key, u32 *out_mods, b32 *out_unbound);
+Str  note_keybinds_format(OS_Key key, u32 mods, b32 unbound, char *buf, isize cap);
+b32  note_keybinds_parse(Str s, OS_Key *out_key, u32 *out_mods, b32 *out_unbound);
+const char *note_cmd_id_name(u32 cmd_id);
+u32  note_cmd_id_from_name(Str name);
+i32  note_keybinds_conflict_count(const NoteApp *app, u32 cmd_id, u32 *out_other_cmd);
 b32  note_handle_popover_keys(NoteApp *app, const OS_Input *inp, f64 now_sec, b32 *out_redraw);
 
 b32  note_app_update_and_render(NoteApp *app, const OS_Input *inp, SwCanvas *canvas, f64 now_sec);

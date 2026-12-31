@@ -19,7 +19,8 @@ enum {
     NOTE_MAX_RECENT        = 24,
     NOTE_MAX_FILE_PREFS    = 64,
     NOTE_MAX_OVERLAYS      = 256,
-    NOTE_OVL_LABEL_CAP     = 96,
+    NOTE_OVL_LABEL_CAP     = 256,
+    NOTE_MAX_KEYBINDS      = 96,
     NOTE_MAX_FONT_FAMILIES = 512,
     NOTE_TITLE_CAP         = 96,
     NOTE_STATUS_CAP        = 192,
@@ -94,8 +95,9 @@ enum {
     FOCUS_REPLACE     = 2,
     FOCUS_GOTO        = 3,
     FOCUS_FONT_SEARCH = 4,
-    FOCUS_UPDATER_URL = 5,
-    FOCUS_PALETTE     = 6,
+    FOCUS_UPDATER_URL    = 5,
+    FOCUS_PALETTE        = 6,
+    FOCUS_KEYBIND_SEARCH = 7,
 };
 
 typedef u32 NotePopoverKind;
@@ -112,6 +114,7 @@ enum {
     POP_INDENT        = 9,
     POP_HELP          = 10,
     POP_PALETTE       = 11,
+    POP_KEYBINDS      = 12,
 };
 
 typedef u32 NoteContextKind;
@@ -217,9 +220,19 @@ typedef struct {
     i64             line;
     i32             col_start;
     i32             col_end;
+    i64             start_off;
+    i64             end_off;
+    b32             anchored;
     NoteOverlayKind kind;
     char            label[NOTE_OVL_LABEL_CAP];
 } NoteOverlay;
+
+typedef struct {
+    u32    cmd_id;
+    OS_Key key;
+    u32    mods;
+    b32    unbound;
+} NoteKeybindOverride;
 
 typedef struct {
     NoteDoc doc;
@@ -288,6 +301,7 @@ typedef struct {
     f64     last_click_t;
     i64     click_anchor_lo;
     i64     click_anchor_hi;
+    void   *diff_snaps;
 } NoteTab;
 
 typedef struct {
@@ -314,6 +328,9 @@ typedef struct {
     Rect overlay_next_btn;
     Rect overlay_clear_btn;
     Rect tab_rects[NOTE_MAX_TABS];
+    Rect tabs_rect;
+    Rect toolbar_rect;
+    Rect status_rect;
     Rect editor_rect;
     i32  tabs_h;
     i32  tool_h;
@@ -516,15 +533,29 @@ typedef struct {
     ScrollState     updater_pop_scroll;
     b32             updater_source_open;
 
-    /* Markdown image cache, Per-file overrides, Agent overlays & IPC */
-    void           *md_img_cache;
-    NoteFilePref   *file_prefs;
-    i32             file_pref_count;
-    NoteOverlay    *overlays;
-    i32             overlay_count;
-    i32             overlay_cur;
-    OS_IpcServer    agent_ipc;
-    b32             agent_ipc_active;
+    /* Markdown image cache, Per-file overrides, Keybindings, Agent overlays & IPC */
+    void                *md_img_cache;
+    NoteFilePref        *file_prefs;
+    i32                  file_pref_count;
+    NoteKeybindOverride *keybinds;
+    i32                  keybind_count;
+    u32                  keybind_rec_cmd;
+    TextBox              keybind_search_box;
+    ScrollState          keybind_scroll;
+    NoteOverlay         *overlays;
+    i32                  overlay_count;
+    i32                  overlay_cur;
+    OS_IpcServer         agent_ipc;
+    b32                  agent_ipc_active;
+    OS_Input             synth_inp;
+    b32                  has_synth_inp;
+    b32                  synth_click_release_pending;
+    i32                  synth_click_btn;
+    i32                  synth_click_x;
+    i32                  synth_click_y;
+    b32                  has_synth_mouse;
+    i32                  synth_mouse_x;
+    i32                  synth_mouse_y;
     i32             last_mouse_x;
     i32             last_mouse_y;
     b32             last_mouse_in;

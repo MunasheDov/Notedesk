@@ -806,6 +806,7 @@ b32 doc_raw_insert(NoteDoc *d, i64 offset, const u8 *bytes, i64 len) {
         d->indexed_bytes += len;
         d->total_bytes += len;
         doc_invalidate_cache(d);
+        if (d->on_edit) d->on_edit(d->on_edit_ctx, d, offset, 0, len);
         return 1;
     }
 
@@ -823,6 +824,7 @@ b32 doc_raw_insert(NoteDoc *d, i64 offset, const u8 *bytes, i64 len) {
         d->total_bytes += len;
         doc_piece_trailing_cr_adjust(d, pi - 1, next_lf);
         doc_invalidate_cache(d);
+        if (d->on_edit) d->on_edit(d->on_edit_ctx, d, offset, 0, len);
         return 1;
     }
 
@@ -851,6 +853,7 @@ b32 doc_raw_insert(NoteDoc *d, i64 offset, const u8 *bytes, i64 len) {
     d->indexed_bytes += len;
     d->total_bytes += len;
     doc_invalidate_cache(d);
+    if (d->on_edit) d->on_edit(d->on_edit_ctx, d, offset, 0, len);
     return 1;
 }
 
@@ -919,6 +922,7 @@ b32 doc_raw_delete(NoteDoc *d, i64 offset, i64 len) {
     if (!has_left && p0 > 0) doc_piece_trailing_cr_adjust(d, p0 - 1, prev_old_lf);
     if (d->indexed_bytes >= d->total_bytes) d->fully_indexed = 1;
     doc_invalidate_cache(d);
+    if (d->on_edit) d->on_edit(d->on_edit_ctx, d, offset, len, 0);
     return 1;
 }
 

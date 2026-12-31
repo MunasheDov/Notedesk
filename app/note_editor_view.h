@@ -449,6 +449,11 @@ static i32 editor_collect_vis_rows(NoteApp *app, const NoteTab *tab, const Edito
 static void draw_editor_viewport(NoteUi *ui, NoteTab *tab, Rect er) {
     PROF_BEGIN("note_editor_viewport");
     NoteApp *app = ui->app;
+    if (app->distraction_free) {
+        app->anchors.tabs_rect = rect_make(0, 0, 0, 0);
+        app->anchors.toolbar_rect = rect_make(0, 0, 0, 0);
+        app->anchors.status_rect = rect_make(0, 0, 0, 0);
+    }
     SwCanvas *c = ui->f.c;
     const OS_Input *inp = ui->f.inp;
     const ThemePalette *th = ui->th;
@@ -579,15 +584,20 @@ static void draw_editor_viewport(NoteUi *ui, NoteTab *tab, Rect er) {
     /* Recompute margin/text rects in case scroll_x changed */
     margin_x = editor_margin_px(app, tab, er.w, fpx, gutter_w);
     page_r = er;
+    Rect right_m = rect_make(0, 0, 0, 0);
     if (margin_x > 0) {
         Rect left_m = rect_make(er.x, er.y, margin_x, er.h);
-        Rect right_m = rect_make(er.x + er.w - margin_x, er.y, margin_x, er.h);
+        right_m = rect_make(er.x + er.w - margin_x, er.y, margin_x, er.h);
         draw_rect_fill(c, left_m, th->gutter_bg);
         draw_rect_fill(c, right_m, th->gutter_bg);
         draw_rect_fill(c, rect_get_right(left_m, 1), th->gutter_border);
         draw_rect_fill(c, rect_get_left(right_m, 1), th->gutter_border);
         page_r = rect_make(er.x + margin_x, er.y, i32_max(1, er.w - margin_x * 2), er.h);
     }
+    b32 tufte_mode = (app->overlay_count > 0 &&
+                      right_m.w >= ui_sc(dpi, (f32)OVL_TUFTE_MIN_W_DP, OVL_TUFTE_MIN_W_MIN));
+    b32 in_right_m = (tufte_mode && hot && ui_region_contains(right_m, inp->mouse_x, inp->mouse_y));
+    if (in_right_m && ui->f.cursor) *ui->f.cursor = OS_CURSOR_ARROW;
 
     gutter_r = rect_make(page_r.x, page_r.y, gutter_w, page_r.h);
     text_r = rect_make(page_r.x + gutter_w, page_r.y, i32_max(1, page_r.w - gutter_w), page_r.h);
@@ -660,11 +670,11 @@ static void draw_editor_viewport(NoteUi *ui, NoteTab *tab, Rect er) {
     };
 
     b32 md_consumed = 0;
-    if (md_wy && hot && row_count > 0) {
+    if (md_wy && hot && !in_right_m && row_count > 0) {
         md_consumed = md_handle_interactions(ui, tab, rows, row_lines, row_count, text_r,
                                              base_x, text_pad_x, fpx, dpi, eff_tab_w);
     }
-    if (hot && !md_consumed) {
+    if (hot && !md_consumed && !in_right_m) {
         editor_drag_text_hover_cursor(ui, tab, rows, row_lines, row_count, has_sel, sel_lo, sel_hi, &hit_ctx);
     }
 
@@ -687,7 +697,7 @@ static void draw_editor_viewport(NoteUi *ui, NoteTab *tab, Rect er) {
         *ui->f.needs_redraw = 1;
     }
 
-    if (hot && !md_consumed && inp->btn_pressed[OS_MBTN_LEFT] && row_count > 0) {
+    if (hot && !md_consumed && !in_right_m && inp->btn_pressed[OS_MBTN_LEFT] && row_count > 0) {
         b32 had_pop = (app->popover != POP_NONE);
         note_app_close_popover(app, 1);
         app->focus = FOCUS_EDITOR;
@@ -811,6 +821,12 @@ static void draw_editor_viewport(NoteUi *ui, NoteTab *tab, Rect er) {
     i32 fp_cur_syn_off = IDX_NONE;
     Str fp_cur_str = STR_EMPTY;
 
+    OvlMarginItem *m_items = tufte_mode
+                                 ? arena_push_raw(&app->frame, OvlMarginItem, (usize)app->overlay_count)
+                                 : 0;
+    i32 m_count = 0;
+    OvlHoverTip ovl_tip = {0};
+
     PROF_BEGIN("note_editor_draw_rows");
     for (i32 ri = 0; ri < row_count; ++ri) {
         const VisRowInfo *vr = &rows[ri];
@@ -849,12 +865,24 @@ static void draw_editor_viewport(NoteUi *ui, NoteTab *tab, Rect er) {
 
         canvas_push_clip(c, text_r);
         if (md_wy && vr->md_kind != MD_ROW_RAW) {
-            md_draw_row(ui, tab, vr, lstr, text_r, base_x, text_pad_x, lh, fpx, text_dy, dpi,
-                        eff_tab_w, hot, spans, span_count, find_q, sel_lo, sel_hi, has_sel, bg_norm_px);
-            (void)editor_draw_row_overlay_bg(app, c, th, lstr, vr->line_idx, vr->seg_start, vr->seg_end,
-                                             vr->y, vr->row_h, text_r, base_x, fpx, dpi, eff_tab_w);
-            editor_draw_row_overlays(app, c, th, lstr, vr->line_idx, vr->seg_start, vr->seg_end,
-                                     vr->y, vr->row_h, vr->is_last_subrow, text_r, base_x, fpx, dpi, eff_tab_w);
+            i32 content_y = vr->y + vr->md_pad_top;
+            i32 content_h = i32_max(1, vr->row_h - vr->md_pad_top - vr->md_pad_bot);
+            b32 is_fence = (vr->md_kind == MD_ROW_FENCE_OPEN || vr->md_kind == MD_ROW_FENCE_BODY ||
+                            vr->md_kind == MD_ROW_FENCE_CLOSE);
+            b32 ovl_bg = !is_fence &&
+                         editor_draw_row_overlay_bg(app, c, th, lstr, vr->line_idx, vr->seg_start,
+                                                    vr->seg_end, content_y, content_h, text_r,
+                                                    base_x, fpx, dpi, eff_tab_w);
+            i32 md_end_x = md_draw_row(ui, tab, vr, lstr, text_r, base_x, text_pad_x, lh, fpx,
+                                       ovl_bg, dpi, eff_tab_w, hot, spans, span_count, find_q,
+                                       sel_lo, sel_hi, has_sel, bg_norm_px);
+            if (tufte_mode) {
+                ovl_collect_margin_items(app, vr->line_idx, content_y, content_h,
+                                         m_items, &m_count, app->overlay_count);
+            } else {
+                editor_draw_row_overlays(ui, vr->line_idx, content_y, content_h,
+                                         vr->is_last_subrow, text_r, md_end_x, fpx, dpi, hot, &ovl_tip);
+            }
         } else {
             b32 row_hl = 0;
 
@@ -906,9 +934,16 @@ static void draw_editor_viewport(NoteUi *ui, NoteTab *tab, Rect er) {
                                  vr->is_last_subrow, tab->doc.eol,
                                  !row_hl, is_cur_ln ? bg_cur_px : bg_norm_px);
 
-            /* Agent inlay hint pills */
-            editor_draw_row_overlays(app, c, th, lstr, vr->line_idx, vr->seg_start, vr->seg_end,
-                                     vr->y, lh, vr->is_last_subrow, text_r, base_x, fpx, dpi, eff_tab_w);
+            /* Agent inlay hint pills / Tufte margin capture */
+            if (tufte_mode) {
+                ovl_collect_margin_items(app, vr->line_idx, vr->y, lh,
+                                         m_items, &m_count, app->overlay_count);
+            } else {
+                i32 raw_end_x = base_x + note_measure_span_px(lstr, vr->seg_start, vr->seg_end, 0,
+                                                              OS_FONT_MONO, fpx, eff_tab_w);
+                editor_draw_row_overlays(ui, vr->line_idx, vr->y, lh,
+                                         vr->is_last_subrow, text_r, raw_end_x, fpx, dpi, hot, &ovl_tip);
+            }
 
             /* Blinking caret */
             if (app->focus == FOCUS_EDITOR && app->caret_visible && is_cur_ln) {
@@ -926,6 +961,13 @@ static void draw_editor_viewport(NoteUi *ui, NoteTab *tab, Rect er) {
         canvas_pop_clip(c);
     }
     PROF_END();
+
+    if (tufte_mode && m_count > 0) {
+        ovl_draw_tufte_margin(ui, right_m, m_items, m_count, fpx, dpi, hot, &ovl_tip);
+    }
+    if (ovl_tip.active) {
+        ovl_draw_hover_card(ui, er, &ovl_tip, fpx, dpi);
+    }
 
     note_fast_paint_capture(app, tab, inp, c, text_r, base_x, wrap_w, lh, fpx, text_dy,
                             eff_tab_w, cur_line, has_sel, fp_cur_y, fp_cur_nseg,

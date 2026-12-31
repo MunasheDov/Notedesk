@@ -40,6 +40,7 @@ enum {
     NC_TAB_PAD_MULT     = 3,
     NC_BOX_W_DIV        = 3,
     NC_TIP_HASH_SHIFT   = 32,
+    NC_DIRTY_DOT_MIN_D  = 6,
 };
 
 static const f32 NC_WIN_ICON_DP     = 10.0f;
@@ -54,6 +55,9 @@ static const f32 NC_BTN_PAD_DP      = 18.0f;
 static const f32 NC_GROUP_SEP_DP    = 7.0f;
 static const f32 NC_FIND_BOX_DP     = 230.0f;
 static const f32 NC_GOTO_BOX_DP     = 140.0f;
+static const f32 NC_DIRTY_DOT_R_DP  = 3.5f;
+static const f32 NC_DIRTY_DOT_R_MIN = 3.0f;
+static const f32 NC_HALF_F32        = 0.5f;
 
 static inline void chrome_set_tooltip(NoteUi *ui, ChromeAnchors *ca, Rect r, Str tip, b32 below) {
     NoteApp *app = ui->app;
@@ -157,6 +161,7 @@ static void draw_tab_bar(NoteUi *ui, ChromeAnchors *ca) {
     b32 is_fs = os_window_is_fullscreen();
 
     Rect bar = rect_make(0, 0, c->w, tabs_h);
+    ca->tabs_rect = bar;
     note_surface_begin(c, NOTE_WT_CHROME_BAR, STR("tab_bar"), bar, UI_WF_NONE);
     draw_rect_fill(c, bar, th->tab_bg);
     draw_rect_fill(c, rect_get_bottom(bar, 1), th->bar_border);
@@ -195,16 +200,20 @@ static void draw_tab_bar(NoteUi *ui, ChromeAnchors *ca) {
                     app->dragging_tab_idx >= 0 && app->dragging_tab_idx < app->tab_count &&
                     inp->btn_down[OS_MBTN_LEFT]);
 
+    f32 dot_r = f32_max(NC_DIRTY_DOT_R_MIN, NC_DIRTY_DOT_R_DP * z);
+    i32 dot_d = i32_max(NC_DIRTY_DOT_MIN_D, (i32)(dot_r + dot_r + NC_HALF_F32));
+    Color dirty_dot_col = rgba(th->find_cur_bg.r, th->find_cur_bg.g, th->find_cur_bg.b, RGBA_MAX);
+
     for (i32 ti = 0; ti < app->tab_count; ++ti) {
         const NoteTab *nt = &app->tabs[ti];
         const char *base_t = nt->display_title[0] ? nt->display_title : "Scratch";
-        Str tlabel = (!nt->is_scratch && nt->doc.dirty)
-                         ? str_fmt(&app->frame, "* %s", base_t)
-                         : str_from_cstr(base_t);
+        b32 is_dirty = (!nt->is_scratch && nt->doc.dirty) ? 1 : 0;
+        Str tlabel = str_from_cstr(base_t);
         tab_labels[ti] = tlabel;
 
+        i32 dot_lead = is_dirty ? (dot_d + gap_m) : 0;
         i32 tw = i32_clamp(tab_min_w,
-                           os_text_width(OS_FONT_BOLD, f12, tlabel) + tab_x_w + gap_m * NC_TAB_PAD_MULT,
+                           os_text_width(OS_FONT_BOLD, f12, tlabel) + dot_lead + tab_x_w + gap_m * NC_TAB_PAD_MULT,
                            tab_max_w);
         Rect tr = rect_cut_left(&strip, tw);
         if (tr.w <= 0) break;
@@ -260,12 +269,25 @@ static void draw_tab_bar(NoteUi *ui, ChromeAnchors *ca) {
         }
 
         i32 tab_ty = tr.y + (tr.h - fm12.line_height) / 2;
-        i32 clip_w = i32_max(0, tr.w - (show_close ? (tab_x_w + gap_m * 2) : (gap_m * 2)));
-        canvas_push_clip(c, rect_make(tr.x + gap_m, tr.y, clip_w, tr.h));
-        Color title_col = is_act ? th->text : th->muted_text;
-        if (is_drag_src) title_col.a = NC_DRAG_DIM_A;
-        draw_text(c, is_act ? OS_FONT_BOLD : OS_FONT_REGULAR, f12, tr.x + gap_m, tab_ty, tlabel, title_col);
-        canvas_pop_clip(c);
+        i32 content_r = tr.x + tr.w - (show_close ? (tab_x_w + gap_m) : gap_m);
+        i32 text_x = tr.x + gap_m;
+        if (is_dirty && text_x + dot_d <= content_r) {
+            Color dcol = dirty_dot_col;
+            if (is_drag_src) dcol.a = NC_DRAG_DIM_A;
+            canvas_push_clip(c, rect_make(text_x, tr.y, i32_max(0, content_r - text_x), i32_max(1, tr.h - 1)));
+            draw_circle_aa(c, (f32)text_x + dot_r, (f32)tr.y + (f32)(tr.h - 1) * NC_HALF_F32,
+                           dot_r, dcol, rgba(0, 0, 0, 0), 0.0f);
+            canvas_pop_clip(c);
+            text_x += dot_d + gap_m;
+        }
+        i32 clip_w = i32_max(0, content_r - text_x);
+        if (clip_w > 0) {
+            canvas_push_clip(c, rect_make(text_x, tr.y, clip_w, tr.h));
+            Color title_col = is_act ? th->text : th->muted_text;
+            if (is_drag_src) title_col.a = NC_DRAG_DIM_A;
+            draw_text(c, is_act ? OS_FONT_BOLD : OS_FONT_REGULAR, f12, text_x, tab_ty, tlabel, title_col);
+            canvas_pop_clip(c);
+        }
 
         if (show_close) {
             Color x_col = xhot ? th->danger_fg : th->muted_text;
@@ -344,8 +366,14 @@ static void draw_tab_bar(NoteUi *ui, ChromeAnchors *ca) {
                     draw_rect_outline(c, gr, th->accent_bg, 1);
 
                     i32 gty = gr.y + (gr.h - fm12.line_height) / 2;
+                    i32 gtx = gr.x + gap_m;
                     canvas_push_clip(c, rect_pad_xy(gr, gap_m, 0));
-                    draw_text(c, OS_FONT_BOLD, f12, gr.x + gap_m, gty, tab_labels[from], th->text);
+                    if (!app->tabs[from].is_scratch && app->tabs[from].doc.dirty) {
+                        draw_circle_aa(c, (f32)gtx + dot_r, (f32)gr.y + (f32)gr.h * NC_HALF_F32,
+                                       dot_r, dirty_dot_col, rgba(0, 0, 0, 0), 0.0f);
+                        gtx += dot_d + gap_m;
+                    }
+                    draw_text(c, OS_FONT_BOLD, f12, gtx, gty, tab_labels[from], th->text);
                     canvas_pop_clip(c);
                 }
 
@@ -435,6 +463,7 @@ static void draw_tool_bar(NoteUi *ui, NoteTab *tab, ChromeAnchors *ca) {
 
     i32 f12 = ui_font_px(z, app->tw.font_ui_sm);
     Rect bar = rect_make(0, ca->tabs_h, c->w, ca->tool_h);
+    ca->toolbar_rect = bar;
     note_surface_begin(c, NOTE_WT_CHROME_BAR, STR("tool_bar"), bar, UI_WF_NONE);
     draw_rect_fill(c, bar, th->bar_bg);
     draw_rect_fill(c, rect_get_bottom(bar, 1), th->bar_border);
@@ -861,6 +890,7 @@ static void draw_status_bar(NoteUi *ui, NoteTab *tab, ChromeAnchors *ca) {
     i32 gap_m = ui_sc(z, (f32)NC_GAP_M, NC_GAP_S);
 
     Rect bar = rect_make(0, c->h - ca->status_h, c->w, ca->status_h);
+    ca->status_rect = bar;
     note_surface_begin(c, NOTE_WT_STATUS_BAR, STR("status_bar"), bar, UI_WF_NONE);
     draw_rect_fill(c, bar, th->bar_bg);
     draw_rect_fill(c, rect_get_top(bar, 1), th->bar_border);
@@ -916,7 +946,7 @@ static void draw_status_bar(NoteUi *ui, NoteTab *tab, ChromeAnchors *ca) {
                                STR("Convert line endings (LF / CRLF / CR)"), 0, &ca->eol_btn);
 
         i64 cur_ln = doc_line_from_offset(&tab->doc, tab->doc.cursor) + 1;
-        i64 cur_col = doc_col_from_offset(&tab->doc, tab->doc.cursor);
+        i64 cur_col = doc_col_from_offset(&tab->doc, tab->doc.cursor) + 1;
         i64 slo = 0;
         i64 shi = 0;
         Str pos_lbl = doc_sel_range(&tab->doc, &slo, &shi)

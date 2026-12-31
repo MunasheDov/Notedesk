@@ -53,8 +53,10 @@ typedef struct {
 } NotePiece;
 
 typedef struct NoteUndoLog NoteUndoLog;
+typedef struct NoteDoc NoteDoc;
+typedef void (*NoteDocEditFn)(void *ctx, const NoteDoc *doc, i64 off, i64 del_len, i64 ins_len);
 
-typedef struct {
+struct NoteDoc {
     OS_FileMap   orig_map;
     char         orig_path[PATH_CAP];
     u8          *add_buf;
@@ -91,10 +93,13 @@ typedef struct {
     i64          cache_exact_line;
     i64          cache_exact_off;
 
-    NoteUndoLog *undo;
-    b32          undo_dirty;
-    f64          undo_dirty_since;
-} NoteDoc;
+    NoteUndoLog  *undo;
+    b32           undo_dirty;
+    f64           undo_dirty_since;
+
+    NoteDocEditFn on_edit;
+    void         *on_edit_ctx;
+};
 
 /* ---- Lifecycle & File I/O ---- */
 
