@@ -25,6 +25,7 @@ enum {
     CMD_NEXT_TAB,
     CMD_PREV_TAB,
     CMD_OPEN_RECENT,
+    CMD_OPEN_SCRATCH_FOLDER,
 
     /* Edit */
     CMD_UNDO,
@@ -48,6 +49,7 @@ enum {
     CMD_CASE_UPPER,
     CMD_CASE_LOWER,
     CMD_CASE_TITLE,
+    CMD_INSERT_DATETIME,
 
     /* Search */
     CMD_OPEN_PALETTE,
@@ -95,6 +97,7 @@ enum {
     CMD_OPEN_INDENT,
     CMD_OPEN_UPDATER,
     CMD_TOGGLE_RESTORE_SESSION,
+    CMD_TOGGLE_AGENT_IPC,
 
     /* Agent */
     CMD_OVERLAY_NEXT,
@@ -160,6 +163,8 @@ static const NoteCmdDef kNoteCommands[] = {
       OS_KEY_TAB, OS_MOD_CTRL | OS_MOD_SHIFT, CMD_F_GLOBAL | CMD_F_PALETTE },
     { CMD_OPEN_RECENT, "File", "Recent Files & Scratches", "",
       OS_KEY_NONE, 0, CMD_F_PALETTE },
+    { CMD_OPEN_SCRATCH_FOLDER, "File", "Open Scratches Folder", "",
+      OS_KEY_NONE, 0, CMD_F_PALETTE },
 
     /* Edit */
     { CMD_UNDO, "Edit", "Undo", "Ctrl+Z",
@@ -204,6 +209,9 @@ static const NoteCmdDef kNoteCommands[] = {
       OS_KEY_NONE, 0, CMD_F_PALETTE | CMD_F_TOOLS | CMD_F_NEEDS_TAB },
     { CMD_CASE_TITLE, "Edit", "Title Case", "",
       OS_KEY_NONE, 0, CMD_F_PALETTE | CMD_F_TOOLS | CMD_F_NEEDS_TAB },
+    { CMD_INSERT_DATETIME, "Edit", "Insert Date/Time", "F5",
+      OS_KEY_F5, 0,
+      CMD_F_GLOBAL | CMD_F_EDITOR_ONLY | CMD_F_PALETTE | CMD_F_TOOLS | CMD_F_HELP | CMD_F_NEEDS_TAB },
 
     /* Search */
     { CMD_OPEN_PALETTE, "Search", "Command Palette", "Ctrl+P",
@@ -271,6 +279,8 @@ static const NoteCmdDef kNoteCommands[] = {
     { CMD_OPEN_INDENT, "Settings", "Indentation Settings", "", OS_KEY_NONE, 0, CMD_F_PALETTE },
     { CMD_OPEN_UPDATER, "Settings", "Check for Updates", "", OS_KEY_NONE, 0, CMD_F_PALETTE },
     { CMD_TOGGLE_RESTORE_SESSION, "Settings", "Restore Open Tabs on Startup", "",
+      OS_KEY_NONE, 0, CMD_F_PALETTE },
+    { CMD_TOGGLE_AGENT_IPC, "Settings", "Agent Interface (IPC)", "",
       OS_KEY_NONE, 0, CMD_F_PALETTE },
 
     /* Agent */
@@ -502,6 +512,15 @@ static b32 note_cmd_exec_edit(NoteApp *app, NoteTab *tab, NoteCmdId id, f64 now_
         note_cmd_mark_tab_edited(app, tab, now_sec);
         return 1;
     }
+    if (id == CMD_INSERT_DATETIME) {
+        char dt_buf[NPREV_FMT_CAP];
+        note_format_date_full(os_unix_time_sec(), os_utc_offset_sec(), dt_buf, (isize)sizeof(dt_buf));
+        if (dt_buf[0] && doc_insert_text(&tab->doc, str_from_cstr(dt_buf), now_sec, 0)) {
+            note_cmd_mark_tab_edited(app, tab, now_sec);
+            return 1;
+        }
+        return 0;
+    }
     return 0;
 }
 
@@ -527,7 +546,7 @@ b32 note_cmd_exec(NoteApp *app, NoteCmdId id, f64 now_sec) {
 
     NoteTab *tab = note_app_active_tab(app);
 
-    if (id >= CMD_UNDO && id <= CMD_CASE_TITLE) {
+    if (id >= CMD_UNDO && id <= CMD_INSERT_DATETIME) {
         return note_cmd_exec_edit(app, tab, id, now_sec);
     }
 
@@ -576,6 +595,9 @@ b32 note_cmd_exec(NoteApp *app, NoteCmdId id, f64 now_sec) {
             return 1;
         case CMD_OPEN_RECENT:
             note_app_toggle_popover(app, POP_RECENT);
+            return 1;
+        case CMD_OPEN_SCRATCH_FOLDER:
+            note_app_open_scratch_folder(app);
             return 1;
         case CMD_OPEN_PALETTE:
             if (app->popover == POP_PALETTE) note_app_close_popover(app, 1);
@@ -699,6 +721,9 @@ b32 note_cmd_exec(NoteApp *app, NoteCmdId id, f64 now_sec) {
         case CMD_TOGGLE_RESTORE_SESSION:
             note_app_set_restore_session(app, !app->restore_session);
             return 1;
+        case CMD_TOGGLE_AGENT_IPC:
+            note_app_set_agent_ipc(app, !app->agent_ipc_enabled);
+            return 1;
         case CMD_OVERLAY_NEXT:
             return note_overlays_step(app, 1);
         case CMD_OVERLAY_PREV:
@@ -735,6 +760,8 @@ Str note_cmd_badge(const NoteApp *app, NoteCmdId id) {
             return app->distraction_free ? STR("ON") : STR("OFF");
         case CMD_TOGGLE_RESTORE_SESSION:
             return app->restore_session ? STR("ON") : STR("OFF");
+        case CMD_TOGGLE_AGENT_IPC:
+            return app->agent_ipc_enabled ? STR("ON") : STR("OFF");
         case CMD_THEME_DARK:
             return (app->theme_id == THEME_DARK) ? STR("Active") : STR_EMPTY;
         case CMD_THEME_LIGHT:

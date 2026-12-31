@@ -379,10 +379,11 @@ static i32 agent_cmd_read(AgentCtx *c, NoteTab *tab) {
                (i32)lang.len, lang.cdata, (tab && tab->md_wysiwyg) ? 1 : 0, note_app_theme(app)->id);
         agent_sb_line(c->out, "\neditor_font=", app->editor_font);
         agent_sb_line(c->out, "\ncode_font=", app->code_font);
-        sb_fmt(c->out, "\nfont_size=%d\nword_wrap=%d\nline_numbers=%d\nwhitespace=%d\nwide_margin=%.*s\nrestore_session=%d\ndistraction_free=%d",
+        sb_fmt(c->out, "\nfont_size=%d\nword_wrap=%d\nline_numbers=%d\nwhitespace=%d\nwide_margin=%.*s\nrestore_session=%d\nagent_ipc=%d\ndistraction_free=%d",
                app->editor_font_size, app->word_wrap ? 1 : 0, app->show_line_numbers ? 1 : 0,
                app->show_whitespace ? 1 : 0, (i32)margin.len, margin.cdata,
-               app->restore_session ? 1 : 0, app->distraction_free ? 1 : 0);
+               app->restore_session ? 1 : 0, app->agent_ipc_enabled ? 1 : 0,
+               app->distraction_free ? 1 : 0);
         agent_sb_line(c->out, "\nstatus=", app->status_msg);
         sb_cstr(c->out, "\nOK GET_STATE\n");
         return 1;
@@ -673,6 +674,7 @@ static i32 agent_cmd_app(AgentCtx *c, NoteTab *tab, b32 *out_quit) {
             note_app_save_file_pref(app, tab, FPREF_LANG);
         }
     } else if (agent_is(key, "restore_session") && agent_parse_bool(val, &bv)) note_app_set_restore_session(app, bv);
+    else if (agent_is(key, "agent_ipc") && agent_parse_bool(val, &bv)) note_app_set_agent_ipc(app, bv);
     else if (agent_is(key, "zoom") && str_parse_f32(val, &fv)) {
         app->zoom = f32_clamp(app->tw.zoom_min, fv, app->tw.zoom_max);
         cfg_dirty = 1;

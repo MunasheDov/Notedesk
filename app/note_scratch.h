@@ -30,9 +30,42 @@ void note_app_set_restore_session(NoteApp *app, b32 enabled) {
                                  : "Restore open tabs on startup: Off");
 }
 
+void note_app_set_agent_ipc(NoteApp *app, b32 enabled) {
+    if (!app) return;
+    app->agent_ipc_enabled = enabled ? 1 : 0;
+    note_app_mark_config_dirty(app, 1, app->last_time_sec);
+    note_app_set_status(app, app->agent_ipc_enabled
+                                 ? "Agent interface (IPC): On"
+                                 : "Agent interface (IPC): Off");
+}
+
 void note_app_invalidate_recent_meta(NoteApp *app) {
     if (!app) return;
     app->recent_meta_dirty = 1;
+}
+
+void note_app_prune_missing_recent(NoteApp *app) {
+    if (!app || app->recent_count <= 0) return;
+    i32 dst = 0;
+    for (i32 i = 0; i < app->recent_count && i < NOTE_MAX_RECENT; ++i) {
+        const char *p = app->recent[i].path;
+        if (p[0] && os_fs_mtime_sec(p) > 0) {
+            if (dst != i) app->recent[dst] = app->recent[i];
+            dst++;
+        }
+    }
+    if (dst != app->recent_count) {
+        app->recent_count = dst;
+        note_app_invalidate_recent_meta(app);
+        note_app_mark_config_dirty(app, 0, app->last_time_sec);
+    }
+}
+
+void note_app_open_scratch_folder(NoteApp *app) {
+    if (!app || !app->scratch_dir[0]) return;
+    os_fs_mkdir_p(app->scratch_dir);
+    os_open_folder(app->scratch_dir);
+    note_app_set_status(app, "Opened scratches folder");
 }
 
 static const char *note_path_last_sep(const char *path) {
@@ -244,10 +277,10 @@ void note_app_refresh_tab_meta(NoteApp *app, NoteTab *t) {
 
     SynLang prev_lang = t->lang;
     if (!t->lang_manual) {
-        if (t->doc.is_binary) {
+        if (t->doc.is_binary || t->is_scratch) {
             t->lang = SYN_LANG_PLAIN;
         } else {
-            Str path_s = t->is_scratch ? STR_EMPTY : str_from_cstr(t->path);
+            Str path_s = str_from_cstr(t->path);
             SynLang by_ext = path_s.len > 0 ? syn_detect_lang_by_path(path_s, STR_EMPTY) : SYN_LANG_PLAIN;
             if (by_ext != SYN_LANG_PLAIN) {
                 t->lang = by_ext;

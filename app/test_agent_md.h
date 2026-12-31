@@ -262,6 +262,88 @@ static void test_drag_move_checkbox_codefont_and_agent(void) {
         os_mem_free(resp_buf);
     }
 
+    /* 17g. Scratch defaults to Plaintext while remembering manual language per scratch */
+    {
+        mock_vfs_reset();
+        NoteApp *app = (NoteApp *)os_mem_calloc(1, sizeof(NoteApp));
+        CHECK(app != 0);
+        note_app_init(app);
+        NoteTab *t = note_app_active_tab(app);
+        CHECK(t != 0 && t->is_scratch == 1 && t->lang == SYN_LANG_PLAIN);
+        CHECK(doc_insert_text(&t->doc, STR("# Heading\n- bullet\n```c\nint main(void) { return 0; }\n```\n"), 1.0, 0));
+        note_app_refresh_tab_meta(app, t);
+        CHECK(t->lang == SYN_LANG_PLAIN && t->lang_manual == 0);
+        CHECK(note_app_save_tab(app, app->active_tab, 0));
+        char spath[PATH_CAP];
+        cstr_copy_cstr(spath, PATH_CAP, t->path);
+        t->lang = SYN_LANG_MARKDOWN;
+        t->lang_manual = 1;
+        note_app_save_file_pref(app, t, FPREF_LANG);
+        CHECK(note_app_save_config(app));
+        note_app_shutdown(app);
+        os_mem_free(app);
+
+        NoteApp *app2 = (NoteApp *)os_mem_calloc(1, sizeof(NoteApp));
+        CHECK(app2 != 0);
+        note_app_init(app2);
+        app2->restore_session = 0;
+        CHECK(note_app_open_path_ex(app2, spath, 1, 1) >= 0);
+        NoteTab *t2 = note_app_active_tab(app2);
+        CHECK(t2 != 0 && t2->lang == SYN_LANG_MARKDOWN && t2->lang_manual == 1);
+        i32 s2 = note_app_new_scratch_tab(app2, 1);
+        CHECK(s2 >= 0 && app2->tabs[s2].lang == SYN_LANG_PLAIN && app2->tabs[s2].lang_manual == 0);
+        note_app_shutdown(app2);
+        os_mem_free(app2);
+    }
+
+    /* 17h. F5 Insert Date/Time command & hotkey */
+    {
+        mock_vfs_reset();
+        NoteApp *app = (NoteApp *)os_mem_calloc(1, sizeof(NoteApp));
+        CHECK(app != 0);
+        note_app_init(app);
+        CHECK(note_cmd_match_key(OS_KEY_F5, 0, FOCUS_EDITOR) == CMD_INSERT_DATETIME);
+        CHECK(note_cmd_match_key(OS_KEY_F5, 0, FOCUS_FIND) == CMD_NONE);
+        CHECK(note_cmd_exec(app, CMD_INSERT_DATETIME, 2.0));
+        NoteTab *t = note_app_active_tab(app);
+        u8 dt[32];
+        i64 dn = doc_read_bytes(&t->doc, 0, dt, 31);
+        CHECK(dn == 16 && dt[4] == '-' && dt[7] == '-' && dt[10] == ' ' && dt[13] == ':');
+        note_app_shutdown(app);
+        os_mem_free(app);
+    }
+
+    /* 17i. Agent IPC default ON, config persistence, command toggle & self-healing Recent */
+    {
+        mock_vfs_reset();
+        CHECK(mock_vfs_put("/work/keep.txt", (const u8 *)"ok\n", 3));
+        CHECK(mock_vfs_put("/work/gone.txt", (const u8 *)"bye\n", 4));
+        NoteApp *app = (NoteApp *)os_mem_calloc(1, sizeof(NoteApp));
+        CHECK(app != 0);
+        note_app_init(app);
+        CHECK(app->agent_ipc_enabled == 1);
+        CHECK(note_cmd_exec(app, CMD_TOGGLE_AGENT_IPC, 3.0));
+        CHECK(app->agent_ipc_enabled == 0);
+        note_app_record_recent(app, "/work/keep.txt", "keep.txt", 0);
+        note_app_record_recent(app, "/work/gone.txt", "gone.txt", 0);
+        CHECK(app->recent_count == 2);
+        CHECK(os_fs_remove("/work/gone.txt"));
+        note_app_prune_missing_recent(app);
+        CHECK(app->recent_count == 1 && cstr_eq(app->recent[0].path, "/work/keep.txt"));
+        CHECK(note_app_save_config(app));
+        note_app_shutdown(app);
+        os_mem_free(app);
+
+        NoteApp *app2 = (NoteApp *)os_mem_calloc(1, sizeof(NoteApp));
+        CHECK(app2 != 0);
+        note_app_init(app2);
+        CHECK(app2->agent_ipc_enabled == 0);
+        Str usage = note_agent_usage_text();
+        CHECK(str_find_nocase_from(usage, STR("--no-agent-ipc"), 0) >= 0);
+        note_app_shutdown(app2);
+        os_mem_free(app2);
+    }
+
     CHECK(g_mock_open_maps == 0);
     mock_vfs_reset();
 }

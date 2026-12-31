@@ -5,9 +5,9 @@
 
 #include "app/note_ui.h"
 #include "app/note_jobs.h"
+#include "app/note_preview.h"
 #define NOTE_COMMANDS_IMPL
 #include "app/note_commands.h"
-#include "app/note_preview.h"
 
 enum {
     POP_PAD_MIN          = 3,
@@ -260,6 +260,7 @@ void note_app_toggle_popover(NoteApp *app, NotePopoverKind kind) {
     if (kind == POP_SETTINGS) {
         app->settings_sub_open = SETTINGS_SUB_NONE;
     } else if (kind == POP_RECENT) {
+        note_app_prune_missing_recent(app);
         mem_zero(&app->recent_pop_scroll, sizeof(app->recent_pop_scroll));
     } else if (kind == POP_LANG) {
         mem_zero(&app->lang_pop_scroll, sizeof(app->lang_pop_scroll));
@@ -373,7 +374,11 @@ static void note_exec_recent_action_ex(NoteApp *app, i32 idx, b32 replace_curren
     const char *open_path = str_to_cstr(&app->frame, str_from_cstr(item->path));
     b32 is_scr = item->is_scratch;
     note_app_close_popover(app, 0);
-    (void)note_app_open_path_ex(app, open_path, is_scr, replace_current);
+    if (note_app_open_path_ex(app, open_path, is_scr, replace_current) < 0 &&
+        os_fs_mtime_sec(open_path) <= 0) {
+        note_app_prune_missing_recent(app);
+        note_app_set_status(app, "Removed missing file from Recent");
+    }
 }
 
 static void note_exec_recent_action(NoteApp *app, i32 idx) {
@@ -431,8 +436,25 @@ static void note_draw_recent_popover(NoteUi *ui, UiFrame *puf, Rect pop_rect, b3
 
     Rect inner = rect_pad(pop_rect, pad);
     Rect hdr_r = rect_cut_top(&inner, hdr_h);
+    if (app->scratch_dir[0]) {
+        Str sbtn_lbl = STR("Open Scratches");
+        i32 sbtn_w = os_text_width(OS_FONT_REGULAR, f11, sbtn_lbl) + text_pad * 2;
+        if (hdr_r.w > sbtn_w + POP_ROW_MIN_SZ * 2) {
+            Rect sbtn_r = rect_cut_right(&hdr_r, sbtn_w);
+            (void)rect_cut_right(&hdr_r, POP_ROW_PAD_MIN);
+            UiBtnResult sres = ui_button(puf, sbtn_r, sbtn_lbl, f11, 1, 0, 0, 1);
+            if (sres.clicked) {
+                note_app_open_scratch_folder(app);
+                note_app_close_popover(app, 0);
+                *ui->f.needs_redraw = 1;
+                return;
+            }
+        }
+    }
+    Str hdr_lbl = note_pop_ellipsize(&app->frame, OS_FONT_BOLD, f13, STR("Recent Files & Scratches"),
+                                     i32_max(1, hdr_r.w - POP_ROW_PAD_MIN));
     draw_text(c, OS_FONT_BOLD, f13, hdr_r.x + POP_ROW_PAD_MIN,
-              hdr_r.y + (hdr_r.h - fm13.line_height) / 2, STR("Recent Files & Scratches"), th->text);
+              hdr_r.y + (hdr_r.h - fm13.line_height) / 2, hdr_lbl, th->text);
     draw_rect_fill(c, rect_cut_top(&inner, 1), th->bar_border);
     (void)rect_cut_top(&inner, POP_PAD_MIN);
 

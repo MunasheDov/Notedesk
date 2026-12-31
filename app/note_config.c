@@ -446,6 +446,8 @@ static void note_ini_apply_setting(NoteApp *app, Str key, Str val, b32 load_win,
         app->scroll_speed = f32_clamp(tw->scroll_speed_min, fv, tw->scroll_speed_max);
     } else if (str_eq_nocase(key, STR("restore_session")) && str_parse_i64(val, &iv)) {
         app->restore_session = (iv != 0);
+    } else if (str_eq_nocase(key, STR("agent_ipc")) && str_parse_i64(val, &iv)) {
+        app->agent_ipc_enabled = (iv != 0);
     } else if (str_eq_nocase(key, STR("last_open_dir"))) {
         cstr_copy(app->last_open_dir, (isize)sizeof(app->last_open_dir), str_trim(val));
     } else if (str_eq_nocase(key, STR("update_url"))) {
@@ -627,6 +629,7 @@ b32 note_app_save_config(NoteApp *app) {
     sb_fmt(&sb, "scroll_smooth = %d\n", app->scroll_smooth ? 1 : 0);
     sb_fmt(&sb, "scroll_speed = %.3f\n", (f64)app->scroll_speed);
     sb_fmt(&sb, "restore_session = %d\n", app->restore_session ? 1 : 0);
+    sb_fmt(&sb, "agent_ipc = %d\n", app->agent_ipc_enabled ? 1 : 0);
     if (app->last_open_dir[0]) {
         sb_cstr(&sb, "last_open_dir = ");
         note_sb_sanitized(&sb, app->last_open_dir, 0);
@@ -913,6 +916,7 @@ void note_app_init(NoteApp *app) {
     app->scroll_smooth = 1;
     app->scroll_speed = 1.0f;
     app->restore_session = 1;
+    app->agent_ipc_enabled = 1;
     app->saved_win.w = app->tw.default_win_w;
     app->saved_win.h = app->tw.default_win_h;
     cstr_copy_cstr(app->update_url, (isize)sizeof(app->update_url), NOTE_DEFAULT_UPDATE_URL);

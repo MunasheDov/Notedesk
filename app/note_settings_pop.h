@@ -18,7 +18,7 @@ enum {
     SPOP_FONT_MIN_CL    = 110,
     SPOP_MENU_ROW_MIN   = 16,
     SPOP_APPEAR_ROWS    = 7,
-    SPOP_EDITOR_CHKS    = 8,
+    SPOP_EDITOR_CHKS    = 9,
     SPOP_TAB_OPTS       = 3,
     SPOP_RESET_BTN_MIN  = 48,
     SPOP_BTN_TEXT_PAD   = 10,
@@ -35,6 +35,7 @@ enum {
     POP_SET_CHK_MIN_H   = 14,
     POP_SET_CHK_STEP_MIN = 16,
     POP_SET_DIV_MIN     = 5,
+    SPOP_TIP_HASH_SHIFT = 32,
 };
 
 static const f32 SPOP_ROW_H_DP       = 21.0f;
@@ -612,7 +613,8 @@ static b32 note_settings_chk(NoteUi *ui, UiFrame *uf, Rect *body, i32 step_h, i3
     return 1;
 }
 
-static void note_draw_settings_editor_section(NoteUi *ui, UiFrame *base_puf, Rect *body) {
+static void note_draw_settings_editor_section(NoteUi *ui, ChromeAnchors *ca,
+                                              UiFrame *base_puf, Rect *body) {
     NoteApp *app = ui->app;
     SwCanvas *c = ui->f.c;
     const ThemePalette *th = ui->th;
@@ -663,6 +665,29 @@ static void note_draw_settings_editor_section(NoteUi *ui, UiFrame *base_puf, Rec
     if (ui_checkbox(base_puf, rs_r, STR("Restore open tabs on startup"), f13, app->restore_session)) {
         note_app_set_restore_session(app, !app->restore_session);
         *ui->f.needs_redraw = 1;
+    }
+    Rect ai_r = rect_get_top(rect_cut_top(body, set_chk_s), set_chk_h);
+    if (ui_checkbox(base_puf, ai_r, STR("Agent interface (IPC)"), f13, app->agent_ipc_enabled)) {
+        note_app_set_agent_ipc(app, !app->agent_ipc_enabled);
+        *ui->f.needs_redraw = 1;
+    }
+    if (base_puf->allow_input &&
+        ui_region_contains(ai_r, ui->f.inp->mouse_x, ui->f.inp->mouse_y) &&
+        !ui->f.inp->btn_down[OS_MBTN_LEFT] && !ui->f.inp->btn_down[OS_MBTN_RIGHT] &&
+        !ui->f.inp->btn_down[OS_MBTN_MIDDLE]) {
+        Str tip = STR("Allow external AI agents to read, edit, and annotate NoteDesk via local IPC socket (agent.sock)");
+        u64 h = hash64_bytes(tip.data, tip.len) ^
+                ((u64)(u32)ai_r.x << SPOP_TIP_HASH_SHIFT) ^ (u64)(u32)ai_r.y;
+        if (h != app->hover_tooltip.hover_hash) {
+            app->hover_tooltip.hover_hash = h;
+            app->hover_tooltip.hover_since_sec = ui->now_sec;
+        }
+        app->hover_tooltip.active = 1;
+        app->hover_tooltip.anchor_x = ai_r.x + ai_r.w / 2;
+        app->hover_tooltip.anchor_y = ai_r.y;
+        app->hover_tooltip.place_below = 0;
+        cstr_copy(app->hover_tooltip.text, (isize)sizeof(app->hover_tooltip.text), tip);
+        ca->hit_tooltip = 1;
     }
 
     Rect tw_row = rect_get_top(rect_cut_top(body, set_row_s), set_row_h);
@@ -861,7 +886,7 @@ static void note_draw_settings_popover(NoteUi *ui, ChromeAnchors *ca, Rect pop_r
                          STR("Wide Margin:"), note_margin_mode_label(app->wide_margin),
                          SETTINGS_SUB_MARGIN, &sub_toggled);
 
-    note_draw_settings_editor_section(ui, &base_puf, &body);
+    note_draw_settings_editor_section(ui, ca, &base_puf, &body);
     canvas_pop_clip(c);
 
     if (sub_toggled) {

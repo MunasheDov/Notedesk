@@ -323,5 +323,35 @@ static i32 vui_scen_md_wrap_click_hscroll_and_overlays(VuiSession *s, const char
         vui_printf(1, "ASSERT_FAIL %s Alt+Escape did not clear overlays (cnt=%d)\n", name, app->overlay_count);
         viols++;
     }
+
+    /* 6. Codeblock top breathing room, smart tight/loose bullets, WYSIWYG smooth scroll & Settings IPC tooltip */
+    tab->lang = SYN_LANG_MARKDOWN;
+    tab->md_wysiwyg = 1;
+    app->word_wrap = 1;
+    app->scroll_smooth = 1;
+    doc_set_text_mem(&tab->doc, STR(
+        "# Title\n- Apples\n- Bananas\n- Milk\n\n"
+        "* First long sequential bullet point that has plenty of words and wraps cleanly across multiple rows.\n"
+        "* Second long sequential bullet point that should get clean bottom breathing room below it.\n"
+        "```c\nint main(void) {\n    return 0;\n}\n```\n"));
+    doc_move_cursor(&tab->doc, tab->doc.total_bytes, 0);
+    tab->top_line = 0;
+    tab->top_subrow = 0;
+    tab->scroll_px_off = 0.0f;
+    viols += vui_step_frame(s, name);
+    s->inp.mouse_x = er.x + 120;
+    s->inp.mouse_y = er.y + 120;
+    s->inp.scroll_y = 2.0f;
+    viols += vui_step_frame(s, name);
+    for (i32 f = 0; f < 4; ++f) viols += vui_step_frame(s, name);
+
+    /* Open Settings popover (verifies 9 checkboxes including Agent interface (IPC) + zero clipping) */
+    note_app_toggle_popover(app, POP_SETTINGS);
+    viols += vui_step_frame(s, name);
+    /* Open Recent popover (verifies Open Scratches header button + zero clipping) */
+    note_app_toggle_popover(app, POP_RECENT);
+    viols += vui_step_frame(s, name);
+    note_app_close_popover(app, 1);
+    app->scroll_smooth = 0;
     return viols;
 }

@@ -37,6 +37,7 @@ void  note_app_set_editor_font_size(NoteApp *app, i32 px);
 void  note_app_apply_font_render_live(NoteApp *app, OS_FontRenderMode mode);
 void  note_app_set_font_render(NoteApp *app, OS_FontRenderMode mode);
 void  note_app_set_restore_session(NoteApp *app, b32 enabled);
+void  note_app_set_agent_ipc(NoteApp *app, b32 enabled);
 void  note_app_ensure_font_families(NoteApp *app);
 
 /* ---- Tabs, Scratch Files & Recent Files (app/note_config.c) ---- */
@@ -48,6 +49,8 @@ i32      note_app_open_path_ex(NoteApp *app, const char *path, b32 is_scratch, b
 b32      note_app_open_dialog(NoteApp *app);
 b32      note_app_open_dialog_ex(NoteApp *app, b32 replace_current);
 void     note_app_invalidate_recent_meta(NoteApp *app);
+void     note_app_prune_missing_recent(NoteApp *app);
+void     note_app_open_scratch_folder(NoteApp *app);
 b32      note_app_save_tab(NoteApp *app, i32 idx, b32 force_save_as);
 b32      note_app_finish_save_as(NoteApp *app, i32 idx, const char *out_path);
 void     note_app_close_tab(NoteApp *app, i32 idx, b32 force_discard);
