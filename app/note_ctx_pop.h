@@ -179,6 +179,11 @@ static void note_exec_indent_action(NoteApp *app, i32 idx, f64 now_sec) {
         if (tab) tab->tab_indent_width = w;
         note_app_set_status_fmt(app, "Tab width: %d", w);
     }
+    if (tab) {
+        tab->indent_detected = 1;
+        tab->indent_manual = 1;
+        note_app_save_file_pref(app, tab, FPREF_INDENT);
+    }
     note_app_mark_config_dirty(app, 1, now_sec);
     note_app_close_popover(app, 0);
 }

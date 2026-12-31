@@ -191,7 +191,7 @@ void note_app_sync_window_title(NoteApp *app) {
 
 void note_tab_detect_indent(const NoteApp *app, NoteTab *tab) {
     (void)app;
-    if (!tab) return;
+    if (!tab || tab->indent_manual) return;
     if (tab->lang == SYN_LANG_PLAIN || tab->doc.is_binary) {
         tab->indent_detected = 0;
         tab->tab_indent_width = 0;
@@ -210,6 +210,10 @@ void note_tab_detect_indent(const NoteApp *app, NoteTab *tab) {
 }
 
 i32 note_tab_effective_tab_width(const NoteApp *app, const NoteTab *tab) {
+    if (tab && tab->indent_manual &&
+        tab->tab_indent_width >= NOTE_TAB_MIN && tab->tab_indent_width <= NOTE_TAB_MAX) {
+        return tab->tab_indent_width;
+    }
     if (tab && tab->lang != SYN_LANG_PLAIN && tab->indent_detected &&
         tab->tab_use_spaces && tab->tab_indent_width >= NOTE_TAB_MIN &&
         tab->tab_indent_width <= NOTE_TAB_MAX) {
@@ -219,6 +223,9 @@ i32 note_tab_effective_tab_width(const NoteApp *app, const NoteTab *tab) {
 }
 
 b32 note_tab_effective_use_spaces(const NoteApp *app, const NoteTab *tab) {
+    if (tab && tab->indent_manual) {
+        return tab->tab_use_spaces;
+    }
     if (tab && tab->lang != SYN_LANG_PLAIN && tab->indent_detected) {
         return tab->tab_use_spaces;
     }
@@ -373,6 +380,7 @@ i32 note_app_open_path_ex(NoteApp *app, const char *path, b32 is_scratch, b32 re
         if (cstr_eq(app->tabs[i].path, path)) {
             if (app->active_tab != i) {
                 app->active_tab = i;
+                note_app_apply_file_prefs(app, &app->tabs[i]);
                 note_app_mark_config_dirty(app, 0, app->last_time_sec);
             }
             note_app_sync_window_title(app);
@@ -445,8 +453,10 @@ i32 note_app_open_path_ex(NoteApp *app, const char *path, b32 is_scratch, b32 re
 
     if (!is_scratch) note_remember_parent_dir(app, path);
     app->active_tab = idx;
+    note_app_apply_file_prefs(app, t);
     note_app_refresh_tab_meta(app, t);
     note_tab_detect_indent(app, t);
+    note_app_apply_file_prefs(app, t);
     note_app_record_recent(app, t->path, t->display_title, is_scratch);
     note_app_sync_window_title(app);
     scratch_end(scratch);
@@ -508,12 +518,20 @@ b32 note_app_finish_save_as(NoteApp *app, i32 idx, const char *out_path) {
     cstr_copy_cstr(old_path, PATH_CAP, t->path);
     cstr_copy_cstr(old_undo, PATH_CAP, t->undo_cache_path);
 
+    b32 keep_lang = (was_scratch && t->lang_manual &&
+                     syn_detect_lang_by_path(str_from_cstr(out_path), STR_EMPTY) == SYN_LANG_PLAIN)
+                        ? 1 : 0;
+
     t->is_scratch = 0;
     t->scratch_has_file = 0;
     t->scratch_dirty_since = 0.0;
-    t->lang_manual = 0;
+    if (!keep_lang) t->lang_manual = 0;
     cstr_copy_cstr(t->path, (isize)sizeof(t->path), out_path);
     note_remember_parent_dir(app, out_path);
+    if (was_scratch && old_path[0] && !cstr_eq(old_path, out_path)) {
+        note_file_pref_transfer(app, old_path, out_path, keep_lang);
+        if (keep_lang) note_app_save_file_pref(app, t, FPREF_LANG);
+    }
 
     if (was_scratch && had_scratch_file && old_path[0] && !cstr_eq(old_path, out_path)) {
         (void)os_fs_remove(old_path);
@@ -875,6 +893,7 @@ static i32 note_app_open_session_entry(NoteApp *app, const NoteSessionEntry *e) 
                               t->undo_cache_path, (isize)sizeof(t->undo_cache_path));
     (void)note_undo_load_disk(&t->doc, t->undo_cache_path);
 
+    note_app_apply_file_prefs(app, t);
     note_app_refresh_tab_meta(app, t);
     note_tab_detect_indent(app, t);
 
@@ -887,6 +906,7 @@ static i32 note_app_open_session_entry(NoteApp *app, const NoteSessionEntry *e) 
     if (max_line < 0) max_line = 0;
     t->top_line = i64_clamp(0, e->top_line, max_line);
     t->md_wysiwyg = (t->lang == SYN_LANG_MARKDOWN && e->md_wysiwyg) ? 1 : 0;
+    note_app_apply_file_prefs(app, t);
 
     scratch_end(scratch);
     return idx;
@@ -913,6 +933,7 @@ static void note_app_restore_session_list(NoteApp *app, const NoteSessionList *s
     if (app->tab_count > 0) {
         i32 want = (restored_active >= 0) ? restored_active : sess->active_tab;
         app->active_tab = i32_clamp(0, want, app->tab_count - 1);
+        note_app_apply_file_prefs(app, &app->tabs[app->active_tab]);
         note_app_sync_window_title(app);
     }
 }

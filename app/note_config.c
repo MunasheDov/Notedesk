@@ -181,33 +181,16 @@ static const ThemePalette kNoteThemes[THEME_COUNT] = {
 };
 
 static const char *const kNoteFontRenderKeys[OS_FONT_RENDER_COUNT] = {
-    "auto",
-    "rgb",
-    "bgr",
-    "grayscale",
+    "auto", "rgb", "bgr", "grayscale",
 };
-
 static const char *const kNoteFontRenderLabels[OS_FONT_RENDER_COUNT] = {
-    "Auto",
-    "RGB",
-    "BGR",
-    "Grayscale",
+    "Auto", "RGB", "BGR", "Grayscale",
 };
-
 static const char *const kNoteMarginKeys[NOTE_MARGIN_COUNT] = {
-    "off",
-    "auto",
-    "compact",
-    "balanced",
-    "wide",
+    "off", "auto", "compact", "balanced", "wide",
 };
-
 static const char *const kNoteMarginLabels[NOTE_MARGIN_COUNT] = {
-    "Off",
-    "Auto",
-    "Compact",
-    "Balanced",
-    "Wide",
+    "Off", "Auto", "Compact", "Balanced", "Wide",
 };
 
 enum {
@@ -308,11 +291,12 @@ void note_app_mark_config_dirty(NoteApp *app, b32 immediate, f64 now_sec) {
 
 typedef u32 NoteIniSec;
 enum {
-    NOTE_SEC_NONE     = 0,
-    NOTE_SEC_SETTINGS = 1,
-    NOTE_SEC_TWEAKS   = 2,
-    NOTE_SEC_RECENT   = 3,
-    NOTE_SEC_SESSION  = 4,
+    NOTE_SEC_NONE       = 0,
+    NOTE_SEC_SETTINGS   = 1,
+    NOTE_SEC_TWEAKS     = 2,
+    NOTE_SEC_RECENT     = 3,
+    NOTE_SEC_SESSION    = 4,
+    NOTE_SEC_FILE_PREFS = 5,
 };
 
 typedef struct {
@@ -397,6 +381,8 @@ static isize note_cstr_unescape_field(char *dst, isize dst_cap, Str src) {
     dst[out] = 0;
     return out;
 }
+
+#include "app/note_file_prefs.h"
 
 static void note_ini_apply_setting(NoteApp *app, Str key, Str val, b32 load_win,
                                    u32 *win_pos_mask, const NoteTweaks *tw,
@@ -519,7 +505,10 @@ static void note_parse_config_text(NoteApp *app, Str raw, b32 is_reload,
                                    NoteSessionList *dst_sess) {
     NoteIniSec sec = NOTE_SEC_NONE;
     u32 win_pos_mask = 0;
-    if (!is_reload) app->recent_count = 0;
+    if (!is_reload) {
+        app->recent_count = 0;
+        app->file_pref_count = 0;
+    }
 
     Str rem = raw;
     while (rem.len > 0) {
@@ -534,6 +523,7 @@ static void note_parse_config_text(NoteApp *app, Str raw, b32 is_reload,
             else if (str_eq_nocase(name, STR("tweaks"))) sec = NOTE_SEC_TWEAKS;
             else if (str_eq_nocase(name, STR("recent"))) sec = NOTE_SEC_RECENT;
             else if (str_eq_nocase(name, STR("session"))) sec = NOTE_SEC_SESSION;
+            else if (str_eq_nocase(name, STR("file_prefs"))) sec = NOTE_SEC_FILE_PREFS;
             else sec = NOTE_SEC_NONE;
             continue;
         }
@@ -551,6 +541,8 @@ static void note_parse_config_text(NoteApp *app, Str raw, b32 is_reload,
             note_ini_parse_recent(app, key, val);
         } else if (sec == NOTE_SEC_SESSION && !is_reload && dst_sess) {
             note_ini_parse_session(dst_sess, key, val);
+        } else if (sec == NOTE_SEC_FILE_PREFS && !is_reload) {
+            note_ini_parse_file_pref(app, key, val);
         }
     }
     if (!is_reload && win_pos_mask == (u32)NOTE_WIN_POS_BOTH) {
@@ -668,6 +660,7 @@ b32 note_app_save_config(NoteApp *app) {
         }
     }
     note_sb_write_session(app, &sb);
+    note_sb_write_file_prefs(&sb, app);
 
     if (sb.len <= 0 || sb.len + 1 >= sb.cap) {
         app->config_write_failed = 1;
@@ -951,6 +944,9 @@ void note_app_init(NoteApp *app) {
 
     app->tabs = arena_push(&app->perm, NoteTab, NOTE_MAX_TABS);
     app->recent_meta = arena_push(&app->perm, NoteRecentMeta, NOTE_MAX_RECENT);
+    app->file_prefs = arena_push(&app->perm, NoteFilePref, NOTE_MAX_FILE_PREFS);
+    app->overlays = arena_push(&app->perm, NoteOverlay, NOTE_MAX_OVERLAYS);
+    app->overlay_cur = IDX_NONE;
 
     ArenaTemp scratch = scratch_begin(0, 0);
     NoteSessionList sess = {
@@ -989,6 +985,8 @@ void note_app_shutdown(NoteApp *app) {
     app->tab_count = 0;
     app->tabs = 0;
     app->recent_meta = 0;
+    app->file_prefs = 0;
+    app->overlays = 0;
     app->font_families = 0;
     arena_destroy(&app->frame);
     arena_destroy(&app->perm);

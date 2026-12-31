@@ -87,6 +87,14 @@ void note_handle_popover_text_input(NoteApp *app, const OS_Input *inp, b32 *out_
 void note_md_img_cache_free(NoteApp *app);
 b32  note_app_embed_md_image(NoteApp *app, NoteTab *tab, const char *img_path, f64 now_sec);
 b32  note_path_is_image(const char *path);
+void note_app_save_file_pref(NoteApp *app, const NoteTab *tab, u32 field_mask);
+void note_app_clear_file_pref_field(NoteApp *app, const NoteTab *tab, u32 field_mask);
+void note_app_apply_file_prefs(NoteApp *app, NoteTab *tab);
+void note_overlays_clear(NoteApp *app);
+b32  note_overlays_step(NoteApp *app, i32 delta);
+b32  note_overlays_goto(NoteApp *app, i32 idx);
+b32  note_app_save_frame_png(NoteApp *app, const u32 *live_px, i32 live_w, i32 live_h,
+                             const char *png_path, i32 *out_w, i32 *out_h, isize *out_bytes);
 b32  note_handle_popover_keys(NoteApp *app, const OS_Input *inp, f64 now_sec, b32 *out_redraw);
 
 b32  note_app_update_and_render(NoteApp *app, const OS_Input *inp, SwCanvas *canvas, f64 now_sec);

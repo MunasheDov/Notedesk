@@ -590,6 +590,7 @@ static void note_draw_settings_submenu(NoteUi *ui, ChromeAnchors *ca, Rect sub_r
         }
         if (mr.clicked_idx >= 0) {
             note_app_set_margin(app, (NoteMarginMode)mr.clicked_idx);
+            note_app_clear_file_pref_field(app, note_app_active_tab(app), FPREF_MARGIN);
             app->preview_kind = PREVIEW_NONE;
             app->settings_sub_open = SETTINGS_SUB_NONE;
             app->pop_pinned = 0;
@@ -637,9 +638,12 @@ static void note_draw_settings_editor_section(NoteUi *ui, UiFrame *base_puf, Rec
     Rect ed_hdr = rect_cut_top(body, set_hdr_s);
     draw_text(c, OS_FONT_BOLD, f14, ed_hdr.x, ed_hdr.y, STR("Editor"), th->text);
 
-    (void)note_settings_chk(ui, base_puf, body, set_chk_s, set_chk_h, f13, STR("Line numbers"), &app->show_line_numbers);
+    if (note_settings_chk(ui, base_puf, body, set_chk_s, set_chk_h, f13, STR("Line numbers"), &app->show_line_numbers)) {
+        note_app_clear_file_pref_field(app, note_app_active_tab(app), FPREF_LINE_NUMS);
+    }
     if (note_settings_chk(ui, base_puf, body, set_chk_s, set_chk_h, f13, STR("Word wrap"), &app->word_wrap)) {
         NoteTab *tab = note_app_active_tab(app);
+        note_app_clear_file_pref_field(app, tab, FPREF_WRAP);
         if (tab) {
             tab->top_subrow = 0;
             tab->scroll_px_off = 0.0f;
@@ -648,7 +652,9 @@ static void note_draw_settings_editor_section(NoteUi *ui, UiFrame *base_puf, Rec
             tab->scroll_x = 0;
         }
     }
-    (void)note_settings_chk(ui, base_puf, body, set_chk_s, set_chk_h, f13, STR("Show whitespace"), &app->show_whitespace);
+    if (note_settings_chk(ui, base_puf, body, set_chk_s, set_chk_h, f13, STR("Show whitespace"), &app->show_whitespace)) {
+        note_app_clear_file_pref_field(app, note_app_active_tab(app), FPREF_WHITESPACE);
+    }
     (void)note_settings_chk(ui, base_puf, body, set_chk_s, set_chk_h, f13, STR("Syntax highlighting"), &app->syntax_highlight);
     (void)note_settings_chk(ui, base_puf, body, set_chk_s, set_chk_h, f13, STR("Auto-indent"), &app->auto_indent);
     (void)note_settings_chk(ui, base_puf, body, set_chk_s, set_chk_h, f13, STR("Indent with spaces"), &app->use_spaces);

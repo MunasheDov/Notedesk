@@ -17,6 +17,9 @@
 enum {
     NOTE_MAX_TABS          = 16,
     NOTE_MAX_RECENT        = 24,
+    NOTE_MAX_FILE_PREFS    = 64,
+    NOTE_MAX_OVERLAYS      = 256,
+    NOTE_OVL_LABEL_CAP     = 96,
     NOTE_MAX_FONT_FAMILIES = 512,
     NOTE_TITLE_CAP         = 96,
     NOTE_STATUS_CAP        = 192,
@@ -178,6 +181,46 @@ typedef struct {
     char preview[NOTE_PREVIEW_BUF_CAP];
 } NoteRecentMeta;
 
+enum {
+    FPREF_LANG       = 1u << 0,
+    FPREF_WYSIWYG    = 1u << 1,
+    FPREF_INDENT     = 1u << 2,
+    FPREF_WRAP       = 1u << 3,
+    FPREF_WHITESPACE = 1u << 4,
+    FPREF_LINE_NUMS  = 1u << 5,
+    FPREF_MARGIN     = 1u << 6,
+};
+
+typedef struct {
+    char           path[PATH_CAP];
+    u32            mask;
+    SynLang        lang;
+    b32            md_wysiwyg;
+    b32            use_spaces;
+    i32            tab_width;
+    b32            word_wrap;
+    b32            show_whitespace;
+    b32            show_line_numbers;
+    NoteMarginMode wide_margin;
+} NoteFilePref;
+
+typedef u8 NoteOverlayKind;
+enum {
+    OVL_INFO = 0,
+    OVL_WARN = 1,
+    OVL_ERR  = 2,
+    OVL_HINT = 3,
+};
+
+typedef struct {
+    i32             tab_idx;
+    i64             line;
+    i32             col_start;
+    i32             col_end;
+    NoteOverlayKind kind;
+    char            label[NOTE_OVL_LABEL_CAP];
+} NoteOverlay;
+
 typedef struct {
     NoteDoc doc;
     char    path[PATH_CAP];
@@ -192,8 +235,9 @@ typedef struct {
     b32     lang_manual;
     b32     md_wysiwyg;
 
-    /* Detected per-file indentation for explicit code files */
+    /* Detected / manual per-file indentation for explicit code files */
     b32     indent_detected;
+    b32     indent_manual;
     b32     tab_use_spaces;
     i32     tab_indent_width;
 
@@ -210,15 +254,22 @@ typedef struct {
     i32     hbar_grab_x;
     i32     max_vis_line_px;
 
-    /* Mouse text selection, drag-to-move & visual-line goal state */
+    /* Mouse text selection, drag-to-move, image drag & visual-line goal state */
     i32           preferred_x_px;
     b32           selecting_text;
+    b32           selecting_dragged;
+    i32           sel_press_x;
+    i32           sel_press_y;
     DragTextState drag_text_state;
     i32           drag_text_start_x;
     i32           drag_text_start_y;
     i64           drag_text_lo;
     i64           drag_text_hi;
     i64           drag_text_drop_off;
+    b32           drag_img_pending;
+    i32           drag_img_start_x;
+    i32           drag_img_start_y;
+    char          drag_img_path[PATH_CAP];
     i32     click_count;
     i32     last_click_x;
     i32     last_click_y;
@@ -247,6 +298,10 @@ typedef struct {
     Rect eol_btn;
     Rect indent_btn;
     Rect updater_btn;
+    Rect overlay_prev_btn;
+    Rect overlay_next_btn;
+    Rect overlay_clear_btn;
+    Rect tab_rects[NOTE_MAX_TABS];
     Rect editor_rect;
     i32  tabs_h;
     i32  tool_h;
@@ -448,10 +503,22 @@ typedef struct {
     ScrollState     updater_pop_scroll;
     b32             updater_source_open;
 
-    /* Markdown image cache & Agent IPC */
+    /* Markdown image cache, Per-file overrides, Agent overlays & IPC */
     void           *md_img_cache;
+    NoteFilePref   *file_prefs;
+    i32             file_pref_count;
+    NoteOverlay    *overlays;
+    i32             overlay_count;
+    i32             overlay_cur;
     OS_IpcServer    agent_ipc;
     b32             agent_ipc_active;
+    i32             last_mouse_x;
+    i32             last_mouse_y;
+    b32             last_mouse_in;
+    i32             last_win_w;
+    i32             last_win_h;
+    i64             last_vis_start_line;
+    i64             last_vis_end_line;
 
     /* Status, Caret Blink, Fullscreen & Deferred Init */
     char            status_msg[NOTE_STATUS_CAP];

@@ -533,12 +533,14 @@ static void note_exec_lang_action(NoteApp *app, i32 row_idx) {
     if (!app || !tab || row_idx < 0 || row_idx > SYN_LANG_COUNT) return;
     if (row_idx == 0) {
         tab->lang_manual = 0;
+        note_app_clear_file_pref_field(app, tab, FPREF_LANG);
         note_app_refresh_tab_meta(app, tab);
         note_app_set_status(app, "Language set to Auto-detect");
     } else {
         SynLang li = (SynLang)(row_idx - 1);
         tab->lang = li;
         tab->lang_manual = 1;
+        note_app_save_file_pref(app, tab, FPREF_LANG);
         note_tab_detect_indent(app, tab);
         Str lstr = syn_lang_label(li);
         note_app_set_status_fmt(app, "Language set to %.*s", (i32)lstr.len, lstr.cdata);
@@ -869,7 +871,21 @@ void note_draw_popovers(NoteUi *ui, ChromeAnchors *ca) {
     else if (app->popover == POP_UPDATER) note_draw_updater_popover(ui, &puf, ca, pop_rect);
     else if (app->popover == POP_CONFIRM_CLOSE) note_draw_confirm_close_popover(ui, &puf, pop_rect);
     else if (app->popover == POP_CONTEXT) note_draw_context_popover(ui, &puf, pop_rect, pop_allow_click);
-    else if (app->popover == POP_INDENT) note_draw_indent_popover(ui, &puf, pop_rect, pop_allow_click);
+    else if (app->popover == POP_INDENT) {
+        NoteTab *itab = note_app_active_tab(app);
+        if (itab && !itab->indent_detected && !itab->indent_manual) {
+            itab->tab_use_spaces = app->use_spaces;
+            itab->tab_indent_width = i32_clamp(NOTE_TAB_MIN, app->tab_width, NOTE_TAB_MAX);
+        }
+        note_draw_indent_popover(ui, &puf, pop_rect, pop_allow_click);
+        if (app->popover == POP_NONE && itab) {
+            itab->indent_detected = 1;
+            itab->indent_manual = 1;
+            i32 tw = (itab->tab_indent_width > 0) ? itab->tab_indent_width : app->tab_width;
+            itab->tab_indent_width = i32_clamp(NOTE_TAB_MIN, tw, NOTE_TAB_MAX);
+            note_app_save_file_pref(app, itab, FPREF_INDENT);
+        }
+    }
     else if (app->popover == POP_HELP) note_draw_help_popover(ui, &puf, pop_rect);
     else if (app->popover == POP_PALETTE) note_draw_palette_popover(ui, &puf, pop_rect, pop_allow_click);
     note_surface_end(c);
