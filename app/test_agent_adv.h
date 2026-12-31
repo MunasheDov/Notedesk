@@ -159,6 +159,53 @@ static void test_adv_sticky_overlays(void) {
     CHECK(app->overlays[0].line == 3);
     CHECK(app->overlay_cur >= 0 && app->overlay_cur < app->overlay_count);
 
+    /* Move/swap lines (Alt+Up / Alt+Down) carries inlays with their lines */
+    doc_set_text_mem(&t->doc, STR("first\nsecond\nthird\n"));
+    note_overlays_clear(app);
+    out = sb_from_buf(resp_buf, 65536);
+    CHECK(note_agent_exec_batch(app, STR("GET_TEXT; END"), &out, &quit, 14.5));
+    Str gt_r = str_make(out.buf, out.len);
+    CHECK(str_find_nocase_from(gt_r, STR("OK GET_TEXT bytes=19"), 0) >= 0);
+    CHECK(str_find_nocase_from(gt_r, STR("first\nsecond\nthird\n"), 0) >= 0);
+
+    out = sb_from_buf(resp_buf, 65536);
+    Str add_swap = STR(
+        "OVERLAY_ADD 1 0 0 info \"L1\";"
+        "OVERLAY_ADD 2 0 6 warn \"L2\";"
+        "OVERLAY_ADD 3 0 0 hint \"L3\";"
+        "END"
+    );
+    CHECK(note_agent_exec_batch(app, add_swap, &out, &quit, 15.0));
+    CHECK(app->overlay_count == 3);
+    CHECK(app->overlays[0].line == 0 && app->overlays[1].line == 1 && app->overlays[2].line == 2);
+
+    /* Move line 2 up -> swaps lines 1 and 2, carrying both inlays */
+    doc_move_cursor(&t->doc, doc_offset_from_line(&t->doc, 1), 0);
+    CHECK(doc_move_lines(&t->doc, -1, 15.5));
+    CHECK(app->overlay_count == 3);
+    CHECK(cstr_eq(app->overlays[0].label, "L1") && app->overlays[0].line == 1);
+    CHECK(cstr_eq(app->overlays[1].label, "L2") && app->overlays[1].line == 0);
+    CHECK(cstr_eq(app->overlays[2].label, "L3") && app->overlays[2].line == 2);
+
+    /* Move line 1 (now "second", L2) down twice -> moves to line 3 (idx 2) */
+    CHECK(doc_move_lines(&t->doc, 1, 16.0));
+    CHECK(doc_move_lines(&t->doc, 1, 16.5));
+    CHECK(app->overlay_count == 3);
+    CHECK(cstr_eq(app->overlays[0].label, "L1") && app->overlays[0].line == 0);
+    CHECK(cstr_eq(app->overlays[1].label, "L2") && app->overlays[1].line == 2);
+    CHECK(cstr_eq(app->overlays[2].label, "L3") && app->overlays[2].line == 1);
+
+    /* Drag-move range carries overlay with moved span */
+    doc_set_text_mem(&t->doc, STR("alpha bravo charlie\n"));
+    note_overlays_clear(app);
+    out = sb_from_buf(resp_buf, 65536);
+    CHECK(note_agent_exec_batch(app, STR("OVERLAY_ADD 1 6 11 warn \"Bravo\"; END"), &out, &quit, 17.0));
+    CHECK(app->overlay_count == 1 && app->overlays[0].col_start == 6 && app->overlays[0].col_end == 11);
+    CHECK(doc_move_range(&t->doc, 6, 11, 19, 0, 17.5));
+    CHECK(app->overlay_count == 1);
+    CHECK(app->overlays[0].start_off == 14 && app->overlays[0].end_off == 19);
+    CHECK(app->overlays[0].col_start == 14 && app->overlays[0].col_end == 19);
+
     note_app_shutdown(app);
     os_mem_free(app);
     os_mem_free(resp_buf);

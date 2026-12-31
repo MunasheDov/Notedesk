@@ -609,6 +609,8 @@ b32 doc_move_range(NoteDoc *d, i64 src_lo, i64 src_hi, i64 dst_off, b32 copy_onl
                             dst_off + len, dst_off, 1, now_sec, 0.0);
     } else {
         i64 new_lo = (dst_off > src_hi) ? (dst_off - len) : dst_off;
+        b32 can_swap = (d->on_swap != 0);
+        d->suppress_edit_cb = can_swap;
         note_undo_begin_group(d);
         ok = doc_apply_edit(d, UNDO_OP_OTHER, src_lo, len, 0, 0,
                             src_lo, src_lo, 0, now_sec, 0.0);
@@ -621,6 +623,14 @@ b32 doc_move_range(NoteDoc *d, i64 src_lo, i64 src_hi, i64 dst_off, b32 copy_onl
             }
         }
         note_undo_end_group(d);
+        d->suppress_edit_cb = 0;
+        if (ok && can_swap) {
+            if (dst_off > src_hi) {
+                d->on_swap(d->on_edit_ctx, d, src_lo, src_hi, src_hi, dst_off);
+            } else {
+                d->on_swap(d->on_edit_ctx, d, dst_off, src_lo, src_lo, src_hi);
+            }
+        }
     }
     os_mem_free(buf);
     return ok;

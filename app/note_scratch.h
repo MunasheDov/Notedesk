@@ -268,6 +268,7 @@ void note_app_refresh_tab_meta(NoteApp *app, NoteTab *t) {
     }
 
     t->doc.on_edit = note_overlays_doc_edit_cb;
+    t->doc.on_swap = note_overlays_doc_swap_cb;
     t->doc.on_edit_ctx = app;
 
     SynLang prev_lang = t->lang;
@@ -328,6 +329,7 @@ i32 note_app_new_scratch_tab(NoteApp *app, b32 switch_to) {
     mem_zero(t, sizeof(*t));
     doc_init(&t->doc);
     t->doc.on_edit = note_overlays_doc_edit_cb;
+    t->doc.on_swap = note_overlays_doc_swap_cb;
     t->doc.on_edit_ctx = app;
 
     t->is_scratch = 1;

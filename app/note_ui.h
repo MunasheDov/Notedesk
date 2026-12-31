@@ -97,6 +97,7 @@ void note_overlays_clear(NoteApp *app);
 b32  note_overlays_step(NoteApp *app, i32 delta);
 b32  note_overlays_goto(NoteApp *app, i32 idx);
 void note_overlays_doc_edit_cb(void *ctx, const NoteDoc *doc, i64 off, i64 del_len, i64 ins_len);
+void note_overlays_doc_swap_cb(void *ctx, const NoteDoc *doc, i64 a_s, i64 a_e, i64 b_s, i64 b_e);
 void note_overlays_sync_offsets(const NoteApp *app, NoteOverlay *ov);
 void note_overlays_sync_line_cols(const NoteApp *app, NoteOverlay *ov);
 b32  note_app_save_frame_png(NoteApp *app, const u32 *live_px, i32 live_w, i32 live_h,

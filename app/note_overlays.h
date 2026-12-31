@@ -215,6 +215,56 @@ void note_overlays_doc_edit_cb(void *ctx, const NoteDoc *doc, i64 off, i64 del_l
     }
 }
 
+void note_overlays_doc_swap_cb(void *ctx, const NoteDoc *doc, i64 a_s, i64 a_e, i64 b_s, i64 b_e) {
+    NoteApp *app = (NoteApp *)ctx;
+    if (!app || !doc || !app->overlays || app->overlay_count <= 0) return;
+    if (a_e < a_s || b_s < a_e || b_e < b_s) return;
+
+    i32 tab_idx = IDX_NONE;
+    for (i32 ti = 0; ti < app->tab_count; ++ti) {
+        if (&app->tabs[ti].doc == doc) {
+            tab_idx = ti;
+            break;
+        }
+    }
+    if (tab_idx < 0) return;
+
+    i64 a_shift = (b_e - b_s) + (b_s - a_e);
+    i64 b_shift = -((a_e - a_s) + (b_s - a_e));
+    b32 changed = 0;
+
+    for (i32 i = 0; i < app->overlay_count; ++i) {
+        NoteOverlay *ov = &app->overlays[i];
+        i32 ov_ti = (ov->tab_idx >= 0) ? ov->tab_idx : app->active_tab;
+        if (ov_ti != tab_idx || !ov->anchored) continue;
+
+        if (ov->start_off >= a_s && ov->end_off <= a_e) {
+            ov->start_off += a_shift;
+            ov->end_off += a_shift;
+            note_overlays_sync_line_cols(app, ov);
+            changed = 1;
+        } else if (ov->start_off >= b_s && ov->end_off <= b_e) {
+            ov->start_off += b_shift;
+            ov->end_off += b_shift;
+            note_overlays_sync_line_cols(app, ov);
+            changed = 1;
+        } else if (ov->start_off < b_e && ov->end_off > a_s) {
+            i64 s_new = ov->start_off;
+            if (s_new >= a_s && s_new <= a_e) s_new += a_shift;
+            else if (s_new >= b_s && s_new <= b_e) s_new += b_shift;
+            i64 span = ov->end_off - ov->start_off;
+            ov->start_off = s_new;
+            ov->end_off = s_new + i64_max(0, span);
+            note_overlays_sync_line_cols(app, ov);
+            changed = 1;
+        }
+    }
+
+    if (changed) {
+        app->fast_paint.valid = 0;
+    }
+}
+
 b32 note_overlays_goto(NoteApp *app, i32 idx) {
     if (!app || !app->overlays || app->overlay_count <= 0) return 0;
     if (idx < 0 || idx >= app->overlay_count) return 0;

@@ -392,10 +392,12 @@ static i32 agent_cmd_files(AgentCtx *c, NoteTab *tab) {
 
 static i32 agent_cmd_read(AgentCtx *c, NoteTab *tab) {
     Str cmd = c->argv[0];
-    if (agent_is(cmd, "READ") || agent_is(cmd, "READ_BYTES") || agent_is(cmd, "GET_SELECTION")) {
+    if (agent_is(cmd, "READ") || agent_is(cmd, "GET_TEXT") ||
+        agent_is(cmd, "READ_BYTES") || agent_is(cmd, "GET_SELECTION")) {
         b32 is_rb = agent_is(cmd, "READ_BYTES");
         b32 is_sel = agent_is(cmd, "GET_SELECTION");
-        const char *tag = is_rb ? "READ_BYTES" : (is_sel ? "GET_SELECTION" : "READ");
+        b32 is_gt = agent_is(cmd, "GET_TEXT");
+        const char *tag = is_rb ? "READ_BYTES" : (is_sel ? "GET_SELECTION" : (is_gt ? "GET_TEXT" : "READ"));
         if (!tab) return agent_err(c->out, tag, "no active tab");
         i64 off = 0;
         i64 len = tab->doc.total_bytes;
@@ -427,6 +429,7 @@ static i32 agent_cmd_read(AgentCtx *c, NoteTab *tab) {
         i64 got = agent_emit_data(c->out, &tab->doc, off, i64_min(len, cap));
         if (is_rb) sb_fmt(c->out, "OK READ_BYTES offset=%lld bytes=%lld\n", (i64)off, (i64)got);
         else if (is_sel) sb_cstr(c->out, "OK GET_SELECTION\n");
+        else if (is_gt) sb_fmt(c->out, "OK GET_TEXT bytes=%lld\n", (i64)got);
         else sb_fmt(c->out, "OK READ bytes=%lld\n", (i64)got);
         return 1;
     }

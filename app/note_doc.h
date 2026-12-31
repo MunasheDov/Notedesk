@@ -55,6 +55,7 @@ typedef struct {
 typedef struct NoteUndoLog NoteUndoLog;
 typedef struct NoteDoc NoteDoc;
 typedef void (*NoteDocEditFn)(void *ctx, const NoteDoc *doc, i64 off, i64 del_len, i64 ins_len);
+typedef void (*NoteDocSwapFn)(void *ctx, const NoteDoc *doc, i64 a_s, i64 a_e, i64 b_s, i64 b_e);
 
 struct NoteDoc {
     OS_FileMap   orig_map;
@@ -98,7 +99,9 @@ struct NoteDoc {
     f64           undo_dirty_since;
 
     NoteDocEditFn on_edit;
+    NoteDocSwapFn on_swap;
     void         *on_edit_ctx;
+    b32           suppress_edit_cb;
 };
 
 /* ---- Lifecycle & File I/O ---- */

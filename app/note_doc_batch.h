@@ -490,8 +490,12 @@ b32 doc_move_lines(NoteDoc *d, i32 dir, f64 now_sec) {
     if (a_len > 0) doc_read_bytes(d, a_s, buf + b_len + sep_len, a_len);
 
     i64 delta = (dir < 0) ? -(a_len + sep_len) : (b_len + sep_len);
+    b32 can_swap = (d->on_swap != 0);
+    d->suppress_edit_cb = can_swap;
     b32 ok = doc_apply_edit(d, UNDO_OP_OTHER, a_s, span, buf, span,
                             d->cursor + delta, d->sel_anchor + delta, d->has_sel, now_sec, 0.0);
+    d->suppress_edit_cb = 0;
+    if (ok && can_swap) d->on_swap(d->on_edit_ctx, d, a_s, a_e, b_s, b_e);
     os_mem_free(buf);
     return ok;
 }
