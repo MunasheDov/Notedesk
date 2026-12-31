@@ -485,8 +485,7 @@ static void draw_tool_bar(NoteUi *ui, NoteTab *tab, ChromeAnchors *ca) {
     }
     if (set_r.hovered) chrome_set_tooltip(ui, ca, ca->settings_btn, STR("Settings (Font, Size, Theme)"), 1);
 
-    if (chrome_tool_slot(ui, ca, &row, 1, f12, STR("Tools"),
-                         STR("Utilities (Line Endings, Sort, Case, Trim)"),
+    if (chrome_tool_slot(ui, ca, &row, 1, f12, STR("Tools"), STR("Utilities (Line Endings, Sort, Case, Trim)"),
                          1, app->popover == POP_TOOLS, &ca->tools_btn)) {
         note_app_toggle_popover(app, POP_TOOLS);
         ca->clicked_chrome_toggle = 1;
@@ -495,8 +494,7 @@ static void draw_tool_bar(NoteUi *ui, NoteTab *tab, ChromeAnchors *ca) {
 
     if (row.w >= chrome_btn_w(z, f12, STR("Space")) + sep_w) {
         chrome_draw_group_sep(c, th, rect_cut_right(&row, sep_w));
-        if (chrome_tool_slot(ui, ca, &row, 1, f12, STR("Space"),
-                             STR("Toggle Show Whitespace"), 1, app->show_whitespace, 0)) {
+        if (chrome_tool_slot(ui, ca, &row, 1, f12, STR("Space"), STR("Toggle Show Whitespace"), 1, app->show_whitespace, 0)) {
             app->show_whitespace = !app->show_whitespace;
             if (tab && tab->path[0]) note_app_save_file_pref(app, tab, FPREF_WHITESPACE);
             note_app_mark_config_dirty(app, 0, ui->now_sec);
@@ -504,8 +502,7 @@ static void draw_tool_bar(NoteUi *ui, NoteTab *tab, ChromeAnchors *ca) {
         }
     }
 
-    if (chrome_tool_slot(ui, ca, &row, 1, f12, STR("Wrap"),
-                         STR("Toggle Intelligent Word Wrap (Alt+Z)"), 1, app->word_wrap, 0)) {
+    if (chrome_tool_slot(ui, ca, &row, 1, f12, STR("Wrap"), STR("Toggle Intelligent Word Wrap (Alt+Z)"), 1, app->word_wrap, 0)) {
         app->word_wrap = !app->word_wrap;
         if (tab) {
             tab->top_subrow = 0;
@@ -519,20 +516,28 @@ static void draw_tool_bar(NoteUi *ui, NoteTab *tab, ChromeAnchors *ca) {
         *ui->f.needs_redraw = 1;
     }
 
-    if (chrome_tool_slot(ui, ca, &row, 1, f12, STR("Lines"),
-                         STR("Toggle Line Numbers"), 1, app->show_line_numbers, 0)) {
+    if (chrome_tool_slot(ui, ca, &row, 1, f12, STR("Lines"), STR("Toggle Line Numbers"), 1, app->show_line_numbers, 0)) {
         app->show_line_numbers = !app->show_line_numbers;
         if (tab && tab->path[0]) note_app_save_file_pref(app, tab, FPREF_LINE_NUMS);
         note_app_mark_config_dirty(app, 0, ui->now_sec);
         *ui->f.needs_redraw = 1;
     }
 
-    if (tab && tab->lang == SYN_LANG_MARKDOWN &&
-        chrome_tool_slot(ui, ca, &row, 1, f12, STR("WYSIWYG"),
-                         STR("Toggle Obsidian-style Markdown WYSIWYG (Ctrl+Shift+M)"),
-                         1, tab->md_wysiwyg, 0)) {
-        note_app_toggle_md_wysiwyg(app);
-        *ui->f.needs_redraw = 1;
+    if (tab && syn_lang_has_wysiwyg(tab->lang)) {
+        b32 is_tbl = syn_lang_is_table(tab->lang);
+        if (chrome_tool_slot(ui, ca, &row, 1, f12, is_tbl ? STR("Table") : STR("WYSIWYG"),
+                             is_tbl ? STR("Toggle Table Grid (Ctrl+Shift+M)")
+                                    : STR("Toggle Obsidian-style Markdown WYSIWYG (Ctrl+Shift+M)"),
+                             1, tab->md_wysiwyg, 0)) {
+            note_app_toggle_md_wysiwyg(app);
+            *ui->f.needs_redraw = 1;
+        }
+        if (is_tbl && tab->md_wysiwyg &&
+            chrome_tool_slot(ui, ca, &row, 1, f12, STR("Header"), STR("Toggle Sticky Header Row"),
+                             1, tab->table ? tab->table->has_header : 1, 0)) {
+            (void)note_table_exec_cmd(app, CMD_TABLE_TOGGLE_HEADER, ui->now_sec);
+            *ui->f.needs_redraw = 1;
+        }
     }
 
     /* Left file group (flush to left edge, zero dead gap within group) */
@@ -560,13 +565,11 @@ static void draw_tool_bar(NoteUi *ui, NoteTab *tab, ChromeAnchors *ca) {
         (void)note_app_save_tab(app, app->active_tab, 0);
         *ui->f.needs_redraw = 1;
     }
-    if (chrome_tool_slot(ui, ca, &row, 0, f12, STR("Save As"),
-                         STR("Save As via native picker (Ctrl+Shift+S)"), tab != 0, 0, 0) && tab) {
+    if (chrome_tool_slot(ui, ca, &row, 0, f12, STR("Save As"), STR("Save As via native picker (Ctrl+Shift+S)"), tab != 0, 0, 0) && tab) {
         (void)note_app_save_tab(app, app->active_tab, 1);
         *ui->f.needs_redraw = 1;
     }
-    if (chrome_tool_slot(ui, ca, &row, 0, f12, STR("Recent"),
-                         STR("Recent files & auto-saved scratches"),
+    if (chrome_tool_slot(ui, ca, &row, 0, f12, STR("Recent"), STR("Recent files & auto-saved scratches"),
                          1, app->popover == POP_RECENT, &ca->recent_btn)) {
         note_app_toggle_popover(app, POP_RECENT);
         ca->clicked_chrome_toggle = 1;
@@ -929,12 +932,10 @@ static void draw_status_bar(NoteUi *ui, NoteTab *tab, ChromeAnchors *ca) {
 
         Str lang_lbl = syn_lang_label(tab->lang);
         Str lang_tip = tab->lang_manual
-                           ? str_fmt(&app->frame,
-                                     "Language: %.*s (set by user) - click to change or reset to Auto",
+                           ? str_fmt(&app->frame, "Language: %.*s (set by user) - click to change or reset to Auto",
                                      (i32)lang_lbl.len, lang_lbl.cdata)
                            : STR("Syntax language (auto-detected) - click to override");
-        chrome_status_pop_pill(ui, ca, &row, gap_s, f11, lang_lbl, POP_LANG,
-                               lang_tip, tab->lang_manual, &ca->lang_btn);
+        chrome_status_pop_pill(ui, ca, &row, gap_s, f11, lang_lbl, POP_LANG, lang_tip, tab->lang_manual, &ca->lang_btn);
 
         Str ind_lbl = note_tab_effective_use_spaces(app, tab)
                           ? str_fmt(&app->frame, "Spaces: %d", note_tab_effective_tab_width(app, tab))
@@ -945,13 +946,22 @@ static void draw_status_bar(NoteUi *ui, NoteTab *tab, ChromeAnchors *ca) {
         chrome_status_pop_pill(ui, ca, &row, gap_s, f11, doc_eol_label(tab->doc.eol), POP_EOL,
                                STR("Convert line endings (LF / CRLF / CR)"), 0, &ca->eol_btn);
 
-        i64 cur_ln = doc_line_from_offset(&tab->doc, tab->doc.cursor) + 1;
-        i64 cur_col = doc_col_from_offset(&tab->doc, tab->doc.cursor) + 1;
-        i64 slo = 0;
-        i64 shi = 0;
-        Str pos_lbl = doc_sel_range(&tab->doc, &slo, &shi)
+        Str pos_lbl = STR_EMPTY;
+        if (syn_lang_is_table(tab->lang) && tab->md_wysiwyg && tab->table) {
+            i64 r_cnt = i64_abs(tab->table->cur_row - tab->table->sel_anchor_row) + 1;
+            i32 c_cnt = i32_abs(tab->table->cur_col - tab->table->sel_anchor_col) + 1;
+            pos_lbl = (r_cnt > 1 || c_cnt > 1)
+                          ? str_fmt(&app->frame, "%lld\xC3\x97%d sel", r_cnt, c_cnt)
+                          : str_fmt(&app->frame, "Row %lld, Col %d", tab->table->cur_row + 1, tab->table->cur_col + 1);
+        } else {
+            i64 cur_ln = doc_line_from_offset(&tab->doc, tab->doc.cursor) + 1;
+            i64 cur_col = doc_col_from_offset(&tab->doc, tab->doc.cursor) + 1;
+            i64 slo = 0;
+            i64 shi = 0;
+            pos_lbl = doc_sel_range(&tab->doc, &slo, &shi)
                           ? str_fmt(&app->frame, "Ln %lld, Col %lld (%lld sel)", cur_ln, cur_col, shi - slo)
                           : str_fmt(&app->frame, "Ln %lld, Col %lld", cur_ln, cur_col);
+        }
         i32 pw = os_text_width(OS_FONT_BOLD, f11, pos_lbl) + NC_STAT_PILL_PAD;
         if (row.w > pw + NC_STAT_MIN_LEFT_W) {
             (void)rect_cut_right(&row, gap_s);

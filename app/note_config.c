@@ -983,6 +983,7 @@ void note_app_shutdown(NoteApp *app) {
     if (app->tabs) {
         for (i32 i = 0; i < app->tab_count; ++i) {
             note_tab_free_diff_snaps(&app->tabs[i]);
+            note_tab_free_table_state(&app->tabs[i]);
             doc_free(&app->tabs[i].doc);
         }
     }

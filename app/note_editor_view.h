@@ -454,6 +454,11 @@ static void draw_editor_viewport(NoteUi *ui, NoteTab *tab, Rect er) {
         app->anchors.toolbar_rect = rect_make(0, 0, 0, 0);
         app->anchors.status_rect = rect_make(0, 0, 0, 0);
     }
+    if (tab && syn_lang_is_table(tab->lang) && tab->md_wysiwyg && !tab->doc.is_binary) {
+        note_table_draw_viewport(ui, tab, er);
+        PROF_END();
+        return;
+    }
     SwCanvas *c = ui->f.c;
     const OS_Input *inp = ui->f.inp;
     const ThemePalette *th = ui->th;

@@ -67,6 +67,7 @@ static u32 note_ctx_flag(const NoteApp *app) {
     if (!app) return 0;
     if (app->ctx_kind == CTX_EDITOR) return CMD_F_CTX_EDITOR;
     if (app->ctx_kind == CTX_TAB) return CMD_F_CTX_TAB;
+    if (app->ctx_kind == CTX_TABLE) return CMD_F_CTX_TABLE;
     return 0;
 }
 

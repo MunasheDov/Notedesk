@@ -106,6 +106,9 @@ b32  note_app_save_frame_png_rect(NoteApp *app, const u32 *live_px, i32 live_w, 
                                   const Rect *crop_rect, const char *png_path,
                                   i32 *out_w, i32 *out_h, isize *out_bytes);
 void note_tab_free_diff_snaps(NoteTab *tab);
+void note_tab_free_table_state(NoteTab *tab);
+NoteTableState *note_tab_ensure_table_state(NoteTab *tab);
+b32  note_table_exec_cmd(NoteApp *app, u32 cmd_id, f64 now_sec);
 void note_keybinds_set(NoteApp *app, u32 cmd_id, OS_Key key, u32 mods, b32 unbound);
 void note_keybinds_reset(NoteApp *app, u32 cmd_id);
 void note_keybinds_reset_all(NoteApp *app);

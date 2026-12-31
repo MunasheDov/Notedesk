@@ -146,7 +146,7 @@ void note_app_apply_file_prefs(NoteApp *app, NoteTab *tab) {
         tab->lang_manual = 1;
     }
     if ((p->mask & (u32)FPREF_WYSIWYG) != 0) {
-        tab->md_wysiwyg = (tab->lang == SYN_LANG_MARKDOWN && p->md_wysiwyg) ? 1 : 0;
+        tab->md_wysiwyg = (syn_lang_has_wysiwyg(tab->lang) && p->md_wysiwyg) ? 1 : 0;
     }
     if ((p->mask & (u32)FPREF_INDENT) != 0) {
         tab->indent_detected = 1;

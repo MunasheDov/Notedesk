@@ -63,6 +63,17 @@ enum {
     CMD_TOGGLE_MD_WYSIWYG,
     CMD_TOGGLE_CHECKBOX,
 
+    /* Table */
+    CMD_TABLE_TOGGLE_HEADER,
+    CMD_TABLE_SORT_ASC,
+    CMD_TABLE_SORT_DESC,
+    CMD_TABLE_INSERT_ROW_ABOVE,
+    CMD_TABLE_INSERT_ROW_BELOW,
+    CMD_TABLE_DELETE_ROW,
+    CMD_TABLE_INSERT_COL_LEFT,
+    CMD_TABLE_INSERT_COL_RIGHT,
+    CMD_TABLE_DELETE_COL,
+
     /* View */
     CMD_TOGGLE_DISTRACTION_FREE,
     CMD_TOGGLE_WORD_WRAP,
@@ -118,6 +129,7 @@ enum {
     CMD_F_HELP          = 1u << 6,
     CMD_F_NEEDS_TAB     = 1u << 7,
     CMD_F_CTX_DIV_AFTER = 1u << 8,
+    CMD_F_CTX_TABLE     = 1u << 9,
 };
 
 typedef struct {
@@ -236,6 +248,26 @@ static const NoteCmdDef kNoteCommands[] = {
     { CMD_TOGGLE_CHECKBOX, "Markdown", "Toggle Task Checkbox", "Ctrl+Shift+X",
       OS_KEY_X, OS_MOD_CTRL | OS_MOD_SHIFT,
       CMD_F_GLOBAL | CMD_F_EDITOR_ONLY | CMD_F_PALETTE | CMD_F_CTX_EDITOR | CMD_F_HELP | CMD_F_NEEDS_TAB },
+
+    /* Table */
+    { CMD_TABLE_TOGGLE_HEADER, "Table", "Toggle Sticky Header Row", "",
+      OS_KEY_NONE, 0, CMD_F_PALETTE | CMD_F_CTX_TABLE | CMD_F_NEEDS_TAB | CMD_F_CTX_DIV_AFTER },
+    { CMD_TABLE_SORT_ASC, "Table", "Sort Column Ascending", "",
+      OS_KEY_NONE, 0, CMD_F_PALETTE | CMD_F_CTX_TABLE | CMD_F_NEEDS_TAB },
+    { CMD_TABLE_SORT_DESC, "Table", "Sort Column Descending", "",
+      OS_KEY_NONE, 0, CMD_F_PALETTE | CMD_F_CTX_TABLE | CMD_F_NEEDS_TAB | CMD_F_CTX_DIV_AFTER },
+    { CMD_TABLE_INSERT_ROW_ABOVE, "Table", "Insert Row Above", "",
+      OS_KEY_NONE, 0, CMD_F_PALETTE | CMD_F_CTX_TABLE | CMD_F_NEEDS_TAB },
+    { CMD_TABLE_INSERT_ROW_BELOW, "Table", "Insert Row Below", "",
+      OS_KEY_NONE, 0, CMD_F_PALETTE | CMD_F_CTX_TABLE | CMD_F_NEEDS_TAB },
+    { CMD_TABLE_DELETE_ROW, "Table", "Delete Row", "",
+      OS_KEY_NONE, 0, CMD_F_PALETTE | CMD_F_CTX_TABLE | CMD_F_NEEDS_TAB | CMD_F_CTX_DIV_AFTER },
+    { CMD_TABLE_INSERT_COL_LEFT, "Table", "Insert Column Left", "",
+      OS_KEY_NONE, 0, CMD_F_PALETTE | CMD_F_CTX_TABLE | CMD_F_NEEDS_TAB },
+    { CMD_TABLE_INSERT_COL_RIGHT, "Table", "Insert Column Right", "",
+      OS_KEY_NONE, 0, CMD_F_PALETTE | CMD_F_CTX_TABLE | CMD_F_NEEDS_TAB },
+    { CMD_TABLE_DELETE_COL, "Table", "Delete Column", "",
+      OS_KEY_NONE, 0, CMD_F_PALETTE | CMD_F_CTX_TABLE | CMD_F_NEEDS_TAB },
 
     /* View */
     { CMD_TOGGLE_DISTRACTION_FREE, "View", "Distraction-Free Mode", "F11",
@@ -421,12 +453,20 @@ void note_app_open_palette(NoteApp *app) {
 void note_app_toggle_md_wysiwyg(NoteApp *app) {
     if (!app) return;
     NoteTab *tab = note_app_active_tab(app);
-    if (!tab) return;
+    if (!tab || !syn_lang_has_wysiwyg(tab->lang)) return;
+    if (tab->md_wysiwyg && tab->table && tab->table->editing) {
+        tab->table->editing = 0;
+        textbox_clear(&tab->table->edit_box);
+    }
     tab->md_wysiwyg = !tab->md_wysiwyg;
     app->fast_paint.valid = 0;
     note_app_save_file_pref(app, tab, FPREF_WYSIWYG);
     note_app_mark_config_dirty(app, 0, app->last_time_sec);
-    note_app_set_status(app, tab->md_wysiwyg ? "Markdown WYSIWYG: On" : "Markdown WYSIWYG: Off");
+    if (syn_lang_is_table(tab->lang)) {
+        note_app_set_status(app, tab->md_wysiwyg ? "Table WYSIWYG: On" : "Table WYSIWYG: Off");
+    } else {
+        note_app_set_status(app, tab->md_wysiwyg ? "Markdown WYSIWYG: On" : "Markdown WYSIWYG: Off");
+    }
 }
 
 static void note_cmd_mark_tab_edited(NoteApp *app, NoteTab *tab, f64 now_sec) {
@@ -619,6 +659,9 @@ b32 note_cmd_exec(NoteApp *app, NoteCmdId id, f64 now_sec) {
 
     if (id >= CMD_UNDO && id <= CMD_INSERT_DATETIME) {
         return note_cmd_exec_edit(app, tab, id, now_sec);
+    }
+    if (id >= CMD_TABLE_TOGGLE_HEADER && id <= CMD_TABLE_DELETE_COL) {
+        return note_table_exec_cmd(app, id, now_sec);
     }
 
     switch (id) {
@@ -818,6 +861,8 @@ Str note_cmd_badge(const NoteApp *app, NoteCmdId id) {
     switch (id) {
         case CMD_TOGGLE_MD_WYSIWYG:
             return (tab && tab->md_wysiwyg) ? STR("ON") : STR("OFF");
+        case CMD_TABLE_TOGGLE_HEADER:
+            return (tab && (!tab->table || tab->table->has_header)) ? STR("ON") : STR("OFF");
         case CMD_TOGGLE_WORD_WRAP:
             return app->word_wrap ? STR("ON") : STR("OFF");
         case CMD_TOGGLE_LINE_NUMBERS:

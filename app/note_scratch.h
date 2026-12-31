@@ -471,6 +471,7 @@ i32 note_app_open_path_ex(NoteApp *app, const char *path, b32 is_scratch, b32 re
             (void)os_fs_remove(t->undo_cache_path);
         }
         note_tab_free_diff_snaps(t);
+        note_tab_free_table_state(t);
         doc_free(&t->doc);
     }
     mem_zero(t, sizeof(*t));
@@ -489,6 +490,9 @@ i32 note_app_open_path_ex(NoteApp *app, const char *path, b32 is_scratch, b32 re
     note_app_apply_file_prefs(app, t);
     note_app_refresh_tab_meta(app, t);
     note_tab_detect_indent(app, t);
+    if (!is_scratch && syn_lang_is_table(t->lang) && !t->doc.is_binary) {
+        t->md_wysiwyg = 1;
+    }
     note_app_apply_file_prefs(app, t);
     note_app_record_recent(app, t->path, t->display_title, is_scratch);
     note_app_sync_window_title(app);
@@ -754,6 +758,7 @@ void note_app_close_tab(NoteApp *app, i32 idx, b32 force_discard) {
     }
 
     note_tab_free_diff_snaps(t);
+    note_tab_free_table_state(t);
     doc_free(&t->doc);
     i32 tail = app->tab_count - idx - 1;
     if (tail > 0) {
@@ -886,7 +891,7 @@ static void note_sb_write_session(const NoteApp *app, StrBuf *sb) {
         sb_fmt(sb, "tab_%d = %c|%lld|%lld|%d|", out_idx++,
                t->is_scratch ? 'S' : 'F',
                (i64)t->doc.cursor, (i64)t->top_line,
-               (t->lang == SYN_LANG_MARKDOWN && t->md_wysiwyg) ? 1 : 0);
+               (syn_lang_has_wysiwyg(t->lang) && t->md_wysiwyg) ? 1 : 0);
         note_sb_escape_field(sb, t->path);
         sb_char(sb, '\n');
     }
@@ -929,7 +934,7 @@ static i32 note_app_open_session_entry(NoteApp *app, const NoteSessionEntry *e) 
     i64 max_line = doc_total_lines(&t->doc) - 1;
     if (max_line < 0) max_line = 0;
     t->top_line = i64_clamp(0, e->top_line, max_line);
-    t->md_wysiwyg = (t->lang == SYN_LANG_MARKDOWN && e->md_wysiwyg) ? 1 : 0;
+    t->md_wysiwyg = (syn_lang_has_wysiwyg(t->lang) && e->md_wysiwyg) ? 1 : 0;
     note_app_apply_file_prefs(app, t);
 
     scratch_end(scratch);

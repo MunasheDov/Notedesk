@@ -10,10 +10,12 @@
 #include "app/note_chrome.h"
 #include "app/note_fast_paint.h"
 static void note_sync_cursor_horiz(NoteApp *app, NoteTab *tab, i64 cur_ln, b32 center_x);
+static void note_table_draw_viewport(NoteUi *ui, NoteTab *tab, Rect ed_r);
 #include "app/note_overlays.h"
 #define NOTE_MD_IMG_IMPL
 #include "app/note_editor_view.h"
 #include "app/note_editor_nav.h"
+#include "app/note_table_view.h"
 #include "app/note_preview.h"
 
 enum {
@@ -823,7 +825,11 @@ b32 note_app_update_and_render(NoteApp *app, const OS_Input *inp, SwCanvas *canv
                 pre_redraw = 1;
             }
         } else if (app->focus == FOCUS_EDITOR) {
-            note_handle_editor_keys(app, tab, inp, now_sec, &pre_redraw);
+            if (tab && syn_lang_is_table(tab->lang) && tab->md_wysiwyg && !tab->doc.is_binary) {
+                note_table_handle_keys(app, tab, inp, now_sec, &pre_redraw);
+            } else {
+                note_handle_editor_keys(app, tab, inp, now_sec, &pre_redraw);
+            }
         }
     }
     (void)pre_redraw;

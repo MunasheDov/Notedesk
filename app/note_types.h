@@ -21,6 +21,8 @@ enum {
     NOTE_MAX_OVERLAYS      = 256,
     NOTE_OVL_LABEL_CAP     = 256,
     NOTE_MAX_KEYBINDS      = 96,
+    NOTE_TBL_MAX_COLS      = 128,
+    NOTE_TBL_SORT_MAX_BYTES = 16 * 1024 * 1024,
     NOTE_MAX_FONT_FAMILIES = 512,
     NOTE_TITLE_CAP         = 96,
     NOTE_STATUS_CAP        = 192,
@@ -122,6 +124,7 @@ enum {
     CTX_NONE   = 0,
     CTX_EDITOR = 1,
     CTX_TAB    = 2,
+    CTX_TABLE  = 3,
 };
 
 typedef u32 SettingsSubKind;
@@ -235,6 +238,41 @@ typedef struct {
 } NoteKeybindOverride;
 
 typedef struct {
+    b32     has_header;
+    i64     cur_row;
+    i32     cur_col;
+    i64     sel_anchor_row;
+    i32     sel_anchor_col;
+    b32     selecting;
+    b32     editing;
+    i64     edit_row;
+    i32     edit_col;
+    TextBox edit_box;
+    i32     col_count;
+    i32     col_widths[NOTE_TBL_MAX_COLS];
+    b32     col_manual[NOTE_TBL_MAX_COLS];
+    u64     layout_gen;
+    i32     layout_fpx;
+    i32     resize_col;
+    i32     resize_start_x;
+    i32     resize_start_w;
+    i32     sort_col;
+    b32     sort_desc;
+    i64     scroll_row;
+    f32     scroll_rem_px;
+    i32     scroll_x;
+    b32     dragging_vbar;
+    i32     vbar_grab_y;
+    b32     dragging_hbar;
+    i32     hbar_grab_x;
+    i64     last_click_row;
+    i32     last_click_col;
+    f64     last_click_t;
+    i64     ctx_row;
+    i32     ctx_col;
+} NoteTableState;
+
+typedef struct {
     NoteDoc doc;
     char    path[PATH_CAP];
     char    display_title[NOTE_TITLE_CAP];
@@ -299,9 +337,10 @@ typedef struct {
     i32     last_click_x;
     i32     last_click_y;
     f64     last_click_t;
-    i64     click_anchor_lo;
-    i64     click_anchor_hi;
-    void   *diff_snaps;
+    i64             click_anchor_lo;
+    i64             click_anchor_hi;
+    void           *diff_snaps;
+    NoteTableState *table;
 } NoteTab;
 
 typedef struct {

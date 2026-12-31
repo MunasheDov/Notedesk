@@ -72,6 +72,17 @@ static const NoteCmdNameEntry kNoteCmdNames[] = {
     { CMD_TOGGLE_MD_WYSIWYG,       "toggle_md_wysiwyg" },
     { CMD_TOGGLE_CHECKBOX,         "toggle_checkbox" },
 
+    /* Table */
+    { CMD_TABLE_TOGGLE_HEADER,     "table_toggle_header" },
+    { CMD_TABLE_SORT_ASC,          "table_sort_asc" },
+    { CMD_TABLE_SORT_DESC,         "table_sort_desc" },
+    { CMD_TABLE_INSERT_ROW_ABOVE,  "table_insert_row_above" },
+    { CMD_TABLE_INSERT_ROW_BELOW,  "table_insert_row_below" },
+    { CMD_TABLE_DELETE_ROW,        "table_delete_row" },
+    { CMD_TABLE_INSERT_COL_LEFT,   "table_insert_col_left" },
+    { CMD_TABLE_INSERT_COL_RIGHT,  "table_insert_col_right" },
+    { CMD_TABLE_DELETE_COL,        "table_delete_col" },
+
     /* View */
     { CMD_TOGGLE_DISTRACTION_FREE, "toggle_distraction_free" },
     { CMD_TOGGLE_WORD_WRAP,        "toggle_word_wrap" },
@@ -130,6 +141,7 @@ static const NoteKeyNameEntry kNoteKeyNames[] = {
     { OS_KEY_PAGE_UP,   "PageUp" },
     { OS_KEY_PAGE_DOWN, "PageDown" },
     { OS_KEY_F1,        "F1" },
+    { OS_KEY_F2,        "F2" },
     { OS_KEY_F3,        "F3" },
     { OS_KEY_F5,        "F5" },
     { OS_KEY_F11,       "F11" },
