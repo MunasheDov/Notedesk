@@ -2,9 +2,398 @@
 
 /*
  * app/verify_ui_md.h — Headless UI Verifier Scenarios for Markdown Codeblock UX,
- * Embedded Images, Always-Clickable Checkboxes, Code Font, Drag-Text & Keep-In-View.
+ * Embedded Images, Always-Clickable Checkboxes, Code Font, Drag-Text, Keep-In-View,
+ * Tufte Margin Inlays, Dirty Tab Dots, Keybindings Modal & Cropped Frame Anchors.
  * Included by app/verify_ui.c after app/verify_ui_extra.h.
  */
+
+#include "app/note_commands.h"
+
+static void vui_set_overlay(NoteApp *app, i32 idx, i64 line, i32 col_start, i32 col_end,
+                            NoteOverlayKind kind, const char *label) {
+    if (!app || !app->overlays || idx < 0 || idx >= NOTE_MAX_OVERLAYS) return;
+    NoteOverlay *ov = &app->overlays[idx];
+    mem_zero(ov, sizeof(*ov));
+    ov->tab_idx = app->active_tab;
+    ov->line = line;
+    ov->col_start = col_start;
+    ov->col_end = col_end;
+    ov->kind = kind;
+    if (label) {
+        cstr_copy_cstr(ov->label, (isize)sizeof(ov->label), label);
+    }
+    note_overlays_sync_offsets(app, ov);
+}
+
+static b32 vui_has_pixel_in_rect(const VuiSession *s, Rect r, u32 col) {
+    if (!s || !s->fb || r.w <= 0 || r.h <= 0) return 0;
+    i32 x0 = i32_clamp(0, r.x, s->w);
+    i32 y0 = i32_clamp(0, r.y, s->h);
+    i32 x1 = i32_clamp(x0, r.x + r.w, s->w);
+    i32 y1 = i32_clamp(y0, r.y + r.h, s->h);
+    for (i32 y = y0; y < y1; ++y) {
+        const u32 *row = s->fb + (isize)y * (isize)s->w;
+        for (i32 x = x0; x < x1; ++x) {
+            if (row[x] == col) return 1;
+        }
+    }
+    return 0;
+}
+
+static i32 vui_scen_tufte_margin_inlays_ultrawide(VuiSession *s, const char *name) {
+    static const char kMdDoc[] =
+        "# Tufte Margin Inlay Overview\n"
+        "## Architecture & Review Notes\n"
+        "- Piece-table storage keeps edits O(1) with zero full-file copies.\n"
+        "- Adjacent diagnostic cards stack vertically without overlapping.\n"
+        "- Hovering a truncated margin card opens a full hover tooltip cleanly.\n"
+        "- Clicking any margin card jumps directly to its anchored line.\n"
+        "```c\n"
+        "static i32 compute_sum(i32 a, i32 b) {\n"
+        "    return a + b;\n"
+        "}\n"
+        "```\n";
+    static const char kLblInfo[] =
+        "INFO: Long architectural review note exceeding one hundred and eighty characters to verify multi-line word wrapping, clean truncation ellipsis, and hover card rendering in the Tufte right margin panel.";
+    static const char kLblWarn[] =
+        "WARN: Adjacent line warning note exceeding one hundred and eighty characters to force vertical anti-overlap stacking with stepped elbow leader lines connecting the source row to the right margin card.";
+    static const char kLblErr[] =
+        "ERR: Third adjacent diagnostic card exceeding one hundred and eighty characters to validate danger-colored accents, clip bounds, and zero widget overlap violations under ultrawide balanced margins.";
+    static const char kLblHint[] =
+        "HINT: Consider caching wrapped metric lines across unchanged edit generations so rapid scrolling remains allocation-free and stays well below the per-frame budget.";
+
+    i32 viols = 0;
+    vui_ensure_fb(s, 1920, 1080);
+    NoteApp *app = s->app;
+    app->active_tab = 0;
+    app->show_line_numbers = 1;
+    app->word_wrap = 1;
+    app->syntax_highlight = 1;
+    app->wide_margin = NOTE_MARGIN_BALANCED;
+
+    NoteTab *tab = note_app_active_tab(app);
+    if (!tab) return 1;
+    cstr_copy_cstr(tab->path, PATH_CAP, "/tmp/notedesk_vui_demo/tufte_review.md");
+    cstr_copy_cstr(tab->display_title, (isize)sizeof(tab->display_title), "tufte_review.md");
+    tab->is_scratch = 0;
+    tab->lang = SYN_LANG_MARKDOWN;
+    tab->md_wysiwyg = 1;
+    tab->top_line = 0;
+    tab->top_subrow = 0;
+    tab->scroll_px_off = 0.0f;
+    doc_set_text_mem(&tab->doc, str_from_cstr(kMdDoc));
+    doc_move_cursor(&tab->doc, tab->doc.total_bytes, 0);
+
+    app->overlay_count = 4;
+    app->overlay_cur = 0;
+    vui_set_overlay(app, 0, 2, 2, 13, OVL_INFO, kLblInfo);
+    vui_set_overlay(app, 1, 3, 2, 10, OVL_WARN, kLblWarn);
+    vui_set_overlay(app, 2, 4, 2, 10, OVL_ERR, kLblErr);
+    vui_set_overlay(app, 3, 5, 2, 10, OVL_HINT, kLblHint);
+
+    viols += vui_step_frame(s, name);
+
+    i32 ml = 0;
+    i32 mg = 0;
+    i32 mr = 0;
+    Rect er = app->anchors.editor_rect;
+    if (!vui_scan_margin_borders(s, &ml, &mg, &mr)) {
+        vui_printf(1, "ASSERT_FAIL %s expected balanced wide margin borders on 1920x1080\n", name);
+        viols++;
+    }
+    i32 card_x = (mr > 0) ? (mr + 48) : (er.x + er.w - 160);
+
+    /* Hover top margin card (truncated -> exercises full hover card tooltip) */
+    s->inp.mouse_x = card_x;
+    s->inp.mouse_y = er.y + 84;
+    viols += vui_step_frame(s, name);
+
+    /* Sweep down across stacked cards, hover & click to verify jump to another overlay */
+    b32 clicked_other = 0;
+    for (i32 y = er.y + 140; y < er.y + 520 && !clicked_other; y += 28) {
+        s->inp.mouse_x = card_x;
+        s->inp.mouse_y = y;
+        viols += vui_step_frame(s, name);
+        s->inp.btn_pressed[OS_MBTN_LEFT] = 1;
+        viols += vui_step_frame(s, name);
+        if (app->overlay_cur > 0) {
+            clicked_other = 1;
+        }
+    }
+    if (!clicked_other) {
+        vui_printf(1, "ASSERT_FAIL %s clicking stacked Tufte margin card did not change overlay_cur (%d)\n",
+                   name, app->overlay_cur);
+        viols++;
+    }
+
+    note_overlays_clear(app);
+    return viols;
+}
+
+static i32 vui_scen_inlays_narrow_inline_and_badge(VuiSession *s, const char *name) {
+    static const char kMdNarrow[] =
+        "# Narrow Viewport Inlays\n"
+        "- Short bullet\n"
+        "This is a deliberately very long wrapped Markdown prose line with plenty of words so it wraps cleanly across multiple visual rows and fills near the right edge of the narrow editor viewport.\n"
+        "- Trailing short item\n";
+    static const char kLongWarn[] =
+        "WARN: Long diagnostic attached to a wrapped line so the first inlay fills the remaining inline width and forces a compact right-edge badge for sibling diagnostics.";
+    static const char kLongErr[] =
+        "ERR: Compact right-edge indicator badge whose full diagnostic explanation opens in a floating hover card when the cursor rests over the badge.";
+
+    i32 viols = 0;
+    vui_ensure_fb(s, 900, 700);
+    NoteApp *app = s->app;
+    app->active_tab = 0;
+    app->show_line_numbers = 1;
+    app->word_wrap = 1;
+    app->syntax_highlight = 1;
+    app->wide_margin = NOTE_MARGIN_OFF;
+
+    NoteTab *tab = note_app_active_tab(app);
+    if (!tab) return 1;
+    cstr_copy_cstr(tab->path, PATH_CAP, "/tmp/notedesk_vui_demo/narrow_inlays.md");
+    cstr_copy_cstr(tab->display_title, (isize)sizeof(tab->display_title), "narrow_inlays.md");
+    tab->is_scratch = 0;
+    tab->lang = SYN_LANG_MARKDOWN;
+    tab->md_wysiwyg = 1;
+    tab->top_line = 0;
+    tab->top_subrow = 0;
+    tab->scroll_px_off = 0.0f;
+    doc_set_text_mem(&tab->doc, str_from_cstr(kMdNarrow));
+    doc_move_cursor(&tab->doc, tab->doc.total_bytes, 0);
+
+    app->overlay_count = 3;
+    app->overlay_cur = 0;
+    vui_set_overlay(app, 0, 1, 2, 14, OVL_INFO, "inline pill ok");
+    vui_set_overlay(app, 1, 2, 0, 24, OVL_WARN, kLongWarn);
+    vui_set_overlay(app, 2, 2, 25, 48, OVL_ERR, kLongErr);
+
+    viols += vui_step_frame(s, name);
+
+    /* Hover right edge across wrapped line rows to hit compact badge + hover tooltip */
+    Rect er = app->anchors.editor_rect;
+    i32 badge_x = er.x + er.w - 28;
+    for (i32 y = er.y + 52; y <= er.y + 188; y += 17) {
+        s->inp.mouse_x = badge_x;
+        s->inp.mouse_y = y;
+        viols += vui_step_frame(s, name);
+    }
+
+    note_overlays_clear(app);
+    return viols;
+}
+
+static i32 vui_scen_dirty_tab_dot_all_themes(VuiSession *s, const char *name) {
+    i32 viols = 0;
+    vui_ensure_fb(s, 1280, 720);
+    NoteApp *app = s->app;
+    if (app->tab_count < 3) {
+        vui_printf(1, "ASSERT_FAIL %s expected at least 3 seeded tabs (got %d)\n", name, app->tab_count);
+        return 1;
+    }
+
+    /* Tab 0: clean saved regular file */
+    NoteTab *t0 = &app->tabs[0];
+    t0->is_scratch = 0;
+    cstr_copy_cstr(t0->path, PATH_CAP, "/tmp/notedesk_vui_demo/clean_saved.c");
+    cstr_copy_cstr(t0->display_title, (isize)sizeof(t0->display_title), "clean_saved.c");
+    t0->doc.dirty = 0;
+
+    /* Tab 1: dirty unsaved regular file (!is_scratch && doc.dirty) */
+    NoteTab *t1 = &app->tabs[1];
+    t1->is_scratch = 0;
+    cstr_copy_cstr(t1->path, PATH_CAP, "/tmp/notedesk_vui_demo/unsaved_note.md");
+    cstr_copy_cstr(t1->display_title, (isize)sizeof(t1->display_title), "unsaved_note.md");
+    t1->doc.dirty = 1;
+
+    /* Tab 2: scratch tab (must NOT show regular-file dirty dot) */
+    NoteTab *t2 = &app->tabs[2];
+    t2->is_scratch = 1;
+    cstr_copy_cstr(t2->display_title, (isize)sizeof(t2->display_title), "Scratch Draft");
+    t2->doc.dirty = 1;
+
+    static const ThemeId kThemes[] = { THEME_DARK, THEME_LIGHT };
+    for (isize ti = 0; ti < countof(kThemes); ++ti) {
+        app->theme_id = kThemes[ti];
+        app->active_tab = 1;
+        viols += vui_step_frame(s, name);
+
+        const ThemePalette *th = note_app_theme(app);
+        Color dcol = rgba(th->find_cur_bg.r, th->find_cur_bg.g, th->find_cur_bg.b, RGBA_MAX);
+        u32 dot_px = color_pack_xrgb(dcol);
+
+        Rect r0 = app->anchors.tab_rects[0];
+        Rect r1 = app->anchors.tab_rects[1];
+        Rect r2 = app->anchors.tab_rects[2];
+        Rect dot_probe0 = rect_make(r0.x, r0.y + 4, i32_min(24, r0.w), i32_max(1, r0.h - 8));
+        Rect dot_probe1 = rect_make(r1.x, r1.y + 4, i32_min(24, r1.w), i32_max(1, r1.h - 8));
+        Rect dot_probe2 = rect_make(r2.x, r2.y + 4, i32_min(24, r2.w), i32_max(1, r2.h - 8));
+        if (!vui_has_pixel_in_rect(s, dot_probe1, dot_px)) {
+            vui_printf(1, "ASSERT_FAIL %s dirty tab dot missing on tab 1 in theme %u\n",
+                       name, (u32)kThemes[ti]);
+            viols++;
+        }
+        if (vui_has_pixel_in_rect(s, dot_probe0, dot_px) ||
+            vui_has_pixel_in_rect(s, dot_probe2, dot_px)) {
+            vui_printf(1, "ASSERT_FAIL %s unexpected dirty dot on clean/scratch tab in theme %u\n",
+                       name, (u32)kThemes[ti]);
+            viols++;
+        }
+
+        /* Also verify inactive dirty tab + hovering its close button */
+        app->active_tab = 0;
+        s->inp.mouse_x = r1.x + r1.w - 8;
+        s->inp.mouse_y = r1.y + r1.h / 2;
+        viols += vui_step_frame(s, name);
+        s->inp.mouse_x = -1;
+        s->inp.mouse_y = -1;
+    }
+    return viols;
+}
+
+static i32 vui_run_keybinds_viewport(VuiSession *s, const char *name, i32 w, i32 h) {
+    i32 viols = 0;
+    vui_ensure_fb(s, w, h);
+    NoteApp *app = s->app;
+    s->inp.mouse_x = -1;
+    s->inp.mouse_y = -1;
+    viols += vui_step_frame(s, name);
+
+    /* 1. Open POP_SETTINGS and verify & click the "Keybindings…" button */
+    note_app_toggle_popover(app, POP_SETTINGS);
+    viols += vui_step_frame(s, name);
+    i32 kx = 0;
+    i32 ky = 0;
+    if (!ui_verify_find_widget(s->verify, STR("Keybindings…"), &kx, &ky, 0)) {
+        vui_printf(1, "ASSERT_FAIL %s (%dx%d) missing 'Keybindings…' button in POP_SETTINGS\n", name, w, h);
+        viols++;
+        note_app_toggle_popover(app, POP_KEYBINDS);
+        viols += vui_step_frame(s, name);
+    } else {
+        s->inp.mouse_x = kx;
+        s->inp.mouse_y = ky;
+        s->inp.btn_pressed[OS_MBTN_LEFT] = 1;
+        viols += vui_step_frame(s, name);
+    }
+    if (app->popover != POP_KEYBINDS) {
+        vui_printf(1, "ASSERT_FAIL %s (%dx%d) clicking 'Keybindings…' did not open POP_KEYBINDS (pop=%u)\n",
+                   name, w, h, (u32)app->popover);
+        viols++;
+    }
+
+    /* 2. Deliberate conflict: bind CMD_OPEN_FILE to Ctrl+S (conflicts with CMD_SAVE) */
+    note_keybinds_set(app, CMD_OPEN_FILE, OS_KEY_S, OS_MOD_CTRL, 0);
+    if (note_keybinds_conflict_count(app, CMD_OPEN_FILE, 0) <= 0 ||
+        note_keybinds_conflict_count(app, CMD_SAVE, 0) <= 0) {
+        vui_printf(1, "ASSERT_FAIL %s (%dx%d) expected conflict between CMD_OPEN_FILE and CMD_SAVE\n", name, w, h);
+        viols++;
+    }
+    s->inp.mouse_x = -1;
+    s->inp.mouse_y = -1;
+    viols += vui_step_frame(s, name);
+
+    /* 3. Filter via keybind_search_box and hover a conflicting row shortcut pill */
+    textbox_set(&app->keybind_search_box, STR("Ctrl+S"));
+    app->focus = FOCUS_KEYBIND_SEARCH;
+    viols += vui_step_frame(s, name);
+
+    i32 px = 0;
+    i32 py = 0;
+    if (ui_verify_find_widget(s->verify, STR("btn:Ctrl+S"), &px, &py, 0)) {
+        s->inp.mouse_x = px;
+        s->inp.mouse_y = py;
+        viols += vui_step_frame(s, name);
+        s->now_sec += 0.60;
+        viols += vui_step_frame(s, name);
+        if (!app->hover_tooltip.active) {
+            vui_printf(1, "ASSERT_FAIL %s (%dx%d) hovering conflicting Ctrl+S row did not activate tooltip\n",
+                       name, w, h);
+            viols++;
+        }
+    } else {
+        vui_printf(1, "ASSERT_FAIL %s (%dx%d) could not locate conflicting 'Ctrl+S' pill\n", name, w, h);
+        viols++;
+    }
+
+    /* 4. Enter recording mode for CMD_SAVE and render, then cancel with Escape */
+    s->inp.mouse_x = -1;
+    s->inp.mouse_y = -1;
+    app->keybind_rec_cmd = CMD_SAVE;
+    viols += vui_step_frame(s, name);
+    vui_send_key(s, OS_KEY_ESCAPE, 0);
+    viols += vui_step_frame(s, name);
+    if (app->keybind_rec_cmd != 0 || app->popover != POP_KEYBINDS) {
+        vui_printf(1, "ASSERT_FAIL %s (%dx%d) Esc did not cancel recording cleanly (rec=%u pop=%u)\n",
+                   name, w, h, app->keybind_rec_cmd, (u32)app->popover);
+        viols++;
+    }
+
+    note_keybinds_reset_all(app);
+    note_app_close_popover(app, 0);
+    viols += vui_step_frame(s, name);
+    return viols;
+}
+
+static i32 vui_scen_keybindings_modal_normal_and_conflict(VuiSession *s, const char *name) {
+    i32 viols = 0;
+    viols += vui_run_keybinds_viewport(s, name, 1280, 720);
+    viols += vui_run_keybinds_viewport(s, name, 800, 600);
+    return viols;
+}
+
+static i32 vui_scen_cropped_frame_anchors_populated(VuiSession *s, const char *name) {
+    i32 viols = 0;
+    vui_ensure_fb(s, 1280, 720);
+    NoteApp *app = s->app;
+    app->active_tab = 0;
+    app->distraction_free = 0;
+    viols += vui_step_frame(s, name);
+
+    Rect tabs_r = app->anchors.tabs_rect;
+    Rect tool_r = app->anchors.toolbar_rect;
+    Rect stat_r = app->anchors.status_rect;
+    Rect edit_r = app->anchors.editor_rect;
+    if (tabs_r.w <= 0 || tabs_r.h <= 0 ||
+        tool_r.w <= 0 || tool_r.h <= 0 ||
+        stat_r.w <= 0 || stat_r.h <= 0 ||
+        edit_r.w <= 0 || edit_r.h <= 0) {
+        vui_printf(1, "ASSERT_FAIL %s empty anchor rect tabs=(%d,%d) tool=(%d,%d) status=(%d,%d) editor=(%d,%d)\n",
+                   name, tabs_r.w, tabs_r.h, tool_r.w, tool_r.h, stat_r.w, stat_r.h, edit_r.w, edit_r.h);
+        viols++;
+        return viols;
+    }
+
+    char png_path[PATH_CAP];
+    os_fs_mkdir_p(app->config_dir);
+    cstr_fmt(png_path, PATH_CAP, "%s/vui_crop_editor.png", app->config_dir);
+
+    i32 out_w = 0;
+    i32 out_h = 0;
+    isize out_bytes = 0;
+    b32 ok = note_app_save_frame_png_rect(app, s->fb, s->w, s->h, &edit_r,
+                                          png_path, &out_w, &out_h, &out_bytes);
+    if (!ok || out_w != edit_r.w || out_h != edit_r.h || out_bytes <= 0) {
+        vui_printf(1, "ASSERT_FAIL %s note_app_save_frame_png_rect failed (ok=%d got=%dx%d want=%dx%d bytes=%lld)\n",
+                   name, ok, out_w, out_h, edit_r.w, edit_r.h, (i64)out_bytes);
+        viols++;
+    }
+    (void)os_fs_remove(png_path);
+    return viols;
+}
+
+static i32 vui_run_md_sub(VuiSession *s, const char *sub_name, i32 w, i32 h, f32 zoom,
+                          i32 (*fn)(VuiSession *, const char *)) {
+    s->scenarios_run++;
+    vui_reset_app(s, w, h, zoom);
+    i32 v = fn(s, sub_name);
+    if (v > 0) {
+        s->failed_scenarios++;
+        vui_printf(1, "SCENARIO_FAIL name=%s viewport=%dx%d zoom=%.2f violations=%d\n",
+                   sub_name, w, h, (f64)zoom, v);
+    }
+    return v;
+}
 
 static i32 vui_scen_md_codeblock_images_and_checkbox(VuiSession *s, const char *name) {
     i32 viols = 0;
@@ -213,6 +602,8 @@ static i32 vui_scen_drag_text_and_keep_in_view(VuiSession *s, const char *name) 
 }
 
 static i32 vui_scen_md_wrap_click_hscroll_and_overlays(VuiSession *s, const char *name) {
+    i32 orig_w = s->w;
+    i32 orig_h = s->h;
     i32 viols = 0;
     NoteApp *app = s->app;
     app->active_tab = 0;
@@ -306,9 +697,9 @@ static i32 vui_scen_md_wrap_click_hscroll_and_overlays(VuiSession *s, const char
     doc_set_text_mem(&tab->doc, STR("let alpha = 1;\nlet beta = 2;\nlet gamma = 3;\n"));
     app->overlay_count = 3;
     app->overlay_cur = 0;
-    app->overlays[0] = (NoteOverlay){ app->active_tab, 0, 4, 9, OVL_INFO, "var alpha" };
-    app->overlays[1] = (NoteOverlay){ app->active_tab, 1, 4, 8, OVL_WARN, "unused beta" };
-    app->overlays[2] = (NoteOverlay){ app->active_tab, 2, 4, 9, OVL_HINT, "hint gamma" };
+    vui_set_overlay(app, 0, 0, 4, 9, OVL_INFO, "var alpha");
+    vui_set_overlay(app, 1, 1, 4, 8, OVL_WARN, "unused beta");
+    vui_set_overlay(app, 2, 2, 4, 9, OVL_HINT, "hint gamma");
     viols += vui_step_frame(s, name);
 
     vui_send_key(s, OS_KEY_RBRACKET, OS_MOD_ALT);
@@ -353,5 +744,19 @@ static i32 vui_scen_md_wrap_click_hscroll_and_overlays(VuiSession *s, const char
     viols += vui_step_frame(s, name);
     note_app_close_popover(app, 1);
     app->scroll_smooth = 0;
+
+    if (orig_w >= 1200) {
+        viols += vui_run_md_sub(s, "tufte_margin_inlays_ultrawide", 1920, 1080, 1.0f,
+                                vui_scen_tufte_margin_inlays_ultrawide);
+        viols += vui_run_md_sub(s, "inlays_narrow_inline_and_badge", 900, 700, 1.0f,
+                                vui_scen_inlays_narrow_inline_and_badge);
+        viols += vui_run_md_sub(s, "dirty_tab_dot_all_themes", 1280, 720, 1.0f,
+                                vui_scen_dirty_tab_dot_all_themes);
+        viols += vui_run_md_sub(s, "keybindings_modal_normal_and_conflict", 1280, 720, 1.0f,
+                                vui_scen_keybindings_modal_normal_and_conflict);
+        viols += vui_run_md_sub(s, "cropped_frame_anchors_populated", 1280, 720, 1.0f,
+                                vui_scen_cropped_frame_anchors_populated);
+        vui_ensure_fb(s, orig_w, orig_h);
+    }
     return viols;
 }

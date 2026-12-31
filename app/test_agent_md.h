@@ -262,7 +262,7 @@ static void test_drag_move_checkbox_codefont_and_agent(void) {
         os_mem_free(resp_buf);
     }
 
-    /* 17g. Scratch defaults to Plaintext while remembering manual language per scratch */
+    /* 17g. Scratch auto-detects real Markdown/code while keeping prose Plaintext & honoring manual lang */
     {
         mock_vfs_reset();
         NoteApp *app = (NoteApp *)os_mem_calloc(1, sizeof(NoteApp));
@@ -270,13 +270,16 @@ static void test_drag_move_checkbox_codefont_and_agent(void) {
         note_app_init(app);
         NoteTab *t = note_app_active_tab(app);
         CHECK(t != 0 && t->is_scratch == 1 && t->lang == SYN_LANG_PLAIN);
-        CHECK(doc_insert_text(&t->doc, STR("# Heading\n- bullet\n```c\nint main(void) { return 0; }\n```\n"), 1.0, 0));
+        CHECK(doc_insert_text(&t->doc, STR("We should select the right option from the list where the user can function normally.\n"), 1.0, 0));
         note_app_refresh_tab_meta(app, t);
         CHECK(t->lang == SYN_LANG_PLAIN && t->lang_manual == 0);
+        CHECK(doc_insert_text(&t->doc, STR("# Heading\n- bullet\n```c\nint main(void) { return 0; }\n```\n"), 1.1, 0));
+        note_app_refresh_tab_meta(app, t);
+        CHECK(t->lang == SYN_LANG_MARKDOWN && t->lang_manual == 0);
         CHECK(note_app_save_tab(app, app->active_tab, 0));
         char spath[PATH_CAP];
         cstr_copy_cstr(spath, PATH_CAP, t->path);
-        t->lang = SYN_LANG_MARKDOWN;
+        t->lang = SYN_LANG_C;
         t->lang_manual = 1;
         note_app_save_file_pref(app, t, FPREF_LANG);
         CHECK(note_app_save_config(app));
@@ -289,7 +292,7 @@ static void test_drag_move_checkbox_codefont_and_agent(void) {
         app2->restore_session = 0;
         CHECK(note_app_open_path_ex(app2, spath, 1, 1) >= 0);
         NoteTab *t2 = note_app_active_tab(app2);
-        CHECK(t2 != 0 && t2->lang == SYN_LANG_MARKDOWN && t2->lang_manual == 1);
+        CHECK(t2 != 0 && t2->lang == SYN_LANG_C && t2->lang_manual == 1);
         i32 s2 = note_app_new_scratch_tab(app2, 1);
         CHECK(s2 >= 0 && app2->tabs[s2].lang == SYN_LANG_PLAIN && app2->tabs[s2].lang_manual == 0);
         note_app_shutdown(app2);
