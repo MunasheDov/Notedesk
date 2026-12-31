@@ -29,7 +29,10 @@ typedef struct {
     b32             failed;
     b32             pending;
     b32             stat_ok;
+    b32             is_asset;
     u64             req_id;
+    u64             asset_tab_uid;
+    u64             asset_hash;
     char            path[PATH_CAP];
     i64             mtime_sec;
     i64             file_bytes;
@@ -53,6 +56,9 @@ static inline b32 md_img_is_http_url(Str s) {
 }
 static inline b32 md_img_is_remote_url(Str s) {
     return md_img_is_http_url(s) || str_starts_with_nocase(s, STR("data:"));
+}
+static inline b32 md_img_is_asset_uri(Str s) {
+    return str_starts_with_nocase(str_trim(s), STR("asset://"));
 }
 static inline isize md_img_last_sep(Str s) {
     for (isize i = s.len - 1; i >= 0; --i) {
@@ -137,7 +143,7 @@ static b32 md_resolve_local_image_path(const NoteApp *app, const NoteTab *tab, S
     if (!out || out_cap <= 0) return 0;
     out[0] = 0;
     Str s = str_trim(raw_path);
-    if (s.len <= 0 || md_img_is_remote_url(s)) return 0;
+    if (s.len <= 0 || md_img_is_remote_url(s) || md_img_is_asset_uri(s)) return 0;
 
     ArenaTemp scratch = scratch_begin(0, 0);
     char *dec_buf = arena_push_raw(scratch.arena, char, PATH_CAP);
@@ -235,8 +241,59 @@ static b32 md_img_commit_decoded(MdImageCache *cache, MdImageEntry *slot, OS_Dec
     return 1;
 }
 
+static const MdImageEntry *md_img_cache_get_asset(NoteApp *app, const NoteTab *tab, Str raw_path) {
+    if (!app || !tab || !tab->assets) return 0;
+    const NoteAsset *asset = note_asset_store_find(tab->assets, raw_path);
+    if (!asset || !asset->bytes || asset->len <= 0) return 0;
+    if (!app->md_img_cache) {
+        app->md_img_cache = os_mem_calloc(1, sizeof(MdImageCache));
+        if (!app->md_img_cache) return 0;
+    }
+    MdImageCache *cache = (MdImageCache *)app->md_img_cache;
+    MdImageEntry *stale = 0;
+    MdImageEntry *empty = 0;
+    MdImageEntry *oldest = 0;
+    MdImageEntry *oldest_idle = 0;
+    for (i32 i = 0; i < MD_IMG_CACHE_SLOTS; ++i) {
+        MdImageEntry *e = &cache->slots[i];
+        if (!e->used) {
+            if (!empty) empty = e;
+            continue;
+        }
+        if (e->is_asset && e->asset_tab_uid == tab->tab_uid && cstr_eq(e->path, asset->name)) {
+            if (e->asset_hash == asset->content_hash) {
+                e->last_use = ++cache->clock;
+                return e;
+            }
+            stale = e;
+            break;
+        }
+        if (!oldest || e->last_use < oldest->last_use) oldest = e;
+        if (!e->pending && (!oldest_idle || e->last_use < oldest_idle->last_use)) oldest_idle = e;
+    }
+    MdImageEntry *slot = stale ? stale : (empty ? empty : (oldest_idle ? oldest_idle : oldest));
+    if (slot->used) md_img_slot_release(cache, slot);
+    mem_zero(slot, sizeof(*slot));
+    slot->used = 1;
+    slot->failed = 1;
+    slot->is_asset = 1;
+    slot->asset_tab_uid = tab->tab_uid;
+    slot->asset_hash = asset->content_hash;
+    slot->file_bytes = (i64)asset->len;
+    slot->last_use = ++cache->clock;
+    cstr_copy_cstr(slot->path, PATH_CAP, asset->name);
+
+    OS_DecodedImage dec;
+    mem_zero(&dec, sizeof(dec));
+    if (os_decode_image(asset->bytes, asset->len, MD_IMG_MAX_W, MD_IMG_MAX_H, &dec)) {
+        (void)md_img_commit_decoded(cache, slot, &dec, (i64)asset->len);
+    }
+    return slot;
+}
+
 static const MdImageEntry *md_img_cache_get_entry(NoteApp *app, const NoteTab *tab, Str raw_path) {
     if (!app || raw_path.len <= 0) return 0;
+    if (md_img_is_asset_uri(raw_path)) return md_img_cache_get_asset(app, tab, raw_path);
     ArenaTemp scratch = scratch_begin(0, 0);
     char *resolved = arena_push_raw(scratch.arena, char, PATH_CAP);
     if (!md_resolve_local_image_path(app, tab, raw_path, resolved, PATH_CAP)) {
@@ -262,7 +319,7 @@ static const MdImageEntry *md_img_cache_get_entry(NoteApp *app, const NoteTab *t
             if (!empty) empty = e;
             continue;
         }
-        if (cstr_eq(e->path, resolved)) {
+        if (!e->is_asset && cstr_eq(e->path, resolved)) {
             slot = e;
             break;
         }
@@ -390,17 +447,19 @@ static Str md_image_format_tooltip(NoteApp *app, const NoteTab *tab, Str raw_pat
     if (slot && !slot->failed && slot->img.pixels && slot->img.w > 0 && slot->img.h > 0) {
         char sz[MD_IMG_SIZE_BUF_CAP];
         md_image_format_size(slot->file_bytes, sz, (isize)sizeof(sz));
+        const char *tail = slot->is_asset ? " · Embedded asset" : " · Ctrl+Click to open";
         if (disp_w > 0 && disp_w < slot->img.w) {
             i32 pct = i32_max(1, (disp_w * MD_IMG_PCT_DEN + slot->img.w / 2) / slot->img.w);
-            sb_fmt(&sb, "%.*s — %dx%d @ %d%% (%s) · Ctrl+Click to open",
-                   (i32)name.len, name.cdata, slot->img.w, slot->img.h, pct, sz);
+            sb_fmt(&sb, "%.*s — %dx%d @ %d%% (%s)%s",
+                   (i32)name.len, name.cdata, slot->img.w, slot->img.h, pct, sz, tail);
         } else {
-            sb_fmt(&sb, "%.*s — %dx%d (%s) · Ctrl+Click to open",
-                   (i32)name.len, name.cdata, slot->img.w, slot->img.h, sz);
+            sb_fmt(&sb, "%.*s — %dx%d (%s)%s",
+                   (i32)name.len, name.cdata, slot->img.w, slot->img.h, sz, tail);
         }
         return str_make(sb.buf, sb.len);
     }
-    sb_fmt(&sb, "Image not found: %.*s", (i32)trimmed.len, trimmed.cdata);
+    sb_fmt(&sb, "%s%.*s", md_img_is_asset_uri(trimmed) ? "Embedded image not found: " : "Image not found: ",
+           (i32)trimmed.len, trimmed.cdata);
     return str_make(sb.buf, sb.len);
 }
 
@@ -449,7 +508,7 @@ static b32 md_image_handle_hover_and_click(NoteUi *ui, NoteTab *tab, const VisRo
     Str trimmed = str_trim(img_raw);
     b32 is_http = md_img_is_http_url(trimmed);
     char *rpath = arena_push_raw(scratch.arena, char, PATH_CAP);
-    b32 ok_path = (!is_http && slot && slot->stat_ok && slot->path[0] != 0) ? 1 : 0;
+    b32 ok_path = (!is_http && slot && !slot->is_asset && slot->stat_ok && slot->path[0] != 0) ? 1 : 0;
     if (ok_path) cstr_copy_cstr(rpath, PATH_CAP, slot->path);
 
     if ((inp->mods & OS_MOD_CTRL) != 0u) {
@@ -520,6 +579,7 @@ static void md_draw_image_row(NoteUi *ui, const NoteTab *tab, const VisRowInfo *
     md_image_layout_rects(ok ? img->w : 0, ok ? img->h : 0, alt, vr->y, vr->row_h, card_x, card_w,
                           cpx, dpi, &card_r, &img_r, 0, 0);
     b32 ctrl_hot = (ui->f.allow_input && ui->f.inp && ui->f.inp->mouse_in_window &&
+                    (!slot || !slot->is_asset) &&
                     (ui->f.inp->mods & OS_MOD_CTRL) != 0u &&
                     ui_region_contains(card_r, ui->f.inp->mouse_x, ui->f.inp->mouse_y));
     draw_rect_fill(c, card_r, card_bg);
@@ -547,7 +607,9 @@ static void md_draw_image_row(NoteUi *ui, const NoteTab *tab, const VisRowInfo *
         draw_text(c, OS_FONT_REGULAR, cpx, card_r.x + pad, card_r.y + (card_r.h - lh_c) / 2, msg, th->muted_text);
     } else {
         Str shown = (raw_path.len > 0) ? raw_path : alt;
-        const char *pfx = md_img_is_remote_url(raw_path) ? "Remote image (local only): " : "Image not found: ";
+        const char *pfx = md_img_is_remote_url(raw_path)
+                          ? "Remote image (local only): "
+                          : (md_img_is_asset_uri(raw_path) ? "Embedded image not found: " : "Image not found: ");
         Str msg = str_fmt(&ui->app->frame, "%s%.*s", pfx, (i32)shown.len, shown.cdata ? shown.cdata : "");
         i32 lh_c = os_font_metrics(OS_FONT_REGULAR, cpx).line_height;
         draw_text(c, OS_FONT_REGULAR, cpx, card_r.x + pad, card_r.y + (card_r.h - lh_c) / 2, msg, th->muted_text);

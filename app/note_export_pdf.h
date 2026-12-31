@@ -7,7 +7,8 @@
 /*
  * app/note_export_pdf.h — Zero-Dependency Pure-C11 PDF 1.4 Exporter (Rich Markdown).
  *
- * Emits spec-compliant PDF 1.4 using the Standard 14 Type1 fonts (Helvetica family + Courier)
+ * Consumes app/note_prose_ir.h (NoteProseIter + NoteProseInlineIter) to emit
+ * spec-compliant PDF 1.4 using Standard 14 Type1 fonts (Helvetica family + Courier)
  * with WinAnsiEncoding, accurate byte-offset xref table, multi-page flow with running
  * "Page N of M" footers, page breaks, headings, inline styles, lists, checkboxes,
  * blockquotes, fenced code blocks, horizontal rules, and bordered GFM pipe tables.
@@ -96,7 +97,7 @@ static const f32 PDF_BULLET_W      = 350.0f;
 static const f32 PDF_QUOTE_W       = 333.0f;
 static const f32 PDF_SQUOTE_W      = 222.0f;
 static const f32 PDF_DOUBLE        = 2.0f;
-static const f32 PDF_HEAD_SIZES[NOTE_EXP_MAX_HEAD_LVL] = {
+static const f32 PDF_HEAD_SIZES[PROSE_MAX_HEAD_LVL] = {
     22.0f, 18.0f, 15.0f, 13.0f, 12.0f, 11.0f,
 };
 
@@ -213,7 +214,7 @@ static void pdf_ensure_space(PdfWriter *w, f32 need_h) {
     }
 }
 
-/* ---- Inline Markdown Parser to Styled WinAnsi Array ---- */
+/* ---- Styled WinAnsi Array Built from NoteProseInlineIter ---- */
 
 static void pdf_sarr_push(PdfStyledArr *arr, u8 ch, u8 font_id, u8 flags) {
     if (arr->oom || ch == 0) return;
@@ -247,93 +248,28 @@ static u8 pdf_pick_font(b32 bold, b32 ital) {
     return PDF_F_REG;
 }
 
-static void pdf_parse_inline(PdfStyledArr *out, Str line, b32 bold, b32 ital, u8 flags) {
-    isize i = 0;
-    u8 cur_f = pdf_pick_font(bold, ital);
-    while (i < line.len) {
-        u8 c = line.data[i];
-        if (c == '\\' && i + 1 < line.len) {
-            u8 wa = pdf_cp_to_winansi((u32)line.data[i + 1]);
-            if (wa) pdf_sarr_push(out, wa, cur_f, flags);
-            i += 2;
+static void pdf_parse_inline(PdfStyledArr *out, Str line, b32 base_bold, b32 base_ital, u8 base_flags) {
+    NoteProseInlineIter it;
+    note_prose_inline_init(&it, line);
+    NoteProseRun run;
+    while (note_prose_inline_next(&it, &run)) {
+        if (run.kind == RUN_IMAGE) {
+            u8 mf = (u8)(base_flags | PDF_FL_MUTED);
+            pdf_sarr_push_utf8(out, STR("[Image: "), PDF_F_ITAL, mf);
+            pdf_sarr_push_utf8(out, run.text, PDF_F_ITAL, mf);
+            pdf_sarr_push_utf8(out, STR("]"), PDF_F_ITAL, mf);
             continue;
         }
-        if (c == '`') {
-            isize cl = note_exp_find_delim(line, i + 1, STR("`"));
-            if (cl > i) {
-                pdf_sarr_push_utf8(out, str_slice(line, i + 1, cl),
-                                   PDF_F_MONO, (u8)(flags | PDF_FL_CODE));
-                i = cl + 1;
-                continue;
-            }
-        }
-        if (c == '<' && str_starts_with_nocase(str_slice(line, i, line.len), STR("<u>"))) {
-            isize cl = str_find_nocase_from(line, STR("</u>"), i + NOTE_EXP_U_TAG_LEN);
-            if (cl > i) {
-                pdf_parse_inline(out, str_slice(line, i + NOTE_EXP_U_TAG_LEN, cl),
-                                 bold, ital, (u8)(flags | PDF_FL_UNDER));
-                i = cl + NOTE_EXP_U_CLOSE_LEN;
-                continue;
-            }
-        }
-        if ((c == '*' || c == '_') && i + 2 < line.len &&
-            line.data[i + 1] == c && line.data[i + 2] == c) {
-            Str d = str_slice(line, i, i + NOTE_EXP_HR_MIN_MARKS);
-            isize cl = note_exp_find_delim(line, i + NOTE_EXP_HR_MIN_MARKS, d);
-            if (cl > i + NOTE_EXP_HR_MIN_MARKS) {
-                pdf_parse_inline(out, str_slice(line, i + NOTE_EXP_HR_MIN_MARKS, cl), 1, 1, flags);
-                i = cl + NOTE_EXP_HR_MIN_MARKS;
-                continue;
-            }
-        }
-        if ((c == '*' || c == '_' || c == '~' || c == '=') &&
-            i + 1 < line.len && line.data[i + 1] == c) {
-            Str d = str_slice(line, i, i + 2);
-            isize cl = note_exp_find_delim(line, i + 2, d);
-            if (cl > i + 2) {
-                b32 nb = bold || (c == '*' || c == '_');
-                u8 nf = flags;
-                if (c == '~') nf |= PDF_FL_STRIKE;
-                else if (c == '=') nf |= PDF_FL_HIGHLIGHT;
-                pdf_parse_inline(out, str_slice(line, i + 2, cl), nb, ital, nf);
-                i = cl + 2;
-                continue;
-            }
-        }
-        if ((c == '*' || c == '_') && i + 1 < line.len && line.data[i + 1] != ' ') {
-            isize cl = note_exp_find_delim(line, i + 1, str_slice(line, i, i + 1));
-            if (cl > i + 1) {
-                pdf_parse_inline(out, str_slice(line, i + 1, cl), bold, 1, flags);
-                i = cl + 1;
-                continue;
-            }
-        }
-        if (c == '!' && i + 1 < line.len && line.data[i + 1] == '[') {
-            isize rb = note_exp_find_delim(line, i + 2, STR("]("));
-            isize rp = (rb > i + 1) ? note_exp_find_delim(line, rb + 2, STR(")")) : IDX_NONE;
-            if (rp > rb + 1) {
-                u8 mf = (u8)(flags | PDF_FL_MUTED);
-                pdf_sarr_push_utf8(out, STR("[Image: "), PDF_F_ITAL, mf);
-                pdf_sarr_push_utf8(out, str_slice(line, i + 2, rb), PDF_F_ITAL, mf);
-                pdf_sarr_push_utf8(out, STR("]"), PDF_F_ITAL, mf);
-                i = rp + 1;
-                continue;
-            }
-        }
-        if (c == '[') {
-            isize rb = note_exp_find_delim(line, i + 1, STR("]("));
-            isize rp = (rb > i) ? note_exp_find_delim(line, rb + 2, STR(")")) : IDX_NONE;
-            if (rp > rb + 1) {
-                pdf_parse_inline(out, str_slice(line, i + 1, rb),
-                                 bold, ital, (u8)(flags | PDF_FL_LINK | PDF_FL_UNDER));
-                i = rp + 1;
-                continue;
-            }
-        }
-        const u8 *p = line.data + i;
-        u8 wa = pdf_cp_to_winansi(utf8_next(&p, line.data + line.len));
-        if (wa != 0) pdf_sarr_push(out, wa, cur_f, flags);
-        i = (isize)(p - line.data);
+        b32 b = base_bold || ((run.flags & PROSE_ST_BOLD) != 0u);
+        b32 itl = base_ital || ((run.flags & PROSE_ST_ITALIC) != 0u);
+        u8 fl = base_flags;
+        if (run.flags & PROSE_ST_UNDER) fl |= PDF_FL_UNDER;
+        if (run.flags & PROSE_ST_STRIKE) fl |= PDF_FL_STRIKE;
+        if (run.flags & PROSE_ST_HIGHLIGHT) fl |= PDF_FL_HIGHLIGHT;
+        if (run.flags & PROSE_ST_CODE) fl |= PDF_FL_CODE;
+        if (run.flags & PROSE_ST_LINK) fl |= (u8)(PDF_FL_LINK | PDF_FL_UNDER);
+        u8 fid = (run.flags & PROSE_ST_CODE) ? PDF_F_MONO : pdf_pick_font(b, itl);
+        pdf_sarr_push_utf8(out, run.text, fid, fl);
     }
 }
 
@@ -383,7 +319,7 @@ static void pdf_draw_styled_slice(NoteExpBuf *pg, const PdfStyledCh *items, i32 
 }
 
 static void pdf_emit_wrapped(PdfWriter *w, Str line, f32 x_off, f32 max_w, f32 sz, f32 lh,
-                             b32 bold, b32 ital, u8 flags, i32 align, b32 quote_bar) {
+                             b32 bold, b32 ital, u8 flags, NoteProseAlign align, b32 quote_bar) {
     PdfStyledArr arr = {0};
     pdf_parse_inline(&arr, line, bold, ital, flags);
     if (arr.oom) {
@@ -424,8 +360,8 @@ static void pdf_emit_wrapped(PdfWriter *w, Str line, f32 x_off, f32 max_w, f32 s
             draw_w += pdf_wa_char_w(arr.items[k].ch, arr.items[k].font_id, sz);
         }
         f32 sx = w->margin_l + x_off;
-        if (align == NOTE_EXP_AL_CENTER) sx += f32_max(0.0f, (max_w - draw_w) * 0.5f);
-        else if (align == NOTE_EXP_AL_RIGHT) sx += f32_max(0.0f, max_w - draw_w);
+        if (align == PROSE_ALIGN_CENTER) sx += f32_max(0.0f, (max_w - draw_w) * 0.5f);
+        else if (align == PROSE_ALIGN_RIGHT) sx += f32_max(0.0f, max_w - draw_w);
         pdf_draw_styled_slice(pg, arr.items, ls, le, sx, base_y, sz);
     } while (pos < arr.len);
     os_mem_free(arr.items);
@@ -433,8 +369,8 @@ static void pdf_emit_wrapped(PdfWriter *w, Str line, f32 x_off, f32 max_w, f32 s
 
 /* ---- Tables, Code Blocks & Checkboxes ---- */
 
-static void pdf_draw_tbl_row(PdfWriter *w, Str cells[NOTE_EXP_TBL_MAX_COLS], i32 ncells,
-                             i32 ncols, const i32 aligns[NOTE_EXP_TBL_MAX_COLS], b32 is_hdr) {
+static void pdf_draw_tbl_row(PdfWriter *w, Str cells[PROSE_TBL_MAX_COLS], i32 ncells,
+                             i32 ncols, const NoteProseAlign aligns[PROSE_TBL_MAX_COLS], b32 is_hdr) {
     pdf_ensure_space(w, PDF_TBL_ROW_H);
     NoteExpBuf *pg = pdf_cur_page(w);
     if (!pg) return;
@@ -468,8 +404,8 @@ static void pdf_draw_tbl_row(PdfWriter *w, Str cells[NOTE_EXP_TBL_MAX_COLS], i32
             fit++;
         }
         f32 cx = w->margin_l + (f32)c * col_w + PDF_TBL_CELL_PAD;
-        if (aligns[c] == NOTE_EXP_AL_CENTER) cx += f32_max(0.0f, (inner_w - tw) * 0.5f);
-        else if (aligns[c] == NOTE_EXP_AL_RIGHT) cx += f32_max(0.0f, inner_w - tw);
+        if (aligns[c] == PROSE_ALIGN_CENTER) cx += f32_max(0.0f, (inner_w - tw) * 0.5f);
+        else if (aligns[c] == PROSE_ALIGN_RIGHT) cx += f32_max(0.0f, inner_w - tw);
         pdf_draw_styled_slice(pg, arr.items, 0, fit, cx, text_y, PDF_TBL_FONT_SZ);
         os_mem_free(arr.items);
     }
@@ -595,13 +531,7 @@ static b32 pdf_assemble(PdfWriter *w, u8 **out_bytes, isize *out_len) {
                      total_objs + 1, xref_off);
 
     os_mem_free(offs);
-    if (out.oom) {
-        note_exp_buf_free(&out);
-        return 0;
-    }
-    *out_bytes = out.data;
-    *out_len = out.len;
-    return 1;
+    return note_exp_buf_finish(&out, out_bytes, out_len);
 }
 
 /* ---- Public PDF Exporter Entry Point ---- */
@@ -613,13 +543,7 @@ static b32 note_export_write_pdf(const NoteDoc *doc, b32 paper_a4,
     *out_bytes = 0;
     *out_len = 0;
 
-    u8 *lbuf = (u8 *)os_mem_alloc((usize)NOTE_LINE_READ_CAP);
-    u8 *nbuf = (u8 *)os_mem_alloc((usize)NOTE_LINE_READ_CAP);
-    if (!lbuf || !nbuf) {
-        os_mem_free(lbuf);
-        os_mem_free(nbuf);
-        return 0;
-    }
+    ArenaTemp scratch = scratch_begin(0, 0);
 
     PdfWriter w = {0};
     w.page_w = paper_a4 ? PDF_A4_W : PDF_LETTER_W;
@@ -635,53 +559,29 @@ static b32 note_export_write_pdf(const NoteDoc *doc, b32 paper_a4,
     w.content_w = w.page_w - w.margin_l - w.margin_r;
     pdf_new_page(&w);
 
-    i64 total_lines = doc_total_lines(doc);
-    b32 in_fence = 0;
-    u8 fence_ch = 0;
-    i32 pending_align = NOTE_EXP_AL_LEFT;
+    NoteProseIter it;
+    note_prose_iter_begin(&it, scratch.arena, doc);
+    NoteProseBlock blk;
     b32 prev_blank = 1;
 
-    for (i64 ln = 0; ln < total_lines && !w.oom; ++ln) {
-        i64 llen = doc_read_line(doc, ln, lbuf, NOTE_LINE_READ_CAP, 0, 0);
-        Str line = str_make(lbuf, (isize)llen);
-
-        if (in_fence) {
-            u8 close_ch = 0;
-            if (note_exp_is_fence(line, &close_ch, 0) && close_ch == fence_ch) {
-                in_fence = 0;
-                w.cur_y -= PDF_CODE_PAD_Y;
-            } else {
-                pdf_draw_code_line(&w, line);
-            }
-            prev_blank = 0;
-            continue;
-        }
-        if (note_exp_is_pagebreak(line)) {
-            if (w.page_has_content) pdf_new_page(&w);
-            pending_align = NOTE_EXP_AL_LEFT;
-            prev_blank = 1;
-            continue;
-        }
-        Str after_align = STR_EMPTY;
-        i32 parsed_al = NOTE_EXP_AL_LEFT;
-        if (note_exp_parse_align(line, &parsed_al, &after_align)) {
-            pending_align = parsed_al;
-            if (after_align.len == 0) continue;
-            line = after_align;
-        }
-        Str trimmed = str_trim(line);
-        if (trimmed.len == 0) {
+    while (!w.oom && note_prose_iter_next(&it, &blk)) {
+        if (blk.kind == PROSE_BLANK) {
             if (!prev_blank && w.page_has_content) w.cur_y -= PDF_PARA_GAP;
             prev_blank = 1;
             continue;
         }
-        if (note_exp_is_fence(line, &fence_ch, 0)) {
-            in_fence = 1;
-            if (w.page_has_content) w.cur_y -= PDF_CODE_PAD_Y;
-            prev_blank = 0;
+        if (blk.kind == PROSE_PAGEBREAK) {
+            if (w.page_has_content) pdf_new_page(&w);
+            prev_blank = 1;
             continue;
         }
-        if (note_exp_is_hr(line)) {
+        if (blk.kind == PROSE_CODE_FENCE) {
+            if (w.page_has_content) w.cur_y -= PDF_CODE_PAD_Y;
+            for (i64 cl = blk.start_line; cl < blk.end_line && !w.oom; ++cl) {
+                pdf_draw_code_line(&w, note_prose_read_line(&it, cl));
+            }
+            w.cur_y -= PDF_CODE_PAD_Y;
+        } else if (blk.kind == PROSE_HR) {
             pdf_ensure_space(&w, PDF_RULE_GAP * PDF_DOUBLE);
             NoteExpBuf *pg = pdf_cur_page(&w);
             w.cur_y -= PDF_RULE_GAP;
@@ -691,19 +591,13 @@ static b32 note_export_write_pdf(const NoteDoc *doc, b32 paper_a4,
                 w.page_has_content = 1;
             }
             w.cur_y -= PDF_RULE_GAP;
-            prev_blank = 0;
-            continue;
-        }
-
-        Str htxt = STR_EMPTY;
-        i32 hlvl = note_exp_heading_level(line, &htxt);
-        if (hlvl > 0) {
-            f32 hsz = PDF_HEAD_SIZES[hlvl - 1];
+        } else if (blk.kind == PROSE_HEADING) {
+            f32 hsz = PDF_HEAD_SIZES[blk.heading_level - 1];
             f32 hlh = hsz * PDF_HEAD_LH_MULT;
             if (w.page_has_content) w.cur_y -= PDF_HEAD_TOP_GAP;
             pdf_ensure_space(&w, hlh + PDF_BODY_LH);
-            pdf_emit_wrapped(&w, htxt, 0.0f, w.content_w, hsz, hlh, 1, 0, 0, pending_align, 0);
-            if (hlvl <= 2) {
+            pdf_emit_wrapped(&w, blk.text, 0.0f, w.content_w, hsz, hlh, 1, 0, 0, blk.align, 0);
+            if (blk.heading_level <= 2) {
                 NoteExpBuf *pg = pdf_cur_page(&w);
                 if (pg) {
                     f32 ry = w.cur_y - PDF_UNDER_DY;
@@ -713,104 +607,50 @@ static b32 note_export_write_pdf(const NoteDoc *doc, b32 paper_a4,
                 w.cur_y -= PDF_HEAD_BOT_GAP;
             }
             w.cur_y -= PDF_HEAD_BOT_GAP;
-            pending_align = NOTE_EXP_AL_LEFT;
-            prev_blank = 0;
-            continue;
-        }
-
-        if (ln + 1 < total_lines && str_find(line, STR("|")) >= 0) {
-            i64 nlen = doc_read_line(doc, ln + 1, nbuf, NOTE_LINE_READ_CAP, 0, 0);
-            i32 ncols = 0;
-            i32 aligns[NOTE_EXP_TBL_MAX_COLS];
-            mem_zero(aligns, sizeof(aligns));
-            if (note_exp_is_tbl_sep(str_make(nbuf, (isize)nlen), &ncols, aligns)) {
-                Str cells[NOTE_EXP_TBL_MAX_COLS];
-                i32 nh = note_exp_split_tbl(line, cells);
-                if (w.page_has_content) w.cur_y -= PDF_PARA_GAP;
-                pdf_draw_tbl_row(&w, cells, nh, ncols, aligns, 1);
-                ln += 2;
-                for (i32 r = 0; ln < total_lines && r < NOTE_EXP_TBL_MAX_ROWS && !w.oom; ++r, ++ln) {
-                    i64 rlen = doc_read_line(doc, ln, lbuf, NOTE_LINE_READ_CAP, 0, 0);
-                    i32 nc = note_exp_split_tbl(str_make(lbuf, (isize)rlen), cells);
-                    if (nc == 0) {
-                        ln--;
-                        break;
-                    }
-                    pdf_draw_tbl_row(&w, cells, nc, ncols, aligns, 0);
-                }
-                if (ln >= total_lines) ln = total_lines - 1;
-                w.cur_y -= PDF_PARA_GAP;
-                pending_align = NOTE_EXP_AL_LEFT;
-                prev_blank = 0;
-                continue;
+        } else if (blk.kind == PROSE_TABLE) {
+            Str cells[PROSE_TBL_MAX_COLS];
+            i32 nh = note_prose_tbl_row(&it, blk.start_line, cells);
+            if (w.page_has_content) w.cur_y -= PDF_PARA_GAP;
+            pdf_draw_tbl_row(&w, cells, nh, blk.tbl_cols, blk.tbl_aligns, 1);
+            for (i64 r = blk.tbl_body_start; r < blk.end_line && !w.oom; ++r) {
+                i32 nc = note_prose_tbl_row(&it, r, cells);
+                pdf_draw_tbl_row(&w, cells, nc, blk.tbl_cols, blk.tbl_aligns, 0);
             }
-        }
-
-        if (trimmed.data[0] == '>') {
-            Str qt = str_slice(trimmed, 1, trimmed.len);
-            if (qt.len > 0 && qt.data[0] == ' ') qt = str_slice(qt, 1, qt.len);
-            pdf_emit_wrapped(&w, qt, PDF_QUOTE_INDENT, w.content_w - PDF_QUOTE_INDENT,
-                             PDF_BODY_SZ, PDF_BODY_LH, 0, 1, PDF_FL_MUTED, pending_align, 1);
-            pending_align = NOTE_EXP_AL_LEFT;
-            prev_blank = 0;
-            continue;
-        }
-
-        if ((trimmed.data[0] == '-' || trimmed.data[0] == '*' || trimmed.data[0] == '+') &&
-            trimmed.len >= 2 && trimmed.data[1] == ' ') {
-            Str body = str_slice(trimmed, 2, trimmed.len);
-            b32 checked = 0;
-            Str chk_txt = STR_EMPTY;
-            b32 is_chk = note_exp_is_checkbox(body, &checked, &chk_txt);
+            w.cur_y -= PDF_PARA_GAP;
+        } else if (blk.kind == PROSE_QUOTE) {
+            pdf_emit_wrapped(&w, blk.text, PDF_QUOTE_INDENT, w.content_w - PDF_QUOTE_INDENT,
+                             PDF_BODY_SZ, PDF_BODY_LH, 0, 1, PDF_FL_MUTED, blk.align, 1);
+        } else if (blk.kind == PROSE_LIST_ITEM) {
             pdf_ensure_space(&w, PDF_BODY_LH);
             NoteExpBuf *pg = pdf_cur_page(&w);
             if (pg) {
                 f32 mark_y = w.cur_y - PDF_BODY_LH + (PDF_BODY_LH - PDF_BODY_SZ) * 0.5f;
-                if (is_chk) {
-                    pdf_draw_checkbox_glyph(pg, w.margin_l + PDF_CHK_BOX_OFF_X, mark_y, checked);
-                    body = chk_txt;
+                if (blk.list_ordered) {
+                    char pfx[PDF_NUM_PREFIX_CAP];
+                    cstr_copy(pfx, (isize)sizeof(pfx), blk.list_marker);
+                    note_exp_buf_fmt(pg, "0.22 0.24 0.28 rg BT /F1 %.2f Tf %.2f %.2f Td (%s) Tj ET\n",
+                                     (f64)PDF_BODY_SZ, (f64)(w.margin_l + PDF_UNDER_DY), (f64)mark_y, pfx);
+                } else if (blk.is_checkbox) {
+                    pdf_draw_checkbox_glyph(pg, w.margin_l + PDF_CHK_BOX_OFF_X, mark_y, blk.checked);
                 } else {
                     note_exp_buf_fmt(pg, "0.10 0.11 0.13 rg BT /F1 %.2f Tf %.2f %.2f Td (\\225) Tj ET\n",
                                      (f64)PDF_BODY_SZ, (f64)(w.margin_l + PDF_CHK_BOX_OFF_X), (f64)mark_y);
                 }
             }
-            pdf_emit_wrapped(&w, body, PDF_LIST_INDENT, w.content_w - PDF_LIST_INDENT,
-                             PDF_BODY_SZ, PDF_BODY_LH, 0, 0, 0, NOTE_EXP_AL_LEFT, 0);
-            pending_align = NOTE_EXP_AL_LEFT;
-            prev_blank = 0;
-            continue;
+            f32 ind = blk.list_ordered ? PDF_LIST_NUM_IND : PDF_LIST_INDENT;
+            pdf_emit_wrapped(&w, blk.text, ind, w.content_w - ind,
+                             PDF_BODY_SZ, PDF_BODY_LH, 0, 0, 0, PROSE_ALIGN_LEFT, 0);
+        } else {
+            pdf_emit_wrapped(&w, blk.text, 0.0f, w.content_w, PDF_BODY_SZ, PDF_BODY_LH,
+                             0, 0, 0, blk.align, 0);
         }
-
-        isize dp = 0;
-        if (note_exp_is_num_list(trimmed, &dp)) {
-            char pfx[PDF_NUM_PREFIX_CAP];
-            cstr_copy(pfx, (isize)sizeof(pfx), str_slice(trimmed, 0, dp + 1));
-            pdf_ensure_space(&w, PDF_BODY_LH);
-            NoteExpBuf *pg = pdf_cur_page(&w);
-            if (pg) {
-                f32 mark_y = w.cur_y - PDF_BODY_LH + (PDF_BODY_LH - PDF_BODY_SZ) * 0.5f;
-                note_exp_buf_fmt(pg, "0.22 0.24 0.28 rg BT /F1 %.2f Tf %.2f %.2f Td (%s) Tj ET\n",
-                                 (f64)PDF_BODY_SZ, (f64)(w.margin_l + PDF_UNDER_DY), (f64)mark_y, pfx);
-            }
-            pdf_emit_wrapped(&w, str_slice(trimmed, dp + 2, trimmed.len),
-                             PDF_LIST_NUM_IND, w.content_w - PDF_LIST_NUM_IND,
-                             PDF_BODY_SZ, PDF_BODY_LH, 0, 0, 0, NOTE_EXP_AL_LEFT, 0);
-            pending_align = NOTE_EXP_AL_LEFT;
-            prev_blank = 0;
-            continue;
-        }
-
-        pdf_emit_wrapped(&w, line, 0.0f, w.content_w, PDF_BODY_SZ, PDF_BODY_LH,
-                         0, 0, 0, pending_align, 0);
-        pending_align = NOTE_EXP_AL_LEFT;
         prev_blank = 0;
     }
 
     b32 ok = pdf_assemble(&w, out_bytes, out_len);
     for (i32 p = 0; p < w.page_count; ++p) note_exp_buf_free(&w.pages[p]);
     os_mem_free(w.pages);
-    os_mem_free(lbuf);
-    os_mem_free(nbuf);
+    scratch_end(scratch);
     return ok;
 }
 

@@ -7,6 +7,7 @@
  */
 
 #include "base/base_os.h"
+#include "base/base_inflate.h"
 
 enum {
     PNG_SIG_BYTES       = 8,
@@ -23,13 +24,10 @@ enum {
     PNG_COLOR_TYPE_RGB  = 2,
     PNG_ZLIB_CMF        = 0x78u,
     PNG_ZLIB_FLG        = 0x01u,
-    PNG_CRC_POLY        = 0xEDB88320u,
-    PNG_CRC_INIT        = 0xFFFFFFFFu,
     PNG_ADLER_MOD       = 65521u,
     PNG_SHIFT_24        = 24,
     PNG_SHIFT_16        = 16,
     PNG_SHIFT_8         = 8,
-    PNG_CRC_BITS        = 8,
     PNG_U16_MASK        = 0xFFFFu,
     PNG_BE_BYTE3        = 3,
     PNG_IHDR_H_OFF      = 4,
@@ -55,14 +53,7 @@ static inline void png_adler_step(u32 *a1, u32 *a2, u32 b) {
 }
 
 static inline u32 png_crc32_update(u32 crc, const u8 *data, usize len) {
-    for (usize i = 0; i < len; ++i) {
-        crc ^= (u32)data[i];
-        for (i32 b = 0; b < PNG_CRC_BITS; ++b) {
-            u32 mask = (u32)(-(i32)(crc & 1u));
-            crc = (crc >> 1) ^ (PNG_CRC_POLY & mask);
-        }
-    }
-    return crc;
+    return base_crc32_update(crc, data, len);
 }
 
 static inline usize png_write_chunk(u8 *dst, const char tag[PNG_TAG_LEN], const u8 *data, usize data_len) {
@@ -73,7 +64,7 @@ static inline usize png_write_chunk(u8 *dst, const char tag[PNG_TAG_LEN], const 
     if (data_len > 0 && data) {
         mem_copy(dst + PNG_SIG_BYTES, data, data_len);
     }
-    u32 crc = png_crc32_update(PNG_CRC_INIT, dst + PNG_LEN_BYTES, (usize)PNG_TAG_LEN + data_len) ^ PNG_CRC_INIT;
+    u32 crc = base_crc32(dst + PNG_LEN_BYTES, (usize)PNG_TAG_LEN + data_len);
     png_put_be32(dst + PNG_SIG_BYTES + data_len, crc);
     return (usize)PNG_CHUNK_OVERHEAD + data_len;
 }

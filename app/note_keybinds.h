@@ -172,6 +172,35 @@ static const NoteCmdNameEntry kNoteCmdNames[] = {
     { CMD_REFLOW_PARAGRAPH,        "reflow_paragraph" },
     { CMD_REVERSE_LINES,           "reverse_lines" },
     { CMD_NUMBER_LINES,            "number_lines" },
+
+    /* Split View & Google Docs UX */
+    { CMD_SPLIT_TOGGLE,            "split_toggle" },
+    { CMD_SPLIT_SAME_FILE,         "split_same_file" },
+    { CMD_SPLIT_SWITCH_PANE,       "split_switch_pane" },
+    { CMD_SPLIT_CLOSE,             "split_close" },
+    { CMD_CLEAR_FORMATTING,        "clear_formatting" },
+    { CMD_PAINT_FORMAT_COPY,       "paint_format_copy" },
+    { CMD_PAINT_FORMAT_APPLY,      "paint_format_apply" },
+    { CMD_PASTE_PLAIN,             "paste_plain" },
+    { CMD_INSERT_LINK,             "insert_link" },
+    { CMD_ADD_COMMENT,             "add_comment" },
+    { CMD_VERSION_HISTORY,         "version_history" },
+    { CMD_TOGGLE_WORD_COUNT,       "toggle_word_count" },
+
+    /* Table Column Header Tools */
+    { CMD_TBL_COL_FMT_AUTO,        "tbl_col_fmt_auto" },
+    { CMD_TBL_COL_FMT_TEXT,        "tbl_col_fmt_text" },
+    { CMD_TBL_COL_FMT_NUM,         "tbl_col_fmt_num" },
+    { CMD_TBL_COL_FMT_CURRENCY,    "tbl_col_fmt_currency" },
+    { CMD_TBL_COL_FMT_PCT,         "tbl_col_fmt_pct" },
+    { CMD_TBL_COL_FMT_DATE,        "tbl_col_fmt_date" },
+    { CMD_TBL_COL_ALIGN_LEFT,      "tbl_col_align_left" },
+    { CMD_TBL_COL_ALIGN_CENTER,    "tbl_col_align_center" },
+    { CMD_TBL_COL_ALIGN_RIGHT,     "tbl_col_align_right" },
+    { CMD_TBL_COL_TRIM,            "tbl_col_trim" },
+    { CMD_TBL_COL_FILL_DOWN,       "tbl_col_fill_down" },
+    { CMD_TBL_COL_DEDUPE,          "tbl_col_dedupe" },
+    { CMD_TBL_COL_DROP_EMPTY,      "tbl_col_drop_empty" },
 };
 
 static const NoteKeyNameEntry kNoteKeyNames[] = {

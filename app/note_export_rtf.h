@@ -7,9 +7,10 @@
 /*
  * app/note_export_rtf.h — Pure-C11 RTF 1.5 Writer & Stack-Based RTF-to-Markdown Importer.
  *
- * Writer emits valid RTF 1.5 (\rtf1\ansi\ansicpg1252\deff0) with font/color tables,
- * twip page geometry, headings, bold/italic/underline/strike/highlight/code, alignments,
- * lists, checkboxes, blockquotes, fenced code blocks, GFM tables, page breaks, and \uN?.
+ * Writer consumes app/note_prose_ir.h (NoteProseIter + NoteProseInlineIter) to emit
+ * valid RTF 1.5 (\rtf1\ansi\ansicpg1252\deff0) with font/color tables, twip page geometry,
+ * headings, inline styles, alignments, lists, checkboxes, quotes, code fences, tables,
+ * page breaks, and \uN?.
  * Importer uses an iterative stack (depth <= 32, zero recursion) skipping metadata
  * destinations and reconstructing headings, inline styles, alignments, page breaks, and UTF-8.
  * Zero libc/POSIX headers, Win64 -Wstack-usage=4096 safe.
@@ -36,7 +37,7 @@ enum {
     RTF_ST_STRIKE = 1u << 3,
 };
 
-static const i32 kRtfHeadHalfPt[NOTE_EXP_MAX_HEAD_LVL] = { 44, 36, 30, 26, 24, 22 };
+static const i32 kRtfHeadHalfPt[PROSE_MAX_HEAD_LVL] = { 44, 36, 30, 26, 24, 22 };
 
 static const u16 kRtfWin1252[RTF_WIN1252_COUNT] = {
     0x20AC, 0x0081, 0x201A, 0x0192, 0x201E, 0x2026, 0x2020, 0x2021,
@@ -82,109 +83,48 @@ static void rtf_emit_text(NoteExpBuf *b, Str s) {
     }
 }
 
+static void rtf_emit_img_placeholder(NoteExpBuf *b, Str alt) {
+    note_exp_buf_cstr(b, "{\\i\\cf2 [Image: ");
+    rtf_emit_text(b, alt);
+    note_exp_buf_cstr(b, "]}");
+}
+
 static void rtf_emit_inline(NoteExpBuf *b, Str line) {
-    isize i = 0;
-    while (i < line.len) {
-        u8 c = line.data[i];
-        if (c == '\\' && i + 1 < line.len) {
-            rtf_emit_text(b, str_slice(line, i + 1, i + 2));
-            i += 2;
+    NoteProseInlineIter it;
+    note_prose_inline_init(&it, line);
+    NoteProseRun run;
+    while (note_prose_inline_next(&it, &run)) {
+        if (run.kind == RUN_IMAGE) {
+            rtf_emit_img_placeholder(b, run.text);
             continue;
         }
-        if (c == '`') {
-            isize cl = note_exp_find_delim(line, i + 1, STR("`"));
-            if (cl > i) {
-                note_exp_buf_cstr(b, "{\\f1\\chshdng0\\chcbpat3 ");
-                rtf_emit_text(b, str_slice(line, i + 1, cl));
-                note_exp_buf_char(b, '}');
-                i = cl + 1;
-                continue;
-            }
+        if (run.flags == 0u) {
+            rtf_emit_text(b, run.text);
+            continue;
         }
-        if (c == '<' && str_starts_with_nocase(str_slice(line, i, line.len), STR("<u>"))) {
-            isize cl = str_find_nocase_from(line, STR("</u>"), i + NOTE_EXP_U_TAG_LEN);
-            if (cl > i) {
-                note_exp_buf_cstr(b, "{\\ul ");
-                rtf_emit_inline(b, str_slice(line, i + NOTE_EXP_U_TAG_LEN, cl));
-                note_exp_buf_char(b, '}');
-                i = cl + NOTE_EXP_U_CLOSE_LEN;
-                continue;
-            }
-        }
-        if ((c == '*' || c == '_') && i + 2 < line.len &&
-            line.data[i + 1] == c && line.data[i + 2] == c) {
-            Str d = str_slice(line, i, i + NOTE_EXP_HR_MIN_MARKS);
-            isize cl = note_exp_find_delim(line, i + NOTE_EXP_HR_MIN_MARKS, d);
-            if (cl > i + NOTE_EXP_HR_MIN_MARKS) {
-                note_exp_buf_cstr(b, "{\\b\\i ");
-                rtf_emit_inline(b, str_slice(line, i + NOTE_EXP_HR_MIN_MARKS, cl));
-                note_exp_buf_char(b, '}');
-                i = cl + NOTE_EXP_HR_MIN_MARKS;
-                continue;
-            }
-        }
-        if ((c == '*' || c == '_' || c == '~' || c == '=') &&
-            i + 1 < line.len && line.data[i + 1] == c) {
-            Str d = str_slice(line, i, i + 2);
-            isize cl = note_exp_find_delim(line, i + 2, d);
-            if (cl > i + 2) {
-                const char *open = (c == '~') ? "{\\strike " : ((c == '=') ? "{\\highlight4 " : "{\\b ");
-                note_exp_buf_cstr(b, open);
-                rtf_emit_inline(b, str_slice(line, i + 2, cl));
-                note_exp_buf_char(b, '}');
-                i = cl + 2;
-                continue;
-            }
-        }
-        if ((c == '*' || c == '_') && i + 1 < line.len && line.data[i + 1] != ' ') {
-            isize cl = note_exp_find_delim(line, i + 1, str_slice(line, i, i + 1));
-            if (cl > i + 1) {
-                note_exp_buf_cstr(b, "{\\i ");
-                rtf_emit_inline(b, str_slice(line, i + 1, cl));
-                note_exp_buf_char(b, '}');
-                i = cl + 1;
-                continue;
-            }
-        }
-        if (c == '!' && i + 1 < line.len && line.data[i + 1] == '[') {
-            isize rb = note_exp_find_delim(line, i + 2, STR("]("));
-            isize rp = (rb > i + 1) ? note_exp_find_delim(line, rb + 2, STR(")")) : IDX_NONE;
-            if (rp > rb + 1) {
-                note_exp_buf_cstr(b, "{\\i\\cf2 [Image: ");
-                rtf_emit_text(b, str_slice(line, i + 2, rb));
-                note_exp_buf_cstr(b, "]}");
-                i = rp + 1;
-                continue;
-            }
-        }
-        if (c == '[') {
-            isize rb = note_exp_find_delim(line, i + 1, STR("]("));
-            isize rp = (rb > i) ? note_exp_find_delim(line, rb + 2, STR(")")) : IDX_NONE;
-            if (rp > rb + 1) {
-                note_exp_buf_cstr(b, "{\\cf5\\ul ");
-                rtf_emit_inline(b, str_slice(line, i + 1, rb));
-                note_exp_buf_char(b, '}');
-                i = rp + 1;
-                continue;
-            }
-        }
-        const u8 *p = line.data + i;
-        (void)utf8_next(&p, line.data + line.len);
-        isize step = (isize)(p - (line.data + i));
-        rtf_emit_text(b, str_slice(line, i, i + step));
-        i += step;
+        note_exp_buf_char(b, '{');
+        if (run.flags & PROSE_ST_CODE) note_exp_buf_cstr(b, "\\f1\\chshdng0\\chcbpat3");
+        if (run.flags & PROSE_ST_LINK) note_exp_buf_cstr(b, "\\cf5\\ul");
+        if (run.flags & PROSE_ST_BOLD) note_exp_buf_cstr(b, "\\b");
+        if (run.flags & PROSE_ST_ITALIC) note_exp_buf_cstr(b, "\\i");
+        if ((run.flags & PROSE_ST_UNDER) && !(run.flags & PROSE_ST_LINK)) note_exp_buf_cstr(b, "\\ul");
+        if (run.flags & PROSE_ST_STRIKE) note_exp_buf_cstr(b, "\\strike");
+        if (run.flags & PROSE_ST_HIGHLIGHT) note_exp_buf_cstr(b, "\\highlight4");
+        note_exp_buf_char(b, ' ');
+        rtf_emit_text(b, run.text);
+        note_exp_buf_char(b, '}');
     }
 }
 
-static const char *rtf_align_cmd(i32 al) {
-    if (al == NOTE_EXP_AL_CENTER) return "\\qc";
-    if (al == NOTE_EXP_AL_RIGHT) return "\\qr";
-    if (al == NOTE_EXP_AL_JUSTIFY) return "\\qj";
+static const char *rtf_align_cmd(NoteProseAlign al) {
+    if (al == PROSE_ALIGN_CENTER) return "\\qc";
+    if (al == PROSE_ALIGN_RIGHT) return "\\qr";
+    if (al == PROSE_ALIGN_JUSTIFY) return "\\qj";
     return "\\ql";
 }
 
-static void rtf_emit_tbl_row(NoteExpBuf *b, Str cells[NOTE_EXP_TBL_MAX_COLS], i32 nc, i32 ncols,
-                             const i32 aligns[NOTE_EXP_TBL_MAX_COLS], i32 content_tw, b32 is_hdr) {
+static void rtf_emit_tbl_row(NoteExpBuf *b, Str cells[PROSE_TBL_MAX_COLS], i32 nc, i32 ncols,
+                             const NoteProseAlign aligns[PROSE_TBL_MAX_COLS], i32 content_tw, b32 is_hdr) {
     i32 col_tw = content_tw / ncols;
     note_exp_buf_cstr(b, "\\trowd\\trgaph108");
     for (i32 c = 0; c < ncols; ++c) {
@@ -212,13 +152,7 @@ static b32 note_export_write_rtf(const NoteDoc *doc, b32 paper_a4,
     *out_bytes = 0;
     *out_len = 0;
 
-    u8 *lbuf = (u8 *)os_mem_alloc((usize)NOTE_LINE_READ_CAP);
-    u8 *nbuf = (u8 *)os_mem_alloc((usize)NOTE_LINE_READ_CAP);
-    if (!lbuf || !nbuf) {
-        os_mem_free(lbuf);
-        os_mem_free(nbuf);
-        return 0;
-    }
+    ArenaTemp scratch = scratch_begin(0, 0);
 
     i32 pw = paper_a4 ? RTF_A4_W_TW : RTF_LETTER_W_TW;
     i32 ph = paper_a4 ? RTF_A4_H_TW : RTF_LETTER_H_TW;
@@ -241,143 +175,70 @@ static b32 note_export_write_rtf(const NoteDoc *doc, b32 paper_a4,
     note_exp_buf_fmt(&out, "\\paperw%d\\paperh%d\\margl%d\\margr%d\\margt%d\\margb%d\\viewkind4\\uc1\n",
                      pw, ph, ml, mr, RTF_TWIPS_PER_IN, RTF_TWIPS_PER_IN);
 
-    i64 total_lines = doc_total_lines(doc);
-    b32 in_fence = 0;
-    u8 fence_ch = 0;
-    i32 pending_al = NOTE_EXP_AL_LEFT;
+    NoteProseIter it;
+    note_prose_iter_begin(&it, scratch.arena, doc);
+    NoteProseBlock blk;
 
-    for (i64 ln = 0; ln < total_lines && !out.oom; ++ln) {
-        i64 llen = doc_read_line(doc, ln, lbuf, NOTE_LINE_READ_CAP, 0, 0);
-        Str line = str_make(lbuf, (isize)llen);
-
-        if (in_fence) {
-            u8 cch = 0;
-            if (note_exp_is_fence(line, &cch, 0) && cch == fence_ch) {
-                in_fence = 0;
-            } else {
+    while (!out.oom && note_prose_iter_next(&it, &blk)) {
+        if (blk.kind == PROSE_BLANK) {
+            note_exp_buf_cstr(&out, "\\pard\\sa80\\par\n");
+        } else if (blk.kind == PROSE_PAGEBREAK) {
+            note_exp_buf_cstr(&out, "\\page\\par\n");
+        } else if (blk.kind == PROSE_HR) {
+            note_exp_buf_cstr(&out, "\\pard\\brdrb\\brdrs\\brdrw10\\brsp20\\sa120 \\par\n");
+        } else if (blk.kind == PROSE_CODE_FENCE) {
+            for (i64 cl = blk.start_line; cl < blk.end_line && !out.oom; ++cl) {
                 note_exp_buf_cstr(&out, "\\pard\\li360\\ri360\\cbpat3\\f1\\fs19\\cf1 ");
-                rtf_emit_text(&out, line);
+                rtf_emit_text(&out, note_prose_read_line(&it, cl));
                 note_exp_buf_cstr(&out, "\\par\n");
             }
-            continue;
-        }
-        if (note_exp_is_pagebreak(line)) {
-            note_exp_buf_cstr(&out, "\\page\\par\n");
-            pending_al = NOTE_EXP_AL_LEFT;
-            continue;
-        }
-        Str after_al = STR_EMPTY;
-        i32 pal = NOTE_EXP_AL_LEFT;
-        if (note_exp_parse_align(line, &pal, &after_al)) {
-            pending_al = pal;
-            if (after_al.len == 0) continue;
-            line = after_al;
-        }
-        Str trimmed = str_trim(line);
-        if (trimmed.len == 0) {
-            note_exp_buf_cstr(&out, "\\pard\\sa80\\par\n");
-            continue;
-        }
-        if (note_exp_is_fence(line, &fence_ch, 0)) {
-            in_fence = 1;
-            continue;
-        }
-        if (note_exp_is_hr(line)) {
-            note_exp_buf_cstr(&out, "\\pard\\brdrb\\brdrs\\brdrw10\\brsp20\\sa120 \\par\n");
-            continue;
-        }
-
-        Str htxt = STR_EMPTY;
-        i32 hlvl = note_exp_heading_level(line, &htxt);
-        if (hlvl > 0) {
+        } else if (blk.kind == PROSE_HEADING) {
             note_exp_buf_fmt(&out, "\\pard%s\\sb200\\sa100\\keepn\\f0\\cf1\\b\\fs%d ",
-                             rtf_align_cmd(pending_al), kRtfHeadHalfPt[hlvl - 1]);
-            rtf_emit_inline(&out, htxt);
+                             rtf_align_cmd(blk.align), kRtfHeadHalfPt[blk.heading_level - 1]);
+            rtf_emit_inline(&out, blk.text);
             note_exp_buf_cstr(&out, "\\b0\\fs22\\par\n");
-            pending_al = NOTE_EXP_AL_LEFT;
-            continue;
-        }
-
-        if (ln + 1 < total_lines && str_find(line, STR("|")) >= 0) {
-            i64 nlen = doc_read_line(doc, ln + 1, nbuf, NOTE_LINE_READ_CAP, 0, 0);
-            i32 ncols = 0;
-            i32 aligns[NOTE_EXP_TBL_MAX_COLS];
-            mem_zero(aligns, sizeof(aligns));
-            if (note_exp_is_tbl_sep(str_make(nbuf, (isize)nlen), &ncols, aligns)) {
-                Str cells[NOTE_EXP_TBL_MAX_COLS];
-                i32 nh = note_exp_split_tbl(line, cells);
-                rtf_emit_tbl_row(&out, cells, nh, ncols, aligns, content_tw, 1);
-                ln += 2;
-                for (i32 r = 0; ln < total_lines && r < NOTE_EXP_TBL_MAX_ROWS && !out.oom; ++r, ++ln) {
-                    i64 rlen = doc_read_line(doc, ln, lbuf, NOTE_LINE_READ_CAP, 0, 0);
-                    i32 nc = note_exp_split_tbl(str_make(lbuf, (isize)rlen), cells);
-                    if (nc == 0) {
-                        ln--;
-                        break;
-                    }
-                    rtf_emit_tbl_row(&out, cells, nc, ncols, aligns, content_tw, 0);
-                }
-                if (ln >= total_lines) ln = total_lines - 1;
-                pending_al = NOTE_EXP_AL_LEFT;
-                continue;
+        } else if (blk.kind == PROSE_TABLE) {
+            Str cells[PROSE_TBL_MAX_COLS];
+            i32 nh = note_prose_tbl_row(&it, blk.start_line, cells);
+            rtf_emit_tbl_row(&out, cells, nh, blk.tbl_cols, blk.tbl_aligns, content_tw, 1);
+            for (i64 r = blk.tbl_body_start; r < blk.end_line && !out.oom; ++r) {
+                i32 nc = note_prose_tbl_row(&it, r, cells);
+                rtf_emit_tbl_row(&out, cells, nc, blk.tbl_cols, blk.tbl_aligns, content_tw, 0);
             }
-        }
-
-        if (trimmed.data[0] == '>') {
-            Str qt = str_slice(trimmed, 1, trimmed.len);
-            if (qt.len > 0 && qt.data[0] == ' ') qt = str_slice(qt, 1, qt.len);
+        } else if (blk.kind == PROSE_IMAGE) {
+            note_exp_buf_fmt(&out, "\\pard%s\\sa100\\f0\\fs22\\cf1 ", rtf_align_cmd(blk.align));
+            rtf_emit_img_placeholder(&out, blk.img_alt);
+            note_exp_buf_cstr(&out, "\\par\n");
+        } else if (blk.kind == PROSE_QUOTE) {
             note_exp_buf_fmt(&out, "\\pard%s\\li540\\brdrl\\brdrs\\brdrw20\\brsp120\\sa80\\f0\\fs22\\cf2\\i ",
-                             rtf_align_cmd(pending_al));
-            rtf_emit_inline(&out, qt);
+                             rtf_align_cmd(blk.align));
+            rtf_emit_inline(&out, blk.text);
             note_exp_buf_cstr(&out, "\\i0\\cf1\\par\n");
-            pending_al = NOTE_EXP_AL_LEFT;
-            continue;
-        }
-
-        if ((trimmed.data[0] == '-' || trimmed.data[0] == '*' || trimmed.data[0] == '+') &&
-            trimmed.len >= 2 && trimmed.data[1] == ' ') {
-            Str body = str_slice(trimmed, 2, trimmed.len);
-            b32 checked = 0;
-            Str chk_txt = STR_EMPTY;
-            note_exp_buf_cstr(&out, "\\pard\\li360\\fi-240\\sa60\\f0\\fs22\\cf1 ");
-            if (note_exp_is_checkbox(body, &checked, &chk_txt)) {
-                note_exp_buf_cstr(&out, checked ? "\\u9745? " : "\\u9744? ");
-                body = chk_txt;
+        } else if (blk.kind == PROSE_LIST_ITEM) {
+            if (blk.list_ordered) {
+                note_exp_buf_cstr(&out, "\\pard\\li420\\fi-300\\sa60\\f0\\fs22\\cf1 ");
+                rtf_emit_text(&out, blk.list_marker);
+                note_exp_buf_char(&out, ' ');
             } else {
-                note_exp_buf_cstr(&out, "\\u8226? ");
+                note_exp_buf_cstr(&out, "\\pard\\li360\\fi-240\\sa60\\f0\\fs22\\cf1 ");
+                if (blk.is_checkbox) {
+                    note_exp_buf_cstr(&out, blk.checked ? "\\u9745? " : "\\u9744? ");
+                } else {
+                    note_exp_buf_cstr(&out, "\\u8226? ");
+                }
             }
-            rtf_emit_inline(&out, body);
+            rtf_emit_inline(&out, blk.text);
             note_exp_buf_cstr(&out, "\\par\n");
-            pending_al = NOTE_EXP_AL_LEFT;
-            continue;
-        }
-
-        isize dp = 0;
-        if (note_exp_is_num_list(trimmed, &dp)) {
-            note_exp_buf_cstr(&out, "\\pard\\li420\\fi-300\\sa60\\f0\\fs22\\cf1 ");
-            rtf_emit_text(&out, str_slice(trimmed, 0, dp + 2));
-            rtf_emit_inline(&out, str_slice(trimmed, dp + 2, trimmed.len));
+        } else {
+            note_exp_buf_fmt(&out, "\\pard%s\\sa100\\f0\\fs22\\cf1 ", rtf_align_cmd(blk.align));
+            rtf_emit_inline(&out, blk.text);
             note_exp_buf_cstr(&out, "\\par\n");
-            pending_al = NOTE_EXP_AL_LEFT;
-            continue;
         }
-
-        note_exp_buf_fmt(&out, "\\pard%s\\sa100\\f0\\fs22\\cf1 ", rtf_align_cmd(pending_al));
-        rtf_emit_inline(&out, line);
-        note_exp_buf_cstr(&out, "\\par\n");
-        pending_al = NOTE_EXP_AL_LEFT;
     }
 
     note_exp_buf_cstr(&out, "}\n");
-    os_mem_free(lbuf);
-    os_mem_free(nbuf);
-    if (out.oom) {
-        note_exp_buf_free(&out);
-        return 0;
-    }
-    *out_bytes = out.data;
-    *out_len = out.len;
-    return 1;
+    scratch_end(scratch);
+    return note_exp_buf_finish(&out, out_bytes, out_len);
 }
 
 /* ---- Stack-Based RTF-to-Markdown Importer (Zero Recursion) ---- */
@@ -466,9 +327,9 @@ static void rtf_para_emit_cp(RtfPara *p, const RtfState *st, u32 cp) {
 static void rtf_para_flush(NoteExpBuf *md, RtfPara *p, b32 emit_nl) {
     rtf_para_close_styles(p, 0);
     if (p->has_nonws) {
-        if (p->align == NOTE_EXP_AL_CENTER) note_exp_buf_cstr(md, "<!-- align:center -->");
-        else if (p->align == NOTE_EXP_AL_RIGHT) note_exp_buf_cstr(md, "<!-- align:right -->");
-        else if (p->align == NOTE_EXP_AL_JUSTIFY) note_exp_buf_cstr(md, "<!-- align:justify -->");
+        if (p->align == PROSE_ALIGN_CENTER) note_exp_buf_cstr(md, "<!-- align:center -->");
+        else if (p->align == PROSE_ALIGN_RIGHT) note_exp_buf_cstr(md, "<!-- align:right -->");
+        else if (p->align == PROSE_ALIGN_JUSTIFY) note_exp_buf_cstr(md, "<!-- align:justify -->");
 
         if (p->all_bold && p->max_fs >= RTF_FS_H1_MIN) {
             note_exp_buf_cstr(md, "# ");
@@ -484,7 +345,7 @@ static void rtf_para_flush(NoteExpBuf *md, RtfPara *p, b32 emit_nl) {
     p->plain.len = 0;
     p->styled.len = 0;
     p->open_styles = 0;
-    p->align = NOTE_EXP_AL_LEFT;
+    p->align = PROSE_ALIGN_LEFT;
     p->has_nonws = 0;
     p->all_bold = 1;
     p->max_fs = 0;
@@ -618,7 +479,7 @@ b32 note_rtf_to_markdown(Arena *a, Str rtf_bytes, Str *out_md) {
                 if (para.has_nonws) rtf_para_flush(&md, &para, 1);
                 note_exp_buf_cstr(&md, "<!-- pagebreak -->\n");
             } else if (str_eq(ws, STR("pard"))) {
-                st->align = NOTE_EXP_AL_LEFT;
+                st->align = PROSE_ALIGN_LEFT;
             } else if (str_eq(ws, STR("plain"))) {
                 st->styles = 0;
                 st->fs = RTF_FS_DEFAULT;
@@ -642,9 +503,9 @@ b32 note_rtf_to_markdown(Arena *a, Str rtf_bytes, Str *out_md) {
                 st->uc = (i16)i32_min(param, RTF_STACK_MAX);
             } else if (str_eq(ws, STR("ql")) || str_eq(ws, STR("qc")) ||
                        str_eq(ws, STR("qr")) || str_eq(ws, STR("qj"))) {
-                u8 al = (ws.data[1] == 'c') ? NOTE_EXP_AL_CENTER
-                        : ((ws.data[1] == 'r') ? NOTE_EXP_AL_RIGHT
-                        : ((ws.data[1] == 'j') ? NOTE_EXP_AL_JUSTIFY : NOTE_EXP_AL_LEFT));
+                u8 al = (ws.data[1] == 'c') ? PROSE_ALIGN_CENTER
+                        : ((ws.data[1] == 'r') ? PROSE_ALIGN_RIGHT
+                        : ((ws.data[1] == 'j') ? PROSE_ALIGN_JUSTIFY : PROSE_ALIGN_LEFT));
                 st->align = al;
                 if (!para.has_nonws) para.align = al;
             } else if (str_eq(ws, STR("u")) && has_param) {

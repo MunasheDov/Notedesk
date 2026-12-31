@@ -93,18 +93,33 @@ static i32 vui_scen_csv_table_wysiwyg_and_sort(VuiSession *s, const char *name) 
     Rect er = app->anchors.editor_rect;
     i32 hdr_y = er.y + m.hdr_h / 2;
     i32 score_x = vui_tbl_col_cx(app, ts, &m, 1);
+    i32 score_sort_x = score_x + ts->col_widths[1] / 2 - 8;
 
-    /* Sort ascending then descending by Score */
+    /* Clicking header title selects column & opens privileged Column Action Strip */
     viols += vui_click(s, name, score_x, hdr_y, OS_MBTN_LEFT);
+    viols += vui_step_frame(s, name);
+    if (ts->col_selected != 1) viols++;
+    viols += vui_click_widget(s, name, STR("Sort ↑"));
     if (ts->sort_col != 1 || ts->sort_desc != 0) viols++;
     viols += vui_expect_line(&tab->doc, 1, STR("Charlie,9,Seattle"), name, "sort_asc_r1");
     viols += vui_expect_line(&tab->doc, 3, STR("Alice,100,\"New York, NY\""), name, "sort_asc_r3");
 
     s->now_sec += 0.6;
-    viols += vui_click(s, name, score_x, hdr_y, OS_MBTN_LEFT);
+    viols += vui_click_widget(s, name, STR("Sort ↓"));
     if (ts->sort_col != 1 || ts->sort_desc != 1) viols++;
     viols += vui_expect_line(&tab->doc, 1, STR("Alice,100,\"New York, NY\""), name, "sort_desc_r1");
     viols += vui_expect_line(&tab->doc, 3, STR("Charlie,9,Seattle"), name, "sort_desc_r3");
+
+    /* Dismiss column strip with Escape, then verify right-chevron sort click too */
+    vui_send_key(s, OS_KEY_ESCAPE, 0);
+    viols += vui_step_frame(s, name);
+    if (ts->col_selected != IDX_NONE) viols++;
+    s->now_sec += 0.6;
+    viols += vui_click(s, name, score_sort_x, hdr_y, OS_MBTN_LEFT);
+    if (ts->sort_col != 1 || ts->sort_desc != 0) viols++;
+    s->now_sec += 0.6;
+    viols += vui_click(s, name, score_sort_x, hdr_y, OS_MBTN_LEFT);
+    if (ts->sort_col != 1 || ts->sort_desc != 1) viols++;
 
     /* Click (row 2, col 2: "Austin"), F2 edit, append ", TX", Return */
     i32 cell_x = vui_tbl_col_cx(app, ts, &m, 2);

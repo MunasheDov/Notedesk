@@ -48,16 +48,40 @@ static b32 note_app_reload_tab_idx(NoteApp *app, i32 idx, b32 preserve_view) {
     void *saved_ctx = t->doc.on_edit_ctx;
 
     ArenaTemp scratch = scratch_begin(0, 0);
+    NoteTab *tmp = arena_new(scratch.arena, NoteTab);
     char *err = arena_push(scratch.arena, char, ERR_CAP);
-    b32 ok = doc_open_file(&t->doc, t->path, err, ERR_CAP);
-    t->doc.on_edit = saved_on_edit;
-    t->doc.on_swap = saved_on_swap;
-    t->doc.on_edit_ctx = saved_ctx;
+    doc_init(&tmp->doc);
+    cstr_copy_cstr(tmp->path, (isize)sizeof(tmp->path), t->path);
+    i32 prev_ovl = app->overlay_count;
+    b32 ok = note_codec_open_into_tab(app, tmp, t->path, err, ERR_CAP);
     if (!ok) {
+        note_asset_store_free(&tmp->assets);
+        note_sheet_book_free(&tmp->sheets);
+        doc_free(&tmp->doc);
         note_app_set_status_fmt(app, "Reload failed: %s", err[0] ? err : t->display_title);
         scratch_end(scratch);
         return 0;
     }
+    for (i32 oi = prev_ovl; app->overlays && oi < app->overlay_count; ++oi) {
+        if (app->overlays[oi].tab_idx < 0) app->overlays[oi].tab_idx = idx;
+    }
+
+    note_asset_store_free(&t->assets);
+    note_sheet_book_free(&t->sheets);
+    doc_free(&t->doc);
+    t->doc = tmp->doc;
+    t->codec_id = tmp->codec_id;
+    t->assets = tmp->assets;
+    t->sheets = tmp->sheets;
+    if (tmp->codec_id != CODEC_ID_RAW_TEXT) {
+        t->word_mode = tmp->word_mode;
+        t->md_wysiwyg = tmp->md_wysiwyg;
+        t->lang = tmp->lang;
+        t->lang_manual = tmp->lang_manual;
+    }
+    t->doc.on_edit = saved_on_edit;
+    t->doc.on_swap = saved_on_swap;
+    t->doc.on_edit_ctx = saved_ctx;
 
     if (preserve_view) {
         i64 clamped_cur = i64_clamp(0, saved_cursor, t->doc.total_bytes);
@@ -87,6 +111,7 @@ static b32 note_app_reload_tab_idx(NoteApp *app, i32 idx, b32 preserve_view) {
     t->disk_mtime_sec = os_fs_mtime_sec(t->path);
     t->disk_changed_warned = 0;
     note_app_refresh_tab_meta(app, t);
+    note_tab_sync_view_id(t);
     app->fast_paint.valid = 0;
     app->find_query_hash = 0;
     scratch_end(scratch);

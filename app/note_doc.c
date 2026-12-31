@@ -34,6 +34,14 @@ enum {
     DOC_MAX_LAZY_PIECES     = 2,
 };
 
+static i32 g_doc_lazy_budget = 0;
+static b32 g_doc_lazy_budget_active = 0;
+
+void doc_begin_frame_budget(i32 max_pieces) {
+    g_doc_lazy_budget = (max_pieces > 0) ? max_pieces : 0;
+    g_doc_lazy_budget_active = (max_pieces > 0) ? 1 : 0;
+}
+
 /* ---- Internal Piece-Table Helpers ---- */
 
 static inline NotePiece doc_make_piece(i64 off, i64 len, i64 lf_count, NotePieceSrc src, b32 lf_known) {
@@ -590,9 +598,13 @@ i64 doc_offset_from_line(const NoteDoc *d, i64 line_idx) {
             continue;
         }
         if (!d->pieces[i].lf_known) {
-            if (lazy_indexed >= DOC_MAX_LAZY_PIECES) return doc_off;
+            if (lazy_indexed >= DOC_MAX_LAZY_PIECES ||
+                (g_doc_lazy_budget_active && g_doc_lazy_budget <= 0)) {
+                return doc_off;
+            }
             doc_ensure_piece_indexed((NoteDoc *)d, i);
             lazy_indexed++;
+            if (g_doc_lazy_budget_active && g_doc_lazy_budget > 0) g_doc_lazy_budget--;
             plines = d->pieces[i].lf_count;
             if (rem > plines) {
                 rem -= plines;

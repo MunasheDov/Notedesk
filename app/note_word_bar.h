@@ -25,6 +25,9 @@ enum {
 
 static const f32 WBAR_BTN_PAD_DP = 14.0f;
 static const f32 WBAR_SEP_W_DP   = 7.0f;
+static const f64 WBAR_DBLCLK_SEC = 0.45;
+
+static f64 g_wbar_fmt_click_t = 0.0;
 
 typedef struct {
     const char    *label;
@@ -117,6 +120,74 @@ static void word_bar_draw_cmd_group(NoteUi *ui, Rect *row, i32 fpx,
     }
 }
 
+static void word_bar_draw_gdocs_group(NoteUi *ui, Rect *row, i32 fpx,
+                                      NoteTab *tab, b32 can_edit) {
+    NoteApp *app = ui->app;
+    if (word_bar_slot(ui, row, fpx, STR("Tx"),
+                      STR("Clear Formatting (Ctrl+\\)"), can_edit, 0) && can_edit) {
+        if (note_gdocs_clear_formatting(app, ui->now_sec)) {
+            app->focus = FOCUS_EDITOR;
+            *ui->f.needs_redraw = 1;
+        }
+    }
+
+    Str fmt_tip = app->paint_fmt_locked
+                      ? STR("Paint Format LOCKED (Ctrl+Alt+V to apply, click to stop)")
+                      : (app->paint_fmt_active
+                             ? STR("Paint Format Active (Ctrl+Alt+V to apply, double-click to lock)")
+                             : STR("Paint Format (Ctrl+Alt+C to copy, double-click to lock)"));
+    if (word_bar_slot(ui, row, fpx, STR("Fmt"), fmt_tip, can_edit, app->paint_fmt_active) && can_edit) {
+        f64 dt = ui->now_sec - g_wbar_fmt_click_t;
+        b32 is_dbl = (g_wbar_fmt_click_t > 0.0 && dt >= 0.0 && dt <= WBAR_DBLCLK_SEC) ? 1 : 0;
+        if (app->paint_fmt_active && !app->paint_fmt_locked && is_dbl) {
+            note_gdocs_paint_format_copy(app, 1);
+            g_wbar_fmt_click_t = 0.0;
+        } else if (app->paint_fmt_active && app->paint_fmt_locked) {
+            app->paint_fmt_active = 0;
+            app->paint_fmt_locked = 0;
+            app->fast_paint.valid = 0;
+            note_app_set_status(app, "Paint Format OFF");
+            g_wbar_fmt_click_t = ui->now_sec;
+        } else if (app->paint_fmt_active) {
+            if (tab && doc_sel_range(&tab->doc, 0, 0)) {
+                (void)note_gdocs_paint_format_apply(app, ui->now_sec);
+            } else {
+                app->paint_fmt_active = 0;
+                app->fast_paint.valid = 0;
+                note_app_set_status(app, "Paint Format OFF");
+            }
+            g_wbar_fmt_click_t = ui->now_sec;
+        } else {
+            note_gdocs_paint_format_copy(app, 0);
+            g_wbar_fmt_click_t = ui->now_sec;
+        }
+        *ui->f.needs_redraw = 1;
+    }
+
+    if (word_bar_slot(ui, row, fpx, STR("Link"),
+                      STR("Insert Link (Ctrl+K)"), can_edit, app->popover == POP_LINK) && can_edit) {
+        note_gdocs_open_link_popover(app);
+        app->anchors.clicked_chrome_toggle = 1;
+        *ui->f.needs_redraw = 1;
+    }
+
+    if (word_bar_slot(ui, row, fpx, STR("Note"),
+                      STR("Add Margin Comment (Ctrl+Alt+M)"),
+                      can_edit, app->popover == POP_COMMENT) && can_edit) {
+        note_gdocs_open_comment_popover(app);
+        app->anchors.clicked_chrome_toggle = 1;
+        *ui->f.needs_redraw = 1;
+    }
+
+    if (word_bar_slot(ui, row, fpx, STR("Hist"),
+                      STR("Local Version History"),
+                      can_edit, app->popover == POP_HISTORY) && can_edit) {
+        note_gdocs_open_history_popover(app);
+        app->anchors.clicked_chrome_toggle = 1;
+        *ui->f.needs_redraw = 1;
+    }
+}
+
 void note_word_draw_format_bar(NoteUi *ui, Rect bar_r) {
     if (!ui || !ui->app || bar_r.w <= 0 || bar_r.h <= 0) return;
     NoteApp *app = ui->app;
@@ -143,6 +214,10 @@ void note_word_draw_format_bar(NoteUi *ui, Rect bar_r) {
     /* Group 2: Inline Formatting */
     word_bar_draw_sep(c, th, &row, sep_w);
     word_bar_draw_cmd_group(ui, &row, f12, kWordBarInline, WBAR_INLINE_COUNT, can_edit, fmt_flags);
+
+    /* Group 3: Google Docs Quick Tools (Clear, Paint Format, Link, Comment, History) */
+    word_bar_draw_sep(c, th, &row, sep_w);
+    word_bar_draw_gdocs_group(ui, &row, f12, tab, can_edit);
 
     /* Group 3: Paragraph Alignment */
     word_bar_draw_sep(c, th, &row, sep_w);

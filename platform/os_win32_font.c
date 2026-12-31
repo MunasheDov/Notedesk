@@ -217,8 +217,13 @@ void os_font_init(const char *exe_dir) {
     scratch_end(scratch);
     g_font_family_utf8[0] = 0;
     g_mono_family_utf8[0] = 0;
+    g_code_family_utf8[0] = 0;
+    g_mono_family_w[0] = 0;
+    g_code_family_w[0] = 0;
     (void)os_font_set_family(g_loaded_arimo ? "Arimo" : "Arial");
-    (void)os_font_set_mono_family(g_loaded_jbmono ? "JetBrains Mono" : "Consolas");
+    const char *mdef = g_loaded_jbmono ? "JetBrains Mono" : "Consolas";
+    (void)os_font_set_mono_family(mdef);
+    (void)os_font_set_code_family(mdef);
 }
 
 static void win_style_release_dw(OS_FontStyle style) {
@@ -239,7 +244,6 @@ static void win_style_release_dw(OS_FontStyle style) {
     g_face_metrics[style].kern_count = 0;
     g_face_metrics[style].units_per_em = 0;
 }
-
 static void win_bucket_release_handles(WinFontBucket *b) {
     if (b->primary) {
         DeleteObject(b->primary);
@@ -256,14 +260,12 @@ static void win_bucket_release_handles(WinFontBucket *b) {
         b->cjk_fallback = 0;
     }
 }
-
 static void win_free_bucket(WinFontBucket *b) {
     if (!b) return;
     win_bucket_release_handles(b);
     os_font_atlas_free(&b->atlas);
     os_mem_free(b);
 }
-
 static void win_style_clear_buckets(OS_FontStyle style) {
     win_style_release_dw(style);
     for (i32 i = 0; i < WIN_FONT_PX_RANGE; ++i) {
@@ -280,54 +282,65 @@ static void win_reset_all_atlases(void) {
             WinFontBucket *b = g_font_table[s][i];
             if (!b) continue;
             os_font_atlas_reset(&b->atlas);
-            if (g_face_metrics[s].ready) {
-                os_font_atlas_apply_face_metrics(&b->atlas, &g_face_metrics[s], b->px);
-            }
+            if (g_face_metrics[s].ready) os_font_atlas_apply_face_metrics(&b->atlas, &g_face_metrics[s], b->px);
         }
     }
 }
-
 OS_FontRenderMode os_font_effective_render_mode(void) {
-    if (g_render_mode == OS_FONT_RENDER_AUTO) return g_screen_info.detected_mode;
-    return g_render_mode;
+    return (g_render_mode == OS_FONT_RENDER_AUTO) ? g_screen_info.detected_mode : g_render_mode;
 }
-
 void os_font_set_render_mode(OS_FontRenderMode mode) {
     if (mode >= OS_FONT_RENDER_COUNT) mode = OS_FONT_RENDER_AUTO;
     OS_FontRenderMode prev_eff = os_font_effective_render_mode();
     g_render_mode = mode;
     if (os_font_effective_render_mode() != prev_eff) win_reset_all_atlases();
 }
-
 OS_FontRenderMode os_font_get_render_mode(void) { return g_render_mode; }
 OS_ScreenFontInfo os_font_screen_info(void) { return g_screen_info; }
-
 void os_font_refresh_screen_info(void) {
     OS_FontRenderMode prev_eff = os_font_effective_render_mode();
     g_screen_info = win_detect_screen_info(g_dw_factory);
     if (os_font_effective_render_mode() != prev_eff) win_reset_all_atlases();
 }
-
 b32 os_font_set_family(const char *family_name) {
     const char *def_fam = g_loaded_arimo ? "Arimo" : "Arial";
     const char *target = (family_name && family_name[0]) ? family_name : def_fam;
-    if (g_font_family_utf8[0] &&
-        str_eq_nocase(str_from_cstr(g_font_family_utf8), str_from_cstr(target))) {
-        return 1;
-    }
+    if (g_font_family_utf8[0] && str_eq_nocase(str_from_cstr(g_font_family_utf8), str_from_cstr(target))) return 1;
     wchar_t wtmp[OS_FONT_NAME_CAP];
     mem_zero(wtmp, sizeof(wtmp));
     win32_utf8_to_wide(target, cstr_len(target), wtmp, OS_FONT_NAME_CAP);
     if (!wtmp[0]) return 0;
-
     wstr_copy(g_font_family_w, (isize)OS_FONT_NAME_CAP, wtmp);
     cstr_copy_cstr(g_font_family_utf8, (isize)sizeof(g_font_family_utf8), target);
-
     for (i32 s = 0; s < OS_FONT_COUNT; ++s) {
-        if (s == OS_FONT_MONO || s == OS_FONT_CODE) continue;
-        win_style_clear_buckets((OS_FontStyle)s);
+        if (s != OS_FONT_MONO && s != OS_FONT_CODE) win_style_clear_buckets((OS_FontStyle)s);
     }
     return 1;
+}
+
+static int CALLBACK win_family_exists_cb(const LOGFONTW *lf, const TEXTMETRICW *tm, DWORD ft, LPARAM lp) {
+    (void)lf;
+    (void)tm;
+    (void)ft;
+    *(b32 *)lp = 1;
+    return 0;
+}
+
+static b32 win_family_exists_w(const char *u8_name, const wchar_t *wname) {
+    if (!wname || !wname[0]) return 0;
+    Str s = str_from_cstr(u8_name);
+    if ((g_loaded_jbmono && str_eq_nocase(s, STR("JetBrains Mono"))) ||
+        (g_loaded_arimo && str_eq_nocase(s, STR("Arimo"))) ||
+        (g_loaded_roboto && str_eq_nocase(s, STR("Roboto")))) return 1;
+    HDC dc = g_font_dc ? g_font_dc : CreateCompatibleDC(0);
+    if (!dc) return 0;
+    LOGFONTW lf = {0};
+    lf.lfCharSet = DEFAULT_CHARSET;
+    wstr_copy(lf.lfFaceName, LF_FACESIZE, wname);
+    b32 found = 0;
+    EnumFontFamiliesExW(dc, &lf, win_family_exists_cb, (LPARAM)&found, 0);
+    if (dc != g_font_dc) DeleteDC(dc);
+    return found;
 }
 
 static b32 win_set_single_style_family(OS_FontStyle style, wchar_t *fam_w, char *fam_u8,
@@ -339,6 +352,13 @@ static b32 win_set_single_style_family(OS_FontStyle style, wchar_t *fam_w, char 
     mem_zero(wtmp, sizeof(wtmp));
     win32_utf8_to_wide(target, cstr_len(target), wtmp, OS_FONT_NAME_CAP);
     if (!wtmp[0]) return 0;
+    if (!win_family_exists_w(target, wtmp)) {
+        if (fam_u8[0]) return 0;
+        if (!str_eq_nocase(str_from_cstr(target), STR("Consolas"))) {
+            target = "Consolas";
+            win32_utf8_to_wide(target, cstr_len(target), wtmp, OS_FONT_NAME_CAP);
+        }
+    }
     wstr_copy(fam_w, (isize)OS_FONT_NAME_CAP, wtmp);
     cstr_copy_cstr(fam_u8, cap, target);
     win_style_clear_buckets(style);
@@ -429,6 +449,8 @@ void os_font_shutdown(void) {
     g_loaded_roboto = 0;
     g_loaded_jbmono = 0;
     g_font_family_utf8[0] = 0;
+    g_mono_family_utf8[0] = 0;
+    g_code_family_utf8[0] = 0;
 }
 
 static b32 win_style_is_bold(OS_FontStyle s) { return (s == OS_FONT_BOLD || s == OS_FONT_BOLD_ITALIC) ? 1 : 0; }
@@ -488,18 +510,9 @@ static void win_ensure_embedded_cjk(void) {
 }
 
 static const wchar_t *win_primary_family_name(OS_FontStyle style) {
-    if (style == OS_FONT_MONO) {
-        if (g_mono_family_w[0]) return g_mono_family_w;
-        return g_loaded_jbmono ? L"JetBrains Mono" : L"Consolas";
-    }
-    if (style == OS_FONT_CODE) {
-        if (g_code_family_w[0]) return g_code_family_w;
-        return g_loaded_jbmono ? L"JetBrains Mono" : L"Consolas";
-    }
-    if (g_font_family_w[0]) {
-        return g_font_family_w;
-    }
-    return g_loaded_arimo ? L"Arimo" : L"Arial";
+    if (style == OS_FONT_MONO) return g_mono_family_w[0] ? g_mono_family_w : (g_loaded_jbmono ? L"JetBrains Mono" : L"Consolas");
+    if (style == OS_FONT_CODE) return g_code_family_w[0] ? g_code_family_w : (g_loaded_jbmono ? L"JetBrains Mono" : L"Consolas");
+    return g_font_family_w[0] ? g_font_family_w : (g_loaded_arimo ? L"Arimo" : L"Arial");
 }
 
 static void dw_populate_face_metrics(OS_FontStyle style) {

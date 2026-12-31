@@ -24,6 +24,8 @@ enum {
     NOTE_WT_OUTLINE       = UI_WT_APP_BASE + 10,
     NOTE_WT_DOCK_PANEL    = UI_WT_APP_BASE + 11,
     NOTE_WT_HEX_VIEW      = UI_WT_APP_BASE + 12,
+    NOTE_WT_SPLIT_BAR     = UI_WT_APP_BASE + 13,
+    NOTE_WT_SHEET_BAR     = UI_WT_APP_BASE + 14,
 };
 
 #if defined(BASE_UI_VERIFY) && BASE_UI_VERIFY
@@ -44,6 +46,8 @@ static inline void note_ui_verify_register_app(UiVerify *v) {
     ui_verify_register_type(v, NOTE_WT_OUTLINE,       "outline",       UI_WK_SURFACE);
     ui_verify_register_type(v, NOTE_WT_DOCK_PANEL,    "dock_panel",    UI_WK_SURFACE);
     ui_verify_register_type(v, NOTE_WT_HEX_VIEW,      "hex_view",      UI_WK_INTERACTIVE);
+    ui_verify_register_type(v, NOTE_WT_SPLIT_BAR,     "split_bar",     UI_WK_INTERACTIVE);
+    ui_verify_register_type(v, NOTE_WT_SHEET_BAR,     "sheet_bar",     UI_WK_SURFACE);
 }
 
 #define NOTE_REG_BEGIN(c, wt, kind, lbl, r, fl, cf, cl) \

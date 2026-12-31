@@ -162,6 +162,8 @@ static Rect note_pop_anchor_above(Rect btn, i32 pw, i32 ph, i32 win_w, i32 win_h
 }
 
 #include "app/note_pop_hdr.h"
+#include "app/note_gdocs.h"
+#include "app/note_history_pop.h"
 #include "app/note_recent_pop.h"
 #include "app/note_compare_pop.h"
 #include "app/note_settings_pop.h"
@@ -196,7 +198,8 @@ void note_app_close_popover(NoteApp *app, b32 revert_preview) {
     app->keybind_rec_cmd = 0;
     if (app->focus == FOCUS_FONT_SEARCH || app->focus == FOCUS_UPDATER_URL ||
         app->focus == FOCUS_UPDATER_FALLBACK || app->focus == FOCUS_PALETTE ||
-        app->focus == FOCUS_KEYBIND_SEARCH) {
+        app->focus == FOCUS_KEYBIND_SEARCH || app->focus == FOCUS_LINK_LABEL ||
+        app->focus == FOCUS_LINK_URL || app->focus == FOCUS_COMMENT) {
         app->focus = FOCUS_EDITOR;
     }
     if (app->popover == POP_CONFIRM_CLOSE) {
@@ -330,6 +333,13 @@ void note_handle_popover_text_input(NoteApp *app, const OS_Input *inp, b32 *out_
     if (app->focus == FOCUS_KEYBIND_SEARCH && app->popover != POP_KEYBINDS) {
         app->focus = FOCUS_EDITOR;
     }
+    if ((app->focus == FOCUS_LINK_LABEL || app->focus == FOCUS_LINK_URL) &&
+        app->popover != POP_LINK) {
+        app->focus = FOCUS_EDITOR;
+    }
+    if (app->focus == FOCUS_COMMENT && app->popover != POP_COMMENT) {
+        app->focus = FOCUS_EDITOR;
+    }
 
     if (app->focus == FOCUS_FONT_SEARCH) {
         note_settings_handle_font_search_input(app, inp, out_needs_redraw);
@@ -337,6 +347,13 @@ void note_handle_popover_text_input(NoteApp *app, const OS_Input *inp, b32 *out_
         note_palette_handle_text_input(app, inp, out_needs_redraw);
     } else if (app->focus == FOCUS_KEYBIND_SEARCH) {
         note_keybinds_handle_text_input(app, inp, out_needs_redraw);
+    } else if (app->focus == FOCUS_LINK_LABEL || app->focus == FOCUS_LINK_URL ||
+               app->focus == FOCUS_COMMENT) {
+        TextBox *tb = (app->focus == FOCUS_COMMENT)
+                          ? &app->comment_box
+                          : ((app->focus == FOCUS_LINK_URL) ? &app->link_url_box : &app->link_label_box);
+        b32 submit = 0;
+        if (textbox_handle_input(tb, inp, &app->frame, &submit) && out_needs_redraw) *out_needs_redraw = 1;
     } else if (app->focus == FOCUS_UPDATER_URL) {
         note_pop_handle_updater_url_input(app, inp, &app->updater_url_box,
                                           app->update_url, (isize)sizeof(app->update_url),
@@ -752,6 +769,18 @@ static Rect note_calc_popover_rect(const NoteApp *app, const ChromeAnchors *ca,
 void note_draw_popovers(NoteUi *ui, ChromeAnchors *ca) {
     if (!ui || !ui->app || !ca || ui->app->popover == POP_NONE) return;
     NoteApp *app = ui->app;
+    if (app->popover == POP_LINK) {
+        note_draw_link_popover(ui);
+        return;
+    }
+    if (app->popover == POP_COMMENT) {
+        note_draw_comment_popover(ui);
+        return;
+    }
+    if (app->popover == POP_HISTORY) {
+        note_draw_history_popover(ui);
+        return;
+    }
     SwCanvas *c = ui->f.c;
     const OS_Input *inp = ui->f.inp;
     const ThemePalette *th = ui->th;

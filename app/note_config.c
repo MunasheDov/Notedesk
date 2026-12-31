@@ -198,6 +198,8 @@ enum {
     NOTE_WIN_MAX_W        = 7680,
     NOTE_WIN_MIN_H        = 240,
     NOTE_WIN_MAX_H        = 4320,
+    NOTE_SANE_WIN_W       = 1160,
+    NOTE_SANE_WIN_H       = 740,
     NOTE_WIN_MIN_POS      = -16384,
     NOTE_WIN_MAX_POS      = 16384,
     NOTE_WIN_POS_BOTH     = 3,
@@ -222,33 +224,18 @@ const ThemePalette *note_theme_get(ThemeId id) {
     if (id >= THEME_COUNT) id = THEME_DARK;
     return &kNoteThemes[id];
 }
-
-const ThemePalette *note_app_theme(const NoteApp *app) {
-    return note_theme_get(app ? app->theme_id : THEME_DARK);
-}
-
+const ThemePalette *note_app_theme(const NoteApp *app) { return note_theme_get(app ? app->theme_id : THEME_DARK); }
 UiStyle note_make_ui_style(const ThemePalette *th) {
     if (!th) th = &kNoteThemes[THEME_DARK];
     UiStyle s = {
-        .text             = th->text,
-        .muted            = th->muted_text,
-        .panel_bg         = th->bar_bg,
-        .panel_border     = th->bar_border,
-        .hover_bg         = th->hover_bg,
-        .active_bg        = th->active_bg,
-        .active_border    = th->accent_bg,
-        .accent_bg        = th->accent_bg,
-        .accent_fg        = th->accent_fg,
-        .highlight        = th->accent_bg,
-        .input_bg         = th->input_bg,
-        .input_border     = th->input_border,
-        .scroll_track     = th->scroll_track,
-        .scroll_thumb     = th->scroll_thumb,
-        .scroll_thumb_hot = th->scroll_thumb_hot,
+        .text = th->text, .muted = th->muted_text, .panel_bg = th->bar_bg, .panel_border = th->bar_border,
+        .hover_bg = th->hover_bg, .active_bg = th->active_bg, .active_border = th->accent_bg,
+        .accent_bg = th->accent_bg, .accent_fg = th->accent_fg, .highlight = th->accent_bg,
+        .input_bg = th->input_bg, .input_border = th->input_border, .scroll_track = th->scroll_track,
+        .scroll_thumb = th->scroll_thumb, .scroll_thumb_hot = th->scroll_thumb_hot,
     };
     return s;
 }
-
 f32 note_app_effective_scale(const NoteApp *app) {
     f32 dpi = (app && app->dpi_scale > 0.0f) ? app->dpi_scale : 1.0f;
     f32 zm = (app && app->zoom > 0.0f) ? app->zoom : 1.0f;
@@ -273,7 +260,7 @@ void note_app_set_status_fmt(NoteApp *app, const char *fmt, ...) {
 }
 
 void note_app_mark_config_dirty(NoteApp *app, b32 immediate, f64 now_sec) {
-    if (!app) return;
+    if (!app || app->no_config) return;
     if (immediate) {
         app->config_save_state = CFG_SAVE_IMMEDIATE;
         app->config_save_at = 0.0;
@@ -473,6 +460,8 @@ static void note_ini_apply_setting(NoteApp *app, Str key, Str val, b32 load_win,
         app->restore_session = (iv != 0);
     } else if (str_eq_nocase(key, STR("agent_ipc")) && str_parse_i64(val, &iv)) {
         app->agent_ipc_enabled = (iv != 0);
+    } else if (str_eq_nocase(key, STR("show_word_count")) && str_parse_i64(val, &iv)) {
+        app->show_word_count = (iv != 0);
     } else if (str_eq_nocase(key, STR("last_open_dir"))) {
         cstr_copy(app->last_open_dir, (isize)sizeof(app->last_open_dir), str_trim(val));
     } else if (str_eq_nocase(key, STR("update_url"))) {
@@ -627,6 +616,7 @@ static void note_sb_kv(StrBuf *sb, const char *key, const char *val) {
 
 b32 note_app_save_config(NoteApp *app) {
     if (!app) return 0;
+    if (app->no_config) return 1;
     if (app->config_dir[0]) os_fs_mkdir_p(app->config_dir);
 
     ArenaTemp scratch = scratch_begin(0, 0);
@@ -653,9 +643,10 @@ b32 note_app_save_config(NoteApp *app) {
            app->syntax_highlight ? 1 : 0, app->auto_indent ? 1 : 0, app->smart_wrap_selection ? 1 : 0,
            app->use_spaces ? 1 : 0, app->tab_width, app->scroll_smooth ? 1 : 0);
     sb_fmt(&sb, "scroll_speed = %.3f\nscroll_override = %d\nclassic_menus = %d\nrestore_session = %d\n"
-                "agent_ipc = %d\nupdate_auto_check = %d\n",
+                "agent_ipc = %d\nshow_word_count = %d\nupdate_auto_check = %d\n",
            (f64)app->scroll_speed, app->scroll_override ? 1 : 0, app->classic_menus ? 1 : 0,
-           app->restore_session ? 1 : 0, app->agent_ipc_enabled ? 1 : 0, app->update_auto_check ? 1 : 0);
+           app->restore_session ? 1 : 0, app->agent_ipc_enabled ? 1 : 0,
+           app->show_word_count ? 1 : 0, app->update_auto_check ? 1 : 0);
     if (app->last_open_dir[0]) note_sb_kv(&sb, "last_open_dir = ", app->last_open_dir);
     note_sb_kv(&sb, "update_url = ", app->update_url[0] ? app->update_url : NOTE_DEFAULT_UPDATE_URL);
     if (app->update_fallback_url[0]) note_sb_kv(&sb, "update_fallback_url = ", app->update_fallback_url);
@@ -706,7 +697,7 @@ b32 note_app_save_config(NoteApp *app) {
 }
 
 void note_app_poll_config_reload(NoteApp *app, f64 now_sec) {
-    if (!app) return;
+    if (!app || app->no_config) return;
     if (app->next_config_poll_t > 0.0 && now_sec < app->next_config_poll_t) return;
     app->next_config_poll_t = now_sec + app->tw.config_reload_sec;
 
@@ -765,30 +756,24 @@ void note_app_poll_config_reload(NoteApp *app, f64 now_sec) {
 }
 
 /* ---- Settings & Font Mutators ---- */
-
 void note_app_set_theme(NoteApp *app, ThemeId id) {
     if (!app || id >= THEME_COUNT) return;
     app->theme_id = id;
     note_app_mark_config_dirty(app, 1, app->last_time_sec);
     note_app_set_status_fmt(app, "Theme: %s", kNoteThemes[id].label);
 }
-
 void note_app_toggle_theme(NoteApp *app) {
     if (!app) return;
-    ThemeId next = (app->theme_id == THEME_DARK) ? THEME_LIGHT : THEME_DARK;
-    note_app_set_theme(app, next);
+    note_app_set_theme(app, (app->theme_id == THEME_DARK) ? THEME_LIGHT : THEME_DARK);
 }
-
 Str note_margin_mode_label(NoteMarginMode mode) {
     if (mode >= NOTE_MARGIN_COUNT) mode = NOTE_MARGIN_AUTO;
     return str_from_cstr(kNoteMarginLabels[mode]);
 }
-
 void note_app_apply_margin_live(NoteApp *app, NoteMarginMode mode) {
     if (!app || mode >= NOTE_MARGIN_COUNT) return;
     app->wide_margin = mode;
 }
-
 void note_app_set_margin(NoteApp *app, NoteMarginMode mode) {
     if (!app || mode >= NOTE_MARGIN_COUNT) return;
     app->wide_margin = mode;
@@ -879,14 +864,14 @@ void note_app_set_font_render(NoteApp *app, OS_FontRenderMode mode) {
 /* ---- Tabs, Scratch Files & Recent Files ---- */
 #include "app/note_scratch.h"
 /* ---- App Lifecycle ---- */
-void note_app_init_ex(NoteApp *app, b32 secondary_instance) {
+void note_app_init_opts(NoteApp *app, b32 secondary_instance, b32 no_config) {
     if (!app) return;
     mem_zero(app, sizeof(*app));
     app->is_secondary_instance = secondary_instance ? 1 : 0;
+    app->no_config = no_config ? 1 : 0;
     app->perm = arena_create(MB(NOTE_PERM_ARENA_MB));
     app->frame = arena_create(MB(NOTE_FRAME_ARENA_MB));
     app->tw = note_tweaks_defaults();
-
     app->theme_id = THEME_DARK;
     app->wide_margin = NOTE_MARGIN_AUTO;
     cstr_copy_cstr(app->editor_font, (isize)sizeof(app->editor_font), NOTE_DEFAULT_EDITOR_FONT);
@@ -914,7 +899,6 @@ void note_app_init_ex(NoteApp *app, b32 secondary_instance) {
     cstr_copy_cstr(app->update_url, (isize)sizeof(app->update_url), NOTE_DEFAULT_UPDATE_URL);
     textbox_set(&app->updater_url_box, str_from_cstr(app->update_url));
     textbox_set(&app->updater_fallback_box, STR_EMPTY);
-
     app->confirm_close_tab = IDX_NONE;
     app->dragging_tab_idx = IDX_NONE;
     app->drag_tab_target_idx = IDX_NONE;
@@ -925,39 +909,41 @@ void note_app_init_ex(NoteApp *app, b32 secondary_instance) {
     app->caret_visible = 1;
     app->last_time_sec = os_now_sec();
     app->caret_blink_epoch = app->last_time_sec;
-    app->next_config_poll_t = app->last_time_sec + app->tw.config_reload_sec;
-
+    app->next_config_poll_t = app->no_config ? 0.0 : (app->last_time_sec + app->tw.config_reload_sec);
     os_get_app_dir(OS_DIR_CONFIG, "notedesk", app->config_dir, (isize)sizeof(app->config_dir));
     os_get_app_dir(OS_DIR_CACHE, "notedesk", app->cache_dir, (isize)sizeof(app->cache_dir));
     if (app->config_dir[0]) {
         isize slen = cstr_fmt(app->scratch_dir, (isize)sizeof(app->scratch_dir),
                               "%s" NOTE_PATH_SEP "scratches", app->config_dir);
         if (slen <= 0 || slen >= (isize)sizeof(app->scratch_dir)) app->scratch_dir[0] = 0;
-    } else {
-        cstr_copy_cstr(app->scratch_dir, (isize)sizeof(app->scratch_dir), "scratches");
-    }
-
+    } else cstr_copy_cstr(app->scratch_dir, (isize)sizeof(app->scratch_dir), "scratches");
     app->tabs = arena_push(&app->perm, NoteTab, NOTE_MAX_TABS);
     app->recent_meta = arena_push(&app->perm, NoteRecentMeta, NOTE_MAX_RECENT);
     app->file_prefs = arena_push(&app->perm, NoteFilePref, NOTE_MAX_FILE_PREFS);
     app->overlays = arena_push(&app->perm, NoteOverlay, NOTE_MAX_OVERLAYS);
     app->img_scale_cache = (ImgScaleCache *)os_mem_calloc(1, sizeof(ImgScaleCache));
     app->overlay_cur = IDX_NONE;
-
-    ArenaTemp scratch = scratch_begin(0, 0);
-    NoteSessionList sess = { .items = arena_push(scratch.arena, NoteSessionEntry, NOTE_MAX_TABS) };
-    note_app_load_config_ex(app, &sess);
+    if (!app->no_config) {
+        ArenaTemp scratch = scratch_begin(0, 0);
+        NoteSessionList sess = { .items = arena_push(scratch.arena, NoteSessionEntry, NOTE_MAX_TABS) };
+        note_app_load_config_ex(app, &sess);
+        if (!app->is_secondary_instance && app->restore_session && sess.count > 0) {
+            note_app_restore_session_list(app, &sess);
+        }
+        scratch_end(scratch);
+    }
+    if (!app->saved_win.has_pos && !app->saved_win.maximized &&
+        app->saved_win.w == app->tw.default_win_w) {
+        app->saved_win.w = i32_min(app->saved_win.w, NOTE_SANE_WIN_W);
+        app->saved_win.h = i32_min(app->saved_win.h, NOTE_SANE_WIN_H);
+    }
     app->loaded_win = app->saved_win;
-
-    if (!app->is_secondary_instance && app->restore_session && sess.count > 0) note_app_restore_session_list(app, &sess);
-    scratch_end(scratch);
     if (app->tab_count == 0) (void)note_app_new_scratch_tab(app, 1);
     app->config_save_state = CFG_SAVE_CLEAN;
     app->config_save_at = 0.0;
 }
-
-void note_app_init(NoteApp *app) { note_app_init_ex(app, 0); }
-
+void note_app_init_ex(NoteApp *app, b32 secondary_instance) { note_app_init_opts(app, secondary_instance, 0); }
+void note_app_init(NoteApp *app) { note_app_init_opts(app, 0, 0); }
 void note_app_shutdown(NoteApp *app) {
     if (!app) return;
     note_app_flush_scratches_and_undo(app, os_now_sec(), 1);
@@ -985,6 +971,8 @@ void note_app_shutdown(NoteApp *app) {
             note_tab_free_md_caches(&app->tabs[i]);
             note_tab_free_syn_cache(&app->tabs[i]);
             note_bookmarks_free(&app->tabs[i]);
+            note_asset_store_free(&app->tabs[i].assets);
+            note_sheet_book_free(&app->tabs[i].sheets);
             doc_free(&app->tabs[i].doc);
         }
     }

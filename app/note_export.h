@@ -1,16 +1,17 @@
 #pragma once
 
 /*
- * app/note_export.h — Shared Export Primitives & Unified Document Export Dispatch
- *                     (PDF 1.4, RTF 1.5, HTML5 + RTF-to-Markdown Importer).
+ * app/note_export.h — Shared Export Buffer, Unified Codec Dispatch & Document Exporters
+ *                     (PDF 1.4, RTF 1.5, HTML5 + Format Codec Registry).
  *
- * Defines the growable heap byte buffer and Markdown block/table parsers shared by
- * app/note_export_pdf.h, app/note_export_rtf.h, and app/note_export_html.h, then
- * implements note_app_export_doc().
+ * Defines the growable heap byte buffer NoteExpBuf, includes the shared Rich Markdown
+ * pull iterator (app/note_prose_ir.h), exporters (PDF, RTF, HTML), and codec registry
+ * (app/note_codec.h), then implements note_app_export_doc().
  * Zero libc/POSIX headers, Win64 -Wstack-usage=4096 safe.
  */
 
 #include "app/note_ui.h"
+#include "app/note_prose_ir.h"
 
 #ifdef _WIN32
 #define NOTE_EXP_SEP "\\"
@@ -19,20 +20,8 @@
 #endif
 
 enum {
-    NOTE_EXP_BUF_INIT_CAP  = 4096,
-    NOTE_EXP_FMT_TMP_CAP   = 256,
-    NOTE_EXP_MAX_HEAD_LVL  = 6,
-    NOTE_EXP_TBL_MAX_COLS  = 16,
-    NOTE_EXP_TBL_MAX_ROWS  = 256,
-    NOTE_EXP_HR_MIN_MARKS  = 3,
-    NOTE_EXP_FENCE_MIN     = 3,
-    NOTE_EXP_U_TAG_LEN     = 3,
-    NOTE_EXP_U_CLOSE_LEN   = 4,
-    NOTE_EXP_CHK_PREFIX    = 4,
-    NOTE_EXP_AL_LEFT       = 0,
-    NOTE_EXP_AL_CENTER     = 1,
-    NOTE_EXP_AL_RIGHT      = 2,
-    NOTE_EXP_AL_JUSTIFY    = 3,
+    NOTE_EXP_BUF_INIT_CAP = 4096,
+    NOTE_EXP_FMT_TMP_CAP  = 256,
 };
 
 typedef struct {
@@ -94,134 +83,14 @@ static void note_exp_buf_free(NoteExpBuf *b) {
     if (b) mem_zero(b, sizeof(*b));
 }
 
-/* ---- Shared Markdown Block & Table Helpers ---- */
-
-static isize note_exp_find_delim(Str s, isize from, Str d) {
-    for (isize i = from; i + d.len <= s.len; ++i) {
-        if (mem_eq(s.data + i, d.data, (usize)d.len)) return i;
+static b32 note_exp_buf_finish(NoteExpBuf *b, u8 **out_bytes, isize *out_len) {
+    if (!b || b->oom) {
+        note_exp_buf_free(b);
+        return 0;
     }
-    return IDX_NONE;
-}
-
-static b32 note_exp_is_pagebreak(Str line) {
-    Str t = str_trim(line);
-    return str_eq_nocase(t, STR("<!-- pagebreak -->")) ||
-           str_eq_nocase(t, STR("<!-- page-break -->"));
-}
-
-static b32 note_exp_parse_align(Str line, i32 *out_al, Str *out_rest) {
-    Str t = str_trim(line);
-    if (!str_starts_with_nocase(t, STR("<!-- align:"))) return 0;
-    isize cl = str_find(t, STR("-->"));
-    if (cl < 0) return 0;
-    Str k = str_trim(str_slice(t, (isize)sizeof("<!-- align:") - 1, cl));
-    i32 al = NOTE_EXP_AL_LEFT;
-    if (str_eq_nocase(k, STR("center"))) al = NOTE_EXP_AL_CENTER;
-    else if (str_eq_nocase(k, STR("right"))) al = NOTE_EXP_AL_RIGHT;
-    else if (str_eq_nocase(k, STR("justify"))) al = NOTE_EXP_AL_JUSTIFY;
-    else if (str_eq_nocase(k, STR("left"))) al = NOTE_EXP_AL_LEFT;
-    else return 0;
-    if (out_al) *out_al = al;
-    if (out_rest) *out_rest = str_trim(str_slice(t, cl + NOTE_EXP_HR_MIN_MARKS, t.len));
+    *out_bytes = b->data;
+    *out_len = b->len;
     return 1;
-}
-
-static b32 note_exp_is_hr(Str line) {
-    Str t = str_trim(line);
-    if (t.len < NOTE_EXP_HR_MIN_MARKS) return 0;
-    u8 ch = t.data[0];
-    if (ch != '-' && ch != '*' && ch != '_') return 0;
-    i32 cnt = 0;
-    for (isize i = 0; i < t.len; ++i) {
-        if (t.data[i] == ch) cnt++;
-        else if (t.data[i] != ' ' && t.data[i] != '\t') return 0;
-    }
-    return cnt >= NOTE_EXP_HR_MIN_MARKS;
-}
-
-static b32 note_exp_is_fence(Str line, u8 *out_ch, Str *out_lang) {
-    Str t = str_trim(line);
-    if (t.len < NOTE_EXP_FENCE_MIN) return 0;
-    u8 c = t.data[0];
-    if ((c == '`' || c == '~') && t.data[1] == c && t.data[2] == c) {
-        if (out_ch) *out_ch = c;
-        if (out_lang) {
-            isize p = NOTE_EXP_FENCE_MIN;
-            while (p < t.len && t.data[p] == c) p++;
-            *out_lang = str_trim(str_slice(t, p, t.len));
-        }
-        return 1;
-    }
-    return 0;
-}
-
-static i32 note_exp_heading_level(Str line, Str *out_text) {
-    isize i = 0;
-    while (i < line.len && line.data[i] == '#' && i < NOTE_EXP_MAX_HEAD_LVL) i++;
-    if (i > 0 && i < line.len && line.data[i] == ' ') {
-        if (out_text) *out_text = str_trim(str_slice(line, i + 1, line.len));
-        return (i32)i;
-    }
-    return 0;
-}
-
-static b32 note_exp_is_checkbox(Str body, b32 *out_checked, Str *out_text) {
-    if (body.len >= NOTE_EXP_CHK_PREFIX && body.data[0] == '[' &&
-        body.data[2] == ']' && body.data[NOTE_EXP_HR_MIN_MARKS] == ' ' &&
-        (body.data[1] == ' ' || body.data[1] == 'x' || body.data[1] == 'X')) {
-        if (out_checked) *out_checked = (body.data[1] != ' ');
-        if (out_text) *out_text = str_slice(body, NOTE_EXP_CHK_PREFIX, body.len);
-        return 1;
-    }
-    return 0;
-}
-
-static i32 note_exp_split_tbl(Str line, Str cells[NOTE_EXP_TBL_MAX_COLS]) {
-    Str t = str_trim(line);
-    if (t.len == 0 || str_find(t, STR("|")) < 0) return 0;
-    isize s = (t.data[0] == '|') ? 1 : 0;
-    isize e = (t.len > s && t.data[t.len - 1] == '|') ? t.len - 1 : t.len;
-    i32 cols = 0;
-    for (isize i = s; i <= e && cols < NOTE_EXP_TBL_MAX_COLS; ) {
-        isize nxt = i;
-        while (nxt < e && t.data[nxt] != '|') nxt++;
-        cells[cols++] = str_trim(str_slice(t, i, nxt));
-        if (nxt >= e) break;
-        i = nxt + 1;
-    }
-    return cols;
-}
-
-static b32 note_exp_is_tbl_sep(Str line, i32 *out_cols, i32 aligns[NOTE_EXP_TBL_MAX_COLS]) {
-    Str cells[NOTE_EXP_TBL_MAX_COLS];
-    i32 cols = note_exp_split_tbl(line, cells);
-    if (cols <= 0) return 0;
-    for (i32 c = 0; c < cols; ++c) {
-        Str cell = cells[c];
-        if (cell.len == 0) return 0;
-        b32 lc = (cell.data[0] == ':');
-        b32 rc = (cell.data[cell.len - 1] == ':');
-        i32 ds = 0;
-        for (isize k = lc ? 1 : 0; k < (rc ? cell.len - 1 : cell.len); ++k) {
-            if (cell.data[k] != '-') return 0;
-            ds++;
-        }
-        if (ds < 1) return 0;
-        aligns[c] = (lc && rc) ? NOTE_EXP_AL_CENTER
-                               : (rc ? NOTE_EXP_AL_RIGHT : NOTE_EXP_AL_LEFT);
-    }
-    if (out_cols) *out_cols = cols;
-    return 1;
-}
-
-static b32 note_exp_is_num_list(Str trimmed, isize *out_dot_pos) {
-    isize dp = 0;
-    while (dp < trimmed.len && ascii_is_digit(trimmed.data[dp]) && dp < NOTE_EXP_MAX_HEAD_LVL) dp++;
-    if (dp > 0 && dp + 1 < trimmed.len && trimmed.data[dp] == '.' && trimmed.data[dp + 1] == ' ') {
-        if (out_dot_pos) *out_dot_pos = dp;
-        return 1;
-    }
-    return 0;
 }
 
 #define NOTE_EXPORT_COMMON_READY 1
@@ -229,6 +98,7 @@ static b32 note_exp_is_num_list(Str trimmed, isize *out_dot_pos) {
 #include "app/note_export_pdf.h"
 #include "app/note_export_rtf.h"
 #include "app/note_export_html.h"
+#include "app/note_codec.h"
 
 /* ---- Path Resolution & Unified Export Dispatch ---- */
 
@@ -307,47 +177,34 @@ static b32 note_export_build_path(const NoteApp *app, const NoteTab *tab, const 
     return out_path[0] != 0;
 }
 
-b32 note_app_export_doc(NoteApp *app, i32 tab_idx, NoteExportFmt fmt, f64 now_sec) {
+static b32 note_app_export_via_codec(NoteApp *app, i32 tab_idx, NoteCodecId cid, f64 now_sec) {
     if (!app || !app->tabs || tab_idx < 0 || tab_idx >= app->tab_count) return 0;
+    const NoteFormatCodec *codec = note_codec_get(cid);
+    if (!codec || (codec->flags & CODEC_F_EXPORT) == 0u || !codec->export_doc) return 0;
+
     NoteTab *tab = &app->tabs[tab_idx];
+    const char *ext = codec->default_ext ? codec->default_ext : ".out";
+    const char *fmt_name = codec->short_name ? codec->short_name : "Document";
 
-    const char *ext = ".pdf";
-    const char *fmt_name = "PDF";
-    if (fmt == NOTE_EXPORT_RTF) {
-        ext = ".rtf";
-        fmt_name = "RTF";
-    } else if (fmt == NOTE_EXPORT_HTML) {
-        ext = ".html";
-        fmt_name = "HTML";
-    } else if (fmt != NOTE_EXPORT_PDF) {
-        return 0;
-    }
-
-    char out_path[PATH_CAP];
-    if (!note_export_build_path(app, tab, ext, out_path, (isize)sizeof(out_path))) {
+    ArenaTemp scratch = scratch_begin(0, 0);
+    char *out_path = arena_push(scratch.arena, char, PATH_CAP);
+    if (!note_export_build_path(app, tab, ext, out_path, PATH_CAP)) {
         note_app_set_status_fmt(app, "Export %s failed: invalid output path", fmt_name);
+        scratch_end(scratch);
         return 0;
     }
 
-    b32 paper_a4 = tab->word_paper_a4;
-    f32 margin_l = (tab->word_margin_l_in > 0.0f) ? tab->word_margin_l_in : 1.0f;
-    f32 margin_r = (tab->word_margin_r_in > 0.0f) ? tab->word_margin_r_in : 1.0f;
-    Str title = tab->display_title[0] ? str_from_cstr(tab->display_title) : STR("Untitled");
+    if (tab->sheets) (void)note_sheet_book_sync_active(tab);
 
     u8 *bytes = 0;
     isize len = 0;
-    b32 built = 0;
-    if (fmt == NOTE_EXPORT_PDF) {
-        built = note_export_write_pdf(&tab->doc, paper_a4, margin_l, margin_r, &bytes, &len);
-    } else if (fmt == NOTE_EXPORT_RTF) {
-        built = note_export_write_rtf(&tab->doc, paper_a4, margin_l, margin_r, &bytes, &len);
-    } else {
-        built = note_export_write_html(&tab->doc, title, paper_a4, &bytes, &len);
-    }
-
+    char *err = arena_push(scratch.arena, char, ERR_CAP);
+    b32 built = note_codec_export_tab_bytes(codec, tab, scratch.arena, &bytes, &len, err, ERR_CAP);
     if (!built || !bytes || len <= 0) {
         os_mem_free(bytes);
-        note_app_set_status_fmt(app, "Export %s failed", fmt_name);
+        note_app_set_status_fmt(app, "Export %s failed%s%s", fmt_name,
+                                err[0] ? ": " : "", err[0] ? err : "");
+        scratch_end(scratch);
         return 0;
     }
 
@@ -355,6 +212,7 @@ b32 note_app_export_doc(NoteApp *app, i32 tab_idx, NoteExportFmt fmt, f64 now_se
     os_mem_free(bytes);
     if (!wrote) {
         note_app_set_status_fmt(app, "Export %s write failed: %s", fmt_name, out_path);
+        scratch_end(scratch);
         return 0;
     }
 
@@ -362,5 +220,14 @@ b32 note_app_export_doc(NoteApp *app, i32 tab_idx, NoteExportFmt fmt, f64 now_se
     char toast[NOTE_TITLE_CAP];
     cstr_fmt(toast, (isize)sizeof(toast), "Exported %s", note_export_basename(out_path));
     note_app_show_save_toast(app, tab_idx, toast, now_sec);
+    scratch_end(scratch);
     return 1;
+}
+
+b32 note_app_export_doc(NoteApp *app, i32 tab_idx, NoteExportFmt fmt, f64 now_sec) {
+    NoteCodecId cid = CODEC_ID_PDF;
+    if (fmt == NOTE_EXPORT_RTF) cid = CODEC_ID_RTF;
+    else if (fmt == NOTE_EXPORT_HTML) cid = CODEC_ID_HTML;
+    else if (fmt != NOTE_EXPORT_PDF) return 0;
+    return note_app_export_via_codec(app, tab_idx, cid, now_sec);
 }

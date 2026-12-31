@@ -14,10 +14,11 @@
 #include "app/note_word_ruler.h"
 #include "app/note_word_outline.h"
 #include "app/note_word_codes.h"
-#include "app/note_export_pdf.h"
-#include "app/note_export_rtf.h"
-#include "app/note_export_html.h"
+#include "app/note_prose_ir.h"
 #include "app/note_export.h"
+#include "app/note_codec.h"
+#include "app/note_view_drv.h"
+#include "app/note_split.h"
 #include "app/note_hex_view.h"
 #include "app/note_search_panel.h"
 #include "app/note_macro.h"
@@ -141,16 +142,21 @@ static void note_views_layout_and_draw_docks(NoteUi *ui, Rect *io_ed_r) {
     }
 }
 
+static void note_views_draw_single_pane(NoteUi *ui, Rect pane_r) {
+    NoteTab *tab = note_app_active_tab(ui->app);
+    if (tab && tab->hex_mode && !tab->is_diff) {
+        note_hex_draw_viewport(ui, pane_r);
+    } else {
+        draw_editor_viewport(ui, tab, pane_r);
+    }
+}
+
 static void note_views_render_editor_area(NoteUi *ui, NoteTab *tab, ChromeAnchors *ca) {
+    (void)tab;
     Rect ed_r = ca->editor_rect;
     note_views_layout_and_draw_docks(ui, &ed_r);
     ca->editor_rect = ed_r;
-    tab = note_app_active_tab(ui->app);
-    if (tab && tab->hex_mode && !tab->is_diff) {
-        note_hex_draw_viewport(ui, ed_r);
-    } else {
-        draw_editor_viewport(ui, tab, ed_r);
-    }
+    (void)note_split_render_panes(ui, ed_r, note_views_draw_single_pane);
 }
 
 static b32 note_views_w4_f2_table_guard(const NoteTab *tab, NoteCmdId cid, OS_Key k, u32 mods) {

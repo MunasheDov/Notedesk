@@ -73,6 +73,7 @@ enum {
 
 typedef struct {
     b32                 show_help;
+    b32                 no_config;
     b32                 reg_open_with;
     b32                 unreg_open_with;
     b32                 bench_startup;
@@ -306,7 +307,7 @@ static void note_tick_background(NoteApp *app, f64 now, b32 *out_dirty) {
         app->undo_pruned = 1;
         app->undo_prune_at_sec = 0.0;
         if (app->cache_dir[0]) note_jobs_prune_undo_async(app->cache_dir);
-        if (!app->is_secondary_instance) note_queue_prune_scratches(app);
+        if (!app->is_secondary_instance && !app->no_config) note_queue_prune_scratches(app);
     }
     if (app->config_save_state == CFG_SAVE_IMMEDIATE ||
         (app->config_save_state == CFG_SAVE_DEBOUNCED &&
@@ -462,7 +463,8 @@ static i32 note_run_app(const NoteCliOpts *opts) {
         Str help = note_agent_usage_text();
         (void)os_stdio_write(help.data, help.len);
         Str reg_help = STR(
-            "\nOS INTEGRATION:\n"
+            "\nSTARTUP & OS INTEGRATION:\n"
+            "  --defaults, --no-config    Launch with built-in defaults (skip config.ini load/save)\n"
             "  --register                 Register NoteDesk in OS \"Open With\" menu and exit\n"
             "  --unregister               Remove NoteDesk from OS \"Open With\" menu and exit\n"
         );
@@ -495,7 +497,7 @@ static i32 note_run_app(const NoteCliOpts *opts) {
     if (!bench_startup && (!opts || (!opts->agent_stdio && !opts->script_path))) {
         is_secondary = !note_acquire_gui_instance(&inst_lock);
     }
-    note_app_init_ex(app, is_secondary);
+    note_app_init_opts(app, is_secondary, opts ? opts->no_config : 0);
     app->instance_lock = inst_lock;
     u64 t_app = os_now_ns();
 
@@ -804,6 +806,7 @@ static void note_parse_cli_args(NoteCliOpts *opts, const char *const *argv, isiz
         } else if (cstr_eq(arg, "--endpoint") && i + 1 < argc) opts->ctl_ep = argv[++i];
         else if (cstr_starts_with(arg, "--endpoint=")) opts->ctl_ep = arg + NOTE_EP_PREFIX_LEN;
         else if (cstr_eq(arg, "-h") || cstr_eq(arg, "--help") || cstr_eq(arg, "--usage")) opts->show_help = 1;
+        else if (cstr_eq(arg, "--defaults") || cstr_eq(arg, "--no-config")) opts->no_config = 1;
         else if (cstr_eq(arg, "--register")) opts->reg_open_with = 1;
         else if (cstr_eq(arg, "--unregister")) opts->unreg_open_with = 1;
         else if (cstr_eq(arg, "--bench-startup")) opts->bench_startup = 1;

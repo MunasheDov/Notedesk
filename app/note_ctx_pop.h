@@ -25,17 +25,17 @@ enum {
     CPOP_OVL_BASE_CNT = 3,
     CPOP_OVL_AUTH_CNT = 4,
 
-    HPOP_MIN_W        = 360,
-    HPOP_MIN_H        = 200,
-    HPOP_PAD_MIN      = 10,
-    HPOP_SEC_H_MIN    = 16,
-    HPOP_ROW_H_MIN    = 15,
-    HPOP_TIP_H_MIN    = 14,
-    HPOP_TIP_COUNT    = 4,
-    HPOP_TITLE_MIN_W  = 120,
-    HPOP_GAP_MIN      = 6,
-    HPOP_COL_GAP_MIN  = 14,
-    HPOP_SEC_GAP_MIN  = 6,
+    HELPPOP_MIN_W        = 360,
+    HELPPOP_MIN_H        = 200,
+    HELPPOP_PAD_MIN      = 10,
+    HELPPOP_SEC_H_MIN    = 16,
+    HELPPOP_ROW_H_MIN    = 15,
+    HELPPOP_TIP_H_MIN    = 14,
+    HELPPOP_TIP_COUNT    = 4,
+    HELPPOP_TITLE_MIN_W  = 120,
+    HELPPOP_GAP_MIN      = 6,
+    HELPPOP_COL_GAP_MIN  = 14,
+    HELPPOP_SEC_GAP_MIN  = 6,
 
     CLPOP_MIN_W       = 340,
     CLPOP_MIN_H       = 220,
@@ -44,14 +44,14 @@ enum {
 static const f32 CPOP_W_DP        = 216.0f;
 static const f32 CPOP_KEY_GAP_DP  = 22.0f;
 
-static const f32 HPOP_W_DP        = 560.0f;
-static const f32 HPOP_PAD_DP      = 14.0f;
-static const f32 HPOP_SEC_H_DP    = 20.0f;
-static const f32 HPOP_ROW_H_DP    = 19.0f;
-static const f32 HPOP_TIP_H_DP    = 17.0f;
-static const f32 HPOP_GAP_DP      = 8.0f;
-static const f32 HPOP_COL_GAP_DP  = 20.0f;
-static const f32 HPOP_SEC_GAP_DP  = 10.0f;
+static const f32 HELPPOP_W_DP        = 560.0f;
+static const f32 HELPPOP_PAD_DP      = 14.0f;
+static const f32 HELPPOP_SEC_H_DP    = 20.0f;
+static const f32 HELPPOP_ROW_H_DP    = 19.0f;
+static const f32 HELPPOP_TIP_H_DP    = 17.0f;
+static const f32 HELPPOP_GAP_DP      = 8.0f;
+static const f32 HELPPOP_COL_GAP_DP  = 20.0f;
+static const f32 HELPPOP_SEC_GAP_DP  = 10.0f;
 
 static const f32 CLPOP_W_DP        = 540.0f;
 static const f32 CLPOP_H_DP        = 440.0f;
@@ -176,7 +176,35 @@ static Str note_ctx_overlay_label(const NoteOverlay *ov, i32 idx, b32 has_author
     return STR("Clear All Annotations");
 }
 
+typedef struct {
+    const char *label;
+    NoteCmdId   cmd_id;
+    b32         div_before;
+} NoteCtxColSpec;
+
+static const NoteCtxColSpec kNoteCtxTableCol[] = {
+    { "Sort Column Ascending",  CMD_TABLE_SORT_ASC,         0 },
+    { "Sort Column Descending", CMD_TABLE_SORT_DESC,        0 },
+    { "Format: Auto",           CMD_TBL_COL_FMT_AUTO,       1 },
+    { "Format: Text",           CMD_TBL_COL_FMT_TEXT,       0 },
+    { "Format: Number",         CMD_TBL_COL_FMT_NUM,        0 },
+    { "Format: Currency",       CMD_TBL_COL_FMT_CURRENCY,   0 },
+    { "Format: Percent",        CMD_TBL_COL_FMT_PCT,        0 },
+    { "Format: Date",           CMD_TBL_COL_FMT_DATE,       0 },
+    { "Align Left",             CMD_TBL_COL_ALIGN_LEFT,     1 },
+    { "Align Center",           CMD_TBL_COL_ALIGN_CENTER,   0 },
+    { "Align Right",            CMD_TBL_COL_ALIGN_RIGHT,    0 },
+    { "Trim Whitespace",        CMD_TBL_COL_TRIM,           1 },
+    { "Fill Down",              CMD_TBL_COL_FILL_DOWN,      0 },
+    { "Deduplicate Rows",       CMD_TBL_COL_DEDUPE,         0 },
+    { "Drop Empty Rows",        CMD_TBL_COL_DROP_EMPTY,     0 },
+    { "Insert Column Left",     CMD_TABLE_INSERT_COL_LEFT,  1 },
+    { "Insert Column Right",    CMD_TABLE_INSERT_COL_RIGHT, 0 },
+    { "Delete Column",          CMD_TABLE_DELETE_COL,       0 },
+};
+
 static i32 note_ctx_item_count(const NoteApp *app) {
+    if (app && app->ctx_kind == CTX_TABLE_COL) return (i32)countof(kNoteCtxTableCol);
     if (app && app->ctx_kind == CTX_OVERLAY) {
         const NoteOverlay *ov = note_ctx_overlay_get(app);
         if (!ov) return 0;
@@ -189,6 +217,12 @@ static i32 note_ctx_item_count(const NoteApp *app) {
 }
 
 static void note_exec_context_action(NoteApp *app, i32 idx, f64 now_sec) {
+    if (app && app->ctx_kind == CTX_TABLE_COL) {
+        if (idx >= 0 && idx < (i32)countof(kNoteCtxTableCol)) {
+            (void)note_cmd_exec(app, kNoteCtxTableCol[idx].cmd_id, now_sec);
+        }
+        return;
+    }
     if (app && app->ctx_kind == CTX_OVERLAY) {
         note_ctx_exec_overlay(app, idx);
         return;
@@ -219,6 +253,18 @@ typedef struct {
 static i32 note_ctx_collect_rows(const NoteApp *app, Arena *a, NoteCtxRow *rows, i32 max_rows) {
     i32 n = 0;
     if (!app || !rows || max_rows <= 0) return 0;
+    if (app->ctx_kind == CTX_TABLE_COL) {
+        i32 cnt = (i32)countof(kNoteCtxTableCol);
+        for (i32 i = 0; i < cnt && n < max_rows; ++i) {
+            NoteCtxRow r = {0};
+            r.label = str_from_cstr(kNoteCtxTableCol[i].label);
+            r.div_before = kNoteCtxTableCol[i].div_before;
+            r.cmd_id = kNoteCtxTableCol[i].cmd_id;
+            r.ovl_idx = IDX_NONE;
+            rows[n++] = r;
+        }
+        return n;
+    }
     if (app->ctx_kind == CTX_OVERLAY) {
         const NoteOverlay *ov = note_ctx_overlay_get(app);
         if (!ov) return 0;
@@ -363,22 +409,22 @@ static i32 note_help_count_cat(const char *cat_a, const char *cat_b, const char 
 }
 
 static Rect note_help_calc_rect(i32 win_w, i32 win_h, f32 z) {
-    i32 pad = ui_sc(z, HPOP_PAD_DP, HPOP_PAD_MIN);
+    i32 pad = ui_sc(z, HELPPOP_PAD_DP, HELPPOP_PAD_MIN);
     i32 hdr_h = note_pop_hdr_height(z);
-    i32 gap = ui_sc(z, HPOP_GAP_DP, HPOP_GAP_MIN);
-    i32 sec_h = ui_sc(z, HPOP_SEC_H_DP, HPOP_SEC_H_MIN);
-    i32 row_h = ui_sc(z, HPOP_ROW_H_DP, HPOP_ROW_H_MIN);
-    i32 tip_h = ui_sc(z, HPOP_TIP_H_DP, HPOP_TIP_H_MIN);
-    i32 sec_gap = ui_sc(z, HPOP_SEC_GAP_DP, HPOP_SEC_GAP_MIN);
+    i32 gap = ui_sc(z, HELPPOP_GAP_DP, HELPPOP_GAP_MIN);
+    i32 sec_h = ui_sc(z, HELPPOP_SEC_H_DP, HELPPOP_SEC_H_MIN);
+    i32 row_h = ui_sc(z, HELPPOP_ROW_H_DP, HELPPOP_ROW_H_MIN);
+    i32 tip_h = ui_sc(z, HELPPOP_TIP_H_DP, HELPPOP_TIP_H_MIN);
+    i32 sec_gap = ui_sc(z, HELPPOP_SEC_GAP_DP, HELPPOP_SEC_GAP_MIN);
     i32 left_rows = note_help_count_cat("File", 0, 0) + note_help_count_cat("Edit", 0, 0);
     i32 right_rows = note_help_count_cat("Search", 0, 0) +
                      note_help_count_cat("View", "Markdown", "Help");
     i32 col_rows = i32_max(1, i32_max(left_rows, right_rows));
-    i32 tips_h = gap + 1 + gap + sec_h + tip_h * HPOP_TIP_COUNT;
+    i32 tips_h = gap + 1 + gap + sec_h + tip_h * HELPPOP_TIP_COUNT;
     i32 avail_w = win_w - POP_EDGE_PAD;
-    i32 pw = note_pop_fit_dim(z, HPOP_W_DP, HPOP_MIN_W, avail_w);
+    i32 pw = note_pop_fit_dim(z, HELPPOP_W_DP, HELPPOP_MIN_W, avail_w);
     i32 want_h = 2 + hdr_h + 1 + pad * 2 + sec_h * 2 + row_h * col_rows + sec_gap + tips_h;
-    i32 ph = i32_min(want_h, i32_max(HPOP_MIN_H, win_h - POP_EDGE_PAD));
+    i32 ph = i32_min(want_h, i32_max(HELPPOP_MIN_H, win_h - POP_EDGE_PAD));
     return rect_clamp_in(rect_make((win_w - pw) / 2, (win_h - ph) / 2, pw, ph),
                          rect_make(0, 0, win_w, win_h), POP_CLAMP_MARGIN);
 }
@@ -426,13 +472,13 @@ static void note_draw_help_popover(NoteUi *ui, UiFrame *puf, Rect pop_rect) {
     i32 f13 = ui_font_px(z, app->tw.font_ui_md);
     OS_FontMetrics fm11 = os_font_metrics(OS_FONT_REGULAR, f11);
     OS_FontMetrics fm12 = os_font_metrics(OS_FONT_BOLD, f12);
-    i32 pad = ui_sc(z, HPOP_PAD_DP, HPOP_PAD_MIN);
-    i32 gap = ui_sc(z, HPOP_GAP_DP, HPOP_GAP_MIN);
-    i32 col_gap = ui_sc(z, HPOP_COL_GAP_DP, HPOP_COL_GAP_MIN);
-    i32 sec_h = ui_sc(z, HPOP_SEC_H_DP, HPOP_SEC_H_MIN);
-    i32 row_h = ui_sc(z, HPOP_ROW_H_DP, HPOP_ROW_H_MIN);
-    i32 tip_h = ui_sc(z, HPOP_TIP_H_DP, HPOP_TIP_H_MIN);
-    i32 sec_gap = ui_sc(z, HPOP_SEC_GAP_DP, HPOP_SEC_GAP_MIN);
+    i32 pad = ui_sc(z, HELPPOP_PAD_DP, HELPPOP_PAD_MIN);
+    i32 gap = ui_sc(z, HELPPOP_GAP_DP, HELPPOP_GAP_MIN);
+    i32 col_gap = ui_sc(z, HELPPOP_COL_GAP_DP, HELPPOP_COL_GAP_MIN);
+    i32 sec_h = ui_sc(z, HELPPOP_SEC_H_DP, HELPPOP_SEC_H_MIN);
+    i32 row_h = ui_sc(z, HELPPOP_ROW_H_DP, HELPPOP_ROW_H_MIN);
+    i32 tip_h = ui_sc(z, HELPPOP_TIP_H_DP, HELPPOP_TIP_H_MIN);
+    i32 sec_gap = ui_sc(z, HELPPOP_SEC_GAP_DP, HELPPOP_SEC_GAP_MIN);
 
     canvas_push_clip(c, rect_pad(pop_rect, 1));
     Rect client = {0};
@@ -443,13 +489,13 @@ static void note_draw_help_popover(NoteUi *ui, UiFrame *puf, Rect pop_rect) {
         canvas_pop_clip(c);
         return;
     }
-    if (note_pop_hdr_btn(puf, th, &hdr_r, STR("Changelog"), f11, 1, HPOP_TITLE_MIN_W)) {
+    if (note_pop_hdr_btn(puf, th, &hdr_r, STR("Changelog"), f11, 1, HELPPOP_TITLE_MIN_W)) {
         note_app_toggle_popover(app, POP_CHANGELOG);
         *ui->f.needs_redraw = 1;
         canvas_pop_clip(c);
         return;
     }
-    if (note_pop_hdr_btn(puf, th, &hdr_r, STR("Keybindings"), f11, 1, HPOP_TITLE_MIN_W)) {
+    if (note_pop_hdr_btn(puf, th, &hdr_r, STR("Keybindings"), f11, 1, HELPPOP_TITLE_MIN_W)) {
         note_app_toggle_popover(app, POP_KEYBINDS);
         *ui->f.needs_redraw = 1;
         canvas_pop_clip(c);
@@ -459,7 +505,7 @@ static void note_draw_help_popover(NoteUi *ui, UiFrame *puf, Rect pop_rect) {
     note_pop_hdr_title(app, c, th, hdr_r, z, f13, raw_title);
     Rect body = rect_pad(client, pad);
 
-    i32 tips_inner_h = sec_h + tip_h * HPOP_TIP_COUNT;
+    i32 tips_inner_h = sec_h + tip_h * HELPPOP_TIP_COUNT;
     if (body.h > tips_inner_h + gap * 2 + 1 + sec_h * 2) {
         Rect tips_r = rect_cut_bottom(&body, tips_inner_h);
         (void)rect_cut_bottom(&body, gap);
@@ -469,7 +515,7 @@ static void note_draw_help_popover(NoteUi *ui, UiFrame *puf, Rect pop_rect) {
         Rect thdr = rect_cut_top(&tips_r, sec_h);
         draw_text(c, OS_FONT_BOLD, f12, thdr.x, thdr.y + (thdr.h - fm12.line_height) / 2,
                   STR("Quick Tips"), th->text);
-        for (i32 ti = 0; ti < HPOP_TIP_COUNT; ++ti) {
+        for (i32 ti = 0; ti < HELPPOP_TIP_COUNT; ++ti) {
             Rect tr = rect_cut_top(&tips_r, tip_h);
             if (tr.h <= 0) break;
             Str tip_s = note_pop_ellipsize(&app->frame, OS_FONT_REGULAR, f11,
@@ -542,7 +588,7 @@ static void note_draw_changelog_popover(NoteUi *ui, UiFrame *puf, Rect pop_rect)
     i32 f11 = ui_font_px(z, app->tw.font_ui_xs);
     i32 f12 = ui_font_px(z, app->tw.font_ui_sm);
     i32 f13 = ui_font_px(z, app->tw.font_ui_md);
-    i32 pad = ui_sc(z, HPOP_PAD_DP, HPOP_PAD_MIN);
+    i32 pad = ui_sc(z, HELPPOP_PAD_DP, HELPPOP_PAD_MIN);
 
     canvas_push_clip(c, rect_pad(pop_rect, 1));
     Rect client = {0};
@@ -553,7 +599,7 @@ static void note_draw_changelog_popover(NoteUi *ui, UiFrame *puf, Rect pop_rect)
         canvas_pop_clip(c);
         return;
     }
-    if (note_pop_hdr_btn(puf, th, &hdr_r, STR("Check for Updates"), f11, 1, HPOP_TITLE_MIN_W)) {
+    if (note_pop_hdr_btn(puf, th, &hdr_r, STR("Check for Updates"), f11, 1, HELPPOP_TITLE_MIN_W)) {
         note_app_toggle_popover(app, POP_UPDATER);
         *ui->f.needs_redraw = 1;
         canvas_pop_clip(c);
@@ -666,6 +712,9 @@ b32 note_handle_popover_keys(NoteApp *app, const OS_Input *inp, f64 now_sec, b32
         return 0;
     }
 
+    if (app->popover == POP_LINK || app->popover == POP_COMMENT || app->popover == POP_HISTORY) {
+        return note_handle_gdocs_popover_keys(app, inp, now_sec, out_redraw);
+    }
     if (app->popover == POP_COMPARE) return note_compare_handle_keys(app, inp, now_sec, out_redraw);
     if (app->popover == POP_KEYBINDS) return note_keybinds_handle_keys(app, inp, now_sec, out_redraw);
     if (note_is_menu_popover(app->popover)) return note_menu_handle_inp(app, inp, now_sec, out_redraw);
@@ -710,7 +759,7 @@ b32 note_handle_popover_keys(NoteApp *app, const OS_Input *inp, f64 now_sec, b32
         i32 win_w = (inp->win_w > 0) ? inp->win_w : app->tw.default_win_w;
         i32 win_h = (inp->win_h > 0) ? inp->win_h : app->tw.default_win_h;
         Rect pop_r = note_changelog_calc_rect(win_w, win_h, z);
-        i32 pad = ui_sc(z, HPOP_PAD_DP, HPOP_PAD_MIN);
+        i32 pad = ui_sc(z, HELPPOP_PAD_DP, HELPPOP_PAD_MIN);
         i32 hdr_h = note_pop_hdr_height(z);
         Rect client = rect_pad(pop_r, 1);
         (void)rect_cut_top(&client, hdr_h + 1);
@@ -718,7 +767,7 @@ b32 note_handle_popover_keys(NoteApp *app, const OS_Input *inp, f64 now_sec, b32
         if (box_r.h < UPOP_BOX_EMPTY_MIN) box_r.h = UPOP_BOX_EMPTY_MIN;
         i32 view_h = box_r.h;
         f32 max_s = (f32)note_changelog_measure_max_scroll(app, box_r, z, &view_h);
-        f32 step = (f32)ui_sc(z, CLPOP_KEY_STEP_DP, HPOP_ROW_H_MIN);
+        f32 step = (f32)ui_sc(z, CLPOP_KEY_STEP_DP, HELPPOP_ROW_H_MIN);
         f32 page = f32_max(step, (f32)view_h - step);
         b32 consumed = 0;
         for (isize i = 0; i < inp->key_count; ++i) {

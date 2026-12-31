@@ -450,3 +450,21 @@ static inline isize zlib_decompress(const u8 *src, isize src_len, u8 *dst, isize
     if (inf_adler32(dst, out_len) != expected) return IDX_NONE;
     return out_len;
 }
+
+static const u32 BASE_CRC32_POLY = 0xEDB88320u;
+static const u32 BASE_CRC32_INIT = 0xFFFFFFFFu;
+
+static inline u32 base_crc32_update(u32 crc, const u8 *data, usize len) {
+    for (usize i = 0; i < len; ++i) {
+        crc ^= (u32)data[i];
+        for (i32 b = 0; b < INF_BITS_PER_BYTE; ++b) {
+            u32 mask = 0u - (crc & 1u);
+            crc = (crc >> 1) ^ (BASE_CRC32_POLY & mask);
+        }
+    }
+    return crc;
+}
+
+static inline u32 base_crc32(const u8 *data, usize len) {
+    return base_crc32_update(BASE_CRC32_INIT, data, len) ^ BASE_CRC32_INIT;
+}

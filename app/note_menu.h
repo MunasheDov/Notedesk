@@ -223,6 +223,13 @@ static i32 note_menu_build_view(const NoteApp *app, const NoteTab *tab, NoteMenu
     note_menu_push(items, &n, "Hex View", CMD_TOGGLE_HEX_VIEW, 'X', 1,
                    is_text && tab->hex_mode, is_text, NMENU_ACT_NONE, 0);
     note_menu_push_sep(items, &n);
+    note_menu_push(items, &n, "Split Editor", CMD_SPLIT_TOGGLE, 'T', 1,
+                   app->split_active, 1, NMENU_ACT_NONE, 0);
+    note_menu_push(items, &n, "Split Same File", CMD_SPLIT_SAME_FILE, 'E', 0,
+                   0, is_text, NMENU_ACT_NONE, 0);
+    note_menu_push(items, &n, "Word Count", CMD_TOGGLE_WORD_COUNT, 'N', 1,
+                   app->show_word_count, 1, NMENU_ACT_NONE, 0);
+    note_menu_push_sep(items, &n);
     note_menu_push(items, &n, "Zoom In", CMD_FONT_SIZE_INC, 'I', 0, 0, 1, NMENU_ACT_NONE, 0);
     note_menu_push(items, &n, "Zoom Out", CMD_FONT_SIZE_DEC, 'O', 0, 0, 1, NMENU_ACT_NONE, 0);
     note_menu_push(items, &n, "Reset Zoom", CMD_FONT_SIZE_RESET, '0', 0, 0, 1, NMENU_ACT_NONE, 0);
@@ -263,7 +270,13 @@ static i32 note_menu_build(const NoteApp *app, NotePopoverKind kind, NoteMenuIte
         { "Cut", CMD_CUT, 'T', NMEN_E_TEXT, NMENU_ACT_NONE, 0 },
         { "Copy", CMD_COPY, 'C', NMEN_E_TEXT, NMENU_ACT_NONE, 0 },
         { "Paste", CMD_PASTE, 'P', NMEN_E_TEXT, NMENU_ACT_NONE, 0 },
+        { "Paste Plain", CMD_PASTE_PLAIN, 'V', NMEN_E_TEXT, NMENU_ACT_NONE, 0 },
         { "Select All", CMD_SELECT_ALL, 'A', NMEN_E_TEXT, NMENU_ACT_NONE, 0 },
+        { 0, 0, 0, 0, 0, 0 },
+        { "Clear Formatting", CMD_CLEAR_FORMATTING, 'L', NMEN_E_TEXT, NMENU_ACT_NONE, 0 },
+        { "Insert Link\xE2\x80\xA6", CMD_INSERT_LINK, 'K', NMEN_E_TEXT, NMENU_ACT_NONE, 0 },
+        { "Add Comment\xE2\x80\xA6", CMD_ADD_COMMENT, 'O', NMEN_E_TEXT, NMENU_ACT_NONE, 0 },
+        { "Version History\xE2\x80\xA6", CMD_VERSION_HISTORY, 'S', NMEN_E_TEXT, NMENU_ACT_NONE, 0 },
         { 0, 0, 0, 0, 0, 0 },
         { "Find\xE2\x80\xA6", CMD_FIND, 'F', NMEN_E_TEXT, NMENU_ACT_NONE, 0 },
         { "Replace\xE2\x80\xA6", CMD_FIND_REPLACE, 'H', NMEN_E_TEXT, NMENU_ACT_NONE, 0 },
@@ -272,14 +285,8 @@ static i32 note_menu_build(const NoteApp *app, NotePopoverKind kind, NoteMenuIte
         { 0, 0, 0, 0, 0, 0 },
         { "Toggle Bookmark", CMD_TOGGLE_BOOKMARK, 'B', NMEN_E_TEXT, NMENU_ACT_NONE, 0 },
         { "Next Bookmark", CMD_NEXT_BOOKMARK, 'N', NMEN_E_TEXT, NMENU_ACT_NONE, 0 },
-        { 0, 0, 0, 0, 0, 0 },
         { "Join Lines", CMD_JOIN_LINES, 'J', NMEN_E_TEXT, NMENU_ACT_NONE, 0 },
         { "Reflow Paragraph", CMD_REFLOW_PARAGRAPH, 'Q', NMEN_E_TEXT, NMENU_ACT_NONE, 0 },
-        { "Deduplicate Lines", CMD_DEDUPE_LINES, 'E', NMEN_E_TEXT, NMENU_ACT_NONE, 0 },
-        { "Remove Blank Lines", CMD_REMOVE_BLANK_LINES, 'K', NMEN_E_TEXT, NMENU_ACT_NONE, 0 },
-        { 0, 0, 0, 0, 0, 0 },
-        { "Record Macro", CMD_MACRO_RECORD, 'M', NMEN_E_TEXT, NMENU_ACT_NONE, 0 },
-        { "Play Macro", CMD_MACRO_PLAY, 'Y', NMEN_E_TEXT, NMENU_ACT_NONE, 0 },
         { "Insert Date/Time", CMD_INSERT_DATETIME, 'D', NMEN_E_TEXT, NMENU_ACT_NONE, 0 },
     };
     static const NoteMenuSpec kToolsMenu[] = {

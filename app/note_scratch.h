@@ -483,6 +483,10 @@ static void note_save_scratch_tab_quiet(NoteApp *app, NoteTab *t) {
     note_flush_one_undo(app, t);
 }
 
+static b32 note_codec_is_readonly(NoteCodecId id) {
+    return (id == CODEC_ID_DOC || id == CODEC_ID_EPUB || id == CODEC_ID_PDF) ? 1 : 0;
+}
+
 i32 note_app_open_path_ex(NoteApp *app, const char *path, b32 is_scratch, b32 replace_current) {
     if (!app || !app->tabs || !path || !path[0]) return IDX_NONE;
 
@@ -528,35 +532,25 @@ i32 note_app_open_path_ex(NoteApp *app, const char *path, b32 is_scratch, b32 re
     }
 
     ArenaTemp scratch = scratch_begin(0, 0);
-    NoteDoc *loaded = arena_new(scratch.arena, NoteDoc);
+    NoteTab *tmp = arena_new(scratch.arena, NoteTab);
     char *err = arena_push(scratch.arena, char, ERR_CAP);
-    doc_init(loaded);
-    if (!doc_open_file(loaded, path, err, ERR_CAP)) {
-        doc_free(loaded);
+    doc_init(&tmp->doc);
+    cstr_copy_cstr(tmp->path, (isize)sizeof(tmp->path), path);
+    tmp->is_scratch = is_scratch ? 1 : 0;
+    i32 prev_ovl = app->overlay_count;
+    if (!note_codec_open_into_tab(app, tmp, path, err, ERR_CAP)) {
+        note_asset_store_free(&tmp->assets);
+        note_sheet_book_free(&tmp->sheets);
+        doc_free(&tmp->doc);
         note_app_set_status_fmt(app, "Open failed: %s", err[0] ? err : path);
         scratch_end(scratch);
         return IDX_NONE;
     }
 
-    b32 rtf_imported = 0;
-    if (!is_scratch && str_ends_with_nocase(str_from_cstr(path), STR(".rtf")) &&
-        loaded->total_bytes > 0 && loaded->total_bytes <= (i64)NOTE_RTF_IMPORT_MAX_BYTES) {
-        u8 *rtf_buf = (u8 *)os_mem_alloc((usize)loaded->total_bytes);
-        if (rtf_buf) {
-            i64 got = doc_read_bytes(loaded, 0, rtf_buf, loaded->total_bytes);
-            Str out_md = STR_EMPTY;
-            if (got > 0 && note_rtf_to_markdown(scratch.arena, str_make(rtf_buf, (isize)got), &out_md)) {
-                doc_free(loaded);
-                doc_init(loaded);
-                doc_set_text_mem(loaded, out_md);
-                doc_mark_clean(loaded);
-                rtf_imported = 1;
-            }
-            os_mem_free(rtf_buf);
-        }
-    }
-
     i32 idx = reuse_active ? app->active_tab : app->tab_count++;
+    for (i32 oi = prev_ovl; app->overlays && oi < app->overlay_count; ++oi) {
+        if (app->overlays[oi].tab_idx < 0) app->overlays[oi].tab_idx = idx;
+    }
     NoteTab *t = &app->tabs[idx];
     if (reuse_active) {
         if (cur_empty_scratch && t->undo_cache_path[0]) (void)os_fs_remove(t->undo_cache_path);
@@ -565,11 +559,12 @@ i32 note_app_open_path_ex(NoteApp *app, const char *path, b32 is_scratch, b32 re
         note_tab_free_md_caches(t);
         note_tab_free_syn_cache(t);
         note_bookmarks_free(t);
+        note_asset_store_free(&t->assets);
+        note_sheet_book_free(&t->sheets);
         doc_free(&t->doc);
     }
-    mem_zero(t, sizeof(*t));
+    *t = *tmp;
     t->tab_uid = ++app->next_tab_uid;
-    t->doc = *loaded;
     cstr_copy_cstr(t->path, (isize)sizeof(t->path), path);
     t->is_scratch = is_scratch ? 1 : 0;
     t->scratch_has_file = is_scratch ? 1 : 0;
@@ -581,22 +576,15 @@ i32 note_app_open_path_ex(NoteApp *app, const char *path, b32 is_scratch, b32 re
     (void)note_undo_load_disk(&t->doc, t->undo_cache_path);
     note_undo_mark_saved(t->doc.undo);
 
+    b32 foreign = (t->codec_id != CODEC_ID_RAW_TEXT) ? 1 : 0;
     if (!is_scratch) note_remember_parent_dir(app, path);
     app->active_tab = idx;
-    note_app_apply_file_prefs(app, t);
+    if (!foreign) note_app_apply_file_prefs(app, t);
     note_app_refresh_tab_meta(app, t);
     note_tab_detect_indent(app, t);
     if (!is_scratch && syn_lang_is_table(t->lang) && !t->doc.is_binary) t->md_wysiwyg = 1;
-    note_app_apply_file_prefs(app, t);
-    if (rtf_imported) {
-        t->word_mode = 1;
-        t->md_wysiwyg = 1;
-        t->lang = SYN_LANG_MARKDOWN;
-        t->lang_manual = 1;
-        if (t->word_margin_l_in <= 0.0f) t->word_margin_l_in = 1.0f;
-        if (t->word_margin_r_in <= 0.0f) t->word_margin_r_in = 1.0f;
-        note_app_set_status_fmt(app, "Opened RTF in Word Mode: %s", t->display_title);
-    }
+    if (!foreign) note_app_apply_file_prefs(app, t);
+    note_tab_sync_view_id(t);
     note_app_record_recent(app, t->path, t->display_title, is_scratch);
     note_app_sync_window_title(app);
     scratch_end(scratch);
@@ -644,7 +632,7 @@ b32 note_app_finish_save_as(NoteApp *app, i32 idx, const char *out_path) {
     if (t->is_diff) return 0;
     ArenaTemp scratch = scratch_begin(0, 0);
     char *err = arena_push(scratch.arena, char, ERR_CAP);
-    if (!doc_save_file(&t->doc, out_path, err, ERR_CAP)) {
+    if (!note_codec_save_tab(app, t, out_path, err, ERR_CAP)) {
         note_app_set_status_fmt(app, "Save failed: %s", err[0] ? err : "I/O error");
         scratch_end(scratch);
         return 0;
@@ -713,6 +701,11 @@ b32 note_app_save_tab(NoteApp *app, i32 idx, b32 force_save_as) {
         scratch_end(scratch);
         return 1;
     }
+    if (!t->is_scratch && !force_save_as && note_codec_is_readonly(t->codec_id)) {
+        force_save_as = 1;
+        note_app_set_status_fmt(app, "%s is read-only \xE2\x80\x94 choose a writable Save As format",
+                                note_codec_short_name(t->codec_id));
+    }
     if (force_save_as || !t->path[0]) {
         const char *def_name = (!t->is_scratch && t->path[0]) ? note_path_basename(t->path) : "untitled.txt";
         if (note_jobs_save_dialog_async(idx, app->last_open_dir, def_name)) {
@@ -728,7 +721,7 @@ b32 note_app_save_tab(NoteApp *app, i32 idx, b32 force_save_as) {
         scratch_end(scratch);
         return ok;
     }
-    if (!doc_save_file(&t->doc, t->path, err, ERR_CAP)) {
+    if (!note_codec_save_tab(app, t, t->path, err, ERR_CAP)) {
         note_app_set_status_fmt(app, "Save failed: %s", err[0] ? err : "I/O error");
         scratch_end(scratch);
         return 0;
@@ -880,6 +873,8 @@ void note_app_close_tab(NoteApp *app, i32 idx, b32 force_discard) {
         note_tab_free_md_caches(t);
         note_tab_free_syn_cache(t);
         note_bookmarks_free(t);
+        note_asset_store_free(&t->assets);
+        note_sheet_book_free(&t->sheets);
         doc_free(&t->doc);
     }
     i32 tail = app->tab_count - idx - 1;
@@ -888,6 +883,10 @@ void note_app_close_tab(NoteApp *app, i32 idx, b32 force_discard) {
 
     if (app->confirm_close_tab == idx) app->confirm_close_tab = IDX_NONE;
     else if (app->confirm_close_tab > idx) app->confirm_close_tab--;
+    if (app->split_active) {
+        if (app->split_tab_idx == idx || app->tab_count <= 0) note_split_close(app);
+        else if (idx < app->split_tab_idx) app->split_tab_idx--;
+    }
 
     if (app->tab_count <= 0) {
         if (!app->confirm_quit_after) note_app_new_scratch_tab(app, 1);
@@ -930,6 +929,11 @@ void note_app_reorder_tab(NoteApp *app, i32 from_idx, i32 to_idx) {
         app->active_tab--;
     } else if (to_idx <= app->active_tab && app->active_tab < from_idx) {
         app->active_tab++;
+    }
+    if (app->split_active) {
+        if (app->split_tab_idx == from_idx) app->split_tab_idx = to_idx;
+        else if (from_idx < app->split_tab_idx && app->split_tab_idx <= to_idx) app->split_tab_idx--;
+        else if (to_idx <= app->split_tab_idx && app->split_tab_idx < from_idx) app->split_tab_idx++;
     }
     note_app_mark_config_dirty(app, 0, app->last_time_sec);
     scratch_end(scratch);

@@ -7,17 +7,26 @@
 /*
  * app/note_export_html.h — Pure-C11 Semantic HTML5 + Print-Ready CSS Exporter.
  *
- * Emits self-contained UTF-8 HTML5 with embedded typography and @media print @page rules
- * (US Letter or A4), properly escaping HTML entities and rendering headings, inline styles,
- * lists, checkboxes, blockquotes, fenced code blocks, GFM pipe tables, images, links,
- * alignment classes, horizontal rules, and page breaks.
+ * Consumes app/note_prose_ir.h (NoteProseIter + NoteProseInlineIter) to emit
+ * self-contained UTF-8 HTML5 with embedded typography, @media print @page rules
+ * (US Letter or A4), and optional inline base64 data URIs for asset:// images.
  * Zero libc/POSIX headers, Win64 -Wstack-usage=4096 safe.
  */
 
 enum {
-    HTML_LIST_NONE = 0,
-    HTML_LIST_UL   = 1,
-    HTML_LIST_OL   = 2,
+    HTML_LIST_NONE             = 0,
+    HTML_LIST_UL               = 1,
+    HTML_LIST_OL               = 2,
+    HTML_EMBED_ASSET_MAX_BYTES = 4 * 1024 * 1024,
+    HTML_B64_GROUP_IN          = 3,
+    HTML_B64_GROUP_OUT         = 4,
+    HTML_B64_IN_SHIFT_0        = 16,
+    HTML_B64_IN_SHIFT_1        = 8,
+    HTML_B64_SHIFT_0           = 18,
+    HTML_B64_SHIFT_1           = 12,
+    HTML_B64_SHIFT_2           = 6,
+    HTML_B64_OUT_LAST          = 3,
+    HTML_B64_MASK              = 0x3Fu,
 };
 
 static void html_emit_escaped(NoteExpBuf *b, Str s) {
@@ -31,112 +40,86 @@ static void html_emit_escaped(NoteExpBuf *b, Str s) {
     }
 }
 
-static void html_emit_inline(NoteExpBuf *b, Str line) {
-    isize i = 0;
-    while (i < line.len) {
-        u8 c = line.data[i];
-        if (c == '\\' && i + 1 < line.len) {
-            html_emit_escaped(b, str_slice(line, i + 1, i + 2));
-            i += 2;
-            continue;
-        }
-        if (c == '`') {
-            isize cl = note_exp_find_delim(line, i + 1, STR("`"));
-            if (cl > i) {
-                note_exp_buf_cstr(b, "<code>");
-                html_emit_escaped(b, str_slice(line, i + 1, cl));
-                note_exp_buf_cstr(b, "</code>");
-                i = cl + 1;
-                continue;
-            }
-        }
-        if (c == '<' && str_starts_with_nocase(str_slice(line, i, line.len), STR("<u>"))) {
-            isize cl = str_find_nocase_from(line, STR("</u>"), i + NOTE_EXP_U_TAG_LEN);
-            if (cl > i) {
-                note_exp_buf_cstr(b, "<u>");
-                html_emit_inline(b, str_slice(line, i + NOTE_EXP_U_TAG_LEN, cl));
-                note_exp_buf_cstr(b, "</u>");
-                i = cl + NOTE_EXP_U_CLOSE_LEN;
-                continue;
-            }
-        }
-        if ((c == '*' || c == '_') && i + 2 < line.len &&
-            line.data[i + 1] == c && line.data[i + 2] == c) {
-            Str d = str_slice(line, i, i + NOTE_EXP_HR_MIN_MARKS);
-            isize cl = note_exp_find_delim(line, i + NOTE_EXP_HR_MIN_MARKS, d);
-            if (cl > i + NOTE_EXP_HR_MIN_MARKS) {
-                note_exp_buf_cstr(b, "<strong><em>");
-                html_emit_inline(b, str_slice(line, i + NOTE_EXP_HR_MIN_MARKS, cl));
-                note_exp_buf_cstr(b, "</em></strong>");
-                i = cl + NOTE_EXP_HR_MIN_MARKS;
-                continue;
-            }
-        }
-        if ((c == '*' || c == '_' || c == '~' || c == '=') &&
-            i + 1 < line.len && line.data[i + 1] == c) {
-            Str d = str_slice(line, i, i + 2);
-            isize cl = note_exp_find_delim(line, i + 2, d);
-            if (cl > i + 2) {
-                const char *ot = (c == '~') ? "<del>" : ((c == '=') ? "<mark>" : "<strong>");
-                const char *ct = (c == '~') ? "</del>" : ((c == '=') ? "</mark>" : "</strong>");
-                note_exp_buf_cstr(b, ot);
-                html_emit_inline(b, str_slice(line, i + 2, cl));
-                note_exp_buf_cstr(b, ct);
-                i = cl + 2;
-                continue;
-            }
-        }
-        if ((c == '*' || c == '_') && i + 1 < line.len && line.data[i + 1] != ' ') {
-            isize cl = note_exp_find_delim(line, i + 1, str_slice(line, i, i + 1));
-            if (cl > i + 1) {
-                note_exp_buf_cstr(b, "<em>");
-                html_emit_inline(b, str_slice(line, i + 1, cl));
-                note_exp_buf_cstr(b, "</em>");
-                i = cl + 1;
-                continue;
-            }
-        }
-        if (c == '!' && i + 1 < line.len && line.data[i + 1] == '[') {
-            isize rb = note_exp_find_delim(line, i + 2, STR("]("));
-            isize rp = (rb > i + 1) ? note_exp_find_delim(line, rb + 2, STR(")")) : IDX_NONE;
-            if (rp > rb + 1) {
-                note_exp_buf_cstr(b, "<img src=\"");
-                html_emit_escaped(b, str_trim(str_slice(line, rb + 2, rp)));
-                note_exp_buf_cstr(b, "\" alt=\"");
-                html_emit_escaped(b, str_slice(line, i + 2, rb));
-                note_exp_buf_cstr(b, "\">");
-                i = rp + 1;
-                continue;
-            }
-        }
-        if (c == '[') {
-            isize rb = note_exp_find_delim(line, i + 1, STR("]("));
-            isize rp = (rb > i) ? note_exp_find_delim(line, rb + 2, STR(")")) : IDX_NONE;
-            if (rp > rb + 1) {
-                note_exp_buf_cstr(b, "<a href=\"");
-                html_emit_escaped(b, str_trim(str_slice(line, rb + 2, rp)));
-                note_exp_buf_cstr(b, "\">");
-                html_emit_inline(b, str_slice(line, i + 1, rb));
-                note_exp_buf_cstr(b, "</a>");
-                i = rp + 1;
-                continue;
-            }
-        }
-        html_emit_escaped(b, str_slice(line, i, i + 1));
-        i++;
+static void html_emit_base64(NoteExpBuf *b, const u8 *src, isize len) {
+    static const char kB64[] = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    for (isize i = 0; i < len && !b->oom; i += HTML_B64_GROUP_IN) {
+        isize rem = len - i;
+        u32 v = ((u32)src[i]) << HTML_B64_IN_SHIFT_0;
+        if (rem > 1) v |= ((u32)src[i + 1]) << HTML_B64_IN_SHIFT_1;
+        if (rem > 2) v |= (u32)src[i + 2];
+        u8 out[HTML_B64_GROUP_OUT];
+        out[0] = (u8)kB64[(v >> HTML_B64_SHIFT_0) & HTML_B64_MASK];
+        out[1] = (u8)kB64[(v >> HTML_B64_SHIFT_1) & HTML_B64_MASK];
+        out[2] = (rem > 1) ? (u8)kB64[(v >> HTML_B64_SHIFT_2) & HTML_B64_MASK] : (u8)'=';
+        out[HTML_B64_OUT_LAST] = (rem > 2) ? (u8)kB64[v & HTML_B64_MASK] : (u8)'=';
+        note_exp_buf_put(b, out, HTML_B64_GROUP_OUT);
     }
 }
 
-static const char *html_align_attr(i32 al) {
-    if (al == NOTE_EXP_AL_CENTER) return " class=\"align-center\"";
-    if (al == NOTE_EXP_AL_RIGHT) return " class=\"align-right\"";
-    if (al == NOTE_EXP_AL_JUSTIFY) return " class=\"align-justify\"";
+static void html_emit_img_src(NoteExpBuf *b, Str src, const NoteAssetStore *assets) {
+    if (assets && str_starts_with_nocase(src, STR("asset://"))) {
+        const NoteAsset *a = note_asset_store_find(assets, src);
+        if (a && a->bytes && a->len > 0 && a->len <= (isize)HTML_EMBED_ASSET_MAX_BYTES) {
+            note_exp_buf_cstr(b, "data:");
+            note_exp_buf_cstr(b, a->mime[0] ? a->mime : "application/octet-stream");
+            note_exp_buf_cstr(b, ";base64,");
+            html_emit_base64(b, a->bytes, a->len);
+            return;
+        }
+    }
+    html_emit_escaped(b, src);
+}
+
+static void html_emit_img_tag(NoteExpBuf *b, Str src, Str alt, const NoteAssetStore *assets) {
+    note_exp_buf_cstr(b, "<img src=\"");
+    html_emit_img_src(b, src, assets);
+    note_exp_buf_cstr(b, "\" alt=\"");
+    html_emit_escaped(b, alt);
+    note_exp_buf_cstr(b, "\">");
+}
+
+static void html_emit_inline(NoteExpBuf *b, Str line, const NoteAssetStore *assets) {
+    NoteProseInlineIter it;
+    note_prose_inline_init(&it, line);
+    NoteProseRun run;
+    while (note_prose_inline_next(&it, &run)) {
+        if (run.kind == RUN_IMAGE) {
+            html_emit_img_tag(b, run.url, run.text, assets);
+            continue;
+        }
+        u32 fl = run.flags;
+        if (fl & PROSE_ST_LINK) {
+            note_exp_buf_cstr(b, "<a href=\"");
+            html_emit_escaped(b, run.url);
+            note_exp_buf_cstr(b, "\">");
+        }
+        if (fl & PROSE_ST_CODE) note_exp_buf_cstr(b, "<code>");
+        if (fl & PROSE_ST_BOLD) note_exp_buf_cstr(b, "<strong>");
+        if (fl & PROSE_ST_ITALIC) note_exp_buf_cstr(b, "<em>");
+        if (fl & PROSE_ST_UNDER) note_exp_buf_cstr(b, "<u>");
+        if (fl & PROSE_ST_STRIKE) note_exp_buf_cstr(b, "<del>");
+        if (fl & PROSE_ST_HIGHLIGHT) note_exp_buf_cstr(b, "<mark>");
+        html_emit_escaped(b, run.text);
+        if (fl & PROSE_ST_HIGHLIGHT) note_exp_buf_cstr(b, "</mark>");
+        if (fl & PROSE_ST_STRIKE) note_exp_buf_cstr(b, "</del>");
+        if (fl & PROSE_ST_UNDER) note_exp_buf_cstr(b, "</u>");
+        if (fl & PROSE_ST_ITALIC) note_exp_buf_cstr(b, "</em>");
+        if (fl & PROSE_ST_BOLD) note_exp_buf_cstr(b, "</strong>");
+        if (fl & PROSE_ST_CODE) note_exp_buf_cstr(b, "</code>");
+        if (fl & PROSE_ST_LINK) note_exp_buf_cstr(b, "</a>");
+    }
+}
+
+static const char *html_align_attr(NoteProseAlign al) {
+    if (al == PROSE_ALIGN_CENTER) return " class=\"align-center\"";
+    if (al == PROSE_ALIGN_RIGHT) return " class=\"align-right\"";
+    if (al == PROSE_ALIGN_JUSTIFY) return " class=\"align-justify\"";
     return "";
 }
 
-static const char *html_td_style(i32 al) {
-    if (al == NOTE_EXP_AL_CENTER) return " style=\"text-align:center\"";
-    if (al == NOTE_EXP_AL_RIGHT) return " style=\"text-align:right\"";
+static const char *html_td_style(NoteProseAlign al) {
+    if (al == PROSE_ALIGN_CENTER) return " style=\"text-align:center\"";
+    if (al == PROSE_ALIGN_RIGHT) return " style=\"text-align:right\"";
     return "";
 }
 
@@ -146,35 +129,22 @@ static void html_close_list(NoteExpBuf *b, i32 *list_kind) {
     *list_kind = HTML_LIST_NONE;
 }
 
-static void html_emit_tbl_cells(NoteExpBuf *b, const char *tag, Str cells[NOTE_EXP_TBL_MAX_COLS],
-                                i32 nc, i32 ncols, const i32 aligns[NOTE_EXP_TBL_MAX_COLS]) {
+static void html_emit_tbl_cells(NoteExpBuf *b, const char *tag, Str cells[PROSE_TBL_MAX_COLS],
+                                i32 nc, i32 ncols, const NoteProseAlign aligns[PROSE_TBL_MAX_COLS],
+                                const NoteAssetStore *assets) {
     for (i32 c = 0; c < ncols; ++c) {
         note_exp_buf_fmt(b, "<%s%s>", tag, html_td_style(aligns[c]));
-        if (c < nc) html_emit_inline(b, cells[c]);
+        if (c < nc) html_emit_inline(b, cells[c], assets);
         note_exp_buf_fmt(b, "</%s>", tag);
     }
 }
 
-static b32 note_export_write_html(const NoteDoc *doc, Str title, b32 paper_a4,
-                                  u8 **out_bytes, isize *out_len) {
-    if (!doc || !out_bytes || !out_len) return 0;
-    *out_bytes = 0;
-    *out_len = 0;
-
-    u8 *lbuf = (u8 *)os_mem_alloc((usize)NOTE_LINE_READ_CAP);
-    u8 *nbuf = (u8 *)os_mem_alloc((usize)NOTE_LINE_READ_CAP);
-    if (!lbuf || !nbuf) {
-        os_mem_free(lbuf);
-        os_mem_free(nbuf);
-        return 0;
-    }
-
-    NoteExpBuf out = {0};
-    note_exp_buf_cstr(&out,
+static void html_emit_preamble(NoteExpBuf *out, Str title, b32 paper_a4) {
+    note_exp_buf_cstr(out,
                       "<!DOCTYPE html>\n<html lang=\"en\">\n<head>\n<meta charset=\"utf-8\">\n"
                       "<meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">\n<title>");
-    html_emit_escaped(&out, title.len > 0 ? title : STR("Untitled"));
-    note_exp_buf_cstr(&out,
+    html_emit_escaped(out, title.len > 0 ? title : STR("Untitled"));
+    note_exp_buf_cstr(out,
                       "</title>\n<style>\n"
                       ":root{color-scheme:light;}\n"
                       "body{font-family:system-ui,-apple-system,Segoe UI,Roboto,Helvetica,Arial,sans-serif;"
@@ -196,180 +166,108 @@ static b32 note_export_write_html(const NoteDoc *doc, Str title, b32 paper_a4,
                       ".align-center{text-align:center;} .align-right{text-align:right;} .align-justify{text-align:justify;}\n"
                       ".page-break{page-break-before:always;break-before:page;}\n"
                       "@media print{@page{size:");
-    note_exp_buf_cstr(&out, paper_a4 ? "A4" : "letter");
-    note_exp_buf_cstr(&out,
+    note_exp_buf_cstr(out, paper_a4 ? "A4" : "letter");
+    note_exp_buf_cstr(out,
                       ";margin:1in;} body{max-width:none;margin:0;padding:0;} pre,blockquote,table{break-inside:avoid;}}\n"
                       "</style>\n</head>\n<body>\n<article class=\"doc\">\n");
+}
 
-    i64 total_lines = doc_total_lines(doc);
-    b32 in_fence = 0;
-    u8 fence_ch = 0;
+static b32 note_export_write_html(const NoteDoc *doc, Str title, b32 paper_a4,
+                                  const NoteAssetStore *assets,
+                                  u8 **out_bytes, isize *out_len) {
+    if (!doc || !out_bytes || !out_len) return 0;
+    *out_bytes = 0;
+    *out_len = 0;
+
+    ArenaTemp scratch = scratch_begin(0, 0);
+    NoteExpBuf out = {0};
+    html_emit_preamble(&out, title, paper_a4);
+
+    NoteProseIter it;
+    note_prose_iter_begin(&it, scratch.arena, doc);
+    NoteProseBlock blk;
     i32 list_kind = HTML_LIST_NONE;
-    i32 pending_al = NOTE_EXP_AL_LEFT;
 
-    for (i64 ln = 0; ln < total_lines && !out.oom; ++ln) {
-        i64 llen = doc_read_line(doc, ln, lbuf, NOTE_LINE_READ_CAP, 0, 0);
-        Str line = str_make(lbuf, (isize)llen);
-
-        if (in_fence) {
-            u8 cch = 0;
-            if (note_exp_is_fence(line, &cch, 0) && cch == fence_ch) {
-                note_exp_buf_cstr(&out, "</code></pre>\n");
-                in_fence = 0;
-            } else {
-                html_emit_escaped(&out, line);
-                note_exp_buf_char(&out, '\n');
-            }
-            continue;
-        }
-        if (note_exp_is_pagebreak(line)) {
+    while (!out.oom && note_prose_iter_next(&it, &blk)) {
+        if (blk.kind == PROSE_BLANK) {
+            html_close_list(&out, &list_kind);
+        } else if (blk.kind == PROSE_PAGEBREAK) {
             html_close_list(&out, &list_kind);
             note_exp_buf_cstr(&out, "<div class=\"page-break\"></div>\n");
-            pending_al = NOTE_EXP_AL_LEFT;
-            continue;
-        }
-        Str after_al = STR_EMPTY;
-        i32 pal = NOTE_EXP_AL_LEFT;
-        if (note_exp_parse_align(line, &pal, &after_al)) {
-            pending_al = pal;
-            if (after_al.len == 0) continue;
-            line = after_al;
-        }
-        Str trimmed = str_trim(line);
-        if (trimmed.len == 0) {
+        } else if (blk.kind == PROSE_HR) {
             html_close_list(&out, &list_kind);
-            continue;
-        }
-        Str flang = STR_EMPTY;
-        if (note_exp_is_fence(line, &fence_ch, &flang)) {
+            note_exp_buf_cstr(&out, "<hr>\n");
+        } else if (blk.kind == PROSE_CODE_FENCE) {
             html_close_list(&out, &list_kind);
-            if (flang.len > 0) {
+            if (blk.fence_lang.len > 0) {
                 note_exp_buf_cstr(&out, "<pre><code class=\"language-");
-                html_emit_escaped(&out, flang);
+                html_emit_escaped(&out, blk.fence_lang);
                 note_exp_buf_cstr(&out, "\">");
             } else {
                 note_exp_buf_cstr(&out, "<pre><code>");
             }
-            in_fence = 1;
-            continue;
-        }
-        if (note_exp_is_hr(line)) {
-            html_close_list(&out, &list_kind);
-            note_exp_buf_cstr(&out, "<hr>\n");
-            continue;
-        }
-
-        Str htxt = STR_EMPTY;
-        i32 hlvl = note_exp_heading_level(line, &htxt);
-        if (hlvl > 0) {
-            html_close_list(&out, &list_kind);
-            note_exp_buf_fmt(&out, "<h%d%s>", hlvl, html_align_attr(pending_al));
-            html_emit_inline(&out, htxt);
-            note_exp_buf_fmt(&out, "</h%d>\n", hlvl);
-            pending_al = NOTE_EXP_AL_LEFT;
-            continue;
-        }
-
-        if (ln + 1 < total_lines && str_find(line, STR("|")) >= 0) {
-            i64 nlen = doc_read_line(doc, ln + 1, nbuf, NOTE_LINE_READ_CAP, 0, 0);
-            i32 ncols = 0;
-            i32 aligns[NOTE_EXP_TBL_MAX_COLS];
-            mem_zero(aligns, sizeof(aligns));
-            if (note_exp_is_tbl_sep(str_make(nbuf, (isize)nlen), &ncols, aligns)) {
-                html_close_list(&out, &list_kind);
-                Str cells[NOTE_EXP_TBL_MAX_COLS];
-                i32 nh = note_exp_split_tbl(line, cells);
-                note_exp_buf_cstr(&out, "<table>\n<thead><tr>");
-                html_emit_tbl_cells(&out, "th", cells, nh, ncols, aligns);
-                note_exp_buf_cstr(&out, "</tr></thead>\n<tbody>\n");
-                ln += 2;
-                for (i32 r = 0; ln < total_lines && r < NOTE_EXP_TBL_MAX_ROWS && !out.oom; ++r, ++ln) {
-                    i64 rlen = doc_read_line(doc, ln, lbuf, NOTE_LINE_READ_CAP, 0, 0);
-                    i32 nc = note_exp_split_tbl(str_make(lbuf, (isize)rlen), cells);
-                    if (nc == 0) {
-                        ln--;
-                        break;
-                    }
-                    note_exp_buf_cstr(&out, "<tr>");
-                    html_emit_tbl_cells(&out, "td", cells, nc, ncols, aligns);
-                    note_exp_buf_cstr(&out, "</tr>\n");
-                }
-                if (ln >= total_lines) ln = total_lines - 1;
-                note_exp_buf_cstr(&out, "</tbody>\n</table>\n");
-                pending_al = NOTE_EXP_AL_LEFT;
-                continue;
+            for (i64 cl = blk.start_line; cl < blk.end_line && !out.oom; ++cl) {
+                html_emit_escaped(&out, note_prose_read_line(&it, cl));
+                note_exp_buf_char(&out, '\n');
             }
-        }
-
-        if (trimmed.data[0] == '>') {
+            note_exp_buf_cstr(&out, "</code></pre>\n");
+        } else if (blk.kind == PROSE_HEADING) {
             html_close_list(&out, &list_kind);
-            Str qt = str_slice(trimmed, 1, trimmed.len);
-            if (qt.len > 0 && qt.data[0] == ' ') qt = str_slice(qt, 1, qt.len);
+            note_exp_buf_fmt(&out, "<h%d%s>", blk.heading_level, html_align_attr(blk.align));
+            html_emit_inline(&out, blk.text, assets);
+            note_exp_buf_fmt(&out, "</h%d>\n", blk.heading_level);
+        } else if (blk.kind == PROSE_TABLE) {
+            html_close_list(&out, &list_kind);
+            Str cells[PROSE_TBL_MAX_COLS];
+            i32 nh = note_prose_tbl_row(&it, blk.start_line, cells);
+            note_exp_buf_cstr(&out, "<table>\n<thead><tr>");
+            html_emit_tbl_cells(&out, "th", cells, nh, blk.tbl_cols, blk.tbl_aligns, assets);
+            note_exp_buf_cstr(&out, "</tr></thead>\n<tbody>\n");
+            for (i64 r = blk.tbl_body_start; r < blk.end_line && !out.oom; ++r) {
+                i32 nc = note_prose_tbl_row(&it, r, cells);
+                note_exp_buf_cstr(&out, "<tr>");
+                html_emit_tbl_cells(&out, "td", cells, nc, blk.tbl_cols, blk.tbl_aligns, assets);
+                note_exp_buf_cstr(&out, "</tr>\n");
+            }
+            note_exp_buf_cstr(&out, "</tbody>\n</table>\n");
+        } else if (blk.kind == PROSE_IMAGE) {
+            html_close_list(&out, &list_kind);
+            note_exp_buf_fmt(&out, "<p%s>", html_align_attr(blk.align));
+            html_emit_img_tag(&out, blk.img_src, blk.img_alt, assets);
+            note_exp_buf_cstr(&out, "</p>\n");
+        } else if (blk.kind == PROSE_QUOTE) {
+            html_close_list(&out, &list_kind);
             note_exp_buf_cstr(&out, "<blockquote><p>");
-            html_emit_inline(&out, qt);
+            html_emit_inline(&out, blk.text, assets);
             note_exp_buf_cstr(&out, "</p></blockquote>\n");
-            pending_al = NOTE_EXP_AL_LEFT;
-            continue;
-        }
-
-        if ((trimmed.data[0] == '-' || trimmed.data[0] == '*' || trimmed.data[0] == '+') &&
-            trimmed.len >= 2 && trimmed.data[1] == ' ') {
-            if (list_kind != HTML_LIST_UL) {
+        } else if (blk.kind == PROSE_LIST_ITEM) {
+            i32 want = blk.list_ordered ? HTML_LIST_OL : HTML_LIST_UL;
+            if (list_kind != want) {
                 html_close_list(&out, &list_kind);
-                note_exp_buf_cstr(&out, "<ul>\n");
-                list_kind = HTML_LIST_UL;
+                note_exp_buf_cstr(&out, blk.list_ordered ? "<ol>\n" : "<ul>\n");
+                list_kind = want;
             }
-            Str body = str_slice(trimmed, 2, trimmed.len);
-            b32 checked = 0;
-            Str chk_txt = STR_EMPTY;
-            if (note_exp_is_checkbox(body, &checked, &chk_txt)) {
-                note_exp_buf_cstr(&out, checked
+            if (blk.is_checkbox) {
+                note_exp_buf_cstr(&out, blk.checked
                                         ? "<li class=\"task\"><input type=\"checkbox\" checked disabled> "
                                         : "<li class=\"task\"><input type=\"checkbox\" disabled> ");
-                body = chk_txt;
             } else {
                 note_exp_buf_cstr(&out, "<li>");
             }
-            html_emit_inline(&out, body);
+            html_emit_inline(&out, blk.text, assets);
             note_exp_buf_cstr(&out, "</li>\n");
-            pending_al = NOTE_EXP_AL_LEFT;
-            continue;
+        } else {
+            html_close_list(&out, &list_kind);
+            note_exp_buf_fmt(&out, "<p%s>", html_align_attr(blk.align));
+            html_emit_inline(&out, blk.text, assets);
+            note_exp_buf_cstr(&out, "</p>\n");
         }
-
-        isize dp = 0;
-        if (note_exp_is_num_list(trimmed, &dp)) {
-            if (list_kind != HTML_LIST_OL) {
-                html_close_list(&out, &list_kind);
-                note_exp_buf_cstr(&out, "<ol>\n");
-                list_kind = HTML_LIST_OL;
-            }
-            note_exp_buf_cstr(&out, "<li>");
-            html_emit_inline(&out, str_slice(trimmed, dp + 2, trimmed.len));
-            note_exp_buf_cstr(&out, "</li>\n");
-            pending_al = NOTE_EXP_AL_LEFT;
-            continue;
-        }
-
-        html_close_list(&out, &list_kind);
-        note_exp_buf_fmt(&out, "<p%s>", html_align_attr(pending_al));
-        html_emit_inline(&out, line);
-        note_exp_buf_cstr(&out, "</p>\n");
-        pending_al = NOTE_EXP_AL_LEFT;
     }
 
-    if (in_fence) note_exp_buf_cstr(&out, "</code></pre>\n");
     html_close_list(&out, &list_kind);
     note_exp_buf_cstr(&out, "</article>\n</body>\n</html>\n");
-
-    os_mem_free(lbuf);
-    os_mem_free(nbuf);
-    if (out.oom) {
-        note_exp_buf_free(&out);
-        return 0;
-    }
-    *out_bytes = out.data;
-    *out_len = out.len;
-    return 1;
+    scratch_end(scratch);
+    return note_exp_buf_finish(&out, out_bytes, out_len);
 }
 
 #endif

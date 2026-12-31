@@ -106,6 +106,9 @@ enum {
     FOCUS_KEYBIND_SEARCH = 7,
     FOCUS_UPDATER_FALLBACK = 8,
     FOCUS_SEARCH_PANEL   = 9,
+    FOCUS_LINK_LABEL     = 10,
+    FOCUS_LINK_URL       = 11,
+    FOCUS_COMMENT        = 12,
 };
 
 typedef u32 NotePopoverKind;
@@ -129,16 +132,104 @@ enum {
     POP_MENU_HELP     = 16,
     POP_CHANGELOG     = 17,
     POP_COMPARE       = 18,
+    POP_LINK          = 19,
+    POP_COMMENT       = 20,
+    POP_HISTORY       = 21,
 };
 
 typedef u32 NoteContextKind;
 enum {
-    CTX_NONE    = 0,
-    CTX_EDITOR  = 1,
-    CTX_TAB     = 2,
-    CTX_TABLE   = 3,
-    CTX_OVERLAY = 4,
+    CTX_NONE      = 0,
+    CTX_EDITOR    = 1,
+    CTX_TAB       = 2,
+    CTX_TABLE     = 3,
+    CTX_OVERLAY   = 4,
+    CTX_TABLE_COL = 5,
 };
+
+typedef u16 NoteCodecId;
+enum {
+    CODEC_ID_RAW_TEXT = 0,
+    CODEC_ID_RTF      = 1,
+    CODEC_ID_DOCX     = 2,
+    CODEC_ID_ODT      = 3,
+    CODEC_ID_DOC      = 4,
+    CODEC_ID_XLSX     = 5,
+    CODEC_ID_ODS      = 6,
+    CODEC_ID_EPUB     = 7,
+    CODEC_ID_HTML     = 8,
+    CODEC_ID_PDF      = 9,
+    CODEC_ID_MAX      = 16,
+};
+
+typedef u8 NoteViewId;
+enum {
+    VIEW_RAW        = 0,
+    VIEW_MD_HYBRID  = 1,
+    VIEW_WORD       = 2,
+    VIEW_TABLE      = 3,
+    VIEW_HEX        = 4,
+    VIEW_DIFF       = 5,
+    VIEW_JSON_TREE  = 6,
+    VIEW_COUNT      = 7,
+};
+
+typedef u8 NoteColFmt;
+enum {
+    COL_FMT_AUTO     = 0,
+    COL_FMT_TEXT     = 1,
+    COL_FMT_NUMBER   = 2,
+    COL_FMT_CURRENCY = 3,
+    COL_FMT_PERCENT  = 4,
+    COL_FMT_DATE     = 5,
+};
+
+typedef u8 NoteColAlign;
+enum {
+    COL_ALIGN_AUTO   = 0,
+    COL_ALIGN_LEFT   = 1,
+    COL_ALIGN_CENTER = 2,
+    COL_ALIGN_RIGHT  = 3,
+};
+
+enum {
+    NOTE_ASSET_NAME_CAP  = 128,
+    NOTE_ASSET_MIME_CAP  = 48,
+    NOTE_SHEET_NAME_CAP  = 64,
+    NOTE_SHEET_MAX_COUNT = 64,
+};
+
+typedef struct {
+    char  name[NOTE_ASSET_NAME_CAP];
+    char  mime[NOTE_ASSET_MIME_CAP];
+    u8   *bytes;
+    isize len;
+    u64   content_hash;
+} NoteAsset;
+
+typedef struct {
+    NoteAsset *items;
+    i32        count;
+    i32        cap;
+    usize      total_bytes;
+    void      *orig_pkg_meta;
+    void     (*free_pkg_meta)(void *);
+} NoteAssetStore;
+
+typedef struct {
+    char   name[NOTE_SHEET_NAME_CAP];
+    u8    *csv_bytes;
+    isize  csv_len;
+    i64    cursor;
+    i64    scroll_row;
+    i32    scroll_x;
+} NoteSheetEntry;
+
+typedef struct {
+    NoteSheetEntry *sheets;
+    i32             count;
+    i32             active_idx;
+} NoteSheetBook;
 
 typedef u32 SettingsSubKind;
 enum {
@@ -292,6 +383,10 @@ typedef struct {
     f64     last_click_t;
     i64     ctx_row;
     i32     ctx_col;
+    i32     col_selected;
+    u8      col_fmt[NOTE_TBL_MAX_COLS];
+    u8      col_align[NOTE_TBL_MAX_COLS];
+    char    formula_hint[NOTE_STATUS_CAP];
 } NoteTableState;
 
 typedef struct {
@@ -324,6 +419,13 @@ typedef struct {
     b32     hex_dragging_vbar;
     i32     hex_vbar_grab_y;
     void   *bookmarks;
+    NoteCodecId     codec_id;
+    b32             codec_lossy_confirmed;
+    NoteAssetStore *assets;
+    NoteSheetBook  *sheets;
+    NoteViewId      view_id;
+    NoteViewId      prev_view_id;
+    void           *view_state;
 
     /* Detected / manual per-file indentation for explicit code files */
     b32     indent_detected;
@@ -586,6 +688,7 @@ typedef struct {
     i32             menu_bar_prev_my;
     b32             menu_bar_prev_valid;
     b32             restore_session;
+    b32             no_config;
     b32             agent_ipc_enabled;
     OS_WindowPlacement saved_win;
     OS_WindowPlacement loaded_win;
@@ -685,6 +788,26 @@ typedef struct {
     ScrollState     search_panel_scroll;
     void           *macro_state;
     b32             macro_recording;
+    b32             show_word_count;
+    b32             paint_fmt_active;
+    b32             paint_fmt_locked;
+    u32             paint_fmt_flags;
+    TextBox         link_label_box;
+    TextBox         link_url_box;
+    TextBox         comment_box;
+    ScrollState     history_scroll;
+    b32             split_active;
+    i32             split_tab_idx;
+    b32             split_focus_right;
+    f32             split_ratio;
+    b32             split_dragging;
+    i64             split_top_line;
+    i32             split_top_sub;
+    f32             split_scroll_px;
+    i32             split_scroll_x;
+    i64             split_cursor;
+    i64             split_sel_anchor;
+    b32             split_has_sel;
     TextBox         find_box;
     TextBox         replace_box;
     TextBox         goto_box;

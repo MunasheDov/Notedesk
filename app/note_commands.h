@@ -287,6 +287,35 @@ static const NoteCmdDef kNoteCommands[] = {
     { CMD_REFLOW_PARAGRAPH, "Edit", "Reflow Paragraph", "Alt+Q", OS_KEY_Q, OS_MOD_ALT, CMD_F_GLOBAL | CMD_F_EDITOR_ONLY | CMD_F_PALETTE | CMD_F_TOOLS | CMD_F_NEEDS_TAB },
     { CMD_REVERSE_LINES, "Edit", "Reverse Lines", "", OS_KEY_NONE, 0, CMD_F_PALETTE | CMD_F_TOOLS | CMD_F_NEEDS_TAB },
     { CMD_NUMBER_LINES, "Edit", "Number Lines", "", OS_KEY_NONE, 0, CMD_F_PALETTE | CMD_F_TOOLS | CMD_F_NEEDS_TAB },
+
+    /* Split View & Google Docs UX */
+    { CMD_SPLIT_TOGGLE, "View", "Split Editor", "Ctrl+Alt+S", OS_KEY_S, OS_MOD_CTRL | OS_MOD_ALT, CMD_F_GLOBAL | CMD_F_PALETTE },
+    { CMD_SPLIT_SAME_FILE, "View", "Split Same File", "", OS_KEY_NONE, 0, CMD_F_PALETTE | CMD_F_NEEDS_TAB },
+    { CMD_SPLIT_SWITCH_PANE, "View", "Switch Split Pane", "Ctrl+Alt+P", OS_KEY_P, OS_MOD_CTRL | OS_MOD_ALT, CMD_F_GLOBAL | CMD_F_PALETTE },
+    { CMD_SPLIT_CLOSE, "View", "Close Split View", "", OS_KEY_NONE, 0, CMD_F_PALETTE },
+    { CMD_CLEAR_FORMATTING, "Edit", "Clear Formatting", "", OS_KEY_NONE, 0, CMD_F_PALETTE | CMD_F_NEEDS_TAB },
+    { CMD_PAINT_FORMAT_COPY, "Edit", "Copy Formatting", "Ctrl+Alt+C", OS_KEY_C, OS_MOD_CTRL | OS_MOD_ALT, CMD_F_GLOBAL | CMD_F_EDITOR_ONLY | CMD_F_PALETTE | CMD_F_NEEDS_TAB },
+    { CMD_PAINT_FORMAT_APPLY, "Edit", "Apply Formatting", "Ctrl+Alt+V", OS_KEY_V, OS_MOD_CTRL | OS_MOD_ALT, CMD_F_GLOBAL | CMD_F_EDITOR_ONLY | CMD_F_PALETTE | CMD_F_NEEDS_TAB },
+    { CMD_PASTE_PLAIN, "Edit", "Paste Without Formatting", "Ctrl+Shift+V", OS_KEY_V, OS_MOD_CTRL | OS_MOD_SHIFT, CMD_F_GLOBAL | CMD_F_EDITOR_ONLY | CMD_F_PALETTE | CMD_F_NEEDS_TAB },
+    { CMD_INSERT_LINK, "Edit", "Insert Link\xE2\x80\xA6", "Ctrl+K", OS_KEY_K, OS_MOD_CTRL, CMD_F_GLOBAL | CMD_F_EDITOR_ONLY | CMD_F_PALETTE | CMD_F_NEEDS_TAB },
+    { CMD_ADD_COMMENT, "Edit", "Add Comment\xE2\x80\xA6", "Ctrl+Alt+M", OS_KEY_M, OS_MOD_CTRL | OS_MOD_ALT, CMD_F_GLOBAL | CMD_F_EDITOR_ONLY | CMD_F_PALETTE | CMD_F_NEEDS_TAB },
+    { CMD_VERSION_HISTORY, "Edit", "Version History\xE2\x80\xA6", "", OS_KEY_NONE, 0, CMD_F_PALETTE | CMD_F_NEEDS_TAB },
+    { CMD_TOGGLE_WORD_COUNT, "View", "Toggle Word Count", "Ctrl+Shift+C", OS_KEY_C, OS_MOD_CTRL | OS_MOD_SHIFT, CMD_F_GLOBAL | CMD_F_PALETTE },
+
+    /* Table Column Header Tools */
+    { CMD_TBL_COL_FMT_AUTO, "Table", "Column Format: Auto", "", OS_KEY_NONE, 0, CMD_F_PALETTE | CMD_F_NEEDS_TAB },
+    { CMD_TBL_COL_FMT_TEXT, "Table", "Column Format: Text", "", OS_KEY_NONE, 0, CMD_F_PALETTE | CMD_F_NEEDS_TAB },
+    { CMD_TBL_COL_FMT_NUM, "Table", "Column Format: Number", "", OS_KEY_NONE, 0, CMD_F_PALETTE | CMD_F_NEEDS_TAB },
+    { CMD_TBL_COL_FMT_CURRENCY, "Table", "Column Format: Currency", "", OS_KEY_NONE, 0, CMD_F_PALETTE | CMD_F_NEEDS_TAB },
+    { CMD_TBL_COL_FMT_PCT, "Table", "Column Format: Percent", "", OS_KEY_NONE, 0, CMD_F_PALETTE | CMD_F_NEEDS_TAB },
+    { CMD_TBL_COL_FMT_DATE, "Table", "Column Format: Date", "", OS_KEY_NONE, 0, CMD_F_PALETTE | CMD_F_NEEDS_TAB },
+    { CMD_TBL_COL_ALIGN_LEFT, "Table", "Column Align: Left", "", OS_KEY_NONE, 0, CMD_F_PALETTE | CMD_F_NEEDS_TAB },
+    { CMD_TBL_COL_ALIGN_CENTER, "Table", "Column Align: Center", "", OS_KEY_NONE, 0, CMD_F_PALETTE | CMD_F_NEEDS_TAB },
+    { CMD_TBL_COL_ALIGN_RIGHT, "Table", "Column Align: Right", "", OS_KEY_NONE, 0, CMD_F_PALETTE | CMD_F_NEEDS_TAB },
+    { CMD_TBL_COL_TRIM, "Table", "Column: Trim Whitespace", "", OS_KEY_NONE, 0, CMD_F_PALETTE | CMD_F_NEEDS_TAB },
+    { CMD_TBL_COL_FILL_DOWN, "Table", "Column: Fill Down", "", OS_KEY_NONE, 0, CMD_F_PALETTE | CMD_F_NEEDS_TAB },
+    { CMD_TBL_COL_DEDUPE, "Table", "Column: Deduplicate Rows", "", OS_KEY_NONE, 0, CMD_F_PALETTE | CMD_F_NEEDS_TAB },
+    { CMD_TBL_COL_DROP_EMPTY, "Table", "Column: Drop Empty Rows", "", OS_KEY_NONE, 0, CMD_F_PALETTE | CMD_F_NEEDS_TAB },
 };
 
 const NoteCmdDef *note_commands_table(isize *out_count) {
@@ -415,11 +444,16 @@ void note_app_toggle_md_wysiwyg(NoteApp *app) {
     if (!app) return;
     NoteTab *tab = note_app_active_tab(app);
     if (!tab || tab->is_diff || !syn_lang_has_wysiwyg(tab->lang)) return;
+    if (syn_lang_is_table(tab->lang) && tab->doc.is_binary) {
+        note_app_set_status(app, "Table Grid unavailable for binary files");
+        return;
+    }
     if (tab->md_wysiwyg && tab->table && tab->table->editing) {
         tab->table->editing = 0;
         textbox_clear(&tab->table->edit_box);
     }
     tab->md_wysiwyg = !tab->md_wysiwyg;
+    note_tab_sync_view_id(tab);
     app->fast_paint.valid = 0;
     note_app_save_file_pref(app, tab, FPREF_WYSIWYG);
     note_app_mark_config_dirty(app, 0, app->last_time_sec);
@@ -630,7 +664,7 @@ b32 note_cmd_exec(NoteApp *app, NoteCmdId id, f64 now_sec) {
     if (id >= CMD_DIFF_COMPARE && id <= CMD_DIFF_CLOSE) {
         return note_diff_exec_cmd(app, id, now_sec);
     }
-    if (id >= CMD_TOGGLE_WORD_MODE && id <= CMD_NUMBER_LINES) {
+    if (id >= CMD_TOGGLE_WORD_MODE && id < CMD_COUNT) {
         return note_cmd_exec_w4(app, tab, target_tab, id, now_sec);
     }
 

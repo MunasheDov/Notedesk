@@ -12,6 +12,37 @@ enum {
     NCMD_REFLOW_COLS_DEF = 80,
 };
 
+static b32 note_cmd_exec_w5_tbl_col(NoteApp *app, NoteTab *tab, NoteCmdId id, f64 now_sec) {
+    if (!tab || tab->is_diff || !syn_lang_is_table(tab->lang) || tab->doc.is_binary) {
+        note_app_set_status(app, "Column tools require a CSV or TSV file");
+        return 0;
+    }
+    NoteTableState *ts = note_tab_ensure_table_state(tab);
+    if (!ts) return 0;
+    i32 col = (ts->ctx_col >= 0) ? ts->ctx_col : ts->cur_col;
+    ts->ctx_col = IDX_NONE;
+    if (col < 0) col = 0;
+    if (id >= CMD_TBL_COL_FMT_AUTO && id <= CMD_TBL_COL_FMT_DATE) {
+        NoteColFmt fmt = (NoteColFmt)(COL_FMT_AUTO + (id - CMD_TBL_COL_FMT_AUTO));
+        if (note_tbl_apply_col_fmt(app, tab, col, fmt, now_sec)) note_cmd_mark_tab_edited(app, tab, now_sec);
+        app->fast_paint.valid = 0;
+        return 1;
+    }
+    if (id >= CMD_TBL_COL_ALIGN_LEFT && id <= CMD_TBL_COL_ALIGN_RIGHT) {
+        NoteColAlign al = (NoteColAlign)(COL_ALIGN_LEFT + (id - CMD_TBL_COL_ALIGN_LEFT));
+        (void)note_tbl_apply_col_align(tab, col, al);
+        app->fast_paint.valid = 0;
+        return 1;
+    }
+    u32 rule = TBL_COL_RULE_TRIM;
+    if (id == CMD_TBL_COL_FILL_DOWN) rule = TBL_COL_RULE_FILL_DOWN;
+    else if (id == CMD_TBL_COL_DEDUPE) rule = TBL_COL_RULE_DEDUPE_ROW;
+    else if (id == CMD_TBL_COL_DROP_EMPTY) rule = TBL_COL_RULE_DROP_EMPTY;
+    if (note_tbl_apply_col_rule(app, tab, col, rule, now_sec)) note_cmd_mark_tab_edited(app, tab, now_sec);
+    app->fast_paint.valid = 0;
+    return 1;
+}
+
 static b32 note_cmd_exec_w4_fmt(NoteApp *app, NoteTab *tab, NoteWordFmtCmd cmd, f64 now_sec) {
     if (!tab || tab->is_diff) return 0;
     if (!note_word_exec_fmt(app, cmd, now_sec)) return 0;
@@ -136,7 +167,55 @@ static b32 note_cmd_exec_w4(NoteApp *app, NoteTab *tab, i32 target_tab, NoteCmdI
             if (chg) note_cmd_mark_tab_edited(app, tab, now_sec);
             return 1;
         }
+        case CMD_SPLIT_TOGGLE:
+            note_split_toggle(app, 0);
+            return 1;
+        case CMD_SPLIT_SAME_FILE:
+            note_split_toggle(app, 1);
+            return 1;
+        case CMD_SPLIT_SWITCH_PANE:
+            note_split_switch_focus(app);
+            return 1;
+        case CMD_SPLIT_CLOSE:
+            note_split_close(app);
+            return 1;
+        case CMD_CLEAR_FORMATTING:
+            if (!tab || tab->is_diff) return 0;
+            if (!note_gdocs_clear_formatting(app, now_sec)) return 0;
+            note_cmd_mark_tab_edited(app, tab, now_sec);
+            return 1;
+        case CMD_PAINT_FORMAT_COPY:
+            note_gdocs_paint_format_copy(app, 0);
+            return 1;
+        case CMD_PAINT_FORMAT_APPLY:
+            if (!tab || tab->is_diff) return 0;
+            if (!note_gdocs_paint_format_apply(app, now_sec)) return 0;
+            note_cmd_mark_tab_edited(app, tab, now_sec);
+            return 1;
+        case CMD_PASTE_PLAIN:
+            if (!tab || tab->is_diff) return 0;
+            if (!note_gdocs_paste_plain(app, now_sec)) return 0;
+            note_cmd_mark_tab_edited(app, tab, now_sec);
+            return 1;
+        case CMD_INSERT_LINK:
+            if (!tab || tab->is_diff) return 0;
+            note_gdocs_open_link_popover(app);
+            return 1;
+        case CMD_ADD_COMMENT:
+            if (!tab || tab->is_diff) return 0;
+            note_gdocs_open_comment_popover(app);
+            return 1;
+        case CMD_VERSION_HISTORY:
+            if (!tab || tab->is_diff) return 0;
+            note_gdocs_open_history_popover(app);
+            return 1;
+        case CMD_TOGGLE_WORD_COUNT:
+            note_gdocs_toggle_word_count(app);
+            return 1;
         default:
+            if (id >= CMD_TBL_COL_FMT_AUTO && id <= CMD_TBL_COL_DROP_EMPTY) {
+                return note_cmd_exec_w5_tbl_col(app, tab, id, now_sec);
+            }
             return 0;
     }
 }
@@ -155,6 +234,12 @@ static Str note_cmd_badge_w4(const NoteApp *app, const NoteTab *tab, NoteCmdId i
             return (tab && !tab->is_diff && tab->hex_mode) ? STR("ON") : STR("OFF");
         case CMD_MACRO_RECORD:
             return app->macro_recording ? STR("REC") : STR("OFF");
+        case CMD_SPLIT_TOGGLE:
+            return app->split_active ? STR("ON") : STR("OFF");
+        case CMD_TOGGLE_WORD_COUNT:
+            return app->show_word_count ? STR("ON") : STR("OFF");
+        case CMD_PAINT_FORMAT_COPY:
+            return app->paint_fmt_active ? STR("ON") : STR_EMPTY;
         default:
             return STR_EMPTY;
     }

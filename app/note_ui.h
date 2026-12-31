@@ -15,6 +15,7 @@ UiStyle             note_make_ui_style(const ThemePalette *th);
 
 void  note_app_init(NoteApp *app);
 void  note_app_init_ex(NoteApp *app, b32 secondary_instance);
+void  note_app_init_opts(NoteApp *app, b32 secondary_instance, b32 no_config);
 void  note_app_shutdown(NoteApp *app);
 void  note_app_load_config(NoteApp *app);
 b32   note_app_save_config(NoteApp *app);
@@ -226,3 +227,50 @@ void note_macro_free(NoteApp *app);
 void note_macro_toggle_record(NoteApp *app);
 b32  note_macro_play(NoteApp *app, f64 now_sec);
 void note_macro_capture_input(NoteApp *app, const OS_Input *inp);
+
+/* ---- Wave 5: Format Codec Registry, View Drivers, Split View, Column Tools & Google Docs UX ---- */
+
+void note_asset_store_free(NoteAssetStore **io_store);
+b32  note_asset_store_add(NoteAssetStore **io_store, Str name, Str mime, const u8 *bytes, isize len);
+const NoteAsset *note_asset_store_find(const NoteAssetStore *store, Str name);
+void note_sheet_book_free(NoteSheetBook **io_book);
+b32  note_sheet_book_switch(NoteApp *app, NoteTab *tab, i32 next_idx);
+
+b32  note_codec_open_into_tab(NoteApp *app, NoteTab *tab, const char *path,
+                              char *err, isize err_cap);
+b32  note_codec_save_tab(NoteApp *app, NoteTab *tab, const char *path,
+                         char *err, isize err_cap);
+b32  note_codec_probe_preview(const char *path, i64 *out_lines, b32 *out_approx,
+                              b32 *out_binary, char *out_preview, isize prev_cap);
+const char *note_codec_short_name(NoteCodecId id);
+
+void note_tab_sync_view_id(NoteTab *tab);
+b32  note_tab_set_view(NoteApp *app, NoteTab *tab, NoteViewId next_id);
+const char *note_view_slug(NoteViewId id);
+
+void note_split_toggle(NoteApp *app, b32 same_file);
+void note_split_switch_focus(NoteApp *app);
+void note_split_close(NoteApp *app);
+
+b32  note_gdocs_clear_formatting(NoteApp *app, f64 now_sec);
+void note_gdocs_paint_format_copy(NoteApp *app, b32 lock_mode);
+b32  note_gdocs_paint_format_apply(NoteApp *app, f64 now_sec);
+b32  note_gdocs_paste_plain(NoteApp *app, f64 now_sec);
+void note_gdocs_open_link_popover(NoteApp *app);
+void note_gdocs_open_comment_popover(NoteApp *app);
+void note_gdocs_open_history_popover(NoteApp *app);
+void note_gdocs_toggle_word_count(NoteApp *app);
+
+b32  note_tbl_apply_col_fmt(NoteApp *app, NoteTab *tab, i32 col, NoteColFmt fmt, f64 now_sec);
+b32  note_tbl_apply_col_align(NoteTab *tab, i32 col, NoteColAlign align);
+b32  note_tbl_apply_col_rule(NoteApp *app, NoteTab *tab, i32 col, u32 rule_kind, f64 now_sec);
+
+enum {
+    TBL_COL_RULE_TRIM       = 0,
+    TBL_COL_RULE_UPPER      = 1,
+    TBL_COL_RULE_LOWER      = 2,
+    TBL_COL_RULE_TITLE      = 3,
+    TBL_COL_RULE_FILL_DOWN  = 4,
+    TBL_COL_RULE_DEDUPE_ROW = 5,
+    TBL_COL_RULE_DROP_EMPTY = 6,
+};

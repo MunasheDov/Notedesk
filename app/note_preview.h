@@ -371,7 +371,11 @@ static inline const NoteRecentMeta *note_recent_ensure_meta(NoteApp *app, i32 id
         return meta;
     }
     meta->size_bytes = total_size;
-    if (total_size > 0 && data) {
+    if (item->path[0] &&
+        note_codec_probe_preview(item->path, &meta->line_count, &meta->line_approx,
+                                 &meta->is_binary, meta->preview, (isize)sizeof(meta->preview))) {
+        /* Decoded preview supplied by format codec */
+    } else if (total_size > 0 && data) {
         i64 bin_scan = i64_min(sample_len, (i64)NPREV_KILO_BIN);
         for (i64 bi = 0; bi < bin_scan && !meta->is_binary; ++bi) {
             if (data[bi] == 0u) meta->is_binary = 1;
