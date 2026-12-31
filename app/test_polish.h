@@ -110,7 +110,84 @@ static void test_polish_reload_reopen_stats_and_assoc(void) {
     os_mem_free(app);
 }
 
+static void test_polish_md_image_sel_no_flicker(void) {
+    mock_vfs_reset();
+    NoteApp *app = (NoteApp *)os_mem_calloc(1, sizeof(NoteApp));
+    CHECK(app != 0);
+    const i32 fb_w = 960;
+    const i32 fb_h = 640;
+    u32 *fb_px = (u32 *)os_mem_calloc((usize)(fb_w * fb_h), sizeof(u32));
+    CHECK(fb_px != 0);
+    note_app_init(app);
+
+    /* Real PNG image in mock VFS between two paragraphs */
+    static const u8 kTinyPng[] = {
+        0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A,
+        0x00, 0x00, 0x00, 0x0D, 0x49, 0x48, 0x44, 0x52,
+        0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x01,
+        0x08, 0x02, 0x00, 0x00, 0x00, 0x90, 0x77, 0x53,
+        0xDE, 0x00, 0x00, 0x00, 0x0C, 0x49, 0x44, 0x41,
+        0x54, 0x08, 0xD7, 0x63, 0xF8, 0xCF, 0xC0, 0x00,
+        0x00, 0x03, 0x01, 0x01, 0x00, 0x18, 0xDD, 0x8D,
+        0xB0, 0x00, 0x00, 0x00, 0x00, 0x49, 0x45, 0x4E,
+        0x44, 0xAE, 0x42, 0x60, 0x82
+    };
+    CHECK(os_fs_write_file_atomic("/work/shot.png", kTinyPng, (isize)sizeof(kTinyPng)));
+    Str md_txt = STR("Before paragraph\n![Shot](shot.png)\nAfter paragraph\n");
+    CHECK(os_fs_write_file_atomic("/work/img_sel.md", md_txt.data, md_txt.len));
+    CHECK(note_app_open_path_ex(app, "/work/img_sel.md", 0, 1) >= 0);
+    NoteTab *t = note_app_active_tab(app);
+    CHECK(t != 0 && t->lang == SYN_LANG_MARKDOWN);
+    t->md_wysiwyg = 1;
+    app->wide_margin = NOTE_MARGIN_OFF;
+    app->focus = FOCUS_EDITOR;
+
+    /* Initial frame to populate anchors */
+    test_tbl_step_input(app, fb_px, fb_w, fb_h, OS_KEY_NONE, 0, STR_EMPTY, 30.0);
+    i32 cx = app->anchors.editor_rect.x + 80;
+    i32 top_y = app->anchors.editor_rect.y + 12;
+    i32 bot_y = app->anchors.editor_rect.y + 120;
+
+    /* Mouse down below image, then drag upward across image and hold stationary across 5 frames */
+    SwCanvas c = {0};
+    canvas_init(&c, fb_px, fb_w, fb_h);
+    OS_Input inp = {0};
+    inp.win_w = fb_w;
+    inp.win_h = fb_h;
+    inp.focused = 1;
+    inp.visible = 1;
+    inp.mouse_in_window = 1;
+    inp.mouse_x = cx;
+    inp.mouse_y = bot_y;
+    inp.btn_down[OS_MBTN_LEFT] = 1;
+    inp.btn_pressed[OS_MBTN_LEFT] = 1;
+    (void)note_app_update_and_render(app, &inp, &c, 30.1);
+
+    inp.btn_pressed[OS_MBTN_LEFT] = 0;
+    inp.mouse_y = top_y;
+    (void)note_app_update_and_render(app, &inp, &c, 30.2);
+
+    i64 stable_cur = t->doc.cursor;
+    i64 stable_anc = t->doc.sel_anchor;
+    CHECK(t->doc.has_sel == 1);
+    for (i32 f = 0; f < 5; ++f) {
+        (void)note_app_update_and_render(app, &inp, &c, 30.3 + (f64)f * 0.016);
+        CHECK(t->doc.cursor == stable_cur && t->doc.sel_anchor == stable_anc);
+    }
+
+    /* Release mouse: selection across image stays completely stable */
+    inp.btn_down[OS_MBTN_LEFT] = 0;
+    inp.btn_released[OS_MBTN_LEFT] = 1;
+    (void)note_app_update_and_render(app, &inp, &c, 30.5);
+    CHECK(t->doc.has_sel == 1 && t->doc.cursor == stable_cur && t->doc.sel_anchor == stable_anc);
+
+    note_app_shutdown(app);
+    os_mem_free(fb_px);
+    os_mem_free(app);
+}
+
 static void run_polish_tests(void) {
     test_polish_whole_word_and_brackets();
     test_polish_reload_reopen_stats_and_assoc();
+    test_polish_md_image_sel_no_flicker();
 }

@@ -490,7 +490,8 @@ static b32 md_image_handle_hover_and_click(NoteUi *ui, NoteTab *tab, const VisRo
 }
 
 static void md_draw_image_row(NoteUi *ui, const NoteTab *tab, const VisRowInfo *vr, Str lstr,
-                              Rect text_r, i32 card_x, i32 card_w, i32 fpx, f32 dpi, Color card_bg) {
+                              Rect text_r, i32 card_x, i32 card_w, i32 fpx, f32 dpi,
+                              Color card_bg, b32 selected) {
     SwCanvas *c = ui->f.c;
     const ThemePalette *th = ui->th;
     Str alt = STR_EMPTY, raw_path = STR_EMPTY;
@@ -506,7 +507,7 @@ static void md_draw_image_row(NoteUi *ui, const NoteTab *tab, const VisRowInfo *
                     (ui->f.inp->mods & OS_MOD_CTRL) != 0u &&
                     ui_region_contains(card_r, ui->f.inp->mouse_x, ui->f.inp->mouse_y));
     draw_rect_fill(c, card_r, card_bg);
-    draw_rect_outline(c, card_r, ctrl_hot ? th->accent_bg : th->bar_border, 1);
+    draw_rect_outline(c, card_r, (ctrl_hot || selected) ? th->accent_bg : th->bar_border, selected ? 2 : 1);
     canvas_push_clip(c, rect_intersect(text_r, rect_pad(card_r, 1)));
     if (ok) {
         draw_image_scaled(c, img->pixels, img->w, img->h, img_r);
@@ -522,6 +523,9 @@ static void md_draw_image_row(NoteUi *ui, const NoteTab *tab, const VisRowInfo *
         Str msg = str_fmt(&ui->app->frame, "%s%.*s", pfx, (i32)shown.len, shown.cdata ? shown.cdata : "");
         i32 lh_c = os_font_metrics(OS_FONT_REGULAR, cpx).line_height;
         draw_text(c, OS_FONT_REGULAR, cpx, card_r.x + pad, card_r.y + (card_r.h - lh_c) / 2, msg, th->muted_text);
+    }
+    if (selected) {
+        draw_rect_fill(c, card_r, th->sel_bg);
     }
     canvas_pop_clip(c);
 }

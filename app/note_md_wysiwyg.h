@@ -309,13 +309,27 @@ static MdLineInfo md_classify_line(NoteApp *app, const NoteTab *tab, i64 line_id
         return info;
     }
     if (md_tbl_classify_line(tab, line_idx, line, is_active, lh, dpi, &info)) return info;
-    if (is_active) return info;
     Str img_alt = STR_EMPTY, img_path = STR_EMPTY;
     if (md_parse_image_line(line, &img_alt, &img_path)) {
-        info.kind = MD_ROW_IMAGE;
-        info.row_h = md_image_row_height(app, tab, img_alt, img_path, lh, fpx, dpi, wrap_w);
-        return info;
+        b32 keep_img = !is_active;
+        if (!keep_img && tab) {
+            i64 slo = 0, shi = 0;
+            b32 hsel = doc_sel_range(&tab->doc, &slo, &shi);
+            if (tab->selecting_text && tab->selecting_dragged) {
+                keep_img = 1;
+            } else if (hsel) {
+                i64 ls = 0, le = 0;
+                doc_line_bounds(&tab->doc, line_idx, &ls, &le, 0);
+                if (slo < ls || shi > le) keep_img = 1;
+            }
+        }
+        if (keep_img) {
+            info.kind = MD_ROW_IMAGE;
+            info.row_h = md_image_row_height(app, tab, img_alt, img_path, lh, fpx, dpi, wrap_w);
+            return info;
+        }
     }
+    if (is_active) return info;
     if (md_is_hr_line(line)) {
         info.kind = MD_ROW_HR;
         return info;
@@ -911,7 +925,9 @@ static i32 md_draw_row(NoteUi *ui, const NoteTab *tab, const VisRowInfo *vr, Str
     }
     i32 card_w = 0, card_x = md_fence_card_x(text_r, text_pad_x, &card_w);
     if (vr->md_kind == MD_ROW_IMAGE) {
-        md_draw_image_row(ui, tab, vr, lstr, text_r, card_x, card_w, fpx, dpi, md_blend_color(th->bg, th->bar_bg, MD_BLEND_CARD_PCT));
+        b32 img_sel = has_sel && sel_lo <= vr->line_doc_start + (i64)lstr.len && sel_hi > vr->line_doc_start;
+        md_draw_image_row(ui, tab, vr, lstr, text_r, card_x, card_w, fpx, dpi,
+                          md_blend_color(th->bg, th->bar_bg, MD_BLEND_CARD_PCT), img_sel);
         return card_x + card_w;
     }
     if (vr->md_kind == MD_ROW_TABLE_HDR || vr->md_kind == MD_ROW_TABLE_SEP || vr->md_kind == MD_ROW_TABLE_ROW) {
