@@ -601,6 +601,8 @@ static i32 vui_scen_drag_text_and_keep_in_view(VuiSession *s, const char *name) 
     return viols;
 }
 
+#include "app/verify_ui_table.h"
+
 static i32 vui_scen_md_wrap_click_hscroll_and_overlays(VuiSession *s, const char *name) {
     i32 orig_w = s->w;
     i32 orig_h = s->h;
@@ -756,6 +758,12 @@ static i32 vui_scen_md_wrap_click_hscroll_and_overlays(VuiSession *s, const char
                                 vui_scen_keybindings_modal_normal_and_conflict);
         viols += vui_run_md_sub(s, "cropped_frame_anchors_populated", 1280, 720, 1.0f,
                                 vui_scen_cropped_frame_anchors_populated);
+        viols += vui_run_md_sub(s, "csv_table_wysiwyg_and_sort", 1280, 720, 1.0f,
+                                vui_scen_csv_table_wysiwyg_and_sort);
+        viols += vui_run_md_sub(s, "tsv_wide_hscroll_and_raw_rainbow", 900, 600, 1.0f,
+                                vui_scen_tsv_wide_hscroll_and_raw_rainbow);
+        viols += vui_run_md_sub(s, "odin_and_toml_views", 1280, 720, 1.0f,
+                                vui_scen_odin_and_toml_views);
         vui_ensure_fb(s, orig_w, orig_h);
     }
     return viols;
