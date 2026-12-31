@@ -133,7 +133,9 @@ static i32 note_palette_collect(NoteApp *app, Arena *a, NotePaletteMatch **out_m
 
         i32 sc = 0;
         if (q.len > 0) {
-            Str hay = str_fmt(a, "%s: %s %s", cmd->category, cmd->label, cmd->shortcut);
+            char kb_buf[NOTE_TITLE_CAP];
+            Str sc_s = note_cmd_shortcut_label(app, cmd->id, kb_buf, (isize)sizeof(kb_buf));
+            Str hay = str_fmt(a, "%s: %s %.*s", cmd->category, cmd->label, (i32)sc_s.len, sc_s.cdata);
             sc = note_palette_fuzzy_score(q, hay);
             if (sc < 0) continue;
         }
@@ -323,7 +325,8 @@ static void note_draw_palette_popover(NoteUi *ui, UiFrame *puf, Rect pop_rect, b
         if (rr.y + rr.h < list_r.y || rr.y > list_r.y + list_r.h) continue;
         const NoteCmdDef *cmd = &table[matches[i].cmd_idx];
         Str badge = note_cmd_badge(app, cmd->id);
-        Str sc_s = str_from_cstr(cmd->shortcut);
+        char kb_buf[NOTE_TITLE_CAP];
+        Str sc_s = note_cmd_shortcut_label(app, cmd->id, kb_buf, (isize)sizeof(kb_buf));
         Str right_s = STR_EMPTY;
         if (badge.len > 0 && sc_s.len > 0) {
             right_s = str_fmt(&app->frame, "[%.*s]  %.*s",

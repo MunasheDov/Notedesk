@@ -92,6 +92,7 @@ enum {
 
     /* Settings */
     CMD_OPEN_SETTINGS,
+    CMD_OPEN_KEYBINDS,
     CMD_OPEN_TOOLS,
     CMD_OPEN_LANG,
     CMD_OPEN_INDENT,
@@ -133,6 +134,8 @@ const NoteCmdDef *note_commands_table(isize *out_count);
 i32               note_cmd_count_flag(u32 flag);
 const NoteCmdDef *note_cmd_nth_flag(u32 flag, i32 idx);
 NoteCmdId         note_cmd_match_key(OS_Key key, u32 mods, NoteFocusKind focus);
+NoteCmdId         note_cmd_match_key_app(const NoteApp *app, OS_Key key, u32 mods, NoteFocusKind focus);
+Str               note_cmd_shortcut_label(const NoteApp *app, NoteCmdId id, char *buf, isize cap);
 b32               note_cmd_exec(NoteApp *app, NoteCmdId id, f64 now_sec);
 Str               note_cmd_badge(const NoteApp *app, NoteCmdId id);
 
@@ -274,6 +277,7 @@ static const NoteCmdDef kNoteCommands[] = {
 
     /* Settings */
     { CMD_OPEN_SETTINGS, "Settings", "Open Settings", "", OS_KEY_NONE, 0, CMD_F_PALETTE },
+    { CMD_OPEN_KEYBINDS, "Settings", "Keybindings…", "", OS_KEY_NONE, 0, CMD_F_PALETTE | CMD_F_HELP },
     { CMD_OPEN_TOOLS, "Settings", "Open Tools Menu", "", OS_KEY_NONE, 0, CMD_F_PALETTE },
     { CMD_OPEN_LANG, "Settings", "Select Syntax Language", "", OS_KEY_NONE, 0, CMD_F_PALETTE },
     { CMD_OPEN_INDENT, "Settings", "Indentation Settings", "", OS_KEY_NONE, 0, CMD_F_PALETTE },
@@ -316,24 +320,91 @@ const NoteCmdDef *note_cmd_nth_flag(u32 flag, i32 idx) {
     return 0;
 }
 
-NoteCmdId note_cmd_match_key(OS_Key key, u32 mods, NoteFocusKind focus) {
-    u32 m = mods & NCMD_MOD_MASK;
-    /* Secondary shortcut aliases */
-    if (key == OS_KEY_T && m == OS_MOD_CTRL) return CMD_NEW_SCRATCH;
-    if (key == OS_KEY_RETURN && m == OS_MOD_ALT) return CMD_TOGGLE_DISTRACTION_FREE;
-    if (key == OS_KEY_Z && m == (OS_MOD_CTRL | OS_MOD_SHIFT) && focus == FOCUS_EDITOR) {
-        return CMD_REDO;
-    }
-    if (key == OS_KEY_F3 && m == OS_MOD_SHIFT) return CMD_FIND_PREV;
-    if (key == OS_KEY_PLUS && m == (OS_MOD_CTRL | OS_MOD_SHIFT)) return CMD_FONT_SIZE_INC;
+static b32 note_cmd_has_override(const NoteApp *app, NoteCmdId id) {
+    return app && note_keybinds_get(app, id, 0, 0, 0);
+}
 
+NoteCmdId note_cmd_match_key_app(const NoteApp *app, OS_Key key, u32 mods, NoteFocusKind focus) {
+    if (key == OS_KEY_NONE) return CMD_NONE;
+    u32 m = mods & NCMD_MOD_MASK;
+
+    /* Pass 1: Explicit user keybind overrides take precedence */
+    if (app && app->keybind_count > 0) {
+        for (isize i = 0; i < countof(kNoteCommands); ++i) {
+            const NoteCmdDef *cmd = &kNoteCommands[i];
+            OS_Key ek = OS_KEY_NONE;
+            u32 em = 0;
+            b32 unb = 0;
+            if (!note_keybinds_get(app, cmd->id, &ek, &em, &unb)) continue;
+            if (unb || ek == OS_KEY_NONE) continue;
+            if ((cmd->flags & CMD_F_EDITOR_ONLY) != 0 && focus != FOCUS_EDITOR) continue;
+            if ((cmd->flags & CMD_F_GLOBAL) == 0 && (cmd->flags & CMD_F_NEEDS_TAB) != 0 &&
+                focus != FOCUS_EDITOR) {
+                continue;
+            }
+            if (ek == key && (em & NCMD_MOD_MASK) == m) return cmd->id;
+        }
+    }
+
+    /* Pass 2: Default global shortcuts (skipped if user overrode or unbound the command) */
     for (isize i = 0; i < countof(kNoteCommands); ++i) {
         const NoteCmdDef *cmd = &kNoteCommands[i];
         if ((cmd->flags & CMD_F_GLOBAL) == 0 || cmd->key == OS_KEY_NONE) continue;
+        if (note_cmd_has_override(app, cmd->id)) continue;
         if ((cmd->flags & CMD_F_EDITOR_ONLY) != 0 && focus != FOCUS_EDITOR) continue;
-        if (cmd->key == key && cmd->mods == m) return cmd->id;
+        if (cmd->key == key && (cmd->mods & NCMD_MOD_MASK) == m) return cmd->id;
+    }
+
+    /* Pass 3: Secondary shortcut aliases (active unless those commands were overridden) */
+    if (key == OS_KEY_T && m == OS_MOD_CTRL && !note_cmd_has_override(app, CMD_NEW_SCRATCH)) {
+        return CMD_NEW_SCRATCH;
+    }
+    if (key == OS_KEY_RETURN && m == OS_MOD_ALT &&
+        !note_cmd_has_override(app, CMD_TOGGLE_DISTRACTION_FREE)) {
+        return CMD_TOGGLE_DISTRACTION_FREE;
+    }
+    if (key == OS_KEY_Z && m == (OS_MOD_CTRL | OS_MOD_SHIFT) && focus == FOCUS_EDITOR &&
+        !note_cmd_has_override(app, CMD_REDO)) {
+        return CMD_REDO;
+    }
+    if (key == OS_KEY_F3 && m == OS_MOD_SHIFT && !note_cmd_has_override(app, CMD_FIND_PREV)) {
+        return CMD_FIND_PREV;
+    }
+    if (key == OS_KEY_PLUS && m == (OS_MOD_CTRL | OS_MOD_SHIFT) &&
+        !note_cmd_has_override(app, CMD_FONT_SIZE_INC)) {
+        return CMD_FONT_SIZE_INC;
     }
     return CMD_NONE;
+}
+
+NoteCmdId note_cmd_match_key(OS_Key key, u32 mods, NoteFocusKind focus) {
+    return note_cmd_match_key_app(0, key, mods, focus);
+}
+
+Str note_cmd_shortcut_label(const NoteApp *app, NoteCmdId id, char *buf, isize cap) {
+    if (buf && cap > 0) buf[0] = 0;
+    const NoteCmdDef *cmd = 0;
+    for (isize i = 0; i < countof(kNoteCommands); ++i) {
+        if (kNoteCommands[i].id == id) {
+            cmd = &kNoteCommands[i];
+            break;
+        }
+    }
+    if (!cmd) return STR_EMPTY;
+
+    OS_Key ek = OS_KEY_NONE;
+    u32 em = 0;
+    b32 unb = 0;
+    if (app && note_keybinds_get(app, id, &ek, &em, &unb)) {
+        if (unb || ek == OS_KEY_NONE) return STR_EMPTY;
+        return note_keybinds_format(ek, em, 0, buf, cap);
+    }
+    if (!cmd->shortcut[0]) return STR_EMPTY;
+    if (buf && cap > 0) {
+        isize n = cstr_copy_cstr(buf, cap, cmd->shortcut);
+        return str_make(buf, n);
+    }
+    return str_from_cstr(cmd->shortcut);
 }
 
 void note_app_open_palette(NoteApp *app) {
@@ -526,9 +597,9 @@ static b32 note_cmd_exec_edit(NoteApp *app, NoteTab *tab, NoteCmdId id, f64 now_
 
 static b32 note_cmd_is_popover_cmd(NoteCmdId id) {
     return id == CMD_OPEN_PALETTE || id == CMD_OPEN_HELP ||
-           id == CMD_OPEN_SETTINGS || id == CMD_OPEN_TOOLS ||
-           id == CMD_OPEN_RECENT || id == CMD_OPEN_LANG ||
-           id == CMD_OPEN_INDENT || id == CMD_OPEN_UPDATER;
+           id == CMD_OPEN_SETTINGS || id == CMD_OPEN_KEYBINDS ||
+           id == CMD_OPEN_TOOLS || id == CMD_OPEN_RECENT ||
+           id == CMD_OPEN_LANG || id == CMD_OPEN_INDENT || id == CMD_OPEN_UPDATER;
 }
 
 b32 note_cmd_exec(NoteApp *app, NoteCmdId id, f64 now_sec) {
@@ -705,6 +776,9 @@ b32 note_cmd_exec(NoteApp *app, NoteCmdId id, f64 now_sec) {
             return 1;
         case CMD_OPEN_SETTINGS:
             note_app_toggle_popover(app, POP_SETTINGS);
+            return 1;
+        case CMD_OPEN_KEYBINDS:
+            note_app_toggle_popover(app, POP_KEYBINDS);
             return 1;
         case CMD_OPEN_TOOLS:
             note_app_toggle_popover(app, POP_TOOLS);

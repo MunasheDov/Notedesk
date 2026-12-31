@@ -304,6 +304,7 @@ static i32 note_settings_popover_calc_h(f32 z) {
 
     i32 h = set_pad_y + set_hdr_s + set_row_s * SPOP_APPEAR_ROWS;
     h += set_div_s + set_hdr_s + set_chk_s * SPOP_EDITOR_CHKS + set_row_s + set_spd_s + set_row_s;
+    h += set_div_s + set_row_s;
     return h + set_pad_y;
 }
 
@@ -734,6 +735,13 @@ static void note_draw_settings_editor_section(NoteUi *ui, ChromeAnchors *ca,
         note_app_mark_config_dirty(app, 1, ui->now_sec);
         *ui->f.needs_redraw = 1;
     }
+
+    draw_rect_fill(c, rect_get_top(rect_cut_top(body, set_div_s), 1), th->bar_border);
+    Rect kb_row = rect_get_top(rect_cut_top(body, set_row_s), set_row_h);
+    if (ui_button(base_puf, kb_row, STR("Keybindings…"), f12, 1, 0, 0, 0).clicked) {
+        note_app_toggle_popover(app, POP_KEYBINDS);
+        *ui->f.needs_redraw = 1;
+    }
 }
 
 static void note_settings_toggle_sub(NoteUi *ui, ChromeAnchors *ca, SettingsSubKind kind) {
@@ -888,6 +896,7 @@ static void note_draw_settings_popover(NoteUi *ui, ChromeAnchors *ca, Rect pop_r
 
     note_draw_settings_editor_section(ui, ca, &base_puf, &body);
     canvas_pop_clip(c);
+    if (app->popover != POP_SETTINGS) return;
 
     if (sub_toggled) {
         if (app->settings_sub_open != SETTINGS_SUB_NONE) {

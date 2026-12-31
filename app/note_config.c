@@ -180,18 +180,10 @@ static const ThemePalette kNoteThemes[THEME_COUNT] = {
     },
 };
 
-static const char *const kNoteFontRenderKeys[OS_FONT_RENDER_COUNT] = {
-    "auto", "rgb", "bgr", "grayscale",
-};
-static const char *const kNoteFontRenderLabels[OS_FONT_RENDER_COUNT] = {
-    "Auto", "RGB", "BGR", "Grayscale",
-};
-static const char *const kNoteMarginKeys[NOTE_MARGIN_COUNT] = {
-    "off", "auto", "compact", "balanced", "wide",
-};
-static const char *const kNoteMarginLabels[NOTE_MARGIN_COUNT] = {
-    "Off", "Auto", "Compact", "Balanced", "Wide",
-};
+static const char *const kNoteFontRenderKeys[OS_FONT_RENDER_COUNT] = { "auto", "rgb", "bgr", "grayscale" };
+static const char *const kNoteFontRenderLabels[OS_FONT_RENDER_COUNT] = { "Auto", "RGB", "BGR", "Grayscale" };
+static const char *const kNoteMarginKeys[NOTE_MARGIN_COUNT] = { "off", "auto", "compact", "balanced", "wide" };
+static const char *const kNoteMarginLabels[NOTE_MARGIN_COUNT] = { "Off", "Auto", "Compact", "Balanced", "Wide" };
 
 enum {
     NOTE_INI_MAX_BYTES    = 256 * 1024,
@@ -297,6 +289,7 @@ enum {
     NOTE_SEC_RECENT     = 3,
     NOTE_SEC_SESSION    = 4,
     NOTE_SEC_FILE_PREFS = 5,
+    NOTE_SEC_KEYBINDS   = 6,
 };
 
 typedef struct {
@@ -383,6 +376,7 @@ static isize note_cstr_unescape_field(char *dst, isize dst_cap, Str src) {
 }
 
 #include "app/note_file_prefs.h"
+#include "app/note_keybinds.h"
 
 static void note_ini_apply_setting(NoteApp *app, Str key, Str val, b32 load_win,
                                    u32 *win_pos_mask, const NoteTweaks *tw,
@@ -507,6 +501,7 @@ static void note_parse_config_text(NoteApp *app, Str raw, b32 is_reload,
                                    NoteSessionList *dst_sess) {
     NoteIniSec sec = NOTE_SEC_NONE;
     u32 win_pos_mask = 0;
+    app->keybind_count = 0;
     if (!is_reload) {
         app->recent_count = 0;
         app->file_pref_count = 0;
@@ -526,6 +521,7 @@ static void note_parse_config_text(NoteApp *app, Str raw, b32 is_reload,
             else if (str_eq_nocase(name, STR("recent"))) sec = NOTE_SEC_RECENT;
             else if (str_eq_nocase(name, STR("session"))) sec = NOTE_SEC_SESSION;
             else if (str_eq_nocase(name, STR("file_prefs"))) sec = NOTE_SEC_FILE_PREFS;
+            else if (str_eq_nocase(name, STR("keybindings"))) sec = NOTE_SEC_KEYBINDS;
             else sec = NOTE_SEC_NONE;
             continue;
         }
@@ -545,6 +541,8 @@ static void note_parse_config_text(NoteApp *app, Str raw, b32 is_reload,
             note_ini_parse_session(dst_sess, key, val);
         } else if (sec == NOTE_SEC_FILE_PREFS && !is_reload) {
             note_ini_parse_file_pref(app, key, val);
+        } else if (sec == NOTE_SEC_KEYBINDS) {
+            note_keybinds_ini_parse_kv(app, key, val);
         }
     }
     if (!is_reload && win_pos_mask == (u32)NOTE_WIN_POS_BOTH) {
@@ -561,6 +559,7 @@ static void note_app_load_config_ex(NoteApp *app, NoteSessionList *dst_sess) {
         return;
     }
 
+    app->keybind_count = 0;
     app->config_mtime_sec = os_fs_mtime_sec(cfg_path);
     app->last_saved_cfg_mtime = 0;
     u8 *data = 0;
@@ -614,9 +613,7 @@ b32 note_app_save_config(NoteApp *app) {
     note_sb_sanitized(&sb, app->code_font[0] ? app->code_font : NOTE_DEFAULT_EDITOR_FONT, 0);
     sb_char(&sb, '\n');
     sb_fmt(&sb, "editor_font_size = %d\n", app->editor_font_size);
-    OS_FontRenderMode rm = (app->font_render_mode < OS_FONT_RENDER_COUNT)
-                               ? app->font_render_mode
-                               : OS_FONT_RENDER_AUTO;
+    OS_FontRenderMode rm = (app->font_render_mode < OS_FONT_RENDER_COUNT) ? app->font_render_mode : OS_FONT_RENDER_AUTO;
     sb_fmt(&sb, "font_render = %s\n", kNoteFontRenderKeys[rm]);
     sb_fmt(&sb, "zoom = %.3f\n", (f64)app->zoom);
     sb_fmt(&sb, "show_line_numbers = %d\n", app->show_line_numbers ? 1 : 0);
@@ -664,6 +661,7 @@ b32 note_app_save_config(NoteApp *app) {
     }
     note_sb_write_session(app, &sb);
     note_sb_write_file_prefs(&sb, app);
+    note_keybinds_ini_write(app, &sb);
 
     if (sb.len <= 0 || sb.len + 1 >= sb.cap) {
         app->config_write_failed = 1;
@@ -981,8 +979,10 @@ void note_app_shutdown(NoteApp *app) {
         app->config_save_state = CFG_SAVE_CLEAN;
     }
     note_md_img_cache_free(app);
+    note_keybinds_free(app);
     if (app->tabs) {
         for (i32 i = 0; i < app->tab_count; ++i) {
+            note_tab_free_diff_snaps(&app->tabs[i]);
             doc_free(&app->tabs[i].doc);
         }
     }

@@ -1,0 +1,457 @@
+#pragma once
+
+/*
+ * app/note_keybinds.h — Custom Keybinding Registry, Formatting, Conflict Detection
+ * & Sparse [keybindings] INI Persistence (Pure C11).
+ * Included exclusively by app/note_config.c. Zero libc, zero POSIX, Win64 stack safe.
+ */
+
+#include "app/note_commands.h"
+
+enum {
+    NOTE_KB_MOD_MASK = OS_MOD_SHIFT | OS_MOD_CTRL | OS_MOD_ALT,
+    NOTE_KB_FMT_CAP  = 64,
+};
+
+typedef struct {
+    u32         id;
+    const char *name;
+} NoteCmdNameEntry;
+
+typedef struct {
+    OS_Key      key;
+    const char *name;
+} NoteKeyNameEntry;
+
+static const NoteCmdNameEntry kNoteCmdNames[] = {
+    /* File */
+    { CMD_NEW_SCRATCH,             "new_scratch" },
+    { CMD_OPEN_FILE,               "open_file" },
+    { CMD_SAVE,                    "save" },
+    { CMD_SAVE_AS,                 "save_as" },
+    { CMD_CLOSE_TAB,               "close_tab" },
+    { CMD_CLOSE_OTHER_TABS,        "close_other_tabs" },
+    { CMD_NEXT_TAB,                "next_tab" },
+    { CMD_PREV_TAB,                "prev_tab" },
+    { CMD_OPEN_RECENT,             "open_recent" },
+    { CMD_OPEN_SCRATCH_FOLDER,     "open_scratch_folder" },
+
+    /* Edit */
+    { CMD_UNDO,                    "undo" },
+    { CMD_REDO,                    "redo" },
+    { CMD_CUT,                     "cut" },
+    { CMD_COPY,                    "copy" },
+    { CMD_PASTE,                   "paste" },
+    { CMD_SELECT_ALL,              "select_all" },
+    { CMD_SELECT_LINE,             "select_line" },
+    { CMD_DUPLICATE_LINE,          "duplicate_line" },
+    { CMD_DELETE_LINE,             "delete_line" },
+    { CMD_MOVE_LINE_UP,            "move_line_up" },
+    { CMD_MOVE_LINE_DOWN,          "move_line_down" },
+    { CMD_TOGGLE_COMMENT,          "toggle_comment" },
+    { CMD_EOL_LF,                  "eol_lf" },
+    { CMD_EOL_CRLF,                "eol_crlf" },
+    { CMD_EOL_CR,                  "eol_cr" },
+    { CMD_TRIM_WHITESPACE,         "trim_whitespace" },
+    { CMD_SORT_LINES_ASC,          "sort_lines_asc" },
+    { CMD_SORT_LINES_DESC,         "sort_lines_desc" },
+    { CMD_CASE_UPPER,              "case_upper" },
+    { CMD_CASE_LOWER,              "case_lower" },
+    { CMD_CASE_TITLE,              "case_title" },
+    { CMD_INSERT_DATETIME,         "insert_datetime" },
+
+    /* Search */
+    { CMD_OPEN_PALETTE,            "open_palette" },
+    { CMD_FIND,                    "find" },
+    { CMD_FIND_REPLACE,            "find_replace" },
+    { CMD_FIND_NEXT,               "find_next" },
+    { CMD_FIND_PREV,               "find_prev" },
+    { CMD_GOTO_LINE,               "goto_line" },
+
+    /* Markdown */
+    { CMD_TOGGLE_MD_WYSIWYG,       "toggle_md_wysiwyg" },
+    { CMD_TOGGLE_CHECKBOX,         "toggle_checkbox" },
+
+    /* View */
+    { CMD_TOGGLE_DISTRACTION_FREE, "toggle_distraction_free" },
+    { CMD_TOGGLE_WORD_WRAP,        "toggle_word_wrap" },
+    { CMD_TOGGLE_LINE_NUMBERS,     "toggle_line_numbers" },
+    { CMD_TOGGLE_WHITESPACE,       "toggle_whitespace" },
+    { CMD_TOGGLE_SYNTAX,           "toggle_syntax" },
+    { CMD_TOGGLE_AUTO_INDENT,      "toggle_auto_indent" },
+    { CMD_TOGGLE_SMOOTH_SCROLL,    "toggle_smooth_scroll" },
+    { CMD_FONT_SIZE_INC,           "font_size_inc" },
+    { CMD_FONT_SIZE_DEC,           "font_size_dec" },
+    { CMD_FONT_SIZE_RESET,         "font_size_reset" },
+    { CMD_OPEN_HELP,               "open_help" },
+
+    /* Theme */
+    { CMD_THEME_DARK,              "theme_dark" },
+    { CMD_THEME_LIGHT,             "theme_light" },
+    { CMD_THEME_MIDNIGHT,          "theme_midnight" },
+    { CMD_THEME_HIGH_CONTRAST,     "theme_high_contrast" },
+    { CMD_THEME_CYCLE,             "theme_cycle" },
+
+    /* Margin */
+    { CMD_MARGIN_OFF,              "margin_off" },
+    { CMD_MARGIN_AUTO,             "margin_auto" },
+    { CMD_MARGIN_COMPACT,          "margin_compact" },
+    { CMD_MARGIN_BALANCED,         "margin_balanced" },
+    { CMD_MARGIN_WIDE,             "margin_wide" },
+
+    /* Settings */
+    { CMD_OPEN_SETTINGS,           "open_settings" },
+    { CMD_OPEN_KEYBINDS,           "open_keybinds" },
+    { CMD_OPEN_TOOLS,              "open_tools" },
+    { CMD_OPEN_LANG,               "open_lang" },
+    { CMD_OPEN_INDENT,             "open_indent" },
+    { CMD_OPEN_UPDATER,            "open_updater" },
+    { CMD_TOGGLE_RESTORE_SESSION,  "toggle_restore_session" },
+    { CMD_TOGGLE_AGENT_IPC,        "toggle_agent_ipc" },
+
+    /* Agent */
+    { CMD_OVERLAY_NEXT,            "overlay_next" },
+    { CMD_OVERLAY_PREV,            "overlay_prev" },
+    { CMD_OVERLAY_CLEAR,           "overlay_clear" },
+};
+
+static const NoteKeyNameEntry kNoteKeyNames[] = {
+    { OS_KEY_BACKSPACE, "Backspace" },
+    { OS_KEY_DELETE,    "Delete" },
+    { OS_KEY_RETURN,    "Enter" },
+    { OS_KEY_ESCAPE,    "Escape" },
+    { OS_KEY_TAB,       "Tab" },
+    { OS_KEY_LEFT,      "Left" },
+    { OS_KEY_RIGHT,     "Right" },
+    { OS_KEY_UP,        "Up" },
+    { OS_KEY_DOWN,      "Down" },
+    { OS_KEY_HOME,      "Home" },
+    { OS_KEY_END,       "End" },
+    { OS_KEY_PAGE_UP,   "PageUp" },
+    { OS_KEY_PAGE_DOWN, "PageDown" },
+    { OS_KEY_F1,        "F1" },
+    { OS_KEY_F3,        "F3" },
+    { OS_KEY_F5,        "F5" },
+    { OS_KEY_F11,       "F11" },
+    { OS_KEY_PLUS,      "+" },
+    { OS_KEY_MINUS,     "-" },
+    { OS_KEY_ZERO,      "0" },
+    { OS_KEY_SLASH,     "/" },
+    { OS_KEY_LBRACKET,  "[" },
+    { OS_KEY_RBRACKET,  "]" },
+    { OS_KEY_A,         "A" },
+    { OS_KEY_B,         "B" },
+    { OS_KEY_C,         "C" },
+    { OS_KEY_D,         "D" },
+    { OS_KEY_E,         "E" },
+    { OS_KEY_F,         "F" },
+    { OS_KEY_G,         "G" },
+    { OS_KEY_H,         "H" },
+    { OS_KEY_I,         "I" },
+    { OS_KEY_J,         "J" },
+    { OS_KEY_K,         "K" },
+    { OS_KEY_L,         "L" },
+    { OS_KEY_M,         "M" },
+    { OS_KEY_N,         "N" },
+    { OS_KEY_O,         "O" },
+    { OS_KEY_P,         "P" },
+    { OS_KEY_Q,         "Q" },
+    { OS_KEY_R,         "R" },
+    { OS_KEY_S,         "S" },
+    { OS_KEY_T,         "T" },
+    { OS_KEY_U,         "U" },
+    { OS_KEY_V,         "V" },
+    { OS_KEY_W,         "W" },
+    { OS_KEY_X,         "X" },
+    { OS_KEY_Y,         "Y" },
+    { OS_KEY_Z,         "Z" },
+    { OS_KEY_BACK_NAV,  "Back" },
+    { OS_KEY_FWD_NAV,   "Forward" },
+};
+
+static const NoteKeyNameEntry kNoteKeyAliases[] = {
+    { OS_KEY_BACKSPACE, "Bksp" },
+    { OS_KEY_BACKSPACE, "BS" },
+    { OS_KEY_DELETE,    "Del" },
+    { OS_KEY_RETURN,    "Return" },
+    { OS_KEY_ESCAPE,    "Esc" },
+    { OS_KEY_PAGE_UP,   "PgUp" },
+    { OS_KEY_PAGE_DOWN, "PgDn" },
+    { OS_KEY_PLUS,      "Plus" },
+    { OS_KEY_PLUS,      "Equal" },
+    { OS_KEY_PLUS,      "=" },
+    { OS_KEY_MINUS,     "Minus" },
+    { OS_KEY_ZERO,      "Zero" },
+    { OS_KEY_SLASH,     "Slash" },
+    { OS_KEY_LBRACKET,  "BracketLeft" },
+    { OS_KEY_LBRACKET,  "LBracket" },
+    { OS_KEY_RBRACKET,  "BracketRight" },
+    { OS_KEY_RBRACKET,  "RBracket" },
+    { OS_KEY_BACK_NAV,  "BackNav" },
+    { OS_KEY_FWD_NAV,   "FwdNav" },
+};
+
+const char *note_cmd_id_name(u32 cmd_id) {
+    for (isize i = 0; i < countof(kNoteCmdNames); ++i) {
+        if (kNoteCmdNames[i].id == cmd_id) return kNoteCmdNames[i].name;
+    }
+    return 0;
+}
+
+u32 note_cmd_id_from_name(Str name) {
+    Str t = str_trim(name);
+    if (t.len <= 0) return CMD_NONE;
+    for (isize i = 0; i < countof(kNoteCmdNames); ++i) {
+        if (str_eq_nocase(t, str_from_cstr(kNoteCmdNames[i].name))) {
+            return kNoteCmdNames[i].id;
+        }
+    }
+    return CMD_NONE;
+}
+
+static const char *note_kb_key_name(OS_Key key) {
+    for (isize i = 0; i < countof(kNoteKeyNames); ++i) {
+        if (kNoteKeyNames[i].key == key) return kNoteKeyNames[i].name;
+    }
+    return 0;
+}
+
+static OS_Key note_kb_parse_key_token(Str tok) {
+    Str t = str_trim(tok);
+    if (t.len <= 0) return OS_KEY_NONE;
+    for (isize i = 0; i < countof(kNoteKeyNames); ++i) {
+        if (str_eq_nocase(t, str_from_cstr(kNoteKeyNames[i].name))) {
+            return kNoteKeyNames[i].key;
+        }
+    }
+    for (isize i = 0; i < countof(kNoteKeyAliases); ++i) {
+        if (str_eq_nocase(t, str_from_cstr(kNoteKeyAliases[i].name))) {
+            return kNoteKeyAliases[i].key;
+        }
+    }
+    return OS_KEY_NONE;
+}
+
+static u32 note_kb_parse_mod_token(Str tok) {
+    if (str_eq_nocase(tok, STR("ctrl")) || str_eq_nocase(tok, STR("control"))) return OS_MOD_CTRL;
+    if (str_eq_nocase(tok, STR("alt"))) return OS_MOD_ALT;
+    if (str_eq_nocase(tok, STR("shift"))) return OS_MOD_SHIFT;
+    return 0;
+}
+
+Str note_keybinds_format(OS_Key key, u32 mods, b32 unbound, char *buf, isize cap) {
+    if (!buf || cap <= 0) return STR_EMPTY;
+    buf[0] = 0;
+    if (unbound) {
+        isize n = cstr_copy_cstr(buf, cap, "None");
+        return str_make(buf, n);
+    }
+    if (key == OS_KEY_NONE) return STR_EMPTY;
+    const char *kname = note_kb_key_name(key);
+    if (!kname) return STR_EMPTY;
+
+    StrBuf sb = sb_from_buf(buf, cap);
+    if ((mods & OS_MOD_CTRL) != 0) sb_cstr(&sb, "Ctrl+");
+    if ((mods & OS_MOD_ALT) != 0) sb_cstr(&sb, "Alt+");
+    if ((mods & OS_MOD_SHIFT) != 0) sb_cstr(&sb, "Shift+");
+    sb_cstr(&sb, kname);
+    return str_make(sb.buf, sb.len);
+}
+
+b32 note_keybinds_parse(Str s, OS_Key *out_key, u32 *out_mods, b32 *out_unbound) {
+    if (out_key) *out_key = OS_KEY_NONE;
+    if (out_mods) *out_mods = 0;
+    if (out_unbound) *out_unbound = 0;
+
+    Str rem = str_trim(s);
+    if (rem.len <= 0) return 0;
+    if (str_eq_nocase(rem, STR("none")) || str_eq_nocase(rem, STR("unbound"))) {
+        if (out_unbound) *out_unbound = 1;
+        return 1;
+    }
+
+    u32 mods = 0;
+    while (rem.len > 1) {
+        isize plus_pos = IDX_NONE;
+        for (isize i = 0; i < rem.len; ++i) {
+            if (rem.data[i] == '+') {
+                plus_pos = i;
+                break;
+            }
+        }
+        if (plus_pos <= 0) break;
+        Str tok = str_trim(str_slice(rem, 0, plus_pos));
+        u32 mb = note_kb_parse_mod_token(tok);
+        if (mb == 0) break;
+        mods |= mb;
+        rem = str_trim(str_slice(rem, plus_pos + 1, rem.len));
+    }
+
+    OS_Key k = note_kb_parse_key_token(rem);
+    if (k == OS_KEY_NONE) return 0;
+    if (out_key) *out_key = k;
+    if (out_mods) *out_mods = mods & (u32)NOTE_KB_MOD_MASK;
+    if (out_unbound) *out_unbound = 0;
+    return 1;
+}
+
+static void note_keybinds_put(NoteApp *app, u32 cmd_id, OS_Key key, u32 mods, b32 unbound) {
+    if (!app || cmd_id == CMD_NONE || cmd_id >= CMD_COUNT) return;
+    if (!app->keybinds) {
+        usize bytes = (usize)NOTE_MAX_KEYBINDS * sizeof(NoteKeybindOverride);
+        app->keybinds = (NoteKeybindOverride *)os_mem_alloc(bytes);
+        if (!app->keybinds) return;
+        mem_zero(app->keybinds, bytes);
+    }
+    u32 norm_mods = unbound ? 0u : (mods & (u32)NOTE_KB_MOD_MASK);
+    OS_Key norm_key = unbound ? OS_KEY_NONE : key;
+    b32 norm_unb = unbound ? 1 : 0;
+
+    for (i32 i = 0; i < app->keybind_count && i < NOTE_MAX_KEYBINDS; ++i) {
+        if (app->keybinds[i].cmd_id == cmd_id) {
+            app->keybinds[i].key = norm_key;
+            app->keybinds[i].mods = norm_mods;
+            app->keybinds[i].unbound = norm_unb;
+            return;
+        }
+    }
+    if (app->keybind_count >= NOTE_MAX_KEYBINDS) return;
+    NoteKeybindOverride *slot = &app->keybinds[app->keybind_count++];
+    slot->cmd_id = cmd_id;
+    slot->key = norm_key;
+    slot->mods = norm_mods;
+    slot->unbound = norm_unb;
+}
+
+void note_keybinds_set(NoteApp *app, u32 cmd_id, OS_Key key, u32 mods, b32 unbound) {
+    if (!app || cmd_id == CMD_NONE || cmd_id >= CMD_COUNT) return;
+    note_keybinds_put(app, cmd_id, key, mods, unbound);
+    note_app_mark_config_dirty(app, 0, app->last_time_sec);
+}
+
+void note_keybinds_reset(NoteApp *app, u32 cmd_id) {
+    if (!app || !app->keybinds || app->keybind_count <= 0) return;
+    for (i32 i = 0; i < app->keybind_count && i < NOTE_MAX_KEYBINDS; ++i) {
+        if (app->keybinds[i].cmd_id != cmd_id) continue;
+        i32 tail = app->keybind_count - i - 1;
+        if (tail > 0) {
+            mem_move(&app->keybinds[i], &app->keybinds[i + 1],
+                     (usize)tail * sizeof(NoteKeybindOverride));
+        }
+        app->keybind_count--;
+        mem_zero(&app->keybinds[app->keybind_count], sizeof(NoteKeybindOverride));
+        note_app_mark_config_dirty(app, 0, app->last_time_sec);
+        return;
+    }
+}
+
+void note_keybinds_reset_all(NoteApp *app) {
+    if (!app) return;
+    if (app->keybinds && app->keybind_count > 0) {
+        mem_zero(app->keybinds, (usize)app->keybind_count * sizeof(NoteKeybindOverride));
+    }
+    if (app->keybind_count > 0) {
+        app->keybind_count = 0;
+        note_app_mark_config_dirty(app, 0, app->last_time_sec);
+    }
+}
+
+b32 note_keybinds_get(const NoteApp *app, u32 cmd_id, OS_Key *out_key, u32 *out_mods, b32 *out_unbound) {
+    if (!app || !app->keybinds || app->keybind_count <= 0 || cmd_id == CMD_NONE) return 0;
+    for (i32 i = 0; i < app->keybind_count && i < NOTE_MAX_KEYBINDS; ++i) {
+        if (app->keybinds[i].cmd_id == cmd_id) {
+            if (out_key) *out_key = app->keybinds[i].key;
+            if (out_mods) *out_mods = app->keybinds[i].mods;
+            if (out_unbound) *out_unbound = app->keybinds[i].unbound;
+            return 1;
+        }
+    }
+    return 0;
+}
+
+static void note_kb_effective(const NoteApp *app, const NoteCmdDef *cmd,
+                              OS_Key *out_key, u32 *out_mods, b32 *out_unbound) {
+    OS_Key k = cmd->key;
+    u32 m = cmd->mods & (u32)NOTE_KB_MOD_MASK;
+    b32 unb = 0;
+    if (app && note_keybinds_get(app, cmd->id, &k, &m, &unb)) {
+        m &= (u32)NOTE_KB_MOD_MASK;
+    }
+    *out_key = k;
+    *out_mods = m;
+    *out_unbound = unb;
+}
+
+i32 note_keybinds_conflict_count(const NoteApp *app, u32 cmd_id, u32 *out_other_cmd) {
+    if (out_other_cmd) *out_other_cmd = CMD_NONE;
+    if (cmd_id == CMD_NONE) return 0;
+
+    isize cmd_count = 0;
+    const NoteCmdDef *table = note_commands_table(&cmd_count);
+    const NoteCmdDef *self = 0;
+    for (isize i = 0; i < cmd_count; ++i) {
+        if (table[i].id == cmd_id) {
+            self = &table[i];
+            break;
+        }
+    }
+    if (!self) return 0;
+
+    OS_Key sk = OS_KEY_NONE;
+    u32 sm = 0;
+    b32 sunb = 0;
+    note_kb_effective(app, self, &sk, &sm, &sunb);
+    if (sunb || sk == OS_KEY_NONE) return 0;
+
+    i32 conflicts = 0;
+    for (isize i = 0; i < cmd_count; ++i) {
+        const NoteCmdDef *other = &table[i];
+        if (other->id == cmd_id) continue;
+        OS_Key ok = OS_KEY_NONE;
+        u32 om = 0;
+        b32 ounb = 0;
+        note_kb_effective(app, other, &ok, &om, &ounb);
+        if (ounb || ok == OS_KEY_NONE) continue;
+        if (ok == sk && om == sm) {
+            if (conflicts == 0 && out_other_cmd) *out_other_cmd = other->id;
+            conflicts++;
+        }
+    }
+    return conflicts;
+}
+
+static void note_keybinds_free(NoteApp *app) {
+    if (!app) return;
+    os_mem_free(app->keybinds);
+    app->keybinds = 0;
+    app->keybind_count = 0;
+}
+
+static void note_keybinds_ini_parse_kv(NoteApp *app, Str key, Str val) {
+    if (!app) return;
+    u32 cid = note_cmd_id_from_name(key);
+    if (cid == CMD_NONE) return;
+    OS_Key k = OS_KEY_NONE;
+    u32 m = 0;
+    b32 unb = 0;
+    if (!note_keybinds_parse(val, &k, &m, &unb)) return;
+    note_keybinds_put(app, cid, k, m, unb);
+}
+
+static void note_keybinds_ini_write(const NoteApp *app, StrBuf *sb) {
+    if (!app || !sb || !app->keybinds || app->keybind_count <= 0) return;
+    b32 wrote_hdr = 0;
+    for (i32 i = 0; i < app->keybind_count && i < NOTE_MAX_KEYBINDS; ++i) {
+        const NoteKeybindOverride *ov = &app->keybinds[i];
+        const char *name = note_cmd_id_name(ov->cmd_id);
+        if (!name || !name[0]) continue;
+        char kbuf[NOTE_KB_FMT_CAP];
+        Str val = note_keybinds_format(ov->key, ov->mods, ov->unbound, kbuf, (isize)sizeof(kbuf));
+        if (val.len <= 0) continue;
+        if (!wrote_hdr) {
+            sb_cstr(sb, "\n[keybindings]\n");
+            wrote_hdr = 1;
+        }
+        sb_fmt(sb, "%s = %.*s\n", name, (i32)val.len, val.cdata);
+    }
+}

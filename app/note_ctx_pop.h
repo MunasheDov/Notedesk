@@ -102,9 +102,9 @@ static Rect note_ctx_calc_rect(const NoteApp *app, i32 win_w, i32 win_h, f32 z) 
         const NoteCmdDef *cmd = &table[i];
         if ((cmd->flags & flag) == 0) continue;
         i32 lw = os_text_width(OS_FONT_BOLD, f12, str_from_cstr(cmd->label));
-        i32 kw = cmd->shortcut[0]
-                     ? os_text_width(OS_FONT_REGULAR, f12, str_from_cstr(cmd->shortcut))
-                     : 0;
+        char kb_buf[NOTE_TITLE_CAP];
+        Str sc_s = note_cmd_shortcut_label(app, cmd->id, kb_buf, (isize)sizeof(kb_buf));
+        i32 kw = sc_s.len > 0 ? os_text_width(OS_FONT_REGULAR, f12, sc_s) : 0;
         i32 row_w = lw + (kw > 0 ? (key_gap + kw) : 0);
         if (row_w > widest) widest = row_w;
         seen++;
@@ -142,7 +142,9 @@ static void note_draw_context_popover(NoteUi *ui, UiFrame *puf, Rect pop_rect, b
         Rect rr = rect_cut_top(&inner, row_h);
         if (rr.h <= 0) break;
         b32 is_kbd = (row_idx == app->pop_kbd_idx);
-        if (ui_list_row(puf, rr, str_from_cstr(cmd->label), str_from_cstr(cmd->shortcut),
+        char kb_buf[NOTE_TITLE_CAP];
+        Str sc_s = note_cmd_shortcut_label(app, cmd->id, kb_buf, (isize)sizeof(kb_buf));
+        if (ui_list_row(puf, rr, str_from_cstr(cmd->label), sc_s,
                         f12, is_kbd, pop_allow_click).clicked) {
             (void)note_cmd_exec(app, cmd->id, ui->now_sec);
             *ui->f.needs_redraw = 1;
@@ -306,7 +308,8 @@ static void note_draw_help_section(NoteUi *ui, Rect *col, Str title,
         if (!note_help_matches_cat(cmd, cat_a, cat_b)) continue;
         Rect rr = rect_cut_top(col, row_h);
         if (rr.h <= 0) break;
-        Str key_s = str_from_cstr(cmd->shortcut);
+        char kb_buf[NOTE_TITLE_CAP];
+        Str key_s = note_cmd_shortcut_label(ui->app, cmd->id, kb_buf, (isize)sizeof(kb_buf));
         i32 kw = os_text_width(OS_FONT_BOLD, f11, key_s);
         i32 lbl_max = i32_max(POP_ROW_MIN_SZ, rr.w - kw - gap);
         Str lbl = note_pop_ellipsize(&ui->app->frame, OS_FONT_REGULAR, f11,
