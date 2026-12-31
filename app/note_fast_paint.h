@@ -46,6 +46,7 @@ static void note_fast_paint_capture(NoteApp *app, const NoteTab *tab, const OS_I
     NoteFastPaint *fp = &app->fast_paint;
     mem_zero(fp, sizeof(*fp));
     if (!tab || !inp || !c || cur_nseg <= 0 || cur_y < text_r.y) return;
+    if (inp->ime_active || inp->ime_changed) return;
     if (tab->md_wysiwyg || syn_lang_has_wysiwyg(tab->lang)) return;
     if (app->popover != POP_NONE || app->find_open || app->goto_open || app->hover_tooltip.active) return;
     if (tab->scroll_px_off != 0.0f || tab->scroll_rem_px != 0.0f || tab->scroll_vel_px != 0.0f) return;
@@ -129,6 +130,7 @@ static b32 note_fast_paint_can_run(const NoteApp *app, const NoteTab *tab,
 #else
     const NoteFastPaint *fp = &app->fast_paint;
     if (!fp->valid || !tab || !os_window_fb_preserved() || inp->exposed) return 0;
+    if (inp->ime_active || inp->ime_changed) return 0;
     if (tab->md_wysiwyg || syn_lang_has_wysiwyg(tab->lang)) return 0;
     if (app->popover != POP_NONE || app->find_open || app->goto_open) return 0;
     if (app->focus != FOCUS_EDITOR || app->status_msg[0] || fp->had_status_msg) return 0;

@@ -455,6 +455,50 @@ static i32 vui_run_scenario(VuiSession *s, const char *name, i32 w, i32 h, f32 z
         app->confirm_close_tab = 0;
         app->confirm_quit_after = 0;
         viols += vui_step_frame(s, name);
+    } else if (cstr_eq(name, "ime_preedit")) {
+        viols += vui_step_frame(s, name);
+        Str pre = STR("にほんご変換");
+        mem_copy(s->inp.ime_preedit, pre.data, (usize)pre.len);
+        s->inp.ime_len = pre.len;
+        s->inp.ime_cursor = pre.len;
+        s->inp.ime_target_start = 0;
+        s->inp.ime_target_end = 12;
+        s->inp.ime_active = 1;
+        s->inp.ime_changed = 1;
+        viols += vui_step_frame(s, name);
+        note_app_open_find(app, 1);
+        textbox_set(&app->find_box, STR("main"));
+        mem_copy(s->inp.ime_preedit, pre.data, (usize)pre.len);
+        s->inp.ime_len = pre.len;
+        s->inp.ime_cursor = 6;
+        s->inp.ime_target_start = 0;
+        s->inp.ime_target_end = 6;
+        s->inp.ime_active = 1;
+        s->inp.ime_changed = 1;
+        viols += vui_step_frame(s, name);
+        s->inp.ime_active = 0;
+        s->inp.ime_len = 0;
+        s->inp.ime_changed = 1;
+        viols += vui_step_frame(s, name);
+    } else if (cstr_eq(name, "classic_menus_and_autofold")) {
+        app->classic_menus = 1;
+        viols += vui_step_frame(s, name);
+        static const NotePopoverKind kMenus[] = {
+            POP_MENU_FILE, POP_MENU_EDIT, POP_MENU_VIEW, POP_TOOLS
+        };
+        for (isize mi = 0; mi < countof(kMenus); ++mi) {
+            note_app_toggle_popover(app, kMenus[mi]);
+            app->menu_kb_active = 1;
+            app->menu_sel_idx = 0;
+            viols += vui_step_frame(s, name);
+        }
+        note_app_close_popover(app, 0);
+        app->classic_menus = 0;
+        viols += vui_step_frame(s, name);
+        if (w <= 560 && !app->toolbar_auto_folded) {
+            vui_printf(1, "ASSERT_FAIL %s expected auto-fold at w=%d\n", name, w);
+            viols++;
+        }
     } else {
         static const struct { const char *name; NotePopoverKind kind; } kSimplePops[] = {
             { "settings", POP_SETTINGS },
@@ -619,7 +663,7 @@ int main(int argc, char **argv) {
         "polish_popovers_and_hscroll", "command_palette_and_drop", "markdown_raw_and_wysiwyg",
         "previews_and_click_open", "visual_nav_and_scroll_clamp",
         "md_codeblock_images_and_checkbox", "drag_text_and_keep_in_view",
-        "md_wrap_click_hscroll_and_overlays",
+        "md_wrap_click_hscroll_and_overlays", "ime_preedit", "classic_menus_and_autofold",
     };
 
     char vui_cfg[128];
@@ -722,6 +766,9 @@ int main(int argc, char **argv) {
             { "md_codeblock_images_and_checkbox",   800,  600,  1.0f },
             { "drag_text_and_keep_in_view",         800,  600,  1.0f },
             { "md_wrap_click_hscroll_and_overlays", 800,  600,  1.0f },
+            { "ime_preedit",                        800,  600,  1.0f },
+            { "classic_menus_and_autofold",         800,  600,  1.0f },
+            { "classic_menus_and_autofold",         540,  600,  1.0f },
             { "dark_editor",   1920, 1080, 1.5f },
             { "light_editor",  1920, 1080, 1.5f },
             { "settings",      1920, 1080, 1.5f },

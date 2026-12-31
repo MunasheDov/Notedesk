@@ -196,6 +196,8 @@ enum {
     NOTE_WIN_MIN_POS      = -16384,
     NOTE_WIN_MAX_POS      = 16384,
     NOTE_WIN_POS_BOTH     = 3,
+    NOTE_CFG_SCROLL_OVR   = 1u << 2,
+    NOTE_CFG_SCROLL_SPD   = 1u << 3,
     NOTE_RECENT_PREFIX_N  = 7,
     NOTE_HEX_SHIFT        = 4,
     NOTE_HEX_MASK         = 0x0Fu,
@@ -204,6 +206,7 @@ enum {
 
 static const f32 NOTE_SCALE_MIN        = 0.5f;
 static const f32 NOTE_SCALE_MAX        = 4.0f;
+static const f32 NOTE_SCROLL_EPS       = 0.001f;
 static const f64 NOTE_STATUS_TTL_SEC   = 4.0;
 static const f64 NOTE_CFG_DEBOUNCE_SEC = 0.75;
 
@@ -440,6 +443,12 @@ static void note_ini_apply_setting(NoteApp *app, Str key, Str val, b32 load_win,
         app->scroll_smooth = (iv != 0);
     } else if (str_eq_nocase(key, STR("scroll_speed")) && str_parse_f32(val, &fv)) {
         app->scroll_speed = f32_clamp(tw->scroll_speed_min, fv, tw->scroll_speed_max);
+        if (win_pos_mask) *win_pos_mask |= (u32)NOTE_CFG_SCROLL_SPD;
+    } else if (str_eq_nocase(key, STR("scroll_override")) && str_parse_i64(val, &iv)) {
+        app->scroll_override = (iv != 0);
+        if (win_pos_mask) *win_pos_mask |= (u32)NOTE_CFG_SCROLL_OVR;
+    } else if (str_eq_nocase(key, STR("classic_menus")) && str_parse_i64(val, &iv)) {
+        app->classic_menus = (iv != 0);
     } else if (str_eq_nocase(key, STR("restore_session")) && str_parse_i64(val, &iv)) {
         app->restore_session = (iv != 0);
     } else if (str_eq_nocase(key, STR("agent_ipc")) && str_parse_i64(val, &iv)) {
@@ -547,7 +556,11 @@ static void note_parse_config_text(NoteApp *app, Str raw, b32 is_reload,
             note_keybinds_ini_parse_kv(app, key, val);
         }
     }
-    if (!is_reload && win_pos_mask == (u32)NOTE_WIN_POS_BOTH) {
+    if ((win_pos_mask & (u32)NOTE_CFG_SCROLL_OVR) == 0 &&
+        (win_pos_mask & (u32)NOTE_CFG_SCROLL_SPD) != 0) {
+        app->scroll_override = (f32_abs(app->scroll_speed - 1.0f) > NOTE_SCROLL_EPS) ? 1 : 0;
+    }
+    if (!is_reload && (win_pos_mask & (u32)NOTE_WIN_POS_BOTH) == (u32)NOTE_WIN_POS_BOTH) {
         app->saved_win.has_pos = 1;
     }
 }
@@ -623,9 +636,9 @@ b32 note_app_save_config(NoteApp *app) {
            app->show_line_numbers ? 1 : 0, app->word_wrap ? 1 : 0, app->show_whitespace ? 1 : 0,
            app->syntax_highlight ? 1 : 0, app->auto_indent ? 1 : 0, app->smart_wrap_selection ? 1 : 0,
            app->use_spaces ? 1 : 0, app->tab_width, app->scroll_smooth ? 1 : 0);
-    sb_fmt(&sb, "scroll_speed = %.3f\n", (f64)app->scroll_speed);
-    sb_fmt(&sb, "restore_session = %d\n", app->restore_session ? 1 : 0);
-    sb_fmt(&sb, "agent_ipc = %d\n", app->agent_ipc_enabled ? 1 : 0);
+    sb_fmt(&sb, "scroll_speed = %.3f\nscroll_override = %d\nclassic_menus = %d\nrestore_session = %d\nagent_ipc = %d\n",
+           (f64)app->scroll_speed, app->scroll_override ? 1 : 0, app->classic_menus ? 1 : 0,
+           app->restore_session ? 1 : 0, app->agent_ipc_enabled ? 1 : 0);
     if (app->last_open_dir[0]) {
         sb_cstr(&sb, "last_open_dir = ");
         note_sb_sanitized(&sb, app->last_open_dir, 0);
@@ -634,14 +647,8 @@ b32 note_app_save_config(NoteApp *app) {
     sb_cstr(&sb, "update_url = ");
     note_sb_sanitized(&sb, app->update_url[0] ? app->update_url : NOTE_DEFAULT_UPDATE_URL, 0);
     sb_char(&sb, '\n');
-    if (app->saved_win.w > 0 && app->saved_win.h > 0) {
-        sb_fmt(&sb, "win_w = %d\n", app->saved_win.w);
-        sb_fmt(&sb, "win_h = %d\n", app->saved_win.h);
-    }
-    if (app->saved_win.has_pos) {
-        sb_fmt(&sb, "win_x = %d\n", app->saved_win.x);
-        sb_fmt(&sb, "win_y = %d\n", app->saved_win.y);
-    }
+    if (app->saved_win.w > 0 && app->saved_win.h > 0) sb_fmt(&sb, "win_w = %d\nwin_h = %d\n", app->saved_win.w, app->saved_win.h);
+    if (app->saved_win.has_pos) sb_fmt(&sb, "win_x = %d\nwin_y = %d\n", app->saved_win.x, app->saved_win.y);
     sb_fmt(&sb, "win_max = %d\n", app->saved_win.maximized ? 1 : 0);
 
     note_tweaks_write_ini(&sb, &app->tw);
@@ -865,15 +872,9 @@ void note_app_ensure_font_families(NoteApp *app) {
         if (!app->font_families) return;
     }
     if (app->font_family_count == 0) {
-        static const char *const kBundledFonts[] = {
-            "JetBrains Mono",
-            "Arimo",
-            "Roboto",
-        };
+        static const char *const kBundledFonts[] = { "JetBrains Mono", "Arimo", "Roboto" };
         isize n = isize_min((isize)countof(kBundledFonts), (isize)NOTE_MAX_FONT_FAMILIES);
-        for (isize i = 0; i < n; ++i) {
-            cstr_copy_cstr(app->font_families[i].name, OS_FONT_NAME_CAP, kBundledFonts[i]);
-        }
+        for (isize i = 0; i < n; ++i) cstr_copy_cstr(app->font_families[i].name, OS_FONT_NAME_CAP, kBundledFonts[i]);
         app->font_family_count = n;
     }
     if (!app->font_families_loaded && !app->font_families_loading) {
@@ -912,7 +913,10 @@ void note_app_init(NoteApp *app) {
     app->use_spaces = 1;
     app->tab_width = NOTE_TAB_WIDTH_DEF;
     app->scroll_smooth = 1;
+    app->os_scroll_mult = os_detect_scroll_multiplier();
+    app->scroll_override = 0;
     app->scroll_speed = 1.0f;
+    app->classic_menus = 1;
     app->restore_session = 1;
     app->agent_ipc_enabled = 1;
     app->saved_win.w = app->tw.default_win_w;
@@ -937,9 +941,7 @@ void note_app_init(NoteApp *app) {
     if (app->config_dir[0]) {
         isize slen = cstr_fmt(app->scratch_dir, (isize)sizeof(app->scratch_dir),
                               "%s/scratches", app->config_dir);
-        if (slen <= 0 || slen >= (isize)sizeof(app->scratch_dir)) {
-            app->scratch_dir[0] = 0;
-        }
+        if (slen <= 0 || slen >= (isize)sizeof(app->scratch_dir)) app->scratch_dir[0] = 0;
     } else {
         cstr_copy_cstr(app->scratch_dir, (isize)sizeof(app->scratch_dir), "scratches");
     }
@@ -959,14 +961,9 @@ void note_app_init(NoteApp *app) {
     note_app_load_config_ex(app, &sess);
     app->loaded_win = app->saved_win;
 
-    if (app->restore_session && sess.count > 0) {
-        note_app_restore_session_list(app, &sess);
-    }
+    if (app->restore_session && sess.count > 0) note_app_restore_session_list(app, &sess);
     scratch_end(scratch);
-
-    if (app->tab_count == 0) {
-        (void)note_app_new_scratch_tab(app, 1);
-    }
+    if (app->tab_count == 0) (void)note_app_new_scratch_tab(app, 1);
     app->config_save_state = CFG_SAVE_CLEAN;
     app->config_save_at = 0.0;
 }

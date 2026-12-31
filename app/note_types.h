@@ -118,6 +118,9 @@ enum {
     POP_HELP          = 10,
     POP_PALETTE       = 11,
     POP_KEYBINDS      = 12,
+    POP_MENU_FILE     = 13,
+    POP_MENU_EDIT     = 14,
+    POP_MENU_VIEW     = 15,
 };
 
 typedef u32 NoteContextKind;
@@ -371,6 +374,9 @@ typedef struct {
     Rect settings_btn;
     Rect tools_btn;
     Rect recent_btn;
+    Rect menu_file_btn;
+    Rect menu_edit_btn;
+    Rect menu_view_btn;
     Rect lang_btn;
     Rect eol_btn;
     Rect indent_btn;
@@ -479,6 +485,12 @@ typedef struct {
     i32             tab_width;
     b32             scroll_smooth;
     f32             scroll_speed;
+    b32             scroll_override;
+    f32             os_scroll_mult;
+    b32             classic_menus;
+    b32             toolbar_auto_folded;
+    i32             menu_sel_idx;
+    b32             menu_kb_active;
     b32             restore_session;
     b32             agent_ipc_enabled;
     OS_WindowPlacement saved_win;
@@ -630,6 +642,8 @@ typedef struct {
     f64             last_render_sec;
     f64             caret_blink_epoch;
     b32             caret_visible;
+    b32             frame_theme_synced;
+    ThemeId         last_frame_theme_id;
     b32             distraction_free;
     b32             deferred_init_done;
     f64             undo_prune_at_sec;

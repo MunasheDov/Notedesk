@@ -18,7 +18,7 @@ enum {
     SPOP_FONT_MIN_CL    = 110,
     SPOP_MENU_ROW_MIN   = 16,
     SPOP_APPEAR_ROWS    = 7,
-    SPOP_EDITOR_CHKS    = 10,
+    SPOP_EDITOR_CHKS    = 11,
     SPOP_TAB_OPTS       = 3,
     SPOP_RESET_BTN_MIN  = 48,
     SPOP_BTN_TEXT_PAD   = 10,
@@ -38,8 +38,8 @@ enum {
     SPOP_TIP_HASH_SHIFT = 32,
 };
 
-static const f32 SPOP_ROW_H_DP       = 21.0f;
-static const f32 SPOP_ROW_STEP_DP    = 24.0f;
+static const f32 SPOP_ROW_H_DP       = 20.0f;
+static const f32 SPOP_ROW_STEP_DP    = 23.0f;
 static const f32 SPOP_DD_W_DP        = 148.0f;
 static const f32 SPOP_FONT_W_DP      = 236.0f;
 static const f32 SPOP_FONT_H_DP      = 260.0f;
@@ -50,8 +50,8 @@ static const f32 SPOP_HALF_ROUND     = 0.5f;
 static const f32 SPOP_RESET_BTN_DP   = 56.0f;
 static const f32 SPOP_SUB_W_DP       = 148.0f;
 static const f32 SPOP_MENU_ROW_DP    = 22.0f;
-static const f32 POP_SET_CHK_H_DP    = 18.0f;
-static const f32 POP_SET_CHK_STEP_DP = 20.0f;
+static const f32 POP_SET_CHK_H_DP    = 17.0f;
+static const f32 POP_SET_CHK_STEP_DP = 19.0f;
 static const f32 POP_SET_DIV_DP      = 7.0f;
 static const f32 SPOP_CHEV_DP        = 9.0f;
 static const f32 SPOP_CHEV_PAD_DP    = 5.0f;
@@ -663,6 +663,7 @@ static void note_draw_settings_editor_section(NoteUi *ui, ChromeAnchors *ca,
     (void)note_settings_chk(ui, base_puf, body, set_chk_s, set_chk_h, f13, STR("Wrap selection with quotes/brackets"), &app->smart_wrap_selection);
     (void)note_settings_chk(ui, base_puf, body, set_chk_s, set_chk_h, f13, STR("Indent with spaces"), &app->use_spaces);
     (void)note_settings_chk(ui, base_puf, body, set_chk_s, set_chk_h, f13, STR("Smooth scrolling"), &app->scroll_smooth);
+    (void)note_settings_chk(ui, base_puf, body, set_chk_s, set_chk_h, f13, STR("Classic File / Edit menus"), &app->classic_menus);
     Rect rs_r = rect_get_top(rect_cut_top(body, set_chk_s), set_chk_h);
     if (ui_checkbox(base_puf, rs_r, STR("Restore open tabs on startup"), f13, app->restore_session)) {
         note_app_set_restore_session(app, !app->restore_session);
@@ -710,7 +711,10 @@ static void note_draw_settings_editor_section(NoteUi *ui, ChromeAnchors *ca,
     }
 
     Rect spd_r = rect_cut_top(body, set_spd_s);
-    Str vstr = str_fmt(&app->frame, "%.2fx", (f64)app->scroll_speed);
+    f32 eff_spd = note_effective_scroll_speed(app);
+    Str vstr = app->scroll_override
+                   ? str_fmt(&app->frame, "%.2fx (Custom)", (f64)app->scroll_speed)
+                   : str_fmt(&app->frame, "%.2fx (OS)", (f64)eff_spd);
     Rect spd_val = rect_cut_right(&spd_r, os_text_width(OS_FONT_BOLD, f12, vstr));
     draw_text(c, OS_FONT_REGULAR, f12, spd_r.x, spd_r.y, STR("Scroll speed:"), th->muted_text);
     draw_text(c, OS_FONT_BOLD, f12, spd_val.x, spd_val.y, vstr, th->text);
@@ -720,18 +724,20 @@ static void note_draw_settings_editor_section(NoteUi *ui, ChromeAnchors *ca,
                           os_text_width(OS_FONT_REGULAR, f12, STR("Reset")) + SPOP_BTN_TEXT_PAD * 2);
     Rect reset_r = rect_cut_right(&sld_row, reset_w);
     (void)rect_cut_right(&sld_row, gap_s);
-    f32 new_spd = app->scroll_speed;
-    if (ui_slider(base_puf, sld_row, app->scroll_speed,
+    f32 new_spd = eff_spd;
+    if (ui_slider(base_puf, sld_row, eff_spd,
                   app->tw.scroll_speed_min, app->tw.scroll_speed_max,
                   &app->dragging_scroll_slider, &new_spd)) {
         f32 snapped = f32_floor(new_spd * POP_SPD_SNAP + SPOP_HALF_ROUND) / POP_SPD_SNAP;
-        if (f32_abs(snapped - app->scroll_speed) > POP_EPS_TINY) {
+        if (!app->scroll_override || f32_abs(snapped - app->scroll_speed) > POP_EPS_TINY) {
+            app->scroll_override = 1;
             app->scroll_speed = snapped;
             note_app_mark_config_dirty(app, 1, ui->now_sec);
             *ui->f.needs_redraw = 1;
         }
     }
     if (ui_button(base_puf, reset_r, STR("Reset"), f12, 1, 0, 0, 0).clicked) {
+        app->scroll_override = 0;
         app->scroll_speed = 1.0f;
         note_app_mark_config_dirty(app, 1, ui->now_sec);
         *ui->f.needs_redraw = 1;

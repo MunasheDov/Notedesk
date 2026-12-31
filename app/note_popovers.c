@@ -34,7 +34,6 @@ enum {
     POP_ROW_MIN_SZ       = 16,
     POP_ROW_PAD_MIN      = 4,
 
-    POP_TOOLS_MIN_W      = 210,
     POP_RECENT_MIN_W     = 240,
     POP_RECENT_MIN_H     = 140,
     POP_RECENT_HDR_MIN   = 18,
@@ -77,7 +76,6 @@ static const f32 POP_SB_W_DP         = 8.0f;
 static const f32 POP_ROW_H_DP        = 22.0f;
 static const f32 POP_ROW_PAD_DP      = 8.0f;
 
-static const f32 POP_TOOLS_W_DP      = 276.0f;
 static const f32 POP_RECENT_W_DP     = 460.0f;
 static const f32 POP_RECENT_H_DP     = 310.0f;
 static const f32 POP_RECENT_HDR_DP   = 24.0f;
@@ -149,7 +147,7 @@ static void note_pop_step_scroll(NoteUi *ui, Rect list_r, f32 tot_h, ScrollState
     const OS_Input *inp = ui->f.inp;
     f32 max_s = f32_max(0.0f, tot_h - (f32)list_r.h);
     if (ui_region_contains(list_r, inp->mouse_x, inp->mouse_y) && f32_abs(inp->scroll_y) > POP_EPS_TINY) {
-        f32 step = inp->scroll_y * POP_WHEEL_STEP_DP * ui->f.scale * app->scroll_speed;
+        f32 step = inp->scroll_y * POP_WHEEL_STEP_DP * ui->f.scale * note_effective_scroll_speed(app);
         sc->target_y = f32_clamp(0.0f, sc->target_y + step, max_s);
         *ui->f.needs_redraw = 1;
     }
@@ -218,6 +216,8 @@ static Rect note_pop_anchor_above(Rect btn, i32 pw, i32 ph, i32 win_w, i32 win_h
 #include "app/note_updater_pop.h"
 #include "app/note_palette.h"
 #include "app/note_keybinds_pop.h"
+#define NOTE_MENU_IMPL
+#include "app/note_menu.h"
 
 /* ---- Public Popover Lifecycle & Focused Text Input ---- */
 
@@ -231,6 +231,8 @@ void note_app_close_popover(NoteApp *app, b32 revert_preview) {
     app->settings_sub_open = SETTINGS_SUB_NONE;
     app->pop_pinned = 0;
     app->pop_kbd_idx = IDX_NONE;
+    app->menu_sel_idx = IDX_NONE;
+    app->menu_kb_active = 0;
     app->ctx_kind = CTX_NONE;
     app->ctx_tab_idx = IDX_NONE;
     app->dragging_scroll_slider = 0;
@@ -259,6 +261,8 @@ void note_app_toggle_popover(NoteApp *app, NotePopoverKind kind) {
     note_app_close_popover(app, 1);
     app->popover = kind;
     app->pop_kbd_idx = IDX_NONE;
+    app->menu_sel_idx = IDX_NONE;
+    app->menu_kb_active = 0;
     if (kind == POP_SETTINGS) {
         app->settings_sub_open = SETTINGS_SUB_NONE;
     } else if (kind == POP_RECENT) {
@@ -346,38 +350,6 @@ void note_handle_popover_text_input(NoteApp *app, const OS_Input *inp, b32 *out_
             if (out_needs_redraw) *out_needs_redraw = 1;
         }
     }
-}
-
-/* ---- Tools Popover (Unified Command Table) ---- */
-
-static void note_draw_tools_popover(NoteUi *ui, UiFrame *puf, Rect pop_rect, b32 pop_allow_click) {
-    isize cmd_count = 0;
-    const NoteCmdDef *table = note_commands_table(&cmd_count);
-    f32 z = ui->f.scale;
-    i32 f12 = ui_font_px(z, ui->app->tw.font_ui_sm);
-    i32 pad = ui_sc(z, POP_PAD_DP, POP_PAD_MIN);
-    i32 row_h = ui_sc(z, POP_ROW_H_DP, POP_ROW_MIN_SZ);
-    Rect inner = rect_pad(pop_rect, pad);
-
-    canvas_push_clip(ui->f.c, inner);
-    i32 row_idx = 0;
-    for (isize i = 0; i < cmd_count; ++i) {
-        const NoteCmdDef *cmd = &table[i];
-        if ((cmd->flags & CMD_F_TOOLS) == 0) continue;
-        Rect rr = rect_cut_top(&inner, row_h);
-        if (rr.h <= 0) break;
-        b32 is_kbd = (row_idx == ui->app->pop_kbd_idx);
-        char kb_buf[KBPOP_FMT_CAP];
-        Str sc = note_cmd_shortcut_label(ui->app, cmd->id, kb_buf, (isize)sizeof(kb_buf));
-        if (ui_list_row(puf, rr, str_from_cstr(cmd->label), sc,
-                        f12, is_kbd, pop_allow_click).clicked) {
-            (void)note_cmd_exec(ui->app, cmd->id, ui->now_sec);
-            *ui->f.needs_redraw = 1;
-            break;
-        }
-        row_idx++;
-    }
-    canvas_pop_clip(ui->f.c);
 }
 
 /* ---- Recent Files & Scratches Popover ---- */
@@ -771,6 +743,9 @@ b32 note_handle_popover_keys(NoteApp *app, const OS_Input *inp, f64 now_sec, b32
     if (app && app->popover == POP_KEYBINDS) {
         return note_keybinds_handle_keys(app, inp, now_sec, out_redraw);
     }
+    if (app && note_is_menu_popover(app->popover)) {
+        return note_menu_handle_inp(app, inp, now_sec, out_redraw);
+    }
     return note_handle_popover_keys_inner(app, inp, now_sec, out_redraw);
 }
 
@@ -792,13 +767,11 @@ static Rect note_calc_popover_rect(const NoteApp *app, const ChromeAnchors *ca,
                              i32_max(POP_MIN_CLAMP_H, win_h - nav_bot - POP_SET_BOT_PAD));
             return note_pop_anchor_below(ca->settings_btn, 1, pw, ph, nav_bot, win_w, win_h);
         }
-        case POP_TOOLS: {
-            i32 n_tools = note_cmd_count_flag(CMD_F_TOOLS);
-            i32 pw = note_pop_fit_dim(z, POP_TOOLS_W_DP, POP_TOOLS_MIN_W, avail_w);
-            i32 ph = i32_min(n_tools * row_h + pad * 2,
-                             i32_max(POP_MIN_CLAMP_H, win_h - nav_bot - POP_EDGE_PAD));
-            return note_pop_anchor_below(ca->tools_btn, 0, pw, ph, nav_bot, win_w, win_h);
-        }
+        case POP_MENU_FILE:
+        case POP_MENU_EDIT:
+        case POP_MENU_VIEW:
+        case POP_TOOLS:
+            return note_menu_calc_rect(app, ca, win_w, win_h, z);
         case POP_RECENT: {
             i32 hdr_h = ui_sc(z, POP_RECENT_HDR_DP, POP_RECENT_HDR_MIN);
             i32 ftr_h = ui_sc(z, POP_RECENT_FTR_DP, POP_RECENT_FTR_MIN);
@@ -809,7 +782,8 @@ static Rect note_calc_popover_rect(const NoteApp *app, const ChromeAnchors *ca,
             i32 max_h = note_pop_fit_dim(z, POP_RECENT_H_DP, POP_RECENT_MIN_H,
                                          win_h - nav_bot - POP_EDGE_PAD);
             i32 pw = note_pop_fit_dim(z, POP_RECENT_W_DP, POP_RECENT_MIN_W, avail_w);
-            return note_pop_anchor_below(ca->recent_btn, 0, pw, i32_min(want_h, max_h),
+            Rect recent_anc = (ca->recent_btn.w > 0) ? ca->recent_btn : ca->menu_file_btn;
+            return note_pop_anchor_below(recent_anc, 0, pw, i32_min(want_h, max_h),
                                          nav_bot, win_w, win_h);
         }
         case POP_LANG: {
@@ -912,7 +886,7 @@ void note_draw_popovers(NoteUi *ui, ChromeAnchors *ca) {
     draw_rect_outline(c, pop_rect, th->bar_border, 1);
 
     if (app->popover == POP_SETTINGS) note_draw_settings_popover(ui, ca, pop_rect, &puf, pop_allow_click);
-    else if (app->popover == POP_TOOLS) note_draw_tools_popover(ui, &puf, pop_rect, pop_allow_click);
+    else if (note_is_menu_popover(app->popover)) note_menu_draw(ui, &puf, pop_rect, pop_allow_click);
     else if (app->popover == POP_RECENT) note_draw_recent_popover(ui, &puf, pop_rect, pop_allow_click);
     else if (app->popover == POP_LANG) note_draw_lang_popover(ui, &puf, pop_rect, pop_allow_click);
     else if (app->popover == POP_EOL) note_draw_eol_popover(ui, &puf, pop_rect, pop_allow_click);

@@ -542,7 +542,7 @@ static void md_tbl_draw_sort_tri(SwCanvas *c, i32 cx, i32 cy, b32 desc, Color co
 }
 
 static void md_tbl_draw_cell_editor(const NoteApp *app, SwCanvas *c, const ThemePalette *th,
-                                    TextBox *tb, Rect cr, Rect text_r, i32 fpx, f32 dpi) {
+                                    const OS_Input *inp, TextBox *tb, Rect cr, Rect text_r, i32 fpx, f32 dpi) {
     draw_rect_fill(c, cr, th->input_bg);
     draw_rect_outline(c, cr, th->accent_bg, MD_TBL_SEL_BORDER_W);
     i32 pad_x = ui_sc(dpi, (f32)MD_TBL_EDIT_PAD_X_DP, MD_TBL_EDIT_PAD_MIN);
@@ -564,8 +564,8 @@ static void md_tbl_draw_cell_editor(const NoteApp *app, SwCanvas *c, const Theme
         draw_rect_fill(c, rect_make(sx0, inner.y, i32_max(2, sx1 - sx0), inner.h), th->sel_bg);
     }
     if (tb->len > 0) draw_text(c, OS_FONT_REGULAR, fpx, tx, inner.y + (inner.h - fm.line_height) / 2, textbox_str(tb), th->text);
-    if (app->focus == FOCUS_EDITOR && app->caret_visible) {
-        draw_rect_fill(c, rect_make(tx + cur_x, inner.y + 1, caret_w, i32_max(NE_CARET_MIN_H, inner.h - 2)), th->caret);
+    if (app->focus == FOCUS_EDITOR && app->popover == POP_NONE && inp->focused) {
+        note_ime_draw_and_spot(app, c, th, inp, OS_FONT_REGULAR, fpx, tx + cur_x, inner.y, inner.h, clip_r, caret_w, th->input_bg);
     }
     canvas_pop_clip(c);
 }
@@ -630,7 +630,7 @@ static i32 md_tbl_draw_row(NoteUi *ui, const NoteTab *tab, const VisRowInfo *vr,
         if (col == 0) draw_rect_fill(c, rect_make(cr.x, cr.y, 1, cr.h), th->bar_border);
         draw_rect_fill(c, rect_make(cr.x + cr.w - 1, cr.y, 1, cr.h), th->bar_border);
         if (is_cur && ed->editing) {
-            md_tbl_draw_cell_editor(app, c, th, &ed->edit_box, cr, text_r, fpx, dpi);
+            md_tbl_draw_cell_editor(app, c, th, ui->f.inp, &ed->edit_box, cr, text_r, fpx, dpi);
             continue;
         }
         Str txt = (col < nc) ? md_tbl_unescape_clean(&app->frame, cells[col]) : STR_EMPTY;
@@ -700,6 +700,7 @@ static b32 md_tbl_handle_mouse(NoteUi *ui, NoteTab *tab, const VisRowInfo *vr, S
         *ui->f.cursor = on_edit ? OS_CURSOR_IBEAM : ((vr->md_kind == MD_ROW_TABLE_HDR) ? OS_CURSOR_HAND : OS_CURSOR_ARROW);
     }
     if (!clicked) return 0;
+    if (inp->ime_active) os_window_ime_commit();
 
     note_app_close_popover(app, 1);
     app->focus = FOCUS_EDITOR;
@@ -815,7 +816,7 @@ static b32 md_tbl_step_tab(NoteTab *tab, NoteMdTblEdit *ed, i64 start_ln, i64 *i
 static void md_tbl_handle_edit_keys(NoteApp *app, NoteTab *tab, NoteMdTblEdit *ed,
                                     const OS_Input *inp, i64 start_ln, i64 end_ln,
                                     i32 ncols, f64 now_sec, b32 *out_redraw) {
-    for (isize i = 0; i < inp->key_count; ++i) {
+    for (isize i = 0; !inp->ime_active && i < inp->key_count; ++i) {
         OS_Key k = inp->keys[i].key;
         u32 m = inp->keys[i].mods;
         b32 shift = (m & OS_MOD_SHIFT) != 0;
@@ -887,7 +888,7 @@ static void md_tbl_handle_keys(NoteApp *app, NoteTab *tab, const OS_Input *inp,
     }
     b32 moved = 0;
     b32 edited = 0;
-    for (isize i = 0; i < inp->key_count; ++i) {
+    for (isize i = 0; !inp->ime_active && i < inp->key_count; ++i) {
         OS_Key k = inp->keys[i].key;
         u32 m = inp->keys[i].mods;
         b32 ctrl = (m & OS_MOD_CTRL) != 0;

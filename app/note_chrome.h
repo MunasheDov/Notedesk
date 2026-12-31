@@ -39,7 +39,6 @@ enum {
     NC_FIND_ROW_GAP     = 4,
     NC_TAB_PAD_MULT     = 3,
     NC_BOX_W_DIV        = 3,
-    NC_TIP_HASH_SHIFT   = 32,
     NC_DIRTY_DOT_MIN_D  = 6,
 };
 
@@ -60,23 +59,7 @@ static const f32 NC_DIRTY_DOT_R_MIN = 3.0f;
 static const f32 NC_HALF_F32        = 0.5f;
 
 static inline void chrome_set_tooltip(NoteUi *ui, ChromeAnchors *ca, Rect r, Str tip, b32 below) {
-    NoteApp *app = ui->app;
-    const OS_Input *inp = ui->f.inp;
-    if (tip.len <= 0) return;
-    if (inp->btn_down[OS_MBTN_LEFT] || inp->btn_down[OS_MBTN_RIGHT] || inp->btn_down[OS_MBTN_MIDDLE]) {
-        return;
-    }
-    u64 h = hash64_bytes(tip.data, tip.len) ^ ((u64)(u32)r.x << NC_TIP_HASH_SHIFT) ^ (u64)(u32)r.y;
-    if (h != app->hover_tooltip.hover_hash) {
-        app->hover_tooltip.hover_hash = h;
-        app->hover_tooltip.hover_since_sec = ui->now_sec;
-    }
-    app->hover_tooltip.active = 1;
-    app->hover_tooltip.anchor_x = r.x + r.w / 2;
-    app->hover_tooltip.anchor_y = below ? (r.y + r.h) : r.y;
-    app->hover_tooltip.place_below = below;
-    cstr_copy(app->hover_tooltip.text, (isize)sizeof(app->hover_tooltip.text), tip);
-    ca->hit_tooltip = 1;
+    note_chrome_set_tooltip(ui, ca, r, tip, below);
 }
 
 static void draw_window_controls(NoteUi *ui, i32 x0, i32 bar_h, i32 btn_w, b32 is_restorable, b32 allow_input) {
@@ -471,9 +454,19 @@ static void draw_tool_bar(NoteUi *ui, NoteTab *tab, ChromeAnchors *ca) {
     /* Fitts' law toolbar: full height (0 vertical inset), flush outer edges, contiguous groups */
     Rect row = rect_make(bar.x, bar.y, bar.w, i32_max(NC_MIN_BTN_H, bar.h - 1));
     i32 sep_w = ui_sc(z, NC_GROUP_SEP_DP, NC_GAP_S + 1);
+    i32 gear_w = i32_max(row.h + ui_sc(z, (f32)NC_GAP_M, NC_GAP_S), row.h);
+
+    ca->menu_file_btn = rect_make(0, 0, 0, 0);
+    ca->menu_edit_btn = rect_make(0, 0, 0, 0);
+    ca->menu_view_btn = rect_make(0, 0, 0, 0);
+    ca->tools_btn = rect_make(0, 0, 0, 0);
+    ca->recent_btn = rect_make(0, 0, 0, 0);
+
+    i32 expanded_min_w = note_menu_expanded_toolbar_min_w(z, f12, gear_w, sep_w, tab);
+    app->toolbar_auto_folded = (!app->classic_menus && row.w < expanded_min_w) ? 1 : 0;
+    b32 use_menus = (app->classic_menus || app->toolbar_auto_folded) ? 1 : 0;
 
     /* Right controls first (cut right so left buttons never collide) */
-    i32 gear_w = i32_max(row.h + ui_sc(z, (f32)NC_GAP_M, NC_GAP_S), row.h);
     ca->settings_btn = rect_cut_right(&row, gear_w);
     b32 set_open = (app->popover == POP_SETTINGS);
     UiBtnResult set_r = ui_icon_button(&ui->f, ca->settings_btn, DRAW_ICON_GEAR, 1, set_open, 0, 1);
@@ -484,6 +477,12 @@ static void draw_tool_bar(NoteUi *ui, NoteTab *tab, ChromeAnchors *ca) {
         *ui->f.needs_redraw = 1;
     }
     if (set_r.hovered) chrome_set_tooltip(ui, ca, ca->settings_btn, STR("Settings (Font, Size, Theme)"), 1);
+
+    if (use_menus) {
+        note_menu_draw_bar(ui, tab, ca, row, f12);
+        note_surface_end(c);
+        return;
+    }
 
     if (chrome_tool_slot(ui, ca, &row, 1, f12, STR("Tools"), STR("Utilities (Line Endings, Sort, Case, Trim)"),
                          1, app->popover == POP_TOOLS, &ca->tools_btn)) {

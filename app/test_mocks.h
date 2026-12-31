@@ -19,7 +19,9 @@ static b32 g_mock_open_with_registered = 0;
 f64  os_now_sec(void) { return g_mock_now_sec; }
 i64  os_unix_time_sec(void) { return g_mock_unix_time; }
 i32  os_utc_offset_sec(void) { return 0; }
+static f32 g_mock_os_scroll_mult        = 1.0f;
 f32  os_detect_dpi_scale(void) { return 1.0f; }
+f32  os_detect_scroll_multiplier(void) { return g_mock_os_scroll_mult; }
 b32  os_self_replace_and_restart(const char *staged_path) { return 1; }
 b32  os_get_exe_path(char *out, isize cap) {
     if (!out || cap <= 1) return 0;
@@ -82,6 +84,14 @@ static i32         g_mock_open_maps         = 0;
 static b32         g_mock_fail_writes       = 0;
 static i32         g_mock_glyph_calls       = 0;
 static i32         g_mock_glyph_bad_cp_cnt  = 0;
+static i32         g_mock_ime_x             = 0;
+static i32         g_mock_ime_y             = 0;
+static i32         g_mock_ime_w             = 0;
+static i32         g_mock_ime_h             = 0;
+static i32         g_mock_ime_commits       = 0;
+static b32         g_mock_frame_dark        = 0;
+static u32         g_mock_frame_border_rgb  = 0;
+static u32         g_mock_bg_rgb            = 0;
 
 static void mock_vfs_reset(void) {
     for (isize i = 0; i < MOCK_VFS_MAX_FILES; ++i) {
@@ -95,6 +105,15 @@ static void mock_vfs_reset(void) {
     g_mock_glyph_calls = 0;
     g_mock_glyph_bad_cp_cnt = 0;
     g_mock_open_with_registered = 0;
+    g_mock_ime_x = 0;
+    g_mock_ime_y = 0;
+    g_mock_ime_w = 0;
+    g_mock_ime_h = 0;
+    g_mock_ime_commits = 0;
+    g_mock_frame_dark = 0;
+    g_mock_frame_border_rgb = 0;
+    g_mock_bg_rgb = 0;
+    g_mock_os_scroll_mult = 1.0f;
 }
 
 static MockVfsFile *mock_vfs_find(const char *path) {
@@ -344,6 +363,22 @@ void os_set_window_title(const char *title) {
 void os_set_cursor(OS_Cursor cursor) {}
 b32  os_window_has_custom_chrome(void) { return 0; }
 void os_window_set_caption_rect(i32 x, i32 y, i32 w, i32 h) {}
+void os_window_set_ime_spot(i32 x, i32 y, i32 w, i32 h) {
+    g_mock_ime_x = x;
+    g_mock_ime_y = y;
+    g_mock_ime_w = w;
+    g_mock_ime_h = h;
+}
+void os_window_ime_commit(void) { g_mock_ime_commits++; }
+void os_window_set_frame_theme(b32 is_dark, u32 border_rgb) {
+    g_mock_frame_dark = is_dark ? 1 : 0;
+    g_mock_frame_border_rgb = border_rgb;
+}
+void os_window_set_bg_color(u32 bg_rgb) { g_mock_bg_rgb = bg_rgb; }
+void os_window_set_resize_cb(void (*cb)(void *ctx), void *ctx) {
+    (void)cb;
+    (void)ctx;
+}
 void os_window_minimize(void) {}
 void os_window_toggle_maximize(void) { g_mock_maximized = !g_mock_maximized; }
 b32  os_window_is_maximized(void) { return g_mock_maximized; }
@@ -396,6 +431,10 @@ static char              g_mock_mono_font[OS_FONT_NAME_CAP] = NOTE_DEFAULT_EDITO
 static OS_FontRenderMode g_mock_font_render = OS_FONT_RENDER_AUTO;
 
 b32  os_font_set_family(const char *family_name) { return 1; }
+void os_font_set_embedded_cjk(const u8 *data, usize len) {
+    (void)data;
+    (void)len;
+}
 void os_font_set_render_mode(OS_FontRenderMode mode) { g_mock_font_render = mode; }
 OS_FontRenderMode os_font_get_render_mode(void) { return g_mock_font_render; }
 OS_FontRenderMode os_font_effective_render_mode(void) {

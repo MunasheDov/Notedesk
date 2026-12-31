@@ -308,11 +308,23 @@ static i32 vui_scen_fitts_scroll_find_caret(VuiSession *s, const char *name) {
         viols++;
     }
 
-    /* 2. Fitts' law toolbar: full height and flush outer edges */
-    UiVRect new_r = {0};
+    /* 2. Fitts' law toolbar: full height and flush outer edges (default classic menus + expanded) */
+    UiVRect file_r = {0};
     Rect set_r = app->anchors.settings_btn;
+    if (!ui_verify_find_widget(s->verify, STR("File"), 0, 0, &file_r)) {
+        vui_printf(1, "ASSERT_FAIL %s missing default 'File' menu button\n", name);
+        viols++;
+    } else if (file_r.x != 0 || file_r.y != app->anchors.tabs_h ||
+               file_r.h != app->anchors.tool_h - 1) {
+        vui_printf(1, "ASSERT_FAIL %s 'File' button not Fitts flush/full-h: (%d,%d,%d,%d) tabs_h=%d tool_h=%d\n",
+                   name, file_r.x, file_r.y, file_r.w, file_r.h, app->anchors.tabs_h, app->anchors.tool_h);
+        viols++;
+    }
+    app->classic_menus = 0;
+    viols += vui_step_frame(s, name);
+    UiVRect new_r = {0};
     if (!ui_verify_find_widget(s->verify, STR("New"), 0, 0, &new_r)) {
-        vui_printf(1, "ASSERT_FAIL %s missing 'New' toolbar button\n", name);
+        vui_printf(1, "ASSERT_FAIL %s missing expanded 'New' toolbar button\n", name);
         viols++;
     } else if (new_r.x != 0 || new_r.y != app->anchors.tabs_h ||
                new_r.h != app->anchors.tool_h - 1) {
@@ -320,6 +332,9 @@ static i32 vui_scen_fitts_scroll_find_caret(VuiSession *s, const char *name) {
                    name, new_r.x, new_r.y, new_r.w, new_r.h, app->anchors.tabs_h, app->anchors.tool_h);
         viols++;
     }
+    app->classic_menus = 1;
+    viols += vui_step_frame(s, name);
+    set_r = app->anchors.settings_btn;
     if (set_r.x + set_r.w != s->w || set_r.y != app->anchors.tabs_h ||
         set_r.h != app->anchors.tool_h - 1) {
         vui_printf(1, "ASSERT_FAIL %s settings gear not Fitts right-flush/full-h: (%d,%d,%d,%d) w=%d\n",

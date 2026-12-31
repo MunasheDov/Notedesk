@@ -271,7 +271,7 @@ static void note_draw_updater_popover(NoteUi *ui, UiFrame *puf, ChromeAnchors *c
         f32 max_s = f32_max(0.0f, (f32)(content_h - inner.h));
         if (puf->allow_input && f32_abs(inp->scroll_y) > POP_EPS_TINY &&
             ui_region_contains(box_r, inp->mouse_x, inp->mouse_y)) {
-            f32 step = inp->scroll_y * UPOP_WHEEL_STEP * ui->f.scale * app->scroll_speed;
+            f32 step = inp->scroll_y * UPOP_WHEEL_STEP * ui->f.scale * note_effective_scroll_speed(app);
             app->updater_pop_scroll.target_y = f32_clamp(0.0f, app->updater_pop_scroll.target_y + step, max_s);
             *ui->f.needs_redraw = 1;
         }

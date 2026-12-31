@@ -143,9 +143,9 @@ static f32 editor_physical_ppi(const NoteApp *app) {
 }
 
 static i32 editor_margin_px(const NoteApp *app, const NoteTab *tab, i32 avail_w, i32 fpx, i32 gutter_w) {
+    (void)tab;
     (void)fpx;
     if (!app || app->wide_margin == NOTE_MARGIN_OFF) return 0;
-    if (!app->word_wrap && tab && tab->scroll_x > 0) return 0;
 
     f32 target_in = NE_MARGIN_IN_AUTO;
     if (app->wide_margin == NOTE_MARGIN_COMPACT) target_in = NE_MARGIN_IN_COMPACT;
@@ -499,11 +499,8 @@ static void draw_editor_viewport(NoteUi *ui, NoteTab *tab, Rect er) {
         tab->max_vis_line_px = 0;
         tab->dragging_hbar = 0;
     } else {
-        i32 eff_max_px = (tab->scroll_x > 0)
-                             ? i32_max(tab->max_vis_line_px, tab->scroll_x + est_wrap_w)
-                             : tab->max_vis_line_px;
-        hbar_content_w = (eff_max_px > 0) ? (eff_max_px + text_pad_x) : 0;
-        show_hbar = (orig_er_h > sb_w * 2 && (tab->scroll_x > 0 || eff_max_px > est_wrap_w));
+        hbar_content_w = (tab->max_vis_line_px > 0) ? (tab->max_vis_line_px + text_pad_x) : 0;
+        show_hbar = (orig_er_h > sb_w * 2 && (tab->scroll_x > 0 || tab->max_vis_line_px > est_wrap_w));
     }
 
     Rect hbar_r = {0};
@@ -521,27 +518,47 @@ static void draw_editor_viewport(NoteUi *ui, NoteTab *tab, Rect er) {
                           &max_top_line, &max_top_sub);
     editor_clamp_scroll_pos(tab, max_top_line, max_top_sub);
 
-    /* Scrollbars drawn first so drag immediately updates top_line/scroll_x before rendering lines */
-    editor_draw_vscrollbar(ui, tab, vbar_r, total_lines, max_top_line, max_top_sub,
-                           vis_rows, lh, show_hbar ? sb_w : 0);
-    if (show_hbar) {
-        editor_draw_hscrollbar(ui, tab, hbar_r, hbar_content_w, est_wrap_w);
-    } else {
-        tab->dragging_hbar = 0;
-    }
+    /* Update scrollbar drag state before rendering lines; draw thumbs after physics for 0-lag sync */
+    EditorVbarCtx vb_ctx = {
+        vbar_r, total_lines, max_top_line, cur_line,
+        max_top_sub, vis_rows, lh, fpx, est_wrap_w, eff_tab_w, show_hbar ? sb_w : 0,
+        dpi, md_wy,
+    };
+    editor_vbar_step(ui, tab, &vb_ctx, 0);
+    if (show_hbar) editor_hbar_step(ui, tab, hbar_r, hbar_content_w, est_wrap_w, text_pad_x, 0);
+    else tab->dragging_hbar = 0;
 
-    b32 hot = note_editor_canvas_begin(c, inp, ui->f.allow_input, er);
+    b32 allow_ed = ui->f.allow_input && !tab->dragging_vbar && !tab->dragging_hbar;
+    b32 hot = note_editor_canvas_begin(c, inp, allow_ed, er);
     if (hot && ui->f.cursor) *ui->f.cursor = OS_CURSOR_IBEAM;
 
-    margin_x = editor_margin_px(app, tab, er.w, fpx, gutter_w);
-    Rect page_r = (margin_x > 0)
-                      ? rect_make(er.x + margin_x, er.y, i32_max(1, er.w - margin_x * 2), er.h)
-                      : er;
+    Rect page_r = er;
+    Rect right_m = rect_make(0, 0, 0, 0);
+    if (margin_x > 0) {
+        Rect left_m = rect_make(er.x, er.y, margin_x, er.h);
+        right_m = rect_make(er.x + er.w - margin_x, er.y, margin_x, er.h);
+        draw_rect_fill(c, left_m, th->gutter_bg);
+        draw_rect_fill(c, right_m, th->gutter_bg);
+        draw_rect_fill(c, rect_get_right(left_m, 1), th->gutter_border);
+        draw_rect_fill(c, rect_get_left(right_m, 1), th->gutter_border);
+        page_r = rect_make(er.x + margin_x, er.y, i32_max(1, er.w - margin_x * 2), er.h);
+    }
+    b32 tufte_mode = (app->overlay_count > 0 &&
+                      right_m.w >= ui_sc(dpi, (f32)OVL_TUFTE_MIN_W_DP, OVL_TUFTE_MIN_W_MIN));
+    b32 in_right_m = (tufte_mode && hot && ui_region_contains(right_m, inp->mouse_x, inp->mouse_y));
+    if (in_right_m && ui->f.cursor) *ui->f.cursor = OS_CURSOR_ARROW;
+
     Rect gutter_r = rect_make(page_r.x, page_r.y, gutter_w, page_r.h);
     Rect text_r = rect_make(page_r.x + gutter_w, page_r.y, i32_max(1, page_r.w - gutter_w), page_r.h);
+    if (gutter_w > 0) {
+        draw_rect_fill(c, gutter_r, th->gutter_bg);
+        draw_rect_fill(c, rect_get_right(gutter_r, 1), th->gutter_border);
+    }
+    draw_rect_fill(c, text_r, th->bg);
     i32 wrap_w = i32_max(NE_WRAP_MIN_W, text_r.w - text_pad_x * 2);
 
     /* Handle wheel scrolling (Chan-style critically-damped smooth spring) */
+    f32 eff_spd = note_effective_scroll_speed(app);
     if (hot && (f32_abs(inp->scroll_y) > OS_SCROLL_EPS || f32_abs(inp->scroll_x) > OS_SCROLL_EPS)) {
         b32 shift = (inp->mods & OS_MOD_SHIFT) != 0;
         b32 ctrl = (inp->mods & OS_MOD_CTRL) != 0;
@@ -553,10 +570,10 @@ static void draw_editor_viewport(NoteUi *ui, NoteTab *tab, Rect er) {
             f32 dx = (f32_abs(inp->scroll_x) > OS_SCROLL_EPS) ? inp->scroll_x : inp->scroll_y;
             i32 hstep = ui_sc(dpi, (f32)NE_HSCROLL_STEP_PX, NE_HSCROLL_STEP_PX);
             i32 hlim = i32_max(tab->scroll_x, i32_max(0, tab->max_vis_line_px + text_pad_x - wrap_w));
-            tab->scroll_x = i32_clamp(0, tab->scroll_x + (i32)(dx * (f32)hstep * app->scroll_speed), hlim);
+            tab->scroll_x = i32_clamp(0, tab->scroll_x + (i32)(dx * (f32)hstep * eff_spd), hlim);
         } else if (f32_abs(inp->scroll_y) > OS_SCROLL_EPS) {
             f32 step = inp->scroll_is_smooth ? (NE_SCROLL_SMOOTH_STEP * dpi) : (app->tw.scroll_step_px * dpi);
-            f32 delta_px = inp->scroll_y * step * app->scroll_speed;
+            f32 delta_px = inp->scroll_y * step * eff_spd;
             b32 at_top_bound = (delta_px < 0.0f &&
                                 editor_at_top(tab->top_line, tab->top_subrow) &&
                                 tab->scroll_px_off <= 0.0f && tab->scroll_rem_px <= 0.0f);
@@ -587,33 +604,6 @@ static void draw_editor_viewport(NoteUi *ui, NoteTab *tab, Rect er) {
         }
     }
 
-    /* Recompute margin/text rects in case scroll_x changed */
-    margin_x = editor_margin_px(app, tab, er.w, fpx, gutter_w);
-    page_r = er;
-    Rect right_m = rect_make(0, 0, 0, 0);
-    if (margin_x > 0) {
-        Rect left_m = rect_make(er.x, er.y, margin_x, er.h);
-        right_m = rect_make(er.x + er.w - margin_x, er.y, margin_x, er.h);
-        draw_rect_fill(c, left_m, th->gutter_bg);
-        draw_rect_fill(c, right_m, th->gutter_bg);
-        draw_rect_fill(c, rect_get_right(left_m, 1), th->gutter_border);
-        draw_rect_fill(c, rect_get_left(right_m, 1), th->gutter_border);
-        page_r = rect_make(er.x + margin_x, er.y, i32_max(1, er.w - margin_x * 2), er.h);
-    }
-    b32 tufte_mode = (app->overlay_count > 0 &&
-                      right_m.w >= ui_sc(dpi, (f32)OVL_TUFTE_MIN_W_DP, OVL_TUFTE_MIN_W_MIN));
-    b32 in_right_m = (tufte_mode && hot && ui_region_contains(right_m, inp->mouse_x, inp->mouse_y));
-    if (in_right_m && ui->f.cursor) *ui->f.cursor = OS_CURSOR_ARROW;
-
-    gutter_r = rect_make(page_r.x, page_r.y, gutter_w, page_r.h);
-    text_r = rect_make(page_r.x + gutter_w, page_r.y, i32_max(1, page_r.w - gutter_w), page_r.h);
-    if (gutter_w > 0) {
-        draw_rect_fill(c, gutter_r, th->gutter_bg);
-        draw_rect_fill(c, rect_get_right(gutter_r, 1), th->gutter_border);
-    }
-    draw_rect_fill(c, text_r, th->bg);
-
-    wrap_w = i32_max(NE_WRAP_MIN_W, text_r.w - text_pad_x * 2);
     i32 base_x = text_r.x + text_pad_x - (app->word_wrap ? 0 : tab->scroll_x);
 
     /* Collect visible lines into frame arena for single-pass syntax tokenization + rendering */
@@ -650,17 +640,11 @@ static void draw_editor_viewport(NoteUi *ui, NoteTab *tab, Rect er) {
                                             &syn_len, &vis_max_px);
 
     if (!app->word_wrap) {
-        if (tab->dragging_hbar) {
-            tab->max_vis_line_px = i32_max(tab->max_vis_line_px, vis_max_px);
-        } else if (tab->scroll_x > 0) {
-            tab->max_vis_line_px = i32_max(vis_max_px, tab->scroll_x + wrap_w);
-        } else {
-            tab->max_vis_line_px = vis_max_px;
-        }
+        tab->max_vis_line_px = tab->dragging_hbar
+                                   ? i32_max(tab->max_vis_line_px, vis_max_px)
+                                   : vis_max_px;
         b32 next_show_hbar = (orig_er_h > sb_w * 2 && (tab->scroll_x > 0 || tab->max_vis_line_px > wrap_w));
-        if (next_show_hbar != show_hbar) {
-            *ui->f.needs_redraw = 1;
-        }
+        if (next_show_hbar != show_hbar) *ui->f.needs_redraw = 1;
     }
 
     if (row_count > 0) {
@@ -693,6 +677,7 @@ static void draw_editor_viewport(NoteUi *ui, NoteTab *tab, Rect er) {
 
     /* Handle mouse click / double-click / triple-click / drag selection & right-click menu */
     if (hot && inp->btn_pressed[OS_MBTN_RIGHT]) {
+        if (inp->ime_active) os_window_ime_commit();
         app->focus = FOCUS_EDITOR;
         app->caret_blink_epoch = ui->now_sec;
         app->caret_visible = 1;
@@ -711,6 +696,7 @@ static void draw_editor_viewport(NoteUi *ui, NoteTab *tab, Rect er) {
     }
 
     if (hot && !md_consumed && !in_right_m && inp->btn_pressed[OS_MBTN_LEFT] && row_count > 0) {
+        if (inp->ime_active) os_window_ime_commit();
         b32 had_pop = (app->popover != POP_NONE);
         note_app_close_popover(app, 1);
         app->focus = FOCUS_EDITOR;
@@ -966,16 +952,11 @@ static void draw_editor_viewport(NoteUi *ui, NoteTab *tab, Rect er) {
                                          vr->is_last_subrow, text_r, raw_end_x, fpx, dpi, hot, &ovl_tip);
             }
 
-            /* Blinking caret */
-            if (app->focus == FOCUS_EDITOR && app->caret_visible && is_cur_ln) {
-                i64 rel_cur = tab->doc.cursor - vr->line_doc_start;
-                b32 on_seg = (rel_cur >= vr->seg_start && rel_cur < vr->seg_end) ||
-                             (vr->is_last_subrow && rel_cur == vr->seg_end);
-                if (on_seg) {
-                    i32 cx = base_x + note_measure_span_px(lstr, vr->seg_start, (i32)rel_cur, 0,
-                                                           OS_FONT_MONO, fpx, eff_tab_w);
-                    draw_rect_fill(c, rect_make(cx, vr->y + 1, caret_w, i32_max(NE_CARET_MIN_H, lh - 2)), th->caret);
-                }
+            /* Caret & inline IME preedit */
+            if (is_cur_ln) {
+                note_ime_draw_editor_caret(app, tab, c, th, inp, lstr, vr->line_doc_start,
+                                           vr->seg_start, vr->seg_end, vr->is_last_subrow,
+                                           base_x, vr->y, lh, fpx, eff_tab_w, text_r, caret_w);
             }
         }
         editor_draw_drop_caret(c, th, tab, vr, lstr, base_x, fpx, eff_tab_w, caret_w);
@@ -995,5 +976,16 @@ static void draw_editor_viewport(NoteUi *ui, NoteTab *tab, Rect er) {
                             fp_cur_syn_off, fp_cur_str, spans, span_count);
 
     note_editor_canvas_end(c);
+
+    vb_ctx.total_lines = doc_total_lines(&tab->doc);
+    vb_ctx.cur_line = cur_line;
+    editor_get_max_scroll(app, tab, vb_ctx.total_lines, cur_line, i32_max(lh, er.h - text_pad_y),
+                          vis_rows, lh, fpx, dpi, wrap_w, eff_tab_w, md_wy,
+                          &vb_ctx.max_top_line, &vb_ctx.max_top_sub);
+    editor_vbar_step(ui, tab, &vb_ctx, 1);
+    if (show_hbar) {
+        i32 draw_hcw = (tab->max_vis_line_px > 0) ? (tab->max_vis_line_px + text_pad_x) : 0;
+        editor_hbar_step(ui, tab, hbar_r, draw_hcw, wrap_w, text_pad_x, 1);
+    }
     PROF_END();
 }

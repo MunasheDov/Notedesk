@@ -128,4 +128,15 @@ u32  note_cmd_id_from_name(Str name);
 i32  note_keybinds_conflict_count(const NoteApp *app, u32 cmd_id, u32 *out_other_cmd);
 b32  note_handle_popover_keys(NoteApp *app, const OS_Input *inp, f64 now_sec, b32 *out_redraw);
 
+static inline f32 note_effective_scroll_speed(const NoteApp *app) {
+    if (!app) return 1.0f;
+    f32 mult = app->scroll_override ? app->scroll_speed
+                                    : (app->os_scroll_mult > 0.0f ? app->os_scroll_mult : 1.0f);
+    return f32_clamp(app->tw.scroll_speed_min, mult, app->tw.scroll_speed_max);
+}
+
+static inline b32 note_is_menu_popover(NotePopoverKind p) {
+    return (p == POP_MENU_FILE || p == POP_MENU_EDIT || p == POP_MENU_VIEW || p == POP_TOOLS) ? 1 : 0;
+}
+
 b32  note_app_update_and_render(NoteApp *app, const OS_Input *inp, SwCanvas *canvas, f64 now_sec);

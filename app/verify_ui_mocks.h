@@ -42,6 +42,30 @@ void os_window_set_caption_rect(i32 x, i32 y, i32 w, i32 h) {
     (void)h;
 }
 
+void os_window_set_ime_spot(i32 x, i32 y, i32 w, i32 h) {
+    (void)x;
+    (void)y;
+    (void)w;
+    (void)h;
+}
+
+void os_window_ime_commit(void) {
+}
+
+void os_window_set_frame_theme(b32 is_dark, u32 border_rgb) {
+    (void)is_dark;
+    (void)border_rgb;
+}
+
+void os_window_set_bg_color(u32 bg_rgb) {
+    (void)bg_rgb;
+}
+
+void os_window_set_resize_cb(void (*cb)(void *ctx), void *ctx) {
+    (void)cb;
+    (void)ctx;
+}
+
 void os_window_minimize(void) {
 }
 

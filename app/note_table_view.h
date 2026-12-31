@@ -407,7 +407,7 @@ static void note_table_handle_keys(NoteApp *app, NoteTab *tab, const OS_Input *i
     u8 delim = note_tbl_delim(tab->lang);
 
     if (ts->editing) {
-        for (isize i = 0; i < inp->key_count; ++i) {
+        for (isize i = 0; !inp->ime_active && i < inp->key_count; ++i) {
             OS_Key k = inp->keys[i].key;
             u32 m = inp->keys[i].mods;
             b32 shift = (m & OS_MOD_SHIFT) != 0;
@@ -459,12 +459,10 @@ static void note_table_handle_keys(NoteApp *app, NoteTab *tab, const OS_Input *i
     i64 page_step = (i64)i32_max(NTBL_MIN_PAGE_ROWS, g.vis_body_rows - 1);
     b32 moved = 0;
     b32 edited = 0;
-    i64 r0 = 0;
-    i64 r1 = 0;
-    i32 c0 = 0;
-    i32 c1 = 0;
+    i64 r0 = 0, r1 = 0;
+    i32 c0 = 0, c1 = 0;
 
-    for (isize i = 0; i < inp->key_count; ++i) {
+    for (isize i = 0; !inp->ime_active && i < inp->key_count; ++i) {
         OS_Key k = inp->keys[i].key;
         u32 m = inp->keys[i].mods;
         b32 ctrl = (m & OS_MOD_CTRL) != 0;
@@ -584,7 +582,7 @@ static isize note_tbl_edit_pos_from_x(const TextBox *tb, i32 fpx, i32 rel_x) {
     return tb->len;
 }
 static void note_tbl_draw_cell_editor(const NoteApp *app, SwCanvas *c, const ThemePalette *th,
-                                      TextBox *tb, Rect cr, i32 fpx, f32 dpi) {
+                                      const OS_Input *inp, TextBox *tb, Rect cr, i32 fpx, f32 dpi) {
     draw_rect_fill(c, cr, th->input_bg);
     draw_rect_outline(c, cr, th->accent_bg, NTBL_BORDER_SEL_W);
     i32 pad_x = ui_sc(dpi, (f32)NTBL_EDIT_PAD_X_DP, NTBL_EDIT_PAD_MIN);
@@ -605,8 +603,8 @@ static void note_tbl_draw_cell_editor(const NoteApp *app, SwCanvas *c, const The
         draw_rect_fill(c, rect_make(sx0, inner.y, i32_max(2, sx1 - sx0), inner.h), th->sel_bg);
     }
     if (tb->len > 0) draw_text(c, OS_FONT_MONO, fpx, tx, ty, textbox_str(tb), th->text);
-    if (app->focus == FOCUS_EDITOR && app->caret_visible) {
-        draw_rect_fill(c, rect_make(tx + cur_x, inner.y + 1, caret_w, i32_max(NE_CARET_MIN_H, inner.h - 2)), th->caret);
+    if (app->focus == FOCUS_EDITOR && app->popover == POP_NONE && inp->focused) {
+        note_ime_draw_and_spot(app, c, th, inp, OS_FONT_MONO, fpx, tx + cur_x, inner.y, inner.h, inner, caret_w, th->input_bg);
     }
     canvas_pop_clip(c);
 }
@@ -653,10 +651,10 @@ static void note_tbl_handle_wheel(NoteApp *app, NoteTableState *ts, const NoteTb
     } else if (shift || f32_abs(inp->scroll_x) > OS_SCROLL_EPS) {
         f32 dx = (f32_abs(inp->scroll_x) > OS_SCROLL_EPS) ? inp->scroll_x : inp->scroll_y;
         i32 hstep = ui_sc(dpi, (f32)NE_HSCROLL_STEP_PX, NTBL_HSCROLL_STEP_MIN);
-        ts->scroll_x = i32_clamp(0, ts->scroll_x + (i32)(dx * (f32)hstep * app->scroll_speed), g->max_scroll_x);
+        ts->scroll_x = i32_clamp(0, ts->scroll_x + (i32)(dx * (f32)hstep * note_effective_scroll_speed(app)), g->max_scroll_x);
     } else {
         f32 step = inp->scroll_is_smooth ? (NE_SCROLL_SMOOTH_STEP * dpi) : (f32)(g->row_h * NTBL_WHEEL_ROWS);
-        ts->scroll_rem_px += inp->scroll_y * step * app->scroll_speed;
+        ts->scroll_rem_px += inp->scroll_y * step * note_effective_scroll_speed(app);
         i64 drows = (i64)(ts->scroll_rem_px / (f32)g->row_h);
         if (drows != 0) {
             i64 prev = ts->scroll_row;
@@ -771,6 +769,7 @@ static void note_tbl_handle_mouse(NoteUi *ui, NoteTab *tab, NoteTableState *ts,
         b32 ok = (hr >= first_data && hr < g->total_rows && hc >= 0 && hc < ts->col_count);
         if (ok && ts->editing && hr == ts->edit_row && hc == ts->edit_col && ui->f.cursor) *ui->f.cursor = OS_CURSOR_IBEAM;
         if (ok && inp->btn_pressed[OS_MBTN_LEFT]) {
+            if (inp->ime_active) os_window_ime_commit();
             note_app_close_popover(app, 1);
             app->focus = FOCUS_EDITOR;
             if (ts->editing && hr == ts->edit_row && hc == ts->edit_col) {
@@ -907,7 +906,7 @@ static void note_table_draw_viewport(NoteUi *ui, NoteTab *tab, Rect ed_r) {
         if (ts->has_header && r0 == 0 && col_sel) draw_rect_fill(c, hr, sel_col);
         else if (col_sel || col == ts->sort_col) draw_rect_fill(c, hr, hdr_hl_col);
         if (ts->has_header && ts->editing && ts->edit_row == 0 && ts->edit_col == col) {
-            note_tbl_draw_cell_editor(app, c, th, &ts->edit_box, hr, g.fpx, dpi);
+            note_tbl_draw_cell_editor(app, c, th, ui->f.inp, &ts->edit_box, hr, g.fpx, dpi);
         } else {
             char alpha_buf[NOTE_TBL_ALPHA_BUF_CAP];
             Str lbl = (ts->has_header && col < hdr_ncells)
@@ -972,7 +971,7 @@ static void note_table_draw_viewport(NoteUi *ui, NoteTab *tab, Rect ed_r) {
             draw_rect_fill(c, rect_get_bottom(cr, 1), th->bar_border);
             draw_rect_fill(c, rect_get_right(cr, 1), th->bar_border);
             if (ts->editing && ts->edit_row == row_idx && ts->edit_col == col) {
-                note_tbl_draw_cell_editor(app, c, th, &ts->edit_box, cr, g.fpx, dpi);
+                note_tbl_draw_cell_editor(app, c, th, ui->f.inp, &ts->edit_box, cr, g.fpx, dpi);
             } else {
                 if (col < nc && cells[col].text_len > 0) {
                     Str cs = str_make(tbuf + cells[col].text_off, cells[col].text_len);
