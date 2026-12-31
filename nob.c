@@ -18,6 +18,7 @@
  *   ./nob win            Build CRT-free Windows x64 Release (bin/notedesk.exe)
  *   ./nob win-test       Build CRT-free Windows x64 test binary (bin/test_core.exe)
  *   ./nob dist           Build Linux + Win64 Release, bundle fonts/desktop, emit dist/notedesk-manifest.ini
+ *   ./nob install        Build Linux Release, install to ~/.local/bin/notedesk, register Open With
  *   ./nob kit-check      Compile examples/hello_kit.c against only base/ + platform/ (zero app/)
  *   ./nob all            Gen + Lint + Linux Release + tests + Windows Release + win-test
  *   ./nob clean          Remove build/ and bin/
@@ -666,6 +667,39 @@ static b32 run_dist(i32 jobs) {
     return 1;
 }
 
+static b32 run_install(i32 jobs) {
+#ifdef _WIN32
+    (void)jobs;
+    nob_err("install target is Linux-only; on Windows run bin\\notedesk.exe --register\n");
+    return 0;
+#else
+    if (!build_target(TARGET_LINUX, CFG_RELEASE, 1, 0, jobs)) return 0;
+    const char *home = getenv("HOME");
+    if (!home || !home[0]) {
+        nob_err("HOME environment variable is not set\n");
+        return 0;
+    }
+    char bin_dir[PATH_CAP];
+    char dst_bin[PATH_CAP];
+    cstr_fmt(bin_dir, (isize)sizeof(bin_dir), "%s/.local/bin", home);
+    cstr_fmt(dst_bin, (isize)sizeof(dst_bin), "%s/notedesk", bin_dir);
+    if (!nob_mkdir_p(bin_dir)) {
+        nob_err("failed to create %s\n", bin_dir);
+        return 0;
+    }
+    if (!nob_copy_file("bin/notedesk", dst_bin, 1)) return 0;
+
+    NobCmd reg = {0};
+    nob_cmd_add(&reg, dst_bin, "--register");
+    b32 ok = nob_run_sync(&reg, "[INSTALL] register Open With");
+    nob_cmd_free(&reg);
+    if (!ok) return 0;
+
+    nob_print("[INSTALL] installed %s\n", dst_bin);
+    return 1;
+#endif
+}
+
 static b32 run_kit_check(b32 also_win) {
     if (!nob_mkdir_p("bin")) return 0;
     {
@@ -746,6 +780,7 @@ int main(int argc, char **argv) {
     b32 do_win = 0;
     b32 do_win_test = 0;
     b32 do_dist = 0;
+    b32 do_install = 0;
     b32 do_kit_check = 0;
     b32 do_all = 0;
     i32 jobs = 0;
@@ -775,10 +810,11 @@ int main(int argc, char **argv) {
         else if (cstr_eq(a, "win") || cstr_eq(a, "windows")) do_win = 1;
         else if (cstr_eq(a, "win-test")) do_win_test = 1;
         else if (cstr_eq(a, "dist")) do_dist = 1;
+        else if (cstr_eq(a, "install")) do_install = 1;
         else if (cstr_eq(a, "kit-check")) do_kit_check = 1;
         else if (cstr_eq(a, "all")) do_all = 1;
         else if (cstr_eq(a, "-h") || cstr_eq(a, "--help")) {
-            nob_print("Usage: %s [release|debug|prof|test|verify-ui|gen|lint|win|win-test|dist|kit-check|all|clean] [-v] [-jN] [--no-lint] [-- <tool-args>]\n", argv[0]);
+            nob_print("Usage: %s [release|debug|prof|test|verify-ui|gen|lint|win|win-test|dist|install|kit-check|all|clean] [-v] [-jN] [--no-lint] [-- <tool-args>]\n", argv[0]);
             return 0;
         } else {
             nob_die("unknown argument '%s' (try --help)", a);
@@ -786,7 +822,7 @@ int main(int argc, char **argv) {
     }
 
     b32 has_build_cmd = do_debug || do_prof || do_release || do_test || do_verify_ui ||
-                        do_win || do_win_test || do_dist || do_kit_check || do_all;
+                        do_win || do_win_test || do_dist || do_install || do_kit_check || do_all;
     if (do_clean) {
         nob_print("[CLEAN] build/ bin/\n");
         nob_rm_rf("build");
@@ -801,6 +837,7 @@ int main(int argc, char **argv) {
     if (do_lint && !has_build_cmd) return 0;
 
     if (do_dist) return run_dist(jobs) ? 0 : 1;
+    if (do_install) return run_install(jobs) ? 0 : 1;
     if (do_kit_check) return run_kit_check(do_win) ? 0 : 1;
 
     if (do_all) {

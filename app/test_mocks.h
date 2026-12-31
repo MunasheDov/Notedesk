@@ -13,13 +13,38 @@ void os_scratch_release(void) {
 
 /* ---- Clocks & Environment ---- */
 
-static f64 g_mock_now_sec   = 100.0;
-static i64 g_mock_unix_time = 1767000000;
+static f64 g_mock_now_sec             = 100.0;
+static i64 g_mock_unix_time           = 1767000000;
+static b32 g_mock_open_with_registered = 0;
 f64  os_now_sec(void) { return g_mock_now_sec; }
 i64  os_unix_time_sec(void) { return g_mock_unix_time; }
 i32  os_utc_offset_sec(void) { return 0; }
 f32  os_detect_dpi_scale(void) { return 1.0f; }
 b32  os_self_replace_and_restart(const char *staged_path) { return 1; }
+b32  os_get_exe_path(char *out, isize cap) {
+    if (!out || cap <= 1) return 0;
+    cstr_copy_cstr(out, cap, "/mock/bin/notedesk");
+    return 1;
+}
+b32  os_register_open_with(const char *app_name, const char *exe_path,
+                           const char *const *exts, isize ext_count,
+                           const u8 *icon_png, isize icon_png_len) {
+    (void)app_name;
+    (void)exe_path;
+    (void)exts;
+    (void)ext_count;
+    (void)icon_png;
+    (void)icon_png_len;
+    g_mock_open_with_registered = 1;
+    return 1;
+}
+b32  os_unregister_open_with(const char *app_name, const char *const *exts, isize ext_count) {
+    (void)app_name;
+    (void)exts;
+    (void)ext_count;
+    g_mock_open_with_registered = 0;
+    return 1;
+}
 void os_get_app_dir(OS_DirKind kind, const char *app_name, char *out, isize cap) {
     if (!out || cap <= 0) return;
     if (kind == OS_DIR_CONFIG) cstr_copy_cstr(out, cap, "/mock/config");
@@ -69,6 +94,7 @@ static void mock_vfs_reset(void) {
     g_mock_fail_writes = 0;
     g_mock_glyph_calls = 0;
     g_mock_glyph_bad_cp_cnt = 0;
+    g_mock_open_with_registered = 0;
 }
 
 static MockVfsFile *mock_vfs_find(const char *path) {

@@ -331,6 +331,10 @@ b32   os_dialog_save_file(const char *title, const char *initial_dir, const char
 void  os_get_app_dir(OS_DirKind kind, const char *app_name, char *out, isize cap);
 b32   os_get_exe_path(char *out, isize cap);
 b32   os_self_replace_and_restart(const char *staged_path);
+b32   os_register_open_with(const char *app_name, const char *exe_path,
+                            const char *const *exts, isize ext_count,
+                            const u8 *icon_png, isize icon_png_len);
+b32   os_unregister_open_with(const char *app_name, const char *const *exts, isize ext_count);
 
 typedef struct {
     const u8 *data;

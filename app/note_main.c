@@ -34,6 +34,8 @@ enum {
 
 typedef struct {
     b32                 show_help;
+    b32                 reg_open_with;
+    b32                 unreg_open_with;
     b32                 bench_startup;
     b32                 agent_stdio;
     b32                 agent_ipc;
@@ -561,7 +563,23 @@ static i32 note_run_app(const NoteCliOpts *opts) {
     if (opts && opts->show_help) {
         Str help = note_agent_usage_text();
         (void)os_stdio_write(help.data, help.len);
+        Str reg_help = STR(
+            "\nOS INTEGRATION:\n"
+            "  --register                 Register NoteDesk in OS \"Open With\" menu and exit\n"
+            "  --unregister               Remove NoteDesk from OS \"Open With\" menu and exit\n"
+        );
+        (void)os_stdio_write(reg_help.data, reg_help.len);
         return 0;
+    }
+    if (opts && (opts->reg_open_with || opts->unreg_open_with)) {
+        b32 unreg = opts->unreg_open_with ? 1 : 0;
+        b32 ok = note_app_register_open_with(0, unreg);
+        Str msg = ok
+            ? (unreg ? STR("OK unregistered Open With\n") : STR("OK registered Open With\n"))
+            : (unreg ? STR("ERR failed to unregister Open With\n") : STR("ERR failed to register Open With\n"));
+        (void)os_stdio_write(msg.data, msg.len);
+        os_scratch_release();
+        return ok ? 0 : 1;
     }
     if (opts && opts->ctl_mode) {
         return note_run_ctl(opts);
@@ -868,6 +886,10 @@ static void note_parse_cli_args(NoteCliOpts *opts, const char *const *argv, isiz
             opts->ctl_ep = arg + NOTE_EP_PREFIX_LEN;
         } else if (cstr_eq(arg, "-h") || cstr_eq(arg, "--help") || cstr_eq(arg, "--usage")) {
             opts->show_help = 1;
+        } else if (cstr_eq(arg, "--register")) {
+            opts->reg_open_with = 1;
+        } else if (cstr_eq(arg, "--unregister")) {
+            opts->unreg_open_with = 1;
         } else if (cstr_eq(arg, "--bench-startup")) {
             opts->bench_startup = 1;
         } else if (cstr_starts_with(arg, "--bench-startup=")) {

@@ -966,3 +966,4 @@ b32 os_self_replace_and_restart(const char *staged_path) {
 
 #include "os_linux_fs_ext.h"
 #include "os_linux_ipc.h"
+#include "os_linux_assoc.h"
