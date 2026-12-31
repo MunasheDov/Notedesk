@@ -8,9 +8,11 @@
  */
 
 enum {
-    NE_EMPTY_PAD_X        = 16,
-    NE_EMPTY_PAD_MIN      = 8,
+    NE_EMPTY_PAD_X         = 16,
+    NE_EMPTY_PAD_MIN       = 8,
     NE_DRAG_TEXT_THRESH_PX = 4,
+    NE_SEL_DRAG_THRESH_PX  = 3,
+    NE_DRAG_OUT_MAX_BYTES  = 4 * 1024 * 1024,
 };
 
 static const f32 NE_AUTOSCROLL_BASE_PX = 180.0f;
@@ -530,13 +532,15 @@ static i32 editor_row_from_y(const VisRowInfo *rows, i32 row_count, i32 mouse_y)
 }
 
 static i64 editor_hit_doc_offset(const VisRowInfo *rows, const Str *row_lines, i32 row_count,
-                                 i32 mouse_x, i32 mouse_y, i32 base_x, i32 fpx,
-                                 i32 eff_tab_w, i32 *out_row) {
+                                 i32 mouse_x, i32 mouse_y, const EditorHitCtx *hc, i32 *out_row) {
     i32 hit_r = editor_row_from_y(rows, row_count, mouse_y);
     if (out_row) *out_row = hit_r;
     const VisRowInfo *vr = &rows[hit_r];
+    if (hc->md_wy && vr->md_kind != 0) {
+        return md_hit_doc_offset(vr, row_lines[hit_r], mouse_x, hc);
+    }
     isize byte_in_line = note_byte_from_x_px(row_lines[hit_r], vr->seg_start, vr->seg_end,
-                                             mouse_x - base_x, OS_FONT_MONO, fpx, eff_tab_w);
+                                             mouse_x - hc->base_x, OS_FONT_MONO, hc->fpx, hc->eff_tab_w);
     return vr->line_doc_start + (i64)byte_in_line;
 }
 
@@ -557,13 +561,13 @@ static void editor_apply_anchor_range(NoteTab *tab, i64 lo, i64 hi) {
 static void editor_drag_text_hover_cursor(const NoteUi *ui, const NoteTab *tab,
                                           const VisRowInfo *rows, const Str *row_lines,
                                           i32 row_count, b32 has_sel, i64 sel_lo, i64 sel_hi,
-                                          i32 base_x, i32 fpx, i32 eff_tab_w) {
+                                          const EditorHitCtx *hc) {
     if (!ui->f.cursor || !has_sel || tab->drag_text_state != DRAG_TEXT_IDLE ||
         tab->selecting_text || row_count <= 0) {
         return;
     }
     i64 hover_off = editor_hit_doc_offset(rows, row_lines, row_count, ui->f.inp->mouse_x,
-                                          ui->f.inp->mouse_y, base_x, fpx, eff_tab_w, 0);
+                                          ui->f.inp->mouse_y, hc, 0);
     if (hover_off >= sel_lo && hover_off < sel_hi) {
         *ui->f.cursor = OS_CURSOR_ARROW;
     }
@@ -583,19 +587,20 @@ static b32 editor_drag_text_try_begin(NoteTab *tab, const OS_Input *inp, b32 has
     tab->drag_text_hi = sel_hi;
     tab->drag_text_drop_off = hit_off;
     tab->selecting_text = 0;
+    tab->selecting_dragged = 0;
     return 1;
 }
 
 static void editor_drag_text_update(NoteUi *ui, NoteTab *tab, const VisRowInfo *rows,
                                     const Str *row_lines, i32 row_count,
-                                    i32 base_x, i32 fpx, f32 dpi, i32 eff_tab_w) {
+                                    const EditorHitCtx *hc) {
     if (tab->drag_text_state == DRAG_TEXT_IDLE) return;
     NoteApp *app = ui->app;
     const OS_Input *inp = ui->f.inp;
 
     if (inp->btn_down[OS_MBTN_LEFT] && app->focus == FOCUS_EDITOR) {
         if (tab->drag_text_state == DRAG_TEXT_PRESSED) {
-            i32 thresh = ui_sc(dpi, (f32)NE_DRAG_TEXT_THRESH_PX, NE_DRAG_TEXT_THRESH_PX);
+            i32 thresh = ui_sc(hc->dpi, (f32)NE_DRAG_TEXT_THRESH_PX, NE_DRAG_TEXT_THRESH_PX);
             i32 dx = i32_abs(inp->mouse_x - tab->drag_text_start_x);
             i32 dy = i32_abs(inp->mouse_y - tab->drag_text_start_y);
             if (dx + dy >= thresh) {
@@ -604,10 +609,29 @@ static void editor_drag_text_update(NoteUi *ui, NoteTab *tab, const VisRowInfo *
             }
         }
         if (ui->f.cursor) *ui->f.cursor = OS_CURSOR_ARROW;
-        if (tab->drag_text_state == DRAG_TEXT_ACTIVE && row_count > 0) {
-            tab->drag_text_drop_off = editor_hit_doc_offset(rows, row_lines, row_count,
-                                                            inp->mouse_x, inp->mouse_y,
-                                                            base_x, fpx, eff_tab_w, 0);
+        if (tab->drag_text_state == DRAG_TEXT_ACTIVE) {
+            SwCanvas *c = ui->f.c;
+            if (!inp->mouse_in_window || inp->mouse_x < 0 || inp->mouse_y < 0 ||
+                inp->mouse_x >= c->w || inp->mouse_y >= c->h) {
+                i64 dlen = i64_clamp(0, tab->drag_text_hi - tab->drag_text_lo, (i64)NE_DRAG_OUT_MAX_BYTES);
+                if (dlen > 0) {
+                    u8 *dbuf = (u8 *)os_mem_alloc((usize)dlen);
+                    if (dbuf) {
+                        i64 got = doc_read_bytes(&tab->doc, tab->drag_text_lo, dbuf, dlen);
+                        if (got > 0) {
+                            (void)os_window_begin_drag_text(str_make(dbuf, (isize)got));
+                        }
+                        os_mem_free(dbuf);
+                    }
+                }
+                tab->drag_text_state = DRAG_TEXT_IDLE;
+                *ui->f.needs_redraw = 1;
+                return;
+            }
+            if (row_count > 0) {
+                tab->drag_text_drop_off = editor_hit_doc_offset(rows, row_lines, row_count,
+                                                                inp->mouse_x, inp->mouse_y, hc, 0);
+            }
         }
         return;
     }
@@ -616,8 +640,7 @@ static void editor_drag_text_update(NoteUi *ui, NoteTab *tab, const VisRowInfo *
         if (inp->btn_released[OS_MBTN_LEFT] && app->focus == FOCUS_EDITOR) {
             if (row_count > 0) {
                 tab->drag_text_drop_off = editor_hit_doc_offset(rows, row_lines, row_count,
-                                                                inp->mouse_x, inp->mouse_y,
-                                                                base_x, fpx, eff_tab_w, 0);
+                                                                inp->mouse_x, inp->mouse_y, hc, 0);
             }
             b32 copy_only = (inp->mods & OS_MOD_CTRL) != 0;
             if (doc_move_range(&tab->doc, tab->drag_text_lo, tab->drag_text_hi,
@@ -640,6 +663,84 @@ static void editor_drag_text_update(NoteUi *ui, NoteTab *tab, const VisRowInfo *
         }
     }
     tab->drag_text_state = DRAG_TEXT_IDLE;
+}
+
+static void editor_drag_img_update(NoteUi *ui, NoteTab *tab, const VisRowInfo *rows,
+                                   i32 row_count, f32 dpi) {
+    if (!tab->drag_img_pending) return;
+    NoteApp *app = ui->app;
+    const OS_Input *inp = ui->f.inp;
+    if (!inp->btn_down[OS_MBTN_LEFT] || app->focus != FOCUS_EDITOR) {
+        if (inp->btn_released[OS_MBTN_LEFT] && row_count > 0) {
+            i32 hit_r = editor_row_from_y(rows, row_count, tab->drag_img_start_y);
+            doc_move_cursor(&tab->doc, rows[hit_r].line_doc_start, 0);
+            tab->preferred_x_px = IDX_NONE;
+            app->caret_blink_epoch = ui->now_sec;
+            app->caret_visible = 1;
+            *ui->f.needs_redraw = 1;
+        }
+        tab->drag_img_pending = 0;
+        return;
+    }
+    i32 thresh = ui_sc(dpi, (f32)NE_DRAG_TEXT_THRESH_PX, NE_DRAG_TEXT_THRESH_PX);
+    i32 dx = i32_abs(inp->mouse_x - tab->drag_img_start_x);
+    i32 dy = i32_abs(inp->mouse_y - tab->drag_img_start_y);
+    if (dx >= thresh || dy >= thresh) {
+        (void)os_window_begin_drag_file(tab->drag_img_path);
+        tab->drag_img_pending = 0;
+        *ui->f.needs_redraw = 1;
+    } else if (ui->f.cursor) {
+        *ui->f.cursor = OS_CURSOR_HAND;
+    }
+}
+
+static void editor_sel_drag_update(NoteUi *ui, NoteTab *tab, const VisRowInfo *rows,
+                                   const Str *row_lines, i32 row_count, const EditorHitCtx *hc) {
+    NoteApp *app = ui->app;
+    const OS_Input *inp = ui->f.inp;
+    if (!inp->btn_down[OS_MBTN_LEFT] || app->focus != FOCUS_EDITOR) {
+        tab->selecting_text = 0;
+        tab->selecting_dragged = 0;
+        return;
+    }
+    if (!tab->selecting_text || row_count <= 0) return;
+    if (!tab->selecting_dragged) {
+        if (i32_abs(inp->mouse_x - tab->sel_press_x) < NE_SEL_DRAG_THRESH_PX &&
+            i32_abs(inp->mouse_y - tab->sel_press_y) < NE_SEL_DRAG_THRESH_PX) {
+            return;
+        }
+        tab->selecting_dragged = 1;
+    }
+    tab->preferred_x_px = IDX_NONE;
+    if (tab->click_count >= NE_CLICK_LINE) {
+        i32 hit_r = editor_row_from_y(rows, row_count, inp->mouse_y);
+        i64 ls = 0;
+        i64 le = 0;
+        i64 lnext = 0;
+        doc_line_bounds(&tab->doc, rows[hit_r].line_idx, &ls, &le, &lnext);
+        editor_apply_anchor_range(tab, ls, lnext);
+    } else {
+        i64 drag_off = editor_hit_doc_offset(rows, row_lines, row_count, inp->mouse_x,
+                                             inp->mouse_y, hc, 0);
+        if (tab->click_count == NE_CLICK_WORD) {
+            i64 w0 = 0;
+            i64 w1 = 0;
+            doc_expand_word_at(&tab->doc, drag_off, &w0, &w1);
+            editor_apply_anchor_range(tab, w0, w1);
+        } else {
+            if (!tab->doc.has_sel) {
+                tab->doc.sel_anchor = tab->doc.cursor;
+                tab->doc.has_sel = 1;
+            }
+            tab->doc.cursor = drag_off;
+            if (tab->doc.cursor == tab->doc.sel_anchor) tab->doc.has_sel = 0;
+        }
+    }
+    if (!app->word_wrap && inp->mouse_x >= hc->text_r.x && inp->mouse_x < hc->text_r.x + hc->text_r.w) {
+        i32 prev_sx = tab->scroll_x;
+        note_sync_cursor_horiz(app, tab, doc_line_from_offset(&tab->doc, tab->doc.cursor), 0);
+        if (tab->scroll_x != prev_sx) *ui->f.needs_redraw = 1;
+    }
 }
 
 static void editor_draw_drop_caret(SwCanvas *c, const ThemePalette *th, const NoteTab *tab,

@@ -163,6 +163,19 @@ static i32 editor_margin_px(const NoteApp *app, const NoteTab *tab, i32 avail_w,
     return (avail_w - target_w) / 2;
 }
 
+typedef struct {
+    Rect text_r;
+    i32  base_x;
+    i32  text_pad_x;
+    i32  hscroll;
+    i32  fpx;
+    f32  dpi;
+    i32  eff_tab_w;
+    b32  md_wy;
+} EditorHitCtx;
+
+static i64 md_hit_doc_offset(const VisRowInfo *vr, Str lstr, i32 mouse_x, const EditorHitCtx *hc);
+
 #include "app/note_editor_bars.h"
 
 static void editor_draw_text_row(SwCanvas *c, const ThemePalette *th, Str line,
@@ -177,7 +190,7 @@ static void editor_draw_text_row(SwCanvas *c, const ThemePalette *th, Str line,
     i32 abs_seg_start = syn_base_off + seg_start;
     while (span_i < span_count && spans[span_i].end <= abs_seg_start) span_i++;
 
-    i32 base_26_6 = base_x << OS_FONT_ADV_SHIFT;
+    i32 base_26_6 = base_x * (1 << OS_FONT_ADV_SHIFT);
     i32 pen_26_6 = base_26_6;
     u32 prev_cp = 0u;
     i32 pos = seg_start;
@@ -416,6 +429,8 @@ static void draw_editor_viewport(NoteUi *ui, NoteTab *tab, Rect er) {
     i32 vis_rows = i32_max(1, (er.h - text_pad_y) / lh);
 
     if (!tab) {
+        app->last_vis_start_line = 0;
+        app->last_vis_end_line = 0;
         editor_draw_empty_state(ui, er, vbar_r);
         PROF_END();
         return;
@@ -520,7 +535,7 @@ static void draw_editor_viewport(NoteUi *ui, NoteTab *tab, Rect er) {
         app->animating = 1;
     }
 
-    if ((tab->selecting_text || tab->drag_text_state == DRAG_TEXT_ACTIVE) &&
+    if (((tab->selecting_text && tab->selecting_dragged) || tab->drag_text_state == DRAG_TEXT_ACTIVE) &&
         inp->btn_down[OS_MBTN_LEFT] && app->focus == FOCUS_EDITOR) {
         if (editor_edge_autoscroll(ui, tab, text_r, lh, max_top_line, max_top_sub,
                                    fpx, wrap_w, eff_tab_w)) {
@@ -665,14 +680,25 @@ static void draw_editor_viewport(NoteUi *ui, NoteTab *tab, Rect er) {
         }
     }
 
+    if (row_count > 0) {
+        app->last_vis_start_line = rows[0].line_idx;
+        app->last_vis_end_line = rows[row_count - 1].line_idx;
+    } else {
+        app->last_vis_start_line = tab->top_line;
+        app->last_vis_end_line = tab->top_line;
+    }
+
+    EditorHitCtx hit_ctx = {
+        text_r, base_x, text_pad_x, app->word_wrap ? 0 : tab->scroll_x, fpx, dpi, eff_tab_w, md_wy,
+    };
+
     b32 md_consumed = 0;
     if (md_wy && hot && row_count > 0) {
         md_consumed = md_handle_interactions(ui, tab, rows, row_lines, row_count, text_r,
                                              base_x, text_pad_x, fpx, dpi, eff_tab_w);
     }
     if (hot && !md_consumed) {
-        editor_drag_text_hover_cursor(ui, tab, rows, row_lines, row_count, has_sel, sel_lo, sel_hi,
-                                      base_x, fpx, eff_tab_w);
+        editor_drag_text_hover_cursor(ui, tab, rows, row_lines, row_count, has_sel, sel_lo, sel_hi, &hit_ctx);
     }
 
     /* Handle mouse click / double-click / triple-click / drag selection & right-click menu */
@@ -681,10 +707,12 @@ static void draw_editor_viewport(NoteUi *ui, NoteTab *tab, Rect er) {
         app->caret_blink_epoch = ui->now_sec;
         app->caret_visible = 1;
         tab->selecting_text = 0;
+        tab->selecting_dragged = 0;
         tab->drag_text_state = DRAG_TEXT_IDLE;
+        tab->drag_img_pending = 0;
         if (!tab->doc.has_sel && row_count > 0) {
             i64 r_off = editor_hit_doc_offset(rows, row_lines, row_count, inp->mouse_x,
-                                              inp->mouse_y, base_x, fpx, eff_tab_w, 0);
+                                              inp->mouse_y, &hit_ctx, 0);
             doc_move_cursor(&tab->doc, r_off, 0);
             tab->preferred_x_px = IDX_NONE;
         }
@@ -703,7 +731,7 @@ static void draw_editor_viewport(NoteUi *ui, NoteTab *tab, Rect er) {
 
         i32 hit_r = 0;
         i64 hit_off = editor_hit_doc_offset(rows, row_lines, row_count, inp->mouse_x,
-                                            inp->mouse_y, base_x, fpx, eff_tab_w, &hit_r);
+                                            inp->mouse_y, &hit_ctx, &hit_r);
         const VisRowInfo *vr = &rows[hit_r];
 
         f64 now_t = ui->now_sec;
@@ -749,41 +777,16 @@ static void draw_editor_viewport(NoteUi *ui, NoteTab *tab, Rect er) {
                 tab->click_anchor_hi = hit_off;
             }
             tab->selecting_text = 1;
+            tab->selecting_dragged = 0;
+            tab->sel_press_x = inp->mouse_x;
+            tab->sel_press_y = inp->mouse_y;
         }
         if (md_wy && vr->line_idx != cur_line) *ui->f.needs_redraw = 1;
     }
 
-    editor_drag_text_update(ui, tab, rows, row_lines, row_count, base_x, fpx, dpi, eff_tab_w);
-
-    if (!inp->btn_down[OS_MBTN_LEFT] || app->focus != FOCUS_EDITOR) {
-        tab->selecting_text = 0;
-    } else if (tab->selecting_text && row_count > 0) {
-        tab->preferred_x_px = IDX_NONE;
-        if (tab->click_count >= NE_CLICK_LINE) {
-            i32 hit_r = editor_row_from_y(rows, row_count, inp->mouse_y);
-            i64 ls = 0;
-            i64 le = 0;
-            i64 lnext = 0;
-            doc_line_bounds(&tab->doc, rows[hit_r].line_idx, &ls, &le, &lnext);
-            editor_apply_anchor_range(tab, ls, lnext);
-        } else {
-            i64 drag_off = editor_hit_doc_offset(rows, row_lines, row_count, inp->mouse_x,
-                                                 inp->mouse_y, base_x, fpx, eff_tab_w, 0);
-            if (tab->click_count == NE_CLICK_WORD) {
-                i64 w0 = 0;
-                i64 w1 = 0;
-                doc_expand_word_at(&tab->doc, drag_off, &w0, &w1);
-                editor_apply_anchor_range(tab, w0, w1);
-            } else {
-                if (!tab->doc.has_sel) {
-                    tab->doc.sel_anchor = tab->doc.cursor;
-                    tab->doc.has_sel = 1;
-                }
-                tab->doc.cursor = drag_off;
-                if (tab->doc.cursor == tab->doc.sel_anchor) tab->doc.has_sel = 0;
-            }
-        }
-    }
+    editor_drag_text_update(ui, tab, rows, row_lines, row_count, &hit_ctx);
+    editor_drag_img_update(ui, tab, rows, row_count, dpi);
+    editor_sel_drag_update(ui, tab, rows, row_lines, row_count, &hit_ctx);
 
     /* Tokenize visible window once */
     SynSpan *spans = 0;
@@ -844,7 +847,7 @@ static void draw_editor_viewport(NoteUi *ui, NoteTab *tab, Rect er) {
             i32 nx = gutter_r.x + gutter_r.w - gutter_pad_x - nw;
             i32 gut_y = vr->y + (vr->row_h - fm.line_height) / 2;
             canvas_push_clip(c, gutter_r);
-            i32 pen_g = nx << OS_FONT_ADV_SHIFT;
+            i32 pen_g = nx * (1 << OS_FONT_ADV_SHIFT);
             u32 prev_g = 0u;
             (void)draw_text_pen_26_6(c, OS_FONT_MONO, fpx, &pen_g, &prev_g, gut_y,
                                      num_s, is_cur_ln ? th->gutter_cur_fg : th->gutter_fg,
@@ -856,8 +859,18 @@ static void draw_editor_viewport(NoteUi *ui, NoteTab *tab, Rect er) {
         if (md_wy && vr->md_kind != MD_ROW_RAW) {
             md_draw_row(ui, tab, vr, lstr, text_r, base_x, text_pad_x, lh, fpx, text_dy, dpi,
                         eff_tab_w, hot, spans, span_count, find_q, sel_lo, sel_hi, has_sel, bg_norm_px);
+            (void)editor_draw_row_overlay_bg(app, c, th, lstr, vr->line_idx, vr->seg_start, vr->seg_end,
+                                             vr->y, vr->row_h, text_r, base_x, fpx, dpi, eff_tab_w);
+            editor_draw_row_overlays(app, c, th, lstr, vr->line_idx, vr->seg_start, vr->seg_end,
+                                     vr->y, vr->row_h, vr->is_last_subrow, text_r, base_x, fpx, dpi, eff_tab_w);
         } else {
             b32 row_hl = 0;
+
+            /* Agent overlay highlights */
+            if (editor_draw_row_overlay_bg(app, c, th, lstr, vr->line_idx, vr->seg_start, vr->seg_end,
+                                           vr->y, lh, text_r, base_x, fpx, dpi, eff_tab_w)) {
+                row_hl = 1;
+            }
 
             /* Find match highlights */
             if (find_q.len > 0) {
@@ -900,6 +913,10 @@ static void draw_editor_viewport(NoteUi *ui, NoteTab *tab, Rect er) {
                                  vr->syn_base_off >= 0 ? vr->syn_base_off : 0,
                                  vr->is_last_subrow, tab->doc.eol,
                                  !row_hl, is_cur_ln ? bg_cur_px : bg_norm_px);
+
+            /* Agent inlay hint pills */
+            editor_draw_row_overlays(app, c, th, lstr, vr->line_idx, vr->seg_start, vr->seg_end,
+                                     vr->y, lh, vr->is_last_subrow, text_r, base_x, fpx, dpi, eff_tab_w);
 
             /* Blinking caret */
             if (app->focus == FOCUS_EDITOR && app->caret_visible && is_cur_ln) {
