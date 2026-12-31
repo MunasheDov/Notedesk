@@ -21,20 +21,12 @@ b32  note_menu_process_key(NoteApp *app, OS_Key k, u32 mods, f64 now_sec, b32 *o
 #ifdef NOTE_MENU_IMPL
 
 enum {
-    NMENU_MAX_ITEMS      = 48,
-    NMENU_BAR_COUNT      = 5,
-    NMENU_BTN_PAD_MIN    = 10,
-    NMENU_STRIPE_H       = 2,
-    NMENU_DIV_H          = 7,
-    NMENU_DIV_PAD_X      = 6,
-    NMENU_CHK_COL_MIN    = 18,
-    NMENU_CHK_SZ_MIN     = 8,
-    NMENU_KEY_GAP_MIN    = 20,
-    NMENU_MIN_W          = 190,
-    NMENU_SC_CAP         = 64,
-    NMENU_UNDER_MIN_W    = 2,
-    NMENU_UNDER_PAD_BOT  = 2,
-    NMENU_MOD_MASK       = OS_MOD_SHIFT | OS_MOD_CTRL | OS_MOD_ALT,
+    NMENU_MAX_ITEMS = 48,   NMENU_BAR_COUNT = 5,     NMENU_BTN_PAD_MIN = 10, NMENU_STRIPE_H = 2,
+    NMENU_DIV_H = 7,        NMENU_DIV_PAD_X = 6,     NMENU_CHK_COL_MIN = 18, NMENU_CHK_SZ_MIN = 8,
+    NMENU_KEY_GAP_MIN = 20, NMENU_MIN_W = 190,       NMENU_SC_CAP = 64,      NMENU_UNDER_MIN_W = 2,
+    NMENU_UNDER_PAD_BOT = 2,
+    NMENU_MOD_MASK = OS_MOD_SHIFT | OS_MOD_CTRL | OS_MOD_ALT,
+    NMENU_ACT_NONE = 0,     NMENU_ACT_RECENT = 1,    NMENU_ACT_SETTINGS = 2, NMENU_ACT_EXIT = 3,
 };
 
 static const f32 NMENU_BTN_PAD_DP = 18.0f;
@@ -42,13 +34,6 @@ static const f32 NMENU_CHK_COL_DP = 24.0f;
 static const f32 NMENU_CHK_SZ_DP  = 10.0f;
 static const f32 NMENU_KEY_GAP_DP = 28.0f;
 static const f32 NMENU_W_DP       = 236.0f;
-
-enum {
-    NMENU_ACT_NONE     = 0,
-    NMENU_ACT_RECENT   = 1,
-    NMENU_ACT_SETTINGS = 2,
-    NMENU_ACT_EXIT     = 3,
-};
 
 typedef struct {
     Str         label;
@@ -142,14 +127,16 @@ static void note_menu_push_sep(NoteMenuItem *items, i32 *io_count) {
 }
 
 enum {
-    NMEN_E_ALWAYS = 0,
-    NMEN_E_TAB    = 1,
-    NMEN_E_TEXT   = 2,
-    NMEN_E_RELOAD = 3,
-    NMEN_E_REOPEN = 4,
-    NMEN_E_UNDO   = 5,
-    NMEN_E_REDO   = 6,
-    NMEN_E_SAVED  = 7,
+    NMEN_E_ALWAYS = 0, NMEN_E_TAB = 1, NMEN_E_TEXT = 2, NMEN_E_RELOAD = 3,
+    NMEN_E_REOPEN = 4, NMEN_E_UNDO = 5, NMEN_E_REDO = 6, NMEN_E_SAVED = 7,
+    NMEN_M_ALL    = 0u,
+    NMEN_M_PLAIN  = 1u << NOTE_MODE_PLAIN,
+    NMEN_M_CODE   = 1u << NOTE_MODE_CODE,
+    NMEN_M_DOC    = 1u << NOTE_MODE_DOCUMENT,
+    NMEN_M_MD     = 1u << NOTE_MODE_MARKDOWN,
+    NMEN_M_HTML   = 1u << NOTE_MODE_HTML,
+    NMEN_M_SHEET  = 1u << NOTE_MODE_SPREADSHEET,
+    NMEN_M_PROSE  = NMEN_M_DOC | NMEN_M_MD | NMEN_M_HTML,
 };
 
 typedef struct {
@@ -158,8 +145,24 @@ typedef struct {
     u8          mnemonic;
     u8          en_rule;
     u8          custom_act;
+    u16         mode_mask;
     const char *fallback_sc;
 } NoteMenuSpec;
+
+static u32 note_menu_tab_mode_mask(const NoteTab *tab) {
+    if (!tab || tab->is_diff) return NMEN_M_PLAIN;
+    NoteDocMode m = (tab->doc_mode < NOTE_MODE_COUNT) ? tab->doc_mode : NOTE_MODE_PLAIN;
+    u32 bit = 1u << (u32)m;
+    if (tab->word_mode) bit |= NMEN_M_DOC;
+    if (tab->lang == SYN_LANG_MARKDOWN) bit |= NMEN_M_MD;
+    if (tab->lang == SYN_LANG_HTML) bit |= NMEN_M_HTML;
+    if (syn_lang_is_table(tab->lang)) bit |= NMEN_M_SHEET;
+    if (tab->lang != SYN_LANG_PLAIN && tab->lang != SYN_LANG_MARKDOWN &&
+        tab->lang != SYN_LANG_HTML && !syn_lang_is_table(tab->lang)) {
+        bit |= NMEN_M_CODE;
+    }
+    return bit;
+}
 
 static b32 note_menu_rule_enabled(u8 rule, const NoteApp *app, const NoteTab *tab) {
     b32 is_text = (tab && !tab->is_diff) ? 1 : 0;
@@ -180,12 +183,14 @@ static void note_menu_emit_specs(NotePopoverKind kind, NoteMenuItem *items, i32 
                                  const NoteApp *app, const NoteTab *tab) {
     b32 is_text = (tab && !tab->is_diff) ? 1 : 0;
     NoteEol eol = is_text ? tab->doc.eol : NOTE_EOL_LF;
+    u32 mbits = note_menu_tab_mode_mask(tab);
     for (isize i = 0; i < spec_count; ++i) {
         const NoteMenuSpec *sp = &specs[i];
         if (!sp->label) {
             note_menu_push_sep(items, io_count);
             continue;
         }
+        if (sp->mode_mask != NMEN_M_ALL && (mbits & (u32)sp->mode_mask) == 0) continue;
         b32 is_tog = (sp->cmd_id == CMD_EOL_LF || sp->cmd_id == CMD_EOL_CRLF ||
                       sp->cmd_id == CMD_EOL_CR || sp->cmd_id == CMD_MACRO_RECORD);
         b32 chk = (sp->cmd_id == CMD_MACRO_RECORD)
@@ -203,40 +208,44 @@ static void note_menu_emit_specs(NotePopoverKind kind, NoteMenuItem *items, i32 
 static i32 note_menu_build_view(const NoteApp *app, const NoteTab *tab, NoteMenuItem *items) {
     i32 n = 0;
     b32 is_text = (tab && !tab->is_diff) ? 1 : 0;
+    u32 mbits = note_menu_tab_mode_mask(tab);
+    note_menu_push(app, POP_MENU_VIEW, items, &n, "Back", CMD_NAV_BACK, 'B', 0, 0, is_text && note_tab_hist_can_back(tab), NMENU_ACT_NONE, 0);
+    note_menu_push(app, POP_MENU_VIEW, items, &n, "Forward", CMD_NAV_FORWARD, 'A', 0, 0, is_text && note_tab_hist_can_forward(tab), NMENU_ACT_NONE, 0);
+    note_menu_push(app, POP_MENU_VIEW, items, &n, "Address Bar", CMD_FOCUS_ADDRESS, 'D', 0, 0, 1, NMENU_ACT_NONE, 0);
+    note_menu_push(app, POP_MENU_VIEW, items, &n, "Document Mode\xE2\x80\xA6", CMD_OPEN_MODE_PICKER, 'K', 0, 0, is_text, NMENU_ACT_NONE, 0);
+    note_menu_push_sep(items, &n);
     note_menu_push(app, POP_MENU_VIEW, items, &n, "Word Wrap", CMD_TOGGLE_WORD_WRAP, 'W', 1, app->word_wrap, 1, NMENU_ACT_NONE, 0);
     note_menu_push(app, POP_MENU_VIEW, items, &n, "Line Numbers", CMD_TOGGLE_LINE_NUMBERS, 'L', 1, app->show_line_numbers, 1, NMENU_ACT_NONE, 0);
     note_menu_push(app, POP_MENU_VIEW, items, &n, "Show Whitespace", CMD_TOGGLE_WHITESPACE, 'S', 1, app->show_whitespace, 1, NMENU_ACT_NONE, 0);
     if (is_text && syn_lang_has_wysiwyg(tab->lang)) {
         b32 is_tbl = syn_lang_is_table(tab->lang);
-        note_menu_push(app, POP_MENU_VIEW, items, &n, is_tbl ? "Table Grid" : "Markdown WYSIWYG",
-                       CMD_TOGGLE_MD_WYSIWYG, 'M', 1, tab->md_wysiwyg, 1, NMENU_ACT_NONE, 0);
+        note_menu_push(app, POP_MENU_VIEW, items, &n, is_tbl ? "Table Grid" : "Markdown WYSIWYG", CMD_TOGGLE_MD_WYSIWYG, 'M', 1, tab->md_wysiwyg, 1, NMENU_ACT_NONE, 0);
         if (is_tbl && tab->md_wysiwyg) {
-            note_menu_push(app, POP_MENU_VIEW, items, &n, "Sticky Header Row", CMD_TABLE_TOGGLE_HEADER, 'H', 1,
-                           tab->table ? tab->table->has_header : 1, 1, NMENU_ACT_NONE, 0);
+            note_menu_push(app, POP_MENU_VIEW, items, &n, "Sticky Header Row", CMD_TABLE_TOGGLE_HEADER, 'H', 1, tab->table ? tab->table->has_header : 1, 1, NMENU_ACT_NONE, 0);
         }
     }
+    if (is_text && (mbits & NMEN_M_HTML) != 0) {
+        note_menu_push(app, POP_MENU_VIEW, items, &n, "HTML WYSIWYG", CMD_TOGGLE_HTML_WYSIWYG, 'H', 1, tab->view_id == VIEW_HTML_WYSIWYG, 1, NMENU_ACT_NONE, 0);
+    }
     note_menu_push_sep(items, &n);
-    note_menu_push(app, POP_MENU_VIEW, items, &n, "Word Processing Mode", CMD_TOGGLE_WORD_MODE, 'D', 1,
-                   is_text && tab->word_mode, is_text, NMENU_ACT_NONE, 0);
-    note_menu_push(app, POP_MENU_VIEW, items, &n, "Page Layout", CMD_WORD_PAGE_LAYOUT, 'G', 1,
-                   is_text && tab->word_page_layout, is_text && tab->word_mode, NMENU_ACT_NONE, 0);
-    note_menu_push(app, POP_MENU_VIEW, items, &n, "Reveal Codes", CMD_WORD_REVEAL_CODES, 'R', 1,
-                   app->show_reveal_codes, is_text, NMENU_ACT_NONE, 0);
-    note_menu_push(app, POP_MENU_VIEW, items, &n, "Document Outline", CMD_WORD_OUTLINE, 'U', 1,
-                   app->show_outline, is_text, NMENU_ACT_NONE, 0);
-    note_menu_push(app, POP_MENU_VIEW, items, &n, "Hex View", CMD_TOGGLE_HEX_VIEW, 'X', 1,
-                   is_text && tab->hex_mode, is_text, NMENU_ACT_NONE, 0);
-    note_menu_push(app, POP_MENU_VIEW, items, &n, "JSON Tree View", CMD_TOGGLE_JSON_TREE, 'J', 1,
-                   is_text && tab->view_id == VIEW_JSON_TREE,
-                   is_text && !tab->doc.is_binary && tab->lang == SYN_LANG_JSON,
-                   NMENU_ACT_NONE, 0);
+    if (is_text && (mbits & NMEN_M_PROSE) != 0) {
+        note_menu_push(app, POP_MENU_VIEW, items, &n, "Word Processing Mode", CMD_TOGGLE_WORD_MODE, 'G', 1, tab->word_mode, 1, NMENU_ACT_NONE, 0);
+        if (tab->word_mode || (mbits & NMEN_M_DOC) != 0) {
+            note_menu_push(app, POP_MENU_VIEW, items, &n, "Page Layout", CMD_WORD_PAGE_LAYOUT, 'Q', 1, tab->word_page_layout, tab->word_mode, NMENU_ACT_NONE, 0);
+            note_menu_push(app, POP_MENU_VIEW, items, &n, "Reveal Codes", CMD_WORD_REVEAL_CODES, 'R', 1, app->show_reveal_codes, 1, NMENU_ACT_NONE, 0);
+        }
+        note_menu_push(app, POP_MENU_VIEW, items, &n, "Document Outline", CMD_WORD_OUTLINE, 'U', 1, app->show_outline, 1, NMENU_ACT_NONE, 0);
+    }
+    if (is_text && ((mbits & NMEN_M_CODE) != 0 || tab->doc.is_binary || tab->hex_mode)) {
+        note_menu_push(app, POP_MENU_VIEW, items, &n, "Hex View", CMD_TOGGLE_HEX_VIEW, 'X', 1, tab->hex_mode, 1, NMENU_ACT_NONE, 0);
+    }
+    if (is_text && !tab->doc.is_binary && tab->lang == SYN_LANG_JSON) {
+        note_menu_push(app, POP_MENU_VIEW, items, &n, "JSON Tree View", CMD_TOGGLE_JSON_TREE, 'J', 1, tab->view_id == VIEW_JSON_TREE, 1, NMENU_ACT_NONE, 0);
+    }
     note_menu_push_sep(items, &n);
-    note_menu_push(app, POP_MENU_VIEW, items, &n, "Split Editor", CMD_SPLIT_TOGGLE, 'T', 1,
-                   app->split_active, 1, NMENU_ACT_NONE, 0);
-    note_menu_push(app, POP_MENU_VIEW, items, &n, "Split Same File", CMD_SPLIT_SAME_FILE, 'E', 0,
-                   0, is_text, NMENU_ACT_NONE, 0);
-    note_menu_push(app, POP_MENU_VIEW, items, &n, "Word Count", CMD_TOGGLE_WORD_COUNT, 'N', 1,
-                   app->show_word_count, 1, NMENU_ACT_NONE, 0);
+    note_menu_push(app, POP_MENU_VIEW, items, &n, "Split Editor", CMD_SPLIT_TOGGLE, 'T', 1, app->split_active, 1, NMENU_ACT_NONE, 0);
+    note_menu_push(app, POP_MENU_VIEW, items, &n, "Split Same File", CMD_SPLIT_SAME_FILE, 'E', 0, 0, is_text, NMENU_ACT_NONE, 0);
+    note_menu_push(app, POP_MENU_VIEW, items, &n, "Word Count", CMD_TOGGLE_WORD_COUNT, 'N', 1, app->show_word_count, 1, NMENU_ACT_NONE, 0);
     note_menu_push_sep(items, &n);
     note_menu_push(app, POP_MENU_VIEW, items, &n, "Zoom In", CMD_FONT_SIZE_INC, 'I', 0, 0, 1, NMENU_ACT_NONE, 0);
     note_menu_push(app, POP_MENU_VIEW, items, &n, "Zoom Out", CMD_FONT_SIZE_DEC, 'O', 0, 0, 1, NMENU_ACT_NONE, 0);
@@ -254,88 +263,90 @@ static i32 note_menu_build_view(const NoteApp *app, const NoteTab *tab, NoteMenu
 
 static i32 note_menu_build(const NoteApp *app, NotePopoverKind kind, NoteMenuItem *items) {
     static const NoteMenuSpec kFileMenu[] = {
-        { "New Scratch", CMD_NEW_SCRATCH, 'N', NMEN_E_ALWAYS, NMENU_ACT_NONE, 0 },
-        { "Open\xE2\x80\xA6", CMD_OPEN_FILE, 'O', NMEN_E_ALWAYS, NMENU_ACT_NONE, 0 },
-        { "Recent Files\xE2\x80\xA6", CMD_OPEN_RECENT, 'R', NMEN_E_ALWAYS, NMENU_ACT_RECENT, 0 },
-        { 0, 0, 0, 0, 0, 0 },
-        { "Save", CMD_SAVE, 'S', NMEN_E_TEXT, NMENU_ACT_NONE, 0 },
-        { "Save As\xE2\x80\xA6", CMD_SAVE_AS, 'A', NMEN_E_TEXT, NMENU_ACT_NONE, 0 },
-        { "Reload from Disk", CMD_RELOAD_FILE, 'L', NMEN_E_RELOAD, NMENU_ACT_NONE, 0 },
-        { 0, 0, 0, 0, 0, 0 },
-        { "Export PDF\xE2\x80\xA6", CMD_EXPORT_PDF, 'P', NMEN_E_TEXT, NMENU_ACT_NONE, 0 },
-        { "Export RTF\xE2\x80\xA6", CMD_EXPORT_RTF, 'F', NMEN_E_TEXT, NMENU_ACT_NONE, 0 },
-        { "Export HTML\xE2\x80\xA6", CMD_EXPORT_HTML, 'H', NMEN_E_TEXT, NMENU_ACT_NONE, 0 },
-        { "Export DOCX\xE2\x80\xA6", CMD_EXPORT_DOCX, 'D', NMEN_E_TEXT, NMENU_ACT_NONE, 0 },
-        { "Export ODT\xE2\x80\xA6", CMD_EXPORT_ODT, 'E', NMEN_E_TEXT, NMENU_ACT_NONE, 0 },
-        { 0, 0, 0, 0, 0, 0 },
-        { "Close Tab", CMD_CLOSE_TAB, 'C', NMEN_E_TAB, NMENU_ACT_NONE, 0 },
-        { "Reopen Closed Tab", CMD_REOPEN_CLOSED_TAB, 'T', NMEN_E_REOPEN, NMENU_ACT_NONE, 0 },
-        { 0, 0, 0, 0, 0, 0 },
-        { "Exit", CMD_NONE, 'X', NMEN_E_ALWAYS, NMENU_ACT_EXIT, "Alt+F4" },
+        { "New Scratch", CMD_NEW_SCRATCH, 'N', NMEN_E_ALWAYS, NMENU_ACT_NONE, NMEN_M_ALL, 0 },
+        { "Open\xE2\x80\xA6", CMD_OPEN_FILE, 'O', NMEN_E_ALWAYS, NMENU_ACT_NONE, NMEN_M_ALL, 0 },
+        { "Recent Files\xE2\x80\xA6", CMD_OPEN_RECENT, 'R', NMEN_E_ALWAYS, NMENU_ACT_RECENT, NMEN_M_ALL, 0 },
+        { 0, 0, 0, 0, 0, 0, 0 },
+        { "Save", CMD_SAVE, 'S', NMEN_E_TEXT, NMENU_ACT_NONE, NMEN_M_ALL, 0 },
+        { "Save As\xE2\x80\xA6", CMD_SAVE_AS, 'A', NMEN_E_TEXT, NMENU_ACT_NONE, NMEN_M_ALL, 0 },
+        { "Reload from Disk", CMD_RELOAD_FILE, 'L', NMEN_E_RELOAD, NMENU_ACT_NONE, NMEN_M_ALL, 0 },
+        { 0, 0, 0, 0, 0, 0, 0 },
+        { "Export PDF\xE2\x80\xA6", CMD_EXPORT_PDF, 'P', NMEN_E_TEXT, NMENU_ACT_NONE, NMEN_M_PROSE | NMEN_M_SHEET, 0 },
+        { "Export RTF\xE2\x80\xA6", CMD_EXPORT_RTF, 'F', NMEN_E_TEXT, NMENU_ACT_NONE, NMEN_M_PROSE, 0 },
+        { "Export HTML\xE2\x80\xA6", CMD_EXPORT_HTML, 'H', NMEN_E_TEXT, NMENU_ACT_NONE, NMEN_M_PROSE | NMEN_M_SHEET, 0 },
+        { "Export DOCX\xE2\x80\xA6", CMD_EXPORT_DOCX, 'D', NMEN_E_TEXT, NMENU_ACT_NONE, NMEN_M_PROSE, 0 },
+        { "Export ODT\xE2\x80\xA6", CMD_EXPORT_ODT, 'E', NMEN_E_TEXT, NMENU_ACT_NONE, NMEN_M_PROSE, 0 },
+        { 0, 0, 0, 0, 0, 0, 0 },
+        { "Close Tab", CMD_CLOSE_TAB, 'C', NMEN_E_TAB, NMENU_ACT_NONE, NMEN_M_ALL, 0 },
+        { "Reopen Closed Tab", CMD_REOPEN_CLOSED_TAB, 'T', NMEN_E_REOPEN, NMENU_ACT_NONE, NMEN_M_ALL, 0 },
+        { 0, 0, 0, 0, 0, 0, 0 },
+        { "Exit", CMD_NONE, 'X', NMEN_E_ALWAYS, NMENU_ACT_EXIT, NMEN_M_ALL, "Alt+F4" },
     };
     static const NoteMenuSpec kEditMenu[] = {
-        { "Undo", CMD_UNDO, 'U', NMEN_E_UNDO, NMENU_ACT_NONE, 0 },
-        { "Redo", CMD_REDO, 'R', NMEN_E_REDO, NMENU_ACT_NONE, 0 },
-        { 0, 0, 0, 0, 0, 0 },
-        { "Cut", CMD_CUT, 'T', NMEN_E_TEXT, NMENU_ACT_NONE, 0 },
-        { "Copy", CMD_COPY, 'C', NMEN_E_TEXT, NMENU_ACT_NONE, 0 },
-        { "Paste", CMD_PASTE, 'P', NMEN_E_TEXT, NMENU_ACT_NONE, 0 },
-        { "Paste Plain", CMD_PASTE_PLAIN, 'V', NMEN_E_TEXT, NMENU_ACT_NONE, 0 },
-        { "Select All", CMD_SELECT_ALL, 'A', NMEN_E_TEXT, NMENU_ACT_NONE, 0 },
-        { 0, 0, 0, 0, 0, 0 },
-        { "Clear Formatting", CMD_CLEAR_FORMATTING, 'L', NMEN_E_TEXT, NMENU_ACT_NONE, 0 },
-        { "Insert Link\xE2\x80\xA6", CMD_INSERT_LINK, 'K', NMEN_E_TEXT, NMENU_ACT_NONE, 0 },
-        { "Add Comment\xE2\x80\xA6", CMD_ADD_COMMENT, 'O', NMEN_E_TEXT, NMENU_ACT_NONE, 0 },
-        { "Version History\xE2\x80\xA6", CMD_VERSION_HISTORY, 'S', NMEN_E_TEXT, NMENU_ACT_NONE, 0 },
-        { 0, 0, 0, 0, 0, 0 },
-        { "Find\xE2\x80\xA6", CMD_FIND, 'F', NMEN_E_TEXT, NMENU_ACT_NONE, 0 },
-        { "Replace\xE2\x80\xA6", CMD_FIND_REPLACE, 'H', NMEN_E_TEXT, NMENU_ACT_NONE, 0 },
-        { "Find in Open Tabs\xE2\x80\xA6", CMD_FIND_IN_TABS, 'I', NMEN_E_ALWAYS, NMENU_ACT_NONE, 0 },
-        { "Go To Line\xE2\x80\xA6", CMD_GOTO_LINE, 'G', NMEN_E_TEXT, NMENU_ACT_NONE, 0 },
-        { 0, 0, 0, 0, 0, 0 },
-        { "Toggle Bookmark", CMD_TOGGLE_BOOKMARK, 'B', NMEN_E_TEXT, NMENU_ACT_NONE, 0 },
-        { "Next Bookmark", CMD_NEXT_BOOKMARK, 'N', NMEN_E_TEXT, NMENU_ACT_NONE, 0 },
-        { "Join Lines", CMD_JOIN_LINES, 'J', NMEN_E_TEXT, NMENU_ACT_NONE, 0 },
-        { "Reflow Paragraph", CMD_REFLOW_PARAGRAPH, 'Q', NMEN_E_TEXT, NMENU_ACT_NONE, 0 },
-        { "Insert Date/Time", CMD_INSERT_DATETIME, 'D', NMEN_E_TEXT, NMENU_ACT_NONE, 0 },
-        { 0, 0, 0, 0, 0, 0 },
-        { "Settings\xE2\x80\xA6", CMD_OPEN_SETTINGS, 'E', NMEN_E_ALWAYS, NMENU_ACT_SETTINGS, "Ctrl+," },
+        { "Undo", CMD_UNDO, 'U', NMEN_E_UNDO, NMENU_ACT_NONE, NMEN_M_ALL, 0 },
+        { "Redo", CMD_REDO, 'R', NMEN_E_REDO, NMENU_ACT_NONE, NMEN_M_ALL, 0 },
+        { 0, 0, 0, 0, 0, 0, 0 },
+        { "Cut", CMD_CUT, 'T', NMEN_E_TEXT, NMENU_ACT_NONE, NMEN_M_ALL, 0 },
+        { "Copy", CMD_COPY, 'C', NMEN_E_TEXT, NMENU_ACT_NONE, NMEN_M_ALL, 0 },
+        { "Paste", CMD_PASTE, 'P', NMEN_E_TEXT, NMENU_ACT_NONE, NMEN_M_ALL, 0 },
+        { "Paste Plain", CMD_PASTE_PLAIN, 'V', NMEN_E_TEXT, NMENU_ACT_NONE, NMEN_M_PROSE, 0 },
+        { "Select All", CMD_SELECT_ALL, 'A', NMEN_E_TEXT, NMENU_ACT_NONE, NMEN_M_ALL, 0 },
+        { 0, 0, 0, 0, 0, 0, 0 },
+        { "Clear Formatting", CMD_CLEAR_FORMATTING, 'L', NMEN_E_TEXT, NMENU_ACT_NONE, NMEN_M_PROSE, 0 },
+        { "Insert Link\xE2\x80\xA6", CMD_INSERT_LINK, 'K', NMEN_E_TEXT, NMENU_ACT_NONE, NMEN_M_PROSE, 0 },
+        { "Add Comment\xE2\x80\xA6", CMD_ADD_COMMENT, 'O', NMEN_E_TEXT, NMENU_ACT_NONE, NMEN_M_PROSE, 0 },
+        { "Version History\xE2\x80\xA6", CMD_VERSION_HISTORY, 'S', NMEN_E_TEXT, NMENU_ACT_NONE, NMEN_M_PROSE, 0 },
+        { 0, 0, 0, 0, 0, 0, 0 },
+        { "Find\xE2\x80\xA6", CMD_FIND, 'F', NMEN_E_TEXT, NMENU_ACT_NONE, NMEN_M_ALL, 0 },
+        { "Replace\xE2\x80\xA6", CMD_FIND_REPLACE, 'H', NMEN_E_TEXT, NMENU_ACT_NONE, NMEN_M_ALL, 0 },
+        { "Find in Open Tabs\xE2\x80\xA6", CMD_FIND_IN_TABS, 'I', NMEN_E_ALWAYS, NMENU_ACT_NONE, NMEN_M_ALL, 0 },
+        { "Go To Line\xE2\x80\xA6", CMD_GOTO_LINE, 'G', NMEN_E_TEXT, NMENU_ACT_NONE, NMEN_M_ALL, 0 },
+        { 0, 0, 0, 0, 0, 0, 0 },
+        { "Toggle Bookmark", CMD_TOGGLE_BOOKMARK, 'B', NMEN_E_TEXT, NMENU_ACT_NONE, NMEN_M_ALL, 0 },
+        { "Next Bookmark", CMD_NEXT_BOOKMARK, 'N', NMEN_E_TEXT, NMENU_ACT_NONE, NMEN_M_ALL, 0 },
+        { "Join Lines", CMD_JOIN_LINES, 'J', NMEN_E_TEXT, NMENU_ACT_NONE, NMEN_M_ALL, 0 },
+        { "Reflow Paragraph", CMD_REFLOW_PARAGRAPH, 'Q', NMEN_E_TEXT, NMENU_ACT_NONE, NMEN_M_ALL, 0 },
+        { "Insert Date/Time", CMD_INSERT_DATETIME, 'D', NMEN_E_TEXT, NMENU_ACT_NONE, NMEN_M_ALL, 0 },
+        { 0, 0, 0, 0, 0, 0, 0 },
+        { "Settings\xE2\x80\xA6", CMD_OPEN_SETTINGS, 'E', NMEN_E_ALWAYS, NMENU_ACT_SETTINGS, NMEN_M_ALL, "Ctrl+," },
     };
     static const NoteMenuSpec kToolsMenu[] = {
-        { "Toggle Line Comment", CMD_TOGGLE_COMMENT, 'C', NMEN_E_TEXT, NMENU_ACT_NONE, 0 },
-        { "Duplicate Line", CMD_DUPLICATE_LINE, 'D', NMEN_E_TEXT, NMENU_ACT_NONE, 0 },
-        { "Move Line Up", CMD_MOVE_LINE_UP, 'M', NMEN_E_TEXT, NMENU_ACT_NONE, 0 },
-        { "Move Line Down", CMD_MOVE_LINE_DOWN, 'N', NMEN_E_TEXT, NMENU_ACT_NONE, 0 },
-        { 0, 0, 0, 0, 0, 0 },
-        { "Trim Trailing Whitespace", CMD_TRIM_WHITESPACE, 'W', NMEN_E_TEXT, NMENU_ACT_NONE, 0 },
-        { "Sort Lines (A \xE2\x86\x92 Z)", CMD_SORT_LINES_ASC, 'A', NMEN_E_TEXT, NMENU_ACT_NONE, 0 },
-        { "Sort Lines (Z \xE2\x86\x92 A)", CMD_SORT_LINES_DESC, 'Z', NMEN_E_TEXT, NMENU_ACT_NONE, 0 },
-        { "Deduplicate Lines", CMD_DEDUPE_LINES, 'Q', NMEN_E_TEXT, NMENU_ACT_NONE, 0 },
-        { "Remove Blank Lines", CMD_REMOVE_BLANK_LINES, 'K', NMEN_E_TEXT, NMENU_ACT_NONE, 0 },
-        { "Reverse Lines", CMD_REVERSE_LINES, 'S', NMEN_E_TEXT, NMENU_ACT_NONE, 0 },
-        { "Number Lines", CMD_NUMBER_LINES, 'I', NMEN_E_TEXT, NMENU_ACT_NONE, 0 },
-        { 0, 0, 0, 0, 0, 0 },
-        { "UPPERCASE", CMD_CASE_UPPER, 'U', NMEN_E_TEXT, NMENU_ACT_NONE, 0 },
-        { "lowercase", CMD_CASE_LOWER, 'L', NMEN_E_TEXT, NMENU_ACT_NONE, 0 },
-        { "Title Case", CMD_CASE_TITLE, 'T', NMEN_E_TEXT, NMENU_ACT_NONE, 0 },
-        { 0, 0, 0, 0, 0, 0 },
-        { "Line Endings \xE2\x86\x92 LF (\\n)", CMD_EOL_LF, 'F', NMEN_E_TEXT, NMENU_ACT_NONE, 0 },
-        { "Line Endings \xE2\x86\x92 CRLF (\\r\\n)", CMD_EOL_CRLF, 'R', NMEN_E_TEXT, NMENU_ACT_NONE, 0 },
-        { "Line Endings \xE2\x86\x92 CR (\\r)", CMD_EOL_CR, 'E', NMEN_E_TEXT, NMENU_ACT_NONE, 0 },
-        { 0, 0, 0, 0, 0, 0 },
-        { "Compare Files\xE2\x80\xA6", CMD_DIFF_COMPARE, 'P', NMEN_E_ALWAYS, NMENU_ACT_NONE, 0 },
-        { "Compare with Saved", CMD_DIFF_WITH_SAVED, 'V', NMEN_E_SAVED, NMENU_ACT_NONE, 0 },
-        { "Compare with Clipboard", CMD_DIFF_WITH_CLIPBOARD, 'B', NMEN_E_TEXT, NMENU_ACT_NONE, 0 },
-        { 0, 0, 0, 0, 0, 0 },
-        { "Record Macro", CMD_MACRO_RECORD, 'G', NMEN_E_TEXT, NMENU_ACT_NONE, 0 },
-        { "Play Macro", CMD_MACRO_PLAY, 'Y', NMEN_E_TEXT, NMENU_ACT_NONE, 0 },
+        { "Toggle Line Comment", CMD_TOGGLE_COMMENT, 'C', NMEN_E_TEXT, NMENU_ACT_NONE, NMEN_M_CODE | NMEN_M_HTML, 0 },
+        { "Duplicate Line", CMD_DUPLICATE_LINE, 'D', NMEN_E_TEXT, NMENU_ACT_NONE, NMEN_M_ALL, 0 },
+        { "Move Line Up", CMD_MOVE_LINE_UP, 'M', NMEN_E_TEXT, NMENU_ACT_NONE, NMEN_M_ALL, 0 },
+        { "Move Line Down", CMD_MOVE_LINE_DOWN, 'N', NMEN_E_TEXT, NMENU_ACT_NONE, NMEN_M_ALL, 0 },
+        { 0, 0, 0, 0, 0, 0, 0 },
+        { "Trim Trailing Whitespace", CMD_TRIM_WHITESPACE, 'W', NMEN_E_TEXT, NMENU_ACT_NONE, NMEN_M_ALL, 0 },
+        { "Sort Lines (A \xE2\x86\x92 Z)", CMD_SORT_LINES_ASC, 'A', NMEN_E_TEXT, NMENU_ACT_NONE, NMEN_M_ALL, 0 },
+        { "Sort Lines (Z \xE2\x86\x92 A)", CMD_SORT_LINES_DESC, 'Z', NMEN_E_TEXT, NMENU_ACT_NONE, NMEN_M_ALL, 0 },
+        { "Deduplicate Lines", CMD_DEDUPE_LINES, 'Q', NMEN_E_TEXT, NMENU_ACT_NONE, NMEN_M_ALL, 0 },
+        { "Remove Blank Lines", CMD_REMOVE_BLANK_LINES, 'K', NMEN_E_TEXT, NMENU_ACT_NONE, NMEN_M_ALL, 0 },
+        { "Reverse Lines", CMD_REVERSE_LINES, 'S', NMEN_E_TEXT, NMENU_ACT_NONE, NMEN_M_ALL, 0 },
+        { "Number Lines", CMD_NUMBER_LINES, 'I', NMEN_E_TEXT, NMENU_ACT_NONE, NMEN_M_ALL, 0 },
+        { 0, 0, 0, 0, 0, 0, 0 },
+        { "UPPERCASE", CMD_CASE_UPPER, 'U', NMEN_E_TEXT, NMENU_ACT_NONE, NMEN_M_ALL, 0 },
+        { "lowercase", CMD_CASE_LOWER, 'L', NMEN_E_TEXT, NMENU_ACT_NONE, NMEN_M_ALL, 0 },
+        { "Title Case", CMD_CASE_TITLE, 'T', NMEN_E_TEXT, NMENU_ACT_NONE, NMEN_M_ALL, 0 },
+        { 0, 0, 0, 0, 0, 0, 0 },
+        { "Line Endings \xE2\x86\x92 LF (\\n)", CMD_EOL_LF, 'F', NMEN_E_TEXT, NMENU_ACT_NONE, NMEN_M_ALL, 0 },
+        { "Line Endings \xE2\x86\x92 CRLF (\\r\\n)", CMD_EOL_CRLF, 'R', NMEN_E_TEXT, NMENU_ACT_NONE, NMEN_M_ALL, 0 },
+        { "Line Endings \xE2\x86\x92 CR (\\r)", CMD_EOL_CR, 'E', NMEN_E_TEXT, NMENU_ACT_NONE, NMEN_M_ALL, 0 },
+        { 0, 0, 0, 0, 0, 0, 0 },
+        { "Compare Files\xE2\x80\xA6", CMD_DIFF_COMPARE, 'P', NMEN_E_ALWAYS, NMENU_ACT_NONE, NMEN_M_ALL, 0 },
+        { "Compare with Saved", CMD_DIFF_WITH_SAVED, 'V', NMEN_E_SAVED, NMENU_ACT_NONE, NMEN_M_ALL, 0 },
+        { "Compare with Clipboard", CMD_DIFF_WITH_CLIPBOARD, 'B', NMEN_E_TEXT, NMENU_ACT_NONE, NMEN_M_ALL, 0 },
+        { 0, 0, 0, 0, 0, 0, 0 },
+        { "Pipe Selection\xE2\x80\xA6", CMD_PIPE_COMMAND, 'X', NMEN_E_TEXT, NMENU_ACT_NONE, NMEN_M_ALL, 0 },
+        { "Record Macro", CMD_MACRO_RECORD, 'G', NMEN_E_TEXT, NMENU_ACT_NONE, NMEN_M_ALL, 0 },
+        { "Play Macro", CMD_MACRO_PLAY, 'Y', NMEN_E_TEXT, NMENU_ACT_NONE, NMEN_M_ALL, 0 },
     };
     static const NoteMenuSpec kHelpMenu[] = {
-        { "Help Card & Shortcuts\xE2\x80\xA6", CMD_OPEN_HELP, 'H', NMEN_E_ALWAYS, NMENU_ACT_NONE, 0 },
-        { "Keybindings\xE2\x80\xA6", CMD_OPEN_KEYBINDS, 'K', NMEN_E_ALWAYS, NMENU_ACT_NONE, 0 },
-        { 0, 0, 0, 0, 0, 0 },
-        { "Changelog\xE2\x80\xA6", CMD_OPEN_CHANGELOG, 'C', NMEN_E_ALWAYS, NMENU_ACT_NONE, 0 },
-        { "Check for Updates\xE2\x80\xA6", CMD_OPEN_UPDATER, 'U', NMEN_E_ALWAYS, NMENU_ACT_NONE, 0 },
+        { "Documentation (help://)\xE2\x80\xA6", CMD_OPEN_HELP_DOCS, 'D', NMEN_E_ALWAYS, NMENU_ACT_NONE, NMEN_M_ALL, 0 },
+        { "Help Card & Shortcuts\xE2\x80\xA6", CMD_OPEN_HELP, 'H', NMEN_E_ALWAYS, NMENU_ACT_NONE, NMEN_M_ALL, 0 },
+        { "Keybindings\xE2\x80\xA6", CMD_OPEN_KEYBINDS, 'K', NMEN_E_ALWAYS, NMENU_ACT_NONE, NMEN_M_ALL, 0 },
+        { 0, 0, 0, 0, 0, 0, 0 },
+        { "Changelog\xE2\x80\xA6", CMD_OPEN_CHANGELOG, 'C', NMEN_E_ALWAYS, NMENU_ACT_NONE, NMEN_M_ALL, 0 },
+        { "Check for Updates\xE2\x80\xA6", CMD_OPEN_UPDATER, 'U', NMEN_E_ALWAYS, NMENU_ACT_NONE, NMEN_M_ALL, 0 },
     };
 
     if (!app || !items) return 0;
@@ -371,15 +382,9 @@ static i32 note_menu_build(const NoteApp *app, NotePopoverKind kind, NoteMenuIte
     return n;
 }
 
-static Str note_menu_item_shortcut(const NoteApp *app, const NoteMenuItem *it,
-                                   char *buf, isize cap) {
-    if (it->cmd_id != CMD_NONE) {
-        return note_cmd_shortcut_label(app, it->cmd_id, buf, cap);
-    }
-    if (it->fallback_shortcut && it->fallback_shortcut[0]) {
-        return str_from_cstr(it->fallback_shortcut);
-    }
-    return STR_EMPTY;
+static Str note_menu_item_shortcut(const NoteApp *app, const NoteMenuItem *it, char *buf, isize cap) {
+    if (it->cmd_id != CMD_NONE) return note_cmd_shortcut_label(app, it->cmd_id, buf, cap);
+    return (it->fallback_shortcut && it->fallback_shortcut[0]) ? str_from_cstr(it->fallback_shortcut) : STR_EMPTY;
 }
 
 static i32 note_menu_first_enabled(const NoteMenuItem *items, i32 count) {
@@ -399,8 +404,7 @@ static i32 note_menu_last_enabled(const NoteMenuItem *items, i32 count) {
 static i32 note_menu_step_enabled(const NoteMenuItem *items, i32 count, i32 cur, i32 delta) {
     if (count <= 0) return IDX_NONE;
     if (cur < 0 || cur >= count) {
-        return (delta > 0) ? note_menu_first_enabled(items, count)
-                           : note_menu_last_enabled(items, count);
+        return (delta > 0) ? note_menu_first_enabled(items, count) : note_menu_last_enabled(items, count);
     }
     for (i32 step = 1; step <= count; ++step) {
         i32 idx = (cur + delta * step + count * 2) % count;
@@ -416,14 +420,12 @@ static void note_menu_open(NoteApp *app, NotePopoverKind kind, b32 kb_active) {
     app->menu_prev_mx = app->last_mouse_x;
     app->menu_prev_my = app->last_mouse_y;
     app->menu_prev_valid = 1;
+    app->menu_sel_idx = IDX_NONE;
     if (kb_active) {
         ArenaTemp sc = scratch_begin(0, 0);
         NoteMenuItem *items = arena_push(sc.arena, NoteMenuItem, NMENU_MAX_ITEMS);
-        i32 n = note_menu_build(app, kind, items);
-        app->menu_sel_idx = note_menu_first_enabled(items, n);
+        app->menu_sel_idx = note_menu_first_enabled(items, note_menu_build(app, kind, items));
         scratch_end(sc);
-    } else {
-        app->menu_sel_idx = IDX_NONE;
     }
 }
 
@@ -433,23 +435,11 @@ static void note_menu_exec_item(NoteApp *app, const NoteMenuItem *it, f64 now_se
     i32 act = it->custom_act;
     Str plug = it->plugin_op;
     note_app_close_popover(app, 0);
-    if (act == NMENU_ACT_RECENT) {
-        note_app_toggle_popover(app, POP_RECENT);
-        return;
-    }
-    if (act == NMENU_ACT_SETTINGS) {
-        note_app_toggle_popover(app, POP_SETTINGS);
-        return;
-    }
-    if (act == NMENU_ACT_EXIT) {
-        note_app_request_quit(app);
-        return;
-    }
-    if (plug.len > 0) {
-        note_app_set_status_fmt(app, "Plugin action pending: %.*s", (i32)plug.len, plug.cdata);
-        return;
-    }
-    if (cid != CMD_NONE) {
+    if (act == NMENU_ACT_RECENT) note_app_toggle_popover(app, POP_RECENT);
+    else if (act == NMENU_ACT_SETTINGS) note_app_toggle_popover(app, POP_SETTINGS);
+    else if (act == NMENU_ACT_EXIT) note_app_request_quit(app);
+    else if (plug.len > 0) note_app_set_status_fmt(app, "Plugin action pending: %.*s", (i32)plug.len, plug.cdata);
+    else if (cid != CMD_NONE) {
         (void)note_cmd_exec(app, cid, now_sec);
         NoteTab *tab = note_app_active_tab(app);
         if (tab && !tab->is_diff && tab->path[0]) {
@@ -627,6 +617,28 @@ static Rect note_menu_anchor_rect(const ChromeAnchors *ca, NotePopoverKind kind)
     return rect_make(0, 0, 0, 0);
 }
 
+typedef struct {
+    i32 f12;
+    i32 pad;
+    i32 row_h;
+    i32 text_pad;
+    i32 chk_col;
+    i32 chk_sz;
+    i32 key_gap;
+} NoteMenuMetrics;
+
+static NoteMenuMetrics note_menu_metrics(const NoteApp *app, f32 z) {
+    NoteMenuMetrics m;
+    m.f12 = ui_font_px(z, app->tw.font_ui_sm);
+    m.pad = ui_sc(z, POP_PAD_DP, POP_PAD_MIN);
+    m.row_h = ui_sc(z, POP_ROW_H_DP, POP_ROW_MIN_SZ);
+    m.text_pad = ui_sc(z, UI_MENU_TEXT_PAD, UI_MENU_TEXT_PAD_MIN);
+    m.chk_col = ui_sc(z, NMENU_CHK_COL_DP, NMENU_CHK_COL_MIN);
+    m.chk_sz = ui_sc(z, NMENU_CHK_SZ_DP, NMENU_CHK_SZ_MIN);
+    m.key_gap = ui_sc(z, NMENU_KEY_GAP_DP, NMENU_KEY_GAP_MIN);
+    return m;
+}
+
 static Rect note_menu_calc_rect(const NoteApp *app, const ChromeAnchors *ca,
                                 i32 win_w, i32 win_h, f32 z) {
     ArenaTemp sc = scratch_begin(0, 0);
@@ -638,33 +650,27 @@ static Rect note_menu_calc_rect(const NoteApp *app, const ChromeAnchors *ca,
     }
 
     i32 nav_bot = ca->tabs_h + ca->tool_h;
-    i32 f12 = ui_font_px(z, app->tw.font_ui_sm);
-    i32 pad = ui_sc(z, POP_PAD_DP, POP_PAD_MIN);
-    i32 row_h = ui_sc(z, POP_ROW_H_DP, POP_ROW_MIN_SZ);
-    i32 text_pad = ui_sc(z, UI_MENU_TEXT_PAD, UI_MENU_TEXT_PAD_MIN);
-    i32 chk_col = ui_sc(z, NMENU_CHK_COL_DP, NMENU_CHK_COL_MIN);
-    i32 key_gap = ui_sc(z, NMENU_KEY_GAP_DP, NMENU_KEY_GAP_MIN);
-
+    NoteMenuMetrics m = note_menu_metrics(app, z);
     i32 widest = 0;
-    i32 want_h = pad * 2;
+    i32 want_h = m.pad * 2;
     for (i32 i = 0; i < count; ++i) {
         if (items[i].is_sep) {
             want_h += NMENU_DIV_H;
             continue;
         }
-        want_h += row_h;
-        i32 lw = os_text_width(OS_FONT_REGULAR, f12, items[i].label);
+        want_h += m.row_h;
+        i32 lw = os_text_width(OS_FONT_REGULAR, m.f12, items[i].label);
         char sc_buf[NMENU_SC_CAP];
         Str sc_s = note_menu_item_shortcut(app, &items[i], sc_buf, (isize)sizeof(sc_buf));
-        i32 kw = (sc_s.len > 0) ? os_text_width(OS_FONT_REGULAR, f12, sc_s) : 0;
-        i32 rw = chk_col + lw + (kw > 0 ? (key_gap + kw) : 0) + text_pad;
+        i32 kw = (sc_s.len > 0) ? os_text_width(OS_FONT_REGULAR, m.f12, sc_s) : 0;
+        i32 rw = m.chk_col + lw + (kw > 0 ? (m.key_gap + kw) : 0) + m.text_pad;
         if (rw > widest) widest = rw;
     }
     scratch_end(sc);
 
     i32 avail_w = i32_max(1, win_w);
     i32 min_w = ui_sc(z, NMENU_W_DP, NMENU_MIN_W);
-    i32 pw = i32_min(i32_max(min_w, widest + pad * 2), avail_w);
+    i32 pw = i32_min(i32_max(min_w, widest + m.pad * 2), avail_w);
     i32 pop_top = i32_max(0, nav_bot - 1);
     i32 avail_h = i32_max(1, win_h - pop_top);
     i32 max_h = i32_min(avail_h, i32_max(POP_MIN_CLAMP_H, avail_h - POP_EDGE_PAD));
@@ -680,7 +686,6 @@ static void note_menu_draw(NoteUi *ui, UiFrame *puf, Rect pop_rect, b32 pop_allo
     SwCanvas *c = ui->f.c;
     const OS_Input *inp = ui->f.inp;
     const ThemePalette *th = ui->th;
-    f32 z = puf->scale;
 
     ArenaTemp sc = scratch_begin(0, 0);
     NoteMenuItem *items = arena_push(sc.arena, NoteMenuItem, NMENU_MAX_ITEMS);
@@ -690,13 +695,14 @@ static void note_menu_draw(NoteUi *ui, UiFrame *puf, Rect pop_rect, b32 pop_allo
         return;
     }
 
-    i32 f12 = ui_font_px(z, app->tw.font_ui_sm);
-    i32 pad = ui_sc(z, POP_PAD_DP, POP_PAD_MIN);
-    i32 row_h = ui_sc(z, POP_ROW_H_DP, POP_ROW_MIN_SZ);
-    i32 text_pad = ui_sc(z, UI_MENU_TEXT_PAD, UI_MENU_TEXT_PAD_MIN);
-    i32 chk_col = ui_sc(z, NMENU_CHK_COL_DP, NMENU_CHK_COL_MIN);
-    i32 chk_sz = ui_sc(z, NMENU_CHK_SZ_DP, NMENU_CHK_SZ_MIN);
-    i32 key_gap = ui_sc(z, NMENU_KEY_GAP_DP, NMENU_KEY_GAP_MIN);
+    NoteMenuMetrics m = note_menu_metrics(app, puf->scale);
+    i32 f12 = m.f12;
+    i32 pad = m.pad;
+    i32 row_h = m.row_h;
+    i32 text_pad = m.text_pad;
+    i32 chk_col = m.chk_col;
+    i32 chk_sz = m.chk_sz;
+    i32 key_gap = m.key_gap;
 
     Rect inner = rect_pad(pop_rect, pad);
     Rect *row_rects = arena_push(sc.arena, Rect, NMENU_MAX_ITEMS);

@@ -9,6 +9,10 @@
 #include "app/note_view_drv.h"
 
 extern void doc_begin_frame_budget(i32 max_pieces);
+static i32  note_chrome_menus_min_w(f32 z, i32 f12);
+static Rect note_chrome_menu_mid_rect(const NoteTab *tab, const ChromeAnchors *ca, Rect row, f32 z, i32 f12);
+static void note_chrome_draw_nav_addr(NoteUi *ui, NoteTab *tab, ChromeAnchors *ca, Rect mid, i32 f12);
+static void note_chrome_draw_mode_pill(NoteUi *ui, NoteTab *tab, ChromeAnchors *ca, Rect *row, i32 min_rem_w, i32 f12);
 
 enum {
     NC_WIN_BTN_COUNT = 3, NC_WIN_CLOSE_HEX = 0xE81123u, NC_WIN_CLOSE_FG_HEX = 0xFFFFFFu,
@@ -437,10 +441,13 @@ static void draw_tool_bar(NoteUi *ui, NoteTab *tab, ChromeAnchors *ca) {
     if (set_r.hovered) chrome_set_tooltip(ui, ca, ca->settings_btn, STR("Settings (Font, Size, Theme)"), 1);
     chrome_kbd_rclick(ui, ca->settings_btn, CMD_OPEN_SETTINGS);
     if (use_menus) {
+        note_chrome_draw_mode_pill(ui, tab, ca, &row, note_chrome_menus_min_w(z, f12), f12);
         note_menu_draw_bar(ui, tab, ca, row, f12);
+        note_chrome_draw_nav_addr(ui, tab, ca, note_chrome_menu_mid_rect(tab, ca, row, z, f12), f12);
         note_surface_end(c);
         return;
     }
+    note_chrome_draw_mode_pill(ui, tab, ca, &row, 0, f12);
     if (chrome_tool_slot(ui, ca, &row, 1, f12, STR("Help"), STR("Help, Keybindings, Changelog & Updates (Alt+H)"), 1, app->popover == POP_MENU_HELP, &ca->menu_help_btn, CMD_OPEN_HELP)) chrome_toggle_pop(ui, ca, POP_MENU_HELP);
     if (chrome_tool_slot(ui, ca, &row, 1, f12, STR("Tools"), STR("Utilities (Line Endings, Sort, Case, Trim)"), 1, app->popover == POP_TOOLS, &ca->tools_btn, CMD_OPEN_TOOLS)) chrome_toggle_pop(ui, ca, POP_TOOLS);
     b32 has_text = (tab && !tab->is_diff) ? 1 : 0;
@@ -554,6 +561,7 @@ static void draw_tool_bar(NoteUi *ui, NoteTab *tab, ChromeAnchors *ca) {
         }
         *ui->f.needs_redraw = 1;
     }
+    note_chrome_draw_nav_addr(ui, tab, ca, row, f12);
     note_surface_end(c);
 }
 

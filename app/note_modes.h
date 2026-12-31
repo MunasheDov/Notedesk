@@ -1,0 +1,336 @@
+#pragma once
+
+/*
+ * app/note_modes.h — Progressive Disclosure Document Modes & POP_MODE Switcher (Pure C11).
+ *
+ * Included with #define NOTE_MODES_IMPL by app/note_views_dock.h (via app/note_views.c)
+ * and without NOTE_MODES_IMPL by app/note_popovers.c for POP_MODE dispatch.
+ * Zero libc/POSIX headers, Win64 -Wstack-usage=4096 safe, verify-ui clean.
+ */
+
+#include "app/note_ui.h"
+
+Rect note_mode_pop_calc_rect(const NoteApp *app, const ChromeAnchors *ca, i32 win_w, i32 win_h, f32 z);
+void note_mode_pop_draw(NoteUi *ui, UiFrame *puf, Rect pop_rect, b32 pop_allow_click);
+b32  note_mode_pop_handle_keys(NoteApp *app, const OS_Input *inp, b32 *out_redraw);
+
+#ifdef NOTE_MODES_IMPL
+
+enum {
+    NMODE_POP_MIN_W      = 240,
+    NMODE_POP_ROW_MIN_H  = 34,
+    NMODE_POP_PAD_MIN    = 4,
+    NMODE_POP_TEXT_PAD   = 8,
+    NMODE_POP_EDGE_PAD   = 12,
+    NMODE_POP_CHK_MIN    = 10,
+    NMODE_PILL_GAP_MIN   = 4,
+    NMODE_PILL_STRIPE_H  = 2,
+    NMODE_MOD_MASK       = OS_MOD_SHIFT | OS_MOD_CTRL | OS_MOD_ALT,
+};
+
+static const f32 NMODE_POP_W_DP     = 296.0f;
+static const f32 NMODE_POP_ROW_H_DP = 40.0f;
+static const f32 NMODE_POP_PAD_DP   = 5.0f;
+static const f32 NMODE_POP_CHK_DP   = 11.0f;
+static const f32 NMODE_PILL_GAP_DP  = 4.0f;
+
+typedef struct {
+    const char *pill;
+    const char *title;
+    const char *desc;
+} NoteModeMeta;
+
+static const NoteModeMeta kNoteModeMeta[NOTE_MODE_COUNT] = {
+    [NOTE_MODE_PLAIN] = {
+        .pill  = "Plain",
+        .title = "Plain",
+        .desc  = "Clean plain text and distraction-free scratch notes",
+    },
+    [NOTE_MODE_CODE] = {
+        .pill  = "Code",
+        .title = "Code",
+        .desc  = "Syntax highlighting, indentation and code navigation",
+    },
+    [NOTE_MODE_DOCUMENT] = {
+        .pill  = "Document",
+        .title = "Document",
+        .desc  = "Word processing with formatting bar and page ruler",
+    },
+    [NOTE_MODE_MARKDOWN] = {
+        .pill  = "Markdown",
+        .title = "Markdown",
+        .desc  = "Obsidian-style hybrid Markdown WYSIWYG editing",
+    },
+    [NOTE_MODE_HTML] = {
+        .pill  = "HTML",
+        .title = "HTML",
+        .desc  = "Live HTML WYSIWYG preview and clean source editing",
+    },
+    [NOTE_MODE_SPREADSHEET] = {
+        .pill  = "Sheet",
+        .title = "Spreadsheet",
+        .desc  = "Interactive CSV, TSV and multi-sheet table grid",
+    },
+    [NOTE_MODE_DATABASE] = {
+        .pill  = "DB",
+        .title = "Database",
+        .desc  = "Read-only SQLite database schema and row browser",
+    },
+};
+
+static b32 nmode_path_is_sqlite(const char *path) {
+    if (!path || !path[0]) return 0;
+    Str p = str_from_cstr(path);
+    return (str_ends_with_nocase(p, STR(".sqlite")) ||
+            str_ends_with_nocase(p, STR(".sqlite3")) ||
+            str_ends_with_nocase(p, STR(".db")) ||
+            str_ends_with_nocase(p, STR(".db3"))) ? 1 : 0;
+}
+
+NoteDocMode note_doc_mode_derive(const NoteTab *tab) {
+    if (!tab || tab->is_diff) return NOTE_MODE_PLAIN;
+    if (tab->view_id == VIEW_SQLITE || nmode_path_is_sqlite(tab->path)) {
+        return NOTE_MODE_DATABASE;
+    }
+    if (tab->is_scratch && tab->lang == SYN_LANG_PLAIN && !tab->word_mode &&
+        tab->codec_id == CODEC_ID_RAW_TEXT && !tab->sheets && tab->custom_lang_id <= 0) {
+        return NOTE_MODE_PLAIN;
+    }
+    if (tab->codec_id == CODEC_ID_DOCX || tab->codec_id == CODEC_ID_ODT ||
+        tab->codec_id == CODEC_ID_DOC || tab->codec_id == CODEC_ID_RTF ||
+        tab->word_mode) {
+        return NOTE_MODE_DOCUMENT;
+    }
+    if (tab->sheets != 0 || syn_lang_is_table(tab->lang) ||
+        tab->codec_id == CODEC_ID_XLSX || tab->codec_id == CODEC_ID_ODS) {
+        return NOTE_MODE_SPREADSHEET;
+    }
+    if (tab->lang == SYN_LANG_HTML || tab->codec_id == CODEC_ID_HTML) {
+        return NOTE_MODE_HTML;
+    }
+    if (tab->lang == SYN_LANG_MARKDOWN || tab->lang == SYN_LANG_ORG ||
+        tab->lang == SYN_LANG_ASCIIDOC || tab->lang == SYN_LANG_RST ||
+        tab->lang == SYN_LANG_LATEX || tab->codec_id == CODEC_ID_EPUB) {
+        return NOTE_MODE_MARKDOWN;
+    }
+    if (tab->lang != SYN_LANG_PLAIN || tab->custom_lang_id > 0) {
+        return NOTE_MODE_CODE;
+    }
+    return NOTE_MODE_PLAIN;
+}
+
+const char *note_doc_mode_label(NoteDocMode mode) {
+    if (mode >= NOTE_MODE_COUNT) mode = NOTE_MODE_PLAIN;
+    return kNoteModeMeta[mode].pill;
+}
+
+void note_doc_mode_sync(NoteTab *tab) {
+    if (!tab) return;
+    if (!tab->doc_mode_manual) {
+        tab->doc_mode = note_doc_mode_derive(tab);
+    }
+}
+
+void note_doc_mode_set(NoteApp *app, NoteTab *tab, NoteDocMode mode, b32 manual) {
+    if (!tab || mode >= NOTE_MODE_COUNT) return;
+    tab->doc_mode = mode;
+    tab->doc_mode_manual = manual ? 1 : 0;
+
+    if (!tab->is_diff) {
+        if (mode == NOTE_MODE_DOCUMENT) {
+            (void)note_tab_set_view(app, tab, VIEW_WORD);
+        } else if (mode == NOTE_MODE_SPREADSHEET) {
+            if (!syn_lang_is_table(tab->lang) && !tab->sheets && !tab->doc.is_binary) {
+                tab->lang = SYN_LANG_CSV;
+                tab->lang_manual = 1;
+            }
+            (void)note_tab_set_view(app, tab, VIEW_TABLE);
+        } else if (mode == NOTE_MODE_HTML) {
+            if (tab->lang == SYN_LANG_HTML || tab->codec_id == CODEC_ID_HTML) {
+                (void)note_tab_set_view(app, tab, VIEW_HTML_WYSIWYG);
+            } else {
+                (void)note_tab_set_view(app, tab, VIEW_RAW);
+            }
+        } else if (mode == NOTE_MODE_MARKDOWN) {
+            if (tab->lang == SYN_LANG_PLAIN && !tab->doc.is_binary) {
+                tab->lang = SYN_LANG_MARKDOWN;
+            }
+            if (tab->lang == SYN_LANG_MARKDOWN && !tab->doc.is_binary) {
+                (void)note_tab_set_view(app, tab, VIEW_MD_HYBRID);
+            } else {
+                (void)note_tab_set_view(app, tab, VIEW_RAW);
+            }
+        } else if (mode == NOTE_MODE_DATABASE) {
+            (void)note_tab_set_view(app, tab, VIEW_SQLITE);
+        } else {
+            (void)note_tab_set_view(app, tab, VIEW_RAW);
+        }
+    }
+
+    if (app) {
+        app->fast_paint.valid = 0;
+        note_app_set_status_fmt(app, "Mode: %s", kNoteModeMeta[mode].title);
+    }
+}
+
+/* ---- Chrome Row-2 Compact Mode Pill ---- */
+
+static void note_chrome_draw_mode_pill(NoteUi *ui, NoteTab *tab, ChromeAnchors *ca,
+                                       Rect *row, i32 min_rem_w, i32 f12) {
+    NoteApp *app = ui->app;
+    app->mode_pill_btn = rect_make(0, 0, 0, 0);
+    if (!tab || tab->is_diff) return;
+
+    note_doc_mode_sync(tab);
+    Str lbl = str_from_cstr(note_doc_mode_label(tab->doc_mode));
+    i32 pw = chrome_btn_w(ui->f.scale, f12, lbl);
+    i32 gap = ui_sc(ui->f.scale, NMODE_PILL_GAP_DP, NMODE_PILL_GAP_MIN);
+    if (row->w < pw + gap + min_rem_w) return;
+
+    (void)rect_cut_right(row, gap);
+    Rect pill_r = rect_cut_right(row, pw);
+    app->mode_pill_btn = pill_r;
+
+    b32 active = (app->popover == POP_MODE) ? 1 : 0;
+    UiBtnResult res = ui_button(&ui->f, pill_r, lbl, f12, 1, active, 0, 1);
+    if (active && pill_r.w > 2) {
+        draw_rect_fill(ui->f.c, rect_get_bottom(pill_r, NMODE_PILL_STRIPE_H), ui->th->accent_bg);
+    }
+    if (res.clicked) chrome_toggle_pop(ui, ca, POP_MODE);
+    if (res.hovered) {
+        NoteDocMode m = (tab->doc_mode < NOTE_MODE_COUNT) ? tab->doc_mode : NOTE_MODE_PLAIN;
+        Str tip = str_fmt(&app->frame, "Document Mode: %s (click to switch)", kNoteModeMeta[m].title);
+        chrome_set_tooltip(ui, ca, pill_r, tip, 1);
+    }
+    chrome_kbd_rclick(ui, pill_r, CMD_OPEN_MODE_PICKER);
+}
+
+/* ---- POP_MODE Quick Switcher Popover ---- */
+
+Rect note_mode_pop_calc_rect(const NoteApp *app, const ChromeAnchors *ca, i32 win_w, i32 win_h, f32 z) {
+    if (!app || !ca) return rect_make(0, 0, 0, 0);
+    i32 pad = ui_sc(z, NMODE_POP_PAD_DP, NMODE_POP_PAD_MIN);
+    i32 row_h = ui_sc(z, NMODE_POP_ROW_H_DP, NMODE_POP_ROW_MIN_H);
+    i32 avail_w = i32_max(NMODE_POP_MIN_W, win_w - NMODE_POP_EDGE_PAD);
+    i32 pw = i32_min(ui_sc(z, NMODE_POP_W_DP, NMODE_POP_MIN_W), avail_w);
+    i32 ph = NOTE_MODE_COUNT * row_h + pad * 2;
+    i32 nav_bot = ca->tabs_h + ca->tool_h;
+    Rect anc = (app->mode_pill_btn.w > 0) ? app->mode_pill_btn : ca->settings_btn;
+    i32 px = (anc.w > 0) ? (anc.x + anc.w - pw) : (win_w - pw);
+    i32 py = i32_max(0, nav_bot - 1);
+    px = i32_clamp(0, px, i32_max(0, win_w - pw));
+    py = i32_clamp(0, py, i32_max(0, win_h - ph));
+    return rect_make(px, py, pw, ph);
+}
+
+void note_mode_pop_draw(NoteUi *ui, UiFrame *puf, Rect pop_rect, b32 pop_allow_click) {
+    if (!ui || !ui->app || !puf) return;
+    NoteApp *app = ui->app;
+    SwCanvas *c = ui->f.c;
+    const ThemePalette *th = ui->th;
+    f32 z = puf->scale;
+
+    i32 f12 = ui_font_px(z, app->tw.font_ui_sm);
+    i32 f11 = ui_font_px(z, app->tw.font_ui_xs);
+    OS_FontMetrics fm12 = os_font_metrics(OS_FONT_BOLD, f12);
+    OS_FontMetrics fm11 = os_font_metrics(OS_FONT_REGULAR, f11);
+    i32 pad = ui_sc(z, NMODE_POP_PAD_DP, NMODE_POP_PAD_MIN);
+    i32 row_h = ui_sc(z, NMODE_POP_ROW_H_DP, NMODE_POP_ROW_MIN_H);
+    i32 chk_sz = ui_sc(z, NMODE_POP_CHK_DP, NMODE_POP_CHK_MIN);
+    i32 tpad = ui_sc(z, (f32)NMODE_POP_TEXT_PAD, NMODE_POP_PAD_MIN);
+
+    NoteTab *tab = note_app_active_tab(app);
+    NoteDocMode cur_mode = tab ? tab->doc_mode : NOTE_MODE_PLAIN;
+    Rect inner = rect_pad(pop_rect, pad);
+
+    UiStyle hidden_st = *puf->style;
+    hidden_st.text = rgba(0, 0, 0, 0);
+    hidden_st.accent_fg = rgba(0, 0, 0, 0);
+    hidden_st.muted = rgba(0, 0, 0, 0);
+    UiFrame row_f = *puf;
+    row_f.style = &hidden_st;
+
+    i32 chosen = IDX_NONE;
+    canvas_push_clip(c, inner);
+    for (i32 i = 0; i < NOTE_MODE_COUNT; ++i) {
+        Rect rr = rect_cut_top(&inner, row_h);
+        if (rr.h <= 0) break;
+        b32 is_cur = (tab && cur_mode == (NoteDocMode)i) ? 1 : 0;
+        b32 is_sel = (app->pop_kbd_idx >= 0) ? (app->pop_kbd_idx == i) : is_cur;
+
+        UiBtnResult rres = ui_list_row(&row_f, rr, str_from_cstr(kNoteModeMeta[i].title),
+                                       STR_EMPTY, f12, is_sel, pop_allow_click);
+        if (rres.clicked) chosen = i;
+
+        b32 on_accent = (is_sel && !rres.hovered) ? 1 : 0;
+        Color fg = on_accent ? th->accent_fg : th->text;
+        Color sub_fg = on_accent ? th->accent_fg : th->muted_text;
+
+        i32 tot_th = fm12.line_height + fm11.line_height;
+        i32 ty = rr.y + i32_max(1, (rr.h - tot_th) / 2);
+        i32 max_tw = i32_max(1, rr.w - tpad * 2 - (is_cur ? (chk_sz + tpad) : 0));
+
+        canvas_push_clip(c, rr);
+        draw_text(c, OS_FONT_BOLD, f12, rr.x + tpad, ty,
+                  str_from_cstr(kNoteModeMeta[i].title), fg);
+        Str fit_desc = note_prev_ellipsize(&app->frame, OS_FONT_REGULAR, f11,
+                                           str_from_cstr(kNoteModeMeta[i].desc), max_tw);
+        draw_text(c, OS_FONT_REGULAR, f11, rr.x + tpad, ty + fm12.line_height, fit_desc, sub_fg);
+        if (is_cur) {
+            Rect ck_r = rect_make(rr.x + rr.w - tpad - chk_sz,
+                                  rr.y + (rr.h - chk_sz) / 2, chk_sz, chk_sz);
+            draw_icon_aa(c, ck_r, DRAW_ICON_CHECK, fg);
+        }
+        canvas_pop_clip(c);
+    }
+    canvas_pop_clip(c);
+
+    if (chosen >= 0 && chosen < NOTE_MODE_COUNT) {
+        if (tab) note_doc_mode_set(app, tab, (NoteDocMode)chosen, 1);
+        note_app_close_popover(app, 0);
+        *ui->f.needs_redraw = 1;
+    }
+}
+
+b32 note_mode_pop_handle_keys(NoteApp *app, const OS_Input *inp, b32 *out_redraw) {
+    if (!app || !inp || app->popover != POP_MODE) return 0;
+    NoteTab *tab = note_app_active_tab(app);
+    b32 consumed = 0;
+
+    for (isize i = 0; i < inp->key_count; ++i) {
+        OS_Key k = inp->keys[i].key;
+        u32 m = inp->keys[i].mods & (u32)NMODE_MOD_MASK;
+        if (k == OS_KEY_ESCAPE) {
+            note_app_close_popover(app, 0);
+            if (out_redraw) *out_redraw = 1;
+            return 1;
+        }
+        if (m != 0u) continue;
+        if (k == OS_KEY_DOWN || k == OS_KEY_UP) {
+            i32 cur = (app->pop_kbd_idx >= 0) ? app->pop_kbd_idx : (tab ? (i32)tab->doc_mode : 0);
+            i32 step = (k == OS_KEY_DOWN) ? 1 : (NOTE_MODE_COUNT - 1);
+            app->pop_kbd_idx = (cur + step) % NOTE_MODE_COUNT;
+            if (out_redraw) *out_redraw = 1;
+            consumed = 1;
+        } else if (k == OS_KEY_HOME) {
+            app->pop_kbd_idx = 0;
+            if (out_redraw) *out_redraw = 1;
+            consumed = 1;
+        } else if (k == OS_KEY_END) {
+            app->pop_kbd_idx = NOTE_MODE_COUNT - 1;
+            if (out_redraw) *out_redraw = 1;
+            consumed = 1;
+        } else if (k == OS_KEY_RETURN) {
+            i32 pick = (app->pop_kbd_idx >= 0 && app->pop_kbd_idx < NOTE_MODE_COUNT)
+                           ? app->pop_kbd_idx
+                           : (tab ? (i32)tab->doc_mode : 0);
+            if (tab) note_doc_mode_set(app, tab, (NoteDocMode)pick, 1);
+            note_app_close_popover(app, 0);
+            if (out_redraw) *out_redraw = 1;
+            return 1;
+        }
+    }
+    return consumed;
+}
+
+#endif

@@ -26,6 +26,12 @@
 #include "app/note_macro.h"
 #include "app/note_kbd_assign.h"
 #include "app/note_bincache.h"
+#include "app/note_nav_hist.h"
+#define NOTE_MODES_IMPL
+#include "app/note_modes.h"
+#include "app/note_help_docs.h"
+#include "app/note_html_wy.h"
+#include "app/note_plan9.h"
 
 enum {
     NVD_WBAR_MIN_H       = 22,
@@ -153,6 +159,9 @@ static void note_views_draw_single_pane(NoteUi *ui, Rect pane_r) {
     } else if (tab && tab->view_id == VIEW_JSON_TREE && !tab->is_diff &&
                !tab->doc.is_binary && tab->lang == SYN_LANG_JSON) {
         note_json_tree_draw_viewport(ui, tab, pane_r);
+    } else if (tab && tab->view_id == VIEW_HTML_WYSIWYG && !tab->is_diff &&
+               !tab->doc.is_binary && tab->lang == SYN_LANG_HTML) {
+        note_html_wy_draw_viewport(ui, tab, pane_r);
     } else {
         draw_editor_viewport(ui, tab, pane_r);
     }
@@ -163,7 +172,12 @@ static void note_views_render_editor_area(NoteUi *ui, NoteTab *tab, ChromeAnchor
     Rect ed_r = ca->editor_rect;
     note_views_layout_and_draw_docks(ui, &ed_r);
     ca->editor_rect = ed_r;
-    (void)note_split_render_panes(ui, ed_r, note_views_draw_single_pane);
+    NoteUi pane_ui = *ui;
+    if (note_addr_bar_dropdown_hit(ui->app, ui->f.inp->mouse_x, ui->f.inp->mouse_y)) {
+        pane_ui.f.allow_input = 0;
+    }
+    (void)note_split_render_panes(&pane_ui, ed_r, note_views_draw_single_pane);
+    note_addr_bar_draw_overlay(ui);
 }
 
 static b32 note_views_w4_f2_table_guard(const NoteTab *tab, NoteCmdId cid, OS_Key k, u32 mods) {
@@ -174,6 +188,7 @@ static b32 note_views_w4_f2_table_guard(const NoteTab *tab, NoteCmdId cid, OS_Ke
 }
 
 static b32 note_views_w4_escape_dock(NoteApp *app, OS_Key k, b32 *out_redraw) {
+    if (note_nav_escape_address(app, k, out_redraw)) return 1;
     if (k == OS_KEY_ESCAPE && app->show_search_panel && app->focus == FOCUS_SEARCH_PANEL) {
         app->show_search_panel = 0;
         app->focus = FOCUS_EDITOR;
@@ -184,6 +199,9 @@ static b32 note_views_w4_escape_dock(NoteApp *app, OS_Key k, b32 *out_redraw) {
 }
 
 static b32 note_views_w4_handle_input(NoteApp *app, const OS_Input *inp, b32 *out_redraw) {
+    if (note_nav_handle_input(app, note_app_active_tab(app), inp, out_redraw)) {
+        return 1;
+    }
     if (app->focus == FOCUS_SEARCH_PANEL && app->show_search_panel) {
         note_search_panel_handle_input(app, inp, out_redraw);
         return 1;

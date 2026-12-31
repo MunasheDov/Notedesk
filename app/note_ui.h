@@ -336,3 +336,30 @@ void note_kbd_assign_free(NoteApp *app);
 void note_theme_studio_free(NoteApp *app);
 b32  note_bincache_save_session(const NoteApp *app);
 b32  note_bincache_load_session(NoteApp *app);
+
+/* ---- Wave 11: Tab History, Hybrid Address Bar, Document Modes, Help, HTML WYSIWYG & Plan 9 ---- */
+
+void        note_tab_hist_push(NoteTab *tab, const char *uri_or_path, i64 cursor, i64 top_line);
+b32         note_tab_hist_can_back(const NoteTab *tab);
+b32         note_tab_hist_can_forward(const NoteTab *tab);
+b32         note_tab_hist_go(NoteApp *app, NoteTab *tab, i32 dir);
+void        note_tab_hist_free(NoteTab *tab);
+void        note_addr_bar_free(NoteApp *app);
+b32         note_bincache_save_history(const NoteApp *app);
+b32         note_bincache_load_history(NoteApp *app);
+
+NoteDocMode note_doc_mode_derive(const NoteTab *tab);
+const char *note_doc_mode_label(NoteDocMode mode);
+void        note_doc_mode_sync(NoteTab *tab);
+void        note_doc_mode_set(NoteApp *app, NoteTab *tab, NoteDocMode mode, b32 manual);
+
+b32         note_help_is_uri(Str s);
+b32         note_help_open_uri(NoteApp *app, Str uri, b32 new_tab);
+
+void        note_html_wysiwyg_toggle(NoteApp *app);
+b32         note_html_to_markdown(Arena *a, Str html, Str *out_md);
+
+void        note_plumber_free(NoteApp *app);
+b32         note_plumber_route(NoteApp *app, NoteTab *tab, Str clicked_text,
+                               char *out_tip, isize tip_cap, b32 execute);
+b32         note_pipe_exec(NoteApp *app, Str shell_cmd, f64 now_sec);

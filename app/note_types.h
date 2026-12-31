@@ -109,6 +109,7 @@ enum {
     FOCUS_LINK_LABEL     = 10,
     FOCUS_LINK_URL       = 11,
     FOCUS_COMMENT        = 12,
+    FOCUS_ADDRESS        = 13,
 };
 
 typedef u32 NotePopoverKind;
@@ -137,6 +138,7 @@ enum {
     POP_HISTORY       = 21,
     POP_PLUGINS       = 22,
     POP_THEME_STUDIO  = 23,
+    POP_MODE          = 24,
 };
 
 typedef u32 NoteContextKind;
@@ -166,14 +168,28 @@ enum {
 
 typedef u8 NoteViewId;
 enum {
-    VIEW_RAW        = 0,
-    VIEW_MD_HYBRID  = 1,
-    VIEW_WORD       = 2,
-    VIEW_TABLE      = 3,
-    VIEW_HEX        = 4,
-    VIEW_DIFF       = 5,
-    VIEW_JSON_TREE  = 6,
-    VIEW_COUNT      = 7,
+    VIEW_RAW          = 0,
+    VIEW_MD_HYBRID    = 1,
+    VIEW_WORD         = 2,
+    VIEW_TABLE        = 3,
+    VIEW_HEX          = 4,
+    VIEW_DIFF         = 5,
+    VIEW_JSON_TREE    = 6,
+    VIEW_HTML_WYSIWYG = 7,
+    VIEW_SQLITE       = 8,
+    VIEW_COUNT        = 9,
+};
+
+typedef u8 NoteDocMode;
+enum {
+    NOTE_MODE_PLAIN       = 0,
+    NOTE_MODE_CODE        = 1,
+    NOTE_MODE_DOCUMENT    = 2,
+    NOTE_MODE_MARKDOWN    = 3,
+    NOTE_MODE_HTML        = 4,
+    NOTE_MODE_SPREADSHEET = 5,
+    NOTE_MODE_DATABASE    = 6,
+    NOTE_MODE_COUNT       = 7,
 };
 
 typedef u8 NoteColFmt;
@@ -491,6 +507,11 @@ typedef struct {
     void           *syn_cache;
     void           *json_tree;
     i32             custom_lang_id;
+    NoteDocMode     doc_mode;
+    b32             doc_mode_manual;
+    void           *nav_hist;
+    b32             is_virtual_doc;
+    char            virtual_uri[PATH_CAP];
     i64             last_scroll_top_line;
     i32             last_scroll_top_sub;
     i32             last_scroll_px_int;
@@ -851,6 +872,12 @@ typedef struct {
     ScrollState          plugins_scroll;
     void                *theme_studio;
     void                *kbd_assign;
+    void                *addr_bar;
+    void                *plumber;
+    Rect                 mode_pill_btn;
+    Rect                 nav_back_btn;
+    Rect                 nav_fwd_btn;
+    Rect                 addr_bar_rect;
     char                 custom_theme_id[NOTE_TITLE_CAP];
     NoteFilePref        *file_prefs;
     i32                  file_pref_count;

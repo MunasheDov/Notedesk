@@ -197,5 +197,14 @@ enum {
     CMD_EXPORT_ODT,
     CMD_TOGGLE_JSON_TREE,
 
+    /* Wave 11: Navigation, Modes, Built-In Help, HTML WYSIWYG & Plan 9 Pipe */
+    CMD_NAV_BACK,
+    CMD_NAV_FORWARD,
+    CMD_FOCUS_ADDRESS,
+    CMD_OPEN_HELP_DOCS,
+    CMD_TOGGLE_HTML_WYSIWYG,
+    CMD_PIPE_COMMAND,
+    CMD_OPEN_MODE_PICKER,
+
     CMD_COUNT,
 };

@@ -14,6 +14,8 @@ enum {
     NLK_KIND_URI    = 2,
     NLK_KIND_ANCHOR = 3,
     NLK_KIND_FILE   = 4,
+    NLK_KIND_HELP   = 5,
+    NLK_KIND_PLUMB  = 6,
 };
 
 enum {
@@ -40,6 +42,7 @@ enum {
     NLK_WWW_MIN_LEN          = 7,
     NLK_WWW_TLD_MIN          = 2,
     NLK_FILE_SCHEME_LEN      = 7,
+    NLK_HELP_SCHEME_LEN      = 7,
     NLK_SCHEME_MIN_LEN       = 2,
     NLK_SCHEME_MAX_LEN       = 16,
     NLK_SCHEME_SL_LEN        = 3,
@@ -155,6 +158,11 @@ static inline b32 nlk_is_web_url(Str s) {
     return (nlk_is_http_url(s) || nlk_is_bare_www(s)) ? 1 : 0;
 }
 
+static inline b32 nlk_is_help_uri(Str s) {
+    return (str_starts_with_nocase(s, STR("help://")) && s.len >= NLK_HELP_SCHEME_LEN &&
+            nlk_has_no_ctrl_or_space(s)) ? 1 : 0;
+}
+
 static isize nlk_scheme_colon(Str s) {
     if (!s.data || s.len < NLK_SCHEME_MIN_LEN + 1 || !ascii_is_alpha(s.data[0])) return IDX_NONE;
     isize i = 1;
@@ -179,7 +187,7 @@ static b32 nlk_is_dangerous_scheme(Str s) {
 }
 
 static b32 nlk_is_safe_os_uri(Str s) {
-    if (nlk_is_http_url(s) || nlk_is_file_uri(s) || !nlk_has_no_ctrl_or_space(s)) return 0;
+    if (nlk_is_http_url(s) || nlk_is_file_uri(s) || nlk_is_help_uri(s) || !nlk_has_no_ctrl_or_space(s)) return 0;
     isize col = nlk_scheme_colon(s);
     if (col == IDX_NONE || col + 1 >= s.len) return 0;
     Str sch = str_slice(s, 0, col);
@@ -204,9 +212,27 @@ static NoteLinkKind nlk_classify_target(Str s) {
     if (s.len <= 0 || nlk_is_dangerous_scheme(s)) return NLK_KIND_NONE;
     if (nlk_is_web_url(s)) return NLK_KIND_WEB;
     if (nlk_is_file_uri(s)) return NLK_KIND_FILE;
+    if (nlk_is_help_uri(s)) return NLK_KIND_HELP;
     if (nlk_is_safe_os_uri(s)) return NLK_KIND_URI;
     if (nlk_is_anchor_target(s)) return NLK_KIND_ANCHOR;
     return NLK_KIND_FILE;
+}
+
+static void nlk_sb_trunc(StrBuf *sb, Str s, isize max_len) {
+    if (s.len > max_len) {
+        isize cut = max_len;
+        while (cut > 0 && (s.data[cut] & UTF8_CONT_MASK) == UTF8_CONT_TAG) cut--;
+        sb_fmt(sb, "%.*s...", (i32)cut, s.cdata);
+    } else {
+        sb_str(sb, s);
+    }
+}
+
+static b32 nlk_format_help_tooltip(Str s, char *out, isize cap) {
+    StrBuf sb = sb_from_buf(out, cap);
+    nlk_sb_trunc(&sb, s, NLK_URL_TIP_MAX);
+    sb_cstr(&sb, " \xC2\xB7 Ctrl+Click to open Help");
+    return sb.len > 0;
 }
 
 static inline b32 nlk_set_span(NoteLinkSpan *out, isize s, isize e, Str target,
@@ -216,7 +242,7 @@ static inline b32 nlk_set_span(NoteLinkSpan *out, isize s, isize e, Str target,
         out->byte_e = (i32)e;
         out->target = target;
         out->kind = kind;
-        out->is_url = (kind == NLK_KIND_WEB || kind == NLK_KIND_URI) ? 1 : 0;
+        out->is_url = (kind == NLK_KIND_WEB || kind == NLK_KIND_URI || kind == NLK_KIND_HELP) ? 1 : 0;
         out->is_md_syntax = is_md_syntax;
     }
     return 1;

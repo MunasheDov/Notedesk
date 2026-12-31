@@ -16,171 +16,75 @@
 
 static const ThemePalette kNoteThemes[THEME_COUNT] = {
     {
-        .id               = "dark",
-        .label            = "Slate Dark",
-        .bg               = NOTE_HEX(0x13181C),
-        .gutter_bg        = NOTE_HEX(0x0E1216),
-        .gutter_border    = NOTE_HEX(0x282D33),
-        .gutter_fg        = NOTE_HEX(0x5F6469),
-        .gutter_cur_fg    = NOTE_HEX(0xDFE3E8),
-        .cur_line_bg      = NOTE_HEX(0x191E23),
-        .tab_bg           = NOTE_HEX(0x0B0F13),
-        .bar_bg           = NOTE_HEX(0x191E23),
-        .bar_border       = NOTE_HEX(0x282D33),
-        .hover_bg         = NOTE_HEX(0x2B3239),
-        .active_bg        = NOTE_HEX(0x20262B),
-        .input_bg         = NOTE_HEX(0x0E1216),
-        .input_border     = NOTE_HEX(0x363D43),
-        .accent_bg        = NOTE_HEX(0x325C7D),
-        .accent_fg        = NOTE_HEX(0xF0F3F6),
-        .text             = NOTE_HEX(0xDFE3E8),
-        .muted_text       = NOTE_HEX(0x999FA6),
-        .caret            = NOTE_HEX(0xDFE3E8),
-        .sel_bg           = NOTE_RGBA(50, 92, 125, 115),
-        .find_match_bg    = NOTE_RGBA(212, 168, 68, 86),
-        .find_cur_bg      = NOTE_RGBA(235, 146, 54, 145),
-        .ws_glyph         = NOTE_HEX(0x363D43),
-        .danger_fg        = NOTE_HEX(0xDE5B59),
-        .success_fg       = NOTE_HEX(0x59AD73),
-        .scroll_track     = NOTE_HEX(0x0E1216),
-        .scroll_thumb     = NOTE_HEX(0x2B3239),
-        .scroll_thumb_hot = NOTE_HEX(0x454D55),
+        .id = "dark", .label = "Slate Dark",
+        .bg = NOTE_HEX(0x13181C), .gutter_bg = NOTE_HEX(0x0E1216), .gutter_border = NOTE_HEX(0x282D33),
+        .gutter_fg = NOTE_HEX(0x5F6469), .gutter_cur_fg = NOTE_HEX(0xDFE3E8), .cur_line_bg = NOTE_HEX(0x191E23),
+        .tab_bg = NOTE_HEX(0x0B0F13), .bar_bg = NOTE_HEX(0x191E23), .bar_border = NOTE_HEX(0x282D33),
+        .hover_bg = NOTE_HEX(0x2B3239), .active_bg = NOTE_HEX(0x20262B), .input_bg = NOTE_HEX(0x0E1216),
+        .input_border = NOTE_HEX(0x363D43), .accent_bg = NOTE_HEX(0x325C7D), .accent_fg = NOTE_HEX(0xF0F3F6),
+        .text = NOTE_HEX(0xDFE3E8), .muted_text = NOTE_HEX(0x999FA6), .caret = NOTE_HEX(0xDFE3E8),
+        .sel_bg = NOTE_RGBA(50, 92, 125, 115), .find_match_bg = NOTE_RGBA(212, 168, 68, 86),
+        .find_cur_bg = NOTE_RGBA(235, 146, 54, 145), .ws_glyph = NOTE_HEX(0x363D43),
+        .danger_fg = NOTE_HEX(0xDE5B59), .success_fg = NOTE_HEX(0x59AD73),
+        .scroll_track = NOTE_HEX(0x0E1216), .scroll_thumb = NOTE_HEX(0x2B3239), .scroll_thumb_hot = NOTE_HEX(0x454D55),
         .syn = {
-            NOTE_HEX(0xDFE3E8), /* SYN_PLAIN */
-            NOTE_HEX(0xC69AE6), /* SYN_KEYWORD */
-            NOTE_HEX(0xDFC184), /* SYN_TYPE */
-            NOTE_HEX(0x8EC07C), /* SYN_STRING */
-            NOTE_HEX(0xD99B6C), /* SYN_NUMBER */
-            NOTE_HEX(0x6D757E), /* SYN_COMMENT */
-            NOTE_HEX(0x6EB3BA), /* SYN_PREPROC */
-            NOTE_HEX(0x82B2D6), /* SYN_FUNC */
-            NOTE_HEX(0x999FA6), /* SYN_PUNCT */
+            NOTE_HEX(0xDFE3E8), NOTE_HEX(0xC69AE6), NOTE_HEX(0xDFC184),
+            NOTE_HEX(0x8EC07C), NOTE_HEX(0xD99B6C), NOTE_HEX(0x6D757E),
+            NOTE_HEX(0x6EB3BA), NOTE_HEX(0x82B2D6), NOTE_HEX(0x999FA6),
         },
     },
     {
-        .id               = "light",
-        .label            = "Paper Light",
-        .bg               = NOTE_HEX(0xFCFAF6),
-        .gutter_bg        = NOTE_HEX(0xF6F3ED),
-        .gutter_border    = NOTE_HEX(0xD7D4CD),
-        .gutter_fg        = NOTE_HEX(0x74797F),
-        .gutter_cur_fg    = NOTE_HEX(0x14191E),
-        .cur_line_bg      = NOTE_HEX(0xF1EDE6),
-        .tab_bg           = NOTE_HEX(0xE9E6E0),
-        .bar_bg           = NOTE_HEX(0xF3F0EA),
-        .bar_border       = NOTE_HEX(0xD7D4CD),
-        .hover_bg         = NOTE_HEX(0xE3DFD7),
-        .active_bg        = NOTE_HEX(0xD6D0C5),
-        .input_bg         = NOTE_HEX(0xFCFAF6),
-        .input_border     = NOTE_HEX(0xBEBAB2),
-        .accent_bg        = NOTE_HEX(0x13619D),
-        .accent_fg        = NOTE_HEX(0xFCFAF6),
-        .text             = NOTE_HEX(0x14191E),
-        .muted_text       = NOTE_HEX(0x474C52),
-        .caret            = NOTE_HEX(0x14191E),
-        .sel_bg           = NOTE_RGBA(19, 97, 157, 52),
-        .find_match_bg    = NOTE_RGBA(225, 178, 42, 105),
-        .find_cur_bg      = NOTE_RGBA(230, 124, 34, 145),
-        .ws_glyph         = NOTE_HEX(0xC6C2B9),
-        .danger_fg        = NOTE_HEX(0xAA292E),
-        .success_fg       = NOTE_HEX(0x037138),
-        .scroll_track     = NOTE_HEX(0xECE9E2),
-        .scroll_thumb     = NOTE_HEX(0xC4C0B7),
-        .scroll_thumb_hot = NOTE_HEX(0x9E9A92),
+        .id = "light", .label = "Paper Light",
+        .bg = NOTE_HEX(0xFCFAF6), .gutter_bg = NOTE_HEX(0xF6F3ED), .gutter_border = NOTE_HEX(0xD7D4CD),
+        .gutter_fg = NOTE_HEX(0x74797F), .gutter_cur_fg = NOTE_HEX(0x14191E), .cur_line_bg = NOTE_HEX(0xF1EDE6),
+        .tab_bg = NOTE_HEX(0xE9E6E0), .bar_bg = NOTE_HEX(0xF3F0EA), .bar_border = NOTE_HEX(0xD7D4CD),
+        .hover_bg = NOTE_HEX(0xE3DFD7), .active_bg = NOTE_HEX(0xD6D0C5), .input_bg = NOTE_HEX(0xFCFAF6),
+        .input_border = NOTE_HEX(0xBEBAB2), .accent_bg = NOTE_HEX(0x13619D), .accent_fg = NOTE_HEX(0xFCFAF6),
+        .text = NOTE_HEX(0x14191E), .muted_text = NOTE_HEX(0x474C52), .caret = NOTE_HEX(0x14191E),
+        .sel_bg = NOTE_RGBA(19, 97, 157, 52), .find_match_bg = NOTE_RGBA(225, 178, 42, 105),
+        .find_cur_bg = NOTE_RGBA(230, 124, 34, 145), .ws_glyph = NOTE_HEX(0xC6C2B9),
+        .danger_fg = NOTE_HEX(0xAA292E), .success_fg = NOTE_HEX(0x037138),
+        .scroll_track = NOTE_HEX(0xECE9E2), .scroll_thumb = NOTE_HEX(0xC4C0B7), .scroll_thumb_hot = NOTE_HEX(0x9E9A92),
         .syn = {
-            NOTE_HEX(0x14191E), /* SYN_PLAIN */
-            NOTE_HEX(0x7B2F8F), /* SYN_KEYWORD */
-            NOTE_HEX(0x8C5311), /* SYN_TYPE */
-            NOTE_HEX(0x236E38), /* SYN_STRING */
-            NOTE_HEX(0xAD4514), /* SYN_NUMBER */
-            NOTE_HEX(0x74797F), /* SYN_COMMENT */
-            NOTE_HEX(0x0F6875), /* SYN_PREPROC */
-            NOTE_HEX(0x1B578A), /* SYN_FUNC */
-            NOTE_HEX(0x52575D), /* SYN_PUNCT */
+            NOTE_HEX(0x14191E), NOTE_HEX(0x7B2F8F), NOTE_HEX(0x8C5311),
+            NOTE_HEX(0x236E38), NOTE_HEX(0xAD4514), NOTE_HEX(0x74797F),
+            NOTE_HEX(0x0F6875), NOTE_HEX(0x1B578A), NOTE_HEX(0x52575D),
         },
     },
     {
-        .id               = "midnight",
-        .label            = "Midnight",
-        .bg               = NOTE_HEX(0x05070B),
-        .gutter_bg        = NOTE_HEX(0x010203),
-        .gutter_border    = NOTE_HEX(0x191D23),
-        .gutter_fg        = NOTE_HEX(0x585E68),
-        .gutter_cur_fg    = NOTE_HEX(0xE3E6EC),
-        .cur_line_bg      = NOTE_HEX(0x0D1117),
-        .tab_bg           = NOTE_HEX(0x010102),
-        .bar_bg           = NOTE_HEX(0x090C11),
-        .bar_border       = NOTE_HEX(0x191D23),
-        .hover_bg         = NOTE_HEX(0x1D232C),
-        .active_bg        = NOTE_HEX(0x151A22),
-        .input_bg         = NOTE_HEX(0x010203),
-        .input_border     = NOTE_HEX(0x282D35),
-        .accent_bg        = NOTE_HEX(0x305C8B),
-        .accent_fg        = NOTE_HEX(0xF2F5F9),
-        .text             = NOTE_HEX(0xE3E6EC),
-        .muted_text       = NOTE_HEX(0x989DA6),
-        .caret            = NOTE_HEX(0xE3E6EC),
-        .sel_bg           = NOTE_RGBA(48, 92, 139, 118),
-        .find_match_bg    = NOTE_RGBA(218, 172, 62, 86),
-        .find_cur_bg      = NOTE_RGBA(240, 146, 52, 145),
-        .ws_glyph         = NOTE_HEX(0x282D35),
-        .danger_fg        = NOTE_HEX(0xE26260),
-        .success_fg       = NOTE_HEX(0x61B87C),
-        .scroll_track     = NOTE_HEX(0x020305),
-        .scroll_thumb     = NOTE_HEX(0x232933),
-        .scroll_thumb_hot = NOTE_HEX(0x3D4655),
+        .id = "midnight", .label = "Midnight",
+        .bg = NOTE_HEX(0x05070B), .gutter_bg = NOTE_HEX(0x010203), .gutter_border = NOTE_HEX(0x191D23),
+        .gutter_fg = NOTE_HEX(0x585E68), .gutter_cur_fg = NOTE_HEX(0xE3E6EC), .cur_line_bg = NOTE_HEX(0x0D1117),
+        .tab_bg = NOTE_HEX(0x010102), .bar_bg = NOTE_HEX(0x090C11), .bar_border = NOTE_HEX(0x191D23),
+        .hover_bg = NOTE_HEX(0x1D232C), .active_bg = NOTE_HEX(0x151A22), .input_bg = NOTE_HEX(0x010203),
+        .input_border = NOTE_HEX(0x282D35), .accent_bg = NOTE_HEX(0x305C8B), .accent_fg = NOTE_HEX(0xF2F5F9),
+        .text = NOTE_HEX(0xE3E6EC), .muted_text = NOTE_HEX(0x989DA6), .caret = NOTE_HEX(0xE3E6EC),
+        .sel_bg = NOTE_RGBA(48, 92, 139, 118), .find_match_bg = NOTE_RGBA(218, 172, 62, 86),
+        .find_cur_bg = NOTE_RGBA(240, 146, 52, 145), .ws_glyph = NOTE_HEX(0x282D35),
+        .danger_fg = NOTE_HEX(0xE26260), .success_fg = NOTE_HEX(0x61B87C),
+        .scroll_track = NOTE_HEX(0x020305), .scroll_thumb = NOTE_HEX(0x232933), .scroll_thumb_hot = NOTE_HEX(0x3D4655),
         .syn = {
-            NOTE_HEX(0xE3E6EC), /* SYN_PLAIN */
-            NOTE_HEX(0xCB9EEB), /* SYN_KEYWORD */
-            NOTE_HEX(0xE3C588), /* SYN_TYPE */
-            NOTE_HEX(0x93C682), /* SYN_STRING */
-            NOTE_HEX(0xDE9F70), /* SYN_NUMBER */
-            NOTE_HEX(0x69707B), /* SYN_COMMENT */
-            NOTE_HEX(0x72B8BF), /* SYN_PREPROC */
-            NOTE_HEX(0x88B8DE), /* SYN_FUNC */
-            NOTE_HEX(0x989DA6), /* SYN_PUNCT */
+            NOTE_HEX(0xE3E6EC), NOTE_HEX(0xCB9EEB), NOTE_HEX(0xE3C588),
+            NOTE_HEX(0x93C682), NOTE_HEX(0xDE9F70), NOTE_HEX(0x69707B),
+            NOTE_HEX(0x72B8BF), NOTE_HEX(0x88B8DE), NOTE_HEX(0x989DA6),
         },
     },
     {
-        .id               = "high_contrast",
-        .label            = "High Contrast",
-        .bg               = NOTE_HEX(0x000000),
-        .gutter_bg        = NOTE_HEX(0x060608),
-        .gutter_border    = NOTE_HEX(0x686C78),
-        .gutter_fg        = NOTE_HEX(0xAAAEB8),
-        .gutter_cur_fg    = NOTE_HEX(0xFFFFFF),
-        .cur_line_bg      = NOTE_HEX(0x14141A),
-        .tab_bg           = NOTE_HEX(0x0E0E12),
-        .bar_bg           = NOTE_HEX(0x18181E),
-        .bar_border       = NOTE_HEX(0x686C78),
-        .hover_bg         = NOTE_HEX(0x343640),
-        .active_bg        = NOTE_HEX(0x22242C),
-        .input_bg         = NOTE_HEX(0x060608),
-        .input_border     = NOTE_HEX(0x9CA0AE),
-        .accent_bg        = NOTE_HEX(0x4C80B8),
-        .accent_fg        = NOTE_HEX(0xFFFFFF),
-        .text             = NOTE_HEX(0xFFFFFF),
-        .muted_text       = NOTE_HEX(0xDADEE6),
-        .caret            = NOTE_HEX(0xFFFFFF),
-        .sel_bg           = NOTE_RGBA(76, 128, 184, 132),
-        .find_match_bg    = NOTE_RGBA(240, 198, 64, 110),
-        .find_cur_bg      = NOTE_RGBA(255, 152, 48, 165),
-        .ws_glyph         = NOTE_HEX(0x525662),
-        .danger_fg        = NOTE_HEX(0xFF7070),
-        .success_fg       = NOTE_HEX(0x74E096),
-        .scroll_track     = NOTE_HEX(0x060608),
-        .scroll_thumb     = NOTE_HEX(0x686C78),
-        .scroll_thumb_hot = NOTE_HEX(0xB0B4C2),
+        .id = "high_contrast", .label = "High Contrast",
+        .bg = NOTE_HEX(0x000000), .gutter_bg = NOTE_HEX(0x060608), .gutter_border = NOTE_HEX(0x686C78),
+        .gutter_fg = NOTE_HEX(0xAAAEB8), .gutter_cur_fg = NOTE_HEX(0xFFFFFF), .cur_line_bg = NOTE_HEX(0x14141A),
+        .tab_bg = NOTE_HEX(0x0E0E12), .bar_bg = NOTE_HEX(0x18181E), .bar_border = NOTE_HEX(0x686C78),
+        .hover_bg = NOTE_HEX(0x343640), .active_bg = NOTE_HEX(0x22242C), .input_bg = NOTE_HEX(0x060608),
+        .input_border = NOTE_HEX(0x9CA0AE), .accent_bg = NOTE_HEX(0x4C80B8), .accent_fg = NOTE_HEX(0xFFFFFF),
+        .text = NOTE_HEX(0xFFFFFF), .muted_text = NOTE_HEX(0xDADEE6), .caret = NOTE_HEX(0xFFFFFF),
+        .sel_bg = NOTE_RGBA(76, 128, 184, 132), .find_match_bg = NOTE_RGBA(240, 198, 64, 110),
+        .find_cur_bg = NOTE_RGBA(255, 152, 48, 165), .ws_glyph = NOTE_HEX(0x525662),
+        .danger_fg = NOTE_HEX(0xFF7070), .success_fg = NOTE_HEX(0x74E096),
+        .scroll_track = NOTE_HEX(0x060608), .scroll_thumb = NOTE_HEX(0x686C78), .scroll_thumb_hot = NOTE_HEX(0xB0B4C2),
         .syn = {
-            NOTE_HEX(0xFFFFFF), /* SYN_PLAIN */
-            NOTE_HEX(0xE0B4FF), /* SYN_KEYWORD */
-            NOTE_HEX(0xFFE09E), /* SYN_TYPE */
-            NOTE_HEX(0xA6E896), /* SYN_STRING */
-            NOTE_HEX(0xFFB580), /* SYN_NUMBER */
-            NOTE_HEX(0x9EA4B2), /* SYN_COMMENT */
-            NOTE_HEX(0x88E2EB), /* SYN_PREPROC */
-            NOTE_HEX(0x9ED0FF), /* SYN_FUNC */
-            NOTE_HEX(0xDADEE6), /* SYN_PUNCT */
+            NOTE_HEX(0xFFFFFF), NOTE_HEX(0xE0B4FF), NOTE_HEX(0xFFE09E),
+            NOTE_HEX(0xA6E896), NOTE_HEX(0xFFB580), NOTE_HEX(0x9EA4B2),
+            NOTE_HEX(0x88E2EB), NOTE_HEX(0x9ED0FF), NOTE_HEX(0xDADEE6),
         },
     },
 };
@@ -662,7 +566,10 @@ b32 note_app_save_config(NoteApp *app) {
     }
     note_sb_write_file_prefs(&sb, app);
     note_keybinds_ini_write(app, &sb);
-    if (!app->is_secondary_instance) (void)note_bincache_save_session(app);
+    if (!app->is_secondary_instance) {
+        (void)note_bincache_save_session(app);
+        (void)note_bincache_save_history(app);
+    }
 
     if (sb.len <= 0 || sb.len + 1 >= sb.cap) {
         app->config_write_failed = 1;
@@ -853,7 +760,70 @@ void note_app_set_font_render(NoteApp *app, OS_FontRenderMode mode) {
 }
 
 /* ---- Tabs, Scratch Files & Recent Files ---- */
+i32  note_app_open_path_ex_inner(NoteApp *app, const char *path, b32 is_scratch, b32 replace_current);
+i32  note_app_open_path_inner(NoteApp *app, const char *path, b32 is_scratch);
+b32  note_app_finish_save_as_inner(NoteApp *app, i32 idx, const char *out_path);
+void note_app_close_tab_inner(NoteApp *app, i32 idx, b32 force_discard);
+#define note_app_open_path_ex note_app_open_path_ex_inner
+#define note_app_open_path note_app_open_path_inner
+#define note_app_finish_save_as note_app_finish_save_as_inner
+#define note_app_close_tab note_app_close_tab_inner
 #include "app/note_scratch.h"
+#undef note_app_open_path_ex
+#undef note_app_open_path
+#undef note_app_finish_save_as
+#undef note_app_close_tab
+
+i32 note_app_open_path_ex(NoteApp *app, const char *path, b32 is_scratch, b32 replace_current) {
+    NoteTab *prev = note_app_active_tab(app);
+    i32 prev_idx = app ? app->active_tab : IDX_NONE;
+    u64 prev_uid = prev ? prev->tab_uid : 0;
+    void *prev_hist = prev ? prev->nav_hist : 0;
+    b32 prev_empty = note_tab_is_empty_untouched_scratch(prev);
+    i64 prev_cur = prev ? prev->doc.cursor : 0;
+    i64 prev_top = prev ? prev->top_line : 0;
+    ArenaTemp sc = scratch_begin(0, 0);
+    char *prev_uri = arena_push(sc.arena, char, PATH_CAP);
+    if (prev && !prev->is_diff && !prev_empty) {
+        const char *u = (prev->is_virtual_doc && prev->virtual_uri[0]) ? prev->virtual_uri : prev->path;
+        if (u && u[0]) cstr_copy_cstr(prev_uri, PATH_CAP, u);
+    }
+
+    i32 idx = note_app_open_path_ex_inner(app, path, is_scratch, replace_current);
+    if (idx >= 0 && app && app->tabs && idx < app->tab_count) {
+        NoteTab *t = &app->tabs[idx];
+        if (idx == prev_idx && t->tab_uid != prev_uid) {
+            t->nav_hist = prev_hist;
+            if (prev_uri[0]) note_tab_hist_push(t, prev_uri, prev_cur, prev_top);
+        }
+        if (t->path[0]) note_tab_hist_push(t, t->path, t->doc.cursor, t->top_line);
+        note_doc_mode_sync(t);
+    }
+    scratch_end(sc);
+    return idx;
+}
+
+i32 note_app_open_path(NoteApp *app, const char *path, b32 is_scratch) {
+    return note_app_open_path_ex(app, path, is_scratch, 0);
+}
+
+b32 note_app_finish_save_as(NoteApp *app, i32 idx, const char *out_path) {
+    b32 ok = note_app_finish_save_as_inner(app, idx, out_path);
+    if (ok && app && app->tabs && idx >= 0 && idx < app->tab_count) {
+        NoteTab *t = &app->tabs[idx];
+        if (t->path[0]) note_tab_hist_push(t, t->path, t->doc.cursor, t->top_line);
+        note_doc_mode_sync(t);
+    }
+    return ok;
+}
+
+void note_app_close_tab(NoteApp *app, i32 idx, b32 force_discard) {
+    if (!app || !app->tabs || idx < 0 || idx >= app->tab_count) return;
+    NoteTab *t = &app->tabs[idx];
+    b32 will_close = (t->is_diff || t->is_scratch || !t->doc.dirty || force_discard) ? 1 : 0;
+    if (will_close) note_tab_hist_free(t);
+    note_app_close_tab_inner(app, idx, force_discard);
+}
 /* ---- App Lifecycle ---- */
 void note_app_init_opts(NoteApp *app, b32 secondary_instance, b32 no_config) {
     if (!app) return;
@@ -924,6 +894,15 @@ void note_app_init_opts(NoteApp *app, b32 secondary_instance, b32 no_config) {
                 note_app_restore_session_list(app, &sess);
                 (void)note_bincache_save_session(app);
             }
+            (void)note_bincache_load_history(app);
+            for (i32 i = 0; i < app->tab_count; ++i) {
+                NoteTab *rt = &app->tabs[i];
+                if (!rt->nav_hist && !rt->is_diff && rt->path[0] &&
+                    (!rt->is_scratch || rt->scratch_has_file)) {
+                    note_tab_hist_push(rt, rt->path, rt->doc.cursor, rt->top_line);
+                }
+                note_doc_mode_sync(rt);
+            }
         }
         scratch_end(scratch);
     }
@@ -946,6 +925,8 @@ void note_app_shutdown(NoteApp *app) {
     if (app->config_save_state != CFG_SAVE_CLEAN) {
         note_app_save_config(app);
         app->config_save_state = CFG_SAVE_CLEAN;
+    } else if (!app->no_config && !app->is_secondary_instance) {
+        (void)note_bincache_save_history(app);
     }
     os_instance_release(&app->instance_lock);
     if (app->img_scale_cache) {
@@ -959,10 +940,13 @@ void note_app_shutdown(NoteApp *app) {
     note_keybinds_free(app);
     note_kbd_assign_free(app);
     note_theme_studio_free(app);
+    note_addr_bar_free(app);
+    note_plumber_free(app);
     note_macro_free(app);
     note_data_layer_free(app);
     if (app->tabs) {
         for (i32 i = 0; i < app->tab_count; ++i) {
+            note_tab_hist_free(&app->tabs[i]);
             note_tab_free_diff_view(&app->tabs[i]);
             note_tab_free_diff_snaps(&app->tabs[i]);
             note_tab_free_table_state(&app->tabs[i]);

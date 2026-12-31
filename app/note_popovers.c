@@ -6,6 +6,7 @@
 #include "app/note_ui.h"
 #include "app/note_jobs.h"
 #include "app/note_preview.h"
+#include "app/note_modes.h"
 #define NOTE_COMMANDS_IMPL
 #include "app/note_commands.h"
 
@@ -752,6 +753,9 @@ b32 note_handle_popover_keys(NoteApp *app, const OS_Input *inp, f64 now_sec, b32
     if (app && app->popover == POP_THEME_STUDIO) {
         return note_theme_studio_handle_keys(app, inp, out_redraw);
     }
+    if (app && app->popover == POP_MODE) {
+        return note_mode_pop_handle_keys(app, inp, out_redraw);
+    }
     return note_handle_popover_keys_inner(app, inp, now_sec, out_redraw);
 }
 
@@ -832,6 +836,8 @@ static Rect note_calc_popover_rect(const NoteApp *app, const ChromeAnchors *ca,
             return note_compare_calc_rect(app, win_w, win_h, z);
         case POP_THEME_STUDIO:
             return note_theme_studio_calc_rect(win_w, win_h, z);
+        case POP_MODE:
+            return note_mode_pop_calc_rect(app, ca, win_w, win_h, z);
         default:
             return rect_make(0, 0, 0, 0);
     }
@@ -932,6 +938,7 @@ static void note_draw_popovers_body(NoteUi *ui, ChromeAnchors *ca) {
     else if (app->popover == POP_KEYBINDS) note_draw_keybinds_popover(ui, &puf, ca, pop_rect, pop_allow_click);
     else if (app->popover == POP_COMPARE) note_draw_compare_popover(ui, &puf, pop_rect, pop_allow_click);
     else if (app->popover == POP_THEME_STUDIO) note_draw_theme_studio_popover(ui, &puf, pop_rect, pop_allow_click);
+    else if (app->popover == POP_MODE) note_mode_pop_draw(ui, &puf, pop_rect, pop_allow_click);
     note_surface_end(c);
     note_pop_fast_paint_capture(app, inp, c, pop_rect, ca->hit_tooltip);
 

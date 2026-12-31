@@ -221,6 +221,33 @@ static b32 note_cmd_exec_w4(NoteApp *app, NoteTab *tab, i32 target_tab, NoteCmdI
         case CMD_TOGGLE_WORD_COUNT:
             note_gdocs_toggle_word_count(app);
             return 1;
+        case CMD_NAV_BACK:
+            if (!tab || tab->is_diff) return 0;
+            return note_tab_hist_go(app, tab, -1);
+        case CMD_NAV_FORWARD:
+            if (!tab || tab->is_diff) return 0;
+            return note_tab_hist_go(app, tab, 1);
+        case CMD_FOCUS_ADDRESS:
+            note_app_close_popover(app, 0);
+            app->focus = FOCUS_ADDRESS;
+            app->fast_paint.valid = 0;
+            return 1;
+        case CMD_OPEN_HELP_DOCS:
+            return note_help_open_uri(app, STR("help://index"), 0);
+        case CMD_TOGGLE_HTML_WYSIWYG:
+            note_html_wysiwyg_toggle(app);
+            return 1;
+        case CMD_PIPE_COMMAND:
+            if (!tab || tab->is_diff) return 0;
+            note_app_close_popover(app, 0);
+            app->focus = FOCUS_ADDRESS;
+            app->fast_paint.valid = 0;
+            note_app_set_status(app, "Type |<command> in the Address Bar and press Enter to pipe");
+            return 1;
+        case CMD_OPEN_MODE_PICKER:
+            if (!tab || tab->is_diff) return 0;
+            note_app_toggle_popover(app, POP_MODE);
+            return 1;
         default:
             if (id >= CMD_TBL_COL_FMT_AUTO && id <= CMD_TBL_COL_DROP_EMPTY) {
                 return note_cmd_exec_w5_tbl_col(app, tab, id, now_sec);
@@ -243,6 +270,8 @@ static Str note_cmd_badge_w4(const NoteApp *app, const NoteTab *tab, NoteCmdId i
             return (tab && !tab->is_diff && tab->hex_mode) ? STR("ON") : STR("OFF");
         case CMD_TOGGLE_JSON_TREE:
             return (tab && !tab->is_diff && tab->view_id == VIEW_JSON_TREE) ? STR("ON") : STR("OFF");
+        case CMD_TOGGLE_HTML_WYSIWYG:
+            return (tab && !tab->is_diff && tab->view_id == VIEW_HTML_WYSIWYG) ? STR("ON") : STR("OFF");
         case CMD_MACRO_RECORD:
             return app->macro_recording ? STR("REC") : STR("OFF");
         case CMD_SPLIT_TOGGLE:

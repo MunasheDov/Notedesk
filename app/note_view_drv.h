@@ -161,6 +161,31 @@ static void nvd_json_tree_on_enter(NoteApp *app, NoteTab *tab) {
     tab->md_wysiwyg = 0;
 }
 
+static b32 nvd_html_wy_can_display(const NoteTab *tab) {
+    return (tab && !tab->is_diff && !tab->doc.is_binary &&
+            (tab->lang == SYN_LANG_HTML || tab->codec_id == CODEC_ID_HTML)) ? 1 : 0;
+}
+
+static void nvd_html_wy_on_enter(NoteApp *app, NoteTab *tab) {
+    (void)app;
+    if (!tab) return;
+    tab->hex_mode = 0;
+    tab->word_mode = 0;
+    tab->md_wysiwyg = 0;
+}
+
+static b32 nvd_sqlite_can_display(const NoteTab *tab) {
+    return (tab && !tab->is_diff) ? 1 : 0;
+}
+
+static void nvd_sqlite_on_enter(NoteApp *app, NoteTab *tab) {
+    (void)app;
+    if (!tab) return;
+    tab->hex_mode = 0;
+    tab->word_mode = 0;
+    tab->md_wysiwyg = 0;
+}
+
 /* ---- Static View Driver Table ---- */
 
 static const NoteViewDriver kNoteViewDrivers[VIEW_COUNT] = {
@@ -230,6 +255,25 @@ static const NoteViewDriver kNoteViewDrivers[VIEW_COUNT] = {
         .on_enter    = nvd_json_tree_on_enter,
         .on_leave    = 0,
     },
+    [VIEW_HTML_WYSIWYG] = {
+        .id          = VIEW_HTML_WYSIWYG,
+        .slug        = "html_wysiwyg",
+        .label       = "HTML WYSIWYG",
+        .flags       = VIEW_F_IS_DOCUMENT | VIEW_F_ALLOWS_FIND | VIEW_F_ALLOWS_OUTLINE |
+                       VIEW_F_PERSIST_PREF,
+        .can_display = nvd_html_wy_can_display,
+        .on_enter    = nvd_html_wy_on_enter,
+        .on_leave    = 0,
+    },
+    [VIEW_SQLITE] = {
+        .id          = VIEW_SQLITE,
+        .slug        = "sqlite",
+        .label       = "SQLite Database",
+        .flags       = VIEW_F_READ_ONLY | VIEW_F_HIDE_SYNTAX_PILLS,
+        .can_display = nvd_sqlite_can_display,
+        .on_enter    = nvd_sqlite_on_enter,
+        .on_leave    = 0,
+    },
 };
 
 /* ---- Inline Registry Query Helpers ---- */
@@ -272,6 +316,12 @@ static inline NoteViewId note_tab_derive_view_id(const NoteTab *tab) {
         tab->lang == SYN_LANG_JSON) {
         return VIEW_JSON_TREE;
     }
+    if (tab->view_id == VIEW_HTML_WYSIWYG && nvd_html_wy_can_display(tab)) {
+        return VIEW_HTML_WYSIWYG;
+    }
+    if (tab->view_id == VIEW_SQLITE && !tab->is_diff) {
+        return VIEW_SQLITE;
+    }
     return VIEW_RAW;
 }
 
@@ -306,6 +356,8 @@ static const char *nvd_reject_reason(const NoteTab *tab, NoteViewId next_id) {
     }
     if (next_id == VIEW_WORD) return "Word Processing mode unavailable for binary or diff tab";
     if (next_id == VIEW_JSON_TREE) return "JSON Tree view requires a non-binary JSON file";
+    if (next_id == VIEW_HTML_WYSIWYG) return "HTML WYSIWYG requires an HTML file";
+    if (next_id == VIEW_SQLITE) return "SQLite view requires a non-diff tab";
     if (next_id == VIEW_DIFF) return "Diff view requires an active comparison tab";
     return "View mode unavailable for current tab";
 }

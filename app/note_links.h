@@ -149,6 +149,7 @@ static b32 nlk_classify_bare_token(NoteApp *app, f64 now_sec, Str line,
     if (tok.len <= 0 || nlk_is_dangerous_scheme(tok)) return 0;
     if (nlk_is_web_url(tok)) return nlk_set_span(out, tok_s, tok_e, tok, NLK_KIND_WEB, 0);
     if (nlk_is_file_uri(tok)) return nlk_set_span(out, tok_s, tok_e, tok, NLK_KIND_FILE, 0);
+    if (nlk_is_help_uri(tok)) return nlk_set_span(out, tok_s, tok_e, tok, NLK_KIND_HELP, 0);
     if (nlk_is_safe_os_uri(tok)) return nlk_set_span(out, tok_s, tok_e, tok, NLK_KIND_URI, 0);
     if (nlk_is_anchor_target(tok)) return nlk_set_span(out, tok_s, tok_e, tok, NLK_KIND_ANCHOR, 0);
 
@@ -197,7 +198,11 @@ static b32 nlk_classify_bare_token(NoteApp *app, f64 now_sec, Str line,
             accepted = (dot > 0) ? 1 : 0;
         }
     }
-    return accepted ? nlk_set_span(out, tok_s, tok_e, tok, NLK_KIND_FILE, 0) : 0;
+    if (accepted) return nlk_set_span(out, tok_s, tok_e, tok, NLK_KIND_FILE, 0);
+    if (app && note_plumber_route(app, 0, tok, 0, 0, 0)) {
+        return nlk_set_span(out, tok_s, tok_e, tok, NLK_KIND_PLUMB, 0);
+    }
+    return 0;
 }
 
 static b32 note_links_find_at_col(NoteApp *app, f64 now_sec, Str line, i32 byte_col, NoteLinkSpan *out) {
@@ -526,16 +531,6 @@ static Str nlk_basename(Str path) {
     return (sep != IDX_NONE && sep + 1 < path.len) ? str_slice(path, sep + 1, path.len) : path;
 }
 
-static void nlk_sb_trunc(StrBuf *sb, Str s, isize max_len) {
-    if (s.len > max_len) {
-        isize cut = max_len;
-        while (cut > 0 && (s.data[cut] & UTF8_CONT_MASK) == UTF8_CONT_TAG) cut--;
-        sb_fmt(sb, "%.*s...", (i32)cut, s.cdata);
-    } else {
-        sb_str(sb, s);
-    }
-}
-
 static b32 nlk_query_app_cached(NoteApp *app, NoteLinkKind kind, Str raw_target,
                                 const char *resolved, char *out_name, isize cap) {
     if (!out_name || cap <= 1) return 0;
@@ -604,8 +599,10 @@ static b32 note_links_format_tooltip(NoteApp *app, const NoteTab *tab, Str raw_t
     if (!out || cap <= 1) return 0;
     out[0] = 0;
     Str s = nlk_strip_angle_trim(raw_target);
+    if (app && s.len > 0 && note_plumber_route(app, (NoteTab *)tab, s, out, cap, 0)) return out[0] != 0;
     NoteLinkKind kind = nlk_classify_target(s);
     if (kind == NLK_KIND_NONE) return 0;
+    if (kind == NLK_KIND_HELP) return nlk_format_help_tooltip(s, out, cap);
 
     if (kind == NLK_KIND_WEB) {
         StrBuf sb = sb_from_buf(out, cap);
@@ -750,9 +747,11 @@ static b32 note_links_open_target(NoteApp *app, NoteTab *tab, Str raw_target) {
         note_app_set_status(app, "Blocked unsafe link scheme");
         return 0;
     }
+    if (note_plumber_route(app, tab, s, 0, 0, 1)) return 1;
 
     NoteLinkKind kind = nlk_classify_target(s);
     if (kind == NLK_KIND_NONE) return 0;
+    if (kind == NLK_KIND_HELP) return note_help_open_uri(app, s, 0);
 
     ArenaTemp scratch = scratch_begin(0, 0);
     if (kind == NLK_KIND_WEB) {

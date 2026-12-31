@@ -112,8 +112,8 @@ static const NoteCmdDef kNoteCommands[] = {
       OS_KEY_V, OS_MOD_CTRL, CMD_F_PALETTE | CMD_F_CTX_EDITOR | CMD_F_NEEDS_TAB },
     { CMD_SELECT_ALL, "Edit", "Select All", "Ctrl+A",
       OS_KEY_A, OS_MOD_CTRL, CMD_F_PALETTE | CMD_F_CTX_EDITOR | CMD_F_NEEDS_TAB | CMD_F_CTX_DIV_AFTER },
-    { CMD_SELECT_LINE, "Edit", "Select Line", "Ctrl+L",
-      OS_KEY_L, OS_MOD_CTRL, CMD_F_PALETTE | CMD_F_NEEDS_TAB },
+    { CMD_SELECT_LINE, "Edit", "Select Line", "Ctrl+Shift+L",
+      OS_KEY_L, OS_MOD_CTRL | OS_MOD_SHIFT, CMD_F_PALETTE | CMD_F_NEEDS_TAB },
     { CMD_DUPLICATE_LINE, "Edit", "Duplicate Line", "Ctrl+D",
       OS_KEY_D, OS_MOD_CTRL, CMD_F_PALETTE | CMD_F_HELP | CMD_F_NEEDS_TAB },
     { CMD_DELETE_LINE, "Edit", "Delete Line", "Ctrl+Shift+K",
@@ -322,6 +322,15 @@ static const NoteCmdDef kNoteCommands[] = {
     { CMD_EXPORT_DOCX, "File", "Export as Word (.docx)\xE2\x80\xA6", "", OS_KEY_NONE, 0, CMD_F_PALETTE | CMD_F_NEEDS_TAB },
     { CMD_EXPORT_ODT, "File", "Export as OpenDocument (.odt)\xE2\x80\xA6", "", OS_KEY_NONE, 0, CMD_F_PALETTE | CMD_F_NEEDS_TAB },
     { CMD_TOGGLE_JSON_TREE, "View", "Toggle JSON Tree View", "Ctrl+Alt+J", OS_KEY_J, OS_MOD_CTRL | OS_MOD_ALT, CMD_F_GLOBAL | CMD_F_PALETTE | CMD_F_NEEDS_TAB },
+
+    /* Wave 11: Navigation, Modes, Built-In Help, HTML WYSIWYG & Plan 9 Pipe */
+    { CMD_NAV_BACK, "Navigation", "Navigate Back", "Alt+Left", OS_KEY_LEFT, OS_MOD_ALT, CMD_F_GLOBAL | CMD_F_PALETTE | CMD_F_NEEDS_TAB },
+    { CMD_NAV_FORWARD, "Navigation", "Navigate Forward", "Alt+Right", OS_KEY_RIGHT, OS_MOD_ALT, CMD_F_GLOBAL | CMD_F_PALETTE | CMD_F_NEEDS_TAB },
+    { CMD_FOCUS_ADDRESS, "Navigation", "Focus Address Bar", "Ctrl+L", OS_KEY_L, OS_MOD_CTRL, CMD_F_GLOBAL | CMD_F_PALETTE },
+    { CMD_OPEN_HELP_DOCS, "Help", "Documentation (help://)\xE2\x80\xA6", "Shift+F1", OS_KEY_F1, OS_MOD_SHIFT, CMD_F_GLOBAL | CMD_F_PALETTE | CMD_F_HELP },
+    { CMD_TOGGLE_HTML_WYSIWYG, "View", "Toggle HTML WYSIWYG", "", OS_KEY_NONE, 0, CMD_F_PALETTE | CMD_F_NEEDS_TAB },
+    { CMD_PIPE_COMMAND, "Tools", "Pipe Selection\xE2\x80\xA6", "", OS_KEY_NONE, 0, CMD_F_PALETTE | CMD_F_TOOLS | CMD_F_NEEDS_TAB },
+    { CMD_OPEN_MODE_PICKER, "View", "Select Document Mode\xE2\x80\xA6", "", OS_KEY_NONE, 0, CMD_F_PALETTE | CMD_F_NEEDS_TAB },
 };
 
 const NoteCmdDef *note_commands_table(isize *out_count) {
@@ -402,6 +411,8 @@ NoteCmdId note_cmd_match_key_app(const NoteApp *app, OS_Key key, u32 mods, NoteF
         !note_cmd_has_override(app, CMD_FONT_SIZE_INC)) {
         return CMD_FONT_SIZE_INC;
     }
+    if (key == OS_KEY_BACK_NAV && m == 0 && !note_cmd_has_override(app, CMD_NAV_BACK)) return CMD_NAV_BACK;
+    if (key == OS_KEY_FWD_NAV && m == 0 && !note_cmd_has_override(app, CMD_NAV_FORWARD)) return CMD_NAV_FORWARD;
     return CMD_NONE;
 }
 
@@ -643,7 +654,8 @@ static b32 note_cmd_is_popover_cmd(NoteCmdId id) {
     return id == CMD_OPEN_PALETTE || id == CMD_OPEN_HELP || id == CMD_OPEN_CHANGELOG ||
            id == CMD_OPEN_SETTINGS || id == CMD_OPEN_THEME_STUDIO || id == CMD_OPEN_KEYBINDS ||
            id == CMD_OPEN_TOOLS || id == CMD_OPEN_RECENT ||
-           id == CMD_OPEN_LANG || id == CMD_OPEN_INDENT || id == CMD_OPEN_UPDATER;
+           id == CMD_OPEN_LANG || id == CMD_OPEN_INDENT || id == CMD_OPEN_UPDATER ||
+           id == CMD_OPEN_MODE_PICKER;
 }
 
 b32 note_cmd_exec(NoteApp *app, NoteCmdId id, f64 now_sec) {

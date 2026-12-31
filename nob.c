@@ -207,6 +207,7 @@ static b32 run_codegen(i32 jobs) {
         { "tools/gen_tweaks.c",     "build/tools/gen_tweaks" HOST_EXE,     0,       "app/tweaks.def",     "gen/tweaks.h" },
         { "tools/gen_settings.c",   "build/tools/gen_settings" HOST_EXE,   0,       "app/settings.def",   "gen/settings_meta.h" },
         { "tools/gen_changelog.c",  "build/tools/gen_changelog" HOST_EXE,  0,       "CHANGELOG.md",       "gen/changelog_data.h" },
+        { "tools/gen_help.c",       "build/tools/gen_help" HOST_EXE,       0,       "docs/help/index.md", "gen/help_docs.h" },
         { "tools/gen_icon.c",       "build/tools/gen_icon" HOST_EXE,       ICON_LM, 0,                    0 },
     };
 
@@ -230,7 +231,9 @@ static b32 run_codegen(i32 jobs) {
     for (isize i = 0; i < countof(kGens); ++i) {
         if (kGens[i].in_file && kGens[i].out_file) {
             const char *rdeps[] = { kGens[i].in_file, kGens[i].bin };
-            if (!nob_needs_rebuild(kGens[i].out_file, rdeps, countof(rdeps))) continue;
+            static const char *const kHDeps[] = { "docs/help/modes.md", "docs/help/formats.md", "docs/help/plugins.md", "docs/help/plan9.md", "app/settings.def", "app/note_commands.h" };
+            b32 dirty = nob_needs_rebuild(kGens[i].out_file, rdeps, countof(rdeps)) || (cstr_eq(kGens[i].out_file, "gen/help_docs.h") && nob_needs_rebuild(kGens[i].out_file, kHDeps, countof(kHDeps)));
+            if (!dirty) continue;
             char *args[2] = { (char *)kGens[i].in_file, (char *)kGens[i].out_file };
             if (!run_bin_args(kGens[i].bin, args, 2, 0)) return 0;
         } else {
