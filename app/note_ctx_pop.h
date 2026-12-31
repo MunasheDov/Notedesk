@@ -1,0 +1,553 @@
+#pragma once
+
+/*
+ * app/note_ctx_pop.h — Context Menus (Editor & Tab), Indent Menu, Shortcut Help Sheet,
+ * and Full Popover Keyboard Navigation (Pure C11, zero libc, zero OS headers).
+ * Included by app/note_popovers.c. All context/help items derive from kNoteCommands[].
+ */
+
+enum {
+    IND_OPT_SPACES    = 0,
+    IND_OPT_TABS      = 1,
+    IND_OPT_W2        = 2,
+    IND_OPT_W4        = 3,
+    IND_OPT_W8        = 4,
+    IND_OPT_COUNT     = 5,
+    IND_OPT_DIV_AFTER = 1,
+    IND_W_2           = 2,
+    IND_W_4           = 4,
+    IND_W_8           = 8,
+    IND_WIDTH_COUNT   = 3,
+
+    CPOP_DIV_H        = 5,
+    CPOP_DIV_PAD      = 2,
+    CPOP_MIN_W        = 170,
+    CPOP_IND_MIN_W    = 150,
+    CPOP_CHECK_MIN    = 8,
+    CPOP_KEY_GAP_MIN  = 16,
+
+    HPOP_MIN_W        = 360,
+    HPOP_MIN_H        = 200,
+    HPOP_PAD_MIN      = 10,
+    HPOP_HDR_MIN      = 20,
+    HPOP_CLOSE_MIN    = 18,
+    HPOP_SEC_H_MIN    = 16,
+    HPOP_ROW_H_MIN    = 15,
+    HPOP_GAP_MIN      = 6,
+    HPOP_COL_GAP_MIN  = 14,
+    HPOP_SEC_GAP_MIN  = 6,
+};
+
+static const f32 CPOP_W_DP        = 216.0f;
+static const f32 CPOP_IND_W_DP    = 188.0f;
+static const f32 CPOP_CHECK_DP    = 10.0f;
+static const f32 CPOP_KEY_GAP_DP  = 22.0f;
+
+static const f32 HPOP_W_DP        = 548.0f;
+static const f32 HPOP_PAD_DP      = 14.0f;
+static const f32 HPOP_HDR_DP      = 24.0f;
+static const f32 HPOP_CLOSE_DP    = 22.0f;
+static const f32 HPOP_SEC_H_DP    = 20.0f;
+static const f32 HPOP_ROW_H_DP    = 19.0f;
+static const f32 HPOP_GAP_DP      = 8.0f;
+static const f32 HPOP_COL_GAP_DP  = 20.0f;
+static const f32 HPOP_SEC_GAP_DP  = 10.0f;
+
+static const char *const kIndentLabels[IND_OPT_COUNT] = {
+    "Indent with Spaces",
+    "Indent with Tabs",
+    "Width: 2",
+    "Width: 4",
+    "Width: 8",
+};
+
+/* ---- Context Menu Actions & Rendering (Unified Command Table) ---- */
+
+static u32 note_ctx_flag(const NoteApp *app) {
+    if (!app) return 0;
+    if (app->ctx_kind == CTX_EDITOR) return CMD_F_CTX_EDITOR;
+    if (app->ctx_kind == CTX_TAB) return CMD_F_CTX_TAB;
+    return 0;
+}
+
+static i32 note_ctx_item_count(const NoteApp *app) {
+    u32 flag = note_ctx_flag(app);
+    return flag ? note_cmd_count_flag(flag) : 0;
+}
+
+static void note_exec_context_action(NoteApp *app, i32 idx, f64 now_sec) {
+    u32 flag = note_ctx_flag(app);
+    if (!flag) return;
+    const NoteCmdDef *cmd = note_cmd_nth_flag(flag, idx);
+    if (cmd) (void)note_cmd_exec(app, cmd->id, now_sec);
+}
+
+static Rect note_ctx_calc_rect(const NoteApp *app, i32 win_w, i32 win_h, f32 z) {
+    u32 flag = note_ctx_flag(app);
+    i32 count = flag ? note_cmd_count_flag(flag) : 0;
+    if (count <= 0) return rect_make(0, 0, 0, 0);
+
+    isize cmd_count = 0;
+    const NoteCmdDef *table = note_commands_table(&cmd_count);
+    i32 f12 = ui_font_px(z, app->tw.font_ui_sm);
+    i32 pad = ui_sc(z, POP_PAD_DP, POP_PAD_MIN);
+    i32 row_h = ui_sc(z, POP_ROW_H_DP, POP_ROW_MIN_SZ);
+    i32 text_pad = ui_sc(z, UI_MENU_TEXT_PAD, UI_MENU_TEXT_PAD_MIN);
+    i32 key_gap = ui_sc(z, CPOP_KEY_GAP_DP, CPOP_KEY_GAP_MIN);
+
+    i32 widest = 0;
+    i32 divs = 0;
+    i32 seen = 0;
+    for (isize i = 0; i < cmd_count; ++i) {
+        const NoteCmdDef *cmd = &table[i];
+        if ((cmd->flags & flag) == 0) continue;
+        i32 lw = os_text_width(OS_FONT_BOLD, f12, str_from_cstr(cmd->label));
+        i32 kw = cmd->shortcut[0]
+                     ? os_text_width(OS_FONT_REGULAR, f12, str_from_cstr(cmd->shortcut))
+                     : 0;
+        i32 row_w = lw + (kw > 0 ? (key_gap + kw) : 0);
+        if (row_w > widest) widest = row_w;
+        seen++;
+        if ((cmd->flags & CMD_F_CTX_DIV_AFTER) != 0 && seen < count) divs++;
+    }
+    i32 need_w = widest + text_pad * 2 + pad * 2;
+    i32 avail_w = win_w - POP_EDGE_PAD;
+    i32 pw = i32_min(i32_max(ui_sc(z, CPOP_W_DP, CPOP_MIN_W), need_w), i32_max(CPOP_MIN_W, avail_w));
+    i32 ph = count * row_h + divs * CPOP_DIV_H + pad * 2;
+    return rect_clamp_in(rect_make(app->ctx_x, app->ctx_y, pw, ph),
+                         rect_make(0, 0, win_w, win_h), POP_CLAMP_MARGIN);
+}
+
+static void note_draw_context_popover(NoteUi *ui, UiFrame *puf, Rect pop_rect, b32 pop_allow_click) {
+    NoteApp *app = ui->app;
+    SwCanvas *c = ui->f.c;
+    const ThemePalette *th = ui->th;
+    u32 flag = note_ctx_flag(app);
+    i32 count = flag ? note_cmd_count_flag(flag) : 0;
+    if (count <= 0) return;
+
+    isize cmd_count = 0;
+    const NoteCmdDef *table = note_commands_table(&cmd_count);
+    f32 z = ui->f.scale;
+    i32 f12 = ui_font_px(z, app->tw.font_ui_sm);
+    i32 pad = ui_sc(z, POP_PAD_DP, POP_PAD_MIN);
+    i32 row_h = ui_sc(z, POP_ROW_H_DP, POP_ROW_MIN_SZ);
+    Rect inner = rect_pad(pop_rect, pad);
+
+    canvas_push_clip(c, inner);
+    i32 row_idx = 0;
+    for (isize i = 0; i < cmd_count; ++i) {
+        const NoteCmdDef *cmd = &table[i];
+        if ((cmd->flags & flag) == 0) continue;
+        Rect rr = rect_cut_top(&inner, row_h);
+        if (rr.h <= 0) break;
+        b32 is_kbd = (row_idx == app->pop_kbd_idx);
+        if (ui_list_row(puf, rr, str_from_cstr(cmd->label), str_from_cstr(cmd->shortcut),
+                        f12, is_kbd, pop_allow_click).clicked) {
+            (void)note_cmd_exec(app, cmd->id, ui->now_sec);
+            *ui->f.needs_redraw = 1;
+            break;
+        }
+        row_idx++;
+        if ((cmd->flags & CMD_F_CTX_DIV_AFTER) != 0 && row_idx < count) {
+            Rect div_r = rect_cut_top(&inner, CPOP_DIV_H);
+            draw_rect_fill(c, rect_make(div_r.x + CPOP_DIV_PAD, div_r.y + CPOP_DIV_PAD,
+                                        i32_max(0, div_r.w - CPOP_DIV_PAD * 2), 1), th->bar_border);
+        }
+    }
+    canvas_pop_clip(c);
+}
+
+/* ---- Indent Menu Popover ---- */
+
+static void note_exec_indent_action(NoteApp *app, i32 idx, f64 now_sec) {
+    if (!app || idx < 0 || idx >= IND_OPT_COUNT) return;
+    NoteTab *tab = note_app_active_tab(app);
+    static const i32 kIndWidths[IND_WIDTH_COUNT] = { IND_W_2, IND_W_4, IND_W_8 };
+
+    if (idx == IND_OPT_SPACES) {
+        app->use_spaces = 1;
+        if (tab) tab->tab_use_spaces = 1;
+        note_app_set_status(app, "Indentation: Spaces");
+    } else if (idx == IND_OPT_TABS) {
+        app->use_spaces = 0;
+        if (tab) tab->tab_use_spaces = 0;
+        note_app_set_status(app, "Indentation: Tabs");
+    } else {
+        i32 w = kIndWidths[idx - IND_OPT_W2];
+        app->tab_width = w;
+        if (tab) tab->tab_indent_width = w;
+        note_app_set_status_fmt(app, "Tab width: %d", w);
+    }
+    note_app_mark_config_dirty(app, 1, now_sec);
+    note_app_close_popover(app, 0);
+}
+
+static Rect note_indent_calc_rect(const NoteApp *app, const ChromeAnchors *ca,
+                                  i32 win_w, i32 win_h, f32 z) {
+    i32 f12 = ui_font_px(z, app->tw.font_ui_sm);
+    i32 pad = ui_sc(z, POP_PAD_DP, POP_PAD_MIN);
+    i32 row_h = ui_sc(z, POP_ROW_H_DP, POP_ROW_MIN_SZ);
+    i32 avail_w = win_w - POP_EDGE_PAD;
+    i32 pw = note_pop_menu_width(kIndentLabels, IND_OPT_COUNT, f12, pad, z,
+                                 ui_sc(z, CPOP_IND_W_DP, CPOP_IND_MIN_W),
+                                 avail_w, CPOP_IND_MIN_W);
+    i32 ph = IND_OPT_COUNT * row_h + CPOP_DIV_H + pad * 2;
+    return note_pop_anchor_above(ca->indent_btn, pw, ph, win_w, win_h, ca->status_h);
+}
+
+static void note_draw_indent_popover(NoteUi *ui, UiFrame *puf, Rect pop_rect, b32 pop_allow_click) {
+    NoteApp *app = ui->app;
+    SwCanvas *c = ui->f.c;
+    const ThemePalette *th = ui->th;
+    NoteTab *tab = note_app_active_tab(app);
+    b32 eff_sp = note_tab_effective_use_spaces(app, tab);
+    i32 eff_tw = note_tab_effective_tab_width(app, tab);
+
+    f32 z = ui->f.scale;
+    i32 f12 = ui_font_px(z, app->tw.font_ui_sm);
+    i32 pad = ui_sc(z, POP_PAD_DP, POP_PAD_MIN);
+    i32 row_h = ui_sc(z, POP_ROW_H_DP, POP_ROW_MIN_SZ);
+    i32 chk_sz = ui_sc(z, CPOP_CHECK_DP, CPOP_CHECK_MIN);
+    i32 text_pad = ui_sc(z, UI_MENU_TEXT_PAD, UI_MENU_TEXT_PAD_MIN);
+    Rect inner = rect_pad(pop_rect, pad);
+
+    canvas_push_clip(c, inner);
+    for (i32 i = 0; i < IND_OPT_COUNT; ++i) {
+        Rect rr = rect_cut_top(&inner, row_h);
+        if (rr.h <= 0) break;
+        b32 is_cur = (i == IND_OPT_SPACES) ? eff_sp
+                   : (i == IND_OPT_TABS)   ? !eff_sp
+                   : (i == IND_OPT_W2)     ? (eff_tw == IND_W_2)
+                   : (i == IND_OPT_W4)     ? (eff_tw == IND_W_4)
+                                           : (eff_tw == IND_W_8);
+        b32 is_sel = (app->pop_kbd_idx >= 0) ? (i == app->pop_kbd_idx) : is_cur;
+        UiBtnResult rres = ui_list_row(puf, rr, str_from_cstr(kIndentLabels[i]), STR_EMPTY,
+                                       f12, is_sel, pop_allow_click);
+        if (is_cur) {
+            Rect ck_r = rect_make(rr.x + rr.w - text_pad - chk_sz,
+                                  rr.y + (rr.h - chk_sz) / 2, chk_sz, chk_sz);
+            Color ck_col = (is_sel && !rres.hovered) ? th->accent_fg : th->text;
+            draw_icon_aa(c, ck_r, DRAW_ICON_CHECK, ck_col);
+        }
+        if (rres.clicked) {
+            note_exec_indent_action(app, i, ui->now_sec);
+            *ui->f.needs_redraw = 1;
+            break;
+        }
+        if (i == IND_OPT_DIV_AFTER) {
+            Rect div_r = rect_cut_top(&inner, CPOP_DIV_H);
+            draw_rect_fill(c, rect_make(div_r.x + CPOP_DIV_PAD, div_r.y + CPOP_DIV_PAD,
+                                        i32_max(0, div_r.w - CPOP_DIV_PAD * 2), 1), th->bar_border);
+        }
+    }
+    canvas_pop_clip(c);
+}
+
+/* ---- Keyboard Shortcuts Help Sheet Modal (F1, Unified Command Table) ---- */
+
+static b32 note_help_matches_cat(const NoteCmdDef *cmd, const char *cat_a, const char *cat_b) {
+    if ((cmd->flags & CMD_F_HELP) == 0) return 0;
+    if (cat_a && cstr_eq(cmd->category, cat_a)) return 1;
+    if (cat_b && cstr_eq(cmd->category, cat_b)) return 1;
+    return 0;
+}
+
+static i32 note_help_count_cat(const char *cat_a, const char *cat_b) {
+    isize cmd_count = 0;
+    const NoteCmdDef *table = note_commands_table(&cmd_count);
+    i32 n = 0;
+    for (isize i = 0; i < cmd_count; ++i) {
+        if (note_help_matches_cat(&table[i], cat_a, cat_b)) n++;
+    }
+    return n;
+}
+
+static Rect note_help_calc_rect(i32 win_w, i32 win_h, f32 z) {
+    i32 pad = ui_sc(z, HPOP_PAD_DP, HPOP_PAD_MIN);
+    i32 hdr_h = ui_sc(z, HPOP_HDR_DP, HPOP_HDR_MIN);
+    i32 gap = ui_sc(z, HPOP_GAP_DP, HPOP_GAP_MIN);
+    i32 sec_h = ui_sc(z, HPOP_SEC_H_DP, HPOP_SEC_H_MIN);
+    i32 row_h = ui_sc(z, HPOP_ROW_H_DP, HPOP_ROW_H_MIN);
+    i32 sec_gap = ui_sc(z, HPOP_SEC_GAP_DP, HPOP_SEC_GAP_MIN);
+    i32 left_rows = note_help_count_cat("File", 0) + note_help_count_cat("Edit", 0);
+    i32 right_rows = note_help_count_cat("Search", 0) + note_help_count_cat("View", "Markdown");
+    i32 col_rows = i32_max(1, i32_max(left_rows, right_rows));
+    i32 avail_w = win_w - POP_EDGE_PAD;
+    i32 pw = note_pop_fit_dim(z, HPOP_W_DP, HPOP_MIN_W, avail_w);
+    i32 want_h = pad * 2 + hdr_h + 1 + gap + sec_h * 2 + row_h * col_rows + sec_gap;
+    i32 ph = i32_min(want_h, i32_max(HPOP_MIN_H, win_h - POP_EDGE_PAD));
+    return rect_clamp_in(rect_make((win_w - pw) / 2, (win_h - ph) / 2, pw, ph),
+                         rect_make(0, 0, win_w, win_h), POP_CLAMP_MARGIN);
+}
+
+static void note_draw_help_section(NoteUi *ui, Rect *col, Str title,
+                                   const char *cat_a, const char *cat_b,
+                                   i32 f12, i32 f11, i32 sec_h, i32 row_h, i32 gap) {
+    SwCanvas *c = ui->f.c;
+    const ThemePalette *th = ui->th;
+    OS_FontMetrics fm12 = os_font_metrics(OS_FONT_BOLD, f12);
+    OS_FontMetrics fm11 = os_font_metrics(OS_FONT_REGULAR, f11);
+    isize cmd_count = 0;
+    const NoteCmdDef *table = note_commands_table(&cmd_count);
+
+    Rect hr = rect_cut_top(col, sec_h);
+    if (hr.h > 0) {
+        draw_text(c, OS_FONT_BOLD, f12, hr.x, hr.y + (hr.h - fm12.line_height) / 2,
+                  title, th->text);
+    }
+    for (isize i = 0; i < cmd_count; ++i) {
+        const NoteCmdDef *cmd = &table[i];
+        if (!note_help_matches_cat(cmd, cat_a, cat_b)) continue;
+        Rect rr = rect_cut_top(col, row_h);
+        if (rr.h <= 0) break;
+        Str key_s = str_from_cstr(cmd->shortcut);
+        i32 kw = os_text_width(OS_FONT_BOLD, f11, key_s);
+        i32 lbl_max = i32_max(POP_ROW_MIN_SZ, rr.w - kw - gap);
+        Str lbl = note_pop_ellipsize(&ui->app->frame, OS_FONT_REGULAR, f11,
+                                     str_from_cstr(cmd->label), lbl_max);
+        i32 ty = rr.y + (rr.h - fm11.line_height) / 2;
+        draw_text(c, OS_FONT_REGULAR, f11, rr.x, ty, lbl, th->muted_text);
+        draw_text(c, OS_FONT_BOLD, f11, rr.x + rr.w - kw, ty, key_s, th->text);
+    }
+}
+
+static void note_draw_help_popover(NoteUi *ui, UiFrame *puf, Rect pop_rect) {
+    NoteApp *app = ui->app;
+    SwCanvas *c = ui->f.c;
+    const ThemePalette *th = ui->th;
+    f32 z = ui->f.scale;
+
+    i32 f11 = ui_font_px(z, app->tw.font_ui_xs);
+    i32 f12 = ui_font_px(z, app->tw.font_ui_sm);
+    i32 f14 = ui_font_px(z, app->tw.font_ui_lg);
+    OS_FontMetrics fm14 = os_font_metrics(OS_FONT_BOLD, f14);
+    i32 pad = ui_sc(z, HPOP_PAD_DP, HPOP_PAD_MIN);
+    i32 hdr_h = ui_sc(z, HPOP_HDR_DP, HPOP_HDR_MIN);
+    i32 close_sz = ui_sc(z, HPOP_CLOSE_DP, HPOP_CLOSE_MIN);
+    i32 gap = ui_sc(z, HPOP_GAP_DP, HPOP_GAP_MIN);
+    i32 col_gap = ui_sc(z, HPOP_COL_GAP_DP, HPOP_COL_GAP_MIN);
+    i32 sec_h = ui_sc(z, HPOP_SEC_H_DP, HPOP_SEC_H_MIN);
+    i32 row_h = ui_sc(z, HPOP_ROW_H_DP, HPOP_ROW_H_MIN);
+    i32 sec_gap = ui_sc(z, HPOP_SEC_GAP_DP, HPOP_SEC_GAP_MIN);
+
+    canvas_push_clip(c, rect_pad(pop_rect, 1));
+    Rect body = rect_pad(pop_rect, pad);
+    Rect hdr_r = rect_cut_top(&body, hdr_h);
+    Rect close_r = rect_center_y(rect_cut_right(&hdr_r, close_sz), close_sz);
+    (void)rect_cut_right(&hdr_r, gap);
+
+    Str hdr_title = note_pop_ellipsize(&app->frame, OS_FONT_BOLD, f14,
+                                       STR("Keyboard Shortcuts (F1)"), hdr_r.w);
+    draw_text(c, OS_FONT_BOLD, f14, hdr_r.x, hdr_r.y + (hdr_r.h - fm14.line_height) / 2,
+              hdr_title, th->text);
+    if (ui_icon_button(puf, close_r, DRAW_ICON_CLOSE, 1, 0, 0, 1).clicked) {
+        note_app_close_popover(app, 0);
+        *ui->f.needs_redraw = 1;
+        canvas_pop_clip(c);
+        return;
+    }
+
+    draw_rect_fill(c, rect_cut_top(&body, 1), th->bar_border);
+    (void)rect_cut_top(&body, gap);
+
+    i32 col_w = i32_max(POP_ROW_MIN_SZ, (body.w - col_gap) / 2);
+    Rect left_col = rect_cut_left(&body, col_w);
+    (void)rect_cut_left(&body, col_gap);
+    Rect right_col = body;
+
+    canvas_push_clip(c, left_col);
+    note_draw_help_section(ui, &left_col, STR("File"), "File", 0,
+                           f12, f11, sec_h, row_h, gap);
+    (void)rect_cut_top(&left_col, sec_gap);
+    note_draw_help_section(ui, &left_col, STR("Edit"), "Edit", 0,
+                           f12, f11, sec_h, row_h, gap);
+    canvas_pop_clip(c);
+
+    canvas_push_clip(c, right_col);
+    note_draw_help_section(ui, &right_col, STR("Search"), "Search", 0,
+                           f12, f11, sec_h, row_h, gap);
+    (void)rect_cut_top(&right_col, sec_gap);
+    note_draw_help_section(ui, &right_col, STR("View & Markdown"), "View", "Markdown",
+                           f12, f11, sec_h, row_h, gap);
+    canvas_pop_clip(c);
+
+    canvas_pop_clip(c);
+}
+
+/* ---- Full Keyboard Navigation Across All Popovers ---- */
+
+static b32 note_handle_settings_sub_keys(NoteApp *app, const OS_Input *inp, f64 now_sec,
+                                         b32 *out_redraw) {
+    if (app->settings_sub_open == SETTINGS_SUB_FONT ||
+        app->settings_sub_open == SETTINGS_SUB_CODE_FONT) {
+        if (inp->text_len > 0) return 0;
+        return note_settings_font_kbd_step(app, inp, now_sec, out_redraw);
+    }
+
+    i32 count = 0;
+    if (app->settings_sub_open == SETTINGS_SUB_THEME) count = THEME_COUNT;
+    else if (app->settings_sub_open == SETTINGS_SUB_MARGIN) count = NOTE_MARGIN_COUNT;
+    else if (app->settings_sub_open == SETTINGS_SUB_FONT_RENDER) count = OS_FONT_RENDER_COUNT;
+    else return 0;
+
+    b32 consumed = 0;
+    for (isize i = 0; i < inp->key_count; ++i) {
+        OS_Key k = inp->keys[i].key;
+        if (k == OS_KEY_UP || k == OS_KEY_DOWN) {
+            i32 delta = (k == OS_KEY_DOWN) ? 1 : -1;
+            app->pop_kbd_idx = note_pop_step_kbd_idx(app->pop_kbd_idx, delta, count);
+            if (app->pop_kbd_idx >= 0) {
+                if (app->settings_sub_open == SETTINGS_SUB_THEME &&
+                    app->preview_kind == PREVIEW_THEME) {
+                    app->theme_id = (ThemeId)app->pop_kbd_idx;
+                } else if (app->settings_sub_open == SETTINGS_SUB_MARGIN &&
+                           app->preview_kind == PREVIEW_MARGIN) {
+                    note_app_apply_margin_live(app, (NoteMarginMode)app->pop_kbd_idx);
+                } else if (app->settings_sub_open == SETTINGS_SUB_FONT_RENDER &&
+                           app->preview_kind == PREVIEW_FONT_RENDER) {
+                    note_app_apply_font_render_live(app, (OS_FontRenderMode)app->pop_kbd_idx);
+                }
+            }
+            if (out_redraw) *out_redraw = 1;
+            consumed = 1;
+        } else if (k == OS_KEY_RETURN) {
+            if (app->pop_kbd_idx >= 0 && app->pop_kbd_idx < count) {
+                if (app->settings_sub_open == SETTINGS_SUB_THEME) {
+                    note_app_set_theme(app, (ThemeId)app->pop_kbd_idx);
+                } else if (app->settings_sub_open == SETTINGS_SUB_MARGIN) {
+                    note_app_set_margin(app, (NoteMarginMode)app->pop_kbd_idx);
+                } else if (app->settings_sub_open == SETTINGS_SUB_FONT_RENDER) {
+                    note_app_set_font_render(app, (OS_FontRenderMode)app->pop_kbd_idx);
+                }
+                app->preview_kind = PREVIEW_NONE;
+                app->settings_sub_open = SETTINGS_SUB_NONE;
+                app->pop_pinned = 0;
+                app->pop_kbd_idx = IDX_NONE;
+                if (out_redraw) *out_redraw = 1;
+            }
+            consumed = 1;
+        }
+    }
+    return consumed;
+}
+
+static i32 note_pop_kbd_count(const NoteApp *app) {
+    if (app->popover == POP_EOL) return NOTE_EOL_COUNT;
+    if (app->popover == POP_LANG) return 1 + SYN_LANG_COUNT;
+    if (app->popover == POP_TOOLS) return note_cmd_count_flag(CMD_F_TOOLS);
+    if (app->popover == POP_RECENT) return app->recent_count;
+    if (app->popover == POP_CONTEXT) return note_ctx_item_count(app);
+    if (app->popover == POP_INDENT) return IND_OPT_COUNT;
+    return 0;
+}
+
+static void note_pop_kbd_autoscroll(NoteApp *app, const OS_Input *inp, i32 count) {
+    f32 z = note_app_effective_scale(app);
+    i32 win_h = (inp->win_h > 0) ? inp->win_h : app->tw.default_win_h;
+    i32 row_h = ui_sc(z, POP_ROW_H_DP, POP_ROW_MIN_SZ);
+
+    if (app->popover == POP_LANG) {
+        i32 pad = ui_sc(z, POP_PAD_DP, POP_PAD_MIN);
+        i32 max_h = note_pop_fit_dim(z, POP_LANG_H_DP, POP_LANG_MIN_H,
+                                     win_h - app->anchors.status_h - POP_EDGE_PAD);
+        i32 want_h = count * row_h + pad * 2;
+        i32 view_h = i32_max(row_h, i32_min(want_h, max_h) - pad * 2);
+        note_pop_scroll_to_idx(&app->lang_pop_scroll, app->pop_kbd_idx, count,
+                               row_h, view_h, app->scroll_smooth);
+    } else if (app->popover == POP_RECENT) {
+        i32 lpad = ui_sc(z, POP_LIST_PAD_DP, POP_SEARCH_GAP_MIN);
+        i32 hdr_h = ui_sc(z, POP_RECENT_HDR_DP, POP_RECENT_HDR_MIN);
+        i32 nav_bot = app->anchors.tabs_h + app->anchors.tool_h;
+        i32 max_h = note_pop_fit_dim(z, POP_RECENT_H_DP, POP_RECENT_MIN_H,
+                                     win_h - nav_bot - POP_EDGE_PAD);
+        i32 want_h = lpad * 2 + hdr_h + 1 + POP_PAD_MIN + i32_max(1, count) * row_h;
+        i32 view_h = i32_max(row_h, i32_min(want_h, max_h) - lpad * 2 - hdr_h - 1 - POP_PAD_MIN);
+        note_pop_scroll_to_idx(&app->recent_pop_scroll, app->pop_kbd_idx, count,
+                               row_h, view_h, app->scroll_smooth);
+    }
+}
+
+static void note_pop_kbd_commit(NoteApp *app, f64 now_sec) {
+    i32 idx = app->pop_kbd_idx;
+    if (idx < 0) return;
+    if (app->popover == POP_EOL) note_exec_eol_action(app, idx, now_sec);
+    else if (app->popover == POP_LANG) note_exec_lang_action(app, idx);
+    else if (app->popover == POP_TOOLS) {
+        const NoteCmdDef *cmd = note_cmd_nth_flag(CMD_F_TOOLS, idx);
+        if (cmd) (void)note_cmd_exec(app, cmd->id, now_sec);
+    } else if (app->popover == POP_RECENT) note_exec_recent_action(app, idx);
+    else if (app->popover == POP_CONTEXT) note_exec_context_action(app, idx, now_sec);
+    else if (app->popover == POP_INDENT) note_exec_indent_action(app, idx, now_sec);
+}
+
+b32 note_handle_popover_keys(NoteApp *app, const OS_Input *inp, f64 now_sec, b32 *out_redraw) {
+    if (!app || !inp || app->popover == POP_NONE || inp->key_count <= 0) return 0;
+
+    if (app->popover == POP_PALETTE) {
+        return note_palette_handle_keys(app, inp, now_sec, out_redraw);
+    }
+
+    if (app->popover == POP_CONFIRM_CLOSE) {
+        b32 consumed = 0;
+        for (isize i = 0; i < inp->key_count; ++i) {
+            OS_Key k = inp->keys[i].key;
+            if (k == OS_KEY_RETURN || k == OS_KEY_S) {
+                note_exec_confirm_close(app, 1);
+                if (out_redraw) *out_redraw = 1;
+                consumed = 1;
+                break;
+            } else if (k == OS_KEY_D) {
+                note_exec_confirm_close(app, 0);
+                if (out_redraw) *out_redraw = 1;
+                consumed = 1;
+                break;
+            } else if (k == OS_KEY_ESCAPE) {
+                note_app_close_popover(app, 0);
+                if (out_redraw) *out_redraw = 1;
+                consumed = 1;
+                break;
+            }
+        }
+        return consumed;
+    }
+
+    if (app->popover == POP_HELP) {
+        for (isize i = 0; i < inp->key_count; ++i) {
+            OS_Key k = inp->keys[i].key;
+            if (k == OS_KEY_ESCAPE || k == OS_KEY_F1 || k == OS_KEY_RETURN) {
+                note_app_close_popover(app, 0);
+                if (out_redraw) *out_redraw = 1;
+                return 1;
+            }
+        }
+        return 0;
+    }
+
+    if (app->popover == POP_SETTINGS) {
+        return note_handle_settings_sub_keys(app, inp, now_sec, out_redraw);
+    }
+
+    i32 count = note_pop_kbd_count(app);
+    if (count <= 0) return 0;
+
+    b32 consumed = 0;
+    for (isize i = 0; i < inp->key_count; ++i) {
+        OS_Key k = inp->keys[i].key;
+        if (k == OS_KEY_UP || k == OS_KEY_DOWN) {
+            i32 delta = (k == OS_KEY_DOWN) ? 1 : -1;
+            app->pop_kbd_idx = note_pop_step_kbd_idx(app->pop_kbd_idx, delta, count);
+            note_pop_kbd_autoscroll(app, inp, count);
+            if (out_redraw) *out_redraw = 1;
+            consumed = 1;
+        } else if (k == OS_KEY_RETURN) {
+            if (app->pop_kbd_idx >= 0 && app->pop_kbd_idx < count) {
+                note_pop_kbd_commit(app, now_sec);
+                if (out_redraw) *out_redraw = 1;
+            }
+            consumed = 1;
+            break;
+        }
+    }
+    return consumed;
+}

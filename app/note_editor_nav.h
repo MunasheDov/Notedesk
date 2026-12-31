@@ -1,0 +1,277 @@
+#pragma once
+
+/*
+ * app/note_editor_nav.h — Visual-Line Arrow Navigation & Wrap-Aware Viewport Sync (Pure C11).
+ *
+ * Included by app/note_views.c right after app/note_editor_view.h.
+ * Zero libc/POSIX headers, Win64 -Wstack-usage=4096 safe.
+ */
+
+enum {
+    NE_NAV_BOT_PAD_ROWS = 4,
+};
+
+static i32 editor_compute_wrap_w(const NoteApp *app, const NoteTab *tab) {
+    i32 fpx = editor_font_px(app);
+    i32 sb_w = ui_sc(note_app_effective_scale(app), app->tw.sbar_w, NE_VBAR_MIN_W);
+    i32 ed_w = (app->anchors.editor_rect.w > 0) ? app->anchors.editor_rect.w : app->tw.default_win_w;
+    i32 avail_w = i32_max(1, ed_w - sb_w);
+    i32 gutter_w = editor_gutter_width(app, tab);
+    i32 margin_x = editor_margin_px(app, tab, avail_w, fpx, gutter_w);
+    i32 text_pad_x = editor_text_pad_x(app);
+    i32 page_w = (margin_x > 0) ? i32_max(1, avail_w - margin_x * 2) : avail_w;
+    return i32_max(NE_WRAP_MIN_W, i32_max(1, page_w - gutter_w) - text_pad_x * 2);
+}
+
+static i32 editor_nav_wrap_active_line(const NoteApp *app, const NoteTab *tab, Str lstr,
+                                       i32 lh, i32 fpx, f32 dpi, i32 eff_tw, i32 wrap_w,
+                                       NoteWrapSeg *segs) {
+    b32 md_wy = (tab->lang == SYN_LANG_MARKDOWN && tab->md_wysiwyg) ? 1 : 0;
+    if (md_wy) {
+        MdLineInfo inf;
+        mem_zero(&inf, sizeof(inf));
+        inf.kind = MD_ROW_RAW;
+        inf.row_h = lh;
+        return i32_max(1, md_wrap_line_segs(lstr, &inf, app->word_wrap, fpx, dpi,
+                                            eff_tw, wrap_w, segs, NOTE_WRAP_MAX_SEGS));
+    }
+    if (app->word_wrap) {
+        return i32_max(1, note_wrap_line(lstr, OS_FONT_MONO, fpx, eff_tw, wrap_w,
+                                         segs, NOTE_WRAP_MAX_SEGS));
+    }
+    segs[0].start = 0;
+    segs[0].end = (i32)lstr.len;
+    segs[0].width_px = 0;
+    return 1;
+}
+
+static i32 editor_nav_find_subrow(const NoteWrapSeg *segs, i32 nseg, i32 rel_cur) {
+    for (i32 si = 0; si < nseg; ++si) {
+        if (rel_cur >= segs[si].start && (rel_cur < segs[si].end || si == nseg - 1)) {
+            return si;
+        }
+    }
+    return 0;
+}
+
+static i32 editor_nav_read_wrap_line(const NoteApp *app, const NoteTab *tab, i64 line_idx,
+                                     u8 *lbuf, i32 lh, i32 fpx, f32 dpi, i32 eff_tw, i32 wrap_w,
+                                     NoteWrapSeg *segs, i64 *out_lstart, Str *out_str) {
+    i64 lstart = 0;
+    i64 lread = doc_read_line(&tab->doc, line_idx, lbuf, NOTE_LINE_READ_CAP, &lstart, 0);
+    Str lstr = str_make(lbuf, (isize)lread);
+    if (out_lstart) *out_lstart = lstart;
+    if (out_str) *out_str = lstr;
+    return editor_nav_wrap_active_line(app, tab, lstr, lh, fpx, dpi, eff_tw, wrap_w, segs);
+}
+
+static void editor_move_vertical_visual(const NoteApp *app, NoteTab *tab,
+                                        i32 delta_rows, b32 extend_sel) {
+    if (!app || !tab || delta_rows == 0) return;
+    i64 total_lines = doc_total_lines(&tab->doc);
+    if (total_lines <= 0) return;
+
+    f32 dpi = editor_dpi(app);
+    i32 fpx = editor_font_px(app);
+    i32 lh = editor_line_height(app);
+    i32 eff_tw = note_tab_effective_tab_width(app, tab);
+    i32 wrap_w = editor_compute_wrap_w(app, tab);
+
+    ArenaTemp scratch = scratch_begin(0, 0);
+    u8 *lbuf = arena_push_raw(scratch.arena, u8, NOTE_LINE_READ_CAP);
+    NoteWrapSeg *segs = arena_push_raw(scratch.arena, NoteWrapSeg, NOTE_WRAP_MAX_SEGS);
+
+    i64 cur_ln = doc_line_from_offset(&tab->doc, tab->doc.cursor);
+    i64 cur_lstart = 0;
+    Str cur_str = STR_EMPTY;
+    i32 cur_nseg = editor_nav_read_wrap_line(app, tab, cur_ln, lbuf, lh, fpx, dpi, eff_tw,
+                                             wrap_w, segs, &cur_lstart, &cur_str);
+
+    i32 rel_cur = (i32)i64_clamp(0, tab->doc.cursor - cur_lstart, (i64)cur_str.len);
+    i32 cur_sub = editor_nav_find_subrow(segs, cur_nseg, rel_cur);
+    i32 cur_x = note_measure_span_px(cur_str, segs[cur_sub].start, rel_cur, 0,
+                                     OS_FONT_MONO, fpx, eff_tw);
+    if (tab->preferred_x_px < 0 || (tab->preferred_x_px == 0 && cur_x > 0)) {
+        tab->preferred_x_px = cur_x;
+    }
+
+    i64 dst_ln = cur_ln;
+    i32 dst_sub = cur_sub;
+    i32 dst_nseg = cur_nseg;
+    i64 dst_lstart = cur_lstart;
+    Str dst_str = cur_str;
+
+    if (!app->word_wrap) {
+        dst_ln = i64_clamp(0, cur_ln + (i64)delta_rows, total_lines - 1);
+        dst_sub = 0;
+        if (dst_ln != cur_ln) {
+            dst_nseg = editor_nav_read_wrap_line(app, tab, dst_ln, lbuf, lh, fpx, dpi, eff_tw,
+                                                 wrap_w, segs, &dst_lstart, &dst_str);
+        }
+    } else if (delta_rows > 0) {
+        i32 rem = delta_rows;
+        while (rem > 0) {
+            i32 avail = (dst_nseg - 1) - dst_sub;
+            if (avail >= rem) {
+                dst_sub += rem;
+                rem = 0;
+            } else {
+                rem -= avail;
+                if (dst_ln + 1 >= total_lines) {
+                    dst_sub = dst_nseg - 1;
+                    break;
+                }
+                dst_ln++;
+                dst_nseg = editor_nav_read_wrap_line(app, tab, dst_ln, lbuf, lh, fpx, dpi, eff_tw,
+                                                     wrap_w, segs, &dst_lstart, &dst_str);
+                dst_sub = 0;
+                rem--;
+            }
+        }
+    } else {
+        i32 rem = -delta_rows;
+        while (rem > 0) {
+            if (dst_sub >= rem) {
+                dst_sub -= rem;
+                rem = 0;
+            } else {
+                rem -= dst_sub;
+                if (dst_ln <= 0) {
+                    dst_sub = 0;
+                    break;
+                }
+                dst_ln--;
+                dst_nseg = editor_nav_read_wrap_line(app, tab, dst_ln, lbuf, lh, fpx, dpi, eff_tw,
+                                                     wrap_w, segs, &dst_lstart, &dst_str);
+                dst_sub = i32_max(0, dst_nseg - 1);
+                rem--;
+            }
+        }
+    }
+
+    dst_sub = i32_clamp(0, dst_sub, i32_max(0, dst_nseg - 1));
+    isize seg_s = (isize)segs[dst_sub].start;
+    isize seg_e = (isize)segs[dst_sub].end;
+    isize hit = note_byte_from_x_px(dst_str, seg_s, seg_e, tab->preferred_x_px,
+                                    OS_FONT_MONO, fpx, eff_tw);
+    /* Soft-wrap boundary guard: keep caret on dst_sub rather than wrapping onto dst_sub + 1 */
+    if (dst_sub + 1 < dst_nseg && hit >= seg_e && seg_e > seg_s) {
+        hit = seg_e - 1;
+        while (hit > seg_s && (dst_str.data[hit] & UTF8_CONT_MASK) == UTF8_CONT_TAG) {
+            hit--;
+        }
+    }
+    doc_move_cursor(&tab->doc, dst_lstart + (i64)hit, extend_sel);
+    scratch_end(scratch);
+}
+
+static i32 editor_nav_line_metrics(NoteApp *app, const NoteTab *tab, i64 li,
+                                   b32 is_active, MdFenceState *io_fs, u8 *lbuf,
+                                   NoteWrapSeg *segs, i32 lh, i32 fpx, f32 dpi,
+                                   i32 eff_tw, i32 wrap_w, i32 *out_row_h) {
+    b32 md_wy = (tab->lang == SYN_LANG_MARKDOWN && tab->md_wysiwyg) ? 1 : 0;
+    if (!md_wy && !app->word_wrap) {
+        if (out_row_h) *out_row_h = lh;
+        return 1;
+    }
+    i64 lr = doc_read_line(&tab->doc, li, lbuf, NOTE_LINE_READ_CAP, 0, 0);
+    Str ls = str_make(lbuf, (isize)lr);
+    if (md_wy) {
+        MdLineInfo inf = md_classify_line(app, tab, li, ls, is_active, io_fs,
+                                          lh, fpx, dpi, wrap_w);
+        if (out_row_h) *out_row_h = i32_max(1, inf.row_h);
+        if (!app->word_wrap) return 1;
+        return i32_max(1, md_wrap_line_segs(ls, &inf, 1, fpx, dpi, eff_tw, wrap_w,
+                                            segs, NOTE_WRAP_MAX_SEGS));
+    }
+    if (out_row_h) *out_row_h = lh;
+    return i32_max(1, note_wrap_line(ls, OS_FONT_MONO, fpx, eff_tw, wrap_w,
+                                     segs, NOTE_WRAP_MAX_SEGS));
+}
+
+static void editor_ensure_cursor_visible_visual(NoteApp *app, NoteTab *tab, i64 cur_ln) {
+    f32 dpi = editor_dpi(app);
+    i32 fpx = editor_font_px(app);
+    i32 lh = editor_line_height(app);
+    i32 eff_tw = note_tab_effective_tab_width(app, tab);
+    i32 wrap_w = editor_compute_wrap_w(app, tab);
+    i32 text_pad_y = editor_text_pad_y(app);
+    i32 sb_w = ui_sc(note_app_effective_scale(app), app->tw.sbar_w, NE_VBAR_MIN_W);
+    i32 ed_h = (app->anchors.editor_rect.h > 0) ? app->anchors.editor_rect.h : app->tw.default_win_h;
+    b32 hbar_likely = (!app->word_wrap && ed_h > sb_w * 2 &&
+                       (tab->scroll_x > 0 || tab->max_vis_line_px > wrap_w)) ? 1 : 0;
+    i32 view_h = i32_max(lh, ed_h - text_pad_y - (hbar_likely ? sb_w : 0));
+    i32 bot_pad = (view_h >= lh * NE_NAV_BOT_PAD_ROWS) ? lh : 0;
+
+    ArenaTemp scratch = scratch_begin(0, 0);
+    u8 *lbuf = arena_push_raw(scratch.arena, u8, NOTE_LINE_READ_CAP);
+    NoteWrapSeg *segs = arena_push_raw(scratch.arena, NoteWrapSeg, NOTE_WRAP_MAX_SEGS);
+
+    i32 cur_sub = 0;
+    if (app->word_wrap) {
+        i64 lstart = 0;
+        i64 lread = doc_read_line(&tab->doc, cur_ln, lbuf, NOTE_LINE_READ_CAP, &lstart, 0);
+        Str lstr = str_make(lbuf, (isize)lread);
+        i32 nseg = editor_nav_wrap_active_line(app, tab, lstr, lh, fpx, dpi, eff_tw, wrap_w, segs);
+        i32 rel_cur = (i32)i64_clamp(0, tab->doc.cursor - lstart, lread);
+        cur_sub = editor_nav_find_subrow(segs, nseg, rel_cur);
+    }
+
+    i32 top_sub = app->word_wrap ? i32_max(0, tab->top_subrow) : 0;
+    if (cur_ln < tab->top_line || (cur_ln == tab->top_line && cur_sub < top_sub)) {
+        tab->top_line = cur_ln;
+        tab->top_subrow = app->word_wrap ? cur_sub : 0;
+        tab->scroll_px_off = 0.0f;
+        tab->scroll_rem_px = 0.0f;
+        tab->scroll_vel_px = 0.0f;
+        scratch_end(scratch);
+        return;
+    }
+
+    b32 md_wy = (tab->lang == SYN_LANG_MARKDOWN && tab->md_wysiwyg) ? 1 : 0;
+    MdFenceState fs;
+    md_fence_state_reset(&fs);
+    if (md_wy) md_scan_fence_state_before(&tab->doc, tab->top_line, &fs);
+
+    i32 y = -(i32)(tab->scroll_px_off + NE_HALF_ROUND);
+    i32 cur_y = 0;
+    i32 cur_h = lh;
+    b32 reached = 0;
+
+    for (i64 li = tab->top_line; li <= cur_ln && y <= view_h; ++li) {
+        i32 row_h = lh;
+        i32 lcnt = editor_nav_line_metrics(app, tab, li, li == cur_ln, &fs, lbuf, segs,
+                                           lh, fpx, dpi, eff_tw, wrap_w, &row_h);
+        i32 s0 = (li == tab->top_line) ? top_sub : 0;
+        if (s0 >= lcnt) s0 = 0;
+        if (li == cur_ln) {
+            cur_y = y + i32_max(0, cur_sub - s0) * row_h;
+            cur_h = row_h;
+            reached = 1;
+            break;
+        }
+        y += i32_max(0, lcnt - s0) * row_h;
+    }
+    scratch_end(scratch);
+
+    if (reached && cur_y < 0) {
+        tab->top_line = cur_ln;
+        tab->top_subrow = app->word_wrap ? cur_sub : 0;
+        tab->scroll_px_off = 0.0f;
+        tab->scroll_rem_px = 0.0f;
+        tab->scroll_vel_px = 0.0f;
+        return;
+    }
+
+    if (!reached || cur_y + cur_h > view_h) {
+        i64 new_top_ln = cur_ln;
+        i32 new_top_sub = cur_sub;
+        editor_walk_back_px(app, tab, cur_ln, cur_sub, cur_ln, i32_max(1, view_h - bot_pad),
+                            lh, fpx, dpi, wrap_w, eff_tw, &new_top_ln, &new_top_sub);
+        tab->top_line = new_top_ln;
+        tab->top_subrow = app->word_wrap ? new_top_sub : 0;
+        tab->scroll_px_off = 0.0f;
+        tab->scroll_rem_px = 0.0f;
+        tab->scroll_vel_px = 0.0f;
+    }
+}

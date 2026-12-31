@@ -1,0 +1,92 @@
+#pragma once
+
+/*
+ * app/note_ui.h — Public NoteDesk App Lifecycle, Config, Tabs & Rendering Contract (Pure C11).
+ */
+
+#include "app/note_types.h"
+#include "app/note_widget_reg.h"
+
+/* ---- Theme & Config (app/note_config.c) ---- */
+
+const ThemePalette *note_theme_get(ThemeId id);
+const ThemePalette *note_app_theme(const NoteApp *app);
+UiStyle             note_make_ui_style(const ThemePalette *th);
+
+void  note_app_init(NoteApp *app);
+void  note_app_shutdown(NoteApp *app);
+void  note_app_load_config(NoteApp *app);
+b32   note_app_save_config(NoteApp *app);
+void  note_app_poll_config_reload(NoteApp *app, f64 now_sec);
+void  note_app_mark_config_dirty(NoteApp *app, b32 immediate, f64 now_sec);
+void  note_app_set_status(NoteApp *app, const char *msg);
+void  note_app_set_status_fmt(NoteApp *app, const char *fmt, ...) BASE_PRINTF(2, 3);
+f32   note_app_effective_scale(const NoteApp *app);
+
+void  note_app_set_theme(NoteApp *app, ThemeId id);
+void  note_app_toggle_theme(NoteApp *app);
+void  note_app_apply_margin_live(NoteApp *app, NoteMarginMode mode);
+void  note_app_set_margin(NoteApp *app, NoteMarginMode mode);
+Str   note_margin_mode_label(NoteMarginMode mode);
+void  note_app_toggle_distraction_free(NoteApp *app);
+void  note_app_apply_editor_font_live(NoteApp *app, const char *family);
+void  note_app_set_editor_font(NoteApp *app, const char *family);
+void  note_app_apply_code_font_live(NoteApp *app, const char *family);
+void  note_app_set_code_font(NoteApp *app, const char *family);
+void  note_app_set_editor_font_size(NoteApp *app, i32 px);
+void  note_app_apply_font_render_live(NoteApp *app, OS_FontRenderMode mode);
+void  note_app_set_font_render(NoteApp *app, OS_FontRenderMode mode);
+void  note_app_set_restore_session(NoteApp *app, b32 enabled);
+void  note_app_ensure_font_families(NoteApp *app);
+
+/* ---- Tabs, Scratch Files & Recent Files (app/note_config.c) ---- */
+
+NoteTab *note_app_active_tab(NoteApp *app);
+i32      note_app_new_scratch_tab(NoteApp *app, b32 switch_to);
+i32      note_app_open_path(NoteApp *app, const char *path, b32 is_scratch);
+i32      note_app_open_path_ex(NoteApp *app, const char *path, b32 is_scratch, b32 replace_current);
+b32      note_app_open_dialog(NoteApp *app);
+b32      note_app_open_dialog_ex(NoteApp *app, b32 replace_current);
+void     note_app_invalidate_recent_meta(NoteApp *app);
+b32      note_app_save_tab(NoteApp *app, i32 idx, b32 force_save_as);
+b32      note_app_finish_save_as(NoteApp *app, i32 idx, const char *out_path);
+void     note_app_close_tab(NoteApp *app, i32 idx, b32 force_discard);
+void     note_app_reorder_tab(NoteApp *app, i32 from_idx, i32 to_idx);
+void     note_app_refresh_tab_meta(NoteApp *app, NoteTab *t);
+void     note_app_record_recent(NoteApp *app, const char *path, const char *label, b32 is_scratch);
+void     note_app_flush_scratches_and_undo(NoteApp *app, f64 now_sec, b32 force_all);
+void     note_app_prune_orphan_scratches(NoteApp *app);
+void     note_app_request_quit(NoteApp *app);
+void     note_app_sync_window_title(NoteApp *app);
+
+/* ---- Popovers & Views (app/note_views.c + app/note_popovers.c) ---- */
+
+typedef struct {
+    NoteApp            *app;
+    UiFrame             f;
+    const ThemePalette *th;
+    f64                 now_sec;
+} NoteUi;
+
+void note_app_toggle_popover(NoteApp *app, NotePopoverKind kind);
+void note_app_close_popover(NoteApp *app, b32 revert_preview);
+void note_app_open_context_menu(NoteApp *app, NoteContextKind kind, i32 x, i32 y, i32 tab_idx);
+void note_app_open_palette(NoteApp *app);
+void note_app_toggle_md_wysiwyg(NoteApp *app);
+void note_app_tick_font_preview(NoteApp *app, f64 now_sec);
+void note_app_open_find(NoteApp *app, b32 with_replace);
+void note_app_open_goto(NoteApp *app);
+void note_app_ensure_cursor_visible(NoteApp *app, NoteTab *tab);
+void note_app_center_cursor(NoteApp *app, NoteTab *tab);
+void note_tab_detect_indent(const NoteApp *app, NoteTab *tab);
+i32  note_tab_effective_tab_width(const NoteApp *app, const NoteTab *tab);
+b32  note_tab_effective_use_spaces(const NoteApp *app, const NoteTab *tab);
+
+void note_draw_popovers(NoteUi *ui, ChromeAnchors *ca);
+void note_handle_popover_text_input(NoteApp *app, const OS_Input *inp, b32 *out_needs_redraw);
+void note_md_img_cache_free(NoteApp *app);
+b32  note_app_embed_md_image(NoteApp *app, NoteTab *tab, const char *img_path, f64 now_sec);
+b32  note_path_is_image(const char *path);
+b32  note_handle_popover_keys(NoteApp *app, const OS_Input *inp, f64 now_sec, b32 *out_redraw);
+
+b32  note_app_update_and_render(NoteApp *app, const OS_Input *inp, SwCanvas *canvas, f64 now_sec);

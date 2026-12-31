@@ -1,0 +1,846 @@
+/*
+ * app/note_views.c — Main NoteDesk Input Dispatch, Layout & Frame Rendering (Pure C11).
+ * Zero libc headers, zero OS headers.
+ */
+
+#include "base/base_prof.h"
+#include "app/note_ui.h"
+#include "app/note_commands.h"
+#include "app/note_jobs.h"
+#include "app/note_chrome.h"
+#include "app/note_fast_paint.h"
+#define NOTE_MD_IMG_IMPL
+#include "app/note_editor_view.h"
+#include "app/note_editor_nav.h"
+#include "app/note_preview.h"
+
+enum {
+    NV_MIN_TAB_H       = 22,
+    NV_MIN_TOOL_H      = 22,
+    NV_MIN_FIND_H      = 24,
+    NV_MIN_STATUS_H    = 18,
+    NV_TIP_PAD_X        = 8,
+    NV_TIP_PAD_Y        = 4,
+    NV_TIP_GAP          = 6,
+    NV_TIP_MARGIN       = 6,
+    NV_TIP_PAD_X_MIN    = 4,
+    NV_TIP_PAD_Y_MIN    = 2,
+    NV_TIP_GAP_MIN      = 4,
+    NV_TIP_MARGIN_MIN   = 4,
+    NV_TIP_SHAD_LAYERS  = 3,
+    NV_TIP_SHAD_ALPHA   = 48,
+    NV_INDEX_BUDGET_MB  = 2,
+    NV_PAGE_MIN_LINES  = 5,
+    NV_SEL_PREFILL_MAX = 128,
+    NV_TEXT_MIN_W      = 40,
+    NV_DROP_SCRIM_A    = 128,
+    NV_DROP_SHAD_LAY   = 4,
+    NV_DROP_SHAD_A     = 64,
+    NV_DROP_MIN_W      = 240,
+    NV_DROP_MIN_H      = 78,
+    NV_DROP_PAD_MIN    = 12,
+    NV_DROP_GAP_MIN    = 4,
+    NV_DROP_EDGE_PAD   = 24,
+};
+
+static const f32 NV_DROP_W_DP   = 380.0f;
+static const f32 NV_DROP_H_DP   = 104.0f;
+static const f32 NV_DROP_PAD_DP = 18.0f;
+static const f32 NV_DROP_GAP_DP = 8.0f;
+
+static const f32 NV_HZ_MIN      = 24.0f;
+static const f32 NV_HZ_MAX      = 480.0f;
+static const f32 NV_DT_SNAP_LO  = 0.72f;
+static const f32 NV_DT_SNAP_HI  = 1.28f;
+static const f32 NV_DT_MIN      = 0.002f;
+static const f32 NV_DT_MAX      = 0.034f;
+static const f32 NV_DT_MAX_MULT = 2.0f;
+static const f32 NV_IDLE_DT_CUT    = 0.12f;
+static const f64 NOTE_TIP_DELAY_SEC = 0.35;
+static const f64 NOTE_TIP_WARM_SEC  = 0.35;
+
+void note_app_open_find(NoteApp *app, b32 with_replace) {
+    if (!app) return;
+    note_app_close_popover(app, 1);
+    app->goto_open = 0;
+    app->find_open = 1;
+    if (with_replace) app->replace_open = 1;
+    NoteTab *tab = note_app_active_tab(app);
+    if (tab) {
+        i64 lo = 0;
+        i64 hi = 0;
+        if (doc_sel_range(&tab->doc, &lo, &hi) && hi - lo > 0 && hi - lo <= NV_SEL_PREFILL_MAX) {
+            u8 buf[NV_SEL_PREFILL_MAX + 1];
+            i64 n = doc_read_bytes(&tab->doc, lo, buf, hi - lo);
+            b32 single_line = 1;
+            for (i64 i = 0; i < n; ++i) {
+                if (buf[i] == '\n' || buf[i] == '\r') single_line = 0;
+            }
+            if (single_line && n > 0) {
+                textbox_set(&app->find_box, str_make(buf, (isize)n));
+            }
+        }
+    }
+    textbox_select_all(&app->find_box);
+    app->focus = FOCUS_FIND;
+}
+
+void note_app_open_goto(NoteApp *app) {
+    if (!app) return;
+    note_app_close_popover(app, 1);
+    app->find_open = 0;
+    app->replace_open = 0;
+    app->goto_open = 1;
+    textbox_clear(&app->goto_box);
+    app->focus = FOCUS_GOTO;
+}
+
+static void note_sync_cursor_horiz(NoteApp *app, NoteTab *tab, i64 cur_ln, b32 center_x) {
+    if (app->word_wrap) return;
+    ArenaTemp scratch = scratch_begin(0, 0);
+    u8 *lbuf = arena_push_raw(scratch.arena, u8, NOTE_LINE_READ_CAP);
+    i64 lstart = 0;
+    i64 lfull = 0;
+    i64 lread = doc_read_line(&tab->doc, cur_ln, lbuf, NOTE_LINE_READ_CAP, &lstart, &lfull);
+    i32 rel = (i32)i64_clamp(0, tab->doc.cursor - lstart, lread);
+    i32 fpx = editor_font_px(app);
+    i32 eff_tw = note_tab_effective_tab_width(app, tab);
+    i32 cx = note_measure_span_px(str_make(lbuf, (isize)lread), 0, rel, 0,
+                                  OS_FONT_MONO, fpx, eff_tw);
+    i32 text_pad_x = editor_text_pad_x(app);
+    i32 text_w = i32_max(NV_TEXT_MIN_W, editor_compute_wrap_w(app, tab) - text_pad_x);
+    if (center_x) {
+        if (cx - tab->scroll_x > text_w || cx - tab->scroll_x < text_pad_x) {
+            tab->scroll_x = i32_max(0, cx - text_w / 2);
+        }
+    } else if (cx - tab->scroll_x > text_w) {
+        tab->scroll_x = cx - text_w;
+    } else if (cx - tab->scroll_x < 0) {
+        tab->scroll_x = i32_max(0, cx - text_pad_x * 2);
+    }
+    scratch_end(scratch);
+}
+
+void note_app_ensure_cursor_visible(NoteApp *app, NoteTab *tab) {
+    if (!app || !tab) return;
+    i64 cur_ln = doc_line_from_offset(&tab->doc, tab->doc.cursor);
+    editor_ensure_cursor_visible_visual(app, tab, cur_ln);
+    note_sync_cursor_horiz(app, tab, cur_ln, 0);
+}
+
+void note_app_center_cursor(NoteApp *app, NoteTab *tab) {
+    if (!app || !tab) return;
+    tab->preferred_x_px = IDX_NONE;
+    i64 cur_ln = doc_line_from_offset(&tab->doc, tab->doc.cursor);
+    i64 total_lines = doc_total_lines(&tab->doc);
+    i32 lh = editor_line_height(app);
+    i32 text_pad_y = editor_text_pad_y(app);
+    i32 ed_h = (app->anchors.editor_rect.h > 0) ? app->anchors.editor_rect.h : app->tw.default_win_h;
+    i32 vis = i32_max(1, (ed_h - text_pad_y) / lh);
+    i32 half_rows = vis / 2;
+
+    f32 dpi = editor_dpi(app);
+    i32 fpx = editor_font_px(app);
+    i32 eff_tw = note_tab_effective_tab_width(app, tab);
+    i32 wrap_w = editor_compute_wrap_w(app, tab);
+    i64 max_top_line = 0;
+    i32 max_top_sub = 0;
+    if (tab->lang == SYN_LANG_MARKDOWN && tab->md_wysiwyg) {
+        editor_calc_max_scroll_md(app, tab, total_lines, i32_max(lh, ed_h - text_pad_y),
+                                  lh, fpx, dpi, wrap_w, eff_tw, &max_top_line, &max_top_sub);
+    } else {
+        editor_calc_max_scroll(app, tab, total_lines, vis, fpx, wrap_w, eff_tw,
+                               &max_top_line, &max_top_sub);
+    }
+
+    if (!app->word_wrap) {
+        i64 want_top = i64_clamp(0, cur_ln - (i64)half_rows, max_top_line);
+        i64 line_diff = want_top - tab->top_line;
+        f32 px_diff = (f32)line_diff * (f32)lh - tab->scroll_px_off;
+        if (app->scroll_smooth && f32_abs(px_diff) > UI_SCROLL_SETTLE_PX &&
+            f32_abs(px_diff) <= UI_SCROLL_MAX_GLIDE) {
+            tab->scroll_rem_px = px_diff;
+        } else {
+            tab->top_line = want_top;
+            tab->top_subrow = 0;
+            tab->scroll_px_off = 0.0f;
+            tab->scroll_rem_px = 0.0f;
+            tab->scroll_vel_px = 0.0f;
+        }
+        note_sync_cursor_horiz(app, tab, cur_ln, 1);
+        return;
+    }
+
+    /* Word-wrap aware centering: locate cursor subrow and walk back half_rows visual rows */
+    ArenaTemp scratch = scratch_begin(0, 0);
+    u8 *lbuf = arena_push_raw(scratch.arena, u8, NOTE_LINE_READ_CAP);
+    NoteWrapSeg *segs = arena_push_raw(scratch.arena, NoteWrapSeg, NOTE_WRAP_MAX_SEGS);
+    i64 lstart = 0;
+    i64 lread = doc_read_line(&tab->doc, cur_ln, lbuf, NOTE_LINE_READ_CAP, &lstart, 0);
+    i32 nseg = editor_nav_wrap_active_line(app, tab, str_make(lbuf, (isize)lread),
+                                           lh, fpx, dpi, eff_tw, wrap_w, segs);
+    i32 rel_cur = (i32)i64_clamp(0, tab->doc.cursor - lstart, lread);
+    i32 cur_sub = editor_nav_find_subrow(segs, nseg, rel_cur);
+    scratch_end(scratch);
+
+    i64 top_ln = cur_ln;
+    i32 top_sub = cur_sub;
+    editor_walk_back_subrows(app, tab, cur_ln, cur_sub, half_rows,
+                             fpx, wrap_w, eff_tw, &top_ln, &top_sub);
+    tab->top_line = top_ln;
+    tab->top_subrow = top_sub;
+    tab->scroll_px_off = 0.0f;
+    tab->scroll_rem_px = 0.0f;
+    tab->scroll_vel_px = 0.0f;
+    editor_clamp_scroll_pos(tab, max_top_line, max_top_sub);
+}
+
+static void note_mark_scratch_edited(NoteApp *app, NoteTab *tab, f64 now_sec) {
+    if (!tab) return;
+    if (tab->is_scratch && tab->scratch_dirty_since <= 0.0) {
+        tab->scratch_dirty_since = now_sec;
+    }
+    note_app_refresh_tab_meta(app, tab);
+    note_app_sync_window_title(app);
+}
+
+static void note_handle_editor_keys(NoteApp *app, NoteTab *tab, const OS_Input *inp,
+                                    f64 now_sec, b32 *out_redraw) {
+    if (!tab) return;
+    b32 edited = 0;
+    b32 moved = 0;
+
+    b32 code_mode = (tab->lang != SYN_LANG_PLAIN && !tab->doc.is_binary);
+    b32 colon_indent = (tab->lang == SYN_LANG_PYTHON);
+    i32 eff_tw = note_tab_effective_tab_width(app, tab);
+    b32 eff_sp = note_tab_effective_use_spaces(app, tab);
+
+    if (inp->text_len > 0) {
+        if (doc_insert_text_code(&tab->doc, str_make(inp->text_utf8, inp->text_len),
+                                 code_mode && app->auto_indent, eff_tw, now_sec)) {
+            edited = 1;
+        }
+    }
+
+    i32 lh = editor_line_height(app);
+    i32 page_lines = i32_max(NV_PAGE_MIN_LINES,
+                             (app->anchors.editor_rect.h - editor_text_pad_y(app)) / lh - 1);
+
+    for (isize i = 0; i < inp->key_count; ++i) {
+        OS_Key k = inp->keys[i].key;
+        u32 m = inp->keys[i].mods;
+        b32 ctrl  = (m & OS_MOD_CTRL) != 0;
+        b32 shift = (m & OS_MOD_SHIFT) != 0;
+        b32 alt   = (m & OS_MOD_ALT) != 0;
+
+        if (k == OS_KEY_ESCAPE) {
+            doc_clear_sel(&tab->doc);
+            tab->preferred_x_px = IDX_NONE;
+            moved = 1;
+        } else if (alt && (k == OS_KEY_UP || k == OS_KEY_DOWN)) {
+            if (doc_move_lines(&tab->doc, k == OS_KEY_UP ? -1 : 1, now_sec)) edited = 1;
+        } else if (ctrl && k == OS_KEY_A) {
+            doc_select_all(&tab->doc);
+            tab->preferred_x_px = IDX_NONE;
+            moved = 1;
+        } else if (ctrl && k == OS_KEY_L) {
+            doc_select_line(&tab->doc);
+            tab->preferred_x_px = IDX_NONE;
+            moved = 1;
+        } else if (ctrl && (k == OS_KEY_C || k == OS_KEY_X)) {
+            if (note_cmd_exec(app, k == OS_KEY_X ? CMD_CUT : CMD_COPY, now_sec) && k == OS_KEY_X) {
+                edited = 1;
+            }
+        } else if (ctrl && k == OS_KEY_V) {
+            Str clip = os_clipboard_get(&app->frame);
+            if (clip.len > 0 && doc_paste_text(&tab->doc, clip, now_sec)) edited = 1;
+        } else if (ctrl && k == OS_KEY_D) {
+            if (doc_duplicate_selection_or_line(&tab->doc, now_sec)) edited = 1;
+        } else if (ctrl && shift && k == OS_KEY_K) {
+            if (doc_delete_line(&tab->doc, now_sec)) edited = 1;
+        } else if (ctrl && k == OS_KEY_SLASH) {
+            Str pfx = syn_line_comment_prefix(tab->lang);
+            if (doc_toggle_line_comment(&tab->doc, pfx, now_sec)) edited = 1;
+        } else if (k == OS_KEY_RETURN && !alt) {
+            if (tab->lang == SYN_LANG_MARKDOWN &&
+                md_handle_enter_key(app, tab, shift, ctrl, now_sec)) {
+                edited = 1;
+            } else if (ctrl) {
+                if (doc_insert_line_rel(&tab->doc, shift, app->auto_indent, now_sec)) edited = 1;
+            } else {
+                if (doc_insert_newline_code(&tab->doc, app->auto_indent, code_mode, colon_indent,
+                                            eff_tw, eff_sp, now_sec)) {
+                    edited = 1;
+                }
+            }
+        } else if (k == OS_KEY_TAB && !ctrl && !alt) {
+            if (doc_indent_selection(&tab->doc, shift, eff_tw, eff_sp, now_sec)) edited = 1;
+        } else if (k == OS_KEY_BACKSPACE) {
+            if (doc_backspace_smart(&tab->doc, ctrl && !shift, ctrl && shift,
+                                    code_mode && eff_sp, eff_tw, now_sec)) {
+                edited = 1;
+            }
+        } else if (k == OS_KEY_DELETE) {
+            if (doc_delete(&tab->doc, ctrl, now_sec)) edited = 1;
+        } else if (k == OS_KEY_LEFT) {
+            i64 lo = 0;
+            i64 hi = 0;
+            i64 dst = (!shift && !ctrl && doc_sel_range(&tab->doc, &lo, &hi))
+                          ? lo
+                          : (ctrl ? doc_word_left(&tab->doc, tab->doc.cursor)
+                                  : doc_step_left(&tab->doc, tab->doc.cursor));
+            doc_move_cursor(&tab->doc, dst, shift);
+            tab->preferred_x_px = IDX_NONE;
+            moved = 1;
+        } else if (k == OS_KEY_RIGHT) {
+            i64 lo = 0;
+            i64 hi = 0;
+            i64 dst = (!shift && !ctrl && doc_sel_range(&tab->doc, &lo, &hi))
+                          ? hi
+                          : (ctrl ? doc_word_right(&tab->doc, tab->doc.cursor)
+                                  : doc_step_right(&tab->doc, tab->doc.cursor));
+            doc_move_cursor(&tab->doc, dst, shift);
+            tab->preferred_x_px = IDX_NONE;
+            moved = 1;
+        } else if (k == OS_KEY_UP && !alt) {
+            editor_move_vertical_visual(app, tab, -1, shift);
+            moved = 1;
+        } else if (k == OS_KEY_DOWN && !alt) {
+            if (!shift && tab->lang == SYN_LANG_MARKDOWN && tab->md_wysiwyg &&
+                md_handle_down_escape_eof(tab, now_sec)) {
+                edited = 1;
+            } else {
+                editor_move_vertical_visual(app, tab, 1, shift);
+                moved = 1;
+            }
+        } else if (k == OS_KEY_HOME) {
+            if (ctrl) doc_move_cursor(&tab->doc, 0, shift);
+            else doc_move_home(&tab->doc, shift);
+            tab->preferred_x_px = IDX_NONE;
+            moved = 1;
+        } else if (k == OS_KEY_END) {
+            if (ctrl) doc_move_cursor(&tab->doc, tab->doc.total_bytes, shift);
+            else doc_move_end(&tab->doc, shift);
+            tab->preferred_x_px = IDX_NONE;
+            moved = 1;
+        } else if (k == OS_KEY_PAGE_UP) {
+            editor_move_vertical_visual(app, tab, -page_lines, shift);
+            moved = 1;
+        } else if (k == OS_KEY_PAGE_DOWN) {
+            editor_move_vertical_visual(app, tab, page_lines, shift);
+            moved = 1;
+        }
+    }
+
+    if (edited) {
+        tab->preferred_x_px = IDX_NONE;
+        note_mark_scratch_edited(app, tab, now_sec);
+        note_app_ensure_cursor_visible(app, tab);
+        app->caret_blink_epoch = now_sec;
+        app->caret_visible = 1;
+        *out_redraw = 1;
+    } else if (moved) {
+        note_undo_break_coalesce(&tab->doc);
+        note_app_ensure_cursor_visible(app, tab);
+        app->caret_blink_epoch = now_sec;
+        app->caret_visible = 1;
+        *out_redraw = 1;
+    }
+}
+
+static b32 note_handle_global_shortcuts(NoteApp *app, NoteTab *tab, const OS_Input *inp,
+                                        f64 now_sec, b32 *out_redraw) {
+    (void)tab;
+    b32 consumed = 0;
+    for (isize i = 0; i < inp->key_count; ++i) {
+        OS_Key k = inp->keys[i].key;
+        u32 m = inp->keys[i].mods;
+        if (k == OS_KEY_ESCAPE && app->popover != POP_NONE) {
+            note_app_close_popover(app, 1);
+            *out_redraw = 1;
+            consumed = 1;
+            continue;
+        }
+        if (k == OS_KEY_ESCAPE && (app->find_open || app->goto_open)) {
+            app->find_open = 0;
+            app->replace_open = 0;
+            app->goto_open = 0;
+            app->focus = FOCUS_EDITOR;
+            *out_redraw = 1;
+            consumed = 1;
+            continue;
+        }
+        NoteCmdId cid = note_cmd_match_key(k, m, app->focus);
+        if (cid != CMD_NONE) {
+            if (note_cmd_exec(app, cid, now_sec)) {
+                *out_redraw = 1;
+            }
+            consumed = 1;
+        }
+    }
+    return consumed;
+}
+
+static Str note_fit_tooltip_text(Arena *a, OS_FontStyle style, i32 px, Str s, i32 max_w) {
+    if (s.len <= 0 || max_w <= 0) return STR_EMPTY;
+    if (os_text_width(style, px, s) <= max_w) return s;
+    i32 ell_w = os_text_width(style, px, STR("..."));
+    if (ell_w >= max_w) return STR_EMPTY;
+    isize keep = 0;
+    for (isize i = 0; i < s.len;) {
+        isize nxt = i + 1;
+        while (nxt < s.len && (s.data[nxt] & UTF8_CONT_MASK) == UTF8_CONT_TAG) nxt++;
+        if (os_text_width(style, px, str_slice(s, 0, nxt)) + ell_w > max_w) break;
+        keep = nxt;
+        i = nxt;
+    }
+    return str_fmt(a, "%.*s...", (i32)keep, s.cdata);
+}
+
+static void note_draw_hover_tooltip(NoteUi *ui) {
+    NoteApp *app = ui->app;
+    if (!app->hover_tooltip.active || !app->hover_tooltip.text[0]) return;
+    f64 now = ui->now_sec;
+    f64 held = now - app->hover_tooltip.hover_since_sec;
+    f64 warm_dt = now - app->hover_tooltip.last_shown_sec;
+    b32 ready = (held >= NOTE_TIP_DELAY_SEC) ||
+                (app->hover_tooltip.last_shown_sec > 0.0 && warm_dt >= 0.0 && warm_dt <= NOTE_TIP_WARM_SEC);
+    if (!ready) return;
+
+    app->hover_tooltip.visible_now = 1;
+    app->hover_tooltip.last_shown_sec = now;
+
+    SwCanvas *c = ui->f.c;
+    const ThemePalette *th = ui->th;
+    f32 z = ui->f.scale;
+    i32 f11 = ui_font_px(z, app->tw.font_ui_xs);
+    OS_FontMetrics fm11 = os_font_metrics(OS_FONT_REGULAR, f11);
+    i32 pad_x = ui_sc(z, (f32)NV_TIP_PAD_X, NV_TIP_PAD_X_MIN);
+    i32 pad_y = ui_sc(z, (f32)NV_TIP_PAD_Y, NV_TIP_PAD_Y_MIN);
+    i32 gap = ui_sc(z, (f32)NV_TIP_GAP, NV_TIP_GAP_MIN);
+    i32 margin = ui_sc(z, (f32)NV_TIP_MARGIN, NV_TIP_MARGIN_MIN);
+    i32 max_w = i32_max(pad_x * 2 + 1, c->w - margin * 2);
+    Str tip = note_fit_tooltip_text(&app->frame, OS_FONT_REGULAR, f11,
+                                    str_from_cstr(app->hover_tooltip.text),
+                                    i32_max(1, max_w - pad_x * 2));
+    if (tip.len <= 0) return;
+    i32 tw = i32_min(max_w, os_text_width(OS_FONT_REGULAR, f11, tip) + pad_x * 2);
+    i32 th_px = fm11.line_height + pad_y * 2;
+    i32 tx = app->hover_tooltip.anchor_x - tw / 2;
+    i32 ty = app->hover_tooltip.place_below
+                 ? (app->hover_tooltip.anchor_y + gap)
+                 : (app->hover_tooltip.anchor_y - th_px - gap);
+    Rect r = rect_clamp_in(rect_make(tx, ty, tw, th_px), rect_make(0, 0, c->w, c->h), margin);
+    UI_VERIFY_LAYER(c, UI_LAYER_POPOVER + 2);
+    note_surface_begin(c, NOTE_WT_POPOVER, STR("tooltip"), r, UI_WF_NONE);
+    draw_soft_shadow(c, r, NV_TIP_SHAD_LAYERS, NV_TIP_SHAD_ALPHA);
+    draw_rect_fill(c, r, th->bar_bg);
+    draw_rect_outline(c, r, th->bar_border, 1);
+    draw_text(c, OS_FONT_REGULAR, f11, r.x + pad_x, r.y + pad_y, tip, th->text);
+    note_surface_end(c);
+    UI_VERIFY_LAYER(c, UI_LAYER_BG);
+}
+
+static void note_draw_drop_overlay(NoteUi *ui) {
+    NoteApp *app = ui->app;
+    SwCanvas *c = ui->f.c;
+    const ThemePalette *th = ui->th;
+    f32 z = ui->f.scale;
+
+    i32 f14 = ui_font_px(z, app->tw.font_ui_lg);
+    i32 f12 = ui_font_px(z, app->tw.font_ui_sm);
+    OS_FontMetrics fm14 = os_font_metrics(OS_FONT_BOLD, f14);
+    OS_FontMetrics fm12 = os_font_metrics(OS_FONT_REGULAR, f12);
+    i32 pad = ui_sc(z, NV_DROP_PAD_DP, NV_DROP_PAD_MIN);
+    i32 gap = ui_sc(z, NV_DROP_GAP_DP, NV_DROP_GAP_MIN);
+    i32 avail_w = i32_max(NV_DROP_MIN_W, c->w - NV_DROP_EDGE_PAD);
+    i32 avail_h = i32_max(NV_DROP_MIN_H, c->h - NV_DROP_EDGE_PAD);
+    i32 cw = i32_min(ui_sc(z, NV_DROP_W_DP, NV_DROP_MIN_W), avail_w);
+    i32 ch = i32_min(ui_sc(z, NV_DROP_H_DP, NV_DROP_MIN_H), avail_h);
+
+    Rect bounds = rect_make(0, 0, c->w, c->h);
+    Rect card = rect_clamp_in(rect_make((c->w - cw) / 2, (c->h - ch) / 2, cw, ch),
+                              bounds, NV_TIP_MARGIN);
+
+    UI_VERIFY_LAYER(c, UI_LAYER_POPOVER + 2);
+    note_surface_begin(c, NOTE_WT_POPOVER, STR("drop_overlay"), bounds, UI_WF_NONE);
+    draw_rect_fill(c, bounds, rgba(0, 0, 0, NV_DROP_SCRIM_A));
+    draw_soft_shadow(c, card, NV_DROP_SHAD_LAY, NV_DROP_SHAD_A);
+    draw_rect_fill(c, card, th->bar_bg);
+    draw_rect_outline(c, card, th->accent_bg, 2);
+
+    NoteTab *tab = note_app_active_tab(app);
+    b32 is_md = (tab && tab->lang == SYN_LANG_MARKDOWN) ? 1 : 0;
+    Str sub_txt = is_md
+                      ? STR("Files open in tabs \xC2\xB7 Images embed at cursor")
+                      : STR("Files open in new tabs");
+    i32 inner_w = i32_max(1, card.w - pad * 2);
+    Str title = note_fit_tooltip_text(&app->frame, OS_FONT_BOLD, f14,
+                                      STR("Drop files to open in NoteDesk"), inner_w);
+    Str sub = note_fit_tooltip_text(&app->frame, OS_FONT_REGULAR, f12, sub_txt, inner_w);
+    i32 tw = os_text_width(OS_FONT_BOLD, f14, title);
+    i32 sw = os_text_width(OS_FONT_REGULAR, f12, sub);
+    i32 tot_h = fm14.line_height + gap + fm12.line_height;
+    i32 y0 = card.y + (card.h - tot_h) / 2;
+    canvas_push_clip(c, card);
+    draw_text(c, OS_FONT_BOLD, f14, card.x + (card.w - tw) / 2, y0, title, th->text);
+    draw_text(c, OS_FONT_REGULAR, f12, card.x + (card.w - sw) / 2,
+              y0 + fm14.line_height + gap, sub, th->muted_text);
+    canvas_pop_clip(c);
+
+    note_surface_end(c);
+    UI_VERIFY_LAYER(c, UI_LAYER_BG);
+}
+
+static b32 note_try_cycle_find_replace_focus(NoteApp *app, const OS_Input *inp) {
+    if ((app->focus != FOCUS_FIND && app->focus != FOCUS_REPLACE) ||
+        !app->find_open || !app->replace_open) {
+        return 0;
+    }
+    for (isize i = 0; i < inp->key_count; ++i) {
+        u32 m = inp->keys[i].mods;
+        if (inp->keys[i].key == OS_KEY_TAB && !(m & OS_MOD_CTRL) && !(m & OS_MOD_ALT)) {
+            if (app->focus == FOCUS_FIND) {
+                app->focus = FOCUS_REPLACE;
+                textbox_select_all(&app->replace_box);
+            } else {
+                app->focus = FOCUS_FIND;
+                textbox_select_all(&app->find_box);
+            }
+            return 1;
+        }
+    }
+    return 0;
+}
+
+static b32 note_try_fast_paint(NoteUi *ui, NoteTab *tab, ChromeAnchors *ca) {
+    NoteApp *app = ui->app;
+    SwCanvas *c = ui->f.c;
+    const OS_Input *inp = ui->f.inp;
+    const ThemePalette *th = ui->th;
+    if (!note_fast_paint_can_run(app, tab, inp, c)) return 0;
+
+    NoteFastPaint *fp = &app->fast_paint;
+    i64 cur_ln = doc_line_from_offset(&tab->doc, tab->doc.cursor);
+    if (cur_ln != fp->cur_line) return 0;
+
+    u8 *lbuf = arena_push_raw(&app->frame, u8, NOTE_LINE_READ_CAP);
+    i64 lstart = 0;
+    i64 lfull = 0;
+    i64 lread = doc_read_line(&tab->doc, cur_ln, lbuf, NOTE_LINE_READ_CAP, &lstart, &lfull);
+    Str lstr = str_make(lbuf, (isize)lread);
+
+    b32 do_syn = app->syntax_highlight && tab->lang != SYN_LANG_PLAIN;
+    b32 has_ml = note_line_has_ml_delim(lstr);
+    if (do_syn && (fp->cur_line_has_ml_delim || has_ml || !fp->cur_line_syn_clean)) return 0;
+
+    NoteWrapSeg *segs = arena_push_raw(&app->frame, NoteWrapSeg, NOTE_WRAP_MAX_SEGS);
+    i32 nseg = 1;
+    if (app->word_wrap) {
+        nseg = note_wrap_line(lstr, OS_FONT_MONO, fp->fpx, fp->eff_tab_w,
+                              fp->wrap_w, segs, NOTE_WRAP_MAX_SEGS);
+    } else {
+        segs[0].start = 0;
+        segs[0].end = (i32)lstr.len;
+        segs[0].width_px = 0;
+    }
+    if (nseg != fp->cur_line_nseg) return 0;
+    if (fp->cur_line_y + nseg * fp->lh > fp->text_r.y + fp->text_r.h) return 0;
+
+    SynSpan *spans = 0;
+    i32 span_count = 0;
+    if (do_syn && lread > 0) {
+        spans = arena_push_raw(&app->frame, SynSpan, NE_SYN_SPAN_CAP);
+        span_count = syn_tokenize(lstr, tab->lang, spans, NE_SYN_SPAN_CAP);
+    }
+
+    f32 dpi = editor_dpi(app);
+    i32 caret_w = ui_sc(dpi, (f32)NE_CARET_W_MIN, NE_CARET_W_MIN);
+    u32 bg_cur_px = color_pack_xrgb(th->cur_line_bg);
+    Rect row_band = rect_intersect(rect_make(fp->text_r.x, fp->cur_line_y, fp->text_r.w, nseg * fp->lh),
+                                   fp->text_r);
+
+    canvas_push_clip(c, fp->text_r);
+    draw_rect_fill(c, row_band, th->cur_line_bg);
+    for (i32 si = 0; si < nseg; ++si) {
+        i32 ry = fp->cur_line_y + si * fp->lh;
+        b32 is_last = (si == nseg - 1) ? 1 : 0;
+        editor_draw_text_row(c, th, lstr, segs[si].start, segs[si].end, fp->base_x,
+                             ry + fp->text_dy, ry, fp->lh, fp->fpx, dpi, fp->eff_tab_w,
+                             app->show_whitespace, spans, span_count, 0,
+                             is_last, tab->doc.eol, 1, bg_cur_px);
+        if (app->caret_visible) {
+            i64 rel_cur = tab->doc.cursor - lstart;
+            b32 on_seg = (rel_cur >= segs[si].start && rel_cur < segs[si].end) ||
+                         (is_last && rel_cur == segs[si].end);
+            if (on_seg) {
+                i32 cx = fp->base_x + note_measure_span_px(lstr, segs[si].start, (i32)rel_cur, 0,
+                                                           OS_FONT_MONO, fp->fpx, fp->eff_tab_w);
+                draw_rect_fill(c, rect_make(cx, ry + 1, caret_w, i32_max(NE_CARET_MIN_H, fp->lh - 2)),
+                               th->caret);
+            }
+        }
+    }
+    canvas_pop_clip(c);
+
+    app->present_rect_count = 0;
+    app->present_rects[app->present_rect_count++] = (OS_Rect){ row_band.x, row_band.y, row_band.w, row_band.h };
+
+    b32 cursor_or_doc_changed = (tab->doc.cursor != fp->cursor || tab->doc.edit_gen != fp->edit_gen);
+    if (cursor_or_doc_changed && !app->distraction_free && ca->status_h > 0) {
+        draw_status_bar(ui, tab, ca);
+        app->present_rects[app->present_rect_count++] = (OS_Rect){ 0, c->h - ca->status_h, c->w, ca->status_h };
+    }
+
+    fp->cursor = tab->doc.cursor;
+    fp->edit_gen = tab->doc.edit_gen;
+    fp->cur_line_has_ml_delim = has_ml;
+    if (ui->f.cursor) {
+        *ui->f.cursor = fp->last_cursor;
+    }
+    return 1;
+}
+
+b32 note_app_update_and_render(NoteApp *app, const OS_Input *inp, SwCanvas *canvas, f64 now_sec) {
+    if (!app || !inp || !canvas) return 0;
+    arena_reset(&app->frame);
+    app->animating = 0;
+    app->immediate_redraw = 0;
+    app->present_rect_count = 0;
+
+    /* Refresh-rate-snapped frame delta time (Chan-style smooth scroll physics) */
+    f32 hz = (inp->refresh_hz > 0.0f) ? inp->refresh_hz : OS_HZ_DEFAULT;
+    f32 nom_dt = 1.0f / f32_clamp(NV_HZ_MIN, hz, NV_HZ_MAX);
+    f32 frame_dt = nom_dt;
+    if (app->last_render_sec > 0.0 && now_sec > app->last_render_sec) {
+        f32 raw_dt = (f32)(now_sec - app->last_render_sec);
+        if (raw_dt >= NV_IDLE_DT_CUT ||
+            (raw_dt >= nom_dt * NV_DT_SNAP_LO && raw_dt <= nom_dt * NV_DT_SNAP_HI)) {
+            frame_dt = nom_dt;
+        } else {
+            f32 max_dt = f32_min(NV_DT_MAX, nom_dt * NV_DT_MAX_MULT);
+            frame_dt = f32_clamp(NV_DT_MIN, raw_dt, max_dt);
+        }
+    }
+    app->last_render_sec = now_sec;
+    app->last_time_sec = now_sec;
+    note_app_tick_font_preview(app, now_sec);
+
+    b32 pre_redraw = 0;
+    if (app->prev_focused_state && !inp->focused) {
+        note_app_flush_scratches_and_undo(app, now_sec, 1);
+    }
+    app->prev_focused_state = inp->focused ? 1 : 0;
+    if (!app->skip_bg_in_render) {
+        if (note_updater_poll(&app->updater)) pre_redraw = 1;
+        note_app_poll_config_reload(app, now_sec);
+        note_app_flush_scratches_and_undo(app, now_sec, 0);
+
+        if (app->config_save_state == CFG_SAVE_IMMEDIATE ||
+            (app->config_save_state == CFG_SAVE_DEBOUNCED && now_sec >= app->config_save_at)) {
+            note_app_save_config(app);
+            app->config_save_state = CFG_SAVE_CLEAN;
+            app->config_save_at = 0.0;
+        }
+    }
+
+    NoteTab *tab = note_app_active_tab(app);
+    if (inp->has_dropped_files) {
+        Str *dropped = arena_push_raw(&app->frame, Str, NOTE_MAX_TABS);
+        isize drop_n = os_window_take_dropped_files(&app->frame, dropped, NOTE_MAX_TABS);
+        i32 opened = 0;
+        i32 embedded = 0;
+        for (isize di = 0; di < drop_n; ++di) {
+            if (dropped[di].len <= 0) continue;
+            const char *cpath = str_to_cstr(&app->frame, dropped[di]);
+            if (tab && tab->lang == SYN_LANG_MARKDOWN && note_path_is_image(cpath)) {
+                if (note_app_embed_md_image(app, tab, cpath, now_sec)) {
+                    note_mark_scratch_edited(app, tab, now_sec);
+                    note_app_ensure_cursor_visible(app, tab);
+                    embedded++;
+                }
+            } else if (note_app_open_path(app, cpath, 0) >= 0) {
+                opened++;
+            }
+        }
+        if (opened > 0 || embedded > 0) {
+            note_app_close_popover(app, 0);
+            app->focus = FOCUS_EDITOR;
+            app->fast_paint.valid = 0;
+            if (embedded > 0) {
+                app->caret_blink_epoch = now_sec;
+                app->caret_visible = 1;
+            }
+            pre_redraw = 1;
+        }
+        tab = note_app_active_tab(app);
+    }
+    if (!app->skip_bg_in_render && tab && !tab->doc.fully_indexed) {
+        if (doc_index_step(&tab->doc, MB(NV_INDEX_BUDGET_MB))) {
+            pre_redraw = 1;
+        }
+    }
+
+    /* Caret blink phase */
+    if (app->focus == FOCUS_EDITOR && inp->focused) {
+        f64 elapsed = now_sec - app->caret_blink_epoch;
+        if (elapsed < 0.0) elapsed = 0.0;
+        i64 phase = (i64)(elapsed / app->tw.caret_blink_sec);
+        app->caret_visible = ((phase & 1) == 0) ? 1 : 0;
+    } else {
+        app->caret_visible = 0;
+    }
+
+    /* Keyboard handling (runs BEFORE rendering so Frame 0 already reflects the keystroke) */
+    b32 global_hit = note_handle_global_shortcuts(app, tab, inp, now_sec, &pre_redraw);
+    tab = note_app_active_tab(app);
+    if (!global_hit) {
+        if (app->popover != POP_NONE) {
+            if (!note_handle_popover_keys(app, inp, now_sec, &pre_redraw) &&
+                (app->focus == FOCUS_FONT_SEARCH || app->focus == FOCUS_UPDATER_URL ||
+                 app->focus == FOCUS_PALETTE)) {
+                note_handle_popover_text_input(app, inp, &pre_redraw);
+            }
+        } else if (note_try_cycle_find_replace_focus(app, inp)) {
+            pre_redraw = 1;
+        } else if (app->focus == FOCUS_FIND && app->find_open) {
+            b32 submit = 0;
+            if (textbox_handle_input(&app->find_box, inp, &app->frame, &submit)) {
+                app->find_query_hash = 0;
+                pre_redraw = 1;
+            }
+            if (submit) {
+                chrome_find_step(app, tab, (inp->mods & OS_MOD_SHIFT) != 0);
+                pre_redraw = 1;
+            }
+        } else if (app->focus == FOCUS_REPLACE && app->replace_open) {
+            b32 submit = 0;
+            if (textbox_handle_input(&app->replace_box, inp, &app->frame, &submit)) {
+                pre_redraw = 1;
+            }
+            if (submit && tab) {
+                (void)doc_replace_current(&tab->doc, textbox_str(&app->find_box),
+                                          textbox_str(&app->replace_box), app->find_case_sensitive, now_sec);
+                chrome_find_step(app, tab, 0);
+                note_mark_scratch_edited(app, tab, now_sec);
+                pre_redraw = 1;
+            }
+        } else if (app->focus == FOCUS_GOTO && app->goto_open) {
+            b32 submit = 0;
+            if (textbox_handle_input(&app->goto_box, inp, &app->frame, &submit)) {
+                pre_redraw = 1;
+            }
+            if (submit) {
+                chrome_goto_submit(app, tab);
+                pre_redraw = 1;
+            }
+        } else if (app->focus == FOCUS_EDITOR) {
+            note_handle_editor_keys(app, tab, inp, now_sec, &pre_redraw);
+        }
+    }
+    (void)pre_redraw;
+
+    const ThemePalette *th = note_app_theme(app);
+    UiStyle uist = note_make_ui_style(th);
+    f32 z = note_app_effective_scale(app);
+    OS_Cursor cursor = OS_CURSOR_ARROW;
+
+    ChromeAnchors *ca = &app->anchors;
+    ca->clicked_chrome_toggle = 0;
+    ca->textbox_clicked = 0;
+    ca->hit_tooltip = 0;
+    if (app->distraction_free) {
+        ca->tabs_h = 0;
+        ca->tool_h = 0;
+        ca->status_h = 0;
+    } else {
+        ca->tabs_h = ui_sc(z, app->tw.tab_bar_h, NV_MIN_TAB_H);
+        ca->tool_h = ui_sc(z, app->tw.tool_bar_h, NV_MIN_TOOL_H);
+        ca->status_h = ui_sc(z, app->tw.status_bar_h, NV_MIN_STATUS_H);
+    }
+    i32 find_row_h = ui_sc(z, app->tw.find_bar_h, NV_MIN_FIND_H);
+    ca->find_h = app->goto_open ? find_row_h
+                                : (app->find_open ? (app->replace_open ? find_row_h * 2 : find_row_h) : 0);
+    i32 ed_top = ca->tabs_h + ca->tool_h + ca->find_h;
+    ca->editor_rect = rect_make(0, ed_top, canvas->w, i32_max(1, canvas->h - ed_top - ca->status_h));
+
+    b32 mid_redraw = 0;
+    NoteUi ui = {0};
+    ui.app = app;
+    ui.th = th;
+    ui.now_sec = now_sec;
+    ui.f.c = canvas;
+    ui.f.inp = inp;
+    ui.f.style = &uist;
+    ui.f.scale = z;
+    ui.f.dt = frame_dt;
+    ui.f.allow_input = (app->popover == POP_NONE) ? 1 : 0;
+    ui.f.cursor = &cursor;
+    ui.f.needs_redraw = &mid_redraw;
+
+    app->hover_tooltip.active = 0;
+    app->hover_tooltip.visible_now = 0;
+
+    PROF_BEGIN("note_fast_paint");
+    b32 fast_hit = !inp->drag_hovering && note_try_fast_paint(&ui, tab, ca);
+    PROF_END();
+    if (fast_hit) {
+        os_set_cursor(cursor);
+        app->immediate_redraw = mid_redraw;
+        return app->animating;
+    }
+
+    PROF_BEGIN("note_chrome");
+    if (!app->distraction_free) {
+        draw_tab_bar(&ui, ca);
+        tab = note_app_active_tab(app);
+        draw_tool_bar(&ui, tab, ca);
+        tab = note_app_active_tab(app);
+    } else if (os_window_has_custom_chrome()) {
+        os_window_set_caption_rect(0, 0, 0, 0);
+    }
+    draw_find_goto_bar(&ui, tab, ca);
+    PROF_END();
+
+    draw_editor_viewport(&ui, tab, ca->editor_rect);
+
+    PROF_BEGIN("note_status_popovers");
+    if (!app->distraction_free) {
+        draw_status_bar(&ui, tab, ca);
+    }
+
+    if (app->popover != POP_NONE) {
+        ui.f.allow_input = 1;
+        note_draw_popovers(&ui, ca);
+        app->fast_paint.valid = 0;
+    }
+
+    if (inp->drag_hovering) {
+        note_draw_drop_overlay(&ui);
+        app->fast_paint.valid = 0;
+    }
+
+    if (ca->hit_tooltip) {
+        note_draw_hover_tooltip(&ui);
+        app->fast_paint.valid = 0;
+    } else {
+        app->hover_tooltip.hover_hash = 0;
+        app->hover_tooltip.hover_since_sec = 0.0;
+        app->hover_tooltip.visible_now = 0;
+    }
+
+    if (!app->distraction_free && app->popover == POP_NONE &&
+        !inp->drag_hovering && app->tab_hover_idx >= 0) {
+        note_draw_tab_preview_card(&ui);
+        app->fast_paint.valid = 0;
+    }
+    PROF_END();
+
+    if (app->fast_paint.valid) {
+        app->fast_paint.last_cursor = cursor;
+    }
+
+    os_set_cursor(cursor);
+    app->immediate_redraw = mid_redraw;
+    return app->animating;
+}

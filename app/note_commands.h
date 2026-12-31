@@ -1,0 +1,746 @@
+#pragma once
+
+/*
+ * app/note_commands.h — Unified Single-Source-of-Truth Command Registry (Pure C11).
+ *
+ * Included by app/note_views.c (declarations only) and app/note_popovers.c
+ * (with #define NOTE_COMMANDS_IMPL before including).
+ * Drives global shortcuts, Command Palette (Ctrl+P), Tools popover,
+ * Editor/Tab context menus, and the F1 Keyboard Shortcuts cheatsheet.
+ */
+
+#include "app/note_ui.h"
+
+typedef u32 NoteCmdId;
+enum {
+    CMD_NONE = 0,
+
+    /* File */
+    CMD_NEW_SCRATCH,
+    CMD_OPEN_FILE,
+    CMD_SAVE,
+    CMD_SAVE_AS,
+    CMD_CLOSE_TAB,
+    CMD_CLOSE_OTHER_TABS,
+    CMD_NEXT_TAB,
+    CMD_PREV_TAB,
+    CMD_OPEN_RECENT,
+
+    /* Edit */
+    CMD_UNDO,
+    CMD_REDO,
+    CMD_CUT,
+    CMD_COPY,
+    CMD_PASTE,
+    CMD_SELECT_ALL,
+    CMD_SELECT_LINE,
+    CMD_DUPLICATE_LINE,
+    CMD_DELETE_LINE,
+    CMD_MOVE_LINE_UP,
+    CMD_MOVE_LINE_DOWN,
+    CMD_TOGGLE_COMMENT,
+    CMD_EOL_LF,
+    CMD_EOL_CRLF,
+    CMD_EOL_CR,
+    CMD_TRIM_WHITESPACE,
+    CMD_SORT_LINES_ASC,
+    CMD_SORT_LINES_DESC,
+    CMD_CASE_UPPER,
+    CMD_CASE_LOWER,
+    CMD_CASE_TITLE,
+
+    /* Search */
+    CMD_OPEN_PALETTE,
+    CMD_FIND,
+    CMD_FIND_REPLACE,
+    CMD_FIND_NEXT,
+    CMD_FIND_PREV,
+    CMD_GOTO_LINE,
+
+    /* Markdown */
+    CMD_TOGGLE_MD_WYSIWYG,
+    CMD_TOGGLE_CHECKBOX,
+
+    /* View */
+    CMD_TOGGLE_DISTRACTION_FREE,
+    CMD_TOGGLE_WORD_WRAP,
+    CMD_TOGGLE_LINE_NUMBERS,
+    CMD_TOGGLE_WHITESPACE,
+    CMD_TOGGLE_SYNTAX,
+    CMD_TOGGLE_AUTO_INDENT,
+    CMD_TOGGLE_SMOOTH_SCROLL,
+    CMD_FONT_SIZE_INC,
+    CMD_FONT_SIZE_DEC,
+    CMD_FONT_SIZE_RESET,
+    CMD_OPEN_HELP,
+
+    /* Theme */
+    CMD_THEME_DARK,
+    CMD_THEME_LIGHT,
+    CMD_THEME_MIDNIGHT,
+    CMD_THEME_HIGH_CONTRAST,
+    CMD_THEME_CYCLE,
+
+    /* Margin */
+    CMD_MARGIN_OFF,
+    CMD_MARGIN_AUTO,
+    CMD_MARGIN_COMPACT,
+    CMD_MARGIN_BALANCED,
+    CMD_MARGIN_WIDE,
+
+    /* Settings */
+    CMD_OPEN_SETTINGS,
+    CMD_OPEN_TOOLS,
+    CMD_OPEN_LANG,
+    CMD_OPEN_INDENT,
+    CMD_OPEN_UPDATER,
+    CMD_TOGGLE_RESTORE_SESSION,
+
+    CMD_COUNT,
+};
+
+enum {
+    CMD_F_GLOBAL        = 1u << 0,
+    CMD_F_EDITOR_ONLY   = 1u << 1,
+    CMD_F_PALETTE       = 1u << 2,
+    CMD_F_TOOLS         = 1u << 3,
+    CMD_F_CTX_EDITOR    = 1u << 4,
+    CMD_F_CTX_TAB       = 1u << 5,
+    CMD_F_HELP          = 1u << 6,
+    CMD_F_NEEDS_TAB     = 1u << 7,
+    CMD_F_CTX_DIV_AFTER = 1u << 8,
+};
+
+typedef struct {
+    NoteCmdId   id;
+    const char *category;
+    const char *label;
+    const char *shortcut;
+    OS_Key      key;
+    u32         mods;
+    u32         flags;
+} NoteCmdDef;
+
+const NoteCmdDef *note_commands_table(isize *out_count);
+i32               note_cmd_count_flag(u32 flag);
+const NoteCmdDef *note_cmd_nth_flag(u32 flag, i32 idx);
+NoteCmdId         note_cmd_match_key(OS_Key key, u32 mods, NoteFocusKind focus);
+b32               note_cmd_exec(NoteApp *app, NoteCmdId id, f64 now_sec);
+Str               note_cmd_badge(const NoteApp *app, NoteCmdId id);
+
+#ifdef NOTE_COMMANDS_IMPL
+
+enum {
+    NCMD_CASE_COUNT = 3,
+    NCMD_MOD_MASK   = OS_MOD_SHIFT | OS_MOD_CTRL | OS_MOD_ALT,
+};
+
+static const NoteCmdDef kNoteCommands[] = {
+    /* File */
+    { CMD_NEW_SCRATCH, "File", "New Scratch Tab", "Ctrl+N",
+      OS_KEY_N, OS_MOD_CTRL, CMD_F_GLOBAL | CMD_F_PALETTE | CMD_F_CTX_TAB | CMD_F_HELP | CMD_F_CTX_DIV_AFTER },
+    { CMD_OPEN_FILE, "File", "Open File…", "Ctrl+O",
+      OS_KEY_O, OS_MOD_CTRL, CMD_F_GLOBAL | CMD_F_PALETTE | CMD_F_HELP },
+    { CMD_SAVE, "File", "Save", "Ctrl+S",
+      OS_KEY_S, OS_MOD_CTRL, CMD_F_GLOBAL | CMD_F_PALETTE | CMD_F_CTX_TAB | CMD_F_HELP | CMD_F_NEEDS_TAB },
+    { CMD_SAVE_AS, "File", "Save As…", "Ctrl+Shift+S",
+      OS_KEY_S, OS_MOD_CTRL | OS_MOD_SHIFT, CMD_F_GLOBAL | CMD_F_PALETTE | CMD_F_CTX_TAB | CMD_F_HELP | CMD_F_NEEDS_TAB },
+    { CMD_CLOSE_TAB, "File", "Close Tab", "Ctrl+W",
+      OS_KEY_W, OS_MOD_CTRL, CMD_F_GLOBAL | CMD_F_PALETTE | CMD_F_CTX_TAB | CMD_F_HELP | CMD_F_NEEDS_TAB },
+    { CMD_CLOSE_OTHER_TABS, "File", "Close Other Tabs", "",
+      OS_KEY_NONE, 0, CMD_F_PALETTE | CMD_F_CTX_TAB | CMD_F_NEEDS_TAB },
+    { CMD_NEXT_TAB, "File", "Next Tab", "Ctrl+Tab",
+      OS_KEY_TAB, OS_MOD_CTRL, CMD_F_GLOBAL | CMD_F_PALETTE | CMD_F_HELP },
+    { CMD_PREV_TAB, "File", "Previous Tab", "Ctrl+Shift+Tab",
+      OS_KEY_TAB, OS_MOD_CTRL | OS_MOD_SHIFT, CMD_F_GLOBAL | CMD_F_PALETTE },
+    { CMD_OPEN_RECENT, "File", "Recent Files & Scratches", "",
+      OS_KEY_NONE, 0, CMD_F_PALETTE },
+
+    /* Edit */
+    { CMD_UNDO, "Edit", "Undo", "Ctrl+Z",
+      OS_KEY_Z, OS_MOD_CTRL, CMD_F_GLOBAL | CMD_F_EDITOR_ONLY | CMD_F_PALETTE | CMD_F_HELP | CMD_F_NEEDS_TAB },
+    { CMD_REDO, "Edit", "Redo", "Ctrl+Y",
+      OS_KEY_Y, OS_MOD_CTRL, CMD_F_GLOBAL | CMD_F_EDITOR_ONLY | CMD_F_PALETTE | CMD_F_HELP | CMD_F_NEEDS_TAB },
+    { CMD_CUT, "Edit", "Cut", "Ctrl+X",
+      OS_KEY_X, OS_MOD_CTRL, CMD_F_PALETTE | CMD_F_CTX_EDITOR | CMD_F_NEEDS_TAB },
+    { CMD_COPY, "Edit", "Copy", "Ctrl+C",
+      OS_KEY_C, OS_MOD_CTRL, CMD_F_PALETTE | CMD_F_CTX_EDITOR | CMD_F_NEEDS_TAB },
+    { CMD_PASTE, "Edit", "Paste", "Ctrl+V",
+      OS_KEY_V, OS_MOD_CTRL, CMD_F_PALETTE | CMD_F_CTX_EDITOR | CMD_F_NEEDS_TAB },
+    { CMD_SELECT_ALL, "Edit", "Select All", "Ctrl+A",
+      OS_KEY_A, OS_MOD_CTRL, CMD_F_PALETTE | CMD_F_CTX_EDITOR | CMD_F_NEEDS_TAB | CMD_F_CTX_DIV_AFTER },
+    { CMD_SELECT_LINE, "Edit", "Select Line", "Ctrl+L",
+      OS_KEY_L, OS_MOD_CTRL, CMD_F_PALETTE | CMD_F_NEEDS_TAB },
+    { CMD_DUPLICATE_LINE, "Edit", "Duplicate Line", "Ctrl+D",
+      OS_KEY_D, OS_MOD_CTRL, CMD_F_PALETTE | CMD_F_HELP | CMD_F_NEEDS_TAB },
+    { CMD_DELETE_LINE, "Edit", "Delete Line", "Ctrl+Shift+K",
+      OS_KEY_K, OS_MOD_CTRL | OS_MOD_SHIFT, CMD_F_PALETTE | CMD_F_HELP | CMD_F_NEEDS_TAB },
+    { CMD_MOVE_LINE_UP, "Edit", "Move Line Up", "Alt+Up",
+      OS_KEY_UP, OS_MOD_ALT, CMD_F_PALETTE | CMD_F_HELP | CMD_F_NEEDS_TAB },
+    { CMD_MOVE_LINE_DOWN, "Edit", "Move Line Down", "Alt+Down",
+      OS_KEY_DOWN, OS_MOD_ALT, CMD_F_PALETTE | CMD_F_NEEDS_TAB },
+    { CMD_TOGGLE_COMMENT, "Edit", "Toggle Line Comment", "Ctrl+/",
+      OS_KEY_SLASH, OS_MOD_CTRL, CMD_F_PALETTE | CMD_F_TOOLS | CMD_F_CTX_EDITOR | CMD_F_HELP | CMD_F_NEEDS_TAB },
+    { CMD_EOL_LF, "Edit", "Convert Line Endings → LF (\\n)", "",
+      OS_KEY_NONE, 0, CMD_F_PALETTE | CMD_F_TOOLS | CMD_F_NEEDS_TAB },
+    { CMD_EOL_CRLF, "Edit", "Convert Line Endings → CRLF (\\r\\n)", "",
+      OS_KEY_NONE, 0, CMD_F_PALETTE | CMD_F_TOOLS | CMD_F_NEEDS_TAB },
+    { CMD_EOL_CR, "Edit", "Convert Line Endings → CR (\\r)", "",
+      OS_KEY_NONE, 0, CMD_F_PALETTE | CMD_F_TOOLS | CMD_F_NEEDS_TAB },
+    { CMD_TRIM_WHITESPACE, "Edit", "Trim Trailing Whitespace", "",
+      OS_KEY_NONE, 0, CMD_F_PALETTE | CMD_F_TOOLS | CMD_F_NEEDS_TAB },
+    { CMD_SORT_LINES_ASC, "Edit", "Sort Lines (A → Z)", "",
+      OS_KEY_NONE, 0, CMD_F_PALETTE | CMD_F_TOOLS | CMD_F_NEEDS_TAB },
+    { CMD_SORT_LINES_DESC, "Edit", "Sort Lines (Z → A)", "",
+      OS_KEY_NONE, 0, CMD_F_PALETTE | CMD_F_TOOLS | CMD_F_NEEDS_TAB },
+    { CMD_CASE_UPPER, "Edit", "UPPERCASE", "",
+      OS_KEY_NONE, 0, CMD_F_PALETTE | CMD_F_TOOLS | CMD_F_NEEDS_TAB },
+    { CMD_CASE_LOWER, "Edit", "lowercase", "",
+      OS_KEY_NONE, 0, CMD_F_PALETTE | CMD_F_TOOLS | CMD_F_NEEDS_TAB },
+    { CMD_CASE_TITLE, "Edit", "Title Case", "",
+      OS_KEY_NONE, 0, CMD_F_PALETTE | CMD_F_TOOLS | CMD_F_NEEDS_TAB },
+
+    /* Search */
+    { CMD_OPEN_PALETTE, "Search", "Command Palette", "Ctrl+P",
+      OS_KEY_P, OS_MOD_CTRL, CMD_F_GLOBAL | CMD_F_HELP },
+    { CMD_FIND, "Search", "Find…", "Ctrl+F",
+      OS_KEY_F, OS_MOD_CTRL, CMD_F_GLOBAL | CMD_F_PALETTE | CMD_F_CTX_EDITOR | CMD_F_HELP },
+    { CMD_FIND_REPLACE, "Search", "Find & Replace", "Ctrl+H",
+      OS_KEY_H, OS_MOD_CTRL, CMD_F_GLOBAL | CMD_F_PALETTE | CMD_F_TOOLS | CMD_F_HELP },
+    { CMD_FIND_NEXT, "Search", "Find Next Match", "F3",
+      OS_KEY_F3, 0, CMD_F_GLOBAL | CMD_F_PALETTE | CMD_F_HELP | CMD_F_NEEDS_TAB },
+    { CMD_FIND_PREV, "Search", "Find Previous Match", "Shift+F3",
+      OS_KEY_F3, OS_MOD_SHIFT, CMD_F_GLOBAL | CMD_F_PALETTE | CMD_F_HELP | CMD_F_NEEDS_TAB },
+    { CMD_GOTO_LINE, "Search", "Go To Line…", "Ctrl+G",
+      OS_KEY_G, OS_MOD_CTRL, CMD_F_GLOBAL | CMD_F_PALETTE | CMD_F_TOOLS | CMD_F_CTX_EDITOR | CMD_F_HELP },
+
+    /* Markdown */
+    { CMD_TOGGLE_MD_WYSIWYG, "Markdown", "Toggle Markdown WYSIWYG", "Ctrl+Shift+M",
+      OS_KEY_M, OS_MOD_CTRL | OS_MOD_SHIFT, CMD_F_GLOBAL | CMD_F_PALETTE | CMD_F_HELP | CMD_F_NEEDS_TAB },
+    { CMD_TOGGLE_CHECKBOX, "Markdown", "Toggle Task Checkbox", "Ctrl+Shift+X",
+      OS_KEY_X, OS_MOD_CTRL | OS_MOD_SHIFT,
+      CMD_F_GLOBAL | CMD_F_EDITOR_ONLY | CMD_F_PALETTE | CMD_F_CTX_EDITOR | CMD_F_HELP | CMD_F_NEEDS_TAB },
+
+    /* View */
+    { CMD_TOGGLE_DISTRACTION_FREE, "View", "Distraction-Free Mode", "F11",
+      OS_KEY_F11, 0, CMD_F_GLOBAL | CMD_F_PALETTE | CMD_F_HELP },
+    { CMD_TOGGLE_WORD_WRAP, "View", "Toggle Word Wrap", "Alt+Z",
+      OS_KEY_Z, OS_MOD_ALT, CMD_F_GLOBAL | CMD_F_PALETTE | CMD_F_HELP },
+    { CMD_TOGGLE_LINE_NUMBERS, "View", "Toggle Line Numbers", "",
+      OS_KEY_NONE, 0, CMD_F_PALETTE },
+    { CMD_TOGGLE_WHITESPACE, "View", "Toggle Whitespace", "",
+      OS_KEY_NONE, 0, CMD_F_PALETTE },
+    { CMD_TOGGLE_SYNTAX, "View", "Toggle Syntax Highlighting", "",
+      OS_KEY_NONE, 0, CMD_F_PALETTE },
+    { CMD_TOGGLE_AUTO_INDENT, "View", "Toggle Auto-Indent", "",
+      OS_KEY_NONE, 0, CMD_F_PALETTE },
+    { CMD_TOGGLE_SMOOTH_SCROLL, "View", "Toggle Smooth Scrolling", "",
+      OS_KEY_NONE, 0, CMD_F_PALETTE },
+    { CMD_FONT_SIZE_INC, "View", "Increase Font Size", "Ctrl++",
+      OS_KEY_PLUS, OS_MOD_CTRL, CMD_F_GLOBAL | CMD_F_PALETTE | CMD_F_HELP },
+    { CMD_FONT_SIZE_DEC, "View", "Decrease Font Size", "Ctrl+-",
+      OS_KEY_MINUS, OS_MOD_CTRL, CMD_F_GLOBAL | CMD_F_PALETTE | CMD_F_HELP },
+    { CMD_FONT_SIZE_RESET, "View", "Reset Font Size", "Ctrl+0",
+      OS_KEY_ZERO, OS_MOD_CTRL, CMD_F_GLOBAL | CMD_F_PALETTE },
+    { CMD_OPEN_HELP, "View", "Keyboard Shortcuts", "F1",
+      OS_KEY_F1, 0, CMD_F_GLOBAL | CMD_F_PALETTE | CMD_F_HELP },
+
+    /* Theme */
+    { CMD_THEME_DARK, "Theme", "Dark", "", OS_KEY_NONE, 0, CMD_F_PALETTE },
+    { CMD_THEME_LIGHT, "Theme", "Light", "", OS_KEY_NONE, 0, CMD_F_PALETTE },
+    { CMD_THEME_MIDNIGHT, "Theme", "Midnight", "", OS_KEY_NONE, 0, CMD_F_PALETTE },
+    { CMD_THEME_HIGH_CONTRAST, "Theme", "High Contrast", "", OS_KEY_NONE, 0, CMD_F_PALETTE },
+    { CMD_THEME_CYCLE, "Theme", "Cycle Color Theme", "", OS_KEY_NONE, 0, CMD_F_PALETTE },
+
+    /* Margin */
+    { CMD_MARGIN_OFF, "Margin", "Off", "", OS_KEY_NONE, 0, CMD_F_PALETTE },
+    { CMD_MARGIN_AUTO, "Margin", "Auto (10 in / 25 cm)", "", OS_KEY_NONE, 0, CMD_F_PALETTE },
+    { CMD_MARGIN_COMPACT, "Margin", "Compact (7.5 in / 19 cm)", "", OS_KEY_NONE, 0, CMD_F_PALETTE },
+    { CMD_MARGIN_BALANCED, "Margin", "Balanced (9.5 in / 24 cm)", "", OS_KEY_NONE, 0, CMD_F_PALETTE },
+    { CMD_MARGIN_WIDE, "Margin", "Wide (12 in / 30 cm)", "", OS_KEY_NONE, 0, CMD_F_PALETTE },
+
+    /* Settings */
+    { CMD_OPEN_SETTINGS, "Settings", "Open Settings", "", OS_KEY_NONE, 0, CMD_F_PALETTE },
+    { CMD_OPEN_TOOLS, "Settings", "Open Tools Menu", "", OS_KEY_NONE, 0, CMD_F_PALETTE },
+    { CMD_OPEN_LANG, "Settings", "Select Syntax Language", "", OS_KEY_NONE, 0, CMD_F_PALETTE },
+    { CMD_OPEN_INDENT, "Settings", "Indentation Settings", "", OS_KEY_NONE, 0, CMD_F_PALETTE },
+    { CMD_OPEN_UPDATER, "Settings", "Check for Updates", "", OS_KEY_NONE, 0, CMD_F_PALETTE },
+    { CMD_TOGGLE_RESTORE_SESSION, "Settings", "Restore Open Tabs on Startup", "",
+      OS_KEY_NONE, 0, CMD_F_PALETTE },
+};
+
+const NoteCmdDef *note_commands_table(isize *out_count) {
+    if (out_count) *out_count = countof(kNoteCommands);
+    return kNoteCommands;
+}
+
+i32 note_cmd_count_flag(u32 flag) {
+    i32 n = 0;
+    for (isize i = 0; i < countof(kNoteCommands); ++i) {
+        if ((kNoteCommands[i].flags & flag) != 0) n++;
+    }
+    return n;
+}
+
+const NoteCmdDef *note_cmd_nth_flag(u32 flag, i32 idx) {
+    if (idx < 0) return 0;
+    i32 cur = 0;
+    for (isize i = 0; i < countof(kNoteCommands); ++i) {
+        if ((kNoteCommands[i].flags & flag) == 0) continue;
+        if (cur == idx) return &kNoteCommands[i];
+        cur++;
+    }
+    return 0;
+}
+
+NoteCmdId note_cmd_match_key(OS_Key key, u32 mods, NoteFocusKind focus) {
+    u32 m = mods & NCMD_MOD_MASK;
+    /* Secondary shortcut aliases */
+    if (key == OS_KEY_T && m == OS_MOD_CTRL) return CMD_NEW_SCRATCH;
+    if (key == OS_KEY_RETURN && m == OS_MOD_ALT) return CMD_TOGGLE_DISTRACTION_FREE;
+    if (key == OS_KEY_Z && m == (OS_MOD_CTRL | OS_MOD_SHIFT) && focus == FOCUS_EDITOR) {
+        return CMD_REDO;
+    }
+    if (key == OS_KEY_F3 && m == OS_MOD_SHIFT) return CMD_FIND_PREV;
+    if (key == OS_KEY_PLUS && m == (OS_MOD_CTRL | OS_MOD_SHIFT)) return CMD_FONT_SIZE_INC;
+
+    for (isize i = 0; i < countof(kNoteCommands); ++i) {
+        const NoteCmdDef *cmd = &kNoteCommands[i];
+        if ((cmd->flags & CMD_F_GLOBAL) == 0 || cmd->key == OS_KEY_NONE) continue;
+        if ((cmd->flags & CMD_F_EDITOR_ONLY) != 0 && focus != FOCUS_EDITOR) continue;
+        if (cmd->key == key && cmd->mods == m) return cmd->id;
+    }
+    return CMD_NONE;
+}
+
+void note_app_open_palette(NoteApp *app) {
+    if (!app) return;
+    note_app_close_popover(app, 1);
+    app->popover = POP_PALETTE;
+    app->focus = FOCUS_PALETTE;
+    textbox_clear(&app->palette_box);
+    mem_zero(&app->palette_scroll, sizeof(app->palette_scroll));
+    app->pop_kbd_idx = 0;
+    app->fast_paint.valid = 0;
+}
+
+void note_app_toggle_md_wysiwyg(NoteApp *app) {
+    if (!app) return;
+    NoteTab *tab = note_app_active_tab(app);
+    if (!tab) return;
+    tab->md_wysiwyg = !tab->md_wysiwyg;
+    app->fast_paint.valid = 0;
+    note_app_mark_config_dirty(app, 0, app->last_time_sec);
+    note_app_set_status(app, tab->md_wysiwyg ? "Markdown WYSIWYG: On" : "Markdown WYSIWYG: Off");
+}
+
+static void note_cmd_mark_tab_edited(NoteApp *app, NoteTab *tab, f64 now_sec) {
+    if (!app || !tab) return;
+    if (tab->is_scratch && tab->scratch_dirty_since <= 0.0) {
+        tab->scratch_dirty_since = now_sec;
+    }
+    note_app_refresh_tab_meta(app, tab);
+    note_app_sync_window_title(app);
+    note_app_ensure_cursor_visible(app, tab);
+}
+
+static b32 note_cmd_exec_clipboard(NoteApp *app, NoteTab *tab, b32 is_cut, f64 now_sec) {
+    if (!tab) return 0;
+    i64 lo = 0;
+    i64 hi = 0;
+    b32 had_sel = doc_sel_range(&tab->doc, &lo, &hi);
+    if (!had_sel) {
+        i64 ln = doc_line_from_offset(&tab->doc, tab->doc.cursor);
+        i64 le = 0;
+        doc_line_bounds(&tab->doc, ln, &lo, &le, &hi);
+    }
+    if (hi <= lo) return 0;
+    i64 len = hi - lo;
+    u8 *tmp = (u8 *)os_mem_alloc((usize)len);
+    if (tmp) {
+        i64 got = doc_read_bytes(&tab->doc, lo, tmp, len);
+        os_clipboard_set(str_make(tmp, (isize)got));
+        os_mem_free(tmp);
+    }
+    if (is_cut) {
+        b32 edited = had_sel ? doc_backspace(&tab->doc, 0, 0, now_sec)
+                             : doc_delete_line(&tab->doc, now_sec);
+        if (edited) {
+            note_cmd_mark_tab_edited(app, tab, now_sec);
+            return 1;
+        }
+    }
+    return 1;
+}
+
+static b32 note_cmd_exec_find_step(NoteApp *app, NoteTab *tab, b32 backward) {
+    if (!tab || app->find_box.len <= 0) return 0;
+    Str q = textbox_str(&app->find_box);
+    i64 sel_lo = tab->doc.cursor;
+    i64 sel_hi = tab->doc.cursor;
+    (void)doc_sel_range(&tab->doc, &sel_lo, &sel_hi);
+    i64 start_from = backward ? sel_lo : sel_hi;
+    i64 lo = 0;
+    i64 hi = 0;
+    if (doc_find_next(&tab->doc, q, start_from, app->find_case_sensitive, backward, &lo, &hi)) {
+        tab->doc.sel_anchor = lo;
+        tab->doc.cursor = hi;
+        tab->doc.has_sel = 1;
+        note_app_center_cursor(app, tab);
+    } else {
+        note_app_set_status(app, "No matches found");
+    }
+    return 1;
+}
+
+static b32 note_cmd_exec_edit(NoteApp *app, NoteTab *tab, NoteCmdId id, f64 now_sec) {
+    if (!tab) return 0;
+    if (id == CMD_UNDO) {
+        if (!note_doc_undo(&tab->doc)) return 0;
+        note_cmd_mark_tab_edited(app, tab, now_sec);
+        return 1;
+    }
+    if (id == CMD_REDO) {
+        if (!note_doc_redo(&tab->doc)) return 0;
+        note_cmd_mark_tab_edited(app, tab, now_sec);
+        return 1;
+    }
+    if (id == CMD_CUT || id == CMD_COPY) {
+        return note_cmd_exec_clipboard(app, tab, id == CMD_CUT, now_sec);
+    }
+    if (id == CMD_PASTE) {
+        Str clip = os_clipboard_get(&app->frame);
+        if (clip.len > 0 && doc_paste_text(&tab->doc, clip, now_sec)) {
+            note_cmd_mark_tab_edited(app, tab, now_sec);
+            return 1;
+        }
+        return 0;
+    }
+    if (id == CMD_SELECT_ALL) {
+        doc_select_all(&tab->doc);
+        return 1;
+    }
+    if (id == CMD_SELECT_LINE) {
+        doc_select_line(&tab->doc);
+        return 1;
+    }
+    if (id == CMD_DUPLICATE_LINE) {
+        if (doc_duplicate_selection_or_line(&tab->doc, now_sec)) {
+            note_cmd_mark_tab_edited(app, tab, now_sec);
+            return 1;
+        }
+        return 0;
+    }
+    if (id == CMD_DELETE_LINE) {
+        if (doc_delete_line(&tab->doc, now_sec)) {
+            note_cmd_mark_tab_edited(app, tab, now_sec);
+            return 1;
+        }
+        return 0;
+    }
+    if (id == CMD_MOVE_LINE_UP || id == CMD_MOVE_LINE_DOWN) {
+        if (doc_move_lines(&tab->doc, id == CMD_MOVE_LINE_UP ? -1 : 1, now_sec)) {
+            note_cmd_mark_tab_edited(app, tab, now_sec);
+            return 1;
+        }
+        return 0;
+    }
+    if (id == CMD_TOGGLE_COMMENT) {
+        Str pfx = syn_line_comment_prefix(tab->lang);
+        if (pfx.len == 0) pfx = STR("//");
+        if (doc_toggle_line_comment(&tab->doc, pfx, now_sec)) {
+            note_cmd_mark_tab_edited(app, tab, now_sec);
+            return 1;
+        }
+        return 0;
+    }
+    if (id >= CMD_EOL_LF && id <= CMD_EOL_CR) {
+        NoteEol eol = (NoteEol)(id - CMD_EOL_LF);
+        (void)doc_convert_eol(&tab->doc, eol, now_sec);
+        Str elbl = doc_eol_label(eol);
+        note_app_set_status_fmt(app, "Converted line endings to %.*s", (i32)elbl.len, elbl.cdata);
+        note_cmd_mark_tab_edited(app, tab, now_sec);
+        return 1;
+    }
+    if (id == CMD_TRIM_WHITESPACE) {
+        note_app_set_status(app, doc_trim_trailing_whitespace(&tab->doc, now_sec)
+                            ? "Trimmed trailing whitespace" : "No trailing whitespace");
+        note_cmd_mark_tab_edited(app, tab, now_sec);
+        return 1;
+    }
+    if (id == CMD_SORT_LINES_ASC || id == CMD_SORT_LINES_DESC) {
+        b32 desc = (id == CMD_SORT_LINES_DESC);
+        note_app_set_status(app, doc_sort_lines(&tab->doc, desc, now_sec)
+                            ? (desc ? "Sorted lines (Z → A)" : "Sorted lines (A → Z)")
+                            : "Lines already sorted");
+        note_cmd_mark_tab_edited(app, tab, now_sec);
+        return 1;
+    }
+    if (id >= CMD_CASE_UPPER && id <= CMD_CASE_TITLE) {
+        static const char *const kCaseMsg[NCMD_CASE_COUNT] = {
+            "Converted to UPPERCASE",
+            "Converted to lowercase",
+            "Converted to Title Case",
+        };
+        NoteCaseMode cm = (NoteCaseMode)(id - CMD_CASE_UPPER);
+        (void)doc_transform_case(&tab->doc, cm, now_sec);
+        note_app_set_status(app, kCaseMsg[cm]);
+        note_cmd_mark_tab_edited(app, tab, now_sec);
+        return 1;
+    }
+    return 0;
+}
+
+static b32 note_cmd_is_popover_cmd(NoteCmdId id) {
+    return id == CMD_OPEN_PALETTE || id == CMD_OPEN_HELP ||
+           id == CMD_OPEN_SETTINGS || id == CMD_OPEN_TOOLS ||
+           id == CMD_OPEN_RECENT || id == CMD_OPEN_LANG ||
+           id == CMD_OPEN_INDENT || id == CMD_OPEN_UPDATER;
+}
+
+b32 note_cmd_exec(NoteApp *app, NoteCmdId id, f64 now_sec) {
+    if (!app || id == CMD_NONE) return 0;
+
+    i32 target_tab = app->active_tab;
+    if (app->popover == POP_CONTEXT && app->ctx_kind == CTX_TAB &&
+        app->ctx_tab_idx >= 0 && app->ctx_tab_idx < app->tab_count) {
+        target_tab = app->ctx_tab_idx;
+    }
+    if (!note_cmd_is_popover_cmd(id) &&
+        (app->popover == POP_TOOLS || app->popover == POP_CONTEXT || app->popover == POP_PALETTE)) {
+        note_app_close_popover(app, 0);
+    }
+
+    NoteTab *tab = note_app_active_tab(app);
+
+    if (id >= CMD_UNDO && id <= CMD_CASE_TITLE) {
+        return note_cmd_exec_edit(app, tab, id, now_sec);
+    }
+
+    switch (id) {
+        case CMD_NEW_SCRATCH:
+            (void)note_app_new_scratch_tab(app, 1);
+            app->focus = FOCUS_EDITOR;
+            return 1;
+        case CMD_OPEN_FILE:
+            (void)note_app_open_dialog(app);
+            return 1;
+        case CMD_SAVE:
+            if (target_tab >= 0 && target_tab < app->tab_count) {
+                (void)note_app_save_tab(app, target_tab, 0);
+            }
+            return 1;
+        case CMD_SAVE_AS:
+            if (target_tab >= 0 && target_tab < app->tab_count) {
+                (void)note_app_save_tab(app, target_tab, 1);
+            }
+            return 1;
+        case CMD_CLOSE_TAB:
+            if (target_tab >= 0 && target_tab < app->tab_count) {
+                note_app_close_tab(app, target_tab, 0);
+            }
+            return 1;
+        case CMD_CLOSE_OTHER_TABS:
+            if (target_tab < 0 || target_tab >= app->tab_count) return 0;
+            for (i32 i = app->tab_count - 1; i >= 0; --i) {
+                if (i == target_tab) continue;
+                note_app_close_tab(app, i, 0);
+                if (app->popover == POP_CONFIRM_CLOSE) return 1;
+                if (i < target_tab) target_tab--;
+            }
+            if (app->tab_count > 0) {
+                app->active_tab = i32_clamp(0, target_tab, app->tab_count - 1);
+                note_app_sync_window_title(app);
+            }
+            return 1;
+        case CMD_NEXT_TAB:
+        case CMD_PREV_TAB:
+            if (app->tab_count <= 1) return 0;
+            app->active_tab = (app->active_tab + (id == CMD_NEXT_TAB ? 1 : -1) + app->tab_count) %
+                              app->tab_count;
+            note_app_sync_window_title(app);
+            return 1;
+        case CMD_OPEN_RECENT:
+            note_app_toggle_popover(app, POP_RECENT);
+            return 1;
+        case CMD_OPEN_PALETTE:
+            if (app->popover == POP_PALETTE) note_app_close_popover(app, 1);
+            else note_app_open_palette(app);
+            return 1;
+        case CMD_FIND:
+            note_app_open_find(app, 0);
+            return 1;
+        case CMD_FIND_REPLACE:
+            note_app_open_find(app, 1);
+            return 1;
+        case CMD_FIND_NEXT:
+            return note_cmd_exec_find_step(app, tab, 0);
+        case CMD_FIND_PREV:
+            return note_cmd_exec_find_step(app, tab, 1);
+        case CMD_GOTO_LINE:
+            note_app_open_goto(app);
+            return 1;
+        case CMD_TOGGLE_MD_WYSIWYG:
+            note_app_toggle_md_wysiwyg(app);
+            return 1;
+        case CMD_TOGGLE_CHECKBOX:
+            if (!tab) return 0;
+            if (doc_toggle_markdown_checkbox(&tab->doc, doc_line_from_offset(&tab->doc, tab->doc.cursor),
+                                             now_sec)) {
+                note_cmd_mark_tab_edited(app, tab, now_sec);
+                return 1;
+            }
+            return 0;
+        case CMD_TOGGLE_DISTRACTION_FREE:
+            note_app_toggle_distraction_free(app);
+            return 1;
+        case CMD_TOGGLE_WORD_WRAP:
+            app->word_wrap = !app->word_wrap;
+            if (tab) {
+                tab->top_subrow = 0;
+                tab->scroll_px_off = 0.0f;
+                tab->scroll_rem_px = 0.0f;
+                tab->scroll_vel_px = 0.0f;
+                tab->scroll_x = 0;
+            }
+            note_app_mark_config_dirty(app, 0, now_sec);
+            return 1;
+        case CMD_TOGGLE_LINE_NUMBERS:
+            app->show_line_numbers = !app->show_line_numbers;
+            note_app_mark_config_dirty(app, 0, now_sec);
+            return 1;
+        case CMD_TOGGLE_WHITESPACE:
+            app->show_whitespace = !app->show_whitespace;
+            note_app_mark_config_dirty(app, 0, now_sec);
+            return 1;
+        case CMD_TOGGLE_SYNTAX:
+            app->syntax_highlight = !app->syntax_highlight;
+            note_app_mark_config_dirty(app, 0, now_sec);
+            return 1;
+        case CMD_TOGGLE_AUTO_INDENT:
+            app->auto_indent = !app->auto_indent;
+            note_app_mark_config_dirty(app, 0, now_sec);
+            return 1;
+        case CMD_TOGGLE_SMOOTH_SCROLL:
+            app->scroll_smooth = !app->scroll_smooth;
+            note_app_mark_config_dirty(app, 0, now_sec);
+            return 1;
+        case CMD_FONT_SIZE_INC:
+            note_app_set_editor_font_size(app, app->editor_font_size + 1);
+            return 1;
+        case CMD_FONT_SIZE_DEC:
+            note_app_set_editor_font_size(app, app->editor_font_size - 1);
+            return 1;
+        case CMD_FONT_SIZE_RESET:
+            note_app_set_editor_font_size(app, NOTE_FONT_SIZE_DEF);
+            return 1;
+        case CMD_OPEN_HELP:
+            note_app_toggle_popover(app, POP_HELP);
+            return 1;
+        case CMD_THEME_DARK:
+            note_app_set_theme(app, THEME_DARK);
+            return 1;
+        case CMD_THEME_LIGHT:
+            note_app_set_theme(app, THEME_LIGHT);
+            return 1;
+        case CMD_THEME_MIDNIGHT:
+            note_app_set_theme(app, THEME_MIDNIGHT);
+            return 1;
+        case CMD_THEME_HIGH_CONTRAST:
+            note_app_set_theme(app, THEME_HIGH_CONTRAST);
+            return 1;
+        case CMD_THEME_CYCLE:
+            note_app_toggle_theme(app);
+            return 1;
+        case CMD_MARGIN_OFF:
+            note_app_set_margin(app, NOTE_MARGIN_OFF);
+            return 1;
+        case CMD_MARGIN_AUTO:
+            note_app_set_margin(app, NOTE_MARGIN_AUTO);
+            return 1;
+        case CMD_MARGIN_COMPACT:
+            note_app_set_margin(app, NOTE_MARGIN_COMPACT);
+            return 1;
+        case CMD_MARGIN_BALANCED:
+            note_app_set_margin(app, NOTE_MARGIN_BALANCED);
+            return 1;
+        case CMD_MARGIN_WIDE:
+            note_app_set_margin(app, NOTE_MARGIN_WIDE);
+            return 1;
+        case CMD_OPEN_SETTINGS:
+            note_app_toggle_popover(app, POP_SETTINGS);
+            return 1;
+        case CMD_OPEN_TOOLS:
+            note_app_toggle_popover(app, POP_TOOLS);
+            return 1;
+        case CMD_OPEN_LANG:
+            note_app_toggle_popover(app, POP_LANG);
+            return 1;
+        case CMD_OPEN_INDENT:
+            note_app_toggle_popover(app, POP_INDENT);
+            return 1;
+        case CMD_OPEN_UPDATER:
+            note_app_toggle_popover(app, POP_UPDATER);
+            return 1;
+        case CMD_TOGGLE_RESTORE_SESSION:
+            note_app_set_restore_session(app, !app->restore_session);
+            return 1;
+        default:
+            return 0;
+    }
+}
+
+Str note_cmd_badge(const NoteApp *app, NoteCmdId id) {
+    if (!app) return STR_EMPTY;
+    const NoteTab *tab = (app->tabs && app->active_tab >= 0 && app->active_tab < app->tab_count)
+                             ? &app->tabs[app->active_tab]
+                             : 0;
+    switch (id) {
+        case CMD_TOGGLE_MD_WYSIWYG:
+            return (tab && tab->md_wysiwyg) ? STR("ON") : STR("OFF");
+        case CMD_TOGGLE_WORD_WRAP:
+            return app->word_wrap ? STR("ON") : STR("OFF");
+        case CMD_TOGGLE_LINE_NUMBERS:
+            return app->show_line_numbers ? STR("ON") : STR("OFF");
+        case CMD_TOGGLE_WHITESPACE:
+            return app->show_whitespace ? STR("ON") : STR("OFF");
+        case CMD_TOGGLE_SYNTAX:
+            return app->syntax_highlight ? STR("ON") : STR("OFF");
+        case CMD_TOGGLE_AUTO_INDENT:
+            return app->auto_indent ? STR("ON") : STR("OFF");
+        case CMD_TOGGLE_SMOOTH_SCROLL:
+            return app->scroll_smooth ? STR("ON") : STR("OFF");
+        case CMD_TOGGLE_DISTRACTION_FREE:
+            return app->distraction_free ? STR("ON") : STR("OFF");
+        case CMD_TOGGLE_RESTORE_SESSION:
+            return app->restore_session ? STR("ON") : STR("OFF");
+        case CMD_THEME_DARK:
+            return (app->theme_id == THEME_DARK) ? STR("Active") : STR_EMPTY;
+        case CMD_THEME_LIGHT:
+            return (app->theme_id == THEME_LIGHT) ? STR("Active") : STR_EMPTY;
+        case CMD_THEME_MIDNIGHT:
+            return (app->theme_id == THEME_MIDNIGHT) ? STR("Active") : STR_EMPTY;
+        case CMD_THEME_HIGH_CONTRAST:
+            return (app->theme_id == THEME_HIGH_CONTRAST) ? STR("Active") : STR_EMPTY;
+        case CMD_MARGIN_OFF:
+            return (app->wide_margin == NOTE_MARGIN_OFF) ? STR("Active") : STR_EMPTY;
+        case CMD_MARGIN_AUTO:
+            return (app->wide_margin == NOTE_MARGIN_AUTO) ? STR("Active") : STR_EMPTY;
+        case CMD_MARGIN_COMPACT:
+            return (app->wide_margin == NOTE_MARGIN_COMPACT) ? STR("Active") : STR_EMPTY;
+        case CMD_MARGIN_BALANCED:
+            return (app->wide_margin == NOTE_MARGIN_BALANCED) ? STR("Active") : STR_EMPTY;
+        case CMD_MARGIN_WIDE:
+            return (app->wide_margin == NOTE_MARGIN_WIDE) ? STR("Active") : STR_EMPTY;
+        case CMD_EOL_LF:
+            return (tab && tab->doc.eol == NOTE_EOL_LF) ? STR("Active") : STR_EMPTY;
+        case CMD_EOL_CRLF:
+            return (tab && tab->doc.eol == NOTE_EOL_CRLF) ? STR("Active") : STR_EMPTY;
+        case CMD_EOL_CR:
+            return (tab && tab->doc.eol == NOTE_EOL_CR) ? STR("Active") : STR_EMPTY;
+        default:
+            return STR_EMPTY;
+    }
+}
+
+#endif
