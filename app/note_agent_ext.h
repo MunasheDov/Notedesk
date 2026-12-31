@@ -9,9 +9,15 @@
 
 enum {
     NOTE_AGENT_ARG_FOUR      = 4,
+    NOTE_AGENT_ARG_SIX       = 6,
     NOTE_AGENT_OVL_KINDS     = 4,
     NOTE_AGENT_VIS_FALLBACK  = 30,
     NOTE_AGENT_TREE_CAP      = 32768,
+    NOTE_AGENT_CAP_DEF_W     = 1280,
+    NOTE_AGENT_CAP_DEF_H     = 720,
+    NOTE_AGENT_CAP_MIN_W     = 320,
+    NOTE_AGENT_CAP_MIN_H     = 200,
+    NOTE_AGENT_CAP_MAX_DIM   = 4096,
 };
 
 static const char *agent_focus_name(NoteFocusKind fk) {
@@ -162,10 +168,75 @@ static i32 agent_cmd_get_ext(AgentCtx *c, NoteTab *tab) {
     if (agent_is(cmd, "GET_FRAME")) {
         if (c->argc < 2 || c->argv[1].len <= 0) return agent_err(c->out, "GET_FRAME", "missing path");
         const char *path = str_to_cstr(c->a, c->argv[1]);
+        Rect crop = {0};
+        const Rect *crop_ptr = 0;
+        const u32 *src_px = c->live_px;
+        i32 src_w = c->live_w;
+        i32 src_h = c->live_h;
+        u32 *tmp_px = 0;
+        if (c->argc == NOTE_AGENT_ARG_THREE) {
+            if ((!src_px || src_w <= 0 || src_h <= 0) && c->app->anchors.editor_rect.w <= 0) {
+                i32 rw = (c->app->saved_win.w >= NOTE_AGENT_CAP_MIN_W)
+                             ? c->app->saved_win.w : NOTE_AGENT_CAP_DEF_W;
+                i32 rh = (c->app->saved_win.h >= NOTE_AGENT_CAP_MIN_H)
+                             ? c->app->saved_win.h : NOTE_AGENT_CAP_DEF_H;
+                rw = i32_clamp(NOTE_AGENT_CAP_MIN_W, rw, NOTE_AGENT_CAP_MAX_DIM);
+                rh = i32_clamp(NOTE_AGENT_CAP_MIN_H, rh, NOTE_AGENT_CAP_MAX_DIM);
+                tmp_px = (u32 *)os_mem_calloc((usize)rw * (usize)rh, sizeof(u32));
+                if (tmp_px) {
+                    SwCanvas cv;
+                    canvas_init(&cv, tmp_px, rw, rh);
+                    OS_Input *ri = arena_push(c->a, OS_Input, 1);
+                    ri->win_w = rw;
+                    ri->win_h = rh;
+                    ri->visible = 1;
+                    ri->focused = 1;
+                    ri->mouse_x = IDX_NONE;
+                    ri->mouse_y = IDX_NONE;
+                    ri->exposed = 1;
+                    ri->refresh_hz = OS_HZ_DEFAULT;
+                    b32 prev_skip = c->app->skip_bg_in_render;
+                    c->app->skip_bg_in_render = 1;
+                    c->app->fast_paint.valid = 0;
+                    (void)note_app_update_and_render(c->app, ri, &cv, c->now);
+                    c->app->skip_bg_in_render = prev_skip;
+                    src_px = tmp_px;
+                    src_w = rw;
+                    src_h = rh;
+                }
+            }
+            Str reg = c->argv[2];
+            if (agent_is(reg, "editor")) crop = c->app->anchors.editor_rect;
+            else if (agent_is(reg, "toolbar")) crop = c->app->anchors.toolbar_rect;
+            else if (agent_is(reg, "status")) crop = c->app->anchors.status_rect;
+            else if (agent_is(reg, "tabs")) crop = c->app->anchors.tabs_rect;
+            else {
+                if (tmp_px) os_mem_free(tmp_px);
+                return agent_err(c->out, "GET_FRAME", "unknown region");
+            }
+            crop_ptr = &crop;
+        } else if (c->argc == NOTE_AGENT_ARG_SIX) {
+            i64 cx = 0;
+            i64 cy = 0;
+            i64 cw = 0;
+            i64 ch = 0;
+            if (!str_parse_i64(c->argv[2], &cx) || !str_parse_i64(c->argv[NOTE_AGENT_ARG_THREE], &cy) ||
+                !str_parse_i64(c->argv[NOTE_AGENT_ARG_FOUR], &cw) ||
+                !str_parse_i64(c->argv[NOTE_AGENT_ARG_FOUR + 1], &ch) || cw <= 0 || ch <= 0) {
+                return agent_err(c->out, "GET_FRAME", "invalid crop rect");
+            }
+            crop = rect_make((i32)cx, (i32)cy, (i32)cw, (i32)ch);
+            crop_ptr = &crop;
+        } else if (c->argc != 2) {
+            return agent_err(c->out, "GET_FRAME", "invalid arguments");
+        }
         i32 w = 0;
         i32 h = 0;
         isize bytes = 0;
-        if (!note_app_save_frame_png(c->app, c->live_px, c->live_w, c->live_h, path, &w, &h, &bytes)) {
+        b32 ok = note_app_save_frame_png_rect(c->app, src_px, src_w, src_h, crop_ptr,
+                                              path, &w, &h, &bytes);
+        if (tmp_px) os_mem_free(tmp_px);
+        if (!ok) {
             return agent_err(c->out, "GET_FRAME", "failed to save png");
         }
         sb_fmt(c->out, "OK GET_FRAME path=%s w=%d h=%d bytes=%lld\n", path, w, h, (i64)bytes);
@@ -360,7 +431,7 @@ static i32 agent_cmd_overlays(AgentCtx *c, NoteTab *tab) {
         sb_cstr(c->out, "OK OVERLAY_CLEAR\n");
         return 1;
     }
-    if (agent_is(cmd, "OVERLAY_ADD")) {
+    if (agent_is(cmd, "OVERLAY_ADD") || agent_is(cmd, "ADD_OVERLAY")) {
         i64 line = 1;
         i64 c0 = 0;
         i64 c1 = 0;
@@ -392,6 +463,7 @@ static i32 agent_cmd_overlays(AgentCtx *c, NoteTab *tab) {
         o->col_end = i32_max(o->col_start, (i32)c1);
         o->kind = kind;
         if (lbl.len > 0) cstr_copy(o->label, NOTE_OVL_LABEL_CAP, lbl);
+        note_overlays_sync_offsets(c->app, o);
         i32 idx = c->app->overlay_count++;
         if (c->app->overlay_cur < 0) (void)note_overlays_goto(c->app, 0);
         c->app->fast_paint.valid = 0;
@@ -441,6 +513,7 @@ static i32 agent_cmd_overlays(AgentCtx *c, NoteTab *tab) {
             o->col_start = (i32)i64_max(0, lo - ls);
             o->col_end = (i32)i64_max((i64)o->col_start, i64_min(hi, le) - ls);
             o->kind = kind;
+            note_overlays_sync_offsets(c->app, o);
             pos = (hi > lo) ? hi : (lo + 1);
         }
         for (i32 i = 0; i < cnt; ++i) {
@@ -497,6 +570,8 @@ static inline Str note_agent_usage_text(void) {
         "\n"
         "CLI FLAGS:\n"
         "  -h, --help, --usage        Print this CLI and Agent Protocol reference and exit\n"
+        "  --ctl[=<endpoint>] [cmd]   Send IPC command(s) to live NoteDesk and exit (no GUI;\n"
+        "                             optional --endpoint <path>; @- substitutes raw stdin)\n"
         "  --agent                    Headless stdin/stdout agent control loop (no GUI)\n"
         "  --agent-ipc[=<endpoint>]   Force-enable or override live IPC endpoint (enabled by default;\n"
         "                             toggle in Settings or config.ini agent_ipc = 0|1)\n"
@@ -505,10 +580,10 @@ static inline Str note_agent_usage_text(void) {
         "  --prof=<path>              Write Spall profiling trace\n"
         "\n"
         "AGENT PROTOCOL FRAMING:\n"
-        "  - Commands are separated by ';' or newline ('\\n').\n"
+        "  - Commands are separated by ';' or newline ('\\n'). Use 'HELP [topic]' for details.\n"
         "  - Quoted strings \"...\" support escapes: \\n, \\r, \\t, \\\", \\\\ (';' and END are literal).\n"
         "  - Arbitrary raw/binary input literals: @<bytes>\\n<exact raw bytes> (works in any arg,\n"
-        "    zero escaping, binary/NUL/newline/quote/END safe, up to 16 MB over stdio or IPC).\n"
+        "    zero escaping, binary/NUL/newline/quote/END safe, up to 16 MB; --ctl accepts @-).\n"
         "  - Terminate each request batch with 'END'; every response ends with 'END\\n'.\n"
         "  - Lossless payload read-outs use: DATA_BEGIN <bytes>\\n<payload>\\nDATA_END\\n\n"
         "  - Status lines start with 'OK <CMD> ...' or 'ERR <CMD> <reason>'.\n"
@@ -519,21 +594,25 @@ static inline Str note_agent_usage_text(void) {
         "  PUT_TAB_ORDER <from> <to> | TABS | GET_TABS | RECENT\n"
         "\n"
         "INSPECTION (GET_* & READ):\n"
-        "  GET_STATE | GET_CURSOR | GET_LINE [line_1based] | GET_VISIBLE | GET_SCROLL\n"
-        "  GET_SELECTION | GET_MOUSE | GET_WIDGET_TREE | GET_FRAME <png_path>\n"
+        "  GET_STATE | GET_CURSOR | GET_LINE [line_1based] | GET_LINES <start> <end> [numbered=1]\n"
+        "  GET_VISIBLE | GET_SCROLL | GET_SELECTION | GET_MOUSE | GET_WIDGET_TREE\n"
+        "  GET_FRAME <png_path> [x y w h | editor | toolbar | status | tabs]\n"
         "  READ [start_line [end_line]] | READ_BYTES <off> <len>\n"
-        "  FIND_ALL <query> [case=0|1] [max=N] | LIST_COMMANDS\n"
+        "  FIND_ALL <query> [case=0|1] [max=N] | LIST_COMMANDS | HELP [category|command]\n"
         "\n"
-        "NAVIGATION & EDITING (PUT_* & EDIT):\n"
+        "NAVIGATION, EDITING, PATCH & DIFF:\n"
         "  CURSOR <off> | PUT_CURSOR <off> | GOTO <line> [col] | PUT_SCROLL <line> [scroll_x]\n"
         "  SELECT <lo> <hi> | SELECT_ALL | SELECT_LINE\n"
         "  INSERT <text> | APPEND <text> | SET_TEXT <text> | PUT_TEXT <text>\n"
         "  PUT_LINE <line_1based> <text> | PUT_SELECTION <text> | PUT_BYTES <off> <del_len> <text>\n"
-        "  DELETE <off> <len> | DELETE_SEL | UNDO | REDO\n"
+        "  DELETE <off> <len> | DELETE_SEL | UNDO | REDO | MARK | GET_DIFF [since_gen]\n"
+        "  PATCH_BEGIN | SPAN <line> <col0> <col1> <payload> | SPAN_BYTES <o0> <o1> <payload> | PATCH_END\n"
         "  FIND <q> [case=0|1] [prev=0|1] | REPLACE <q> <r> [case=0|1] | REPLACE_ALL <q> <r> [case=0|1]\n"
         "  TOGGLE_CHECKBOX [line_1based] | EMBED_IMAGE <path>\n"
         "\n"
-        "LIVE OVERLAYS & INLAY HINTS:\n"
+        "SYNTHETIC INPUT & LIVE OVERLAYS:\n"
+        "  INPUT_CLICK <x> <y> [left|middle|right] | INPUT_MOVE <x> <y> | INPUT_SCROLL <dx> <dy>\n"
+        "  INPUT_KEY <key> [mods] | INPUT_TEXT <payload>\n"
         "  OVERLAY_ADD <line_1based> <col0> <col1> [info|warn|err|hint] [\"<label>\"]\n"
         "  OVERLAY_MARK_ALL <query> [case=0|1] [info|warn|err|hint] [\"<label>\"]\n"
         "  OVERLAY_NEXT | OVERLAY_PREV | OVERLAY_GOTO <idx> | OVERLAY_CLEAR | GET_OVERLAYS\n"
@@ -546,10 +625,9 @@ static inline Str note_agent_usage_text(void) {
         "  CMD <id|label> | QUIT\n"
         "\n"
         "EXAMPLES:\n"
-        "  printf 'OPEN notes.md; GET_LINE 1; PUT_LINE 1 \"# Updated\"; SAVE; QUIT; END\\n' | notedesk --agent\n"
-        "  notedesk --agent-ipc=/tmp/nd.sock app/note_main.c\n"
-        "  printf 'PUT_TEXT @14\\nraw; \"END\"\\0ok!\\n; SAVE; END\\n' | socat - UNIX-CONNECT:/tmp/nd.sock\n"
-        "  printf 'OVERLAY_MARK_ALL \"TODO\" warn \"Fix\"; GET_WIDGET_TREE; GET_FRAME /tmp/ui.png; END\\n' \\\n"
-        "    | socat - UNIX-CONNECT:/tmp/nd.sock\n"
+        "  notedesk --ctl \"GET_STATE\"\n"
+        "  printf 'raw; text\\n' | notedesk --ctl \"PUT_TEXT @-\"\n"
+        "  notedesk --ctl \"GET_FRAME /tmp/ed.png editor\"\n"
+        "  printf 'OPEN notes.md; MARK; PUT_LINE 1 \"# New\"; GET_DIFF; END\\n' | notedesk --agent\n"
     );
 }

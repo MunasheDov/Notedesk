@@ -383,7 +383,7 @@ static b32 note_handle_global_shortcuts(NoteApp *app, NoteTab *tab, const OS_Inp
             consumed = 1;
             continue;
         }
-        NoteCmdId cid = note_cmd_match_key(k, m, app->focus);
+        NoteCmdId cid = note_cmd_match_key_app(app, k, m, app->focus);
         if (cid != CMD_NONE) {
             if (note_cmd_exec(app, cid, now_sec)) {
                 *out_redraw = 1;
@@ -608,20 +608,83 @@ static b32 note_try_fast_paint(NoteUi *ui, NoteTab *tab, ChromeAnchors *ca) {
     fp->cursor = tab->doc.cursor;
     fp->edit_gen = tab->doc.edit_gen;
     fp->cur_line_has_ml_delim = has_ml;
-    if (ui->f.cursor) {
-        *ui->f.cursor = fp->last_cursor;
-    }
+    if (ui->f.cursor) *ui->f.cursor = fp->last_cursor;
     return 1;
+}
+
+typedef struct { void (*destroy)(void *self); } NoteDiffOpaque;
+
+void note_tab_free_diff_snaps(NoteTab *tab) {
+    if (!tab || !tab->diff_snaps) return;
+    NoteDiffOpaque *op = (NoteDiffOpaque *)tab->diff_snaps;
+    tab->diff_snaps = 0;
+    if (op->destroy) op->destroy(op);
+    else os_mem_free(op);
+}
+
+static const OS_Input *note_merge_synth_input(NoteApp *app, const OS_Input *inp) {
+    if (!app->has_synth_inp && !app->synth_click_release_pending && !app->has_synth_mouse) return inp;
+    OS_Input *m = arena_push(&app->frame, OS_Input, 1);
+    *m = *inp;
+    if (app->has_synth_mouse) {
+        m->mouse_x = app->synth_mouse_x;
+        m->mouse_y = app->synth_mouse_y;
+        m->mouse_in_window = 1;
+    }
+    b32 pressed_now = 0;
+    if (app->has_synth_inp) {
+        const OS_Input *s = &app->synth_inp;
+        for (isize i = 0; i < s->key_count && m->key_count < OS_INPUT_KEY_CAP; ++i) m->keys[m->key_count++] = s->keys[i];
+        isize take = isize_clamp(0, s->text_len, (isize)OS_INPUT_TEXT_CAP - m->text_len);
+        if (take > 0) {
+            mem_copy(m->text_utf8 + m->text_len, s->text_utf8, (usize)take);
+            m->text_len += take;
+        }
+        m->scroll_x += s->scroll_x;
+        m->scroll_y += s->scroll_y;
+        m->mods |= s->mods;
+        for (i32 b = 0; b < OS_MBTN_COUNT; ++b) {
+            if (s->btn_pressed[b]) {
+                m->btn_pressed[b] = 1;
+                m->btn_down[b] = 1;
+                pressed_now = 1;
+            }
+            if (s->btn_down[b]) m->btn_down[b] = 1;
+            if (s->btn_released[b]) m->btn_released[b] = 1;
+        }
+        if (s->mouse_in_window) {
+            m->mouse_x = s->mouse_x;
+            m->mouse_y = s->mouse_y;
+            m->mouse_in_window = 1;
+        }
+        m->focused = 1;
+        mem_zero(&app->synth_inp, sizeof(app->synth_inp));
+        app->has_synth_inp = 0;
+        app->fast_paint.valid = 0;
+    }
+    if (app->synth_click_release_pending && !pressed_now) {
+        i32 b = i32_clamp(0, app->synth_click_btn, OS_MBTN_COUNT - 1);
+        m->btn_released[b] = 1;
+        m->btn_down[b] = 0;
+        m->mouse_x = app->synth_click_x;
+        m->mouse_y = app->synth_click_y;
+        m->mouse_in_window = 1;
+        m->focused = 1;
+        app->synth_click_release_pending = 0;
+        app->fast_paint.valid = 0;
+    }
+    return m;
 }
 
 b32 note_app_update_and_render(NoteApp *app, const OS_Input *inp, SwCanvas *canvas, f64 now_sec) {
     if (!app || !inp || !canvas) return 0;
+    arena_reset(&app->frame);
+    inp = note_merge_synth_input(app, inp);
     app->last_mouse_x = inp->mouse_x;
     app->last_mouse_y = inp->mouse_y;
     app->last_mouse_in = inp->mouse_in_window ? 1 : 0;
     app->last_win_w = canvas->w;
     app->last_win_h = canvas->h;
-    arena_reset(&app->frame);
     app->animating = 0;
     app->immediate_redraw = 0;
     app->present_rect_count = 0;
@@ -645,9 +708,7 @@ b32 note_app_update_and_render(NoteApp *app, const OS_Input *inp, SwCanvas *canv
     note_app_tick_font_preview(app, now_sec);
 
     b32 pre_redraw = 0;
-    if (app->prev_focused_state && !inp->focused) {
-        note_app_flush_scratches_and_undo(app, now_sec, 1);
-    }
+    if (app->prev_focused_state && !inp->focused) note_app_flush_scratches_and_undo(app, now_sec, 1);
     app->prev_focused_state = inp->focused ? 1 : 0;
     if (!app->skip_bg_in_render) {
         if (note_updater_poll(&app->updater)) pre_redraw = 1;
@@ -707,30 +768,29 @@ b32 note_app_update_and_render(NoteApp *app, const OS_Input *inp, SwCanvas *canv
             pre_redraw = 1;
         }
     }
-    if (!app->skip_bg_in_render && tab && !tab->doc.fully_indexed) {
-        if (doc_index_step(&tab->doc, MB(NV_INDEX_BUDGET_MB))) {
-            pre_redraw = 1;
-        }
+    if (!app->skip_bg_in_render && tab && !tab->doc.fully_indexed &&
+        doc_index_step(&tab->doc, MB(NV_INDEX_BUDGET_MB))) {
+        pre_redraw = 1;
     }
 
     /* Caret blink phase */
     if (app->focus == FOCUS_EDITOR && inp->focused) {
         f64 elapsed = now_sec - app->caret_blink_epoch;
         if (elapsed < 0.0) elapsed = 0.0;
-        i64 phase = (i64)(elapsed / app->tw.caret_blink_sec);
-        app->caret_visible = ((phase & 1) == 0) ? 1 : 0;
+        app->caret_visible = ((((i64)(elapsed / app->tw.caret_blink_sec)) & 1) == 0) ? 1 : 0;
     } else {
         app->caret_visible = 0;
     }
 
     /* Keyboard handling (runs BEFORE rendering so Frame 0 already reflects the keystroke) */
-    b32 global_hit = note_handle_global_shortcuts(app, tab, inp, now_sec, &pre_redraw);
+    b32 rec_kb = (app->popover == POP_KEYBINDS && app->keybind_rec_cmd != 0);
+    b32 global_hit = rec_kb ? 0 : note_handle_global_shortcuts(app, tab, inp, now_sec, &pre_redraw);
     tab = note_app_active_tab(app);
     if (!global_hit) {
         if (app->popover != POP_NONE) {
             if (!note_handle_popover_keys(app, inp, now_sec, &pre_redraw) &&
                 (app->focus == FOCUS_FONT_SEARCH || app->focus == FOCUS_UPDATER_URL ||
-                 app->focus == FOCUS_PALETTE)) {
+                 app->focus == FOCUS_PALETTE || app->focus == FOCUS_KEYBIND_SEARCH)) {
                 note_handle_popover_text_input(app, inp, &pre_redraw);
             }
         } else if (note_try_cycle_find_replace_focus(app, inp)) {
@@ -747,9 +807,7 @@ b32 note_app_update_and_render(NoteApp *app, const OS_Input *inp, SwCanvas *canv
             }
         } else if (app->focus == FOCUS_REPLACE && app->replace_open) {
             b32 submit = 0;
-            if (textbox_handle_input(&app->replace_box, inp, &app->frame, &submit)) {
-                pre_redraw = 1;
-            }
+            if (textbox_handle_input(&app->replace_box, inp, &app->frame, &submit)) pre_redraw = 1;
             if (submit && tab) {
                 (void)doc_replace_current(&tab->doc, textbox_str(&app->find_box),
                                           textbox_str(&app->replace_box), app->find_case_sensitive, now_sec);
@@ -759,9 +817,7 @@ b32 note_app_update_and_render(NoteApp *app, const OS_Input *inp, SwCanvas *canv
             }
         } else if (app->focus == FOCUS_GOTO && app->goto_open) {
             b32 submit = 0;
-            if (textbox_handle_input(&app->goto_box, inp, &app->frame, &submit)) {
-                pre_redraw = 1;
-            }
+            if (textbox_handle_input(&app->goto_box, inp, &app->frame, &submit)) pre_redraw = 1;
             if (submit) {
                 chrome_goto_submit(app, tab);
                 pre_redraw = 1;
@@ -781,34 +837,25 @@ b32 note_app_update_and_render(NoteApp *app, const OS_Input *inp, SwCanvas *canv
     ca->clicked_chrome_toggle = 0;
     ca->textbox_clicked = 0;
     ca->hit_tooltip = 0;
-    if (app->distraction_free) {
-        ca->tabs_h = 0;
-        ca->tool_h = 0;
-        ca->status_h = 0;
-    } else {
-        ca->tabs_h = ui_sc(z, app->tw.tab_bar_h, NV_MIN_TAB_H);
-        ca->tool_h = ui_sc(z, app->tw.tool_bar_h, NV_MIN_TOOL_H);
-        ca->status_h = ui_sc(z, app->tw.status_bar_h, NV_MIN_STATUS_H);
-    }
+    ca->tabs_h = app->distraction_free ? 0 : ui_sc(z, app->tw.tab_bar_h, NV_MIN_TAB_H);
+    ca->tool_h = app->distraction_free ? 0 : ui_sc(z, app->tw.tool_bar_h, NV_MIN_TOOL_H);
+    ca->status_h = app->distraction_free ? 0 : ui_sc(z, app->tw.status_bar_h, NV_MIN_STATUS_H);
     i32 find_row_h = ui_sc(z, app->tw.find_bar_h, NV_MIN_FIND_H);
     ca->find_h = app->goto_open ? find_row_h
                                 : (app->find_open ? (app->replace_open ? find_row_h * 2 : find_row_h) : 0);
     i32 ed_top = ca->tabs_h + ca->tool_h + ca->find_h;
+    ca->tabs_rect = rect_make(0, 0, canvas->w, ca->tabs_h);
+    ca->toolbar_rect = rect_make(0, ca->tabs_h, canvas->w, ca->tool_h);
+    ca->status_rect = rect_make(0, i32_max(0, canvas->h - ca->status_h), canvas->w, ca->status_h);
     ca->editor_rect = rect_make(0, ed_top, canvas->w, i32_max(1, canvas->h - ed_top - ca->status_h));
 
     b32 mid_redraw = 0;
-    NoteUi ui = {0};
-    ui.app = app;
-    ui.th = th;
-    ui.now_sec = now_sec;
-    ui.f.c = canvas;
-    ui.f.inp = inp;
-    ui.f.style = &uist;
-    ui.f.scale = z;
-    ui.f.dt = frame_dt;
-    ui.f.allow_input = (app->popover == POP_NONE) ? 1 : 0;
-    ui.f.cursor = &cursor;
-    ui.f.needs_redraw = &mid_redraw;
+    NoteUi ui = {
+        .app = app, .th = th, .now_sec = now_sec,
+        .f = { .c = canvas, .inp = inp, .style = &uist, .scale = z, .dt = frame_dt,
+               .allow_input = (app->popover == POP_NONE) ? 1 : 0,
+               .cursor = &cursor, .needs_redraw = &mid_redraw },
+    };
 
     app->hover_tooltip.active = 0;
     app->hover_tooltip.visible_now = 0;
@@ -818,7 +865,7 @@ b32 note_app_update_and_render(NoteApp *app, const OS_Input *inp, SwCanvas *canv
     PROF_END();
     if (fast_hit) {
         os_set_cursor(cursor);
-        app->immediate_redraw = mid_redraw;
+        app->immediate_redraw = mid_redraw || app->synth_click_release_pending || app->has_synth_inp;
         return app->animating;
     }
 
@@ -837,21 +884,16 @@ b32 note_app_update_and_render(NoteApp *app, const OS_Input *inp, SwCanvas *canv
     draw_editor_viewport(&ui, tab, ca->editor_rect);
 
     PROF_BEGIN("note_status_popovers");
-    if (!app->distraction_free) {
-        draw_status_bar(&ui, tab, ca);
-    }
-
+    if (!app->distraction_free) draw_status_bar(&ui, tab, ca);
     if (app->popover != POP_NONE) {
         ui.f.allow_input = 1;
         note_draw_popovers(&ui, ca);
         app->fast_paint.valid = 0;
     }
-
     if (inp->drag_hovering) {
         note_draw_drop_overlay(&ui);
         app->fast_paint.valid = 0;
     }
-
     if (ca->hit_tooltip) {
         note_draw_hover_tooltip(&ui);
         app->fast_paint.valid = 0;
@@ -860,7 +902,6 @@ b32 note_app_update_and_render(NoteApp *app, const OS_Input *inp, SwCanvas *canv
         app->hover_tooltip.hover_since_sec = 0.0;
         app->hover_tooltip.visible_now = 0;
     }
-
     if (!app->distraction_free && app->popover == POP_NONE &&
         !inp->drag_hovering && app->tab_hover_idx >= 0) {
         note_draw_tab_preview_card(&ui);
@@ -868,17 +909,15 @@ b32 note_app_update_and_render(NoteApp *app, const OS_Input *inp, SwCanvas *canv
     }
     PROF_END();
 
-    if (app->fast_paint.valid) {
-        app->fast_paint.last_cursor = cursor;
-    }
-
+    if (app->fast_paint.valid) app->fast_paint.last_cursor = cursor;
     os_set_cursor(cursor);
-    app->immediate_redraw = mid_redraw;
+    app->immediate_redraw = mid_redraw || app->synth_click_release_pending || app->has_synth_inp;
     return app->animating;
 }
 
-b32 note_app_save_frame_png(NoteApp *app, const u32 *live_px, i32 live_w, i32 live_h,
-                            const char *png_path, i32 *out_w, i32 *out_h, isize *out_bytes) {
+b32 note_app_save_frame_png_rect(NoteApp *app, const u32 *live_px, i32 live_w, i32 live_h,
+                                 const Rect *crop_rect, const char *png_path,
+                                 i32 *out_w, i32 *out_h, isize *out_bytes) {
     if (out_w) *out_w = 0;
     if (out_h) *out_h = 0;
     if (out_bytes) *out_bytes = 0;
@@ -888,29 +927,15 @@ b32 note_app_save_frame_png(NoteApp *app, const u32 *live_px, i32 live_w, i32 li
     i32 h = live_h;
     const u32 *px = live_px;
     u32 *tmp_px = 0;
-
     if (!px || w <= 0 || h <= 0) {
-        w = (app->saved_win.w >= NV_CAPTURE_MIN_W) ? app->saved_win.w : NV_CAPTURE_DEF_W;
-        h = (app->saved_win.h >= NV_CAPTURE_MIN_H) ? app->saved_win.h : NV_CAPTURE_DEF_H;
-        w = i32_clamp(NV_CAPTURE_MIN_W, w, NV_CAPTURE_MAX_DIM);
-        h = i32_clamp(NV_CAPTURE_MIN_H, h, NV_CAPTURE_MAX_DIM);
+        w = i32_clamp(NV_CAPTURE_MIN_W, (app->saved_win.w >= NV_CAPTURE_MIN_W) ? app->saved_win.w : NV_CAPTURE_DEF_W, NV_CAPTURE_MAX_DIM);
+        h = i32_clamp(NV_CAPTURE_MIN_H, (app->saved_win.h >= NV_CAPTURE_MIN_H) ? app->saved_win.h : NV_CAPTURE_DEF_H, NV_CAPTURE_MAX_DIM);
         tmp_px = (u32 *)os_mem_calloc((usize)w * (usize)h, sizeof(u32));
         if (!tmp_px) return 0;
-
         SwCanvas cv;
         canvas_init(&cv, tmp_px, w, h);
-        OS_Input inp;
-        mem_zero(&inp, sizeof(inp));
-        inp.win_w = w;
-        inp.win_h = h;
-        inp.visible = 1;
-        inp.focused = 1;
-        inp.mouse_in_window = 0;
-        inp.mouse_x = IDX_NONE;
-        inp.mouse_y = IDX_NONE;
-        inp.exposed = 1;
-        inp.refresh_hz = OS_HZ_DEFAULT;
-
+        OS_Input inp = { .win_w = w, .win_h = h, .visible = 1, .focused = 1,
+                         .mouse_x = IDX_NONE, .mouse_y = IDX_NONE, .exposed = 1, .refresh_hz = OS_HZ_DEFAULT };
         b32 prev_skip = app->skip_bg_in_render;
         app->skip_bg_in_render = 1;
         app->fast_paint.valid = 0;
@@ -920,20 +945,46 @@ b32 note_app_save_frame_png(NoteApp *app, const u32 *live_px, i32 live_w, i32 li
         px = tmp_px;
     }
 
-    u8 *png = 0;
-    isize png_len = 0;
-    b32 enc_ok = os_encode_png(px, w, h, &png, &png_len);
-    if (tmp_px) os_mem_free(tmp_px);
-    if (!enc_ok || !png || png_len <= 0) {
-        if (png) os_mem_free(png);
-        return 0;
+    const u32 *enc_px = px;
+    i32 enc_w = w;
+    i32 enc_h = h;
+    u32 *crop_px = 0;
+    if (crop_rect) {
+        i32 x0 = i32_clamp(0, crop_rect->x, w);
+        i32 y0 = i32_clamp(0, crop_rect->y, h);
+        enc_w = i32_clamp(x0, crop_rect->x + crop_rect->w, w) - x0;
+        enc_h = i32_clamp(y0, crop_rect->y + crop_rect->h, h) - y0;
+        crop_px = (enc_w > 0 && enc_h > 0) ? (u32 *)os_mem_alloc((usize)enc_w * (usize)enc_h * sizeof(u32)) : 0;
+        if (!crop_px) {
+            os_mem_free(tmp_px);
+            return 0;
+        }
+        for (i32 row = 0; row < enc_h; ++row) {
+            mem_copy(crop_px + (usize)row * (usize)enc_w,
+                     px + (usize)(y0 + row) * (usize)w + (usize)x0, (usize)enc_w * sizeof(u32));
+        }
+        enc_px = crop_px;
     }
 
+    u8 *png = 0;
+    isize png_len = 0;
+    b32 enc_ok = os_encode_png(enc_px, enc_w, enc_h, &png, &png_len);
+    os_mem_free(crop_px);
+    os_mem_free(tmp_px);
+    if (!enc_ok || !png || png_len <= 0) {
+        os_mem_free(png);
+        return 0;
+    }
     b32 wrote = os_fs_write_file_atomic(png_path, png, png_len);
     os_mem_free(png);
     if (!wrote) return 0;
-    if (out_w) *out_w = w;
-    if (out_h) *out_h = h;
+    if (out_w) *out_w = enc_w;
+    if (out_h) *out_h = enc_h;
     if (out_bytes) *out_bytes = png_len;
     return 1;
+}
+
+b32 note_app_save_frame_png(NoteApp *app, const u32 *live_px, i32 live_w, i32 live_h,
+                            const char *png_path, i32 *out_w, i32 *out_h, isize *out_bytes) {
+    return note_app_save_frame_png_rect(app, live_px, live_w, live_h, 0, png_path, out_w, out_h, out_bytes);
 }

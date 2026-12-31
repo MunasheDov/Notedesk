@@ -27,16 +27,18 @@ enum {
     NOTE_AGENT_UNHANDLED      = -1,
 };
 
+typedef struct AgentPatchBuf AgentPatchBuf;
 typedef struct {
-    NoteApp   *app;
-    Arena     *a;
-    Str       *argv;
-    i32        argc;
-    f64        now;
-    StrBuf    *out;
-    const u32 *live_px;
-    i32        live_w;
-    i32        live_h;
+    NoteApp       *app;
+    Arena         *a;
+    Str           *argv;
+    i32            argc;
+    f64            now;
+    StrBuf        *out;
+    const u32     *live_px;
+    i32            live_w;
+    i32            live_h;
+    AgentPatchBuf *patch;
 } AgentCtx;
 typedef struct {
     const char *name;
@@ -755,6 +757,7 @@ static i32 agent_cmd_app(AgentCtx *c, NoteTab *tab, b32 *out_quit) {
 }
 
 #include "app/note_agent_ext.h"
+#include "app/note_agent_adv.h"
 
 /* ---- Public Entry Points (Batch Executor & Headless Stdio Loop) ---- */
 
@@ -767,6 +770,7 @@ static b32 note_agent_exec_batch_ex(NoteApp *app, Str batch, StrBuf *out, b32 *o
     b32 all_ok = 1;
     isize pos = 0;
     Str cmd_slice = STR_EMPTY;
+    AgentPatchBuf patch = {0};
     while (agent_next_cmd_slice(batch, &pos, &cmd_slice, 0)) {
         if (agent_is(cmd_slice, "END")) break;
         ArenaTemp scratch = scratch_begin(0, 0);
@@ -779,13 +783,15 @@ static b32 note_agent_exec_batch_ex(NoteApp *app, Str batch, StrBuf *out, b32 *o
         }
         b32 quit_now = 0;
         if (argc > 0) {
-            AgentCtx ctx = { app, scratch.arena, argv, argc, now_sec, out, live_px, live_w, live_h };
+            AgentCtx ctx = { app, scratch.arena, argv, argc, now_sec, out,
+                             live_px, live_w, live_h, &patch };
             NoteTab *tab = note_app_active_tab(app);
             i32 res = agent_cmd_files(&ctx, tab);
             if (res == NOTE_AGENT_UNHANDLED) res = agent_cmd_read(&ctx, tab);
             if (res == NOTE_AGENT_UNHANDLED) res = agent_cmd_nav_edit(&ctx, tab);
             if (res == NOTE_AGENT_UNHANDLED) res = agent_cmd_app(&ctx, tab, &quit_now);
             if (res == NOTE_AGENT_UNHANDLED) res = agent_cmd_ext(&ctx, tab);
+            if (res == NOTE_AGENT_UNHANDLED) res = agent_cmd_adv(&ctx, tab);
             if (res == NOTE_AGENT_UNHANDLED) {
                 sb_fmt(out, "ERR %.*s unknown command\n", (i32)argv[0].len, argv[0].cdata);
                 res = 0;
@@ -798,6 +804,7 @@ static b32 note_agent_exec_batch_ex(NoteApp *app, Str batch, StrBuf *out, b32 *o
             break;
         }
     }
+    agent_patch_free(&patch);
     sb_cstr(out, "END\n");
     return all_ok;
 }

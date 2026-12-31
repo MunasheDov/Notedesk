@@ -16,24 +16,35 @@
 #endif
 
 enum {
-    NOTE_CLI_MAX_ARGS     = 16,
-    NOTE_CLI_ARENA_KB     = 16,
+    NOTE_CLI_MAX_ARGS     = 128,
+    NOTE_CLI_ARENA_KB     = 32,
     NOTE_INDEX_STEP_MB    = 2,
     NOTE_BENCH_MSG_CAP    = 256,
     NOTE_BENCH_PREFIX_LEN = 16,
     NOTE_PROF_PREFIX_LEN  = 7,
     NOTE_IPC_PREFIX_LEN   = 12,
+    NOTE_CTL_PREFIX_LEN   = 6,
+    NOTE_EP_PREFIX_LEN    = 11,
+    NOTE_CTL_INIT_CAP     = 4096,
+    NOTE_CTL_CHUNK        = 16384,
+    NOTE_CTL_GROW         = 2,
+    NOTE_CTL_HDR_CAP      = 32,
+    NOTE_CTL_ERR_CAP      = 1280,
 };
 
 typedef struct {
-    b32         show_help;
-    b32         bench_startup;
-    b32         agent_stdio;
-    b32         agent_ipc;
-    b32         no_agent_ipc;
-    const char *bench_out;
-    const char *prof_out;
-    const char *agent_ipc_ep;
+    b32                 show_help;
+    b32                 bench_startup;
+    b32                 agent_stdio;
+    b32                 agent_ipc;
+    b32                 no_agent_ipc;
+    b32                 ctl_mode;
+    const char         *bench_out;
+    const char         *prof_out;
+    const char         *agent_ipc_ep;
+    const char         *ctl_ep;
+    const char *const  *ctl_args;
+    isize               ctl_argc;
 } NoteCliOpts;
 
 static const f64 NOTE_INDEX_POLL_SEC       = 0.008;
@@ -155,12 +166,14 @@ static void note_step_progressive_index(NoteApp *app, b32 *out_dirty) {
 
 static void note_poll_agent_ipc(NoteApp *app, f64 now, b32 *out_dirty) {
     if (!app || !app->agent_ipc_active) return;
+    (void)os_ipc_tick_tx(&app->agent_ipc, now);
     const u8 *req_data = 0;
     isize req_len = 0;
     if (!os_ipc_poll_req_view(&app->agent_ipc, &req_data, &req_len) || req_len <= 0) return;
     if (!app->agent_ipc_enabled) {
         Str msg = STR("ERR IPC agent interface is disabled by user\nEND\n");
         (void)os_ipc_reply(&app->agent_ipc, msg.data, msg.len);
+        (void)os_ipc_tick_tx(&app->agent_ipc, now);
         return;
     }
     char *out_mem = (char *)os_mem_alloc((usize)NOTE_AGENT_OUT_CAP);
@@ -173,6 +186,7 @@ static void note_poll_agent_ipc(NoteApp *app, f64 now, b32 *out_dirty) {
     (void)note_agent_exec_batch_ex(app, str_make(req_data, req_len), &out_sb, &quit, now,
                                    live_px, fb_w, fb_h);
     (void)os_ipc_reply(&app->agent_ipc, out_sb.buf, out_sb.len);
+    (void)os_ipc_tick_tx(&app->agent_ipc, now);
     os_mem_free(out_mem);
     *out_dirty = 1;
     if (quit) os_window_request_quit();
@@ -274,6 +288,22 @@ static void note_write_bench(const char *path, u64 t0, u64 t_app, u64 t_win, u64
     if (n > 0) (void)os_fs_write_file_atomic(path, (const u8 *)msg, n);
 }
 
+static void note_default_ipc_endpoint(const char *cache_dir, b32 create_dir, char *ep, isize cap) {
+#ifdef _WIN32
+    (void)cache_dir;
+    (void)create_dir;
+    cstr_copy_cstr(ep, cap, "\\\\.\\pipe\\notedesk_agent");
+#else
+    if (cache_dir && cache_dir[0]) {
+        if (create_dir) os_fs_mkdir_p(cache_dir);
+        isize n = cstr_fmt(ep, cap, "%s/agent.sock", cache_dir);
+        if (n <= 0 || n >= cap) cstr_copy_cstr(ep, cap, "/tmp/notedesk_agent.sock");
+    } else {
+        cstr_copy_cstr(ep, cap, "/tmp/notedesk_agent.sock");
+    }
+#endif
+}
+
 static void note_start_agent_ipc(NoteApp *app, const char *override_ep) {
     if (!app) return;
     ArenaTemp scratch = scratch_begin(0, 0);
@@ -281,17 +311,7 @@ static void note_start_agent_ipc(NoteApp *app, const char *override_ep) {
     if (override_ep && override_ep[0]) {
         cstr_copy_cstr(ep, PATH_CAP, override_ep);
     } else {
-#ifdef _WIN32
-        cstr_copy_cstr(ep, PATH_CAP, "\\\\.\\pipe\\notedesk_agent");
-#else
-        if (app->cache_dir[0]) {
-            os_fs_mkdir_p(app->cache_dir);
-            isize n = cstr_fmt(ep, PATH_CAP, "%s/agent.sock", app->cache_dir);
-            if (n <= 0 || n >= PATH_CAP) cstr_copy_cstr(ep, PATH_CAP, "/tmp/notedesk_agent.sock");
-        } else {
-            cstr_copy_cstr(ep, PATH_CAP, "/tmp/notedesk_agent.sock");
-        }
-#endif
+        note_default_ipc_endpoint(app->cache_dir, 1, ep, PATH_CAP);
     }
     if (os_ipc_listen(&app->agent_ipc, ep)) {
         app->agent_ipc_active = 1;
@@ -314,13 +334,14 @@ static void note_sync_agent_ipc(NoteApp *app, const NoteCliOpts *opts,
                 Str msg = STR("ERR IPC agent interface was turned off by user\nEND\n");
                 os_ipc_abort_client(&app->agent_ipc, msg.data, msg.len);
             }
-            os_window_set_extra_wait_fd(os_ipc_wait_fd(&app->agent_ipc));
+            os_window_set_extra_wait_fd_ex(os_ipc_wait_fd(&app->agent_ipc),
+                                           os_ipc_want_write(&app->agent_ipc));
         }
         return;
     }
 
     if (app->agent_ipc_active && !prev_en && !os_ipc_is_alive(&app->agent_ipc)) {
-        os_window_set_extra_wait_fd(IDX_NONE);
+        os_window_set_extra_wait_fd_ex(IDX_NONE, 0);
         os_ipc_close(&app->agent_ipc);
         app->agent_ipc_active = 0;
     }
@@ -329,8 +350,211 @@ static void note_sync_agent_ipc(NoteApp *app, const NoteCliOpts *opts,
         if (!app->agent_ipc_active && io_start_failed) *io_start_failed = 1;
     }
     if (app->agent_ipc_active) {
-        os_window_set_extra_wait_fd(os_ipc_wait_fd(&app->agent_ipc));
+        os_window_set_extra_wait_fd_ex(os_ipc_wait_fd(&app->agent_ipc),
+                                       os_ipc_want_write(&app->agent_ipc));
     }
+}
+
+static b32 note_ctl_append(u8 **buf, isize *len, isize *cap, const u8 *src, isize n) {
+    if (n <= 0) return 1;
+    if (*len > (isize)OS_IPC_LIT_MAX - n) return 0;
+    isize need = *len + n;
+    if (need > *cap) {
+        isize ncap = (*cap > 0) ? *cap : NOTE_CTL_INIT_CAP;
+        while (ncap < need) {
+            ncap = (ncap > (isize)OS_IPC_LIT_MAX / NOTE_CTL_GROW)
+                       ? (isize)OS_IPC_LIT_MAX : (ncap * NOTE_CTL_GROW);
+        }
+        u8 *nb = (u8 *)os_mem_realloc(*buf, (usize)ncap + 1);
+        if (!nb) return 0;
+        *buf = nb;
+        *cap = ncap;
+    }
+    mem_copy(*buf + *len, src, (usize)n);
+    *len += n;
+    (*buf)[*len] = 0;
+    return 1;
+}
+
+static b32 note_ctl_read_stdin(u8 **out_buf, isize *out_len) {
+    *out_buf = 0;
+    *out_len = 0;
+    isize cap = NOTE_CTL_INIT_CAP;
+    isize len = 0;
+    u8 *buf = (u8 *)os_mem_alloc((usize)cap + 1);
+    if (!buf) return 0;
+    for (;;) {
+        if (cap - len < NOTE_CTL_CHUNK && cap < (isize)OS_IPC_LIT_MAX) {
+            isize ncap = isize_min(cap * NOTE_CTL_GROW, (isize)OS_IPC_LIT_MAX);
+            u8 *nb = (u8 *)os_mem_realloc(buf, (usize)ncap + 1);
+            if (!nb) {
+                os_mem_free(buf);
+                return 0;
+            }
+            buf = nb;
+            cap = ncap;
+        }
+        isize avail = cap - len;
+        if (avail <= 0) {
+            os_mem_free(buf);
+            return 0;
+        }
+        isize got = os_stdio_read(buf + len, isize_min((isize)NOTE_CTL_CHUNK, avail));
+        if (got <= 0) break;
+        len += got;
+    }
+    buf[len] = 0;
+    *out_buf = buf;
+    *out_len = len;
+    return 1;
+}
+
+static b32 note_ctl_resp_has_err(const u8 *resp, isize resp_len) {
+    if (!resp || resp_len <= 0) return 1;
+    isize p = 0;
+    while (p < resp_len) {
+        isize eol = p;
+        while (eol < resp_len && resp[eol] != '\n') eol++;
+        isize lend = eol;
+        if (lend > p && resp[lend - 1] == '\r') lend--;
+        Str line = str_make(resp + p, lend - p);
+        p = (eol < resp_len) ? (eol + 1) : resp_len;
+        if (str_starts_with(line, STR("DATA_BEGIN "))) {
+            i64 dlen = 0;
+            if (str_parse_i64(str_slice(line, STR("DATA_BEGIN ").len, line.len), &dlen) && dlen >= 0) {
+                p = isize_min(resp_len, p + (isize)dlen);
+                if (p < resp_len && resp[p] == '\r') p++;
+                if (p < resp_len && resp[p] == '\n') p++;
+                while (p < resp_len && resp[p] != '\n') p++;
+                if (p < resp_len) p++;
+            }
+            continue;
+        }
+        if (str_starts_with(line, STR("ERR "))) return 1;
+    }
+    return 0;
+}
+
+static i32 note_run_ctl(const NoteCliOpts *opts) {
+    ArenaTemp scr = scratch_begin(0, 0);
+    char *ep = arena_push(scr.arena, char, PATH_CAP);
+    if (opts && opts->ctl_ep && opts->ctl_ep[0]) {
+        cstr_copy_cstr(ep, PATH_CAP, opts->ctl_ep);
+    } else {
+        char *cdir = arena_push(scr.arena, char, PATH_CAP);
+        os_get_app_dir(OS_DIR_CACHE, "notedesk", cdir, PATH_CAP);
+        note_default_ipc_endpoint(cdir, 0, ep, PATH_CAP);
+    }
+
+    u8 *req = 0;
+    isize req_len = 0;
+    isize req_cap = 0;
+    b32 build_ok = 1;
+    if (!opts || opts->ctl_argc <= 0) {
+        build_ok = note_ctl_read_stdin(&req, &req_len);
+        req_cap = req_len;
+    } else {
+        u8 *joined = 0;
+        isize jlen = 0;
+        isize jcap = 0;
+        for (isize i = 0; i < opts->ctl_argc && build_ok; ++i) {
+            if (i > 0) build_ok = note_ctl_append(&joined, &jlen, &jcap, (const u8 *)" ", 1);
+            if (build_ok) {
+                Str a = str_from_cstr(opts->ctl_args[i]);
+                build_ok = note_ctl_append(&joined, &jlen, &jcap, a.data, a.len);
+            }
+        }
+        u8 *stdin_buf = 0;
+        isize stdin_len = 0;
+        b32 stdin_read = 0;
+        b32 in_q = 0;
+        isize seg = 0;
+        for (isize i = 0; i < jlen && build_ok; ++i) {
+            u8 ch = joined[i];
+            if (in_q) {
+                if (ch == '\\' && i + 1 < jlen) {
+                    i++;
+                    continue;
+                }
+                if (ch == '"') in_q = 0;
+                continue;
+            }
+            if (ch == '"') {
+                in_q = 1;
+                continue;
+            }
+            if (ch == '@' && i + 1 < jlen && joined[i + 1] == '-') {
+                b32 lb = (i == 0 || ascii_is_space(joined[i - 1]) || joined[i - 1] == ';');
+                b32 rb = (i + 2 == jlen || ascii_is_space(joined[i + 2]) || joined[i + 2] == ';');
+                if (lb && rb) {
+                    if (!stdin_read) {
+                        build_ok = note_ctl_read_stdin(&stdin_buf, &stdin_len);
+                        stdin_read = 1;
+                    }
+                    if (build_ok) {
+                        build_ok = note_ctl_append(&req, &req_len, &req_cap, joined + seg, i - seg);
+                    }
+                    if (build_ok) {
+                        char hdr[NOTE_CTL_HDR_CAP];
+                        isize hlen = cstr_fmt(hdr, (isize)sizeof(hdr), "@%lld\n", (i64)stdin_len);
+                        build_ok = note_ctl_append(&req, &req_len, &req_cap, (const u8 *)hdr, hlen);
+                    }
+                    if (build_ok && stdin_len > 0) {
+                        build_ok = note_ctl_append(&req, &req_len, &req_cap, stdin_buf, stdin_len);
+                    }
+                    seg = i + 2;
+                    i++;
+                }
+            }
+        }
+        if (build_ok && seg < jlen) {
+            build_ok = note_ctl_append(&req, &req_len, &req_cap, joined + seg, jlen - seg);
+        }
+        os_mem_free(stdin_buf);
+        os_mem_free(joined);
+    }
+
+    if (!build_ok || !req || req_len <= 0) {
+        Str err = STR("ERR CTL empty or oversized command\n");
+        (void)os_stdio_write(err.data, err.len);
+        os_mem_free(req);
+        scratch_end(scr);
+        os_scratch_release();
+        return 1;
+    }
+
+    if (!os_ipc_batch_complete(req, req_len)) {
+        Str end_s = STR("; END\n");
+        if (!note_ctl_append(&req, &req_len, &req_cap, end_s.data, end_s.len)) {
+            Str err = STR("ERR CTL request too large\n");
+            (void)os_stdio_write(err.data, err.len);
+            os_mem_free(req);
+            scratch_end(scr);
+            os_scratch_release();
+            return 1;
+        }
+    }
+
+    u8 *resp = 0;
+    isize resp_len = 0;
+    b32 ok = os_ipc_connect_send(ep, req, req_len, &resp, &resp_len);
+    os_mem_free(req);
+    if (!ok) {
+        char *ebuf = arena_push(scr.arena, char, NOTE_CTL_ERR_CAP);
+        isize elen = cstr_fmt(ebuf, NOTE_CTL_ERR_CAP,
+                              "ERR cannot connect to NoteDesk agent IPC at %s\n", ep);
+        if (elen > 0) (void)os_stdio_write((const u8 *)ebuf, elen);
+        os_mem_free(resp);
+        scratch_end(scr);
+        os_scratch_release();
+        return 1;
+    }
+    if (resp && resp_len > 0) (void)os_stdio_write(resp, resp_len);
+    i32 rc = note_ctl_resp_has_err(resp, resp_len) ? 1 : 0;
+    os_mem_free(resp);
+    scratch_end(scr);
+    os_scratch_release();
+    return rc;
 }
 
 static i32 note_run_app(const NoteCliOpts *opts) {
@@ -338,6 +562,9 @@ static i32 note_run_app(const NoteCliOpts *opts) {
         Str help = note_agent_usage_text();
         (void)os_stdio_write(help.data, help.len);
         return 0;
+    }
+    if (opts && opts->ctl_mode) {
+        return note_run_ctl(opts);
     }
     b32 bench_startup = opts ? opts->bench_startup : 0;
     const char *bench_out = opts ? opts->bench_out : 0;
@@ -367,6 +594,9 @@ static i32 note_run_app(const NoteCliOpts *opts) {
         if (app->config_save_state != CFG_SAVE_CLEAN) {
             note_app_save_config(app);
             app->config_save_state = CFG_SAVE_CLEAN;
+        }
+        for (i32 i = 0; app->tabs && i < app->tab_count; ++i) {
+            note_tab_free_diff_snaps(&app->tabs[i]);
         }
         note_app_shutdown(app);
         os_font_shutdown();
@@ -471,17 +701,27 @@ static i32 note_run_app(const NoteCliOpts *opts) {
         note_sync_agent_ipc(app, opts, &ipc_prev_enabled, &ipc_start_failed);
         f64 now = 0.0;
         f64 next_timer = note_next_timer_deadline(app, inp.focused, os_now_sec());
-        b32 woke = note_jobs_take_wakeup();
+        b32 synth_wake = (app->has_synth_inp || app->synth_click_release_pending) ? 1 : 0;
+        if (synth_wake) {
+            loop.dirty = 1;
+            loop.immediate = 1;
+        }
+        b32 woke = note_jobs_take_wakeup() || synth_wake;
         OS_Loop prev_loop = loop;
         OS_StepAction act = os_loop_step(&loop, &loop_cfg, &inp, woke, next_timer, &now);
         if (os_window_should_close()) break;
+        if (inp.mouse_x != prev_loop.prev_mouse_x || inp.mouse_y != prev_loop.prev_mouse_y) {
+            app->has_synth_mouse = 0;
+        }
         if (app->agent_ipc_active) {
             b32 ipc_dirty = 0;
             note_poll_agent_ipc(app, now, &ipc_dirty);
             if (os_window_should_close()) break;
-            if (ipc_dirty) {
+            if (ipc_dirty || app->has_synth_inp || app->synth_click_release_pending) {
                 loop.dirty = 1;
-                if (act != OS_STEP_RENDER) loop.immediate = 1;
+                if (act != OS_STEP_RENDER || app->has_synth_inp || app->synth_click_release_pending) {
+                    loop.immediate = 1;
+                }
             }
             note_sync_agent_ipc(app, opts, &ipc_prev_enabled, &ipc_start_failed);
         }
@@ -495,6 +735,7 @@ static i32 note_run_app(const NoteCliOpts *opts) {
         if (act == OS_STEP_RENDER) {
             b32 need_render = prev_loop.dirty || prev_loop.immediate || prev_loop.animating ||
                               loop.dirty || os_loop_input_changed(&prev_loop, &inp) ||
+                              app->has_synth_inp || app->synth_click_release_pending ||
                               note_caret_will_flip(app, inp.focused, now) ||
                               note_hover_tip_due(app, now) ||
                               (app->font_preview_due_sec > 0.0 && now >= app->font_preview_due_sec);
@@ -560,7 +801,7 @@ static i32 note_run_app(const NoteCliOpts *opts) {
         app->config_save_state = CFG_SAVE_CLEAN;
     }
     if (app->agent_ipc_active) {
-        os_window_set_extra_wait_fd(IDX_NONE);
+        os_window_set_extra_wait_fd_ex(IDX_NONE, 0);
         os_ipc_close(&app->agent_ipc);
         app->agent_ipc_active = 0;
     }
@@ -584,6 +825,9 @@ static i32 note_run_app(const NoteCliOpts *opts) {
     if (bench_startup) note_write_bench(bench_path, t0, t_app, t_win, t_font, t_ren, t_pres, t_cl0, os_now_ns());
     os_fast_exit(0);
 #else
+    for (i32 i = 0; app->tabs && i < app->tab_count; ++i) {
+        note_tab_free_diff_snaps(&app->tabs[i]);
+    }
     note_app_shutdown(app);
     note_jobs_shutdown();
     os_font_shutdown();
@@ -595,26 +839,52 @@ static i32 note_run_app(const NoteCliOpts *opts) {
     return 0;
 }
 
-static void note_parse_cli_arg(NoteCliOpts *opts, const char *arg) {
-    if (!opts || !arg || !arg[0]) return;
-    if (cstr_eq(arg, "-h") || cstr_eq(arg, "--help") || cstr_eq(arg, "--usage")) {
-        opts->show_help = 1;
-    } else if (cstr_eq(arg, "--bench-startup")) {
-        opts->bench_startup = 1;
-    } else if (cstr_starts_with(arg, "--bench-startup=")) {
-        opts->bench_startup = 1;
-        opts->bench_out = arg + NOTE_BENCH_PREFIX_LEN;
-    } else if (cstr_starts_with(arg, "--prof=")) {
-        opts->prof_out = arg + NOTE_PROF_PREFIX_LEN;
-    } else if (cstr_eq(arg, "--agent")) {
-        opts->agent_stdio = 1;
-    } else if (cstr_eq(arg, "--agent-ipc")) {
-        opts->agent_ipc = 1;
-    } else if (cstr_starts_with(arg, "--agent-ipc=")) {
-        opts->agent_ipc = 1;
-        opts->agent_ipc_ep = arg + NOTE_IPC_PREFIX_LEN;
-    } else if (cstr_eq(arg, "--no-agent-ipc")) {
-        opts->no_agent_ipc = 1;
+static void note_parse_cli_args(NoteCliOpts *opts, const char *const *argv, isize argc,
+                                const char **ctl_buf, isize ctl_cap) {
+    if (!opts || !argv) return;
+    opts->ctl_args = ctl_buf;
+    opts->ctl_argc = 0;
+    for (isize i = 0; i < argc; ++i) {
+        const char *arg = argv[i];
+        if (!arg || !arg[0]) continue;
+        if (opts->ctl_mode) {
+            if (cstr_eq(arg, "--endpoint") && i + 1 < argc) {
+                opts->ctl_ep = argv[++i];
+            } else if (cstr_starts_with(arg, "--endpoint=")) {
+                opts->ctl_ep = arg + NOTE_EP_PREFIX_LEN;
+            } else if (ctl_buf && opts->ctl_argc < ctl_cap) {
+                ctl_buf[opts->ctl_argc++] = arg;
+            }
+            continue;
+        }
+        if (cstr_eq(arg, "--ctl")) {
+            opts->ctl_mode = 1;
+        } else if (cstr_starts_with(arg, "--ctl=")) {
+            opts->ctl_mode = 1;
+            opts->ctl_ep = arg + NOTE_CTL_PREFIX_LEN;
+        } else if (cstr_eq(arg, "--endpoint") && i + 1 < argc) {
+            opts->ctl_ep = argv[++i];
+        } else if (cstr_starts_with(arg, "--endpoint=")) {
+            opts->ctl_ep = arg + NOTE_EP_PREFIX_LEN;
+        } else if (cstr_eq(arg, "-h") || cstr_eq(arg, "--help") || cstr_eq(arg, "--usage")) {
+            opts->show_help = 1;
+        } else if (cstr_eq(arg, "--bench-startup")) {
+            opts->bench_startup = 1;
+        } else if (cstr_starts_with(arg, "--bench-startup=")) {
+            opts->bench_startup = 1;
+            opts->bench_out = arg + NOTE_BENCH_PREFIX_LEN;
+        } else if (cstr_starts_with(arg, "--prof=")) {
+            opts->prof_out = arg + NOTE_PROF_PREFIX_LEN;
+        } else if (cstr_eq(arg, "--agent")) {
+            opts->agent_stdio = 1;
+        } else if (cstr_eq(arg, "--agent-ipc")) {
+            opts->agent_ipc = 1;
+        } else if (cstr_starts_with(arg, "--agent-ipc=")) {
+            opts->agent_ipc = 1;
+            opts->agent_ipc_ep = arg + NOTE_IPC_PREFIX_LEN;
+        } else if (cstr_eq(arg, "--no-agent-ipc")) {
+            opts->no_agent_ipc = 1;
+        }
     }
 }
 
@@ -624,10 +894,13 @@ void WinMainCRTStartup(void) {
     Arena cli_a = arena_create(KB(NOTE_CLI_ARENA_KB));
     Str *args = arena_push(&cli_a, Str, NOTE_CLI_MAX_ARGS);
     isize argc = os_get_cli_args(&cli_a, args, NOTE_CLI_MAX_ARGS);
-    NoteCliOpts opts = {0};
+    const char **cargs = arena_push(&cli_a, const char *, NOTE_CLI_MAX_ARGS);
+    const char **ctl_buf = arena_push(&cli_a, const char *, NOTE_CLI_MAX_ARGS);
     for (isize i = 0; i < argc; ++i) {
-        note_parse_cli_arg(&opts, str_to_cstr(&cli_a, args[i]));
+        cargs[i] = str_to_cstr(&cli_a, args[i]);
     }
+    NoteCliOpts opts = {0};
+    note_parse_cli_args(&opts, cargs, argc, ctl_buf, NOTE_CLI_MAX_ARGS);
     i32 rc = note_run_app(&opts);
     arena_destroy(&cli_a);
     ExitProcess((u32)rc);
@@ -635,9 +908,13 @@ void WinMainCRTStartup(void) {
 #else
 int main(int argc, char **argv) {
     NoteCliOpts opts = {0};
-    for (i32 i = 1; i < argc; ++i) {
-        note_parse_cli_arg(&opts, argv[i]);
+    isize n = (argc > 1) ? (isize)(argc - 1) : 0;
+    const char **ctl_buf = (n > 0) ? (const char **)os_mem_alloc((usize)n * sizeof(const char *)) : 0;
+    if (n > 0) {
+        note_parse_cli_args(&opts, (const char *const *)(argv + 1), n, ctl_buf, n);
     }
-    return (int)note_run_app(&opts);
+    i32 rc = note_run_app(&opts);
+    os_mem_free(ctl_buf);
+    return (int)rc;
 }
 #endif
