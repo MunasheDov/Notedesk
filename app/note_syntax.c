@@ -485,6 +485,10 @@ static b32 syn_try_string(const u8 *d, i32 len, SynFlags flags, i32 *io_i, SynSp
 
 #include "app/note_md_syn.h"
 
+static i32 syn_tokenize_odin(const u8 *d, i32 len, SynSpan *out, i32 max_spans);
+static i32 syn_tokenize_toml(const u8 *d, i32 len, SynSpan *out, i32 max_spans);
+static i32 syn_tokenize_delim_table(const u8 *d, i32 len, u8 delim, SynSpan *out, i32 max_spans);
+
 i32 syn_tokenize(Str src, SynLang lang, SynSpan *out_spans, i32 max_spans) {
     if (!src.data || src.len <= 0 || !out_spans || max_spans <= 0) return 0;
     if (lang == SYN_LANG_PLAIN || lang >= SYN_LANG_COUNT) return 0;
@@ -499,6 +503,10 @@ i32 syn_tokenize(Str src, SynLang lang, SynSpan *out_spans, i32 max_spans) {
     if (lang == SYN_LANG_DIFF) return syn_tokenize_diff(d, len, out_spans, cap);
     if (lang == SYN_LANG_HTML) return syn_tokenize_html(d, len, out_spans, cap);
     if (lang == SYN_LANG_INI)  return syn_tokenize_ini(d, len, out_spans, cap);
+    if (lang == SYN_LANG_ODIN) return syn_tokenize_odin(d, len, out_spans, cap);
+    if (lang == SYN_LANG_TOML) return syn_tokenize_toml(d, len, out_spans, cap);
+    if (lang == SYN_LANG_CSV)  return syn_tokenize_delim_table(d, len, ',', out_spans, cap);
+    if (lang == SYN_LANG_TSV)  return syn_tokenize_delim_table(d, len, '\t', out_spans, cap);
 
     const SynLangSpec *spec = &kSynLangSpecs[lang];
     SynFlags flags = spec->flags;
@@ -594,6 +602,7 @@ SynSpan *syn_tokenize_arena(Arena *a, Str src, SynLang lang, i32 *out_count) {
 }
 
 #include "app/note_syntax_ext.h"
+#include "app/note_syntax_langs.h"
 
 static SynLang syn_detect_shebang(const u8 *d, i32 len) {
     if (len < SYN_DETECT_MIN_BYTES || d[0] != '#' || d[1] != '!') return SYN_LANG_PLAIN;
@@ -797,6 +806,7 @@ static void syn_score_punct(const u8 *d, i32 len, i32 i,
     } else if (c == '.' && (SYN_AT_CI(d, len, i, ".globl") || SYN_AT_CI(d, len, i, ".global"))) {
         syn_add_struct(scores, structural, SYN_LANG_ASM, SYN_W_DECISIVE);
     }
+    syn_score_odin_punct(d, len, i, scores, structural, punct_seen);
 }
 
 #undef SYN_AT
@@ -905,6 +915,7 @@ SynLang syn_detect_lang(Str src) {
                 scores[SYN_LANG_RUST] += SYN_W_TINY;
                 scores[SYN_LANG_JS] += SYN_W_TINY;
                 scores[SYN_LANG_GO] += SYN_W_TINY;
+                scores[SYN_LANG_ODIN] += SYN_W_TINY;
             }
             if (is_line_cmt) {
                 i = syn_scan_to_eol(d, len, i + 2);
@@ -928,6 +939,7 @@ SynLang syn_detect_lang(Str src) {
                 }
             }
             syn_score_word_ctx(d, len, w0, i, at_line_start, at_stmt_start, scores, structural);
+            syn_score_odin_word(d, len, w0, i, at_line_start, scores, structural);
             at_line_start = 0;
             at_stmt_start = 0;
         } else {
@@ -943,6 +955,7 @@ SynLang syn_detect_lang(Str src) {
         scores[SYN_LANG_INI] += SYN_W_STRONG;
         structural[SYN_LANG_INI] = 1;
     }
+    syn_score_toml(d, len, scores, structural);
     if (scores[SYN_LANG_CPP] >= SYN_W_STRONG && scores[SYN_LANG_C] > 0) {
         scores[SYN_LANG_CPP] += scores[SYN_LANG_C];
         if (structural[SYN_LANG_C]) structural[SYN_LANG_CPP] = 1;
@@ -964,6 +977,9 @@ SynLang syn_detect_lang(Str src) {
             best_score = sc;
             best = (SynLang)li;
         }
+    }
+    if (best == SYN_LANG_PLAIN) {
+        best = syn_detect_table_lang(d, len);
     }
     return best;
 }

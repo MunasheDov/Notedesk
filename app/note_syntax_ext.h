@@ -56,6 +56,7 @@ enum {
     SYN_PB_RUST_STR     = 1u << 10,
     SYN_PB_CMT_SLASH    = 1u << 11,
     SYN_PB_CMT_BLOCK    = 1u << 12,
+    SYN_PB_ODIN_RANGE   = 1u << 13,
 };
 
 typedef struct {
@@ -93,9 +94,13 @@ static const SynExtEntry kSynExtTable[] = {
     { "scm", SYN_LANG_LISP }, { "clj", SYN_LANG_LISP },
     { "diff", SYN_LANG_DIFF }, { "patch", SYN_LANG_DIFF },
     { "ini", SYN_LANG_INI }, { "cfg", SYN_LANG_INI }, { "conf", SYN_LANG_INI },
-    { "toml", SYN_LANG_INI }, { "yaml", SYN_LANG_INI }, { "yml", SYN_LANG_INI }, { "env", SYN_LANG_INI },
+    { "yaml", SYN_LANG_INI }, { "yml", SYN_LANG_INI }, { "env", SYN_LANG_INI },
     { "md", SYN_LANG_MARKDOWN }, { "markdown", SYN_LANG_MARKDOWN },
     { "mdown", SYN_LANG_MARKDOWN }, { "mkd", SYN_LANG_MARKDOWN },
+    { "odin", SYN_LANG_ODIN },
+    { "toml", SYN_LANG_TOML },
+    { "csv", SYN_LANG_CSV },
+    { "tsv", SYN_LANG_TSV }, { "tab", SYN_LANG_TSV },
     { "txt", SYN_LANG_PLAIN }, { "log", SYN_LANG_PLAIN },
 };
 
@@ -123,9 +128,13 @@ static const SynExtEntry kSynTagTable[] = {
     { "scm", SYN_LANG_LISP }, { "clj", SYN_LANG_LISP },
     { "diff", SYN_LANG_DIFF }, { "patch", SYN_LANG_DIFF },
     { "ini", SYN_LANG_INI }, { "cfg", SYN_LANG_INI }, { "conf", SYN_LANG_INI },
-    { "toml", SYN_LANG_INI }, { "yaml", SYN_LANG_INI }, { "yml", SYN_LANG_INI },
+    { "yaml", SYN_LANG_INI }, { "yml", SYN_LANG_INI },
     { "md", SYN_LANG_MARKDOWN }, { "markdown", SYN_LANG_MARKDOWN },
     { "mdown", SYN_LANG_MARKDOWN }, { "mkd", SYN_LANG_MARKDOWN },
+    { "odin", SYN_LANG_ODIN },
+    { "toml", SYN_LANG_TOML },
+    { "csv", SYN_LANG_CSV },
+    { "tsv", SYN_LANG_TSV },
     { "txt", SYN_LANG_PLAIN }, { "text", SYN_LANG_PLAIN }, { "plain", SYN_LANG_PLAIN },
 };
 
@@ -747,6 +756,9 @@ static void syn_score_word_ctx(const u8 *d, i32 len, i32 w0, i32 w1, b32 at_line
     } else if (at_line_start && syn_cmp_word(d + w0, wlen, "import", 0) == 0) {
         if (SYN_AT(d, len, next, "java.") || SYN_AT(d, len, next, "javax.")) {
             syn_add_struct(scores, structural, SYN_LANG_JAVA, SYN_W_DECISIVE);
+        } else if (SYN_AT(d, len, next, "\"core:") || SYN_AT(d, len, next, "\"vendor:") ||
+                   SYN_AT(d, len, next, "\"base:")) {
+            syn_add_struct(scores, structural, SYN_LANG_ODIN, SYN_W_DECISIVE + SYN_W_STRONG);
         } else if (nc == '"' || nc == '(') {
             syn_add_struct(scores, structural, SYN_LANG_GO, SYN_W_STRONG);
         } else if (nc == '{' || nc == '*') {
@@ -830,7 +842,11 @@ static void syn_score_word_ctx(const u8 *d, i32 len, i32 w0, i32 w1, b32 at_line
             if (n1 < len && d[n1] == '(') syn_add_struct(scores, structural, SYN_LANG_GO, SYN_W_DECISIVE);
         }
     } else if (syn_cmp_word(d + w0, wlen, "fmt", 0) == 0 && w1 < len && d[w1] == '.') {
-        syn_add_struct(scores, structural, SYN_LANG_GO, SYN_W_DECISIVE);
+        if (w1 + 1 < len && d[w1 + 1] >= 'A' && d[w1 + 1] <= 'Z') {
+            syn_add_struct(scores, structural, SYN_LANG_GO, SYN_W_DECISIVE);
+        } else if (w1 + 1 < len && d[w1 + 1] >= 'a' && d[w1 + 1] <= 'z') {
+            syn_add_struct(scores, structural, SYN_LANG_ODIN, SYN_W_HIGH);
+        }
     } else if (syn_cmp_word(d + w0, wlen, "System", 0) == 0 && SYN_AT(d, len, w1, ".out")) {
         syn_add_struct(scores, structural, SYN_LANG_JAVA, SYN_W_DECISIVE);
     } else if (syn_cmp_word(d + w0, wlen, "public", 0) == 0 &&
@@ -916,6 +932,9 @@ Str syn_line_comment_prefix(SynLang lang) {
     case SYN_LANG_PYTHON:
     case SYN_LANG_SHELL:
     case SYN_LANG_INI:
+    case SYN_LANG_TOML:
+    case SYN_LANG_CSV:
+    case SYN_LANG_TSV:
     case SYN_LANG_PLAIN:
         return STR("# ");
     case SYN_LANG_SQL:

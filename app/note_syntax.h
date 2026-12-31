@@ -31,8 +31,20 @@ enum {
     SYN_LANG_DIFF    = 19,
     SYN_LANG_INI      = 20,
     SYN_LANG_MARKDOWN = 21,
-    SYN_LANG_COUNT    = 22,
+    SYN_LANG_ODIN     = 22,
+    SYN_LANG_TOML     = 23,
+    SYN_LANG_CSV      = 24,
+    SYN_LANG_TSV      = 25,
+    SYN_LANG_COUNT    = 26,
 };
+
+static inline b32 syn_lang_is_table(SynLang lang) {
+    return lang == SYN_LANG_CSV || lang == SYN_LANG_TSV;
+}
+
+static inline b32 syn_lang_has_wysiwyg(SynLang lang) {
+    return lang == SYN_LANG_MARKDOWN || lang == SYN_LANG_CSV || lang == SYN_LANG_TSV;
+}
 
 typedef u8 SynTokKind;
 enum {
