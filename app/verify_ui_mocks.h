@@ -87,6 +87,10 @@ void os_window_wait_event(i32 timeout_ms) {
     (void)timeout_ms;
 }
 
+void os_window_set_extra_wait_fd(i32 fd) {
+    (void)fd;
+}
+
 f32 os_window_refresh_hz(void) {
     return 60.0f;
 }

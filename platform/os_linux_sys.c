@@ -519,6 +519,33 @@ void os_open_url(const char *url) {
     }
 }
 
+void os_open_folder(const char *dir_path) {
+    if (!dir_path || !dir_path[0]) return;
+    struct stat sb;
+    if (stat(dir_path, &sb) != 0 || !S_ISDIR(sb.st_mode)) return;
+    pid_t pid = fork();
+    if (pid < 0) return;
+    if (pid == 0) {
+        pid_t gc = fork();
+        if (gc != 0) _exit(0);
+        setsid();
+        int dn = open("/dev/null", O_RDWR | O_CLOEXEC);
+        if (dn >= 0) {
+            dup2(dn, STDIN_FILENO);
+            dup2(dn, STDOUT_FILENO);
+            dup2(dn, STDERR_FILENO);
+            if (dn > STDERR_FILENO) close(dn);
+        }
+        linux_close_extra_fds();
+        if (run_url_helper_sync("gio", "open", "--", dir_path)) _exit(0);
+        if (run_url_helper_sync("xdg-open", dir_path, 0, 0)) _exit(0);
+        _exit(LINUX_EXIT_EXEC_FAIL);
+    }
+    int st = 0;
+    while (waitpid(pid, &st, 0) < 0 && errno == EINTR) {
+    }
+}
+
 /* ---- App Directories & Filesystem ---- */
 
 void os_get_app_dir(OS_DirKind kind, const char *app_name, char *out, isize cap) {

@@ -435,4 +435,16 @@ i32 os_utc_offset_sec(void) {
     return (i32)(-bias_min * WIN32_SEC_PER_MIN);
 }
 
+void os_open_folder(const char *dir_path) {
+    if (!dir_path || !dir_path[0]) return;
+    wchar_t *wdir = (wchar_t *)os_mem_alloc((usize)WIN32_PATH_CAP * sizeof(wchar_t));
+    if (!wdir) return;
+    win32_utf8_to_wide(dir_path, cstr_len(dir_path), wdir, WIN32_PATH_CAP);
+    DWORD attr = GetFileAttributesW(wdir);
+    if (attr != INVALID_FILE_ATTRIBUTES && (attr & FILE_ATTRIBUTE_DIRECTORY) != 0) {
+        ShellExecuteW(0, L"open", wdir, 0, 0, SW_SHOWNORMAL);
+    }
+    os_mem_free(wdir);
+}
+
 #include "platform/os_win32_ipc.h"

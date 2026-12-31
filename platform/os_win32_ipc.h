@@ -159,3 +159,8 @@ b32 os_ipc_reply(OS_IpcServer *srv, const u8 *data, isize len) {
     st->rx_len = 0;
     return ok;
 }
+
+i32 os_ipc_wait_fd(const OS_IpcServer *srv) {
+    (void)srv;
+    return IDX_NONE;
+}

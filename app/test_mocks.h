@@ -298,6 +298,9 @@ void os_window_request_quit(void) { g_mock_quit_requested = 1; }
 void os_window_toggle_fullscreen(void) { g_mock_fullscreen = !g_mock_fullscreen; }
 b32  os_window_is_fullscreen(void) { return g_mock_fullscreen; }
 void os_window_hide(void) {}
+void os_window_set_extra_wait_fd(i32 fd) {
+    (void)fd;
+}
 void os_window_prewarm(void) {}
 b32  os_window_fb_preserved(void) { return 0; }
 void os_window_present_rects(const OS_Rect *rects, isize count) {
@@ -311,6 +314,7 @@ isize os_window_take_dropped_files(Arena *a, Str *out_paths, isize max_paths) {
     return 0;
 }
 void os_open_url(const char *url) { (void)url; }
+void os_open_folder(const char *dir_path) { (void)dir_path; }
 void os_fast_exit(i32 code) { (void)code; }
 
 /* ---- Deterministic Fixed-Width Font Metrics (ASCII 8px, CJK 16px, line_height 18px) ---- */
@@ -379,6 +383,10 @@ b32   os_ipc_listen(OS_IpcServer *srv, const char *endpoint) { return 0; }
 void  os_ipc_close(OS_IpcServer *srv) { if (srv) mem_zero(srv, sizeof(*srv)); }
 isize os_ipc_poll_req(OS_IpcServer *srv, u8 *out_buf, isize cap) { return 0; }
 b32   os_ipc_reply(OS_IpcServer *srv, const u8 *data, isize len) { return 0; }
+i32   os_ipc_wait_fd(const OS_IpcServer *srv) {
+    (void)srv;
+    return IDX_NONE;
+}
 Str   os_window_take_dropped_text(Arena *a) { return STR_EMPTY; }
 b32   os_window_begin_drag_text(Str utf8_text) { return utf8_text.len > 0 ? 1 : 0; }
 b32   os_window_begin_drag_file(const char *abs_path) { return (abs_path && abs_path[0]) ? 1 : 0; }

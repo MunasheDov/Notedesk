@@ -103,6 +103,7 @@ static struct {
     i32             fb_h;
 
     int                wake_pipe[2];
+    int                extra_wait_fd;
     b32                running, focused, mouse_in_window, mapped, minimized, occluded, exposed;
     b32                maximized, fullscreen, custom_chrome;
     i32                cap_x, cap_y, cap_w, cap_h;
@@ -111,6 +112,7 @@ static struct {
     OS_WindowPlacement normal_geom;
     f32                refresh_hz;
     f64             last_hz_query_t;
+    f64             frame_start_mono;
     f64             last_frame_mono;
     f64             vsync_next_mono;
 
@@ -132,6 +134,7 @@ static struct {
     f64             incr_last_sec;
 } g_win = {
     .wake_pipe = { -1, -1 },
+    .extra_wait_fd = -1,
     .resize_cursor_dir = IDX_NONE,
 };
 
@@ -330,7 +333,7 @@ u32 *os_window_pixels(i32 *out_w, i32 *out_h) {
         g_win.fb[1].in_flight = 0;
         PROF_END();
     }
-    g_win.last_frame_mono = x11_mono_sec();
+    g_win.frame_start_mono = x11_mono_sec();
     g_win.fb_pixels = b->pixels;
     return b->pixels;
 }
@@ -633,6 +636,7 @@ b32 os_window_init(i32 w, i32 h, const char *title) {
     g_win.exposed = 1;
     g_win.refresh_hz = 0.0f;
     g_win.last_hz_query_t = 0.0;
+    g_win.extra_wait_fd = -1;
     return 1;
 }
 
@@ -670,6 +674,7 @@ void os_window_shutdown(void) {
         if (g_win.wake_pipe[i] >= 0) close(g_win.wake_pipe[i]);
         g_win.wake_pipe[i] = -1;
     }
+    g_win.extra_wait_fd = -1;
     x11_clipboard_free_owned();
     x11_incr_reset();
     x11_clipboard_clear_pending();
@@ -778,15 +783,9 @@ void os_set_cursor(OS_Cursor cursor) {
 void os_window_wait_event(i32 timeout_ms) {
     if (!g_win.dpy || timeout_ms == 0) return;
     if (g_x11.pending(g_win.dpy) == 0) {
-        struct pollfd fds[2];
-        fds[0].fd = g_x11.connection_number(g_win.dpy);
-        fds[0].events = POLLIN;
-        fds[0].revents = 0;
-        fds[1].fd = g_win.wake_pipe[0];
-        fds[1].events = POLLIN;
-        fds[1].revents = 0;
-        int nfds = (g_win.wake_pipe[0] >= 0) ? 2 : 1;
-        poll(fds, (nfds_t)nfds, timeout_ms < 0 ? -1 : (int)timeout_ms);
+        struct pollfd fds[X11_WAIT_FD_CAP];
+        nfds_t nfds = x11_build_wait_fds(fds);
+        poll(fds, nfds, timeout_ms < 0 ? -1 : (int)timeout_ms);
     }
 }
 
@@ -797,8 +796,10 @@ f32 os_window_refresh_hz(void) {
 b32 os_window_wait_vsync(void) {
     if (!g_win.dpy) return 0;
     PROF_BEGIN("x11_wait_vsync");
+    f64 anchor = (g_win.frame_start_mono > 0.0) ? g_win.frame_start_mono : g_win.last_frame_mono;
     b32 ok = x11_wait_vsync_pace(g_win.dpy, g_win.wake_pipe[0], os_window_refresh_hz(),
-                                 g_win.last_frame_mono, &g_win.vsync_next_mono, &g_sig_quit);
+                                 anchor, &g_win.vsync_next_mono, &g_sig_quit,
+                                 x11_drain_shm_completions, 0);
     PROF_END();
     return ok;
 }
@@ -833,12 +834,7 @@ void os_window_poll(OS_Input *inp) {
         if (g_win.xim && g_x11.filter_event && g_x11.filter_event(&ev, None)) continue;
 
         if (g_win.shm_completion_type > 0 && ev.type == g_win.shm_completion_type) {
-            XShmCompletionEvent *sev = (XShmCompletionEvent *)&ev;
-            for (i32 i = 0; i < 2; ++i) {
-                if (g_win.fb[i].using_shm && g_win.fb[i].shm_info.shmseg == sev->shmseg) {
-                    g_win.fb[i].in_flight = 0;
-                }
-            }
+            x11_mark_shm_complete((const XShmCompletionEvent *)&ev);
             continue;
         }
 

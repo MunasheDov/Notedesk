@@ -166,6 +166,7 @@ static struct {
     Status   (*set_wm_protocols)(Display *, Window, Atom *, int);
     int      (*pending)(Display *);
     int      (*next_event)(Display *, XEvent *);
+    Bool     (*check_typed_event)(Display *, int, XEvent *);
     int      (*flush)(Display *);
     int      (*sync)(Display *, Bool);
     GC       (*create_gc)(Display *, Drawable, unsigned long, XGCValues *);
@@ -269,6 +270,7 @@ static b32 x11_load_symbols(void) {
         DL_REQ_ENTRY(g_x11.set_wm_protocols,          "XSetWMProtocols"),
         DL_REQ_ENTRY(g_x11.pending,                   "XPending"),
         DL_REQ_ENTRY(g_x11.next_event,                "XNextEvent"),
+        DL_OPT_ENTRY(g_x11.check_typed_event,         "XCheckTypedEvent"),
         DL_REQ_ENTRY(g_x11.flush,                     "XFlush"),
         DL_REQ_ENTRY(g_x11.sync,                      "XSync"),
         DL_REQ_ENTRY(g_x11.create_gc,                 "XCreateGC"),
@@ -571,9 +573,24 @@ static inline b32 x11_alloc_dbe_if_needed(Display *dpy, int screen, Window win, 
     return 1;
 }
 
-static inline b32 x11_wait_vsync_pace(Display *dpy, int wake_fd, f32 hz, f64 last_frame_mono,
-                                      f64 *io_next_mono, const volatile sig_atomic_t *quit_flag) {
+typedef void (*X11DrainShmFn)(void *ctx);
+
+static inline b32 x11_vsync_poll_has_input(Display *dpy, const struct pollfd *fds, nfds_t nfds,
+                                           X11DrainShmFn drain_shm, void *drain_ctx) {
+    if (nfds > 1u && fds[1].revents != 0) return 1;
+    if (fds[0].revents & (POLLERR | POLLHUP | POLLNVAL)) return 1;
+    if (fds[0].revents & POLLIN) {
+        if (drain_shm) drain_shm(drain_ctx);
+        if (g_x11.pending(dpy) > 0) return 1;
+    }
+    return 0;
+}
+
+static inline b32 x11_wait_vsync_pace(Display *dpy, int wake_fd, f32 hz, f64 frame_anchor_mono,
+                                      f64 *io_next_mono, const volatile sig_atomic_t *quit_flag,
+                                      X11DrainShmFn drain_shm, void *drain_ctx) {
     if (!dpy || hz <= 1.0f || !io_next_mono) return 0;
+    if (drain_shm) drain_shm(drain_ctx);
     if (g_x11.pending(dpy) > 0) return 0;
 
     struct pollfd fds[2];
@@ -584,18 +601,25 @@ static inline b32 x11_wait_vsync_pace(Display *dpy, int wake_fd, f32 hz, f64 las
     fds[1].events = POLLIN;
     fds[1].revents = 0;
     nfds_t nfds = (wake_fd >= 0) ? 2u : 1u;
-    if (poll(fds, nfds, 0) > 0) return 0;
+    if (poll(fds, nfds, 0) > 0 &&
+        x11_vsync_poll_has_input(dpy, fds, nfds, drain_shm, drain_ctx)) {
+        return 0;
+    }
 
     f64 period = 1.0 / (f64)hz;
     f64 now = x11_mono_sec();
     f64 target = *io_next_mono;
-    if (target <= 0.0 || now - target > period || target - now > period * X11_VSYNC_MAX_LEAD) {
-        if (last_frame_mono > 0.0 && now >= last_frame_mono && (now - last_frame_mono) < period) {
-            target = last_frame_mono + period;
+    if (target <= 0.0 ||
+        (frame_anchor_mono > 0.0 && target <= frame_anchor_mono) ||
+        now - target > period ||
+        target - now > period * X11_VSYNC_MAX_LEAD) {
+        if (frame_anchor_mono > 0.0 && now >= frame_anchor_mono && (now - frame_anchor_mono) < period) {
+            target = frame_anchor_mono + period;
         } else {
             target = now + period;
         }
     }
+    *io_next_mono = target;
 
     while (target > now) {
         if (quit_flag && *quit_flag) return 0;
@@ -604,11 +628,17 @@ static inline b32 x11_wait_vsync_pace(Display *dpy, int wake_fd, f32 hz, f64 las
             int ms = (int)(rem * X11_MS_PER_SEC);
             if (ms < 1) ms = 1;
             int pr = poll(fds, nfds, ms);
-            if (pr > 0) return 0;
-            if (pr < 0 && errno != EINTR) break;
+            if (pr > 0) {
+                if (x11_vsync_poll_has_input(dpy, fds, nfds, drain_shm, drain_ctx)) return 0;
+            } else if (pr < 0 && errno != EINTR) {
+                break;
+            }
             now = x11_mono_sec();
         } else {
-            if (poll(fds, nfds, 0) > 0) return 0;
+            if (poll(fds, nfds, 0) > 0 &&
+                x11_vsync_poll_has_input(dpy, fds, nfds, drain_shm, drain_ctx)) {
+                return 0;
+            }
             if (rem > X11_NANO_MIN_SEC) {
                 time_t sec = (time_t)target;
                 long nsec = (long)((target - (f64)sec) * X11_NSEC_PER_SEC);

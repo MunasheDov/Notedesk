@@ -319,6 +319,7 @@ void  os_mem_trim(void);
 f32   os_detect_scroll_multiplier(void);
 f32   os_detect_dpi_scale(void);
 void  os_open_url(const char *url);
+void  os_open_folder(const char *dir_path);
 b32   os_dialog_open_file(const char *title, const char *initial_dir,
                           char *out_path, isize out_cap);
 b32   os_dialog_save_file(const char *title, const char *initial_dir, const char *default_name,
@@ -371,6 +372,7 @@ b32   os_ipc_listen(OS_IpcServer *srv, const char *endpoint);
 void  os_ipc_close(OS_IpcServer *srv);
 isize os_ipc_poll_req(OS_IpcServer *srv, u8 *out_buf, isize cap);
 b32   os_ipc_reply(OS_IpcServer *srv, const u8 *data, isize len);
+i32   os_ipc_wait_fd(const OS_IpcServer *srv);
 
 /* ---- Windowing, Clipboard & Event Loop ---- */
 
@@ -402,6 +404,7 @@ b32   os_window_is_fullscreen(void);
 void  os_window_poll(OS_Input *inp);
 /* timeout_ms: <0 = infinite 0-wakeup sleep, 0 = no wait, >0 = wait up to timeout_ms */
 void  os_window_wait_event(i32 timeout_ms);
+void  os_window_set_extra_wait_fd(i32 fd);
 f32   os_window_refresh_hz(void);
 b32   os_window_wait_vsync(void);
 u32  *os_window_pixels(i32 *out_w, i32 *out_h);

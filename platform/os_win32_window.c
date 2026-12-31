@@ -921,6 +921,10 @@ void os_window_wait_event(i32 timeout_ms) {
     }
 }
 
+void os_window_set_extra_wait_fd(i32 fd) {
+    (void)fd;
+}
+
 f32 os_window_refresh_hz(void) {
     if (g_win.refresh_hz > 1.0f) return g_win.refresh_hz;
     f32 hz = WIN32_REFRESH_DEF_HZ;

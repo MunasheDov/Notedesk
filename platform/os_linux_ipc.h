@@ -57,20 +57,36 @@ static void linux_ipc_set_nonblock(int fd) {
     if (fdfl >= 0) (void)fcntl(fd, F_SETFD, fdfl | FD_CLOEXEC);
 }
 
+static b32 linux_ipc_probe_live(const struct sockaddr_un *addr) {
+    int pfd = socket(AF_UNIX, SOCK_STREAM, 0);
+    if (pfd < 0) return 0;
+    linux_ipc_set_nonblock(pfd);
+    int rc = connect(pfd, (const struct sockaddr *)addr, (socklen_t)sizeof(*addr));
+    int err = (rc == 0) ? 0 : errno;
+    close(pfd);
+    return (rc == 0 || err == EINPROGRESS || err == EAGAIN) ? 1 : 0;
+}
+
 b32 os_ipc_listen(OS_IpcServer *srv, const char *endpoint) {
     if (!srv || !endpoint || !endpoint[0]) return 0;
     mem_zero(srv, sizeof(*srv));
     if (cstr_len(endpoint) >= (isize)LINUX_IPC_SUN_MAX) return 0;
 
-    int fd = socket(AF_UNIX, SOCK_STREAM, 0);
-    if (fd < 0) return 0;
-    linux_ipc_set_nonblock(fd);
-
-    (void)unlink(endpoint);
     struct sockaddr_un addr;
     mem_zero(&addr, sizeof(addr));
     addr.sun_family = AF_UNIX;
     cstr_copy_cstr(addr.sun_path, (isize)sizeof(addr.sun_path), endpoint);
+
+    int fd = socket(AF_UNIX, SOCK_STREAM, 0);
+    if (fd < 0) return 0;
+    linux_ipc_set_nonblock(fd);
+
+    if (linux_ipc_probe_live(&addr)) {
+        close(fd);
+        return 0;
+    }
+
+    (void)unlink(endpoint);
 
     if (bind(fd, (struct sockaddr *)&addr, (socklen_t)sizeof(addr)) != 0) {
         close(fd);
@@ -206,4 +222,10 @@ b32 os_ipc_reply(OS_IpcServer *srv, const u8 *data, isize len) {
     st->client_fd = -1;
     st->rx_len = 0;
     return ok;
+}
+
+i32 os_ipc_wait_fd(const OS_IpcServer *srv) {
+    if (!srv || !srv->active || !srv->impl) return IDX_NONE;
+    const LinuxIpcState *st = (const LinuxIpcState *)srv->impl;
+    return (st->client_fd >= 0) ? (i32)st->client_fd : (i32)st->listen_fd;
 }

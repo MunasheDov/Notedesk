@@ -24,7 +24,50 @@ enum {
     X11_MR_IDX_DIR        = 2,
     X11_MR_IDX_BTN        = 3,
     X11_MR_IDX_SRC        = 4,
+    X11_WAIT_FD_CAP       = 3,
 };
+
+void os_window_set_extra_wait_fd(i32 fd) {
+    g_win.extra_wait_fd = (fd >= 0) ? (int)fd : -1;
+}
+
+static nfds_t x11_build_wait_fds(struct pollfd fds[X11_WAIT_FD_CAP]) {
+    nfds_t n = 0;
+    fds[n].fd = g_x11.connection_number(g_win.dpy);
+    fds[n].events = POLLIN;
+    fds[n].revents = 0;
+    n++;
+    if (g_win.wake_pipe[0] >= 0) {
+        fds[n].fd = g_win.wake_pipe[0];
+        fds[n].events = POLLIN;
+        fds[n].revents = 0;
+        n++;
+    }
+    if (g_win.extra_wait_fd >= 0) {
+        fds[n].fd = g_win.extra_wait_fd;
+        fds[n].events = POLLIN;
+        fds[n].revents = 0;
+        n++;
+    }
+    return n;
+}
+
+static void x11_mark_shm_complete(const XShmCompletionEvent *sev) {
+    for (i32 i = 0; i < 2; ++i) {
+        if (g_win.fb[i].using_shm && g_win.fb[i].shm_info.shmseg == sev->shmseg) {
+            g_win.fb[i].in_flight = 0;
+        }
+    }
+}
+
+static void x11_drain_shm_completions(void *ctx) {
+    (void)ctx;
+    if (!g_win.dpy || g_win.shm_completion_type <= 0 || !g_x11.check_typed_event) return;
+    XEvent ev;
+    while (g_x11.check_typed_event(g_win.dpy, g_win.shm_completion_type, &ev)) {
+        x11_mark_shm_complete((const XShmCompletionEvent *)&ev);
+    }
+}
 
 static void x11_apply_motif_borderless(void) {
     if (!g_win.dpy || !g_win.win || g_win.atom_motif_wm_hints == None) return;
@@ -255,17 +298,7 @@ void os_window_present_rects(const OS_Rect *rects, isize count) {
     if (full) g_win.fb_dirty_full = 0;
     g_win.fb_last_presented = idx;
     if (g_win.fb[1].ximg) g_win.fb_cur = 1 - idx;
-    f64 pnow = x11_mono_sec();
-    g_win.last_frame_mono = pnow;
-    f32 hz = os_window_refresh_hz();
-    if (hz > 1.0f && g_win.vsync_next_mono > 0.0) {
-        static const f64 kX11VsyncLeadFrac = 0.25;
-        f64 period = 1.0 / (f64)hz;
-        if (pnow >= g_win.vsync_next_mono - period * kX11VsyncLeadFrac &&
-            pnow < g_win.vsync_next_mono + period) {
-            g_win.vsync_next_mono += period;
-        }
-    }
+    g_win.last_frame_mono = x11_mono_sec();
     PROF_END();
 }
 
