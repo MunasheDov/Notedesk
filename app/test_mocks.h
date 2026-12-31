@@ -437,6 +437,32 @@ void os_open_folder(const char *dir_path) {
 void os_open_path(const char *path) {
     cstr_copy_cstr(g_mock_opened_path, (isize)sizeof(g_mock_opened_path), path ? path : "");
 }
+b32 os_query_default_app_name(const char *target, char *out_name, isize out_cap) {
+    if (!out_name || out_cap <= 1) return 0;
+    out_name[0] = 0;
+    if (!target || !target[0]) return 0;
+    Str s = str_from_cstr(target);
+    if (str_starts_with_nocase(s, STR("https://")) || str_starts_with_nocase(s, STR("http://"))) {
+        cstr_copy_cstr(out_name, out_cap, "Web Browser");
+        return 1;
+    }
+    if (str_starts_with_nocase(s, STR("mailto:"))) {
+        cstr_copy_cstr(out_name, out_cap, "Mail Client");
+        return 1;
+    }
+    if (str_ends_with_nocase(s, STR(".png")) || str_ends_with_nocase(s, STR(".jpg")) ||
+        str_ends_with_nocase(s, STR(".jpeg")) || str_ends_with_nocase(s, STR(".webp")) ||
+        str_ends_with_nocase(s, STR(".gif")) || str_ends_with_nocase(s, STR(".bmp")) ||
+        str_ends_with_nocase(s, STR(".svg"))) {
+        cstr_copy_cstr(out_name, out_cap, "Image Viewer");
+        return 1;
+    }
+    if (str_ends_with_nocase(s, STR(".pdf"))) {
+        cstr_copy_cstr(out_name, out_cap, "Document Viewer");
+        return 1;
+    }
+    return 0;
+}
 b32 os_get_home_dir(char *out, isize cap) {
     if (!out || cap <= 1) return 0;
     cstr_copy_cstr(out, cap, "/mock/home");

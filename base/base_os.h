@@ -315,6 +315,22 @@ void      os_cond_broadcast(OS_Cond c);
 OS_Thread os_thread_spawn(OS_ThreadFn fn, void *arg);
 void      os_thread_join(OS_Thread t);
 
+/* ---- Isolated Subprocess Pipe Primitive (for shared plugin guest host) ---- */
+
+typedef struct {
+    void *h_proc;
+    void *h_in;
+    void *h_out;
+    i64   pid;
+    b32   alive;
+} OS_Subproc;
+
+b32   os_subproc_spawn(const char *exe_path, const char *const *argv, OS_Subproc *out);
+b32   os_subproc_write_all(OS_Subproc *p, const u8 *data, isize len, i32 timeout_ms);
+isize os_subproc_read_exact(OS_Subproc *p, u8 *dst, isize len, i32 timeout_ms);
+b32   os_subproc_is_alive(OS_Subproc *p, i32 *out_exit_code);
+void  os_subproc_kill(OS_Subproc *p);
+
 /* ---- System, Time, Files & Directories ---- */
 
 f64   os_now_sec(void);
@@ -336,6 +352,7 @@ f32   os_detect_dpi_scale(void);
 void  os_open_url(const char *url);
 void  os_open_folder(const char *dir_path);
 void  os_open_path(const char *path);
+b32   os_query_default_app_name(const char *target, char *out_name, isize out_cap);
 b32   os_get_home_dir(char *out, isize cap);
 b32   os_dialog_open_file(const char *title, const char *initial_dir,
                           char *out_path, isize out_cap);

@@ -10,63 +10,30 @@
 #include "app/note_commands.h"
 
 enum {
-    POP_PAD_MIN          = 3,
-    POP_CLAMP_MARGIN     = 6,
-    POP_EDGE_PAD         = 12,
-    POP_MIN_CLAMP_H      = 100,
-    POP_SHADOW_LAYERS    = 3,
-    POP_SHADOW_ALPHA     = 52,
-    POP_SCRIM_ALPHA      = 110,
-    POP_BYTES_PER_KB     = 1024,
+    POP_PAD_MIN          = 3,   POP_CLAMP_MARGIN     = 6,   POP_EDGE_PAD         = 12,
+    POP_MIN_CLAMP_H      = 100, POP_SHADOW_LAYERS    = 3,   POP_SHADOW_ALPHA     = 52,
+    POP_SCRIM_ALPHA      = 110, POP_BYTES_PER_KB     = 1024,
 
-    POP_SET_PAD_X_MIN    = 6,
-    POP_SET_PAD_Y_MIN    = 5,
-    POP_SET_HDR_MIN      = 14,
-    POP_SET_SPD_MIN      = 13,
-    POP_SET_BTN_MIN_H    = 16,
-    POP_SET_MIN_W        = 224,
+    POP_SET_PAD_X_MIN    = 6,   POP_SET_PAD_Y_MIN    = 5,   POP_SET_HDR_MIN      = 14,
+    POP_SET_SPD_MIN      = 13,  POP_SET_BTN_MIN_H    = 16,  POP_SET_MIN_W        = 224,
     POP_SET_BOT_PAD      = 10,
 
-    POP_SEARCH_MIN_H     = 16,
-    POP_SEARCH_GAP_MIN   = 4,
-    POP_SB_MIN_W         = 6,
-    POP_ROW_MIN_SZ       = 16,
-    POP_ROW_PAD_MIN      = 4,
-    POP_ROW_TEXT_GAP_MUL = 3,
+    POP_SEARCH_MIN_H     = 16,  POP_SEARCH_GAP_MIN   = 4,   POP_SB_MIN_W         = 6,
+    POP_ROW_MIN_SZ       = 16,  POP_ROW_PAD_MIN      = 4,   POP_ROW_TEXT_GAP_MUL = 3,
 
-    POP_LANG_MIN_W       = 150,
-    POP_LANG_MIN_H       = 140,
-    POP_EOL_MIN_W        = 150,
-    POP_EOL_ROW_MIN      = 17,
-    POP_EOL_EXTRA_PAD    = 16,
+    POP_LANG_MIN_W       = 150, POP_LANG_MIN_H       = 140, POP_EOL_MIN_W        = 150,
+    POP_EOL_ROW_MIN      = 17,  POP_EOL_EXTRA_PAD    = 16,
 
-    POP_CONF_MIN_W       = 340,
-    POP_CONF_MIN_H       = 100,
-    POP_CONF_PAD_MIN     = 10,
-    POP_CONF_BTN_MIN_H   = 22,
-    POP_CONF_BTN_PAD_MIN = 10,
-    POP_CONF_BTN_SIDES   = 6,
-    POP_CONF_GAP_MIN     = 6,
-    POP_CONF_MSG_GAP_MIN = 8,
-    POP_CONF_DANGER_BDR  = 160,
-    POP_CONF_DANGER_HOV  = 38,
-    POP_CONF_DANGER_ACT  = 64,
+    POP_CONF_MIN_W       = 340, POP_CONF_MIN_H       = 100, POP_CONF_PAD_MIN     = 10,
+    POP_CONF_BTN_MIN_H   = 22,  POP_CONF_BTN_PAD_MIN = 10,  POP_CONF_BTN_SIDES   = 6,
+    POP_CONF_GAP_MIN     = 6,   POP_CONF_MSG_GAP_MIN = 8,   POP_CONF_DANGER_BDR  = 160,
+    POP_CONF_DANGER_HOV  = 38,  POP_CONF_DANGER_ACT  = 64,
 
-    IND_OPT_SPACES       = 0,
-    IND_OPT_TABS         = 1,
-    IND_OPT_W2           = 2,
-    IND_OPT_W4           = 3,
-    IND_OPT_W8           = 4,
-    IND_OPT_COUNT        = 5,
-    IND_OPT_DIV_AFTER    = 1,
-    IND_W_2              = 2,
-    IND_W_4              = 4,
-    IND_W_8              = 8,
-    IND_WIDTH_COUNT      = 3,
-    CPOP_DIV_H           = 5,
-    CPOP_DIV_PAD         = 2,
-    CPOP_IND_MIN_W       = 150,
-    CPOP_CHECK_MIN       = 8,
+    IND_OPT_SPACES       = 0,   IND_OPT_TABS         = 1,   IND_OPT_W2           = 2,
+    IND_OPT_W4           = 3,   IND_OPT_W8           = 4,   IND_OPT_COUNT        = 5,
+    IND_OPT_DIV_AFTER    = 1,   IND_W_2              = 2,   IND_W_4              = 4,
+    IND_W_8              = 8,   IND_WIDTH_COUNT      = 3,   CPOP_DIV_H           = 5,
+    CPOP_DIV_PAD         = 2,   CPOP_IND_MIN_W       = 150, CPOP_CHECK_MIN       = 8,
 };
 
 static const f32 POP_PAD_DP          = 4.0f;
@@ -258,6 +225,7 @@ static i32 note_pop_two_btn_row(const UiFrame *puf, Rect *row, i32 f12, i32 gap,
 #include "app/note_updater_pop.h"
 #include "app/note_palette.h"
 #include "app/note_keybinds_pop.h"
+#include "app/note_theme_studio.h"
 #define NOTE_MENU_IMPL
 #include "app/note_menu.h"
 
@@ -342,6 +310,8 @@ void note_app_toggle_popover(NoteApp *app, NotePopoverKind kind) {
         textbox_clear(&app->keybind_search_box);
         mem_zero(&app->keybind_scroll, sizeof(app->keybind_scroll));
         app->focus = FOCUS_KEYBIND_SEARCH;
+    } else if (kind == POP_THEME_STUDIO) {
+        (void)note_ts_ensure(app);
     }
 }
 
@@ -772,7 +742,18 @@ static void note_draw_confirm_close_popover(NoteUi *ui, UiFrame *puf, Rect pop_r
     canvas_pop_clip(c);
 }
 
+b32 note_handle_popover_keys_inner(NoteApp *app, const OS_Input *inp, f64 now_sec, b32 *out_redraw);
+#define note_handle_popover_keys note_handle_popover_keys_inner
 #include "app/note_ctx_pop.h"
+#undef note_handle_popover_keys
+
+b32 note_handle_popover_keys(NoteApp *app, const OS_Input *inp, f64 now_sec, b32 *out_redraw) {
+    if (note_kbd_assign_handle_key(app, inp, out_redraw)) return 1;
+    if (app && app->popover == POP_THEME_STUDIO) {
+        return note_theme_studio_handle_keys(app, inp, out_redraw);
+    }
+    return note_handle_popover_keys_inner(app, inp, now_sec, out_redraw);
+}
 
 /* ---- Top-Level Popover Rect Calculation & Dispatcher ---- */
 
@@ -849,13 +830,14 @@ static Rect note_calc_popover_rect(const NoteApp *app, const ChromeAnchors *ca,
             return note_keybinds_calc_rect(win_w, win_h, z);
         case POP_COMPARE:
             return note_compare_calc_rect(app, win_w, win_h, z);
+        case POP_THEME_STUDIO:
+            return note_theme_studio_calc_rect(win_w, win_h, z);
         default:
             return rect_make(0, 0, 0, 0);
     }
 }
 
-void note_draw_popovers(NoteUi *ui, ChromeAnchors *ca) {
-    if (!ui || !ui->app || !ca || ui->app->popover == POP_NONE) return;
+static void note_draw_popovers_body(NoteUi *ui, ChromeAnchors *ca) {
     NoteApp *app = ui->app;
     if (app->popover == POP_LINK) {
         note_draw_link_popover(ui);
@@ -910,7 +892,8 @@ void note_draw_popovers(NoteUi *ui, ChromeAnchors *ca) {
     UI_VERIFY_LAYER(c, UI_LAYER_POPOVER);
     b32 is_modal = (app->popover == POP_CONFIRM_CLOSE || app->popover == POP_HELP ||
                     app->popover == POP_CHANGELOG || app->popover == POP_PALETTE ||
-                    app->popover == POP_KEYBINDS || app->popover == POP_COMPARE);
+                    app->popover == POP_KEYBINDS || app->popover == POP_COMPARE ||
+                    app->popover == POP_THEME_STUDIO);
     Rect surf_r = is_modal ? bounds : pop_rect;
     note_surface_begin(c, NOTE_WT_POPOVER, STR("popover"), surf_r, UI_WF_NONE);
     if (is_modal) {
@@ -948,12 +931,19 @@ void note_draw_popovers(NoteUi *ui, ChromeAnchors *ca) {
     else if (app->popover == POP_PALETTE) note_draw_palette_popover(ui, &puf, pop_rect, pop_allow_click);
     else if (app->popover == POP_KEYBINDS) note_draw_keybinds_popover(ui, &puf, ca, pop_rect, pop_allow_click);
     else if (app->popover == POP_COMPARE) note_draw_compare_popover(ui, &puf, pop_rect, pop_allow_click);
+    else if (app->popover == POP_THEME_STUDIO) note_draw_theme_studio_popover(ui, &puf, pop_rect, pop_allow_click);
     note_surface_end(c);
     note_pop_fast_paint_capture(app, inp, c, pop_rect, ca->hit_tooltip);
 
     if (app->popover == POP_RECENT) {
         note_draw_recent_preview_card(ui);
     }
+}
+
+void note_draw_popovers(NoteUi *ui, ChromeAnchors *ca) {
+    if (!ui || !ui->app || !ca) return;
+    if (ui->app->popover != POP_NONE) note_draw_popovers_body(ui, ca);
+    note_kbd_assign_draw(ui);
 }
 
 b32 note_try_popover_fast_paint(NoteUi *ui, ChromeAnchors *ca) {

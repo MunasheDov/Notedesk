@@ -37,6 +37,12 @@ static inline void chrome_toggle_pop(NoteUi *ui, ChromeAnchors *ca, NotePopoverK
     ca->clicked_chrome_toggle = 1;
     *ui->f.needs_redraw = 1;
 }
+static void chrome_kbd_rclick(NoteUi *ui, Rect r, NoteCmdId cid) {
+    if (cid == CMD_NONE || !ui->f.allow_input || !ui->f.inp->btn_pressed[OS_MBTN_RIGHT]) return;
+    if (!ui_region_contains(r, ui->f.inp->mouse_x, ui->f.inp->mouse_y)) return;
+    note_kbd_assign_open(ui->app, cid, ui->f.inp->mouse_x, ui->f.inp->mouse_y);
+    *ui->f.needs_redraw = 1;
+}
 
 static void draw_window_controls(NoteUi *ui, ChromeAnchors *ca, i32 x0, i32 bar_h, i32 btn_w, b32 is_restorable, b32 allow_input) {
     SwCanvas *c = ui->f.c;
@@ -273,6 +279,7 @@ static void draw_tab_bar(NoteUi *ui, ChromeAnchors *ca) {
         *ui->f.needs_redraw = 1;
     }
     if (plus_res.hovered) chrome_set_tooltip(ui, ca, new_tab_r, note_cmd_fmt_tip(app, "New scratch tab", CMD_NEW_SCRATCH), 1);
+    chrome_kbd_rclick(ui, new_tab_r, CMD_NEW_SCRATCH);
 
     if (custom_chrome) {
         draw_window_controls(ui, ca, win_ctrl_x0, tabs_h, win_btn_w, is_max || is_fs,
@@ -387,7 +394,7 @@ static UiBtnResult chrome_toolbar_btn(NoteUi *ui, Rect r, Str lbl, i32 fpx, b32 
 }
 
 static b32 chrome_tool_slot(NoteUi *ui, ChromeAnchors *ca, Rect *row, b32 right, i32 f12,
-                            Str lbl, Str tip, b32 enabled, b32 active, Rect *out_r) {
+                            Str lbl, Str tip, b32 enabled, b32 active, Rect *out_r, NoteCmdId cid) {
     i32 w = chrome_btn_w(ui->f.scale, f12, lbl);
     if (out_r) *out_r = rect_make(0, 0, 0, 0);
     if (row->w < w) return 0;
@@ -395,6 +402,7 @@ static b32 chrome_tool_slot(NoteUi *ui, ChromeAnchors *ca, Rect *row, b32 right,
     if (out_r) *out_r = r;
     UiBtnResult res = chrome_toolbar_btn(ui, r, lbl, f12, enabled, active);
     if (res.hovered) chrome_set_tooltip(ui, ca, r, tip, 1);
+    chrome_kbd_rclick(ui, r, cid);
     return res.clicked;
 }
 
@@ -404,27 +412,22 @@ static void draw_tool_bar(NoteUi *ui, NoteTab *tab, ChromeAnchors *ca) {
     const OS_Input *inp = ui->f.inp;
     const ThemePalette *th = ui->th;
     f32 z = ui->f.scale;
-
     i32 f12 = ui_font_px(z, app->tw.font_ui_sm);
     Rect bar = rect_make(0, ca->tabs_h, c->w, ca->tool_h);
     ca->toolbar_rect = bar;
     note_surface_begin(c, NOTE_WT_CHROME_BAR, STR("tool_bar"), bar, UI_WF_NONE);
     draw_rect_fill(c, bar, th->bar_bg);
     draw_rect_fill(c, rect_get_bottom(bar, 1), th->bar_border);
-
     /* Fitts' law toolbar: full height (0 vertical inset), flush outer edges, contiguous groups */
     Rect row = rect_make(bar.x, bar.y, bar.w, i32_max(NC_MIN_BTN_H, bar.h - 1));
     i32 sep_w = ui_sc(z, NC_GROUP_SEP_DP, NC_GAP_S + 1);
     i32 gear_w = i32_max(row.h + ui_sc(z, (f32)NC_GAP_M, NC_GAP_S), row.h);
-
     Rect z_r = rect_make(0, 0, 0, 0);
     ca->menu_file_btn = ca->menu_edit_btn = ca->menu_view_btn = z_r;
     ca->menu_help_btn = ca->tools_btn = ca->recent_btn = z_r;
-
     i32 expanded_min_w = note_menu_expanded_toolbar_min_w(z, f12, gear_w, sep_w, tab);
     app->toolbar_auto_folded = (!app->classic_menus && row.w < expanded_min_w) ? 1 : 0;
     b32 use_menus = (app->classic_menus || app->toolbar_auto_folded) ? 1 : 0;
-
     /* Right controls first (cut right so left buttons never collide) */
     ca->settings_btn = rect_cut_right(&row, gear_w);
     b32 set_open = (app->popover == POP_SETTINGS);
@@ -432,28 +435,25 @@ static void draw_tool_bar(NoteUi *ui, NoteTab *tab, ChromeAnchors *ca) {
     if (set_open) draw_rect_fill(c, rect_get_bottom(ca->settings_btn, NC_TAB_STRIPE_H), th->accent_bg);
     if (set_r.clicked) chrome_toggle_pop(ui, ca, POP_SETTINGS);
     if (set_r.hovered) chrome_set_tooltip(ui, ca, ca->settings_btn, STR("Settings (Font, Size, Theme)"), 1);
-
+    chrome_kbd_rclick(ui, ca->settings_btn, CMD_OPEN_SETTINGS);
     if (use_menus) {
         note_menu_draw_bar(ui, tab, ca, row, f12);
         note_surface_end(c);
         return;
     }
-
-    if (chrome_tool_slot(ui, ca, &row, 1, f12, STR("Help"), STR("Help, Keybindings, Changelog & Updates (Alt+H)"), 1, app->popover == POP_MENU_HELP, &ca->menu_help_btn)) chrome_toggle_pop(ui, ca, POP_MENU_HELP);
-    if (chrome_tool_slot(ui, ca, &row, 1, f12, STR("Tools"), STR("Utilities (Line Endings, Sort, Case, Trim)"), 1, app->popover == POP_TOOLS, &ca->tools_btn)) chrome_toggle_pop(ui, ca, POP_TOOLS);
-
+    if (chrome_tool_slot(ui, ca, &row, 1, f12, STR("Help"), STR("Help, Keybindings, Changelog & Updates (Alt+H)"), 1, app->popover == POP_MENU_HELP, &ca->menu_help_btn, CMD_OPEN_HELP)) chrome_toggle_pop(ui, ca, POP_MENU_HELP);
+    if (chrome_tool_slot(ui, ca, &row, 1, f12, STR("Tools"), STR("Utilities (Line Endings, Sort, Case, Trim)"), 1, app->popover == POP_TOOLS, &ca->tools_btn, CMD_OPEN_TOOLS)) chrome_toggle_pop(ui, ca, POP_TOOLS);
     b32 has_text = (tab && !tab->is_diff) ? 1 : 0;
     if (row.w >= chrome_btn_w(z, f12, STR("Space")) + sep_w) {
         chrome_draw_group_sep(c, th, rect_cut_right(&row, sep_w));
-        if (chrome_tool_slot(ui, ca, &row, 1, f12, STR("Space"), STR("Toggle Show Whitespace"), 1, app->show_whitespace, 0)) {
+        if (chrome_tool_slot(ui, ca, &row, 1, f12, STR("Space"), STR("Toggle Show Whitespace"), 1, app->show_whitespace, 0, CMD_TOGGLE_WHITESPACE)) {
             app->show_whitespace = !app->show_whitespace;
             if (has_text && tab->path[0]) note_app_save_file_pref(app, tab, FPREF_WHITESPACE);
             note_app_mark_config_dirty(app, 0, ui->now_sec);
             *ui->f.needs_redraw = 1;
         }
     }
-
-    if (chrome_tool_slot(ui, ca, &row, 1, f12, STR("Wrap"), note_cmd_fmt_tip(app, "Toggle Intelligent Word Wrap", CMD_TOGGLE_WORD_WRAP), 1, app->word_wrap, 0)) {
+    if (chrome_tool_slot(ui, ca, &row, 1, f12, STR("Wrap"), note_cmd_fmt_tip(app, "Toggle Intelligent Word Wrap", CMD_TOGGLE_WORD_WRAP), 1, app->word_wrap, 0, CMD_TOGGLE_WORD_WRAP)) {
         app->word_wrap = !app->word_wrap;
         if (has_text) {
             tab->top_subrow = 0;
@@ -466,35 +466,31 @@ static void draw_tool_bar(NoteUi *ui, NoteTab *tab, ChromeAnchors *ca) {
         note_app_mark_config_dirty(app, 0, ui->now_sec);
         *ui->f.needs_redraw = 1;
     }
-
-    if (chrome_tool_slot(ui, ca, &row, 1, f12, STR("Lines"), STR("Toggle Line Numbers"), 1, app->show_line_numbers, 0)) {
+    if (chrome_tool_slot(ui, ca, &row, 1, f12, STR("Lines"), STR("Toggle Line Numbers"), 1, app->show_line_numbers, 0, CMD_TOGGLE_LINE_NUMBERS)) {
         app->show_line_numbers = !app->show_line_numbers;
         if (has_text && tab->path[0]) note_app_save_file_pref(app, tab, FPREF_LINE_NUMS);
         note_app_mark_config_dirty(app, 0, ui->now_sec);
         *ui->f.needs_redraw = 1;
     }
-
     if (has_text && syn_lang_has_wysiwyg(tab->lang)) {
         b32 is_tbl = syn_lang_is_table(tab->lang);
         b32 can_wy = !tab->doc.is_binary;
-        Str wy_tip = can_wy
-                         ? note_cmd_fmt_tip(app, is_tbl ? "Toggle Table Grid" : "Toggle Obsidian-style Markdown WYSIWYG", CMD_TOGGLE_MD_WYSIWYG)
-                         : STR("Table view unavailable for binary file");
+        Str wy_tip = can_wy ? note_cmd_fmt_tip(app, is_tbl ? "Toggle Table Grid" : "Toggle Obsidian-style Markdown WYSIWYG", CMD_TOGGLE_MD_WYSIWYG)
+                            : STR("Table view unavailable for binary file");
         if (chrome_tool_slot(ui, ca, &row, 1, f12, is_tbl ? STR("Table") : STR("WYSIWYG"),
-                             wy_tip, can_wy, can_wy && tab->md_wysiwyg, 0) && can_wy) {
+                             wy_tip, can_wy, can_wy && tab->md_wysiwyg, 0, CMD_TOGGLE_MD_WYSIWYG) && can_wy) {
             note_app_toggle_md_wysiwyg(app);
             note_tab_sync_view_id(tab);
             *ui->f.needs_redraw = 1;
         }
         if (is_tbl && can_wy && tab->md_wysiwyg &&
-            chrome_tool_slot(ui, ca, &row, 1, f12, STR("Header"), STR("Toggle Sticky Header Row"), 1, tab->table ? tab->table->has_header : 1, 0)) {
+            chrome_tool_slot(ui, ca, &row, 1, f12, STR("Header"), STR("Toggle Sticky Header Row"), 1, tab->table ? tab->table->has_header : 1, 0, CMD_TABLE_TOGGLE_HEADER)) {
             (void)note_table_exec_cmd(app, CMD_TABLE_TOGGLE_HEADER, ui->now_sec);
             *ui->f.needs_redraw = 1;
         }
     }
-
     /* Left file group (flush to left edge, zero dead gap within group) */
-    if (chrome_tool_slot(ui, ca, &row, 0, f12, STR("New"), note_cmd_fmt_tip(app, "New scratch file", CMD_NEW_SCRATCH), 1, 0, 0)) {
+    if (chrome_tool_slot(ui, ca, &row, 0, f12, STR("New"), note_cmd_fmt_tip(app, "New scratch file", CMD_NEW_SCRATCH), 1, 0, 0, CMD_NEW_SCRATCH)) {
         note_app_new_scratch_tab(app, 1);
         app->focus = FOCUS_EDITOR;
         app->fast_paint.valid = 0;
@@ -511,21 +507,22 @@ static void draw_tool_bar(NoteUi *ui, NoteTab *tab, ChromeAnchors *ca) {
             (void)note_app_open_dialog_ex(app, 0);
             *ui->f.needs_redraw = 1;
         }
+        chrome_kbd_rclick(ui, r, CMD_OPEN_FILE);
         if (open_r.hovered) {
             Str otip = note_cmd_fmt_tip(app, "Open file", CMD_OPEN_FILE);
             chrome_set_tooltip(ui, ca, r, str_fmt(&app->frame, "%.*s \xC2\xB7 Middle-click: new tab", (i32)otip.len, otip.cdata), 1);
         }
     }
-    if (chrome_tool_slot(ui, ca, &row, 0, f12, STR("Save"), note_cmd_fmt_tip(app, "Save", CMD_SAVE), has_text, 0, 0) && has_text) {
+    if (chrome_tool_slot(ui, ca, &row, 0, f12, STR("Save"), note_cmd_fmt_tip(app, "Save", CMD_SAVE), has_text, 0, 0, CMD_SAVE) && has_text) {
         (void)note_app_save_tab(app, app->active_tab, 0);
         *ui->f.needs_redraw = 1;
     }
-    if (chrome_tool_slot(ui, ca, &row, 0, f12, STR("Save As"), note_cmd_fmt_tip(app, "Save As via native picker", CMD_SAVE_AS), has_text, 0, 0) && has_text) {
+    if (chrome_tool_slot(ui, ca, &row, 0, f12, STR("Save As"), note_cmd_fmt_tip(app, "Save As via native picker", CMD_SAVE_AS), has_text, 0, 0, CMD_SAVE_AS) && has_text) {
         (void)note_app_save_tab(app, app->active_tab, 1);
         *ui->f.needs_redraw = 1;
     }
     if (chrome_tool_slot(ui, ca, &row, 0, f12, STR("Recent"), STR("Recent files & auto-saved scratches"),
-                         1, app->popover == POP_RECENT, &ca->recent_btn)) {
+                         1, app->popover == POP_RECENT, &ca->recent_btn, CMD_OPEN_RECENT)) {
         chrome_toggle_pop(ui, ca, POP_RECENT);
     }
     /* Semantic group break between File and Edit controls */
@@ -533,21 +530,21 @@ static void draw_tool_bar(NoteUi *ui, NoteTab *tab, ChromeAnchors *ca) {
     b32 can_redo = has_text && note_doc_can_redo(&tab->doc);
     if (row.w >= chrome_btn_w(z, f12, STR("Undo")) + sep_w) {
         chrome_draw_group_sep(c, th, rect_cut_left(&row, sep_w));
-        if (chrome_tool_slot(ui, ca, &row, 0, f12, STR("Undo"), note_cmd_fmt_tip(app, "Undo", CMD_UNDO), can_undo, 0, 0) &&
+        if (chrome_tool_slot(ui, ca, &row, 0, f12, STR("Undo"), note_cmd_fmt_tip(app, "Undo", CMD_UNDO), can_undo, 0, 0, CMD_UNDO) &&
             has_text && note_doc_undo(&tab->doc)) {
             note_app_ensure_cursor_visible(app, tab);
             note_app_refresh_tab_meta(app, tab);
             *ui->f.needs_redraw = 1;
         }
     }
-    if (chrome_tool_slot(ui, ca, &row, 0, f12, STR("Redo"), note_cmd_fmt_tip(app, "Redo", CMD_REDO), can_redo, 0, 0) &&
+    if (chrome_tool_slot(ui, ca, &row, 0, f12, STR("Redo"), note_cmd_fmt_tip(app, "Redo", CMD_REDO), can_redo, 0, 0, CMD_REDO) &&
         has_text && note_doc_redo(&tab->doc)) {
         note_app_ensure_cursor_visible(app, tab);
         note_app_refresh_tab_meta(app, tab);
         *ui->f.needs_redraw = 1;
     }
     if (chrome_tool_slot(ui, ca, &row, 0, f12, STR("Find"),
-                         note_cmd_fmt_tip2(app, "Find & Replace", CMD_FIND, CMD_FIND_REPLACE), has_text, app->find_open, 0) && has_text) {
+                         note_cmd_fmt_tip2(app, "Find & Replace", CMD_FIND, CMD_FIND_REPLACE), has_text, app->find_open, 0, CMD_FIND) && has_text) {
         if (app->find_open) {
             app->find_open = 0;
             app->replace_open = 0;
@@ -557,7 +554,6 @@ static void draw_tool_bar(NoteUi *ui, NoteTab *tab, ChromeAnchors *ca) {
         }
         *ui->f.needs_redraw = 1;
     }
-
     note_surface_end(c);
 }
 

@@ -205,6 +205,7 @@ static b32 run_codegen(i32 jobs) {
     static const GenTool kGens[] = {
         { "tools/gen_containers.c", "build/tools/gen_containers" HOST_EXE, 0,       "app/containers.def", "gen/containers.h" },
         { "tools/gen_tweaks.c",     "build/tools/gen_tweaks" HOST_EXE,     0,       "app/tweaks.def",     "gen/tweaks.h" },
+        { "tools/gen_settings.c",   "build/tools/gen_settings" HOST_EXE,   0,       "app/settings.def",   "gen/settings_meta.h" },
         { "tools/gen_changelog.c",  "build/tools/gen_changelog" HOST_EXE,  0,       "CHANGELOG.md",       "gen/changelog_data.h" },
         { "tools/gen_icon.c",       "build/tools/gen_icon" HOST_EXE,       ICON_LM, 0,                    0 },
     };

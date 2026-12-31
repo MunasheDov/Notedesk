@@ -305,3 +305,34 @@ Str  note_data_lang_comment_prefix(const NoteApp *app, i32 custom_id);
 Str  note_data_lang_heading_prefix(const NoteApp *app, i32 custom_id);
 i32  note_data_lang_tokenize(const NoteApp *app, i32 custom_id, Str line,
                              SynSpan *out_spans, i32 max_spans);
+
+/* ---- Wave 10: Hybrid Plugin System (Fuel-Metered WASM + Isolated Guest C-FFI) ---- */
+
+void note_plugins_init(NoteApp *app);
+void note_plugins_free(NoteApp *app);
+b32  note_plugins_poll_reload(NoteApp *app, f64 now_sec);
+b32  note_plugins_call(NoteApp *app, Str plugin_name, Str op, Str payload,
+                       Arena *out_arena, Str *out_reply, char *err, isize err_cap);
+b32  note_plugins_exec_menu_op(NoteApp *app, Str plugin_op, f64 now_sec);
+i32  note_plugins_count(const NoteApp *app);
+i32  note_plugins_error_count(const NoteApp *app);
+void note_plugins_clear_errors(NoteApp *app);
+b32  note_plugins_reload_one(NoteApp *app, Str plugin_name);
+b32  note_plugins_set_enabled(NoteApp *app, Str plugin_name, b32 enabled);
+b32  note_plugins_unquarantine(NoteApp *app, Str plugin_name);
+void note_plugins_format_list(const NoteApp *app, StrBuf *out);
+void note_plugins_format_errors(const NoteApp *app, StrBuf *out);
+void note_plugins_record_error(NoteApp *app, Str plugin_name, Str runtime,
+                               Str phase, i32 code, Str msg);
+
+/* ---- Wave 10: Blender Right-Click Hotkey Assigner, Theme Studio & Binary Cache ---- */
+
+void note_kbd_assign_open(NoteApp *app, u32 cmd_id, i32 x, i32 y);
+void note_kbd_assign_close(NoteApp *app);
+b32  note_kbd_assign_is_open(const NoteApp *app);
+b32  note_kbd_assign_handle_key(NoteApp *app, const OS_Input *inp, b32 *out_redraw);
+void note_kbd_assign_draw(NoteUi *ui);
+void note_kbd_assign_free(NoteApp *app);
+void note_theme_studio_free(NoteApp *app);
+b32  note_bincache_save_session(const NoteApp *app);
+b32  note_bincache_load_session(NoteApp *app);

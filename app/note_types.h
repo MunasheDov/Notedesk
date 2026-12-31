@@ -135,6 +135,8 @@ enum {
     POP_LINK          = 19,
     POP_COMMENT       = 20,
     POP_HISTORY       = 21,
+    POP_PLUGINS       = 22,
+    POP_THEME_STUDIO  = 23,
 };
 
 typedef u32 NoteContextKind;
@@ -845,6 +847,10 @@ typedef struct {
     void                *link_meta_cache;
     void                *data_layer;
     void                *data_langs;
+    void                *plugin_mgr;
+    ScrollState          plugins_scroll;
+    void                *theme_studio;
+    void                *kbd_assign;
     char                 custom_theme_id[NOTE_TITLE_CAP];
     NoteFilePref        *file_prefs;
     i32                  file_pref_count;

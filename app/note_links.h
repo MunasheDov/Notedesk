@@ -40,10 +40,20 @@ typedef struct {
 } NoteLinkStatEntry;
 
 typedef struct {
+    b32  used;
+    b32  found;
+    u64  last_use;
+    char key[NLK_APP_KEY_CAP];
+    char app_name[NLK_APP_NAME_CAP];
+} NoteLinkAppEntry;
+
+typedef struct {
     NoteLinkMetaEntry slots[NLK_CACHE_SLOTS];
     u64               clock;
     NoteLinkStatEntry stat_slots[NLK_STAT_CACHE_SLOTS];
     u64               stat_clock;
+    NoteLinkAppEntry  app_slots[NLK_APP_CACHE_SLOTS];
+    u64               app_clock;
     u64               last_res_hash;
     f64               last_res_sec;
     b32               last_res_ok;
@@ -526,6 +536,70 @@ static void nlk_sb_trunc(StrBuf *sb, Str s, isize max_len) {
     }
 }
 
+static b32 nlk_query_app_cached(NoteApp *app, NoteLinkKind kind, Str raw_target,
+                                const char *resolved, char *out_name, isize cap) {
+    if (!out_name || cap <= 1) return 0;
+    out_name[0] = 0;
+    Str key_src = (kind == NLK_KIND_FILE && resolved && resolved[0]) ? str_from_cstr(resolved) : raw_target;
+    char key[NLK_APP_KEY_CAP];
+    if (!nlk_default_app_key(kind, key_src, key, (isize)sizeof(key))) return 0;
+
+    NoteLinkMetaCache *cache = nlk_cache_ensure(app);
+    NoteLinkAppEntry *empty = 0;
+    NoteLinkAppEntry *oldest = 0;
+    if (cache) {
+        for (i32 i = 0; i < NLK_APP_CACHE_SLOTS; ++i) {
+            NoteLinkAppEntry *e = &cache->app_slots[i];
+            if (!e->used) {
+                if (!empty) empty = e;
+                continue;
+            }
+            if (cstr_eq(e->key, key)) {
+                e->last_use = ++cache->app_clock;
+                if (e->found && e->app_name[0]) {
+                    cstr_copy_cstr(out_name, cap, e->app_name);
+                    return 1;
+                }
+                return 0;
+            }
+            if (!oldest || e->last_use < oldest->last_use) oldest = e;
+        }
+    }
+
+    char found_name[NLK_APP_NAME_CAP];
+    found_name[0] = 0;
+    const char *q_target = 0;
+    ArenaTemp scratch = scratch_begin(0, 0);
+    if (kind == NLK_KIND_FILE && resolved && resolved[0]) {
+        q_target = resolved;
+    } else if (kind == NLK_KIND_WEB && nlk_is_bare_www(raw_target)) {
+        q_target = "https://example.com";
+    } else {
+        q_target = str_to_cstr(scratch.arena, raw_target);
+    }
+    b32 ok = (q_target && q_target[0] &&
+              os_query_default_app_name(q_target, found_name, (isize)sizeof(found_name)) &&
+              found_name[0] != 0) ? 1 : 0;
+    scratch_end(scratch);
+
+    if (cache) {
+        NoteLinkAppEntry *dst = empty ? empty : oldest;
+        if (dst) {
+            mem_zero(dst, sizeof(*dst));
+            dst->used = 1;
+            dst->found = ok;
+            dst->last_use = ++cache->app_clock;
+            cstr_copy_cstr(dst->key, (isize)sizeof(dst->key), key);
+            if (ok) cstr_copy_cstr(dst->app_name, (isize)sizeof(dst->app_name), found_name);
+        }
+    }
+    if (ok) {
+        cstr_copy_cstr(out_name, cap, found_name);
+        return 1;
+    }
+    return 0;
+}
+
 static b32 note_links_format_tooltip(NoteApp *app, const NoteTab *tab, Str raw_target, char *out, isize cap) {
     if (!out || cap <= 1) return 0;
     out[0] = 0;
@@ -537,13 +611,23 @@ static b32 note_links_format_tooltip(NoteApp *app, const NoteTab *tab, Str raw_t
         StrBuf sb = sb_from_buf(out, cap);
         if (nlk_is_bare_www(s)) sb_cstr(&sb, "https://");
         nlk_sb_trunc(&sb, s, NLK_URL_TIP_MAX);
-        sb_cstr(&sb, " \xC2\xB7 Ctrl+Click to open in browser");
+        char app_name[NLK_APP_NAME_CAP];
+        if (nlk_query_app_cached(app, kind, s, 0, app_name, (isize)sizeof(app_name))) {
+            sb_fmt(&sb, " \xC2\xB7 Ctrl+Click to open with %s", app_name);
+        } else {
+            sb_cstr(&sb, " \xC2\xB7 Ctrl+Click to open in browser");
+        }
         return sb.len > 0;
     }
     if (kind == NLK_KIND_URI) {
         StrBuf sb = sb_from_buf(out, cap);
         nlk_sb_trunc(&sb, s, NLK_URL_TIP_MAX);
-        sb_cstr(&sb, " \xC2\xB7 Ctrl+Click to open with default app");
+        char app_name[NLK_APP_NAME_CAP];
+        if (nlk_query_app_cached(app, kind, s, 0, app_name, (isize)sizeof(app_name))) {
+            sb_fmt(&sb, " \xC2\xB7 Ctrl+Click to open with %s", app_name);
+        } else {
+            sb_cstr(&sb, " \xC2\xB7 Ctrl+Click to open with default app");
+        }
         return sb.len > 0;
     }
     if (kind == NLK_KIND_ANCHOR) {
@@ -602,8 +686,14 @@ static b32 note_links_format_tooltip(NoteApp *app, const NoteTab *tab, Str raw_t
             }
         } else {
             const char *kind_lbl = note_path_is_image(resolved) ? "Image" : "External file";
-            sb_fmt(&sb, "%.*s \xE2\x80\x94 %s \xC2\xB7 %s \xC2\xB7 Ctrl+Click to open with default app",
-                   (i32)name.len, name.cdata ? name.cdata : "", kind_lbl, sz_buf);
+            char app_name[NLK_APP_NAME_CAP];
+            if (nlk_query_app_cached(app, kind, s, resolved, app_name, (isize)sizeof(app_name))) {
+                sb_fmt(&sb, "%.*s \xE2\x80\x94 %s \xC2\xB7 %s \xC2\xB7 Ctrl+Click to open with %s",
+                       (i32)name.len, name.cdata ? name.cdata : "", kind_lbl, sz_buf, app_name);
+            } else {
+                sb_fmt(&sb, "%.*s \xE2\x80\x94 %s \xC2\xB7 %s \xC2\xB7 Ctrl+Click to open with default app",
+                       (i32)name.len, name.cdata ? name.cdata : "", kind_lbl, sz_buf);
+            }
         }
     }
     scratch_end(scratch);

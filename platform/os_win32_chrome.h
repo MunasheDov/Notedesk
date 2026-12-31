@@ -995,3 +995,4 @@ b32 os_get_home_dir(char *out, isize cap) {
 
 #include "platform/os_win32_ipc.h"
 #include "platform/os_win32_assoc.h"
+#include "platform/os_win32_mime.h"

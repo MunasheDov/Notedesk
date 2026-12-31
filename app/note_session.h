@@ -1,8 +1,9 @@
 #pragma once
 
 /*
- * app/note_session.h — Session Tab Persistence & Secondary-Instance Preservation (Pure C11).
+ * app/note_session.h — Legacy INI [session] Migration & Session Restore Helpers (Pure C11).
  * Included exclusively by app/note_scratch.h (via app/note_config.c).
+ * Active session persistence uses binary cache <cache_dir>/session.ndbin (app/note_bincache.h).
  */
 
 enum {
@@ -13,11 +14,6 @@ enum {
     NOTE_SESS_F_PATH      = 4,
     NOTE_SESSION_FIELDS_N = 5,
 };
-
-static b32 note_tab_persistable(const NoteTab *t) {
-    if (!t || t->is_diff || !t->path[0]) return 0;
-    return (!t->is_scratch) || t->scratch_has_file;
-}
 
 static void note_ini_parse_session(NoteSessionList *sess, Str key, Str val) {
     if (!sess || !sess->items) return;
@@ -45,78 +41,6 @@ static void note_ini_parse_session(NoteSessionList *sess, Str key, Str val) {
         return;
     }
     sess->count++;
-}
-
-static void note_sb_write_session(const NoteApp *app, StrBuf *sb) {
-    if (!app || !app->tabs || app->tab_count <= 0 || !sb) return;
-    i32 saved_count = 0;
-    i32 saved_active = 0;
-    for (i32 i = 0; i < app->tab_count && i < NOTE_MAX_TABS; ++i) {
-        if (!note_tab_persistable(&app->tabs[i])) continue;
-        if (i == app->active_tab) saved_active = saved_count;
-        saved_count++;
-    }
-    if (saved_count <= 0) return;
-
-    sb_cstr(sb, "\n[session]\n");
-    sb_fmt(sb, "active_tab = %d\n", saved_active);
-    i32 out_idx = 0;
-    for (i32 i = 0; i < app->tab_count && i < NOTE_MAX_TABS; ++i) {
-        const NoteTab *t = &app->tabs[i];
-        if (!note_tab_persistable(t)) continue;
-        sb_fmt(sb, "tab_%d = %c|%lld|%lld|%d|", out_idx++,
-               t->is_scratch ? 'S' : 'F',
-               (i64)t->doc.cursor, (i64)t->top_line,
-               (syn_lang_has_wysiwyg(t->lang) && t->md_wysiwyg) ? 1 : 0);
-        note_sb_escape_field(sb, t->path);
-        sb_char(sb, '\n');
-    }
-}
-
-static void note_sb_preserve_disk_session(const char *cfg_path, StrBuf *sb) {
-    if (!cfg_path || !cfg_path[0] || !sb) return;
-    u8 *data = 0;
-    isize len = 0;
-    if (!os_fs_read_file(cfg_path, NOTE_INI_MAX_BYTES, &data, &len) || !data || len <= 0) {
-        os_mem_free(data);
-        return;
-    }
-    b32 in_sess = 0;
-    b32 wrote_hdr = 0;
-    isize pos = 0;
-    while (pos < len) {
-        isize eol = pos;
-        while (eol < len && data[eol] != '\n') eol++;
-        isize lend = eol;
-        if (lend > pos && data[lend - 1] == '\r') lend--;
-        Str line = str_trim(str_make(data + pos, lend - pos));
-        pos = (eol < len) ? (eol + 1) : len;
-        if (line.len <= 0) continue;
-        if (line.data[0] == '[' && line.data[line.len - 1] == ']') {
-            Str sec = str_trim(str_slice(line, 1, line.len - 1));
-            if (in_sess) break;
-            if (str_eq_nocase(sec, STR("session"))) in_sess = 1;
-            continue;
-        }
-        if (in_sess) {
-            if (!wrote_hdr) {
-                sb_cstr(sb, "\n[session]\n");
-                wrote_hdr = 1;
-            }
-            sb_str(sb, line);
-            sb_char(sb, '\n');
-        }
-    }
-    os_mem_free(data);
-}
-
-static void note_sb_write_session_or_preserve(const NoteApp *app, const char *cfg_path, StrBuf *sb) {
-    if (!app || !sb) return;
-    if (app->is_secondary_instance) {
-        note_sb_preserve_disk_session(cfg_path, sb);
-    } else {
-        note_sb_write_session(app, sb);
-    }
 }
 
 static i32 note_app_open_session_entry(NoteApp *app, const NoteSessionEntry *e) {

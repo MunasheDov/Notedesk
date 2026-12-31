@@ -302,7 +302,6 @@ typedef struct {
 } NoteSessionList;
 
 static void note_ini_parse_session(NoteSessionList *sess, Str key, Str val);
-static void note_sb_write_session_or_preserve(const NoteApp *app, const char *cfg_path, StrBuf *sb);
 static void note_app_restore_session_list(NoteApp *app, const NoteSessionList *sess);
 
 static b32 note_make_config_path(const NoteApp *app, char *out, isize cap) {
@@ -661,9 +660,9 @@ b32 note_app_save_config(NoteApp *app) {
             sb_char(&sb, '\n');
         }
     }
-    note_sb_write_session_or_preserve(app, cfg_path, &sb);
     note_sb_write_file_prefs(&sb, app);
     note_keybinds_ini_write(app, &sb);
+    if (!app->is_secondary_instance) (void)note_bincache_save_session(app);
 
     if (sb.len <= 0 || sb.len + 1 >= sb.cap) {
         app->config_write_failed = 1;
@@ -920,8 +919,11 @@ void note_app_init_opts(NoteApp *app, b32 secondary_instance, b32 no_config) {
         ArenaTemp scratch = scratch_begin(0, 0);
         NoteSessionList sess = { .items = arena_push(scratch.arena, NoteSessionEntry, NOTE_MAX_TABS) };
         note_app_load_config_ex(app, &sess);
-        if (!app->is_secondary_instance && app->restore_session && sess.count > 0) {
-            note_app_restore_session_list(app, &sess);
+        if (!app->is_secondary_instance && app->restore_session) {
+            if (!note_bincache_load_session(app) && sess.count > 0) {
+                note_app_restore_session_list(app, &sess);
+                (void)note_bincache_save_session(app);
+            }
         }
         scratch_end(scratch);
     }
@@ -955,6 +957,8 @@ void note_app_shutdown(NoteApp *app) {
     note_app_free_agent_ckpts(app);
     note_diff_free(app);
     note_keybinds_free(app);
+    note_kbd_assign_free(app);
+    note_theme_studio_free(app);
     note_macro_free(app);
     note_data_layer_free(app);
     if (app->tabs) {

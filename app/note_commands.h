@@ -230,8 +230,9 @@ static const NoteCmdDef kNoteCommands[] = {
     { CMD_MARGIN_WIDE, "Margin", "Wide (12 in / 30 cm)", "", OS_KEY_NONE, 0, CMD_F_PALETTE },
 
     /* Settings */
-    { CMD_OPEN_SETTINGS, "Settings", "Open Settings", "", OS_KEY_NONE, 0, CMD_F_PALETTE },
-    { CMD_OPEN_KEYBINDS, "Settings", "Keybindings…", "", OS_KEY_NONE, 0, CMD_F_PALETTE | CMD_F_HELP },
+    { CMD_OPEN_SETTINGS, "Settings", "Open Settings", "Ctrl+,", OS_KEY_NONE, 0, CMD_F_PALETTE },
+    { CMD_OPEN_THEME_STUDIO, "Settings", "Theme Studio\xE2\x80\xA6", "", OS_KEY_NONE, 0, CMD_F_PALETTE },
+    { CMD_OPEN_KEYBINDS, "Settings", "Keybindings\xE2\x80\xA6", "", OS_KEY_NONE, 0, CMD_F_PALETTE | CMD_F_HELP },
     { CMD_OPEN_TOOLS, "Settings", "Open Tools Menu", "", OS_KEY_NONE, 0, CMD_F_PALETTE },
     { CMD_OPEN_LANG, "Settings", "Select Syntax Language", "", OS_KEY_NONE, 0, CMD_F_PALETTE },
     { CMD_OPEN_INDENT, "Settings", "Indentation Settings", "", OS_KEY_NONE, 0, CMD_F_PALETTE },
@@ -640,7 +641,7 @@ static b32 note_cmd_exec_edit(NoteApp *app, NoteTab *tab, NoteCmdId id, f64 now_
 
 static b32 note_cmd_is_popover_cmd(NoteCmdId id) {
     return id == CMD_OPEN_PALETTE || id == CMD_OPEN_HELP || id == CMD_OPEN_CHANGELOG ||
-           id == CMD_OPEN_SETTINGS || id == CMD_OPEN_KEYBINDS ||
+           id == CMD_OPEN_SETTINGS || id == CMD_OPEN_THEME_STUDIO || id == CMD_OPEN_KEYBINDS ||
            id == CMD_OPEN_TOOLS || id == CMD_OPEN_RECENT ||
            id == CMD_OPEN_LANG || id == CMD_OPEN_INDENT || id == CMD_OPEN_UPDATER;
 }
@@ -845,6 +846,9 @@ b32 note_cmd_exec(NoteApp *app, NoteCmdId id, f64 now_sec) {
             return 1;
         case CMD_OPEN_SETTINGS:
             note_app_toggle_popover(app, POP_SETTINGS);
+            return 1;
+        case CMD_OPEN_THEME_STUDIO:
+            note_app_toggle_popover(app, POP_THEME_STUDIO);
             return 1;
         case CMD_OPEN_KEYBINDS:
             note_app_toggle_popover(app, POP_KEYBINDS);

@@ -19,6 +19,9 @@ enum {
 enum {
     NLK_CACHE_SLOTS          = 16,
     NLK_STAT_CACHE_SLOTS     = 32,
+    NLK_APP_CACHE_SLOTS      = 16,
+    NLK_APP_NAME_CAP         = 64,
+    NLK_APP_KEY_CAP          = 48,
     NLK_READ_MAX_BYTES       = 256 * 1024,
     NLK_BIN_SAMPLE_BYTES     = 4096,
     NLK_BIN_CTRL_LIMIT       = 0x20,
@@ -217,6 +220,42 @@ static inline b32 nlk_set_span(NoteLinkSpan *out, isize s, isize e, Str target,
         out->is_md_syntax = is_md_syntax;
     }
     return 1;
+}
+
+static b32 nlk_default_app_key(NoteLinkKind kind, Str target, char *out_key, isize cap) {
+    if (!out_key || cap <= 2) return 0;
+    out_key[0] = 0;
+    if (kind == NLK_KIND_WEB) {
+        cstr_copy_cstr(out_key, cap,
+                       str_starts_with_nocase(target, STR("http://")) ? "http://" : "https://");
+        return 1;
+    }
+    if (kind == NLK_KIND_URI) {
+        isize col = nlk_scheme_colon(target);
+        if (col == IDX_NONE || col + NLK_DRIVE_PFX_LEN >= cap) return 0;
+        for (isize i = 0; i < col; ++i) out_key[i] = (char)ascii_lower(target.data[i]);
+        out_key[col] = ':';
+        out_key[col + 1] = 0;
+        return 1;
+    }
+    if (kind == NLK_KIND_FILE && target.len > 0) {
+        isize dot = IDX_NONE;
+        for (isize i = target.len - 1; i >= 0; --i) {
+            u8 ch = target.data[i];
+            if (nlk_is_sep(ch)) break;
+            if (ch == '.') {
+                dot = i;
+                break;
+            }
+        }
+        if (dot < 0 || dot + 1 >= target.len) return 0;
+        Str ext = str_slice(target, dot, target.len);
+        if (ext.len <= 1 || ext.len > NLK_EXT_MAX_LEN || ext.len + 1 >= cap) return 0;
+        for (isize i = 0; i < ext.len; ++i) out_key[i] = (char)ascii_lower(ext.data[i]);
+        out_key[ext.len] = 0;
+        return 1;
+    }
+    return 0;
 }
 
 /* ---- Shared Markdown [label](dest) Parser ---- */

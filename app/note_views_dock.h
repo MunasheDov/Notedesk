@@ -24,6 +24,8 @@
 #include "app/note_json_view.h"
 #include "app/note_search_panel.h"
 #include "app/note_macro.h"
+#include "app/note_kbd_assign.h"
+#include "app/note_bincache.h"
 
 enum {
     NVD_WBAR_MIN_H       = 22,

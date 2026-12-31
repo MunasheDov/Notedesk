@@ -297,6 +297,7 @@ static void note_draw_palette_popover(NoteUi *ui, UiFrame *puf, Rect pop_rect, b
     }
     Rect list_r = inner;
     NoteCmdId clicked_cmd = CMD_NONE;
+    NoteCmdId rclick_cmd = CMD_NONE;
 
     canvas_push_clip(c, list_r);
     Rect row_rem = rect_make(list_r.x, list_r.y - (i32)app->palette_scroll.cur_y,
@@ -322,14 +323,19 @@ static void note_draw_palette_popover(NoteUi *ui, UiFrame *puf, Rect pop_rect, b
         Str raw_lbl = str_fmt(&app->frame, "[%s] %s", cmd->category, cmd->label);
         Str fit_lbl = note_pop_ellipsize(&app->frame, OS_FONT_REGULAR, f12, raw_lbl, lbl_max_w);
         b32 is_kbd = (i == app->pop_kbd_idx);
-        if (ui_list_row(&list_f, rr, fit_lbl, right_s, f12, is_kbd, pop_allow_click).clicked) {
-            clicked_cmd = cmd->id;
+        UiBtnResult rres = ui_list_row(&list_f, rr, fit_lbl, right_s, f12, is_kbd, pop_allow_click);
+        if (rres.clicked) clicked_cmd = cmd->id;
+        else if (rres.hovered && list_f.allow_input && ui->f.inp->btn_pressed[OS_MBTN_RIGHT]) {
+            rclick_cmd = cmd->id;
         }
     }
     canvas_pop_clip(c);
     if (need_sb) ui_scrollbar(puf, list_sb, tot_h, (f32)list_r.h, &app->palette_scroll);
 
-    if (clicked_cmd != CMD_NONE) {
+    if (rclick_cmd != CMD_NONE) {
+        note_kbd_assign_open(app, rclick_cmd, ui->f.inp->mouse_x, ui->f.inp->mouse_y);
+        *ui->f.needs_redraw = 1;
+    } else if (clicked_cmd != CMD_NONE) {
         note_app_close_popover(app, 0);
         (void)note_cmd_exec(app, clicked_cmd, ui->now_sec);
         *ui->f.needs_redraw = 1;

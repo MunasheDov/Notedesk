@@ -244,6 +244,7 @@ static i32 note_menu_build_view(const NoteApp *app, const NoteTab *tab, NoteMenu
     note_menu_push_sep(items, &n);
     note_menu_push(app, POP_MENU_VIEW, items, &n, "Distraction-Free", CMD_TOGGLE_DISTRACTION_FREE, 'F', 1, app->distraction_free, 1, NMENU_ACT_NONE, 0);
     note_menu_push(app, POP_MENU_VIEW, items, &n, "Command Palette\xE2\x80\xA6", CMD_OPEN_PALETTE, 'P', 0, 0, 1, NMENU_ACT_NONE, 0);
+    note_menu_push(app, POP_MENU_VIEW, items, &n, "Theme Studio\xE2\x80\xA6", CMD_OPEN_THEME_STUDIO, 'Y', 0, 0, 1, NMENU_ACT_NONE, 0);
     if (note_diff_is_active(app)) {
         note_menu_push_sep(items, &n);
         note_menu_push(app, POP_MENU_VIEW, items, &n, "Close Diff Tab", CMD_DIFF_CLOSE, 'C', 0, 0, 1, NMENU_ACT_NONE, 0);
@@ -270,7 +271,6 @@ static i32 note_menu_build(const NoteApp *app, NotePopoverKind kind, NoteMenuIte
         { "Close Tab", CMD_CLOSE_TAB, 'C', NMEN_E_TAB, NMENU_ACT_NONE, 0 },
         { "Reopen Closed Tab", CMD_REOPEN_CLOSED_TAB, 'T', NMEN_E_REOPEN, NMENU_ACT_NONE, 0 },
         { 0, 0, 0, 0, 0, 0 },
-        { "Settings\xE2\x80\xA6", CMD_OPEN_SETTINGS, 'G', NMEN_E_ALWAYS, NMENU_ACT_SETTINGS, 0 },
         { "Exit", CMD_NONE, 'X', NMEN_E_ALWAYS, NMENU_ACT_EXIT, "Alt+F4" },
     };
     static const NoteMenuSpec kEditMenu[] = {
@@ -298,6 +298,8 @@ static i32 note_menu_build(const NoteApp *app, NotePopoverKind kind, NoteMenuIte
         { "Join Lines", CMD_JOIN_LINES, 'J', NMEN_E_TEXT, NMENU_ACT_NONE, 0 },
         { "Reflow Paragraph", CMD_REFLOW_PARAGRAPH, 'Q', NMEN_E_TEXT, NMENU_ACT_NONE, 0 },
         { "Insert Date/Time", CMD_INSERT_DATETIME, 'D', NMEN_E_TEXT, NMENU_ACT_NONE, 0 },
+        { 0, 0, 0, 0, 0, 0 },
+        { "Settings\xE2\x80\xA6", CMD_OPEN_SETTINGS, 'E', NMEN_E_ALWAYS, NMENU_ACT_SETTINGS, "Ctrl+," },
     };
     static const NoteMenuSpec kToolsMenu[] = {
         { "Toggle Line Comment", CMD_TOGGLE_COMMENT, 'C', NMEN_E_TEXT, NMENU_ACT_NONE, 0 },
@@ -759,6 +761,7 @@ static void note_menu_draw(NoteUi *ui, UiFrame *puf, Rect pop_rect, b32 pop_allo
 
     OS_FontMetrics fm_reg = os_font_metrics(OS_FONT_REGULAR, f12);
     i32 exec_idx = IDX_NONE;
+    u32 rclick_cmd = CMD_NONE;
 
     canvas_push_clip(c, inner);
     for (i32 i = 0; i < vis_count; ++i) {
@@ -787,6 +790,10 @@ static void note_menu_draw(NoteUi *ui, UiFrame *puf, Rect pop_rect, b32 pop_allo
         Str lbl = it->label;
         UiBtnResult rres = ui_list_row(&row_f, rr, lbl, STR_EMPTY, f12, is_sel, pop_allow_click);
         if (rres.clicked) exec_idx = i;
+        if (pop_allow_click && puf->allow_input && it->cmd_id != CMD_NONE &&
+            inp->btn_pressed[OS_MBTN_RIGHT] && ui_region_contains(rr, inp->mouse_x, inp->mouse_y)) {
+            rclick_cmd = it->cmd_id;
+        }
 
         b32 kb_hi = (i == hi_idx && app->menu_kb_active) ? 1 : 0;
         Color fg = kb_hi ? th->accent_fg : th->text;
@@ -825,6 +832,12 @@ static void note_menu_draw(NoteUi *ui, UiFrame *puf, Rect pop_rect, b32 pop_allo
     }
     canvas_pop_clip(c);
 
+    if (rclick_cmd != CMD_NONE) {
+        scratch_end(sc);
+        note_kbd_assign_open(app, rclick_cmd, inp->mouse_x, inp->mouse_y);
+        *ui->f.needs_redraw = 1;
+        return;
+    }
     if (exec_idx >= 0 && exec_idx < count) {
         NoteMenuItem chosen = items[exec_idx];
         scratch_end(sc);
