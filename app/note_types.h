@@ -1,0 +1,476 @@
+#pragma once
+
+/*
+ * app/note_types.h — Core NoteDesk Application Types, Themes, Tabs & State (Pure C11).
+ * Zero libc headers, zero OS headers.
+ */
+
+#include "base/base_ui.h"
+#include "base/base_updater.h"
+#include "app/note_doc.h"
+#include "app/note_undo.h"
+#include "app/note_wrap.h"
+#include "app/note_syntax.h"
+#include "app/note_version.h"
+#include "gen/tweaks.h"
+
+enum {
+    NOTE_MAX_TABS          = 16,
+    NOTE_MAX_RECENT        = 24,
+    NOTE_MAX_FONT_FAMILIES = 512,
+    NOTE_TITLE_CAP         = 96,
+    NOTE_STATUS_CAP        = 192,
+    NOTE_TIP_CAP           = 128,
+    NOTE_PREVIEW_BUF_CAP   = 640,
+    NOTE_FONT_SIZE_MIN     = 9,
+    NOTE_FONT_SIZE_DEF     = 15,
+    NOTE_FONT_SIZE_MAX     = 40,
+    NOTE_TAB_WIDTH_DEF     = 4,
+    NOTE_FRAME_ARENA_MB    = 4,
+    NOTE_PERM_ARENA_MB     = 1,
+};
+
+#define NOTE_DEFAULT_EDITOR_FONT "JetBrains Mono"
+
+typedef u32 ThemeId;
+enum {
+    THEME_DARK          = 0,
+    THEME_LIGHT         = 1,
+    THEME_MIDNIGHT      = 2,
+    THEME_HIGH_CONTRAST = 3,
+    THEME_COUNT         = 4,
+};
+
+typedef u32 NoteMarginMode;
+enum {
+    NOTE_MARGIN_OFF      = 0,
+    NOTE_MARGIN_AUTO     = 1,
+    NOTE_MARGIN_COMPACT  = 2,
+    NOTE_MARGIN_BALANCED = 3,
+    NOTE_MARGIN_WIDE     = 4,
+    NOTE_MARGIN_COUNT    = 5,
+};
+
+typedef struct {
+    const char *id;
+    const char *label;
+    Color bg;
+    Color gutter_bg;
+    Color gutter_border;
+    Color gutter_fg;
+    Color gutter_cur_fg;
+    Color cur_line_bg;
+    Color tab_bg;
+    Color bar_bg;
+    Color bar_border;
+    Color hover_bg;
+    Color active_bg;
+    Color input_bg;
+    Color input_border;
+    Color accent_bg;
+    Color accent_fg;
+    Color text;
+    Color muted_text;
+    Color caret;
+    Color sel_bg;
+    Color find_match_bg;
+    Color find_cur_bg;
+    Color ws_glyph;
+    Color danger_fg;
+    Color success_fg;
+    Color scroll_track;
+    Color scroll_thumb;
+    Color scroll_thumb_hot;
+    Color syn[SYN_KIND_COUNT];
+} ThemePalette;
+
+typedef u32 NoteFocusKind;
+enum {
+    FOCUS_EDITOR      = 0,
+    FOCUS_FIND        = 1,
+    FOCUS_REPLACE     = 2,
+    FOCUS_GOTO        = 3,
+    FOCUS_FONT_SEARCH = 4,
+    FOCUS_UPDATER_URL = 5,
+    FOCUS_PALETTE     = 6,
+};
+
+typedef u32 NotePopoverKind;
+enum {
+    POP_NONE          = 0,
+    POP_SETTINGS      = 1,
+    POP_TOOLS         = 2,
+    POP_RECENT        = 3,
+    POP_LANG          = 4,
+    POP_EOL           = 5,
+    POP_UPDATER       = 6,
+    POP_CONFIRM_CLOSE = 7,
+    POP_CONTEXT       = 8,
+    POP_INDENT        = 9,
+    POP_HELP          = 10,
+    POP_PALETTE       = 11,
+};
+
+typedef u32 NoteContextKind;
+enum {
+    CTX_NONE   = 0,
+    CTX_EDITOR = 1,
+    CTX_TAB    = 2,
+};
+
+typedef u32 SettingsSubKind;
+enum {
+    SETTINGS_SUB_NONE        = 0,
+    SETTINGS_SUB_THEME       = 1,
+    SETTINGS_SUB_FONT        = 2,
+    SETTINGS_SUB_FONT_RENDER = 3,
+    SETTINGS_SUB_MARGIN      = 4,
+    SETTINGS_SUB_CODE_FONT   = 5,
+};
+
+typedef u32 PreviewKind;
+enum {
+    PREVIEW_NONE        = 0,
+    PREVIEW_THEME       = 1,
+    PREVIEW_FONT        = 2,
+    PREVIEW_FONT_RENDER = 3,
+    PREVIEW_MARGIN      = 4,
+    PREVIEW_CODE_FONT   = 5,
+};
+
+typedef u32 DragTextState;
+enum {
+    DRAG_TEXT_IDLE    = 0,
+    DRAG_TEXT_PRESSED = 1,
+    DRAG_TEXT_ACTIVE  = 2,
+};
+
+typedef u32 TabDragState;
+enum {
+    TAB_DRAG_IDLE    = 0,
+    TAB_DRAG_PRESSED = 1,
+    TAB_DRAG_ACTIVE  = 2,
+};
+
+typedef u32 ConfigSaveState;
+enum {
+    CFG_SAVE_CLEAN     = 0,
+    CFG_SAVE_DEBOUNCED = 1,
+    CFG_SAVE_IMMEDIATE = 2,
+};
+
+typedef struct {
+    char path[PATH_CAP];
+    char label[NOTE_TITLE_CAP];
+    b32  is_scratch;
+    i64  mtime_sec;
+} NoteRecentItem;
+
+typedef struct {
+    char path[PATH_CAP];
+    i64  mtime_sec;
+    i64  size_bytes;
+    i64  line_count;
+    b32  line_approx;
+    b32  is_binary;
+    b32  missing;
+    b32  loaded;
+    char preview[NOTE_PREVIEW_BUF_CAP];
+} NoteRecentMeta;
+
+typedef struct {
+    NoteDoc doc;
+    char    path[PATH_CAP];
+    char    display_title[NOTE_TITLE_CAP];
+    char    undo_cache_path[PATH_CAP];
+    b32     is_scratch;
+    b32     scratch_has_file;
+    u64     scratch_id;
+    f64     scratch_dirty_since;
+
+    SynLang lang;
+    b32     lang_manual;
+    b32     md_wysiwyg;
+
+    /* Detected per-file indentation for explicit code files */
+    b32     indent_detected;
+    b32     tab_use_spaces;
+    i32     tab_indent_width;
+
+    /* Virtual smooth scrolling state (handles arbitrary multi-million-line files) */
+    i64     top_line;
+    i32     top_subrow;
+    f32     scroll_px_off;
+    f32     scroll_rem_px;
+    f32     scroll_vel_px;
+    i32     scroll_x;
+    b32     dragging_vbar;
+    i32     vbar_grab_y;
+    b32     dragging_hbar;
+    i32     hbar_grab_x;
+    i32     max_vis_line_px;
+
+    /* Mouse text selection, drag-to-move & visual-line goal state */
+    i32           preferred_x_px;
+    b32           selecting_text;
+    DragTextState drag_text_state;
+    i32           drag_text_start_x;
+    i32           drag_text_start_y;
+    i64           drag_text_lo;
+    i64           drag_text_hi;
+    i64           drag_text_drop_off;
+    i32     click_count;
+    i32     last_click_x;
+    i32     last_click_y;
+    f64     last_click_t;
+    i64     click_anchor_lo;
+    i64     click_anchor_hi;
+} NoteTab;
+
+typedef struct {
+    b32  active;
+    i32  anchor_x;
+    i32  anchor_y;
+    b32  place_below;
+    u64  hover_hash;
+    f64  hover_since_sec;
+    f64  last_shown_sec;
+    b32  visible_now;
+    char text[NOTE_TIP_CAP];
+} HoverTooltip;
+
+typedef struct {
+    Rect settings_btn;
+    Rect tools_btn;
+    Rect recent_btn;
+    Rect lang_btn;
+    Rect eol_btn;
+    Rect indent_btn;
+    Rect updater_btn;
+    Rect editor_rect;
+    i32  tabs_h;
+    i32  tool_h;
+    i32  find_h;
+    i32  status_h;
+    b32  clicked_chrome_toggle;
+    b32  textbox_clicked;
+    b32  hit_tooltip;
+} ChromeAnchors;
+
+typedef struct {
+    b32             valid;
+    i32             win_w;
+    i32             win_h;
+    i32             active_tab;
+    i32             tab_count;
+    ThemeId         theme_id;
+    f32             dpi_scale;
+    f32             zoom;
+    i32             editor_font_size;
+    NoteMarginMode  wide_margin;
+    b32             show_line_numbers;
+    b32             word_wrap;
+    b32             show_whitespace;
+    b32             syntax_highlight;
+    b32             distraction_free;
+    b32             focused;
+    b32             mouse_in_window;
+    i32             mouse_x;
+    i32             mouse_y;
+    b32             had_status_msg;
+    b32             had_sel;
+    b32             doc_dirty;
+    b32             scratch_has_file;
+    b32             is_binary;
+    SynLang         lang;
+    NoteEol         eol;
+    UpdaterStage    updater_stage;
+    i64             total_lines;
+    i64             top_line;
+    i32             top_subrow;
+    i32             scroll_x;
+    i64             cur_line;
+    i64             cursor;
+    u64             edit_gen;
+    i32             cur_line_y;
+    i32             cur_line_nseg;
+    b32             cur_line_has_ml_delim;
+    b32             cur_line_syn_clean;
+    Rect            text_r;
+    i32             base_x;
+    i32             wrap_w;
+    i32             lh;
+    i32             fpx;
+    i32             text_dy;
+    i32             eff_tab_w;
+    b32             eff_use_spaces;
+    b32             has_bom;
+    OS_FontRenderMode font_render_mode;
+    OS_Cursor       last_cursor;
+    char            editor_font[OS_FONT_NAME_CAP];
+    char            updater_avail_ver[UPD_VER_CAP];
+    char            display_title[NOTE_TITLE_CAP];
+} NoteFastPaint;
+
+enum { NOTE_MAX_PRESENT_RECTS = 4 };
+
+typedef struct {
+    Arena           perm;
+    Arena           frame;
+    NoteTweaks      tw;
+
+    /* Directories */
+    char            config_dir[PATH_CAP];
+    char            cache_dir[PATH_CAP];
+    char            scratch_dir[PATH_CAP];
+    char            last_open_dir[PATH_CAP];
+
+    /* Persistent settings */
+    ThemeId         theme_id;
+    NoteMarginMode  wide_margin;
+    char            editor_font[OS_FONT_NAME_CAP];
+    char            code_font[OS_FONT_NAME_CAP];
+    i32             editor_font_size;
+    OS_FontRenderMode font_render_mode;
+    f32             zoom;
+    f32             dpi_scale;
+    b32             show_line_numbers;
+    b32             word_wrap;
+    b32             show_whitespace;
+    b32             syntax_highlight;
+    b32             auto_indent;
+    b32             use_spaces;
+    i32             tab_width;
+    b32             scroll_smooth;
+    f32             scroll_speed;
+    b32             restore_session;
+    OS_WindowPlacement saved_win;
+    OS_WindowPlacement loaded_win;
+    char            update_url[URL_CAP];
+
+    /* Live config, preview & UI pinning state */
+    ConfigSaveState config_save_state;
+    f64             config_save_at;
+    i64             config_mtime_sec;
+    i64             last_saved_cfg_mtime;
+    u64             last_saved_cfg_hash;
+    f64             next_config_poll_t;
+    b32             config_write_failed;
+
+    PreviewKind     preview_kind;
+    ThemeId         preview_orig_theme;
+    NoteMarginMode  preview_orig_margin;
+    char            preview_orig_font[OS_FONT_NAME_CAP];
+    char            preview_orig_code_font[OS_FONT_NAME_CAP];
+    OS_FontRenderMode preview_orig_font_render;
+    char            font_preview_pending[OS_FONT_NAME_CAP];
+    f64             font_preview_due_sec;
+    b32             dragging_scroll_slider;
+
+    b32             pop_pinned;
+    Rect            pop_pin_rect;
+    Rect            pop_sub_pin_rect;
+    f32             pop_pin_scale;
+
+    /* Font family list */
+    OS_FontFamily  *font_families;
+    isize           font_family_count;
+    b32             font_families_loaded;
+    b32             font_families_loading;
+    TextBox         font_search_box;
+    ScrollState     font_pop_scroll;
+
+    /* Tabs */
+    NoteTab        *tabs;
+    i32             tab_count;
+    i32             active_tab;
+    u64             next_scratch_seq;
+    TabDragState    tab_drag_state;
+    i32             dragging_tab_idx;
+    i32             drag_tab_start_x;
+    i32             drag_tab_target_idx;
+
+    /* Unsaved close/replace confirmation & async open target */
+    i32             confirm_close_tab;
+    b32             confirm_quit_after;
+    char            confirm_replace_path[PATH_CAP];
+    b32             confirm_replace_scratch;
+    b32             pending_open_replace;
+
+    /* Recent files (real + scratch) & cached metadata/hover preview */
+    NoteRecentItem  recent[NOTE_MAX_RECENT];
+    i32             recent_count;
+    ScrollState     recent_pop_scroll;
+    NoteRecentMeta *recent_meta;
+    b32             recent_meta_dirty;
+    i32             recent_hover_idx;
+    f64             recent_hover_since_sec;
+    f64             recent_preview_last_sec;
+    Rect            recent_hover_rect;
+    Rect            recent_pop_rect;
+
+    /* Top tab hover window preview */
+    i32             tab_hover_idx;
+    f64             tab_hover_since_sec;
+    f64             tab_preview_last_sec;
+    Rect            tab_hover_rect;
+    b32             tab_hover_hit_frame;
+    b32             prev_focused_state;
+
+    /* Find / Replace / Go To Line */
+    b32             find_open;
+    b32             replace_open;
+    b32             goto_open;
+    b32             find_case_sensitive;
+    TextBox         find_box;
+    TextBox         replace_box;
+    TextBox         goto_box;
+    i32             find_match_count;
+    u64             find_count_gen;
+    u64             find_query_hash;
+
+    /* Popover & Focus */
+    NoteFocusKind   focus;
+    NotePopoverKind popover;
+    SettingsSubKind settings_sub_open;
+    ScrollState     lang_pop_scroll;
+    TextBox         palette_box;
+    ScrollState     palette_scroll;
+    i32             pop_kbd_idx;
+    NoteContextKind ctx_kind;
+    i32             ctx_x;
+    i32             ctx_y;
+    i32             ctx_tab_idx;
+
+    /* Updater */
+    UpdaterInfo     updater;
+    TextBox         updater_url_box;
+    ScrollState     updater_pop_scroll;
+    b32             updater_source_open;
+
+    /* Markdown image cache & Agent IPC */
+    void           *md_img_cache;
+    OS_IpcServer    agent_ipc;
+    b32             agent_ipc_active;
+
+    /* Status, Caret Blink, Fullscreen & Deferred Init */
+    char            status_msg[NOTE_STATUS_CAP];
+    f64             status_until_sec;
+    f64             last_time_sec;
+    f64             last_render_sec;
+    f64             caret_blink_epoch;
+    b32             caret_visible;
+    b32             distraction_free;
+    b32             deferred_init_done;
+    f64             undo_prune_at_sec;
+    HoverTooltip    hover_tooltip;
+    ChromeAnchors   anchors;
+    b32             undo_pruned;
+    b32             quit_requested;
+    b32             animating;
+    b32             immediate_redraw;
+    b32             skip_bg_in_render;
+    OS_Rect         present_rects[NOTE_MAX_PRESENT_RECTS];
+    i32             present_rect_count;
+    NoteFastPaint   fast_paint;
+} NoteApp;

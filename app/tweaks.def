@@ -1,0 +1,36 @@
+# NoteDesk Live-Reloading UI & Behavior Tweaks
+# Edit this file and run ./nob gen to regenerate gen/tweaks.h.
+
+@table NoteTweaks note_tweaks
+
+# Chrome & Toolbar Geometry (logical px at 100% zoom)
+f32  tab_bar_h             27.0    18.0    56.0
+f32  tool_bar_h            28.0    20.0    60.0
+f32  find_bar_h            32.0    22.0    64.0
+f32  status_bar_h          22.0    16.0    48.0
+f32  sbar_w                16.0     8.0    32.0
+
+# Typography Base Sizes (logical px at 100% zoom)
+f32  font_ui_xs            11.0     8.0    24.0
+f32  font_ui_sm            12.0     9.0    26.0
+f32  font_ui_md            13.0     9.0    28.0
+f32  font_ui_lg            14.0    10.0    32.0
+
+# Editor & Zoom Bounds
+f32  zoom_min               0.50    0.25    1.00
+f32  zoom_max               2.50    1.00    4.00
+f32  zoom_step              0.10    0.05    0.50
+f32  scroll_step_px        84.0    24.0   300.0
+f32  scroll_speed_min       0.25    0.10    1.00
+f32  scroll_speed_max       5.00    1.00   12.00
+
+# Timings (seconds)
+f64  undo_coalesce_sec      0.65    0.10    5.00
+f64  undo_flush_sec         1.20    0.20   15.00
+f64  scratch_save_sec       0.80    0.20   15.00
+f64  config_reload_sec      1.00    0.20   10.00
+f64  caret_blink_sec        0.53    0.20    2.00
+
+# Default Window Size
+i32  default_win_w       1240     640    3840
+i32  default_win_h        820     480    2160

@@ -1,0 +1,78 @@
+#pragma once
+
+/*
+ * Power-of-Ten Bounded Syntax Tokenizer & Language Detector (Pure C11).
+ * Ported from ChanDesk with filename extension detection and comment-prefix lookup.
+ */
+
+#include "base/base_str.h"
+
+typedef u8 SynLang;
+enum {
+    SYN_LANG_PLAIN   = 0,
+    SYN_LANG_C       = 1,
+    SYN_LANG_CPP     = 2,
+    SYN_LANG_PYTHON  = 3,
+    SYN_LANG_RUST    = 4,
+    SYN_LANG_JS      = 5,
+    SYN_LANG_SHELL   = 6,
+    SYN_LANG_GO      = 7,
+    SYN_LANG_JAVA    = 8,
+    SYN_LANG_CSHARP  = 9,
+    SYN_LANG_SQL     = 10,
+    SYN_LANG_HTML    = 11,
+    SYN_LANG_CSS     = 12,
+    SYN_LANG_JSON    = 13,
+    SYN_LANG_ASM     = 14,
+    SYN_LANG_LUA     = 15,
+    SYN_LANG_ZIG     = 16,
+    SYN_LANG_HASKELL = 17,
+    SYN_LANG_LISP    = 18,
+    SYN_LANG_DIFF    = 19,
+    SYN_LANG_INI      = 20,
+    SYN_LANG_MARKDOWN = 21,
+    SYN_LANG_COUNT    = 22,
+};
+
+typedef u8 SynTokKind;
+enum {
+    SYN_PLAIN      = 0,
+    SYN_KEYWORD    = 1,
+    SYN_TYPE       = 2,
+    SYN_STRING     = 3,
+    SYN_NUMBER     = 4,
+    SYN_COMMENT    = 5,
+    SYN_PREPROC    = 6,
+    SYN_FUNC       = 7,
+    SYN_PUNCT      = 8,
+    SYN_KIND_COUNT = 9,
+};
+
+enum {
+    SYN_MAX_INPUT_BYTES     = 65536,
+    SYN_MAX_SPANS           = 4096,
+    SYN_MAX_DETECT_BYTES    = 4096,
+    SYN_MAX_IDENT_LEN       = 64,
+    SYN_MAX_KW_STEPS        = 16,
+    SYN_DETECT_MIN_SCORE    = 6,
+    SYN_SPAN_PAD            = 3,
+};
+
+typedef struct {
+    i32        start;
+    i32        end;
+    SynTokKind kind;
+    u8         _pad[SYN_SPAN_PAD];
+} SynSpan;
+
+Str      syn_lang_label(SynLang lang);
+SynLang  syn_lang_from_tag(Str tag);
+SynLang  syn_detect_lang(Str src);
+SynLang  syn_detect_lang_by_path(Str path, Str sample);
+Str      syn_line_comment_prefix(SynLang lang);
+i32      syn_tokenize(Str src, SynLang lang, SynSpan *out_spans, i32 max_spans);
+i32      syn_tokenize_markdown(Str src, b32 start_in_fence, SynLang start_fence_lang,
+                               char start_fence_ch, i32 start_fence_len,
+                               SynSpan *out_spans, i32 max_spans);
+SynSpan *syn_tokenize_arena(Arena *a, Str src, SynLang lang, i32 *out_count);
+b32      syn_verify_tables_sorted(void);
