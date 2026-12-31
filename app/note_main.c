@@ -15,6 +15,40 @@
 #include "gen/icon_data.h"
 #endif
 
+extern const u8 note_embedded_cjk_font[];
+extern const u8 note_embedded_cjk_font_end[];
+
+typedef struct {
+    NoteApp *app;
+    f32      refresh_hz;
+} NoteResizeCtx;
+
+static void note_live_resize_cb(void *ctx) {
+    NoteResizeCtx *rc = (NoteResizeCtx *)ctx;
+    if (!rc || !rc->app) return;
+    NoteApp *app = rc->app;
+    i32 rw = 0;
+    i32 rh = 0;
+    u32 *px = os_window_pixels(&rw, &rh);
+    if (!px || rw <= 0 || rh <= 0) return;
+    f32 ndpi = os_detect_dpi_scale();
+    if (ndpi > 0.0f) app->dpi_scale = ndpi;
+    OS_Input rinp = {
+        .win_w = rw,
+        .win_h = rh,
+        .focused = 1,
+        .visible = 1,
+        .refresh_hz = (rc->refresh_hz > 1.0f) ? rc->refresh_hz : OS_HZ_DEFAULT,
+    };
+    SwCanvas canvas = {0};
+    canvas_init(&canvas, px, rw, rh);
+    b32 prev_skip = app->skip_bg_in_render;
+    app->skip_bg_in_render = 1;
+    (void)note_app_update_and_render(app, &rinp, &canvas, os_now_sec());
+    app->skip_bg_in_render = prev_skip;
+    os_window_present();
+}
+
 enum {
     NOTE_CLI_MAX_ARGS     = 128,
     NOTE_CLI_ARENA_KB     = 32,
@@ -336,8 +370,9 @@ static void note_sync_agent_ipc(NoteApp *app, const NoteCliOpts *opts,
                 Str msg = STR("ERR IPC agent interface was turned off by user\nEND\n");
                 os_ipc_abort_client(&app->agent_ipc, msg.data, msg.len);
             }
-            os_window_set_extra_wait_fd_ex(os_ipc_wait_fd(&app->agent_ipc),
-                                           os_ipc_want_write(&app->agent_ipc));
+            os_window_set_extra_wait_fd_ex(IDX_NONE, 0);
+            os_ipc_close(&app->agent_ipc);
+            app->agent_ipc_active = 0;
         }
         return;
     }
@@ -601,6 +636,8 @@ static i32 note_run_app(const NoteCliOpts *opts) {
         ArenaTemp ascr = scratch_begin(0, 0);
         char *aexe = arena_push(ascr.arena, char, PATH_CAP);
         os_get_app_dir(OS_DIR_EXE, "notedesk", aexe, PATH_CAP);
+        os_font_set_embedded_cjk(note_embedded_cjk_font,
+                                 (usize)(note_embedded_cjk_font_end - note_embedded_cjk_font));
         os_font_init(aexe);
         scratch_end(ascr);
         (void)os_font_set_mono_family(app->editor_font);
@@ -628,6 +665,14 @@ static i32 note_run_app(const NoteCliOpts *opts) {
     i32 init_h = (app->saved_win.h > 0) ? app->saved_win.h : app->tw.default_win_h;
     os_window_set_initial_placement(&app->saved_win);
     os_window_set_custom_chrome(1);
+    {
+        const ThemePalette *th0 = note_theme_get(app->theme_id);
+        b32 dark0 = (app->theme_id != THEME_LIGHT) ? 1 : 0;
+        u32 brd0 = ((u32)th0->bar_border.r << 16) | ((u32)th0->bar_border.g << 8) | (u32)th0->bar_border.b;
+        u32 bg0 = ((u32)th0->bg.r << 16) | ((u32)th0->bg.g << 8) | (u32)th0->bg.b;
+        os_window_set_frame_theme(dark0, brd0);
+        os_window_set_bg_color(bg0);
+    }
     if (!os_window_init(init_w, init_h, "NoteDesk")) {
         note_app_shutdown(app);
         os_mem_free(app);
@@ -635,6 +680,8 @@ static i32 note_run_app(const NoteCliOpts *opts) {
         prof_shutdown();
         return 1;
     }
+    NoteResizeCtx resize_ctx = { app, OS_HZ_DEFAULT };
+    os_window_set_resize_cb(note_live_resize_cb, &resize_ctx);
     u64 t_win = os_now_ns();
 
     f32 dpi = os_detect_dpi_scale();
@@ -643,6 +690,8 @@ static i32 note_run_app(const NoteCliOpts *opts) {
     ArenaTemp scratch = scratch_begin(0, 0);
     char *exe_dir = arena_push(scratch.arena, char, PATH_CAP);
     os_get_app_dir(OS_DIR_EXE, "notedesk", exe_dir, PATH_CAP);
+    os_font_set_embedded_cjk(note_embedded_cjk_font,
+                             (usize)(note_embedded_cjk_font_end - note_embedded_cjk_font));
     os_font_init(exe_dir);
     scratch_end(scratch);
     (void)os_font_set_mono_family(app->editor_font);
@@ -701,6 +750,7 @@ static i32 note_run_app(const NoteCliOpts *opts) {
             app->deferred_init_done = 1;
             os_window_prewarm();
             inp.refresh_hz = os_window_refresh_hz();
+            resize_ctx.refresh_hz = inp.refresh_hz;
 #ifndef _WIN32
             os_set_window_icon(kNoteWindowIcons, countof(kNoteWindowIcons));
 #endif
@@ -804,6 +854,7 @@ static i32 note_run_app(const NoteCliOpts *opts) {
         }
     }
 
+    os_window_set_resize_cb(0, 0);
     u64 t_cl0 = os_now_ns();
     OS_WindowPlacement final_wp = {0};
     b32 got_wp = os_window_get_placement(&final_wp);

@@ -389,6 +389,24 @@ static void test_drag_move_checkbox_codefont_and_agent(void) {
             CHECK(app->agent_ipc_enabled == ((k & 1) ? 1 : 0));
         }
 
+        /* 17k. IPC close resets active server state & off->on toggle stays consistent */
+        CHECK(app->agent_ipc_enabled == 1);
+        app->agent_ipc.active = 1;
+        cstr_copy_cstr(app->agent_ipc.endpoint, PATH_CAP, "\\\\.\\pipe\\notedesk_agent");
+        app->agent_ipc_active = 1;
+        CHECK(note_cmd_exec(app, CMD_TOGGLE_AGENT_IPC, 82.0));
+        CHECK(app->agent_ipc_enabled == 0);
+        Str off_msg = STR("ERR IPC agent interface was turned off by user\nEND\n");
+        os_ipc_abort_client(&app->agent_ipc, off_msg.data, off_msg.len);
+        os_ipc_close(&app->agent_ipc);
+        app->agent_ipc_active = 0;
+        CHECK(app->agent_ipc.active == 0 && app->agent_ipc.impl == 0 && app->agent_ipc.endpoint[0] == 0);
+        CHECK(!os_ipc_is_alive(&app->agent_ipc));
+        os_ipc_close(&app->agent_ipc);
+        CHECK(app->agent_ipc.active == 0 && app->agent_ipc_active == 0);
+        CHECK(note_cmd_exec(app, CMD_TOGGLE_AGENT_IPC, 82.5));
+        CHECK(app->agent_ipc_enabled == 1);
+
         note_app_shutdown(app);
         os_mem_free(app);
         os_mem_free(resp_buf);
