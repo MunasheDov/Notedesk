@@ -19,10 +19,10 @@ enum {
 };
 
 enum {
-    UNDO_CACHE_MAX_BYTES = 32 * 1024 * 1024,
+    UNDO_CACHE_MAX_BYTES = 512 * 1024 * 1024,
     UNDO_CACHE_MAX_AGE_S = 30 * 24 * 3600,
-    UNDO_MAX_ENTRIES     = 16384,
-    UNDO_MAX_BLOB_BYTES  = 16 * 1024 * 1024,
+    UNDO_MAX_ENTRIES     = 1000000,
+    UNDO_MAX_BLOB_BYTES  = 256 * 1024 * 1024,
 };
 
 NoteUndoLog *note_undo_create(void);

@@ -658,9 +658,10 @@ static void test_persistent_undo_and_cache(void) {
     g_mock_unix_time = 1767000000;
     const i64 expired_t = g_mock_unix_time - (i64)UNDO_CACHE_MAX_AGE_S - 100;
     CHECK(mock_vfs_put_ex("/mock/cache/undo/old.ndundo", (const u8 *)"x", 1, expired_t, 128));
-    CHECK(mock_vfs_put_ex("/mock/cache/undo/lru1.ndundo", (const u8 *)"x", 1, g_mock_unix_time - 300, 15 * 1024 * 1024));
-    CHECK(mock_vfs_put_ex("/mock/cache/undo/lru2.ndundo", (const u8 *)"x", 1, g_mock_unix_time - 200, 15 * 1024 * 1024));
-    CHECK(mock_vfs_put_ex("/mock/cache/undo/lru3.ndundo", (const u8 *)"x", 1, g_mock_unix_time - 100, 15 * 1024 * 1024));
+    const i64 lru_sz = ((i64)UNDO_CACHE_MAX_BYTES * 2) / 5;
+    CHECK(mock_vfs_put_ex("/mock/cache/undo/lru1.ndundo", (const u8 *)"x", 1, g_mock_unix_time - 300, lru_sz));
+    CHECK(mock_vfs_put_ex("/mock/cache/undo/lru2.ndundo", (const u8 *)"x", 1, g_mock_unix_time - 200, lru_sz));
+    CHECK(mock_vfs_put_ex("/mock/cache/undo/lru3.ndundo", (const u8 *)"x", 1, g_mock_unix_time - 100, lru_sz));
     note_undo_prune_cache("/mock/cache");
     CHECK(!mock_vfs_exists("/mock/cache/undo/old.ndundo"));
     CHECK(!mock_vfs_exists("/mock/cache/undo/lru1.ndundo"));
@@ -819,10 +820,10 @@ static void test_updater_core(void) {
     Str mf_text = STR(
         "version = 0.2.1\n"
         "notes = NoteDesk v0.2.1\n"
-        "linux_url = notedesk-linux-x64\n"
+        "linux_url = notedesk\n"
         "linux_sha256 = aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\n"
         "linux_size = 123456\n"
-        "win_url = notedesk-win64.exe\n"
+        "win_url = notedesk.exe\n"
         "win_sha256 = bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\n"
         "win_size = 234567\n"
         "\n"
@@ -836,9 +837,9 @@ static void test_updater_core(void) {
     CHECK(upd_manifest_parse(mf_text, mf));
     CHECK(cstr_eq(mf->version, "0.2.1"));
     CHECK(cstr_eq(mf->notes, "NoteDesk v0.2.1"));
-    CHECK(cstr_eq(mf->linux_url, "notedesk-linux-x64"));
+    CHECK(cstr_eq(mf->linux_url, "notedesk"));
     CHECK(mf->linux_size == 123456);
-    CHECK(cstr_eq(mf->win_url, "notedesk-win64.exe"));
+    CHECK(cstr_eq(mf->win_url, "notedesk.exe"));
     CHECK(mf->win_size == 234567);
     CHECK(str_starts_with(str_from_cstr(mf->changelog), STR("## v0.2.1 (2026-12-30)\n- Fast")));
 
@@ -851,12 +852,12 @@ static void test_updater_core(void) {
 
     /* Asset reference resolution */
     char resolved[UPD_URL_CAP];
-    upd_resolve_asset_ref("https://example.com/rel/manifest.ini", "notedesk-linux-x64",
+    upd_resolve_asset_ref("https://example.com/rel/manifest.ini", "notedesk",
                           resolved, UPD_URL_CAP);
-    CHECK(cstr_eq(resolved, "https://example.com/rel/notedesk-linux-x64"));
-    upd_resolve_asset_ref("/tmp/dist/manifest.ini", "notedesk-win64.exe",
+    CHECK(cstr_eq(resolved, "https://example.com/rel/notedesk"));
+    upd_resolve_asset_ref("/tmp/dist/manifest.ini", "notedesk.exe",
                           resolved, UPD_URL_CAP);
-    CHECK(cstr_eq(resolved, "/tmp/dist/notedesk-win64.exe"));
+    CHECK(cstr_eq(resolved, "/tmp/dist/notedesk.exe"));
     upd_resolve_asset_ref("https://example.com/rel/manifest.ini", "https://cdn.example.com/bin",
                           resolved, UPD_URL_CAP);
     CHECK(cstr_eq(resolved, "https://cdn.example.com/bin"));
