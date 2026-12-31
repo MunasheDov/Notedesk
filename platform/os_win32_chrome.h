@@ -61,6 +61,7 @@ static void win32_init_cursors(void) {
     g_win.cursors[OS_CURSOR_IBEAM]       = LoadCursorA(0, IDC_IBEAM);
     HCURSOR fallback_ns                  = LoadCursorA(0, IDC_SIZENS);
     g_win.cursors[OS_CURSOR_NS]          = LoadCursorA(0, MAKEINTRESOURCEA(WIN32_IDC_SCROLL_NS));
+    g_win.cursors[OS_CURSOR_EW]          = LoadCursorA(0, IDC_SIZEWE);
     g_win.cursors[OS_CURSOR_SCROLL_UP]   = LoadCursorA(0, MAKEINTRESOURCEA(WIN32_IDC_SCROLL_UP));
     g_win.cursors[OS_CURSOR_SCROLL_DOWN] = LoadCursorA(0, MAKEINTRESOURCEA(WIN32_IDC_SCROLL_DN));
     if (!g_win.cursors[OS_CURSOR_NS])          g_win.cursors[OS_CURSOR_NS]          = fallback_ns;

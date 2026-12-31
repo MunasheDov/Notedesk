@@ -19,7 +19,7 @@ enum {
     X11_BTN_SCROLL_RIGHT      = 7,
     X11_BTN_BACK              = 8,
     X11_BTN_FWD               = 9,
-    X11_CURSOR_COUNT          = 6,
+    X11_CURSOR_COUNT          = 7,
     X11_RESIZE_DIR_COUNT      = 8,
     X11_TITLE_CAP             = 256,
     X11_SHM_MODE              = 0600,
@@ -460,6 +460,7 @@ static inline unsigned int x11_cursor_shape(OS_Cursor cursor) {
     if (cursor == OS_CURSOR_HAND) return XC_hand2;
     if (cursor == OS_CURSOR_IBEAM) return XC_xterm;
     if (cursor == OS_CURSOR_NS) return XC_sb_v_double_arrow;
+    if (cursor == OS_CURSOR_EW) return XC_sb_h_double_arrow;
     if (cursor == OS_CURSOR_SCROLL_UP) return XC_sb_up_arrow;
     if (cursor == OS_CURSOR_SCROLL_DOWN) return XC_sb_down_arrow;
     return XC_left_ptr;
@@ -481,6 +482,7 @@ static inline OS_Key x11_translate_key(KeySym ks) {
         case XK_Page_Up:   case XK_KP_Page_Up:   return OS_KEY_PAGE_UP;
         case XK_Page_Down: case XK_KP_Page_Down: return OS_KEY_PAGE_DOWN;
         case XK_F1:                              return OS_KEY_F1;
+        case XK_F2:                              return OS_KEY_F2;
         case XK_F3:                              return OS_KEY_F3;
         case XK_F5:                              return OS_KEY_F5;
         case XK_F11:                             return OS_KEY_F11;

@@ -675,7 +675,7 @@ static inline BASE_DRAW_HOT i32 draw_text_deco_bg(SwCanvas *c, OS_FontStyle styl
     if (c->pixels && (y + fm.line_height + DRAW_TEXT_CLIP_PAD < c->clip.y || y - DRAW_TEXT_CLIP_PAD >= c->clip.y + c->clip.h)) {
         return os_text_width(style, px, text);
     }
-    i32 pen_x_26_6 = x << OS_FONT_ADV_SHIFT;
+    i32 pen_x_26_6 = x * (1 << OS_FONT_ADV_SHIFT);
     return draw_text_pen_26_6(c, style, px, &pen_x_26_6, 0, y, text, col, deco, has_bg, bg_px);
 }
 

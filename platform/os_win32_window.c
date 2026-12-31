@@ -170,7 +170,7 @@ void win32_mkdir_p_w(const wchar_t *path) {
 enum {
     WIN32_SCROLL_LINES_DEF = 3,
     WIN32_SCROLL_LINES_MAX = 100,
-    WIN32_CURSOR_COUNT     = 6,
+    WIN32_CURSOR_COUNT     = 7,
     WIN32_TITLE_CAP        = 256,
     WIN32_BMP_FILE_HDR_SZ  = 14,
     WIN32_BMP_MIN_SZ       = 54,
@@ -435,6 +435,7 @@ static OS_Key win32_translate_vk(WPARAM vk) {
         case VK_PRIOR:           return OS_KEY_PAGE_UP;
         case VK_NEXT:            return OS_KEY_PAGE_DOWN;
         case VK_F1:              return OS_KEY_F1;
+        case VK_F2:              return OS_KEY_F2;
         case VK_F3:              return OS_KEY_F3;
         case VK_F5:              return OS_KEY_F5;
         case VK_F11:             return OS_KEY_F11;

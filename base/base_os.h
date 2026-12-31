@@ -26,6 +26,7 @@ enum {
     OS_KEY_PAGE_UP,
     OS_KEY_PAGE_DOWN,
     OS_KEY_F1,
+    OS_KEY_F2,
     OS_KEY_F3,
     OS_KEY_F5,
     OS_KEY_F11,
@@ -78,6 +79,7 @@ enum {
     OS_CURSOR_HAND,
     OS_CURSOR_IBEAM,
     OS_CURSOR_NS,
+    OS_CURSOR_EW,
     OS_CURSOR_SCROLL_UP,
     OS_CURSOR_SCROLL_DOWN,
 };
