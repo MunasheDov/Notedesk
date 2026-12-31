@@ -75,6 +75,9 @@ typedef struct {
     b32                 agent_ipc;
     b32                 no_agent_ipc;
     b32                 ctl_mode;
+    b32                 diff_mode;
+    const char         *diff_left;
+    const char         *diff_right;
     const char         *bench_out;
     const char         *prof_out;
     const char         *agent_ipc_ep;
@@ -128,13 +131,9 @@ static f64 note_next_timer_deadline(const NoteApp *app, b32 focused, f64 now) {
     if (app->config_save_state == CFG_SAVE_DEBOUNCED && app->config_save_at > 0.0) note_min_deadline(&next_t, app->config_save_at);
     if (app->next_config_poll_t > 0.0) note_min_deadline(&next_t, app->next_config_poll_t);
     if (!app->undo_pruned && app->undo_prune_at_sec > 0.0) note_min_deadline(&next_t, app->undo_prune_at_sec);
-    if (app->update_auto_check && !app->update_auto_checked && app->update_auto_check_at > 0.0) {
-        note_min_deadline(&next_t, app->update_auto_check_at);
-    }
+    if (app->update_auto_check && !app->update_auto_checked && app->update_auto_check_at > 0.0) note_min_deadline(&next_t, app->update_auto_check_at);
     if (app->status_msg[0] && app->status_until_sec > 0.0) note_min_deadline(&next_t, app->status_until_sec);
-    if (app->hover_tooltip.active && !app->hover_tooltip.visible_now && app->hover_tooltip.hover_since_sec > 0.0) {
-        note_min_deadline(&next_t, app->hover_tooltip.hover_since_sec + NOTE_TIP_DELAY_SEC);
-    }
+    if (app->hover_tooltip.active && !app->hover_tooltip.visible_now && app->hover_tooltip.hover_since_sec > 0.0) note_min_deadline(&next_t, app->hover_tooltip.hover_since_sec + NOTE_TIP_DELAY_SEC);
     note_min_deadline(&next_t, note_tab_hover_due_sec(app));
     note_min_deadline(&next_t, note_recent_hover_due_sec(app));
     if (app->font_preview_due_sec > 0.0) note_min_deadline(&next_t, app->font_preview_due_sec);
@@ -147,9 +146,7 @@ static f64 note_next_timer_deadline(const NoteApp *app, b32 focused, f64 now) {
     for (i32 i = 0; i < app->tab_count; ++i) {
         const NoteTab *t = &app->tabs[i];
         if (!t->doc.fully_indexed) note_min_deadline(&next_t, now + NOTE_INDEX_POLL_SEC);
-        if (t->is_scratch && t->doc.dirty && (t->doc.total_bytes > 0 || t->scratch_has_file)) {
-            note_min_deadline(&next_t, (t->scratch_dirty_since > 0.0 ? t->scratch_dirty_since : now) + app->tw.scratch_save_sec);
-        }
+        if (t->is_scratch && t->doc.dirty && (t->doc.total_bytes > 0 || t->scratch_has_file)) note_min_deadline(&next_t, (t->scratch_dirty_since > 0.0 ? t->scratch_dirty_since : now) + app->tw.scratch_save_sec);
         if (t->doc.undo_dirty) {
             f64 due = (t->doc.undo_dirty_since > 0.0 ? t->doc.undo_dirty_since : now) + app->tw.undo_flush_sec;
             if (due <= now && note_jobs_undo_save_busy()) due = now + NOTE_UNDO_RETRY_SEC;
@@ -262,7 +259,14 @@ static void note_tick_background(NoteApp *app, f64 now, b32 *out_dirty) {
     ArenaTemp scratch = scratch_begin(0, 0);
     char *dlg_path = arena_push(scratch.arena, char, PATH_CAP);
     if (note_jobs_poll_dialog(&is_save, &tab_idx, &accepted, dlg_path, PATH_CAP)) {
-        if (!is_save) {
+        if (!is_save && app->pending_diff_open) {
+            app->pending_diff_open = 0;
+            if (accepted && dlg_path[0]) {
+                (void)note_diff_open_file(app, app->active_tab, dlg_path,
+                                          (app->diff_pick_side == 0) ? 0 : 1);
+                *out_dirty = 1;
+            }
+        } else if (!is_save) {
             b32 replace_cur = app->pending_open_replace;
             app->pending_open_replace = 0;
             if (accepted && dlg_path[0]) {
@@ -275,7 +279,6 @@ static void note_tick_background(NoteApp *app, f64 now, b32 *out_dirty) {
         }
     }
     scratch_end(scratch);
-
     if (app->font_families) {
         isize fcnt = 0;
         if (note_jobs_poll_fonts(app->font_families, NOTE_MAX_FONT_FAMILIES, &fcnt)) {
@@ -285,7 +288,6 @@ static void note_tick_background(NoteApp *app, f64 now, b32 *out_dirty) {
             *out_dirty = 1;
         }
     }
-
     note_tick_flush_periodic(app, now);
     if (!app->undo_pruned && app->undo_prune_at_sec > 0.0 && now >= app->undo_prune_at_sec) {
         app->undo_pruned = 1;
@@ -293,7 +295,6 @@ static void note_tick_background(NoteApp *app, f64 now, b32 *out_dirty) {
         if (app->cache_dir[0]) note_jobs_prune_undo_async(app->cache_dir);
         note_app_prune_orphan_scratches(app);
     }
-
     if (app->config_save_state == CFG_SAVE_IMMEDIATE ||
         (app->config_save_state == CFG_SAVE_DEBOUNCED &&
          app->config_save_at > 0.0 && now >= app->config_save_at)) {
@@ -301,15 +302,11 @@ static void note_tick_background(NoteApp *app, f64 now, b32 *out_dirty) {
         app->config_save_state = CFG_SAVE_CLEAN;
         app->config_save_at = 0.0;
     }
-
     i64 prev_mtime = app->config_mtime_sec;
     u64 prev_hash = app->last_saved_cfg_hash;
     note_app_poll_config_reload(app, now);
     if (app->config_mtime_sec > 0 &&
-        (app->config_mtime_sec != prev_mtime || app->last_saved_cfg_hash != prev_hash)) {
-        *out_dirty = 1;
-    }
-
+        (app->config_mtime_sec != prev_mtime || app->last_saved_cfg_hash != prev_hash)) *out_dirty = 1;
     if (app->status_msg[0] && app->status_until_sec > 0.0 && now >= app->status_until_sec) {
         app->status_msg[0] = 0;
         app->status_until_sec = 0.0;
@@ -326,6 +323,10 @@ static void note_open_cli_files(NoteApp *app) {
     isize argc = os_get_cli_args(&app->frame, args, NOTE_CLI_MAX_ARGS);
     for (isize i = 0; i < argc; ++i) {
         Str a = str_trim(args[i]);
+        if (str_eq(a, STR("--diff"))) {
+            i += 2;
+            continue;
+        }
         if (a.len <= 0 || a.data[0] == '-') continue;
         (void)note_app_open_path(app, str_to_cstr(&app->frame, a), 0);
     }
@@ -654,6 +655,9 @@ static i32 note_run_app(const NoteCliOpts *opts) {
         (void)os_font_set_code_family(app->code_font);
         os_font_set_render_mode(app->font_render_mode);
         note_open_cli_files(app);
+        if (opts->diff_mode && opts->diff_left && opts->diff_right) {
+            (void)note_diff_open_files(app, opts->diff_left, opts->diff_right);
+        }
         i32 rc = note_agent_run_stdio(app);
         note_jobs_wait_undo_save();
         note_app_flush_scratches_and_undo(app, os_now_sec(), 1);
@@ -715,12 +719,13 @@ static i32 note_run_app(const NoteCliOpts *opts) {
     u64 t_font = os_now_ns();
 
     note_open_cli_files(app);
+    if (opts && opts->diff_mode && opts->diff_left && opts->diff_right) {
+        (void)note_diff_open_files(app, opts->diff_left, opts->diff_right);
+    }
     note_app_sync_window_title(app);
-
     if (opts && opts->agent_ipc && !opts->no_agent_ipc) app->agent_ipc_enabled = 1;
     b32 ipc_prev_enabled = app->agent_ipc_enabled ? 1 : 0;
     b32 ipc_start_failed = 0;
-
     i32 fb_w = 0;
     i32 fb_h = 0;
     u32 *pixels = os_window_pixels(&fb_w, &fb_h);
@@ -759,7 +764,6 @@ static i32 note_run_app(const NoteCliOpts *opts) {
         loop.dirty = 1;
     }
     if (bench_startup) os_window_request_quit();
-
     while (!os_window_should_close()) {
         if (!app->deferred_init_done) {
             app->deferred_init_done = 1;
@@ -772,22 +776,15 @@ static i32 note_run_app(const NoteCliOpts *opts) {
             OS_FontRenderMode prev_eff = os_font_effective_render_mode();
             i32 prev_ppi = os_font_screen_info().ppi;
             os_font_refresh_screen_info();
-            if (os_font_effective_render_mode() != prev_eff ||
-                os_font_screen_info().ppi != prev_ppi) {
-                loop.dirty = 1;
-            }
-            if ((app->cache_dir[0] || app->scratch_dir[0]) && !app->undo_pruned) {
-                app->undo_prune_at_sec = os_now_sec() + NOTE_UNDO_PRUNE_DELAY_SEC;
-            }
+            if (os_font_effective_render_mode() != prev_eff || os_font_screen_info().ppi != prev_ppi) loop.dirty = 1;
+            if ((app->cache_dir[0] || app->scratch_dir[0]) && !app->undo_pruned) app->undo_prune_at_sec = os_now_sec() + NOTE_UNDO_PRUNE_DELAY_SEC;
             note_upd_mark_healthy(app->cache_dir, 0);
             if (app->update_rollback_notice[0]) {
                 note_app_set_status(app, app->update_rollback_notice);
                 app->update_rollback_notice[0] = 0;
                 loop.dirty = 1;
             }
-            if (!bench_startup && app->update_auto_check && !app->update_auto_checked) {
-                app->update_auto_check_at = os_now_sec() + NOTE_UPD_AUTO_DELAY_SEC;
-            }
+            if (!bench_startup && app->update_auto_check && !app->update_auto_checked) app->update_auto_check_at = os_now_sec() + NOTE_UPD_AUTO_DELAY_SEC;
             note_sync_agent_ipc(app, opts, &ipc_prev_enabled, &ipc_start_failed);
         }
         note_sync_agent_ipc(app, opts, &ipc_prev_enabled, &ipc_start_failed);
@@ -957,6 +954,11 @@ static void note_parse_cli_args(NoteCliOpts *opts, const char *const *argv, isiz
             opts->agent_ipc = 1;
             opts->agent_ipc_ep = arg + NOTE_IPC_PREFIX_LEN;
         } else if (cstr_eq(arg, "--no-agent-ipc")) opts->no_agent_ipc = 1;
+        else if (cstr_eq(arg, "--diff") && i + 2 < argc) {
+            opts->diff_mode = 1;
+            opts->diff_left = argv[++i];
+            opts->diff_right = argv[++i];
+        }
     }
 }
 

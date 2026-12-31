@@ -498,6 +498,7 @@ static inline OS_Key x11_translate_key(KeySym ks) {
         case XK_F2:                              return OS_KEY_F2;
         case XK_F3:                              return OS_KEY_F3;
         case XK_F5:                              return OS_KEY_F5;
+        case XK_F7:                              return OS_KEY_F7;
         case XK_F10:                             return OS_KEY_F10;
         case XK_F11:                             return OS_KEY_F11;
         case XK_plus:  case XK_equal:      case XK_KP_Add:      return OS_KEY_PLUS;

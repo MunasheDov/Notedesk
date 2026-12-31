@@ -977,6 +977,7 @@ void note_app_shutdown(NoteApp *app) {
     }
     note_md_img_cache_free(app);
     note_app_free_agent_ckpts(app);
+    note_diff_free(app);
     note_keybinds_free(app);
     if (app->tabs) {
         for (i32 i = 0; i < app->tab_count; ++i) {

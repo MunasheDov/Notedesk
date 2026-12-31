@@ -127,6 +127,19 @@ static inline void note_app_free_agent_ckpts(NoteApp *app) {
 }
 NoteTableState *note_tab_ensure_table_state(NoteTab *tab);
 b32  note_table_exec_cmd(NoteApp *app, u32 cmd_id, f64 now_sec);
+void note_diff_free(NoteApp *app);
+b32  note_diff_is_active(const NoteApp *app);
+b32  note_diff_open_tabs(NoteApp *app, i32 left_tab, i32 right_tab);
+b32  note_diff_open_saved(NoteApp *app, i32 tab_idx);
+b32  note_diff_open_file(NoteApp *app, i32 tab_idx, const char *path, i32 side);
+b32  note_diff_open_files(NoteApp *app, const char *left_path, const char *right_path);
+b32  note_diff_open_clipboard(NoteApp *app, i32 tab_idx);
+void note_diff_close(NoteApp *app);
+b32  note_diff_step_hunk(NoteApp *app, i32 delta);
+b32  note_diff_apply_hunk(NoteApp *app, i32 hunk_idx, b32 left_to_right, f64 now_sec);
+void note_diff_swap_sides(NoteApp *app);
+void note_diff_set_opts(NoteApp *app, i32 unified, i32 ignore_ws, i32 changes_only);
+b32  note_diff_exec_cmd(NoteApp *app, u32 cmd_id, f64 now_sec);
 void note_keybinds_set(NoteApp *app, u32 cmd_id, OS_Key key, u32 mods, b32 unbound);
 void note_keybinds_reset(NoteApp *app, u32 cmd_id);
 void note_keybinds_reset_all(NoteApp *app);

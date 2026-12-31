@@ -446,6 +446,7 @@ static OS_Key win32_translate_vk(WPARAM vk) {
         case VK_F2:              return OS_KEY_F2;
         case VK_F3:              return OS_KEY_F3;
         case VK_F5:              return OS_KEY_F5;
+        case VK_F7:              return OS_KEY_F7;
         case VK_F10:             return OS_KEY_F10;
         case VK_F11:             return OS_KEY_F11;
         case VK_OEM_PLUS:

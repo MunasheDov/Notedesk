@@ -126,6 +126,7 @@ enum {
     POP_MENU_VIEW     = 15,
     POP_MENU_HELP     = 16,
     POP_CHANGELOG     = 17,
+    POP_COMPARE       = 18,
 };
 
 typedef u32 NoteContextKind;
@@ -667,6 +668,9 @@ typedef struct {
     i32                  overlay_count;
     i32                  overlay_cur;
     void                *agent_ckpts;
+    void                *diff_view;
+    b32                  pending_diff_open;
+    i32                  diff_pick_side;
     OS_IpcServer         agent_ipc;
     b32                  agent_ipc_active;
     OS_Input             synth_inp;

@@ -29,6 +29,7 @@ enum {
     OS_KEY_F2,
     OS_KEY_F3,
     OS_KEY_F5,
+    OS_KEY_F7,
     OS_KEY_F10,
     OS_KEY_F11,
     OS_KEY_PLUS,

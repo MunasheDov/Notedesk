@@ -15,46 +15,24 @@
 #include "app/note_autoscroll.h"
 static void note_sync_cursor_horiz(NoteApp *app, NoteTab *tab, i64 cur_ln, b32 center_x);
 static void note_table_draw_viewport(NoteUi *ui, NoteTab *tab, Rect ed_r);
+static void note_diff_draw_viewport(NoteUi *ui, Rect er);
 #include "app/note_overlays.h"
 #define NOTE_MD_IMG_IMPL
 #include "app/note_editor_view.h"
 #include "app/note_editor_nav.h"
 #include "app/note_table_view.h"
+#include "app/note_diff_view.h"
 #include "app/note_preview.h"
 
 enum {
-    NV_MIN_TAB_H       = 22,
-    NV_MIN_TOOL_H      = 22,
-    NV_MIN_FIND_H      = 24,
-    NV_MIN_STATUS_H    = 18,
-    NV_TIP_PAD_X        = 8,
-    NV_TIP_PAD_Y        = 4,
-    NV_TIP_GAP          = 6,
-    NV_TIP_MARGIN       = 6,
-    NV_TIP_PAD_X_MIN    = 4,
-    NV_TIP_PAD_Y_MIN    = 2,
-    NV_TIP_GAP_MIN      = 4,
-    NV_TIP_MARGIN_MIN   = 4,
-    NV_TIP_SHAD_LAYERS  = 3,
-    NV_TIP_SHAD_ALPHA   = 48,
-    NV_INDEX_BUDGET_MB  = 2,
-    NV_PAGE_MIN_LINES  = 5,
-    NV_SEL_PREFILL_MAX = 128,
-    NV_TEXT_MIN_W      = 40,
-    NV_DROP_SCRIM_A    = 128,
-    NV_DROP_SHAD_LAY   = 4,
-    NV_DROP_SHAD_A     = 64,
-    NV_DROP_MIN_W      = 240,
-    NV_DROP_MIN_H      = 78,
-    NV_DROP_PAD_MIN    = 12,
-    NV_DROP_GAP_MIN    = 4,
-    NV_DROP_EDGE_PAD    = 24,
-    NV_HSCROLL_MARG_DIV = 3,
-    NV_CAPTURE_DEF_W    = 1280,
-    NV_CAPTURE_DEF_H    = 720,
-    NV_CAPTURE_MIN_W    = 320,
-    NV_CAPTURE_MIN_H    = 200,
-    NV_CAPTURE_MAX_DIM  = 4096,
+    NV_MIN_TAB_H       = 22,  NV_MIN_TOOL_H      = 22,  NV_MIN_FIND_H      = 24,  NV_MIN_STATUS_H    = 18,
+    NV_TIP_PAD_X       = 8,   NV_TIP_PAD_Y       = 4,   NV_TIP_GAP         = 6,   NV_TIP_MARGIN      = 6,
+    NV_TIP_PAD_X_MIN   = 4,   NV_TIP_PAD_Y_MIN   = 2,   NV_TIP_GAP_MIN     = 4,   NV_TIP_MARGIN_MIN  = 4,
+    NV_TIP_SHAD_LAYERS = 3,   NV_TIP_SHAD_ALPHA  = 48,  NV_INDEX_BUDGET_MB = 2,   NV_PAGE_MIN_LINES  = 5,
+    NV_SEL_PREFILL_MAX = 128, NV_TEXT_MIN_W      = 40,  NV_DROP_SCRIM_A    = 128, NV_DROP_SHAD_LAY   = 4,
+    NV_DROP_SHAD_A     = 64,  NV_DROP_MIN_W      = 240, NV_DROP_MIN_H      = 78,  NV_DROP_PAD_MIN    = 12,
+    NV_DROP_GAP_MIN    = 4,   NV_DROP_EDGE_PAD   = 24,  NV_HSCROLL_MARG_DIV = 3,  NV_CAPTURE_DEF_W   = 1280,
+    NV_CAPTURE_DEF_H   = 720, NV_CAPTURE_MIN_W   = 320, NV_CAPTURE_MIN_H   = 200, NV_CAPTURE_MAX_DIM = 4096,
 };
 
 static const f32 NV_DROP_W_DP   = 380.0f;
@@ -818,7 +796,9 @@ b32 note_app_update_and_render(NoteApp *app, const OS_Input *inp, SwCanvas *canv
                 pre_redraw = 1;
             }
         } else if (app->focus == FOCUS_EDITOR) {
-            if (tab && syn_lang_is_table(tab->lang) && tab->md_wysiwyg && !tab->doc.is_binary) {
+            if (note_diff_is_active(app)) {
+                note_diff_handle_keys(app, inp, now_sec, &pre_redraw);
+            } else if (tab && syn_lang_is_table(tab->lang) && tab->md_wysiwyg && !tab->doc.is_binary) {
                 note_table_handle_keys(app, tab, inp, now_sec, &pre_redraw);
             } else if (tab && tab->lang == SYN_LANG_MARKDOWN && tab->md_wysiwyg && !tab->doc.is_binary &&
                        md_tbl_is_active(tab)) {
@@ -865,7 +845,7 @@ b32 note_app_update_and_render(NoteApp *app, const OS_Input *inp, SwCanvas *canv
     app->hover_tooltip.active = 0;
     app->hover_tooltip.visible_now = 0;
     PROF_BEGIN("note_fast_paint");
-    b32 fast_hit = !inp->drag_hovering && app->overlay_count <= 0 &&
+    b32 fast_hit = !inp->drag_hovering && app->overlay_count <= 0 && !note_diff_is_active(app) &&
                    ((!note_polish_fast_paint_blocked(app, tab) && note_try_fast_paint(&ui, tab, ca)) ||
                     note_try_popover_fast_paint(&ui, ca));
     PROF_END();

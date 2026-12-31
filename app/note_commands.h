@@ -10,6 +10,7 @@
  */
 
 #include "app/note_ui.h"
+#include "app/note_diff.h"
 
 typedef u32 NoteCmdId;
 enum {
@@ -120,6 +121,15 @@ enum {
     CMD_OVERLAY_NEXT,
     CMD_OVERLAY_PREV,
     CMD_OVERLAY_CLEAR,
+
+    /* Compare / Diff */
+    CMD_DIFF_COMPARE,
+    CMD_DIFF_WITH_SAVED,
+    CMD_DIFF_WITH_CLIPBOARD,
+    CMD_DIFF_NEXT_HUNK,
+    CMD_DIFF_PREV_HUNK,
+    CMD_DIFF_TOGGLE_UNIFIED,
+    CMD_DIFF_CLOSE,
 
     CMD_COUNT,
 };
@@ -347,20 +357,23 @@ static const NoteCmdDef kNoteCommands[] = {
     { CMD_OPEN_LANG, "Settings", "Select Syntax Language", "", OS_KEY_NONE, 0, CMD_F_PALETTE },
     { CMD_OPEN_INDENT, "Settings", "Indentation Settings", "", OS_KEY_NONE, 0, CMD_F_PALETTE },
     { CMD_OPEN_UPDATER, "Settings", "Check for Updates", "", OS_KEY_NONE, 0, CMD_F_PALETTE },
-    { CMD_TOGGLE_RESTORE_SESSION, "Settings", "Restore Open Tabs on Startup", "",
-      OS_KEY_NONE, 0, CMD_F_PALETTE },
-    { CMD_TOGGLE_AGENT_IPC, "Settings", "Agent Interface (IPC)", "",
-      OS_KEY_NONE, 0, CMD_F_PALETTE },
-    { CMD_REGISTER_OPEN_WITH, "Settings", "Register in OS 'Open With' Menu", "",
-      OS_KEY_NONE, 0, CMD_F_PALETTE },
+    { CMD_TOGGLE_RESTORE_SESSION, "Settings", "Restore Open Tabs on Startup", "", OS_KEY_NONE, 0, CMD_F_PALETTE },
+    { CMD_TOGGLE_AGENT_IPC, "Settings", "Agent Interface (IPC)", "", OS_KEY_NONE, 0, CMD_F_PALETTE },
+    { CMD_REGISTER_OPEN_WITH, "Settings", "Register in OS 'Open With' Menu", "", OS_KEY_NONE, 0, CMD_F_PALETTE },
 
     /* Agent */
-    { CMD_OVERLAY_NEXT, "Agent", "Next Overlay Hint", "Alt+]",
-      OS_KEY_RBRACKET, OS_MOD_ALT, CMD_F_GLOBAL | CMD_F_PALETTE | CMD_F_HELP },
-    { CMD_OVERLAY_PREV, "Agent", "Previous Overlay Hint", "Alt+[",
-      OS_KEY_LBRACKET, OS_MOD_ALT, CMD_F_GLOBAL | CMD_F_PALETTE | CMD_F_HELP },
-    { CMD_OVERLAY_CLEAR, "Agent", "Clear Overlay Hints", "Alt+Escape",
-      OS_KEY_ESCAPE, OS_MOD_ALT, CMD_F_GLOBAL | CMD_F_PALETTE | CMD_F_HELP },
+    { CMD_OVERLAY_NEXT, "Agent", "Next Overlay Hint", "Alt+]", OS_KEY_RBRACKET, OS_MOD_ALT, CMD_F_GLOBAL | CMD_F_PALETTE | CMD_F_HELP },
+    { CMD_OVERLAY_PREV, "Agent", "Previous Overlay Hint", "Alt+[", OS_KEY_LBRACKET, OS_MOD_ALT, CMD_F_GLOBAL | CMD_F_PALETTE | CMD_F_HELP },
+    { CMD_OVERLAY_CLEAR, "Agent", "Clear Overlay Hints", "Alt+Escape", OS_KEY_ESCAPE, OS_MOD_ALT, CMD_F_GLOBAL | CMD_F_PALETTE | CMD_F_HELP },
+
+    /* Compare / Diff */
+    { CMD_DIFF_COMPARE, "Compare", "Compare Files\xE2\x80\xA6", "Ctrl+Shift+D", OS_KEY_D, OS_MOD_CTRL | OS_MOD_SHIFT, CMD_F_GLOBAL | CMD_F_PALETTE | CMD_F_TOOLS | CMD_F_HELP },
+    { CMD_DIFF_WITH_SAVED, "Compare", "Compare with Saved on Disk", "", OS_KEY_NONE, 0, CMD_F_PALETTE | CMD_F_NEEDS_TAB },
+    { CMD_DIFF_WITH_CLIPBOARD, "Compare", "Compare with Clipboard", "", OS_KEY_NONE, 0, CMD_F_PALETTE | CMD_F_NEEDS_TAB },
+    { CMD_DIFF_NEXT_HUNK, "Compare", "Next Diff Change", "F7", OS_KEY_F7, 0, CMD_F_GLOBAL | CMD_F_PALETTE | CMD_F_HELP },
+    { CMD_DIFF_PREV_HUNK, "Compare", "Previous Diff Change", "Shift+F7", OS_KEY_F7, OS_MOD_SHIFT, CMD_F_GLOBAL | CMD_F_PALETTE | CMD_F_HELP },
+    { CMD_DIFF_TOGGLE_UNIFIED, "Compare", "Toggle Split / Unified Diff", "", OS_KEY_NONE, 0, CMD_F_PALETTE },
+    { CMD_DIFF_CLOSE, "Compare", "Exit Diff Mode", "", OS_KEY_NONE, 0, CMD_F_PALETTE },
 };
 
 const NoteCmdDef *note_commands_table(isize *out_count) {
@@ -699,6 +712,9 @@ b32 note_cmd_exec(NoteApp *app, NoteCmdId id, f64 now_sec) {
     if (id >= CMD_TABLE_TOGGLE_HEADER && id <= CMD_TABLE_DELETE_COL) {
         return note_table_exec_cmd(app, id, now_sec);
     }
+    if (id >= CMD_DIFF_COMPARE && id <= CMD_DIFF_CLOSE) {
+        return note_diff_exec_cmd(app, id, now_sec);
+    }
 
     switch (id) {
         case CMD_NEW_SCRATCH:
@@ -959,6 +975,12 @@ Str note_cmd_badge(const NoteApp *app, NoteCmdId id) {
             return (tab && tab->doc.eol == NOTE_EOL_CRLF) ? STR("Active") : STR_EMPTY;
         case CMD_EOL_CR:
             return (tab && tab->doc.eol == NOTE_EOL_CR) ? STR("Active") : STR_EMPTY;
+        case CMD_DIFF_COMPARE:
+            return note_diff_is_active(app) ? STR("Active") : STR_EMPTY;
+        case CMD_DIFF_TOGGLE_UNIFIED: {
+            const NoteDiffView *dv = note_diff_get(app);
+            return (dv && dv->active) ? (dv->unified ? STR("Unified") : STR("Split")) : STR_EMPTY;
+        }
         default:
             return STR_EMPTY;
     }

@@ -462,6 +462,11 @@ static void draw_editor_viewport(NoteUi *ui, NoteTab *tab, Rect er) {
         PROF_END();
         return;
     }
+    if (note_diff_is_active(app)) {
+        note_diff_draw_viewport(ui, er);
+        PROF_END();
+        return;
+    }
     SwCanvas *c = ui->f.c;
     const OS_Input *inp = ui->f.inp;
     const ThemePalette *th = ui->th;

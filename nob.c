@@ -36,7 +36,7 @@
 
 static const char *const kAppCoreSrcs[] = {
     "app/note_syntax.c", "app/note_doc.c", "app/note_undo.c", "app/note_wrap.c",
-    "app/note_config.c", "app/note_views.c", "app/note_popovers.c",
+    "app/note_diff.c", "app/note_config.c", "app/note_views.c", "app/note_popovers.c",
 };
 static const char *const kAppRuntimeSrcs[] = { "app/note_jobs.c", "app/note_main.c" };
 static const char *const kLinuxOsSrcs[] = {

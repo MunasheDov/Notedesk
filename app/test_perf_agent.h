@@ -280,8 +280,110 @@ static void test_agent_ckpts_with_tab_and_ergonomics(void) {
     os_mem_free(app);
 }
 
+static void test_diff_engine_and_agent(void) {
+    mock_vfs_reset();
+    NoteApp *app = (NoteApp *)os_mem_calloc(1, sizeof(NoteApp));
+    CHECK(app != 0);
+    if (!app) return;
+    note_app_init(app);
+
+    char *rbuf = (char *)os_mem_alloc(65536);
+    CHECK(rbuf != 0);
+    if (!rbuf) {
+        note_app_shutdown(app);
+        os_mem_free(app);
+        return;
+    }
+
+    /* 1. Similarity-guided hunk pairing, intra-line diff, ignore_ws & folds */
+    b32 quit = 0;
+    StrBuf out = sb_from_buf(rbuf, 65536);
+    Str setup = STR(
+        "SET_TEXT \"line1\\nint xs[3] = {1,2,3};\\nreturn sum(xs, 3);\\n"
+        "u1\\nu2\\nu3\\nu4\\nu5\\nu6\\nu7\\nu8\\nu9\\nu10\\nend_a\\n\";"
+        "NEW;"
+        "SET_TEXT \"line1\\nint xs[4] = {1,2,3,4};\\nlog_banner();\\nreturn (int)sum(xs, 4);\\n"
+        "u1\\nu2\\nu3\\nu4\\nu5\\nu6\\nu7\\nu8\\nu9\\nu10\\nend_b\\n\";"
+        "DIFF_TABS 0 1;"
+        "GET_DIFF_VIEW;"
+        "DIFF_NEXT;"
+        "DIFF_PREV;"
+        "DIFF_SET unified=1 changes_only=1;"
+        "GET_DIFF_VIEW;"
+        "END"
+    );
+    CHECK(note_agent_exec_batch(app, setup, &out, &quit, 20.0));
+    Str r1 = str_make(out.buf, out.len);
+    CHECK(str_find_nocase_from(r1, STR("OK DIFF_TABS hunks=2"), 0) >= 0);
+    CHECK(str_find_nocase_from(r1, STR("active=1"), 0) >= 0);
+    CHECK(str_find_nocase_from(r1, STR("OK DIFF_SET unified=1 ignore_ws=0 changes_only=1 hunks=2"), 0) >= 0);
+
+    NoteDiffView *dv = note_diff_get(app);
+    CHECK(dv != 0 && dv->active && dv->hunk_count == 2);
+    if (dv && dv->row_count >= 4) {
+        /* Hunk 0 must pair xs[3]<->xs[4] (MOD), log_banner (INS), return sum<->return (int)sum (MOD) */
+        CHECK(dv->rows[1].kind == DIFF_ROW_MOD);
+        CHECK(dv->rows[2].kind == DIFF_ROW_INS);
+        CHECK(dv->rows[3].kind == DIFF_ROW_MOD);
+    }
+    if (dv) {
+        /* Verify fold exists in changes_only mode and toggles cleanly */
+        b32 saw_fold = 0;
+        for (i32 i = 0; i < dv->vis_count; ++i) {
+            if (dv->vis[i].kind == DIFF_ROW_FOLD) {
+                saw_fold = 1;
+                i32 prev_cnt = dv->vis_count;
+                note_diff_toggle_fold(dv, dv->vis[i].fold_idx);
+                CHECK(dv->vis_count > prev_cnt);
+                break;
+            }
+        }
+        CHECK(saw_fold);
+    }
+
+    /* 2. Intra-line UTF-8 safe word diff */
+    NoteDiffIntraSpan ls[NOTE_DIFF_MAX_INTRA_SPANS];
+    NoteDiffIntraSpan rs[NOTE_DIFF_MAX_INTRA_SPANS];
+    i32 nl = 0;
+    i32 nr = 0;
+    note_diff_compute_intraline(STR("return compute_sum(xs, 3);"),
+                                STR("return (int)compute_sum(xs, 4);"), 0,
+                                ls, NOTE_DIFF_MAX_INTRA_SPANS, &nl,
+                                rs, NOTE_DIFF_MAX_INTRA_SPANS, &nr);
+    CHECK(nl >= 1 && nr >= 2);
+
+    /* 3. Hunk apply Left -> Right (undoable!) + ignore_ws + DIFF_CLOSE */
+    out = sb_from_buf(rbuf, 65536);
+    CHECK(note_agent_exec_batch(app, STR("DIFF_APPLY 1 ltr; GET_DIFF_VIEW; DIFF_CLOSE; GET_DIFF_VIEW; END"), &out, &quit, 21.0));
+    Str r2 = str_make(out.buf, out.len);
+    CHECK(str_find_nocase_from(r2, STR("OK DIFF_APPLY hunk=1 dir=ltr hunks=1"), 0) >= 0);
+    CHECK(str_find_nocase_from(r2, STR("OK DIFF_CLOSE"), 0) >= 0);
+    CHECK(str_find_nocase_from(r2, STR("active=0"), 0) >= 0);
+    CHECK(note_doc_undo(&app->tabs[1].doc));
+
+    /* 4. Ignore whitespace check */
+    out = sb_from_buf(rbuf, 65536);
+    CHECK(note_agent_exec_batch(app, STR(
+        "WITH_TAB 0 SET_TEXT \"  int   x = 1;\\n\";"
+        "WITH_TAB 1 SET_TEXT \"int x = 1;\\n\";"
+        "DIFF_TABS 0 1;"
+        "DIFF_SET ignore_ws=1;"
+        "HELP DIFF_TABS;"
+        "END"
+    ), &out, &quit, 22.0));
+    Str r3 = str_make(out.buf, out.len);
+    CHECK(str_find_nocase_from(r3, STR("OK DIFF_TABS hunks=1"), 0) >= 0);
+    CHECK(str_find_nocase_from(r3, STR("OK DIFF_SET unified=1 ignore_ws=1 changes_only=1 hunks=0"), 0) >= 0);
+    CHECK(str_find_nocase_from(r3, STR("Command: DIFF_TABS"), 0) >= 0);
+
+    os_mem_free(rbuf);
+    note_app_shutdown(app);
+    os_mem_free(app);
+}
+
 static void run_perf_and_agent_tests(void) {
     test_simd_doc_and_chunked_undo();
     test_multiline_syn_state_ex();
     test_agent_ckpts_with_tab_and_ergonomics();
+    test_diff_engine_and_agent();
 }

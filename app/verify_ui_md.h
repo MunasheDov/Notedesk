@@ -678,6 +678,38 @@ static i32 vui_scen_wysiwyg_and_csv_highlights(VuiSession *s, const char *name) 
     return viols;
 }
 
+static i32 vui_scen_diff_split_unified_and_compare(VuiSession *s, const char *name) {
+    i32 viols = 0;
+    NoteApp *app = s->app;
+    if (app->tab_count < 2) (void)note_app_new_scratch_tab(app, 0);
+    app->tabs[0].lang = SYN_LANG_C;
+    app->tabs[1].lang = SYN_LANG_C;
+    doc_set_text_mem(&app->tabs[0].doc, STR(
+        "#include <stdio.h>\nint sum(int n) {\n    int s = 0;\n    return s;\n}\n"
+        "a\nb\nc\nd\ne\nf\ng\nh\ni\nj\nint old_end(void) { return 1; }\n"));
+    doc_set_text_mem(&app->tabs[1].doc, STR(
+        "#include <stdio.h>\n#include <stdint.h>\nint64_t sum(int count) {\n    int64_t s = 0;\n    return s;\n}\n"
+        "a\nb\nc\nd\ne\nf\ng\nh\ni\nj\nint new_end(void) { return 2; }\n"));
+    (void)note_diff_open_tabs(app, 0, 1);
+    viols += vui_step_frame(s, name);
+
+    /* Switch to Unified + Changes Only with collapsed fold bar */
+    note_diff_set_opts(app, 1, 0, 1);
+    viols += vui_step_frame(s, name);
+
+    /* Open Compare source picker modal on top of Diff view */
+    note_app_toggle_popover(app, POP_COMPARE);
+    viols += vui_step_frame(s, name);
+    note_app_close_popover(app, 1);
+
+    /* Back to Split mode and exit cleanly */
+    note_diff_set_opts(app, 0, 1, 0);
+    (void)note_diff_step_hunk(app, 1);
+    viols += vui_step_frame(s, name);
+    note_diff_close(app);
+    return viols;
+}
+
 static i32 vui_scen_md_wrap_click_hscroll_and_overlays(VuiSession *s, const char *name) {
     i32 orig_w = s->w;
     i32 orig_h = s->h;
@@ -841,6 +873,10 @@ static i32 vui_scen_md_wrap_click_hscroll_and_overlays(VuiSession *s, const char
                                 vui_scen_odin_and_toml_views);
         viols += vui_run_md_sub(s, "wysiwyg_and_csv_highlights", 1280, 720, 1.0f,
                                 vui_scen_wysiwyg_and_csv_highlights);
+        viols += vui_run_md_sub(s, "diff_split_unified_and_compare", 1280, 720, 1.0f,
+                                vui_scen_diff_split_unified_and_compare);
+        viols += vui_run_md_sub(s, "diff_split_unified_narrow", 800, 600, 1.0f,
+                                vui_scen_diff_split_unified_and_compare);
         vui_ensure_fb(s, orig_w, orig_h);
     }
     return viols;

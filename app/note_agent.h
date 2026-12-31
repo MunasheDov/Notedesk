@@ -837,6 +837,7 @@ static i32 agent_cmd_app(AgentCtx *c, NoteTab *tab, b32 *out_quit) {
 #include "app/note_agent_ext.h"
 #include "app/note_agent_adv.h"
 #include "app/note_agent_ckpt.h"
+#include "app/note_agent_diff.h"
 
 /* ---- Public Entry Points (Batch Executor & Headless Stdio Loop) ---- */
 
@@ -879,6 +880,7 @@ static b32 note_agent_exec_batch_ex(NoteApp *app, Str batch, StrBuf *out, b32 *o
             if (res == NOTE_AGENT_UNHANDLED) res = agent_cmd_ext(&ctx, tab);
             if (res == NOTE_AGENT_UNHANDLED) res = agent_cmd_adv(&ctx, tab);
             if (res == NOTE_AGENT_UNHANDLED) res = agent_cmd_ckpt(&ctx, tab);
+            if (res == NOTE_AGENT_UNHANDLED) res = agent_cmd_diff_mode(&ctx, tab);
             if (res == NOTE_AGENT_UNHANDLED) {
                 sb_fmt(out, "ERR %.*s unknown command\n", (i32)argv[0].len, argv[0].cdata);
                 res = 0;

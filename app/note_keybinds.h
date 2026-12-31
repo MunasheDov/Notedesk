@@ -129,6 +129,15 @@ static const NoteCmdNameEntry kNoteCmdNames[] = {
     { CMD_OVERLAY_NEXT,            "overlay_next" },
     { CMD_OVERLAY_PREV,            "overlay_prev" },
     { CMD_OVERLAY_CLEAR,           "overlay_clear" },
+
+    /* Compare / Diff */
+    { CMD_DIFF_COMPARE,            "diff_compare" },
+    { CMD_DIFF_WITH_SAVED,         "diff_with_saved" },
+    { CMD_DIFF_WITH_CLIPBOARD,     "diff_with_clipboard" },
+    { CMD_DIFF_NEXT_HUNK,          "diff_next_hunk" },
+    { CMD_DIFF_PREV_HUNK,          "diff_prev_hunk" },
+    { CMD_DIFF_TOGGLE_UNIFIED,     "diff_toggle_unified" },
+    { CMD_DIFF_CLOSE,              "diff_close" },
 };
 
 static const NoteKeyNameEntry kNoteKeyNames[] = {
@@ -149,6 +158,7 @@ static const NoteKeyNameEntry kNoteKeyNames[] = {
     { OS_KEY_F2,        "F2" },
     { OS_KEY_F3,        "F3" },
     { OS_KEY_F5,        "F5" },
+    { OS_KEY_F7,        "F7" },
     { OS_KEY_F11,       "F11" },
     { OS_KEY_PLUS,      "+" },
     { OS_KEY_MINUS,     "-" },

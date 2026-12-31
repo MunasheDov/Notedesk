@@ -46,6 +46,7 @@ static const char *agent_popover_name(NotePopoverKind pk) {
         case POP_INDENT:        return "indent";
         case POP_HELP:          return "help";
         case POP_PALETTE:       return "palette";
+        case POP_COMPARE:       return "compare";
         default:                return "unknown";
     }
 }
@@ -335,7 +336,7 @@ static i32 agent_tab_opt_start(Str cmd) {
     if (agent_is(cmd, "SPAN")) return NOTE_AGENT_ARG_FIVE;
     if (agent_is(cmd, "PUT_BYTES") || agent_is(cmd, "SPAN_BYTES")) return NOTE_AGENT_ARG_FOUR;
     if (agent_is(cmd, "PUT_LINE") || agent_is(cmd, "REPLACE") || agent_is(cmd, "REPLACE_ALL") ||
-        agent_is(cmd, "SET") || agent_is(cmd, "PUT_SETTING")) return NOTE_AGENT_ARG_THREE;
+        agent_is(cmd, "SET") || agent_is(cmd, "PUT_SETTING") || agent_is(cmd, "DIFF_OPEN")) return NOTE_AGENT_ARG_THREE;
     if (agent_is(cmd, "PUT_TEXT") || agent_is(cmd, "SET_TEXT") || agent_is(cmd, "INSERT") ||
         agent_is(cmd, "APPEND") || agent_is(cmd, "INPUT_TEXT") || agent_is(cmd, "PUT_SELECTION") ||
         agent_is(cmd, "FIND") || agent_is(cmd, "FIND_ALL") || agent_is(cmd, "OVERLAY_MARK_ALL") ||
@@ -701,6 +702,7 @@ static inline Str note_agent_usage_text(void) {
         "  --agent-ipc[=<endpoint>]   Force-enable or override live IPC endpoint (enabled by default;\n"
         "                             toggle in Settings or config.ini agent_ipc = 0|1)\n"
         "  --no-agent-ipc             Disable the live IPC agent server for this session\n"
+        "  --diff <fileA> <fileB>     Launch directly in side-by-side Diff / Compare mode\n"
         "  --bench-startup[=<path>]   Measure TTU startup timings and exit\n"
         "  --prof=<path>              Write Spall profiling trace\n"
         "\n"
@@ -737,6 +739,11 @@ static inline Str note_agent_usage_text(void) {
         "  PATCH_BEGIN | SPAN <line> <col0> <col1> <payload> | SPAN_BYTES <o0> <o1> <payload> | PATCH_END\n"
         "  FIND <q> [case=0|1] [prev=0|1] | REPLACE <q> <r> [case=0|1] | REPLACE_ALL <q> <r> [case=0|1]\n"
         "  TOGGLE_CHECKBOX [line_1based] | EMBED_IMAGE <path>\n"
+        "\n"
+        "COMPARE / DIFF MODE:\n"
+        "  DIFF_TABS <tabA> <tabB> | DIFF_OPEN <pathA> <pathB> | DIFF_SAVED | DIFF_CLIPBOARD\n"
+        "  DIFF_NEXT | DIFF_PREV | DIFF_SET [unified=0|1] [ignore_ws=0|1] [changes_only=0|1]\n"
+        "  DIFF_APPLY <hunk_idx> <ltr|rtl> | DIFF_CLOSE | GET_DIFF_VIEW\n"
         "\n"
         "SAVEPOINTS / CHECKPOINTS:\n"
         "  CHECKPOINT [tab|app] [name] | CHECKPOINT_APP [name] | RESTORE [name|id]\n"

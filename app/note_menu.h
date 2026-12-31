@@ -229,6 +229,11 @@ static i32 note_menu_build_view(const NoteApp *app, const NoteTab *tab, NoteMenu
                    app->distraction_free, 1, NMENU_ACT_NONE, 0);
     note_menu_push(items, &n, "Command Palette\xE2\x80\xA6", CMD_OPEN_PALETTE, 'P', 0, 0, 1,
                    NMENU_ACT_NONE, 0);
+    if (note_diff_is_active(app)) {
+        note_menu_push_sep(items, &n);
+        note_menu_push(items, &n, "Exit Diff Mode", CMD_DIFF_CLOSE, 'D', 0, 0, 1,
+                       NMENU_ACT_NONE, 0);
+    }
     return n;
 }
 
@@ -263,6 +268,14 @@ static i32 note_menu_build_tools(const NoteTab *tab, NoteMenuItem *items) {
                    has_tab && eol == NOTE_EOL_CRLF, has_tab, NMENU_ACT_NONE, 0);
     note_menu_push(items, &n, "Line Endings \xE2\x86\x92 CR (\\r)", CMD_EOL_CR, 'E', 1,
                    has_tab && eol == NOTE_EOL_CR, has_tab, NMENU_ACT_NONE, 0);
+    note_menu_push_sep(items, &n);
+    b32 can_saved = (tab && tab->path[0] && !tab->is_scratch) ? 1 : 0;
+    note_menu_push(items, &n, "Compare Files\xE2\x80\xA6", CMD_DIFF_COMPARE, 'F', 0, 0, 1,
+                   NMENU_ACT_NONE, 0);
+    note_menu_push(items, &n, "Compare with Saved", CMD_DIFF_WITH_SAVED, 'V', 0, 0, can_saved,
+                   NMENU_ACT_NONE, 0);
+    note_menu_push(items, &n, "Compare with Clipboard", CMD_DIFF_WITH_CLIPBOARD, 'B', 0, 0,
+                   has_tab, NMENU_ACT_NONE, 0);
     return n;
 }
 

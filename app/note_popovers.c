@@ -171,6 +171,7 @@ static Rect note_pop_anchor_above(Rect btn, i32 pw, i32 ph, i32 win_w, i32 win_h
 }
 
 #include "app/note_pop_hdr.h"
+#include "app/note_compare_pop.h"
 #include "app/note_settings_pop.h"
 #include "app/note_updater_pop.h"
 #include "app/note_palette.h"
@@ -235,7 +236,7 @@ void note_app_toggle_popover(NoteApp *app, NotePopoverKind kind) {
     } else if (kind == POP_RECENT) {
         note_app_prune_missing_recent(app);
         mem_zero(&app->recent_pop_scroll, sizeof(app->recent_pop_scroll));
-    } else if (kind == POP_LANG) {
+    } else if (kind == POP_LANG || kind == POP_COMPARE) {
         mem_zero(&app->lang_pop_scroll, sizeof(app->lang_pop_scroll));
     } else if (kind == POP_UPDATER) {
         mem_zero(&app->updater_pop_scroll, sizeof(app->updater_pop_scroll));
@@ -737,6 +738,9 @@ b32 note_handle_popover_keys_inner(NoteApp *app, const OS_Input *inp, f64 now_se
 #undef note_handle_popover_keys
 
 b32 note_handle_popover_keys(NoteApp *app, const OS_Input *inp, f64 now_sec, b32 *out_redraw) {
+    if (app && app->popover == POP_COMPARE) {
+        return note_compare_handle_keys(app, inp, now_sec, out_redraw);
+    }
     if (app && app->popover == POP_KEYBINDS) {
         return note_keybinds_handle_keys(app, inp, now_sec, out_redraw);
     }
@@ -833,6 +837,8 @@ static Rect note_calc_popover_rect(const NoteApp *app, const ChromeAnchors *ca,
             return note_palette_calc_rect(app, ca, win_w, win_h, z);
         case POP_KEYBINDS:
             return note_keybinds_calc_rect(win_w, win_h, z);
+        case POP_COMPARE:
+            return note_compare_calc_rect(app, win_w, win_h, z);
         default:
             return rect_make(0, 0, 0, 0);
     }
@@ -882,7 +888,7 @@ void note_draw_popovers(NoteUi *ui, ChromeAnchors *ca) {
     UI_VERIFY_LAYER(c, UI_LAYER_POPOVER);
     b32 is_modal = (app->popover == POP_CONFIRM_CLOSE || app->popover == POP_HELP ||
                     app->popover == POP_CHANGELOG || app->popover == POP_PALETTE ||
-                    app->popover == POP_KEYBINDS);
+                    app->popover == POP_KEYBINDS || app->popover == POP_COMPARE);
     Rect surf_r = is_modal ? bounds : pop_rect;
     note_surface_begin(c, NOTE_WT_POPOVER, STR("popover"), surf_r, UI_WF_NONE);
     if (is_modal) {
@@ -919,6 +925,7 @@ void note_draw_popovers(NoteUi *ui, ChromeAnchors *ca) {
     else if (app->popover == POP_CHANGELOG) note_draw_changelog_popover(ui, &puf, pop_rect);
     else if (app->popover == POP_PALETTE) note_draw_palette_popover(ui, &puf, pop_rect, pop_allow_click);
     else if (app->popover == POP_KEYBINDS) note_draw_keybinds_popover(ui, &puf, ca, pop_rect, pop_allow_click);
+    else if (app->popover == POP_COMPARE) note_draw_compare_popover(ui, &puf, pop_rect, pop_allow_click);
     note_surface_end(c);
     note_pop_fast_paint_capture(app, inp, c, pop_rect, ca->hit_tooltip);
 
