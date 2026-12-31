@@ -1,10 +1,4 @@
-/*
- * NoteDesk Headless Widget-Tree & G-Buffer UI Verifier CLI (Pure C11, Zero X11).
- * Uses bundled FreeType2 fonts + base/base_ui_verify.h + app/note_script.h to enforce
- * widget unification, overlap/occlusion invariants, viewport/text bounds, UTF-8 validity,
- * overdraw budgets, and real-input `.ndscript` regression scripts in parallel across cores.
- */
-
+/* NoteDesk Headless Widget-Tree & G-Buffer UI Verifier CLI (Pure C11, Zero X11). */
 #define _POSIX_C_SOURCE 200809L
 #define BASE_UI_VERIFY 1
 #define BASE_UI_VERIFY_IMPLEMENTATION
@@ -553,6 +547,7 @@ static const VuiScenSpec kAllScenarios[] = {
     { "diff_split_unified_and_compare",       1280, 720,  1.0f },
     { "dirty_close_recent_and_author_ovl",    1280, 720,  1.0f },
     { "multisheet_split_and_json",            1280, 720,  1.0f },
+    { "w10_w13_surfaces",                     1280, 720,  1.0f },
 };
 
 static const VuiScenSpec kExtraRuns[] = {

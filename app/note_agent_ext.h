@@ -24,6 +24,10 @@ static const char *agent_focus_name(NoteFocusKind fk) {
         [FOCUS_EDITOR] = "editor", [FOCUS_FIND] = "find", [FOCUS_REPLACE] = "replace",
         [FOCUS_GOTO] = "goto", [FOCUS_FONT_SEARCH] = "font_search",
         [FOCUS_UPDATER_URL] = "updater_url", [FOCUS_PALETTE] = "palette",
+        [FOCUS_KEYBIND_SEARCH] = "keybind_search", [FOCUS_UPDATER_FALLBACK] = "updater_fallback",
+        [FOCUS_SEARCH_PANEL] = "search_panel", [FOCUS_LINK_LABEL] = "link_label",
+        [FOCUS_LINK_URL] = "link_url", [FOCUS_COMMENT] = "comment",
+        [FOCUS_ADDRESS] = "address",
     };
     return (fk < (NoteFocusKind)countof(kNames) && kNames[fk]) ? kNames[fk] : "unknown";
 }
@@ -34,8 +38,13 @@ static const char *agent_popover_name(NotePopoverKind pk) {
         [POP_RECENT] = "recent", [POP_LANG] = "lang", [POP_EOL] = "eol",
         [POP_UPDATER] = "updater", [POP_CONFIRM_CLOSE] = "confirm_close",
         [POP_CONTEXT] = "context", [POP_INDENT] = "indent", [POP_HELP] = "help",
-        [POP_PALETTE] = "palette", [POP_COMPARE] = "compare",
-        [POP_PLUGINS] = "plugins",
+        [POP_PALETTE] = "palette", [POP_KEYBINDS] = "keybinds",
+        [POP_MENU_FILE] = "menu_file", [POP_MENU_EDIT] = "menu_edit",
+        [POP_MENU_VIEW] = "menu_view", [POP_MENU_HELP] = "menu_help",
+        [POP_CHANGELOG] = "changelog", [POP_COMPARE] = "compare",
+        [POP_LINK] = "link", [POP_COMMENT] = "comment", [POP_HISTORY] = "history",
+        [POP_PLUGINS] = "plugins", [POP_THEME_STUDIO] = "theme_studio",
+        [POP_MODE] = "mode",
     };
     return (pk < (NotePopoverKind)countof(kNames) && kNames[pk]) ? kNames[pk] : "unknown";
 }
@@ -90,9 +99,10 @@ static void agent_build_widget_tree(const NoteApp *app, const NoteTab *tab, StrB
     i32 ww = (app->last_win_w > 0) ? app->last_win_w : app->saved_win.w;
     i32 wh = (app->last_win_h > 0) ? app->last_win_h : app->saved_win.h;
 
+    const char *pop_name = note_kbd_assign_is_open(app) ? "kbd_assign" : agent_popover_name(app->popover);
     sb_fmt(tb, "WINDOW w=%d h=%d dpi=%.2f zoom=%.2f focus=%s popover=%s distraction_free=%d\n",
            ww, wh, (f64)app->dpi_scale, (f64)app->zoom,
-           agent_focus_name(app->focus), agent_popover_name(app->popover),
+           agent_focus_name(app->focus), pop_name,
            app->distraction_free ? 1 : 0);
 
     sb_fmt(tb, "  TAB_BAR rect=(0,0,%d,%d) count=%d active=%d\n",
@@ -114,6 +124,14 @@ static void agent_build_widget_tree(const NoteApp *app, const NoteTab *tab, StrB
     agent_tree_rect(tb, "    ", "settings_btn", ca->settings_btn);
     agent_tree_rect(tb, "    ", "tools_btn", ca->tools_btn);
     agent_tree_rect(tb, "    ", "recent_btn", ca->recent_btn);
+    agent_tree_rect(tb, "    ", "menu_file_btn", ca->menu_file_btn);
+    agent_tree_rect(tb, "    ", "menu_edit_btn", ca->menu_edit_btn);
+    agent_tree_rect(tb, "    ", "menu_view_btn", ca->menu_view_btn);
+    agent_tree_rect(tb, "    ", "menu_help_btn", ca->menu_help_btn);
+    agent_tree_rect(tb, "    ", "nav_back_btn", app->nav_back_btn);
+    agent_tree_rect(tb, "    ", "nav_fwd_btn", app->nav_fwd_btn);
+    agent_tree_rect(tb, "    ", "addr_bar", app->addr_bar_rect);
+    agent_tree_rect(tb, "    ", "mode_pill_btn", app->mode_pill_btn);
 
     if (app->find_open || app->replace_open || app->goto_open || ca->find_h > 0) {
         const char *mode = app->goto_open ? "goto" : (app->replace_open ? "find_replace" : "find");

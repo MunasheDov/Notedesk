@@ -833,6 +833,7 @@ static void note_menu_draw(NoteUi *ui, UiFrame *puf, Rect pop_rect, b32 pop_allo
     if (rclick_cmd != CMD_NONE) {
         scratch_end(sc);
         note_kbd_assign_open(app, rclick_cmd, inp->mouse_x, inp->mouse_y);
+        app->immediate_redraw = 1;
         *ui->f.needs_redraw = 1;
         return;
     }
@@ -962,6 +963,14 @@ b32 note_menu_handle_key(NoteApp *app, OS_Key k, u32 mods, f64 now_sec, b32 *out
 }
 
 b32 note_menu_process_key(NoteApp *app, OS_Key k, u32 mods, f64 now_sec, b32 *out_redraw) {
+    if (note_kbd_assign_is_open(app)) {
+        OS_Input *kinp = arena_push(&app->frame, OS_Input, 1);
+        if (!kinp) return 0;
+        kinp->keys[0].key = k;
+        kinp->keys[0].mods = mods;
+        kinp->key_count = 1;
+        return note_kbd_assign_handle_key(app, kinp, out_redraw);
+    }
     if (note_menu_try_hotkey(app, k, mods, out_redraw)) return 1;
     if (note_is_menu_popover(app->popover)) {
         return note_menu_handle_key(app, k, mods, now_sec, out_redraw);

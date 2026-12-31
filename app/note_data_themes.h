@@ -675,8 +675,22 @@ void note_data_layer_free(NoteApp *app) {
     }
 }
 
+static b32 note_data_themes_reload_now(NoteApp *app) {
+    if (!app || !app->config_dir[0]) return 0;
+    NoteDataLayer *dl = note_data_ensure_layer(app);
+    if (!dl) return 0;
+    dl->themes_sig = 0;
+    b32 th_chg = note_data_themes_reload(app, dl, 1);
+    app->fast_paint.valid = 0;
+    app->pop_fast_paint.valid = 0;
+    app->frame_theme_synced = 0;
+    return th_chg;
+}
+
 b32 note_data_layer_poll_reload(NoteApp *app, f64 now_sec) {
-    if (!app || app->no_config) return 0;
+    if (!app) return 0;
+    if (now_sec < 0.0) return note_data_themes_reload_now(app);
+    if (app->no_config) return 0;
     NoteDataLayer *dl = note_data_ensure_layer(app);
     if (!dl) return 0;
     b32 th_chg = note_data_themes_reload(app, dl, 0);

@@ -206,8 +206,13 @@ static i32 agent_cmd_input(AgentCtx *c, NoteTab *tab) {
             !agent_parse_enum(c->argv[NOTE_AGENT_ARG_THREE], kBtns, countof(kBtns), 0, &btn)) {
             return agent_err(c->out, "INPUT_CLICK", "invalid button");
         }
+        u32 mods = 0;
+        if (c->argc >= NOTE_AGENT_ARG_FIVE && !agent_parse_mods(c->argv[NOTE_AGENT_ARG_FOUR], &mods)) {
+            return agent_err(c->out, "INPUT_CLICK", "invalid modifiers");
+        }
         agent_synth_set_mouse(app, (i32)xy[0], (i32)xy[1]);
         app->synth_inp.focused = 1;
+        app->synth_inp.mods |= mods;
         app->synth_inp.btn_pressed[btn] = 1;
         app->synth_inp.btn_down[btn] = 1;
         app->synth_click_release_pending = 1;
@@ -215,7 +220,11 @@ static i32 agent_cmd_input(AgentCtx *c, NoteTab *tab) {
         app->synth_click_x = (i32)xy[0];
         app->synth_click_y = (i32)xy[1];
         app->fast_paint.valid = 0;
-        sb_fmt(c->out, "OK INPUT_CLICK x=%d y=%d btn=%s\n", (i32)xy[0], (i32)xy[1], kBtnNames[btn]);
+        if (mods != 0) {
+            sb_fmt(c->out, "OK INPUT_CLICK x=%d y=%d btn=%s mods=%u\n", (i32)xy[0], (i32)xy[1], kBtnNames[btn], mods);
+        } else {
+            sb_fmt(c->out, "OK INPUT_CLICK x=%d y=%d btn=%s\n", (i32)xy[0], (i32)xy[1], kBtnNames[btn]);
+        }
         return 1;
     }
     if (agent_is(cmd, "INPUT_MOVE")) {

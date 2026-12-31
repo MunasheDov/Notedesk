@@ -320,8 +320,10 @@ static b32 nsql_exec_query_plugin(NoteApp *app, NoteSqliteState *sv, Str sql, b3
     return ok;
 }
 static void nsql_fmt_timing(NoteSqliteState *sv, b32 show_changes) {
-    cstr_fmt(sv->info_msg, NSQL_INFO_CAP, show_changes ? "%lld.%02lld ms \xC2\xB7 %lld changes" : "%lld.%02lld ms \xC2\xB7 %lld rows",
-             sv->elapsed_ms_x100 / NSQL_MS_DIV, sv->elapsed_ms_x100 % NSQL_MS_DIV, show_changes ? sv->last_changes : sv->res.row_count);
+    i64 n = show_changes ? sv->last_changes : sv->res.row_count;
+    const char *unit = show_changes ? ((n == 1) ? "change" : "changes") : ((n == 1) ? "row" : "rows");
+    cstr_fmt(sv->info_msg, NSQL_INFO_CAP, "%lld.%02lld ms \xC2\xB7 %lld %s",
+             sv->elapsed_ms_x100 / NSQL_MS_DIV, sv->elapsed_ms_x100 % NSQL_MS_DIV, n, unit);
 }
 static b32 nsql_load_table(NoteApp *app, NoteSqliteState *sv) {
     if (!sv) return 0;
@@ -380,7 +382,7 @@ static b32 nsql_load_table(NoteApp *app, NoteSqliteState *sv) {
             sv->res.col_count = i32_clamp(0, sv->res.col_count, WGRID_MAX_COLS);
             sv->has_hidden_rowid = (sv->res.rowids != 0) ? 1 : 0;
             sv->err_msg[0] = 0;
-            cstr_fmt(sv->info_msg, NSQL_INFO_CAP, "%lld rows (B-tree RO)", sv->res.row_count);
+            cstr_fmt(sv->info_msg, NSQL_INFO_CAP, "%lld %s (B-tree RO)", sv->res.row_count, (sv->res.row_count == 1) ? "row" : "rows");
             return 1;
         }
         break;
@@ -659,7 +661,7 @@ static b32 codec_sqlite_import(NoteCodecImportCtx *ctx) {
     for (i32 i = 0; i < sv->bt_db.obj_count && sb.len + SQLBT_NAME_CAP < sb.cap; ++i) {
         const SqlBtObject *o = &sv->bt_db.objs[i];
         sb_fmt(&sb, "-- [%s] %s", o->type, o->name);
-        if (cstr_eq(o->type, "table") && o->est_rows >= 0) sb_fmt(&sb, " (~%lld rows)", o->est_rows);
+        if (cstr_eq(o->type, "table") && o->est_rows >= 0) sb_fmt(&sb, " (~%lld %s)", o->est_rows, (o->est_rows == 1) ? "row" : "rows");
         sb_fmt(&sb, "\n%s%s", o->ddl, o->ddl[0] ? ";\n\n" : "\n");
     }
     doc_set_text_mem(ctx->doc, str_make(sb.buf, sb.len));
@@ -725,7 +727,7 @@ static void nsql_draw_top_bar(NoteUi *ui, NoteTab *tab, NoteSqliteState *sv, Rec
     Rect rem = bar_r, row = nsql_cut_hdr_row(c, ui->th, &rem, bar_r.h, m.pad);
     if (wide && nsql_bar_btn(ui, &row, m.gap, m.f11, sv->show_sidebar ? STR("Schema") : STR(">>"), 1, sv->show_sidebar, 0)) sv->show_sidebar = !sv->show_sidebar;
     b32 live_rw = (sv->live_plugin && !sv->is_readonly) ? 1 : 0;
-    Str mode_s = live_rw ? STR("[Live]") : STR("[Read-Only]");
+    Str mode_s = live_rw ? STR("[Safe Mode]") : STR("[Read-Only]");
     i32 mode_w = os_text_width(OS_FONT_BOLD, m.f11, mode_s) + m.pad;
     if (row.w > mode_w + NSQL_FILTER_MIN_W) nsql_draw_ell_text(c, rect_cut_left(&row, mode_w), 0, OS_FONT_BOLD, m.f11, mode_s, live_rw ? ui->th->success_fg : ui->th->muted_text);
     Str tbl_s = str_from_cstr(sv->is_custom_query ? "Query" : ((sv->sel_obj >= 0 && sv->sel_obj < sv->obj_count) ? sv->objs[sv->sel_obj].name : "No table"));

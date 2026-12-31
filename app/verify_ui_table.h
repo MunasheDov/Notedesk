@@ -671,3 +671,215 @@ static i32 vui_scen_multisheet_split_and_json(VuiSession *s, const char *name) {
     viols += vui_check_json_tree(s, name);
     return viols;
 }
+
+static b32 vui_write_minimal_sqlite_db(const char *path) {
+    ArenaTemp sc = scratch_begin(0, 0);
+    enum { VUI_SQL_PG = 1024, VUI_SQL_TOT = 2048 };
+    u8 *buf = arena_push(sc.arena, u8, VUI_SQL_TOT);
+    mem_copy(buf, "SQLite format 3", 16u);
+    buf[16] = 0x04u;
+    buf[18] = 1u;
+    buf[19] = 1u;
+    buf[21] = 64u;
+    buf[22] = 32u;
+    buf[23] = 32u;
+    buf[27] = 1u;
+    buf[31] = 2u;
+    buf[59] = 1u;
+
+    /* Page 1: sqlite_master with 1 table: notes(id INTEGER PRIMARY KEY, title TEXT, score REAL) */
+    static const char kSchema[] = "CREATE TABLE notes(id INTEGER PRIMARY KEY, title TEXT, score REAL)";
+    const isize slen = (isize)sizeof(kSchema) - 1;
+    const isize clen = 2 + 7 + 5 + 5 + 5 + 1 + slen;
+    const i32 moff = VUI_SQL_PG - (i32)clen;
+    buf[100] = 0x0Du;
+    buf[104] = 1u;
+    buf[105] = (u8)(moff >> 8);
+    buf[106] = (u8)(moff & 0xFF);
+    buf[108] = (u8)(moff >> 8);
+    buf[109] = (u8)(moff & 0xFF);
+    u8 *c0 = buf + moff;
+    c0[0] = (u8)(clen - 2);
+    c0[1] = 1u;
+    c0[2] = 7u;
+    c0[3] = 23u;
+    c0[4] = 23u;
+    c0[5] = 23u;
+    c0[6] = 1u;
+    c0[7] = 0x81u;
+    c0[8] = 0x11u;
+    mem_copy(c0 + 9, "table", 5u);
+    mem_copy(c0 + 14, "notes", 5u);
+    mem_copy(c0 + 19, "notes", 5u);
+    c0[24] = 2u;
+    mem_copy(c0 + 25, kSchema, (usize)slen);
+
+    /* Page 2: notes leaf with 2 rows */
+    u8 *pg2 = buf + VUI_SQL_PG;
+    static const u8 kRecA[] = {
+        17u, 1u, 4u, 0u, 23u, 7u,
+        'F', 'i', 'r', 's', 't',
+        0x40u, 0x24u, 0x00u, 0x00u, 0x00u, 0x00u, 0x00u, 0x00u,
+    };
+    static const u8 kRecB[] = {
+        18u, 2u, 4u, 0u, 25u, 7u,
+        'S', 'e', 'c', 'o', 'n', 'd',
+        0x40u, 0x39u, 0x00u, 0x00u, 0x00u, 0x00u, 0x00u, 0x00u,
+    };
+    const i32 o1 = VUI_SQL_PG - (i32)sizeof(kRecA);
+    const i32 o2 = o1 - (i32)sizeof(kRecB);
+    pg2[0] = 0x0Du;
+    pg2[4] = 2u;
+    pg2[5] = (u8)(o2 >> 8);
+    pg2[6] = (u8)(o2 & 0xFF);
+    pg2[8] = (u8)(o1 >> 8);
+    pg2[9] = (u8)(o1 & 0xFF);
+    pg2[10] = (u8)(o2 >> 8);
+    pg2[11] = (u8)(o2 & 0xFF);
+    mem_copy(pg2 + o1, kRecA, sizeof(kRecA));
+    mem_copy(pg2 + o2, kRecB, sizeof(kRecB));
+
+    b32 ok = os_fs_write_file_atomic(path, buf, VUI_SQL_TOT);
+    scratch_end(sc);
+    return ok;
+}
+
+static i32 vui_scen_w10_w13_surfaces(VuiSession *s, const char *name) {
+    i32 viols = 0;
+    NoteApp *app = s->app;
+    viols += vui_step_frame(s, name);
+
+    /* 1. POP_THEME_STUDIO: Dark & Light themes + token drawer + swatch click + close */
+    app->theme_id = THEME_DARK;
+    note_app_toggle_popover(app, POP_THEME_STUDIO);
+    viols += vui_step_frame(s, name);
+    if (app->popover != POP_THEME_STUDIO) viols++;
+    viols += vui_click_widget(s, name, STR("All Tokens (36)"));
+    viols += vui_click_widget(s, name, STR("Gutter Background"));
+    viols += vui_click_widget(s, name, STR("Light"));
+    app->theme_id = THEME_LIGHT;
+    viols += vui_step_frame(s, name);
+    app->theme_id = THEME_DARK;
+    vui_send_key(s, OS_KEY_ESCAPE, 0);
+    viols += vui_step_frame(s, name);
+    if (app->popover != POP_NONE) viols++;
+
+    /* 2. POP_PLUGINS: roster + diagnostics panel under Dark & Light */
+    note_plugins_record_error(app, STR("demo_wasm"), STR("wasm"), STR("call"), 5, STR("out of fuel"));
+    note_app_toggle_popover(app, POP_PLUGINS);
+    viols += vui_step_frame(s, name);
+    if (app->popover != POP_PLUGINS || !ui_verify_find_widget(s->verify, STR("Rescan"), 0, 0, 0)) viols++;
+    app->theme_id = THEME_LIGHT;
+    viols += vui_step_frame(s, name);
+    app->theme_id = THEME_DARK;
+    vui_send_key(s, OS_KEY_ESCAPE, 0);
+    viols += vui_step_frame(s, name);
+    note_plugins_clear_errors(app);
+    if (app->popover != POP_NONE) viols++;
+
+    /* 3. POP_MODE: progressive mode switcher */
+    note_app_toggle_popover(app, POP_MODE);
+    viols += vui_step_frame(s, name);
+    if (app->popover != POP_MODE) viols++;
+    vui_send_key(s, OS_KEY_DOWN, 0);
+    viols += vui_step_frame(s, name);
+    vui_send_key(s, OS_KEY_ESCAPE, 0);
+    viols += vui_step_frame(s, name);
+    if (app->popover != POP_NONE) viols++;
+
+    /* 4. help://index virtual Markdown WYSIWYG + Back/Forward nav + Address Bar */
+    if (!note_help_open_uri(app, STR("help://index"), 1)) viols++;
+    viols += vui_step_frame(s, name);
+    NoteTab *ht = note_app_active_tab(app);
+    if (!ht || !ht->is_virtual_doc || !ht->md_wysiwyg || app->addr_bar_rect.w <= 0 ||
+        app->nav_back_btn.w <= 0 || app->nav_fwd_btn.w <= 0) {
+        vui_printf(1, "ASSERT_FAIL %s help://index or nav/addr chrome missing\n", name);
+        viols++;
+    }
+    if (!note_help_open_uri(app, STR("help://shortcuts"), 0)) viols++;
+    viols += vui_step_frame(s, name);
+    if (app->nav_back_btn.w > 0) {
+        viols += vui_click(s, name, app->nav_back_btn.x + app->nav_back_btn.w / 2,
+                           app->nav_back_btn.y + app->nav_back_btn.h / 2, OS_MBTN_LEFT);
+    }
+    ht = note_app_active_tab(app);
+    if (!ht || !cstr_eq(ht->virtual_uri, "help://index")) viols++;
+    if (app->nav_fwd_btn.w > 0) {
+        viols += vui_click(s, name, app->nav_fwd_btn.x + app->nav_fwd_btn.w / 2,
+                           app->nav_fwd_btn.y + app->nav_fwd_btn.h / 2, OS_MBTN_LEFT);
+    }
+    vui_send_key(s, OS_KEY_L, OS_MOD_CTRL);
+    viols += vui_step_frame(s, name);
+    if (app->focus != FOCUS_ADDRESS) viols++;
+    vui_send_key(s, OS_KEY_ESCAPE, 0);
+    viols += vui_step_frame(s, name);
+
+    /* 5. VIEW_HTML_WYSIWYG tab: HTML preview banner + Markdown content + toggle */
+    static const char kHtmlDoc[] =
+        "<html><body><h1>NoteDesk HTML</h1>"
+        "<p>Previewing <b>rich</b> HTML with <em>zero</em> browser engine.</p>"
+        "<table><tr><th>Feature</th><th>Status</th></tr>"
+        "<tr><td>HTML WYSIWYG</td><td>Ready</td></tr></table></body></html>";
+    NoteTab *html_tab = vui_tbl_setup_tab(app, "/tmp/notedesk_vui_demo/preview.html",
+                                          "preview.html", SYN_LANG_HTML, 0, STR(kHtmlDoc));
+    if (!html_tab) return viols + 1;
+    note_html_wysiwyg_toggle(app);
+    viols += vui_step_frame(s, name);
+    if (html_tab->view_id != VIEW_HTML_WYSIWYG ||
+        !vui_has_widget_node(s, NOTE_WT_FORMAT_BAR, STR("html_wy_bar"))) {
+        vui_printf(1, "ASSERT_FAIL %s VIEW_HTML_WYSIWYG did not render banner\n", name);
+        viols++;
+    }
+    app->theme_id = THEME_LIGHT;
+    viols += vui_step_frame(s, name);
+    app->theme_id = THEME_DARK;
+    viols += vui_click_widget(s, name, STR("Edit HTML Source"));
+    if (html_tab->view_id != VIEW_RAW) viols++;
+
+    /* 6. VIEW_SQLITE tab: real minimal SQLite 3 DB in /tmp + Schema + WGrid + DDL + SQL */
+    ArenaTemp sc = scratch_begin(0, 0);
+    char *db_path = arena_push(sc.arena, char, PATH_CAP);
+    os_fs_mkdir_p(app->config_dir);
+    cstr_fmt(db_path, PATH_CAP, "%s/w13_sample.sqlite", app->config_dir);
+    if (!vui_write_minimal_sqlite_db(db_path)) {
+        vui_printf(1, "ASSERT_FAIL %s could not write temp sqlite db\n", name);
+        scratch_end(sc);
+        return viols + 1;
+    }
+    i32 si = note_app_open_path_ex(app, db_path, 0, 0);
+    viols += vui_step_frame(s, name);
+    NoteTab *sq_tab = (si >= 0 && si < app->tab_count) ? &app->tabs[si] : 0;
+    if (!sq_tab || sq_tab->view_id != VIEW_SQLITE ||
+        !vui_has_widget_node(s, NOTE_WT_FORMAT_BAR, STR("sqlite_bar")) ||
+        !vui_has_widget_node(s, NOTE_WT_OUTLINE, STR("sqlite_schema")) ||
+        !ui_verify_find_widget(s->verify, STR("w_grid"), 0, 0, 0)) {
+        vui_printf(1, "ASSERT_FAIL %s VIEW_SQLITE did not render workbench\n", name);
+        viols++;
+    }
+    app->theme_id = THEME_LIGHT;
+    viols += vui_step_frame(s, name);
+    app->theme_id = THEME_DARK;
+    viols += vui_click_widget(s, name, STR("DDL"));
+    if (!vui_has_widget_node(s, NOTE_WT_DOCK_PANEL, STR("sqlite_ddl"))) viols++;
+    viols += vui_click_widget(s, name, STR("Data Grid"));
+    i32 sql_x = 0;
+    i32 sql_y = 0;
+    for (i32 ni = 1; ni <= s->verify->node_count; ++ni) {
+        const UiWidgetNode *nd = &s->verify->nodes[ni];
+        if (nd->type_id == UI_WT_BUTTON && cstr_eq(nd->id, "btn:SQL") && nd->rect.y < s->h / 2) {
+            sql_x = nd->rect.x + nd->rect.w / 2;
+            sql_y = nd->rect.y + nd->rect.h / 2;
+            break;
+        }
+    }
+    if (sql_x > 0) viols += vui_click(s, name, sql_x, sql_y, OS_MBTN_LEFT);
+    if (!vui_has_widget_node(s, NOTE_WT_DOCK_PANEL, STR("sqlite_sql"))) viols++;
+    app->theme_id = THEME_LIGHT;
+    viols += vui_step_frame(s, name);
+    app->theme_id = THEME_DARK;
+    if (sql_x > 0) viols += vui_click(s, name, sql_x, sql_y, OS_MBTN_LEFT);
+    note_app_close_tab(app, si, 1);
+    (void)os_fs_remove(db_path);
+    scratch_end(sc);
+    return viols;
+}

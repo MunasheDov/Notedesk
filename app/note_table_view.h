@@ -491,6 +491,10 @@ static b32 ntbl_col_bar_btn(NoteUi *ui, Rect *row, i32 gap, i32 f11, Str lbl, St
     if (active && r.w > 2) draw_rect_fill(ui->f.c, rect_get_bottom(r, NTBL_STRIPE_H), ui->th->accent_bg);
     if (res.hovered && tip.len > 0) chrome_set_tooltip(ui, &ui->app->anchors, r, tip, 1);
     if (row->w >= gap) (void)rect_cut_left(row, gap);
+    if (res.clicked) {
+        *ui->f.needs_redraw = 1;
+        ui->app->immediate_redraw = 1;
+    }
     return res.clicked;
 }
 static void ntbl_col_bar_sep(SwCanvas *c, const ThemePalette *th, Rect *row, i32 sep_w) {
@@ -544,7 +548,6 @@ static void note_tbl_draw_col_bar(NoteUi *ui, NoteTab *tab, NoteTableState *ts, 
         if (ntbl_col_bar_btn(ui, &row, gap, f11, str_from_cstr(kSortLbls[si]), STR("Sort column"), ts->sort_col == col && ts->sort_desc == si)) {
             ts->ctx_col = col;
             (void)note_table_exec_cmd(app, kSortCmds[si], ui->now_sec);
-            *ui->f.needs_redraw = 1;
         }
     }
     ntbl_col_bar_sep(c, th, &row, sep_w);
@@ -552,7 +555,6 @@ static void note_tbl_draw_col_bar(NoteUi *ui, NoteTab *tab, NoteTableState *ts, 
     for (u32 fi = 0; fi <= COL_FMT_DATE; ++fi) {
         if (ntbl_col_bar_btn(ui, &row, gap, f11, str_from_cstr(kFmtLbls[fi]), str_fmt(&app->frame, "Format column as %s", kFmtLbls[fi]), ts->col_fmt[col] == (u8)fi)) {
             (void)note_tbl_apply_col_fmt(app, tab, col, (NoteColFmt)fi, ui->now_sec);
-            *ui->f.needs_redraw = 1;
         }
     }
     ntbl_col_bar_sep(c, th, &row, sep_w);
@@ -561,7 +563,6 @@ static void note_tbl_draw_col_bar(NoteUi *ui, NoteTab *tab, NoteTableState *ts, 
     for (i32 ai = 0; ai < (i32)countof(kAlVals); ++ai) {
         if (ntbl_col_bar_btn(ui, &row, gap, f11, str_from_cstr(kAlLbls[ai]), STR("Column alignment"), ts->col_align[col] == (u8)kAlVals[ai])) {
             (void)note_tbl_apply_col_align(tab, col, (ts->col_align[col] == (u8)kAlVals[ai]) ? COL_ALIGN_AUTO : kAlVals[ai]);
-            *ui->f.needs_redraw = 1;
         }
     }
     ntbl_col_bar_sep(c, th, &row, sep_w);
@@ -570,7 +571,6 @@ static void note_tbl_draw_col_bar(NoteUi *ui, NoteTab *tab, NoteTableState *ts, 
     for (i32 ri = 0; ri < (i32)countof(kRuleIds); ++ri) {
         if (ntbl_col_bar_btn(ui, &row, gap, f11, str_from_cstr(kRuleLbls[ri]), STR("Apply rule to column"), 0)) {
             (void)note_tbl_apply_col_rule(app, tab, col, kRuleIds[ri], ui->now_sec);
-            *ui->f.needs_redraw = 1;
         }
     }
     note_surface_end(c);

@@ -22,7 +22,7 @@ enum {
     NOTE_TBL_DATE_DAY_MAX = 31, NOTE_TBL_DEC_BASE = 10, NOTE_TBL_DEC_GROUP = 3,
     NOTE_TBL_FMT_DEC_NUM = 2, NOTE_TBL_FMT_DEC_PCT = 1, NOTE_TBL_HASH_MIN_CAP = 16,
     NOTE_TBL_UTF8_EUR_B0 = 0xE2, NOTE_TBL_UTF8_EUR_B1 = 0x82, NOTE_TBL_UTF8_EUR_B2 = 0xAC,
-    NOTE_TBL_UTF8_GBP_B0 = 0xC2, NOTE_TBL_UTF8_GBP_B1 = 0xA3,
+    NOTE_TBL_UTF8_GBP_B0 = 0xC2, NOTE_TBL_UTF8_GBP_B1 = 0xA3, NOTE_TBL_UTF8_JPY_B1 = 0xA5,
     NOTE_TBL_RULE_TRIM = 0, NOTE_TBL_RULE_UPPER = 1, NOTE_TBL_RULE_LOWER = 2,
     NOTE_TBL_RULE_TITLE = 3, NOTE_TBL_RULE_FILL_DOWN = 4, NOTE_TBL_RULE_DEDUPE_ROW = 5,
     NOTE_TBL_RULE_DROP_EMPTY = 6,
@@ -47,10 +47,7 @@ static inline u8 note_tbl_delim(SynLang lang) { return (lang == SYN_LANG_TSV) ? 
 
 /* ---- Internal Buffer, EOL & Undoable Piece-Table Helpers ---- */
 
-static inline b32 note_tbl_fail_flag(b32 *f) {
-    if (f) *f = 1;
-    return 0;
-}
+static inline b32 note_tbl_fail_flag(b32 *f) { return (f ? (*f = 1) : 0), 0; }
 static i64 note_tbl_eol_bytes(NoteEol eol, u8 out[NOTE_TBL_EOL_MAX]) {
     out[0] = (eol == NOTE_EOL_LF) ? '\n' : '\r';
     out[1] = '\n';
@@ -214,14 +211,12 @@ static b32 note_tbl_load_doc_checked(const NoteDoc *doc, u8 delim, NoteTblDocLin
     }
     for (i64 p = 0; p < got && li < nlines; ) lines[li++] = note_tbl_next_line(src, got, &p);
     *out = (NoteTblDocLines){ src, got, lines, li, (src[got - 1] == '\n' || src[got - 1] == '\r') };
-    if (delim == (u8)',') {
-        for (isize r = 0; r < li; ++r) {
-            isize q = 0;
-            for (isize i = 0; i < lines[r].len; ++i) q += (lines[r].data[i] == '"') ? 1 : 0;
-            if ((q & 1) != 0) {
-                note_tbl_free_doc_lines(out);
-                return note_tbl_fail_flag(out_ml_q);
-            }
+    for (isize r = 0; delim == (u8)',' && r < li; ++r) {
+        isize q = 0;
+        for (isize i = 0; i < lines[r].len; ++i) q += (lines[r].data[i] == '"') ? 1 : 0;
+        if ((q & 1) != 0) {
+            note_tbl_free_doc_lines(out);
+            return note_tbl_fail_flag(out_ml_q);
         }
     }
     return 1;
@@ -264,28 +259,76 @@ static Str note_tbl_col_alpha_label(i32 col, char *buf, isize cap) {
     buf[out_n] = 0;
     return str_make(buf, out_n);
 }
-static b32 note_tbl_str_is_numeric(Str s, f64 *out_val) {
+static inline b32 note_tbl_num_push(char *dst, isize *len, u8 ch) {
+    if (*len + 1 >= (isize)NOTE_TBL_NUM_BUF_CAP) return 0;
+    dst[(*len)++] = (char)ch;
+    return 1;
+}
+static b32 note_tbl_parse_loose_num(Str s, f64 *out_val, b32 *out_was_pct) {
+    if (out_was_pct) *out_was_pct = 0;
     s = str_trim(s);
     if (!s.data || s.len <= 0) return 0;
-    isize i = (s.data[0] == '-' || s.data[0] == '+') ? 1 : 0, d0 = i;
-    while (i < s.len && ascii_is_digit(s.data[i])) i++;
-    b32 any = (i > d0);
-    if (i < s.len && s.data[i] == '.') {
-        i++;
-        isize d1 = i;
-        while (i < s.len && ascii_is_digit(s.data[i])) i++;
-        if (i > d1) any = 1;
+    b32 neg = 0, has_sign = 0, has_curr = 0, any = 0, used_comma = 0;
+    isize lo = 0, hi = s.len;
+    if (hi - lo >= NOTE_TBL_EOL_MAX && s.data[lo] == '(' && s.data[hi - 1] == ')') {
+        neg = has_sign = 1;
+        lo++;
+        hi--;
+    }
+    for (i32 pass = 0; pass < NOTE_TBL_EOL_MAX; ++pass) {
+        while (lo < hi && ascii_is_space(s.data[lo])) lo++;
+        if (!has_sign && lo < hi && (s.data[lo] == '-' || s.data[lo] == '+')) {
+            neg = (s.data[lo++] == '-') ? 1 : 0;
+            has_sign = 1;
+            while (lo < hi && ascii_is_space(s.data[lo])) lo++;
+        }
+        if (!has_curr && lo < hi) {
+            isize cskip = (s.data[lo] == '$') ? 1
+                        : ((lo + NOTE_TBL_EOL_MAX <= hi && s.data[lo] == NOTE_TBL_UTF8_GBP_B0 &&
+                            (s.data[lo + 1] == NOTE_TBL_UTF8_GBP_B1 || s.data[lo + 1] == NOTE_TBL_UTF8_JPY_B1)) ? NOTE_TBL_EOL_MAX
+                        : ((lo + NOTE_TBL_DEC_GROUP <= hi && s.data[lo] == NOTE_TBL_UTF8_EUR_B0 &&
+                            s.data[lo + 1] == NOTE_TBL_UTF8_EUR_B1 && s.data[lo + 2] == NOTE_TBL_UTF8_EUR_B2) ? NOTE_TBL_DEC_GROUP : 0));
+            lo += cskip;
+            if (cskip > 0) has_curr = 1;
+        }
+    }
+    while (hi > lo && ascii_is_space(s.data[hi - 1])) hi--;
+    if (hi > lo && s.data[hi - 1] == '%' && !has_curr) {
+        if (out_was_pct) *out_was_pct = 1;
+        for (hi--; hi > lo && ascii_is_space(s.data[hi - 1]); ) hi--;
+    }
+    char clean[NOTE_TBL_NUM_BUF_CAP];
+    isize clen = 0, i = lo, grp = 0;
+    if (neg) clean[clen++] = '-';
+    for (; i < hi && (ascii_is_digit(s.data[i]) || s.data[i] == ','); ++i) {
+        if (s.data[i] == ',') {
+            if (grp == 0 || (!used_comma && grp > NOTE_TBL_DEC_GROUP) || (used_comma && grp != NOTE_TBL_DEC_GROUP)) return 0;
+            used_comma = 1;
+            grp = 0;
+        } else {
+            if (!note_tbl_num_push(clean, &clen, s.data[i])) return 0;
+            any = 1;
+            grp++;
+        }
+    }
+    if (used_comma && grp != NOTE_TBL_DEC_GROUP) return 0;
+    if (i < hi && s.data[i] == '.') {
+        if (!note_tbl_num_push(clean, &clen, s.data[i++])) return 0;
+        for (; i < hi && ascii_is_digit(s.data[i]); any = 1) if (!note_tbl_num_push(clean, &clen, s.data[i++])) return 0;
     }
     if (!any) return 0;
-    if (i < s.len && (s.data[i] == 'e' || s.data[i] == 'E')) {
-        i++;
-        if (i < s.len && (s.data[i] == '-' || s.data[i] == '+')) i++;
+    if (i < hi && (s.data[i] == 'e' || s.data[i] == 'E')) {
+        if (!note_tbl_num_push(clean, &clen, s.data[i++])) return 0;
+        if (i < hi && (s.data[i] == '-' || s.data[i] == '+') && !note_tbl_num_push(clean, &clen, s.data[i++])) return 0;
         isize de = i;
-        while (i < s.len && ascii_is_digit(s.data[i])) i++;
+        while (i < hi && ascii_is_digit(s.data[i])) if (!note_tbl_num_push(clean, &clen, s.data[i++])) return 0;
         if (i == de) return 0;
     }
-    return (i == s.len) ? str_parse_f64(s, out_val) : 0;
+    if (i != hi) return 0;
+    clean[clen] = 0;
+    return str_parse_f64(str_make(clean, clen), out_val);
 }
+static inline b32 note_tbl_str_is_numeric(Str s, f64 *out_val) { return note_tbl_parse_loose_num(s, out_val, 0); }
 static i32 note_tbl_parse_row(Str line, u8 delim, NoteTblCell *out_cells, i32 max_cells,
                               u8 *text_buf, i32 text_cap, i32 *out_text_used) {
     if (out_text_used) *out_text_used = 0;
@@ -319,11 +362,8 @@ static i32 note_tbl_parse_row(Str line, u8 delim, NoteTblCell *out_cells, i32 ma
         if (out_cells) out_cells[count] = (NoteTblCell){ s, pos, t_off, t_used - t_off, quoted };
         count++;
         if (out_cells && count >= max_cells) break;
-        if (pos < len && line.data[pos] == delim) {
-            pos++;
-            continue;
-        }
-        break;
+        if (pos >= len || line.data[pos] != delim) break;
+        pos++;
     }
     if (out_text_used) *out_text_used = t_used;
     return count;
@@ -767,45 +807,6 @@ static inline b32 note_tbl_paste_range(NoteDoc *doc, u8 delim, i64 start_row, i3
 
 /* ---- Column Auto-Format & Atomic Cleanup Rules Engine ---- */
 
-static b32 note_tbl_parse_loose_num(Str s, f64 *out_val, b32 *out_was_pct) {
-    if (out_was_pct) *out_was_pct = 0;
-    s = str_trim(s);
-    if (!s.data || s.len <= 0) return 0;
-    b32 neg = 0;
-    isize lo = 0, hi = s.len;
-    if (hi - lo >= NOTE_TBL_EOL_MAX && s.data[lo] == '(' && s.data[hi - 1] == ')') {
-        neg = 1;
-        lo++;
-        hi--;
-    }
-    for (i32 pass = 0; pass < NOTE_TBL_EOL_MAX; ++pass) {
-        while (lo < hi && (s.data[lo] == ' ' || s.data[lo] == '-' || s.data[lo] == '+')) {
-            if (s.data[lo] == '-') neg = !neg;
-            lo++;
-        }
-        if (pass == 0 && lo < hi) {
-            if (s.data[lo] == '$') lo++;
-            else if (lo + NOTE_TBL_EOL_MAX <= hi && s.data[lo] == NOTE_TBL_UTF8_GBP_B0 && s.data[lo + 1] == NOTE_TBL_UTF8_GBP_B1) lo += NOTE_TBL_EOL_MAX;
-            else if (lo + NOTE_TBL_DEC_GROUP <= hi && s.data[lo] == NOTE_TBL_UTF8_EUR_B0 && s.data[lo + 1] == NOTE_TBL_UTF8_EUR_B1 && s.data[lo + 2] == NOTE_TBL_UTF8_EUR_B2) lo += NOTE_TBL_DEC_GROUP;
-        }
-    }
-    while (hi > lo && s.data[hi - 1] == ' ') hi--;
-    if (hi > lo && s.data[hi - 1] == '%') {
-        if (out_was_pct) *out_was_pct = 1;
-        hi--;
-    }
-    char clean[NOTE_TBL_NUM_BUF_CAP];
-    isize clen = 0;
-    if (neg && clen + 1 < (isize)NOTE_TBL_NUM_BUF_CAP) clean[clen++] = '-';
-    for (isize i = lo; i < hi; ++i) {
-        u8 ch = s.data[i];
-        if (ch == ',' || ch == ' ') continue;
-        if (clen + 1 >= (isize)NOTE_TBL_NUM_BUF_CAP) return 0;
-        clean[clen++] = (char)ch;
-    }
-    clean[clen] = 0;
-    return note_tbl_str_is_numeric(str_make(clean, clen), out_val);
-}
 static Str note_tbl_fmt_scaled_num(Arena *a, f64 val, i32 decimals, Str prefix, Str suffix) {
     b32 neg = (val < 0.0) ? 1 : 0;
     f64 abs_v = neg ? -val : val;

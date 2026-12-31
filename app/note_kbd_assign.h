@@ -34,7 +34,7 @@ static const f32 KBA_GAP_DP   = 4.0f;
 typedef struct {
     b32 open;
     b32 capturing;
-    b32 opened_this_frame;
+    b32 just_opened;
     u32 cmd_id;
     i32 anchor_x;
     i32 anchor_y;
@@ -69,12 +69,15 @@ void note_kbd_assign_open(NoteApp *app, u32 cmd_id, i32 x, i32 y) {
     NoteKbdAssignState *st = (NoteKbdAssignState *)app->kbd_assign;
     st->open = 1;
     st->capturing = 0;
-    st->opened_this_frame = 1;
+    st->just_opened = 1;
     st->cmd_id = cmd_id;
     st->anchor_x = x;
     st->anchor_y = y;
+    app->popover = POP_CONTEXT;
+    app->ctx_kind = CTX_NONE;
     app->fast_paint.valid = 0;
     app->pop_fast_paint.valid = 0;
+    app->immediate_redraw = 1;
 }
 
 void note_kbd_assign_close(NoteApp *app) {
@@ -82,8 +85,11 @@ void note_kbd_assign_close(NoteApp *app) {
     NoteKbdAssignState *st = (NoteKbdAssignState *)app->kbd_assign;
     st->open = 0;
     st->capturing = 0;
-    st->opened_this_frame = 0;
+    st->just_opened = 0;
     st->cmd_id = CMD_NONE;
+    if (app->popover == POP_CONTEXT && app->ctx_kind == CTX_NONE) {
+        app->popover = POP_NONE;
+    }
     app->fast_paint.valid = 0;
     app->pop_fast_paint.valid = 0;
 }
@@ -216,11 +222,12 @@ void note_kbd_assign_draw(NoteUi *ui) {
     Rect pop_r = rect_clamp_in(rect_make(st->anchor_x, st->anchor_y, pw, ph),
                                bounds, KBA_CLAMP_MARGIN);
 
-    b32 allow = !st->opened_this_frame;
-    st->opened_this_frame = 0;
+    b32 allow = !st->just_opened;
+    st->just_opened = 0;
     if (allow && !ui_region_contains(pop_r, inp->mouse_x, inp->mouse_y) &&
         (inp->btn_pressed[OS_MBTN_LEFT] || inp->btn_pressed[OS_MBTN_RIGHT])) {
         note_kbd_assign_close(app);
+        app->immediate_redraw = 1;
         *ui->f.needs_redraw = 1;
         return;
     }

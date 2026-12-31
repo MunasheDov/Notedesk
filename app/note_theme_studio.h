@@ -18,6 +18,7 @@ enum {
     TS_SW_ROW_MIN_H   = 22,   TS_BTN_MIN_H     = 22,   TS_REV_MIN_W     = 18,
     TS_SB_MIN_W       = 8,    TS_LEFT_MIN_W    = 240,  TS_PREV_MIN_H    = 112,
     TS_PICK_MIN_H     = 210,  TS_NAME_CAP      = 64,   TS_EXT_PAD       = 8,
+    TS_STATUS_CAP     = 128,
     TS_INI_OUT_CAP    = 16384, TS_INI_MAX_READ = 64 * 1024,
     TS_HEX_SHIFT      = 4,    TS_HEX_MASK      = 0xFu, TS_VAL_MIN_W     = 36,
     TS_LBL_MIN_W      = 82,   TS_POL_LBL_MIN_W = 68,   TS_REV_MIN_MUL   = 3,
@@ -36,6 +37,7 @@ typedef struct {
 static const NoteTsDims kTsD = {
     780.0f, 560.0f, 12.0f, 6.0f, 22.0f, 24.0f, 24.0f, 20.0f, 0.46f, 136.0f, 0.0005f,
 };
+static const f64 TS_FORCE_RELOAD_SEC = -1.0;
 
 typedef struct {
     const char *label, *fmt;
@@ -145,6 +147,8 @@ typedef struct {
     Color        ovr_col[TS_TOKEN_COUNT];
     ThemePalette derived, live;
     char         slug_buf[TS_NAME_CAP], label_buf[TS_NAME_CAP];
+    char         status_msg[TS_STATUS_CAP];
+    b32          status_err;
 } NoteThemeStudio;
 
 static Color note_ts_get_tok(const ThemePalette *pal, i32 idx) { return *(const Color *)((const u8 *)pal + kNoteTsTokens[idx].off); }
@@ -302,7 +306,8 @@ static isize note_ts_format_ini(NoteThemeStudio *ts, char *buf, isize cap) {
 
 static void note_ts_activate_saved_slug(NoteApp *app, const char *slug, f64 now_sec,
                                         const ThemePalette **io_th) {
-    (void)note_data_layer_poll_reload(app, now_sec);
+    (void)now_sec;
+    (void)note_data_layer_poll_reload(app, TS_FORCE_RELOAD_SEC);
     i32 total = note_theme_total_count(app);
     for (i32 i = 0; i < total; ++i) {
         const ThemePalette *th = note_theme_at(app, i);
@@ -336,8 +341,12 @@ static void note_ts_save_to_config(NoteApp *app, NoteThemeStudio *ts, f64 now_se
     isize ilen = note_ts_format_ini(ts, ini, TS_INI_OUT_CAP);
     if (note_ts_write_config_theme(app, ts->slug_buf, (const u8 *)ini, ilen, now_sec, io_th)) {
         note_app_set_status_fmt(app, "Saved theme \"%s\" to themes/%s.ini", ts->label_buf, ts->slug_buf);
+        cstr_fmt(ts->status_msg, TS_STATUS_CAP, "Saved %s", ts->label_buf);
+        ts->status_err = 0;
     } else {
         note_app_set_status(app, "Failed to write theme .ini");
+        cstr_copy_cstr(ts->status_msg, TS_STATUS_CAP, "Save failed");
+        ts->status_err = 1;
     }
     scratch_end(sc);
 }
@@ -353,6 +362,8 @@ static void note_ts_export_ini(NoteApp *app, NoteThemeStudio *ts) {
     if (os_dialog_save_file("Export NoteDesk Theme (.ini)", init_dir, def_name, out_path, PATH_CAP) && out_path[0]) {
         b32 ok = (ilen > 0 && os_fs_write_file_atomic(out_path, (const u8 *)ini, ilen)) ? 1 : 0;
         note_app_set_status_fmt(app, ok ? "Exported theme to %s" : "Failed to export theme to %s", out_path);
+        cstr_fmt(ts->status_msg, TS_STATUS_CAP, ok ? "Exported %s.ini" : "Export failed", ts->slug_buf);
+        ts->status_err = ok ? 0 : 1;
     }
     scratch_end(sc);
 }
@@ -371,6 +382,8 @@ static void note_ts_import_ini(NoteApp *app, NoteThemeStudio *ts, f64 now_sec,
     if (!os_fs_read_file(in_path, TS_INI_MAX_READ, &data, &len) || !data || len <= 0) {
         os_mem_free(data);
         note_app_set_status(app, "Failed to read theme .ini");
+        cstr_copy_cstr(ts->status_msg, TS_STATUS_CAP, "Import failed");
+        ts->status_err = 1;
         scratch_end(sc);
         return;
     }
@@ -406,6 +419,8 @@ static void note_ts_import_ini(NoteApp *app, NoteThemeStudio *ts, f64 now_sec,
         note_ts_derive_palette(ts);
     }
     note_app_set_status_fmt(app, "Imported theme \"%s\"", ts->label_buf);
+    cstr_fmt(ts->status_msg, TS_STATUS_CAP, "Imported %s", ts->label_buf);
+    ts->status_err = 0;
     os_mem_free(data);
     scratch_end(sc);
 }
@@ -445,41 +460,44 @@ static b32 note_theme_studio_handle_keys(NoteApp *app, const OS_Input *inp, b32 
 }
 
 static b32 note_ts_slider_row(NoteUi *ui, UiFrame *puf, Rect *col, i32 row_h, i32 gap, i32 rev_w,
-                              i32 f11, Str label, Str val_txt, f32 *io_val, f32 min_v, f32 max_v,
-                              f32 def_v, b32 *drag_flag) {
+                              i32 f11, Str label, const char *val_fmt, f32 *io_val, f32 min_v,
+                              f32 max_v, f32 def_v, b32 *drag_flag) {
     SwCanvas *c = ui->f.c;
     const ThemePalette *th = ui->th;
     OS_FontMetrics fm = os_font_metrics(OS_FONT_REGULAR, f11);
     Rect r = rect_cut_top(col, row_h);
     (void)rect_cut_top(col, gap / 2);
-    b32 modified = (f32_abs(*io_val - def_v) > kTsD.eps) ? 1 : 0;
     b32 changed = 0;
 
     Rect rev_r = {0};
-    if (modified && r.w > rev_w * TS_REV_MIN_MUL) {
+    if (r.w > rev_w * TS_REV_MIN_MUL) {
         rev_r = rect_cut_right(&r, rev_w);
         (void)rect_cut_right(&r, gap / 2);
     }
-    i32 vw = os_text_width(OS_FONT_MONO, f11, val_txt);
-    Rect val_r = rect_cut_right(&r, i32_max(TS_VAL_MIN_W, vw + 2));
+    Str max_txt = str_fmt(&ui->app->frame, val_fmt, (f64)max_v);
+    i32 max_vw = os_text_width(OS_FONT_MONO, f11, max_txt);
+    Rect val_r = rect_cut_right(&r, i32_max(TS_VAL_MIN_W, max_vw + 2));
     (void)rect_cut_right(&r, gap);
     i32 lbl_w = i32_min(r.w / 2, i32_max(TS_LBL_MIN_W, os_text_width(OS_FONT_REGULAR, f11, label) + TS_PREV_BTN_PX));
     Rect lbl_r = rect_cut_left(&r, lbl_w);
     (void)rect_cut_left(&r, gap);
-
-    i32 ty = r.y + (r.h - fm.line_height) / 2;
-    draw_text(c, OS_FONT_REGULAR, f11, lbl_r.x, ty, label, th->muted_text);
-    draw_text(c, OS_FONT_MONO, f11, val_r.x + val_r.w - vw, ty, val_txt, th->text);
 
     f32 nv = *io_val;
     if (ui_slider(puf, r, *io_val, min_v, max_v, drag_flag, &nv) && f32_abs(nv - *io_val) > kTsD.eps) {
         *io_val = nv;
         changed = 1;
     }
-    if (modified && rev_r.w > 0 && ui_icon_button(puf, rev_r, DRAW_ICON_REFRESH, 1, 0, 0, 1).clicked) {
+    b32 modified = (f32_abs(*io_val - def_v) > kTsD.eps) ? 1 : 0;
+    if (modified && rev_r.w > 0 && ui_icon_button(puf, rev_r, DRAW_ICON_REFRESH, 1, 0, 0, 1).clicked && !changed) {
         *io_val = def_v;
         changed = 1;
     }
+
+    Str val_txt = str_fmt(&ui->app->frame, val_fmt, (f64)*io_val);
+    i32 vw = os_text_width(OS_FONT_MONO, f11, val_txt);
+    i32 ty = r.y + (r.h - fm.line_height) / 2;
+    draw_text(c, OS_FONT_REGULAR, f11, lbl_r.x, ty, label, th->muted_text);
+    draw_text(c, OS_FONT_MONO, f11, val_r.x + val_r.w - vw, ty, val_txt, th->text);
     return changed;
 }
 
@@ -576,7 +594,20 @@ static void note_draw_theme_studio_popover(NoteUi *ui, UiFrame *puf, Rect pop_re
     if (!note_pop_clipped_hdr_begin(ui, puf, pop_rect, z, &hdr_r, &client)) return;
     if (note_pop_hdr_btn(puf, th, &hdr_r, STR("Reset All"), pf.f11, 1, TS_TITLE_MIN_W)) {
         note_ts_reset_defaults(ts);
+        ts->status_msg[0] = 0;
+        ts->status_err = 0;
+        app->immediate_redraw = 1;
         *ui->f.needs_redraw = 1;
+    }
+    if (ts->status_msg[0]) {
+        Str sm = str_from_cstr(ts->status_msg);
+        i32 sw = os_text_width(OS_FONT_BOLD, pf.f11, sm) + pad * 2;
+        if (hdr_r.w > sw + TS_TITLE_MIN_W) {
+            Rect sr = rect_cut_right(&hdr_r, sw);
+            Color sc = ts->status_err ? th->danger_fg : th->success_fg;
+            draw_text(c, OS_FONT_BOLD, pf.f11, sr.x + pad,
+                      sr.y + (sr.h - pf.fm11.line_height) / 2, sm, sc);
+        }
     }
     note_pop_hdr_title(app, c, th, hdr_r, z, pf.f13, STR("Smart Oklab Theme Studio"));
 
@@ -609,14 +640,17 @@ static void note_draw_theme_studio_popover(NoteUi *ui, UiFrame *puf, Rect pop_re
     }
     if (ui_button(puf, r_sav, STR("Save Theme"), pf.f11, 1, 1, 1, 0).clicked) {
         note_ts_save_to_config(app, ts, ui->now_sec, &ui->th);
+        app->immediate_redraw = 1;
         *ui->f.needs_redraw = 1;
     }
     if (ui_button(puf, r_exp, STR("Export .ini\xE2\x80\xA6"), pf.f11, 1, 0, 0, 0).clicked) {
         note_ts_export_ini(app, ts);
+        app->immediate_redraw = 1;
         *ui->f.needs_redraw = 1;
     }
     if (ui_button(puf, r_imp, STR("Import .ini\xE2\x80\xA6"), pf.f11, 1, 0, 0, 0).clicked) {
         note_ts_import_ini(app, ts, ui->now_sec, &ui->th);
+        app->immediate_redraw = 1;
         *ui->f.needs_redraw = 1;
     }
 
@@ -631,7 +665,7 @@ static void note_draw_theme_studio_popover(NoteUi *ui, UiFrame *puf, Rect pop_re
     Rect pol_r = rect_cut_top(&left, row_h);
     (void)rect_cut_top(&left, gap);
     Rect pol_rev = {0};
-    if (ts->is_light) {
+    if (pol_r.w > rev_w * TS_REV_MIN_MUL) {
         pol_rev = rect_cut_right(&pol_r, rev_w);
         (void)rect_cut_right(&pol_r, gap / 2);
     }
@@ -655,13 +689,15 @@ static void note_draw_theme_studio_popover(NoteUi *ui, UiFrame *puf, Rect pop_re
 
     for (i32 si = 0; si < TS_SLIDER_COUNT; ++si) {
         const NoteTsSliderSpec *sp = &kTsSliders[si];
-        Str vt = str_fmt(&app->frame, sp->fmt, (f64)ts->sliders[si]);
         dirty |= note_ts_slider_row(ui, puf, &left, row_h, gap, rev_w, pf.f11,
-                                    str_from_cstr(sp->label), vt, &ts->sliders[si],
+                                    str_from_cstr(sp->label), sp->fmt, &ts->sliders[si],
                                     sp->min_v, sp->max_v, sp->def_v, &ts->drag_sliders[si]);
     }
     if (dirty) {
         note_ts_derive_palette(ts);
+        ts->status_msg[0] = 0;
+        ts->status_err = 0;
+        app->immediate_redraw = 1;
         *ui->f.needs_redraw = 1;
     }
 
@@ -703,10 +739,14 @@ static void note_draw_theme_studio_popover(NoteUi *ui, UiFrame *puf, Rect pop_re
                 if (rev) {
                     ts->has_ovr[i] = 0;
                     note_ts_derive_palette(ts);
+                    ts->status_msg[0] = 0;
+                    ts->status_err = 0;
+                    app->immediate_redraw = 1;
                     *ui->f.needs_redraw = 1;
                 } else if (clk) {
                     ts->sel_token = i;
                     w_color_picker_set(&ts->picker, cur, def, 1, kNoteTsTokens[i].has_alpha);
+                    app->immediate_redraw = 1;
                     *ui->f.needs_redraw = 1;
                 }
             }
@@ -732,6 +772,9 @@ static void note_draw_theme_studio_popover(NoteUi *ui, UiFrame *puf, Rect pop_re
             ts->has_ovr[ts->sel_token] = cp_rev ? 0 : 1;
             if (!cp_rev) ts->ovr_col[ts->sel_token] = ts->picker.color;
             note_ts_sync_live(ts);
+            ts->status_msg[0] = 0;
+            ts->status_err = 0;
+            app->immediate_redraw = 1;
             *ui->f.needs_redraw = 1;
         }
     }

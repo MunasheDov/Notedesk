@@ -42,9 +42,7 @@ enum {
     MD_HL_ALPHA_LT = 96, MD_HL_ALPHA_DK = 68, MD_LUMA_LIGHT = 384,
 };
 
-static const f32 MD_BULLET_RAD_MIN   = 2.0f;
-static const f32 MD_BULLET_RAD_RATIO = 0.16f;
-static const f32 MD_HALF_F32         = 0.5f;
+static const f32 MD_BULLET_RAD_MIN = 2.0f, MD_BULLET_RAD_RATIO = 0.16f, MD_HALF_F32 = 0.5f;
 static const i32 kMdHeadAdd[MD_H_MAX_LEVEL + 1] = { 0, 8, 5, 3, 1, 0, 0 };
 static const i32 kMdHeadMin[MD_H_MAX_LEVEL + 1] = { 0, 5, 3, 2, 1, 0, 0 };
 
@@ -783,15 +781,11 @@ static i64 md_hit_doc_offset(const VisRowInfo *vr, Str lstr, i32 mouse_x, const 
                                       mouse_x - hc->base_x, OS_FONT_MONO, hc->fpx, hc->eff_tab_w);
         return vr->line_doc_start + (i64)b;
     }
-    i32 tx = hc->base_x;
-    i32 use_px = hc->fpx;
+    i32 tx = hc->base_x, use_px = hc->fpx;
     OS_FontStyle st = OS_FONT_REGULAR;
     md_row_inline_layout(vr, lstr, hc->text_r, hc->base_x, hc->text_pad_x, hc->hscroll, hc->fpx, hc->dpi, hc->eff_tab_w, &tx, &st, &use_px);
     if (mouse_x <= tx) return vr->line_doc_start + (i64)vr->seg_start;
-    MdLinkHit q;
-    mem_zero(&q, sizeof(q));
-    q.want_offset = 1;
-    q.target_x_26_6 = mouse_x * (1 << OS_FONT_ADV_SHIFT);
+    MdLinkHit q = { .want_offset = 1, .target_x_26_6 = mouse_x * (1 << OS_FONT_ADV_SHIFT) };
     (void)md_draw_inline_runs(0, 0, str_slice(lstr, vr->seg_start, vr->seg_end),
                               tx, vr->y, vr->y, vr->row_h, st, use_px, hc->dpi, hc->eff_tab_w,
                               rgba(0, 0, 0, 0), DECO_NONE, 0, 0u, 0, &q);
@@ -888,6 +882,17 @@ static b32 md_handle_interactions(NoteUi *ui, NoteTab *tab, VisRowInfo *rows, co
                 }
             }
             if (lh_hit.hit && note_links_handle_hit(ui, tab, lh_hit.url, lh_hit.rect, 1)) return 1;
+            if (lh_hit.hit && tab->is_virtual_doc) {
+                if (ui->f.cursor) *ui->f.cursor = OS_CURSOR_HAND;
+                if (clicked && note_help_is_uri(nlk_strip_angle_trim(lh_hit.url))) {
+                    note_app_close_popover(app, 1);
+                    app->focus = FOCUS_EDITOR;
+                    (void)note_links_open_target(app, tab, lh_hit.url);
+                    *ui->f.needs_redraw = 1;
+                    app->immediate_redraw = 1;
+                    return 1;
+                }
+            }
         }
         break;
     }
@@ -978,9 +983,7 @@ static i32 md_draw_row(NoteUi *ui, const NoteTab *tab, const VisRowInfo *vr, Str
             deco = DECO_STRIKETHROUGH;
         }
     }
-    MdLinkHit draw_hl = {0};
-    draw_hl.hls = hls;
-    draw_hl.hl_count = hl_n;
+    MdLinkHit draw_hl = { .hls = hls, .hl_count = hl_n };
     i32 ty = content_y + (hl_h - os_font_metrics(st, use_px).line_height) / 2;
     i32 end_x = md_draw_inline_runs(c, th, seg, tx, ty, content_y, hl_h, st, use_px, dpi, eff_tab_w, col, deco, !had_hl, row_bg_px, 0, hl_n > 0 ? &draw_hl : 0);
     if (vr->md_kind == MD_ROW_HEADING && vr->md_level <= MD_H_RULE_LEVEL && vr->is_last_subrow) draw_rect_fill(c, rect_make(card_x, vr->y + vr->row_h - 1, card_w, 1), th->bar_border);

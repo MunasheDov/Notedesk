@@ -266,6 +266,7 @@ void note_app_close_popover(NoteApp *app, b32 revert_preview) {
         app->confirm_replace_path[0] = 0;
         app->confirm_replace_scratch = 0;
     }
+    if (note_kbd_assign_is_open(app)) note_kbd_assign_close(app);
     app->popover = POP_NONE;
 }
 
@@ -959,8 +960,12 @@ static void note_draw_popovers_body(NoteUi *ui, ChromeAnchors *ca) {
 
 void note_draw_popovers(NoteUi *ui, ChromeAnchors *ca) {
     if (!ui || !ui->app || !ca) return;
+    if (note_kbd_assign_is_open(ui->app)) {
+        note_kbd_assign_draw(ui);
+        return;
+    }
     if (ui->app->popover != POP_NONE) note_draw_popovers_body(ui, ca);
-    note_kbd_assign_draw(ui);
+    if (note_kbd_assign_is_open(ui->app)) note_kbd_assign_draw(ui);
 }
 
 b32 note_try_popover_fast_paint(NoteUi *ui, ChromeAnchors *ca) {

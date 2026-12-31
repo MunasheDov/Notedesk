@@ -1,0 +1,220 @@
+{
+  "schema_version": 1,
+  "description": "Curated real-world human usability QA tasks spanning NoteDesk's modes, views, IPC, and workflows.",
+  "tasks": [
+    {
+      "id": "t01_log_triage",
+      "title": "Server Log Triage & Safe Copy",
+      "category": "text_editing",
+      "prompt": "Open server.log, replace every occurrence of ERROR with WARNING, and save the updated copy to server_triaged.log in the same workspace folder without altering the original server.log.",
+      "max_steps": 20,
+      "max_sec": 60,
+      "fixtures": [
+        {
+          "path": "server.log",
+          "type": "text",
+          "content": "2026-06-14T08:00:01Z INFO  boot: NoteDesk worker pool initialized (workers=8)\n2026-06-14T08:01:12Z INFO  http: listening on 127.0.0.1:8080\n2026-06-14T08:04:45Z ERROR db: connection timeout after 1500ms on shard-2\n2026-06-14T08:05:02Z INFO  db: retry succeeded on shard-2\n2026-06-14T08:09:18Z WARN  cache: eviction rate elevated (84%)\n2026-06-14T08:11:33Z ERROR auth: upstream token verifier returned HTTP 503\n2026-06-14T08:12:00Z INFO  auth: switched to fallback verifier\n2026-06-14T08:15:27Z ERROR queue: dead-letter threshold exceeded for topic=emails\n2026-06-14T08:16:04Z INFO  queue: consumer group rebalanced\n2026-06-14T08:19:50Z ERROR storage: transient checksum mismatch on segment-14\n2026-06-14T08:20:11Z INFO  storage: segment-14 re-replicated cleanly\n"
+        }
+      ],
+      "verify": [
+        { "type": "file_exists", "path": "server_triaged.log" },
+        { "type": "file_contains", "path": "server_triaged.log", "text": "WARNING" },
+        { "type": "file_not_contains", "path": "server_triaged.log", "text": "ERROR" },
+        { "type": "file_unchanged", "path": "server.log" }
+      ]
+    },
+    {
+      "id": "t02_word_agenda",
+      "title": "Word Processing Meeting Agenda & Export",
+      "category": "word_processing",
+      "prompt": "Open agenda.md in Word Processing mode and turn the rough notes into a polished meeting agenda with a Heading 1 title, bulleted action items, and a highlighted deadline line, then export the finished document as agenda.pdf or agenda.docx in the workspace directory.",
+      "max_steps": 30,
+      "max_sec": 90,
+      "fixtures": [
+        {
+          "path": "agenda.md",
+          "type": "text",
+          "content": "Q3 Engineering Sync\n\nTopics:\nFinalize database migration checklist\nReview latency telemetry from staging\nConfirm release branch freeze window\n\nDeadline: Friday 17:00 UTC\n"
+        }
+      ],
+      "verify": [
+        { "type": "any_file_exists", "paths": ["agenda.pdf", "agenda.docx"] },
+        { "type": "file_contains", "path": "agenda.md", "text": "#" },
+        { "type": "file_contains", "path": "agenda.md", "text": "Deadline" }
+      ]
+    },
+    {
+      "id": "t03_undo_recovery",
+      "title": "Accidental Deletion Recovery via Undo & Version History",
+      "category": "undo_history",
+      "prompt": "Open release_notes.txt, accidentally delete the entire middle paragraph about Database Migrations, confirm it was removed, then recover the deleted paragraph intact via Undo or Version History and save the restored file cleanly.",
+      "max_steps": 20,
+      "max_sec": 60,
+      "fixtures": [
+        {
+          "path": "release_notes.txt",
+          "type": "text",
+          "content": "Overview: NoteDesk v2.4 focuses on stability, rendering speed, and zero-dependency portability across Linux and Win64.\n\nDatabase Migrations: All schema upgrades run transactionally with automatic rollback and pre-flight integrity checks.\n\nNext Steps: Collect telemetry from canary users before promoting the release channel to general availability.\n"
+        }
+      ],
+      "verify": [
+        {
+          "type": "file_contains",
+          "path": "release_notes.txt",
+          "text": "Database Migrations: All schema upgrades run transactionally with automatic rollback and pre-flight integrity checks."
+        },
+        { "type": "ipc_state_equals", "key": "dirty", "value": "0" }
+      ]
+    },
+    {
+      "id": "t04_split_compare",
+      "title": "Side-by-Side Split View Comparison & Edit",
+      "category": "split_view",
+      "prompt": "Open config_staging.ini and config_prod.ini side-by-side in Split View, compare their parameters, update timeout_ms in config_staging.ini to match production (5000), switch focus across both panes cleanly, and save config_staging.ini without modifying config_prod.ini.",
+      "max_steps": 25,
+      "max_sec": 75,
+      "fixtures": [
+        {
+          "path": "config_staging.ini",
+          "type": "text",
+          "content": "[service]\nenv = staging\ntimeout_ms = 1500\npool_size = 8\nlog_level = debug\n"
+        },
+        {
+          "path": "config_prod.ini",
+          "type": "text",
+          "content": "[service]\nenv = production\ntimeout_ms = 5000\npool_size = 32\nlog_level = warn\n"
+        }
+      ],
+      "verify": [
+        { "type": "file_contains", "path": "config_staging.ini", "text": "timeout_ms = 5000" },
+        { "type": "file_unchanged", "path": "config_prod.ini" },
+        { "type": "ipc_state_int_gte", "key": "tab_count", "value": 2 }
+      ]
+    },
+    {
+      "id": "t05_csv_column_ux",
+      "title": "Spreadsheet CSV Currency Format & Descending Sort",
+      "category": "spreadsheet_csv",
+      "prompt": "Open sales_q2.csv in Spreadsheet Table mode, select the Price column header, apply Currency formatting to the Price column, sort the table by Price descending so the highest-priced product is at the top, and save sales_q2.csv.",
+      "max_steps": 25,
+      "max_sec": 75,
+      "fixtures": [
+        {
+          "path": "sales_q2.csv",
+          "type": "text",
+          "content": "SKU,Product,Units,Price\nND-101,Mechanical Keycap Set,42,39.50\nND-102,Ergonomic Desk Mat,85,24.00\nND-103,USB-C Dock Pro,19,189.99\nND-104,4K Studio Monitor Arm,12,249.99\nND-105,Braided Display Cable,110,14.75\nND-106,Noise-Isolating Headset,27,129.00\n"
+        }
+      ],
+      "verify": [
+        { "type": "file_exists", "path": "sales_q2.csv" },
+        { "type": "csv_first_data_row_contains", "path": "sales_q2.csv", "column": "Price", "text": "249.99" }
+      ]
+    },
+    {
+      "id": "t06_md_help_nav",
+      "title": "Help URI Address Bar Navigation & Markdown Checkbox",
+      "category": "markdown_navigation",
+      "prompt": "Open help://index via the Address Bar, follow a help://shortcuts link, navigate Back and Forward using tab history, then open release_checklist.md, toggle the 'Complete QA verification' Markdown checkbox to checked, and save.",
+      "max_steps": 25,
+      "max_sec": 75,
+      "fixtures": [
+        {
+          "path": "release_checklist.md",
+          "type": "text",
+          "content": "# Release Checklist\n\n- [x] Run core unit tests\n- [ ] Complete QA verification\n- [ ] Publish signed release manifest\n"
+        }
+      ],
+      "verify": [
+        { "type": "file_contains", "path": "release_checklist.md", "text": "- [x] Complete QA verification" }
+      ]
+    },
+    {
+      "id": "t07_json_tree",
+      "title": "Nested JSON Tree Inspection & Path Copy",
+      "category": "json_tree",
+      "prompt": "Open service_config.json, switch to JSON Tree view (VIEW_JSON_TREE), collapse and expand nested objects/arrays to locate database.replicas[0].host, copy its JSON path, and verify the document remains valid JSON (optionally paste the copied path into copied_path.txt).",
+      "max_steps": 25,
+      "max_sec": 75,
+      "fixtures": [
+        {
+          "path": "service_config.json",
+          "type": "text",
+          "content": "{\n  \"service\": {\n    \"name\": \"notedesk-sync\",\n    \"version\": \"2.4.0\",\n    \"region\": \"us-west-2\"\n  },\n  \"database\": {\n    \"primary\": {\n      \"host\": \"db-primary.internal\",\n      \"port\": 5432,\n      \"tls\": true\n    },\n    \"replicas\": [\n      {\n        \"host\": \"db-replica-01.internal\",\n        \"port\": 5432,\n        \"weight\": 70\n      },\n      {\n        \"host\": \"db-replica-02.internal\",\n        \"port\": 5432,\n        \"weight\": 30\n      }\n    ]\n  },\n  \"features\": {\n    \"incremental_index\": true,\n    \"oklab_themes\": true,\n    \"max_concurrency\": 16\n  }\n}\n"
+        }
+      ],
+      "verify": [
+        { "type": "file_exists", "path": "service_config.json" },
+        { "type": "json_valid", "path": "service_config.json" }
+      ]
+    },
+    {
+      "id": "t08_sqlite_workbench",
+      "title": "SQLite Workbench Browse, Query & Safe Mode Commit",
+      "category": "sqlite_workbench",
+      "prompt": "Open team.db in the SQLite Workbench, browse the users table, run a SELECT query in the SQL Console to inspect active users, stage an inline edit in Safe Mode changing Bob's role from viewer to editor, and Commit the transaction cleanly.",
+      "max_steps": 30,
+      "max_sec": 90,
+      "fixtures": [
+        {
+          "path": "team.db",
+          "type": "sqlite",
+          "sql": [
+            "CREATE TABLE users (id INTEGER PRIMARY KEY, name TEXT NOT NULL, role TEXT NOT NULL, active INTEGER NOT NULL);",
+            "CREATE TABLE projects (id INTEGER PRIMARY KEY, title TEXT NOT NULL, owner_id INTEGER NOT NULL);",
+            "INSERT INTO users (id, name, role, active) VALUES (1, 'Alice', 'admin', 1);",
+            "INSERT INTO users (id, name, role, active) VALUES (2, 'Bob', 'viewer', 1);",
+            "INSERT INTO users (id, name, role, active) VALUES (3, 'Carol', 'editor', 1);",
+            "INSERT INTO users (id, name, role, active) VALUES (4, 'Dave', 'viewer', 0);",
+            "INSERT INTO projects (id, title, owner_id) VALUES (10, 'NoteDesk Core', 1);",
+            "INSERT INTO projects (id, title, owner_id) VALUES (11, 'QA Harness', 3);"
+          ]
+        }
+      ],
+      "verify": [
+        {
+          "type": "sqlite_query_equals",
+          "path": "team.db",
+          "sql": "SELECT role FROM users WHERE name = 'Bob'",
+          "expected": "editor"
+        }
+      ]
+    },
+    {
+      "id": "t09_theme_and_hotkey",
+      "title": "Smart Oklab Theme Studio & Custom Hotkey Binding",
+      "category": "theme_and_keybindings",
+      "prompt": "Open sample_preview.c, open the Smart Oklab Theme Studio via Edit/View/Settings, adjust a high-level control or color swatch, and assign a custom hotkey via right-click or Keybindings settings so the customized settings are saved into the isolated config.",
+      "max_steps": 30,
+      "max_sec": 90,
+      "fixtures": [
+        {
+          "path": "sample_preview.c",
+          "type": "text",
+          "content": "/* Theme preview sample */\n#include <stdint.h>\n\nstatic int32_t clamp_i32(int32_t v, int32_t lo, int32_t hi) {\n    if (v < lo) return lo;\n    if (v > hi) return hi;\n    return v;\n}\n"
+        }
+      ],
+      "verify": [
+        { "type": "xdg_config_has_ini" }
+      ]
+    },
+    {
+      "id": "t10_plugins_and_run_task",
+      "title": "File Task Compiler Error Inlays & Plugin Inspection",
+      "category": "plugins_and_tasks",
+      "prompt": "Open broken_calc.c (which contains an intentional C syntax error), trigger CMD_RUN_FILE_TASK (Ctrl+F5) to run the build task and surface compiler error inlays in the editor, and inspect GET_PLUGINS and GET_PLUGIN_ERRORS to confirm plugin runtime health.",
+      "max_steps": 20,
+      "max_sec": 60,
+      "fixtures": [
+        {
+          "path": "broken_calc.c",
+          "type": "text",
+          "content": "#include <stdio.h>\n\nint main(void) {\n    int a = 19;\n    int b = 23\n    int sum = a + b;\n    printf(\"sum=%d\\n\", sum);\n    return 0;\n}\n"
+        }
+      ],
+      "verify": [
+        { "type": "file_exists", "path": "broken_calc.c" },
+        { "type": "ipc_plugin_errors_zero" }
+      ]
+    }
+  ]
+}
