@@ -955,12 +955,13 @@ void os_window_poll(OS_Input *inp) {
                 break;
             }
             case SelectionClear:
-                if (ev.xselectionclear.selection == g_win.atom_clipboard) {
-                    x11_clipboard_free_owned();
-                }
+                if (ev.xselectionclear.selection == g_win.atom_clipboard) x11_clipboard_free_owned();
+                x11_xdnd_handle_selection_clear(&ev.xselectionclear);
                 break;
             case SelectionRequest:
-                x11_handle_selection_request(&ev.xselectionrequest);
+                if (!x11_xdnd_handle_selection_request(&ev.xselectionrequest)) {
+                    x11_handle_selection_request(&ev.xselectionrequest);
+                }
                 break;
             case SelectionNotify:
                 x11_xdnd_handle_selection_notify(&ev.xselection);

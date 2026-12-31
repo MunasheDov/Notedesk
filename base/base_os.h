@@ -133,6 +133,7 @@ typedef struct {
 
     b32   drag_hovering;
     b32   has_dropped_files;
+    b32   has_dropped_text;
 } OS_Input;
 
 /* ---- Font & Glyph Atlas Interface ---- */
@@ -427,6 +428,9 @@ void  os_set_window_icon(const OS_IconImage *icons, isize count);
 void  os_set_cursor(OS_Cursor cursor);
 void  os_wake_event_loop(void);
 isize os_window_take_dropped_files(Arena *a, Str *out_paths, isize max_paths);
+Str   os_window_take_dropped_text(Arena *a);
+b32   os_window_begin_drag_text(Str utf8_text);
+b32   os_window_begin_drag_file(const char *abs_path);
 
 /* ---- Configurable Platform Frame Loop (VSync + Visibility Pause + 0-Wakeup Idle) ---- */
 
@@ -498,7 +502,8 @@ static const f64 OS_PACE_FRAC       = 0.90;
 static const f64 OS_ANIM_PACE_FRAC  = 0.97;
 
 static inline b32 os_loop_input_changed(const OS_Loop *lp, const OS_Input *inp) {
-    if (inp->exposed || inp->key_count > 0 || inp->text_len > 0 || inp->has_dropped_files) return 1;
+    if (inp->exposed || inp->key_count > 0 || inp->text_len > 0 ||
+        inp->has_dropped_files || inp->has_dropped_text) return 1;
     if (f32_abs(inp->scroll_y) > OS_SCROLL_EPS || f32_abs(inp->scroll_x) > OS_SCROLL_EPS) return 1;
     for (i32 i = 0; i < OS_MBTN_COUNT; ++i) {
         if (inp->btn_pressed[i] || inp->btn_released[i]) return 1;
@@ -581,7 +586,8 @@ static inline OS_StepAction os_loop_step(OS_Loop *lp, const OS_LoopConfig *cfg, 
 
     want_anim = !paused && (cfg->mode != OS_LOOP_REACTIVE || lp->animating);
     b32 has_scroll = (f32_abs(inp->scroll_y) > OS_SCROLL_EPS || f32_abs(inp->scroll_x) > OS_SCROLL_EPS);
-    b32 urgent = !lp->initialized || inp->exposed || inp->has_dropped_files ||
+    b32 urgent = !lp->initialized || inp->exposed ||
+                 inp->has_dropped_files || inp->has_dropped_text ||
                  inp->key_count > 0 || inp->text_len > 0 ||
                  (!want_anim && has_scroll) ||
                  inp->btn_pressed[OS_MBTN_LEFT] || inp->btn_pressed[OS_MBTN_MIDDLE] ||

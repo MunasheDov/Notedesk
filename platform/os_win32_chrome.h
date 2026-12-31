@@ -293,7 +293,7 @@ static b32 win32_wait_vsync_impl(void) {
     return win32_wait_vsync_fallback();
 }
 
-/* ---- Native File Drag-and-Drop (WM_DROPFILES) ---- */
+/* ---- Native File & Text Drag-and-Drop (OLE IDropTarget + WM_DROPFILES fallback) ---- */
 
 typedef struct {
     char *utf8;
@@ -303,9 +303,14 @@ typedef struct {
 static struct {
     Win32DndEntry entries[WIN32_DND_MAX_PATHS];
     isize         count;
+    char         *dropped_text;
+    isize         dropped_text_len;
+    b32           hovering;
+    b32           ole_init;
+    b32           drop_registered;
 } g_win_dnd;
 
-static void win32_dnd_shutdown(void) {
+static void win32_dnd_free_files(void) {
     for (isize i = 0; i < g_win_dnd.count; ++i) {
         os_mem_free(g_win_dnd.entries[i].utf8);
         g_win_dnd.entries[i].utf8 = 0;
@@ -314,9 +319,29 @@ static void win32_dnd_shutdown(void) {
     g_win_dnd.count = 0;
 }
 
+static void win32_dnd_free_text(void) {
+    os_mem_free(g_win_dnd.dropped_text);
+    g_win_dnd.dropped_text = 0;
+    g_win_dnd.dropped_text_len = 0;
+}
+
+static void win32_dnd_ingest_hdrop(HDROP hdrop, b32 finish_hdrop);
+
+#include "platform/os_win32_dnd_src.h"
+
+static void win32_dnd_shutdown(void) {
+    win32_dnd_free_files();
+    win32_dnd_free_text();
+    win32_dnd_revoke(g_win.hwnd);
+    win32_dnd_uninit_ole();
+    g_win_dnd.hovering = 0;
+}
+
 static void win32_dnd_init(void) {
-    win32_dnd_shutdown();
-    if (g_win.hwnd) DragAcceptFiles(g_win.hwnd, TRUE);
+    win32_dnd_free_files();
+    win32_dnd_free_text();
+    g_win_dnd.hovering = 0;
+    if (g_win.hwnd) win32_dnd_register_target(g_win.hwnd);
 }
 
 static void win32_init_window_hooks(HWND hwnd) {
@@ -337,11 +362,12 @@ static b32 win32_dnd_has_files(void) {
 }
 
 static void win32_dnd_fill_input(OS_Input *inp) {
-    inp->drag_hovering = 0;
+    inp->drag_hovering = g_win_dnd.hovering;
     inp->has_dropped_files = win32_dnd_has_files();
+    inp->has_dropped_text = (g_win_dnd.dropped_text && g_win_dnd.dropped_text_len > 0) ? 1 : 0;
 }
 
-static void win32_dnd_handle_drop(HDROP hdrop) {
+static void win32_dnd_ingest_hdrop(HDROP hdrop, b32 finish_hdrop) {
     if (!hdrop) return;
     UINT total = DragQueryFileW(hdrop, WIN32_DND_QUERY_COUNT, 0, 0);
     for (UINT i = 0; i < total && g_win_dnd.count < WIN32_DND_MAX_PATHS; ++i) {
@@ -369,8 +395,12 @@ static void win32_dnd_handle_drop(HDROP hdrop) {
         }
         os_mem_free(wbuf);
     }
-    DragFinish(hdrop);
+    if (finish_hdrop) DragFinish(hdrop);
     g_win.exposed = 1;
+}
+
+static void win32_dnd_handle_drop(HDROP hdrop) {
+    win32_dnd_ingest_hdrop(hdrop, 1);
 }
 
 isize os_window_take_dropped_files(Arena *a, Str *out_paths, isize max_paths) {
@@ -381,8 +411,17 @@ isize os_window_take_dropped_files(Arena *a, Str *out_paths, isize max_paths) {
             out_paths[out_n++] = str_clone(a, str_make(ent->utf8, ent->len));
         }
     }
-    win32_dnd_shutdown();
+    win32_dnd_free_files();
     return out_n;
+}
+
+Str os_window_take_dropped_text(Arena *a) {
+    Str out = STR_EMPTY;
+    if (a && g_win_dnd.dropped_text && g_win_dnd.dropped_text_len > 0) {
+        out = str_clone(a, str_make(g_win_dnd.dropped_text, g_win_dnd.dropped_text_len));
+    }
+    win32_dnd_free_text();
+    return out;
 }
 
 i32 os_utc_offset_sec(void) {

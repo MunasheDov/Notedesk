@@ -1,16 +1,17 @@
 #pragma once
 
 /*
- * platform/os_linux_xdnd.h — Linux X11 Xdnd v5 File Drag-and-Drop (Pure C11).
+ * platform/os_linux_xdnd.h — Linux X11 Xdnd v5 Drag-and-Drop Target & Source (Pure C11).
  * Included directly from platform/os_linux_x11.c after g_win and g_x11 definitions.
  */
 
 enum {
     X11_XDND_VERSION         = 5,
-    X11_XDND_ATOM_COUNT      = 12,
+    X11_XDND_ATOM_COUNT      = 17,
     X11_XDND_MAX_PATHS       = 16,
+    X11_XDND_MAX_TEXT_BYTES  = 4 * 1024 * 1024,
     X11_XDND_TYPE_LIST_MAX   = 256,
-    X11_XDND_PROP_WORDS      = 65536,
+    X11_XDND_PROP_WORDS      = 1024 * 1024,
     X11_XDND_ENTER_TYPE0     = 2,
     X11_XDND_ENTER_TYPE2     = 4,
     X11_XDND_IDX_DROP_TIME   = 2,
@@ -21,6 +22,12 @@ enum {
     X11_XDND_HEX_SHIFT       = 4,
     X11_XDND_HEX_ALPHA       = 10,
     X11_XDND_PCT_LEN         = 2,
+    X11_XDND_RANK_NONE       = 99,
+    X11_XDND_RANK_URI        = 1,
+    X11_XDND_RANK_UTF8       = 2,
+    X11_XDND_RANK_PLAIN_UTF8 = 3,
+    X11_XDND_RANK_PLAIN      = 4,
+    X11_XDND_RANK_STRING     = 5,
 };
 
 typedef struct {
@@ -41,12 +48,21 @@ static struct {
     Atom        atom_type_list;
     Atom        atom_uri_list;
     Atom        atom_prop;
+    Atom        atom_utf8_string;
+    Atom        atom_text_plain_utf8;
+    Atom        atom_text_plain;
+    Atom        atom_image_png;
+    Atom        atom_image_jpeg;
     Window      src_win;
-    b32         has_uri_list;
+    Atom        chosen_type;
     b32         hovering;
     X11XdndPath paths[X11_XDND_MAX_PATHS];
     isize       count;
+    char       *dropped_text;
+    isize       dropped_text_len;
 } g_xdnd;
+
+static void x11_xdnd_src_free(void);
 
 static void x11_xdnd_free_paths(void) {
     for (isize i = 0; i < g_xdnd.count; ++i) {
@@ -57,8 +73,16 @@ static void x11_xdnd_free_paths(void) {
     g_xdnd.count = 0;
 }
 
+static void x11_xdnd_free_text(void) {
+    os_mem_free(g_xdnd.dropped_text);
+    g_xdnd.dropped_text = 0;
+    g_xdnd.dropped_text_len = 0;
+}
+
 static void x11_xdnd_shutdown(void) {
     x11_xdnd_free_paths();
+    x11_xdnd_free_text();
+    x11_xdnd_src_free();
     mem_zero(&g_xdnd, sizeof(g_xdnd));
 }
 
@@ -70,6 +94,8 @@ static void x11_xdnd_init(void) {
         "XdndAware", "XdndEnter", "XdndPosition", "XdndStatus",
         "XdndLeave", "XdndDrop", "XdndFinished", "XdndSelection",
         "XdndActionCopy", "XdndTypeList", "text/uri-list", "OS_XDND_PROP",
+        "UTF8_STRING", "text/plain;charset=utf-8", "text/plain", "image/png",
+        "image/jpeg",
     };
     Atom atoms[X11_XDND_ATOM_COUNT] = {0};
     if (g_x11.intern_atoms) {
@@ -83,6 +109,8 @@ static void x11_xdnd_init(void) {
         &g_xdnd.atom_aware, &g_xdnd.atom_enter, &g_xdnd.atom_position, &g_xdnd.atom_status,
         &g_xdnd.atom_leave, &g_xdnd.atom_drop, &g_xdnd.atom_finished, &g_xdnd.atom_selection,
         &g_xdnd.atom_action_copy, &g_xdnd.atom_type_list, &g_xdnd.atom_uri_list, &g_xdnd.atom_prop,
+        &g_xdnd.atom_utf8_string, &g_xdnd.atom_text_plain_utf8, &g_xdnd.atom_text_plain,
+        &g_xdnd.atom_image_png, &g_xdnd.atom_image_jpeg,
     };
     for (i32 i = 0; i < X11_XDND_ATOM_COUNT; ++i) *dst[i] = atoms[i];
 
@@ -107,8 +135,21 @@ static void x11_xdnd_send_reply(Window src, Atom msg_type, b32 accept, i32 act_i
     g_x11.flush(g_win.dpy);
 }
 
-static b32 x11_xdnd_src_has_uri_list(Window src, const XClientMessageEvent *cm) {
-    if (g_xdnd.atom_uri_list == None) return 0;
+static i32 x11_xdnd_type_rank(Atom a) {
+    if (a == None) return X11_XDND_RANK_NONE;
+    if (g_xdnd.atom_uri_list != None && a == g_xdnd.atom_uri_list) return X11_XDND_RANK_URI;
+    if (g_xdnd.atom_utf8_string != None && a == g_xdnd.atom_utf8_string) return X11_XDND_RANK_UTF8;
+    if (g_xdnd.atom_text_plain_utf8 != None && a == g_xdnd.atom_text_plain_utf8) {
+        return X11_XDND_RANK_PLAIN_UTF8;
+    }
+    if (g_xdnd.atom_text_plain != None && a == g_xdnd.atom_text_plain) return X11_XDND_RANK_PLAIN;
+    if (a == XA_STRING) return X11_XDND_RANK_STRING;
+    return X11_XDND_RANK_NONE;
+}
+
+static Atom x11_xdnd_pick_target_type(Window src, const XClientMessageEvent *cm) {
+    Atom best = None;
+    i32 best_rank = X11_XDND_RANK_NONE;
     if ((cm->data.l[1] & 1L) != 0 && src != None && g_xdnd.atom_type_list != None) {
         Atom actual_type = None;
         int actual_fmt = 0;
@@ -118,24 +159,28 @@ static b32 x11_xdnd_src_has_uri_list(Window src, const XClientMessageEvent *cm) 
         if (g_x11.get_window_property(g_win.dpy, src, g_xdnd.atom_type_list, 0,
                                       X11_XDND_TYPE_LIST_MAX, False, XA_ATOM,
                                       &actual_type, &actual_fmt, &nitems, &after, &data) == Success && data) {
-            b32 found = 0;
             if (actual_fmt == X11_PROP_FMT_32) {
                 const Atom *atoms = (const Atom *)data;
                 for (unsigned long i = 0; i < nitems; ++i) {
-                    if (atoms[i] == g_xdnd.atom_uri_list) {
-                        found = 1;
-                        break;
+                    i32 r = x11_xdnd_type_rank(atoms[i]);
+                    if (r < best_rank) {
+                        best_rank = r;
+                        best = atoms[i];
                     }
                 }
             }
             g_x11.xfree(data);
-            return found;
         }
     }
     for (i32 i = X11_XDND_ENTER_TYPE0; i <= X11_XDND_ENTER_TYPE2; ++i) {
-        if ((Atom)cm->data.l[i] == g_xdnd.atom_uri_list) return 1;
+        Atom cand = (Atom)cm->data.l[i];
+        i32 r = x11_xdnd_type_rank(cand);
+        if (r < best_rank) {
+            best_rank = r;
+            best = cand;
+        }
     }
-    return 0;
+    return best;
 }
 
 static b32 x11_xdnd_handle_client_msg(const XClientMessageEvent *cm) {
@@ -143,19 +188,20 @@ static b32 x11_xdnd_handle_client_msg(const XClientMessageEvent *cm) {
     if (g_xdnd.atom_enter != None && cm->message_type == g_xdnd.atom_enter) {
         Window src = (Window)cm->data.l[0];
         g_xdnd.src_win = src;
-        g_xdnd.has_uri_list = x11_xdnd_src_has_uri_list(src, cm);
+        g_xdnd.chosen_type = x11_xdnd_pick_target_type(src, cm);
         return 1;
     }
     if (g_xdnd.atom_position != None && cm->message_type == g_xdnd.atom_position) {
         Window src = (Window)cm->data.l[0];
+        b32 accept = (g_xdnd.chosen_type != None) ? 1 : 0;
         g_xdnd.src_win = src;
-        g_xdnd.hovering = g_xdnd.has_uri_list ? 1 : 0;
-        x11_xdnd_send_reply(src, g_xdnd.atom_status, g_xdnd.has_uri_list, X11_XDND_IDX_STATUS_ACT);
+        g_xdnd.hovering = accept;
+        x11_xdnd_send_reply(src, g_xdnd.atom_status, accept, X11_XDND_IDX_STATUS_ACT);
         return 1;
     }
     if (g_xdnd.atom_leave != None && cm->message_type == g_xdnd.atom_leave) {
         g_xdnd.hovering = 0;
-        g_xdnd.has_uri_list = 0;
+        g_xdnd.chosen_type = None;
         g_xdnd.src_win = None;
         return 1;
     }
@@ -164,15 +210,15 @@ static b32 x11_xdnd_handle_client_msg(const XClientMessageEvent *cm) {
         Time ts = (Time)cm->data.l[X11_XDND_IDX_DROP_TIME];
         g_xdnd.hovering = 0;
         g_xdnd.src_win = src;
-        if (g_xdnd.has_uri_list && g_xdnd.atom_selection != None &&
-            g_xdnd.atom_uri_list != None && g_xdnd.atom_prop != None) {
-            g_x11.convert_selection(g_win.dpy, g_xdnd.atom_selection, g_xdnd.atom_uri_list,
+        if (g_xdnd.chosen_type != None && g_xdnd.atom_selection != None &&
+            g_xdnd.atom_prop != None) {
+            g_x11.convert_selection(g_win.dpy, g_xdnd.atom_selection, g_xdnd.chosen_type,
                                     g_xdnd.atom_prop, g_win.win, ts ? ts : CurrentTime);
             g_x11.flush(g_win.dpy);
         } else {
             x11_xdnd_send_reply(src, g_xdnd.atom_finished, 0, X11_XDND_IDX_FIN_ACT);
             g_xdnd.src_win = None;
-            g_xdnd.has_uri_list = 0;
+            g_xdnd.chosen_type = None;
         }
         return 1;
     }
@@ -238,6 +284,19 @@ static void x11_xdnd_parse_uri_list(Str raw) {
     }
 }
 
+static b32 x11_xdnd_store_dropped_text(const u8 *data, isize len) {
+    if (!data || len <= 0) return 0;
+    isize take = isize_min(len, X11_XDND_MAX_TEXT_BYTES);
+    char *buf = (char *)os_mem_alloc((usize)take + 1u);
+    if (!buf) return 0;
+    mem_copy(buf, data, (usize)take);
+    buf[take] = 0;
+    x11_xdnd_free_text();
+    g_xdnd.dropped_text = buf;
+    g_xdnd.dropped_text_len = take;
+    return 1;
+}
+
 static void x11_xdnd_handle_selection_notify(const XSelectionEvent *sel) {
     if (!sel || g_xdnd.atom_selection == None || sel->selection != g_xdnd.atom_selection) return;
     b32 accepted = 0;
@@ -251,9 +310,17 @@ static void x11_xdnd_handle_selection_notify(const XSelectionEvent *sel) {
                                       X11_XDND_PROP_WORDS, True, AnyPropertyType,
                                       &actual_type, &actual_fmt, &nitems, &after, &data) == Success && data) {
             if (actual_fmt == X11_PROP_FMT_8 && nitems > 0) {
-                isize before = g_xdnd.count;
-                x11_xdnd_parse_uri_list(str_make(data, (isize)nitems));
-                if (g_xdnd.count > before) {
+                b32 is_uri = (g_xdnd.atom_uri_list != None &&
+                              (sel->target == g_xdnd.atom_uri_list ||
+                               actual_type == g_xdnd.atom_uri_list)) ? 1 : 0;
+                if (is_uri) {
+                    isize before = g_xdnd.count;
+                    x11_xdnd_parse_uri_list(str_make(data, (isize)nitems));
+                    if (g_xdnd.count > before) {
+                        accepted = 1;
+                        g_win.exposed = 1;
+                    }
+                } else if (x11_xdnd_store_dropped_text(data, (isize)nitems)) {
                     accepted = 1;
                     g_win.exposed = 1;
                 }
@@ -266,13 +333,14 @@ static void x11_xdnd_handle_selection_notify(const XSelectionEvent *sel) {
     }
     x11_xdnd_send_reply(g_xdnd.src_win, g_xdnd.atom_finished, accepted, X11_XDND_IDX_FIN_ACT);
     g_xdnd.src_win = None;
-    g_xdnd.has_uri_list = 0;
+    g_xdnd.chosen_type = None;
     g_xdnd.hovering = 0;
 }
 
 static void x11_xdnd_fill_input(OS_Input *inp) {
     inp->drag_hovering = g_xdnd.hovering;
     inp->has_dropped_files = (g_xdnd.count > 0) ? 1 : 0;
+    inp->has_dropped_text = (g_xdnd.dropped_text && g_xdnd.dropped_text_len > 0) ? 1 : 0;
 }
 
 isize os_window_take_dropped_files(Arena *a, Str *out_paths, isize max_paths) {
@@ -285,3 +353,14 @@ isize os_window_take_dropped_files(Arena *a, Str *out_paths, isize max_paths) {
     x11_xdnd_free_paths();
     return n;
 }
+
+Str os_window_take_dropped_text(Arena *a) {
+    Str out = STR_EMPTY;
+    if (a && g_xdnd.dropped_text && g_xdnd.dropped_text_len > 0) {
+        out = str_clone(a, str_make(g_xdnd.dropped_text, g_xdnd.dropped_text_len));
+    }
+    x11_xdnd_free_text();
+    return out;
+}
+
+#include "platform/os_linux_xdnd_src.h"

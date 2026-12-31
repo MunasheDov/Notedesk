@@ -520,6 +520,7 @@ static LRESULT CALLBACK win32_wndproc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
             g_win.running = 0;
             return 0;
         case WM_DESTROY:
+            win32_dnd_revoke(hwnd);
             g_win.running = 0;
             PostQuitMessage(0);
             return 0;
