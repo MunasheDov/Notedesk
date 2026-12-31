@@ -253,6 +253,18 @@ typedef struct {
     b32     dragging_hbar;
     i32     hbar_grab_x;
     i32     max_vis_line_px;
+    b32     max_scroll_valid;
+    u64     max_scroll_gen;
+    i64     max_scroll_cur_ln;
+    i32     max_scroll_wrap_w;
+    i32     max_scroll_view_h;
+    i32     max_scroll_fpx;
+    i32     max_scroll_tw;
+    f32     max_scroll_dpi;
+    b32     max_scroll_wrap;
+    b32     max_scroll_wy;
+    i64     cached_max_line;
+    i32     cached_max_sub;
 
     /* Mouse text selection, drag-to-move, image drag & visual-line goal state */
     i32           preferred_x_px;
@@ -399,6 +411,7 @@ typedef struct {
     b32             scroll_smooth;
     f32             scroll_speed;
     b32             restore_session;
+    b32             agent_ipc_enabled;
     OS_WindowPlacement saved_win;
     OS_WindowPlacement loaded_win;
     char            update_url[URL_CAP];

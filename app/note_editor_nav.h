@@ -168,7 +168,10 @@ static void editor_move_vertical_visual(const NoteApp *app, NoteTab *tab,
 static i32 editor_nav_line_metrics(NoteApp *app, const NoteTab *tab, i64 li,
                                    b32 is_active, MdFenceState *io_fs, u8 *lbuf,
                                    NoteWrapSeg *segs, i32 lh, i32 fpx, f32 dpi,
-                                   i32 eff_tw, i32 wrap_w, i32 *out_row_h) {
+                                   i32 eff_tw, i32 wrap_w,
+                                   i32 *out_row_h, i32 *out_pad_top, i32 *out_pad_bot) {
+    if (out_pad_top) *out_pad_top = 0;
+    if (out_pad_bot) *out_pad_bot = 0;
     b32 md_wy = (tab->lang == SYN_LANG_MARKDOWN && tab->md_wysiwyg) ? 1 : 0;
     if (!md_wy && !app->word_wrap) {
         if (out_row_h) *out_row_h = lh;
@@ -179,10 +182,12 @@ static i32 editor_nav_line_metrics(NoteApp *app, const NoteTab *tab, i64 li,
     if (md_wy) {
         MdLineInfo inf = md_classify_line(app, tab, li, ls, is_active, io_fs,
                                           lh, fpx, dpi, wrap_w);
+        i32 nseg = md_wrap_and_pad_line(&tab->doc, li, ls, &inf, app->word_wrap, fpx, dpi,
+                                        eff_tw, wrap_w, segs, NOTE_WRAP_MAX_SEGS);
         if (out_row_h) *out_row_h = i32_max(1, inf.row_h);
-        if (!app->word_wrap) return 1;
-        return i32_max(1, md_wrap_line_segs(ls, &inf, 1, fpx, dpi, eff_tw, wrap_w,
-                                            segs, NOTE_WRAP_MAX_SEGS));
+        if (out_pad_top) *out_pad_top = inf.pad_top;
+        if (out_pad_bot) *out_pad_bot = inf.pad_bot;
+        return nseg;
     }
     if (out_row_h) *out_row_h = lh;
     return i32_max(1, note_wrap_line(ls, OS_FONT_MONO, fpx, eff_tw, wrap_w,
@@ -240,17 +245,24 @@ static void editor_ensure_cursor_visible_visual(NoteApp *app, NoteTab *tab, i64 
 
     for (i64 li = tab->top_line; li <= cur_ln && y <= view_h; ++li) {
         i32 row_h = lh;
+        i32 pad_top = 0;
+        i32 pad_bot = 0;
         i32 lcnt = editor_nav_line_metrics(app, tab, li, li == cur_ln, &fs, lbuf, segs,
-                                           lh, fpx, dpi, eff_tw, wrap_w, &row_h);
+                                           lh, fpx, dpi, eff_tw, wrap_w,
+                                           &row_h, &pad_top, &pad_bot);
         i32 s0 = (li == tab->top_line) ? top_sub : 0;
-        if (s0 >= lcnt) s0 = 0;
-        if (li == cur_ln) {
-            cur_y = y + i32_max(0, cur_sub - s0) * row_h;
-            cur_h = row_h;
-            reached = 1;
-            break;
+        if (s0 >= lcnt) s0 = i32_max(0, lcnt - 1);
+        for (i32 si = s0; si < lcnt; ++si) {
+            i32 sh = editor_subrow_h(row_h, pad_top, pad_bot, si, lcnt);
+            if (li == cur_ln && si == cur_sub) {
+                cur_y = y;
+                cur_h = sh;
+                reached = 1;
+                break;
+            }
+            y += sh;
         }
-        y += i32_max(0, lcnt - s0) * row_h;
+        if (reached) break;
     }
     scratch_end(scratch);
 

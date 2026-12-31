@@ -260,6 +260,53 @@ static void editor_calc_max_scroll(const NoteApp *app, const NoteTab *tab, i64 t
                              fpx, wrap_w, tab_w, out_max_line, out_max_sub);
 }
 
+static inline i32 editor_subrow_h(i32 base_h, i32 pad_top, i32 pad_bot, i32 sub, i32 nseg) {
+    i32 pt = (sub == 0) ? pad_top : 0;
+    i32 pb = (sub == nseg - 1) ? pad_bot : 0;
+    return i32_max(1, base_h + pt + pb);
+}
+
+static void editor_get_max_scroll(NoteApp *app, NoteTab *tab, i64 total_lines, i64 cur_ln,
+                                  i32 view_h, i32 vis_rows, i32 lh, i32 fpx, f32 dpi,
+                                  i32 wrap_w, i32 eff_tw, b32 md_wy,
+                                  i64 *out_max_line, i32 *out_max_sub) {
+    b32 hit = tab->max_scroll_valid &&
+              tab->max_scroll_gen == tab->doc.edit_gen &&
+              tab->max_scroll_cur_ln == cur_ln &&
+              tab->max_scroll_wrap_w == wrap_w &&
+              tab->max_scroll_view_h == view_h &&
+              tab->max_scroll_fpx == fpx &&
+              tab->max_scroll_tw == eff_tw &&
+              tab->max_scroll_dpi == dpi &&
+              tab->max_scroll_wrap == app->word_wrap &&
+              tab->max_scroll_wy == md_wy;
+    if (!hit) {
+        i64 ml = 0;
+        i32 ms = 0;
+        if (md_wy) {
+            editor_calc_max_scroll_md(app, tab, total_lines, view_h, lh, fpx, dpi,
+                                      wrap_w, eff_tw, &ml, &ms);
+        } else {
+            editor_calc_max_scroll(app, tab, total_lines, vis_rows, fpx, wrap_w, eff_tw,
+                                   &ml, &ms);
+        }
+        tab->max_scroll_valid = 1;
+        tab->max_scroll_gen = tab->doc.edit_gen;
+        tab->max_scroll_cur_ln = cur_ln;
+        tab->max_scroll_wrap_w = wrap_w;
+        tab->max_scroll_view_h = view_h;
+        tab->max_scroll_fpx = fpx;
+        tab->max_scroll_tw = eff_tw;
+        tab->max_scroll_dpi = dpi;
+        tab->max_scroll_wrap = app->word_wrap;
+        tab->max_scroll_wy = md_wy;
+        tab->cached_max_line = ml;
+        tab->cached_max_sub = ms;
+    }
+    if (out_max_line) *out_max_line = tab->cached_max_line;
+    if (out_max_sub) *out_max_sub = tab->cached_max_sub;
+}
+
 static b32 editor_clamp_bottom_overscroll(NoteTab *tab, i64 max_top_line, i32 max_top_sub) {
     if (editor_at_bottom(tab->top_line, tab->top_subrow, max_top_line, max_top_sub) &&
         tab->scroll_px_off > 0.0f) {
@@ -271,27 +318,61 @@ static b32 editor_clamp_bottom_overscroll(NoteTab *tab, i64 max_top_line, i32 ma
     return 0;
 }
 
-static b32 editor_scroll_shift_px(const NoteApp *app, NoteTab *tab, f32 delta_px, i32 lh,
+typedef struct {
+    i64 ln;
+    i32 nseg;
+    i32 base_h;
+    i32 pad_top;
+    i32 pad_bot;
+} EditorScrollMetricsCache;
+
+static void editor_scroll_cache_fetch(NoteApp *app, const NoteTab *tab, i64 line_idx,
+                                      i64 active_ln, i32 lh, i32 fpx, f32 dpi,
+                                      i32 wrap_w, i32 tab_w, b32 md_wy,
+                                      EditorScrollMetricsCache *mc) {
+    if (mc->ln == line_idx) return;
+    mc->ln = line_idx;
+    if (md_wy) {
+        editor_line_visual_metrics(app, tab, line_idx, active_ln, lh, fpx, dpi, wrap_w, tab_w,
+                                   &mc->nseg, &mc->base_h, &mc->pad_top, &mc->pad_bot);
+    } else {
+        mc->nseg = app->word_wrap ? editor_line_subrow_count(app, tab, line_idx, fpx, wrap_w, tab_w) : 1;
+        mc->base_h = lh;
+        mc->pad_top = 0;
+        mc->pad_bot = 0;
+    }
+}
+
+static b32 editor_scroll_shift_px(NoteApp *app, NoteTab *tab, f32 delta_px, i32 lh,
                                   i64 max_top_line, i32 max_top_sub, i32 fpx, i32 wrap_w, i32 tab_w) {
     if (lh <= 0) return 0;
+    b32 md_wy = (tab->lang == SYN_LANG_MARKDOWN && tab->md_wysiwyg) ? 1 : 0;
+    i64 active_ln = md_wy ? doc_line_from_offset(&tab->doc, tab->doc.cursor) : IDX_NONE;
+    f32 dpi = editor_dpi(app);
     f32 flh = (f32)lh;
+    EditorScrollMetricsCache mc = { IDX_NONE, 1, lh, 0, 0 };
     tab->scroll_px_off += delta_px;
     b32 hit_bound = 0;
 
-    while (tab->scroll_px_off >= flh) {
+    while (tab->scroll_px_off > 0.0f) {
+        if (!md_wy && tab->scroll_px_off < flh) break;
         if (editor_clamp_bottom_overscroll(tab, max_top_line, max_top_sub)) {
             hit_bound = 1;
             break;
         }
-        i32 nseg = editor_line_subrow_count(app, tab, tab->top_line, fpx, wrap_w, tab_w);
-        if (tab->top_subrow + 1 < nseg &&
+        editor_scroll_cache_fetch(app, tab, tab->top_line, active_ln, lh, fpx, dpi,
+                                  wrap_w, tab_w, md_wy, &mc);
+        i32 cur_sub = app->word_wrap ? i32_clamp(0, tab->top_subrow, i32_max(0, mc.nseg - 1)) : 0;
+        f32 step_h = md_wy ? (f32)editor_subrow_h(mc.base_h, mc.pad_top, mc.pad_bot, cur_sub, mc.nseg) : flh;
+        if (tab->scroll_px_off < step_h) break;
+        if (app->word_wrap && tab->top_subrow + 1 < mc.nseg &&
             (tab->top_line < max_top_line || tab->top_subrow + 1 <= max_top_sub)) {
             tab->top_subrow++;
-            tab->scroll_px_off -= flh;
+            tab->scroll_px_off -= step_h;
         } else if (tab->top_line < max_top_line) {
             tab->top_line++;
             tab->top_subrow = 0;
-            tab->scroll_px_off -= flh;
+            tab->scroll_px_off -= step_h;
         } else {
             tab->top_line = max_top_line;
             tab->top_subrow = max_top_sub;
@@ -302,14 +383,24 @@ static b32 editor_scroll_shift_px(const NoteApp *app, NoteTab *tab, f32 delta_px
     }
     if (editor_clamp_bottom_overscroll(tab, max_top_line, max_top_sub)) hit_bound = 1;
     while (tab->scroll_px_off < 0.0f) {
-        if (tab->top_subrow > 0) {
+        if (app->word_wrap && tab->top_subrow > 0) {
             tab->top_subrow--;
-            tab->scroll_px_off += flh;
+            f32 prev_h = flh;
+            if (md_wy) {
+                editor_scroll_cache_fetch(app, tab, tab->top_line, active_ln, lh, fpx, dpi,
+                                          wrap_w, tab_w, md_wy, &mc);
+                i32 ps = i32_clamp(0, tab->top_subrow, i32_max(0, mc.nseg - 1));
+                prev_h = (f32)editor_subrow_h(mc.base_h, mc.pad_top, mc.pad_bot, ps, mc.nseg);
+            }
+            tab->scroll_px_off += prev_h;
         } else if (tab->top_line > 0) {
             tab->top_line--;
-            i32 nseg = editor_line_subrow_count(app, tab, tab->top_line, fpx, wrap_w, tab_w);
-            tab->top_subrow = i32_max(0, nseg - 1);
-            tab->scroll_px_off += flh;
+            editor_scroll_cache_fetch(app, tab, tab->top_line, active_ln, lh, fpx, dpi,
+                                      wrap_w, tab_w, md_wy, &mc);
+            tab->top_subrow = app->word_wrap ? i32_max(0, mc.nseg - 1) : 0;
+            f32 prev_h = md_wy ? (f32)editor_subrow_h(mc.base_h, mc.pad_top, mc.pad_bot,
+                                                      tab->top_subrow, mc.nseg) : flh;
+            tab->scroll_px_off += prev_h;
         } else {
             tab->top_line = 0;
             tab->top_subrow = 0;
@@ -322,7 +413,7 @@ static b32 editor_scroll_shift_px(const NoteApp *app, NoteTab *tab, f32 delta_px
     return hit_bound;
 }
 
-static b32 editor_smooth_scroll_step(const NoteApp *app, NoteTab *tab, f32 dt, i32 lh,
+static b32 editor_smooth_scroll_step(NoteApp *app, NoteTab *tab, f32 dt, i32 lh,
                                      i64 max_top_line, i32 max_top_sub, i32 fpx,
                                      i32 wrap_w, i32 tab_w) {
     f32 x0 = -tab->scroll_rem_px;
@@ -367,7 +458,7 @@ static b32 editor_smooth_scroll_step(const NoteApp *app, NoteTab *tab, f32 dt, i
 static b32 editor_edge_autoscroll(const NoteUi *ui, NoteTab *tab, Rect text_r, i32 lh,
                                   i64 max_top_line, i32 max_top_sub, i32 fpx,
                                   i32 wrap_w, i32 eff_tab_w) {
-    const NoteApp *app = ui->app;
+    NoteApp *app = ui->app;
     const OS_Input *inp = ui->f.inp;
     f32 dpi = editor_dpi(app);
     f32 step_dt = f32_clamp(UI_SCROLL_DT_MIN,
@@ -756,4 +847,137 @@ static void editor_draw_drop_caret(SwCanvas *c, const ThemePalette *th, const No
     draw_rect_fill(c, rect_make(dx, vr->y + 1, caret_w + 1,
                                 i32_max(NE_CARET_MIN_H, vr->row_h - 2)),
                    th->accent_bg);
+}
+
+static void editor_draw_text_row(SwCanvas *c, const ThemePalette *th, Str line,
+                                 i32 seg_start, i32 seg_end, i32 base_x, i32 text_y, i32 row_y,
+                                 i32 lh, i32 fpx, f32 dpi, i32 tab_w, b32 show_ws,
+                                 const SynSpan *spans, i32 span_count, i32 syn_base_off,
+                                 b32 is_last_subrow, NoteEol eol, b32 has_bg, u32 bg_px) {
+    const OS_FontPage *pg = os_font_page(OS_FONT_MONO, fpx);
+    i32 space_adv_26_6 = note_space_adv_26_6(pg, OS_FONT_MONO, fpx);
+
+    i32 span_i = 0;
+    i32 abs_seg_start = syn_base_off + seg_start;
+    while (span_i < span_count && spans[span_i].end <= abs_seg_start) span_i++;
+
+    i32 base_26_6 = base_x * (1 << OS_FONT_ADV_SHIFT);
+    i32 pen_26_6 = base_26_6;
+    u32 prev_cp = 0u;
+    i32 pos = seg_start;
+    while (pos < seg_end) {
+        u8 b = (u8)line.data[pos];
+        if (b == '\t') {
+            i32 adv_26_6 = note_tab_advance_26_6(pen_26_6 - base_26_6, space_adv_26_6, tab_w);
+            i32 px0 = (pen_26_6 + OS_FONT_ADV_HALF) >> OS_FONT_ADV_SHIFT;
+            pen_26_6 += adv_26_6;
+            i32 px1 = (pen_26_6 + OS_FONT_ADV_HALF) >> OS_FONT_ADV_SHIFT;
+            if (show_ws) editor_draw_ws_tab(c, px0, row_y, i32_max(1, px1 - px0), lh, dpi, th->ws_glyph);
+            prev_cp = 0u;
+            pos++;
+            continue;
+        }
+        if (b < NE_ASCII_CTRL_MAX || b == NE_ASCII_DEL) {
+            prev_cp = 0u;
+            (void)draw_text_pen_26_6(c, OS_FONT_MONO, fpx, &pen_26_6, &prev_cp, text_y,
+                                     STR("\xC2\xB7"), th->ws_glyph, DECO_NONE, has_bg, bg_px);
+            prev_cp = 0u;
+            pos++;
+            continue;
+        }
+        if (b >= UTF8_ASCII_LIMIT) {
+            u32 cp = 0;
+            i32 ulen = editor_utf8_strict_len(line.data + pos, line.data + seg_end, &cp);
+            if (ulen <= 0) {
+                prev_cp = 0u;
+                (void)draw_text_pen_26_6(c, OS_FONT_MONO, fpx, &pen_26_6, &prev_cp, text_y,
+                                         STR("\xEF\xBF\xBD"), th->ws_glyph, DECO_NONE, has_bg, bg_px);
+                prev_cp = 0u;
+                pos++;
+                continue;
+            }
+            if (show_ws && cp == NE_WS_IDEO_SPACE) {
+                if (prev_cp != 0u) {
+                    pen_26_6 += os_font_kerning_26_6(OS_FONT_MONO, fpx, prev_cp, cp);
+                }
+                OS_Glyph g = os_font_glyph(OS_FONT_MONO, fpx, cp);
+                i32 adv_26_6 = (g.adv_26_6 > 0) ? g.adv_26_6
+                             : (g.advance > 0 ? (g.advance << OS_FONT_ADV_SHIFT) : (space_adv_26_6 * 2));
+                i32 px0 = (pen_26_6 + OS_FONT_ADV_HALF) >> OS_FONT_ADV_SHIFT;
+                pen_26_6 += adv_26_6;
+                i32 px1 = (pen_26_6 + OS_FONT_ADV_HALF) >> OS_FONT_ADV_SHIFT;
+                editor_draw_ws_ideo(c, px0, row_y, i32_max(1, px1 - px0), lh, dpi, th->ws_glyph);
+                prev_cp = cp;
+                pos += ulen;
+                continue;
+            }
+        }
+        if (show_ws && b == ' ') {
+            if (pg && prev_cp >= (u32)ASCII_SPACE && prev_cp < (u32)ASCII_END) {
+                pen_26_6 += (i32)pg->ascii_kern_26_6[prev_cp - (u32)ASCII_SPACE][0];
+            } else if (prev_cp != 0u) {
+                pen_26_6 += os_font_kerning_26_6(OS_FONT_MONO, fpx, prev_cp, (u32)ASCII_SPACE);
+            }
+            i32 px0 = (pen_26_6 + OS_FONT_ADV_HALF) >> OS_FONT_ADV_SHIFT;
+            pen_26_6 += space_adv_26_6;
+            i32 px1 = (pen_26_6 + OS_FONT_ADV_HALF) >> OS_FONT_ADV_SHIFT;
+            editor_draw_ws_space(c, px0, row_y, i32_max(1, px1 - px0), lh, dpi, th->ws_glyph);
+            prev_cp = (u32)ASCII_SPACE;
+            pos++;
+            continue;
+        }
+
+        i32 abs_pos = syn_base_off + pos;
+        while (span_i < span_count && spans[span_i].end <= abs_pos) span_i++;
+        Color col = th->text;
+        i32 run_limit = seg_end;
+        if (span_i < span_count) {
+            if (abs_pos >= spans[span_i].start && abs_pos < spans[span_i].end) {
+                SynTokKind k = spans[span_i].kind;
+                col = (k < SYN_KIND_COUNT) ? th->syn[k] : th->text;
+                i32 sp_rel_end = spans[span_i].end - syn_base_off;
+                if (sp_rel_end < run_limit) run_limit = sp_rel_end;
+            } else if (spans[span_i].start > abs_pos) {
+                i32 sp_rel_start = spans[span_i].start - syn_base_off;
+                if (sp_rel_start < run_limit) run_limit = sp_rel_start;
+            }
+        }
+
+        i32 run_start = pos;
+        while (pos < run_limit) {
+            u8 ch = (u8)line.data[pos];
+            if (ch < NE_ASCII_CTRL_MAX || ch == NE_ASCII_DEL) break;
+            if (show_ws && ch == ' ') break;
+            if (ch >= UTF8_ASCII_LIMIT) {
+                u32 cp = 0;
+                i32 ulen = editor_utf8_strict_len(line.data + pos, line.data + seg_end, &cp);
+                if (ulen <= 0) break;
+                if (show_ws && cp == NE_WS_IDEO_SPACE) break;
+                if (pos + ulen > run_limit) {
+                    if (pos > run_start) break;
+                    pos += ulen;
+                    break;
+                }
+                pos += ulen;
+            } else {
+                pos++;
+            }
+        }
+        if (pos > run_start) {
+            Str run = str_slice(line, run_start, pos);
+            (void)draw_text_pen_26_6(c, OS_FONT_MONO, fpx, &pen_26_6, &prev_cp,
+                                     text_y, run, col, DECO_NONE, has_bg, bg_px);
+        }
+    }
+
+    if (show_ws && is_last_subrow) {
+        Str eol_mark = (eol == NOTE_EOL_CRLF) ? STR("CRLF") : ((eol == NOTE_EOL_CR) ? STR("CR") : STR("LF"));
+        i32 eol_sub = ui_sc(dpi, (f32)NE_EOL_FONT_SUB, NE_EOL_FONT_SUB);
+        i32 eol_gap = ui_sc(dpi, (f32)NE_EOL_GAP_X, NE_EOL_GAP_X);
+        i32 epx = i32_max(UI_FONT_PX_MIN, fpx - eol_sub);
+        OS_FontMetrics efm = os_font_metrics(OS_FONT_REGULAR, epx);
+        i32 end_x = (pen_26_6 + OS_FONT_ADV_HALF) >> OS_FONT_ADV_SHIFT;
+        draw_text(c, OS_FONT_REGULAR, epx, end_x + eol_gap,
+                  row_y + (lh - efm.line_height) / 2, eol_mark, th->ws_glyph);
+    }
 }

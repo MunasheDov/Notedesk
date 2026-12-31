@@ -28,6 +28,8 @@ enum {
     MD_URL_BUF_CAP = 1024, MD_LINE_SPAN_CAP = 256, MD_PAD_XS = 2, MD_PAD_SM = 4, MD_PAD_MD = 8,
     MD_BLEND_DEN = 100, MD_BLEND_ROUND = 50, MD_BLEND_CARD_PCT = 65, MD_BLEND_HDR_PCT = 92,
     MD_BLEND_PILL_PCT = 45, MD_BLEND_QUOTE_PCT = 48, MD_BLEND_QUOTE_TXT_PCT = 30, MD_BLEND_BULLET_PCT = 30,
+    MD_CODE_TOP_PAD = 6, MD_CODE_TOP_PAD_MIN = 4, MD_LIST_LOOSE_CHARS = 48, MD_LIST_LOOSE_WORDS = 6,
+    MD_LIST_LOOSE_GAP = 10, MD_LIST_LOOSE_GAP_MIN = 6, MD_LIST_NEXT_WS_CAP = 16,
 };
 
 static const f32 MD_BULLET_RAD_MIN   = 2.0f;
@@ -47,7 +49,7 @@ typedef struct {
     MdRowKind kind;
     u8        level;
     SynLang   fence_lang;
-    i32       marker_len, row_h;
+    i32       marker_len, row_h, pad_top, pad_bot;
 } MdLineInfo;
 typedef struct {
     b32   hit;
@@ -230,7 +232,6 @@ static b32 md_is_hr_line(Str line) {
     }
     return cnt >= MD_HR_MIN_CHARS;
 }
-
 static i32 md_task_check_byte(Str line) {
     if (!line.data || line.len <= 0) return IDX_NONE;
     isize p = md_skip_ws(line, 0);
@@ -252,7 +253,6 @@ static i32 md_task_check_byte(Str line) {
         line.data[p + MD_TASK_PREFIX_LEN] != ' ' && line.data[p + MD_TASK_PREFIX_LEN] != '\t') return IDX_NONE;
     return (i32)(p + 1);
 }
-
 static Str md_ordered_marker_slice(Str line) {
     if (!line.data || line.len <= 0) return STR_EMPTY;
     isize p = md_skip_ws(line, 0);
@@ -261,7 +261,6 @@ static Str md_ordered_marker_slice(Str line) {
     return (p > d0 && p < line.len && (line.data[p] == '.' || line.data[p] == ')'))
                ? str_slice(line, d0, p + 1) : STR_EMPTY;
 }
-
 static i32 md_list_text_x(Str line, i32 base_x, u8 kind, u8 level, i32 fpx, f32 dpi) {
     i32 gap_x = ui_sc(dpi, (f32)MD_LIST_GAP_X, MD_PAD_SM);
     if (kind == MD_ROW_TASK_UNCHECKED || kind == MD_ROW_TASK_CHECKED) {
@@ -274,7 +273,6 @@ static i32 md_list_text_x(Str line, i32 base_x, u8 kind, u8 level, i32 fpx, f32 
                            : ui_sc(dpi, (f32)MD_BULLET_SLOT_W, MD_BULLET_SLOT_MIN);
     return base_x + ind + mw + gap_x;
 }
-
 static MdLineInfo md_classify_line(NoteApp *app, const NoteTab *tab, i64 line_idx, Str line,
                                    b32 is_active, MdFenceState *io_fs, i32 lh, i32 fpx, f32 dpi, i32 wrap_w) {
     const NoteDoc *doc = tab ? &tab->doc : 0;
@@ -299,7 +297,12 @@ static MdLineInfo md_classify_line(NoteApp *app, const NoteTab *tab, i64 line_id
     if (fstep == 2 || io_fs->in_fence) {
         info.fence_lang = (fstep == 2) ? prev_lang : io_fs->lang;
         info.level = (fstep != 2 && io_fs->auto_detected) ? 1u : 0u;
-        if (!is_active) info.kind = (fstep == 2) ? MD_ROW_FENCE_CLOSE : MD_ROW_FENCE_BODY;
+        if (!is_active) {
+            info.kind = (fstep == 2) ? MD_ROW_FENCE_CLOSE : MD_ROW_FENCE_BODY;
+            if (info.kind == MD_ROW_FENCE_BODY && io_fs->open_line >= 0 && line_idx == io_fs->open_line + 1) {
+                info.pad_top = ui_sc(dpi, (f32)MD_CODE_TOP_PAD, MD_CODE_TOP_PAD_MIN);
+            }
+        }
         return info;
     }
     if (is_active) return info;
@@ -367,7 +370,6 @@ static MdLineInfo md_classify_line(NoteApp *app, const NoteTab *tab, i64 line_id
     info.kind = MD_ROW_PARAGRAPH;
     return info;
 }
-
 static i32 md_wrap_line_segs(Str line, const MdLineInfo *info, b32 word_wrap, i32 fpx, f32 dpi,
                              i32 eff_tab_w, i32 wrap_w, NoteWrapSeg *segs, i32 max_segs) {
     b32 fixed = (info->kind == MD_ROW_FENCE_OPEN || info->kind == MD_ROW_FENCE_CLOSE || info->kind == MD_ROW_HR || info->kind == MD_ROW_IMAGE);
@@ -393,6 +395,29 @@ static i32 md_wrap_line_segs(Str line, const MdLineInfo *info, b32 word_wrap, i3
         segs[i].end += info->marker_len;
     }
     return nseg;
+}
+
+static b32 md_list_needs_loose_gap(const NoteDoc *doc, i64 line_idx, Str line, i32 marker_len, i32 nseg) {
+    if (!doc || line_idx + 1 >= doc_total_lines(doc)) return 0;
+    i64 ns = 0, ne = 0;
+    doc_line_bounds(doc, line_idx + 1, &ns, &ne, 0);
+    if (ne <= ns) return 0;
+    if (ne - ns <= MD_LIST_NEXT_WS_CAP) {
+        u8 nb[MD_LIST_NEXT_WS_CAP];
+        i64 got = doc_read_bytes(doc, ns, nb, ne - ns), i = 0;
+        while (i < got && (nb[i] == ' ' || nb[i] == '\t' || nb[i] == '\r')) i++;
+        if (i >= got) return 0;
+    }
+    if (nseg > 1) return 1;
+    Str body = str_trim(str_slice(line, marker_len, line.len));
+    if (body.len > MD_LIST_LOOSE_CHARS) return 1;
+    i32 words = 0, in_w = 0;
+    for (isize i = 0; i < body.len; ++i) {
+        b32 ws = (body.data[i] == ' ' || body.data[i] == '\t');
+        if (!ws && !in_w) words++;
+        in_w = !ws;
+    }
+    return (words > MD_LIST_LOOSE_WORDS) ? 1 : 0;
 }
 
 /* ---- Inline Rich Prose Parser & Renderer ---- */
@@ -737,7 +762,8 @@ static b32 md_handle_interactions(NoteUi *ui, NoteTab *tab, VisRowInfo *rows, co
             Rect hit_r = {0};
             b32 chk_ok = 0;
             if ((vr->md_kind == MD_ROW_TASK_UNCHECKED || vr->md_kind == MD_ROW_TASK_CHECKED) && vr->subrow == 0) {
-                Rect box_r = md_task_checkbox_rect(base_x, vr->y, vr->row_h, vr->md_level, fpx, dpi);
+                i32 cy = vr->y + vr->md_pad_top, ch = i32_max(1, vr->row_h - vr->md_pad_top - vr->md_pad_bot);
+                Rect box_r = md_task_checkbox_rect(base_x, cy, ch, vr->md_level, fpx, dpi);
                 hit_r = rect_make(box_r.x - MD_PAD_XS, box_r.y - MD_PAD_XS, box_r.w + MD_PAD_XS * 2, box_r.h + MD_PAD_XS * 2);
                 chk_ok = 1;
             } else if (vr->md_kind == MD_ROW_RAW && chk_b - 1 >= vr->seg_start && chk_b + 2 <= vr->seg_end) {
@@ -769,8 +795,9 @@ static b32 md_handle_interactions(NoteUi *ui, NoteTab *tab, VisRowInfo *rows, co
             OS_FontStyle st = OS_FONT_REGULAR;
             md_row_inline_layout(vr, row_lines[ri], text_r, base_x, text_pad_x, hscroll, fpx, dpi, &tx, &st, &use_px);
             MdLinkHit lh_hit = {0};
+            i32 cy = vr->y + vr->md_pad_top, ch = i32_max(1, vr->row_h - vr->md_pad_top - vr->md_pad_bot);
             md_draw_inline_runs(0, ui->th, str_slice(row_lines[ri], vr->seg_start, vr->seg_end),
-                                tx, vr->y, vr->y, vr->row_h, st, use_px, dpi, eff_tab_w, ui->th->text, DECO_NONE, 0, 0u, inp, &lh_hit);
+                                tx, cy, cy, ch, st, use_px, dpi, eff_tab_w, ui->th->text, DECO_NONE, 0, 0u, inp, &lh_hit);
             if (lh_hit.hit) {
                 if (ui->f.cursor) *ui->f.cursor = OS_CURSOR_HAND;
                 if (clicked) {
@@ -867,9 +894,10 @@ static void md_draw_fence_row(NoteUi *ui, const NoteTab *tab, const VisRowInfo *
     }
     md_draw_card_strip(c, card_x, vr->y, card_w, vr->row_h, card_bg, th->bar_border, 0, 0);
     i32 code_x = card_x + ui_sc(dpi, (f32)MD_CODE_PAD_X, MD_CODE_PAD_MIN) - (app->word_wrap ? 0 : tab->scroll_x);
+    i32 body_y = vr->y + vr->md_pad_top;
     canvas_push_clip(c, rect_make(card_x + 1, vr->y, i32_max(0, card_w - 2), vr->row_h));
     b32 row_hl = (find_q.len > 0) && editor_highlight_find_on_row(c, th, lstr, vr->seg_start, vr->seg_end,
-                     vr->line_doc_start, find_q, app->find_case_sensitive, sel_lo, sel_hi, has_sel, code_x, vr->y, lh, fpx, eff_tab_w);
+                     vr->line_doc_start, find_q, app->find_case_sensitive, sel_lo, sel_hi, has_sel, code_x, body_y, lh, fpx, eff_tab_w);
     const SynSpan *use_sp = (vr->syn_base_off >= 0) ? spans : 0;
     i32 use_n = (vr->syn_base_off >= 0) ? span_count : 0, use_b = (vr->syn_base_off >= 0) ? vr->syn_base_off : 0;
     if (app->syntax_highlight && vr->md_level == 1u && vr->md_fence_lang != SYN_LANG_PLAIN && lstr.len > 0) {
@@ -884,7 +912,7 @@ static void md_draw_fence_row(NoteUi *ui, const NoteTab *tab, const VisRowInfo *
             use_b = 0;
         }
     }
-    md_draw_code_text_row(c, th, lstr, vr->seg_start, vr->seg_end, code_x, vr->y, lh, fpx, dpi, eff_tab_w,
+    md_draw_code_text_row(c, th, lstr, vr->seg_start, vr->seg_end, code_x, body_y, lh, fpx, dpi, eff_tab_w,
                           app->show_whitespace, use_sp, use_n, use_b, vr->is_last_subrow, tab->doc.eol, !row_hl, color_pack_xrgb(card_bg));
     canvas_pop_clip(c);
 }
@@ -910,8 +938,9 @@ static void md_draw_row(NoteUi *ui, const NoteTab *tab, const VisRowInfo *vr, St
         return;
     }
     Str seg = str_slice(lstr, vr->seg_start, vr->seg_end);
+    i32 content_y = vr->y + vr->md_pad_top, content_h = i32_max(1, vr->row_h - vr->md_pad_top - vr->md_pad_bot);
     b32 find_hit = (find_q.len > 0 && seg.len >= find_q.len && (ui->app->find_case_sensitive ? str_find(seg, find_q) : str_find_nocase_from(seg, find_q, 0)) >= 0);
-    if (find_hit) draw_rect_fill(c, rect_make(text_r.x, vr->y, text_r.w, vr->row_h), th->find_match_bg);
+    if (find_hit) draw_rect_fill(c, rect_make(text_r.x, content_y, text_r.w, content_h), th->find_match_bg);
     i32 tx = base_x, use_px = fpx;
     OS_FontStyle st = OS_FONT_REGULAR;
     md_row_inline_layout(vr, lstr, text_r, base_x, text_pad_x, ui->app->word_wrap ? 0 : tab->scroll_x, fpx, dpi, &tx, &st, &use_px);
@@ -933,16 +962,16 @@ static void md_draw_row(NoteUi *ui, const NoteTab *tab, const VisRowInfo *vr, St
         Str ord = md_ordered_marker_slice(lstr);
         Color bul_col = md_blend_color(th->text, th->muted_text, MD_BLEND_BULLET_PCT);
         if (ord.len > 0) {
-            draw_text(c, OS_FONT_BOLD, fpx, base_x + ind, vr->y + (vr->row_h - os_font_metrics(OS_FONT_BOLD, fpx).line_height) / 2, ord, bul_col);
+            draw_text(c, OS_FONT_BOLD, fpx, base_x + ind, content_y + (content_h - os_font_metrics(OS_FONT_BOLD, fpx).line_height) / 2, ord, bul_col);
         } else {
             f32 rad = f32_max(MD_BULLET_RAD_MIN, (f32)fpx * MD_BULLET_RAD_RATIO);
             f32 bx = (f32)(base_x + ind) + (f32)ui_sc(dpi, (f32)MD_BULLET_SLOT_W, MD_BULLET_SLOT_MIN) * MD_HALF_F32;
-            draw_circle_aa(c, bx, (f32)vr->y + (f32)vr->row_h * MD_HALF_F32, rad, bul_col, rgba(0, 0, 0, 0), 0.0f);
+            draw_circle_aa(c, bx, (f32)content_y + (f32)content_h * MD_HALF_F32, rad, bul_col, rgba(0, 0, 0, 0), 0.0f);
         }
     } else if (vr->md_kind == MD_ROW_TASK_UNCHECKED || vr->md_kind == MD_ROW_TASK_CHECKED) {
         b32 chk = (vr->md_kind == MD_ROW_TASK_CHECKED);
         if (vr->subrow == 0) {
-            Rect box_r = md_task_checkbox_rect(base_x, vr->y, vr->row_h, vr->md_level, fpx, dpi);
+            Rect box_r = md_task_checkbox_rect(base_x, content_y, content_h, vr->md_level, fpx, dpi);
             Rect hit_r = rect_make(box_r.x - MD_PAD_XS, box_r.y - MD_PAD_XS, box_r.w + MD_PAD_XS * 2, box_r.h + MD_PAD_XS * 2);
             b32 bhot = hot && ui_region_contains(hit_r, ui->f.inp->mouse_x, ui->f.inp->mouse_y);
             draw_rect_fill(c, box_r, chk ? th->accent_bg : (bhot ? th->hover_bg : th->input_bg));
@@ -954,8 +983,8 @@ static void md_draw_row(NoteUi *ui, const NoteTab *tab, const VisRowInfo *vr, St
             deco = DECO_STRIKETHROUGH;
         }
     }
-    i32 ty = vr->y + ((vr->row_h - rule_extra) - os_font_metrics(st, use_px).line_height) / 2;
-    md_draw_inline_runs(c, th, seg, tx, ty, vr->y, vr->row_h - rule_extra, st, use_px, dpi, eff_tab_w, col, deco, !find_hit, row_bg_px, 0, 0);
+    i32 ty = content_y + ((content_h - rule_extra) - os_font_metrics(st, use_px).line_height) / 2;
+    md_draw_inline_runs(c, th, seg, tx, ty, content_y, content_h - rule_extra, st, use_px, dpi, eff_tab_w, col, deco, !find_hit, row_bg_px, 0, 0);
     if (vr->md_kind == MD_ROW_HEADING && vr->md_level <= MD_H_RULE_LEVEL && vr->is_last_subrow) {
         draw_rect_fill(c, rect_make(card_x, vr->y + vr->row_h - 1, card_w, 1), th->bar_border);
     }
