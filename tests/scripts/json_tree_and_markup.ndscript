@@ -1,0 +1,100 @@
+# Wave 6: Virtualized JSON Tree View (VIEW_JSON_TREE) and Extra Markup Outline (.org / .tex)
+VIEWPORT 1280 720 1.0
+NEW
+SET lang json
+SET_TEXT "{\n  \"app\": \"NoteDesk\",\n  \"version\": 6,\n  \"features\": {\n    \"split\": true,\n    \"json_tree\": true\n  },\n  \"tags\": [\n    \"c11\",\n    \"fast\"\n  ]\n}"
+STEP 1
+
+EXPECT_LINE 1 "{"
+EXPECT_STATE lines == 12
+
+# Toggle JSON Tree View (Ctrl+Alt+J)
+KEY ctrl+alt+j
+EXPECT_STATE status contains "JSON Tree view"
+STEP 2
+
+# Keyboard navigation: Down into children, Left to collapse, Down skips collapsed subtree, Right to expand & descend
+KEY down
+EXPECT_STATE line == 2
+KEY down
+EXPECT_STATE line == 3
+KEY down
+EXPECT_STATE line == 4
+
+KEY left
+STEP 1
+EXPECT_STATE line == 4
+KEY down
+EXPECT_STATE line == 8
+
+KEY up
+EXPECT_STATE line == 4
+KEY right
+STEP 1
+EXPECT_STATE line == 4
+KEY right
+EXPECT_STATE line == 5
+KEY left
+EXPECT_STATE line == 4
+
+# Click "Collapse All" on the JSON action bar and verify "features" subtree is collapsed
+CLICK 120 68
+STEP 1
+KEY home
+KEY down
+KEY down
+KEY down
+KEY down
+EXPECT_STATE line == 8
+
+# Click "Expand All" on the JSON action bar and verify "features" subtree is expanded
+CLICK 42 68
+STEP 1
+KEY home
+KEY down
+KEY down
+KEY down
+KEY down
+EXPECT_STATE line == 5
+
+# Click "Copy Path" on the JSON action bar and verify JSONPath status
+CLICK 205 68
+EXPECT_STATE status contains "$.features.split"
+STEP 1
+
+# Verify JSON Tree renders cleanly at narrow viewport
+VIEWPORT 800 600 1.0
+STEP 2
+VIEWPORT 1280 720 1.0
+STEP 1
+
+# Click "Raw Text" on the JSON action bar to return to raw text view
+CLICK 275 68
+EXPECT_STATE status contains "Raw Text"
+STEP 2
+
+# Part 2: Extra Markup Outline (.org and .tex)
+NEW
+SET lang org
+SET_TEXT "* Project Roadmap\nOverview text.\n** Architecture\nCore design notes.\n*** Storage Engine\nPiece table details.\n** Testing\nRegression suites.\n"
+STEP 1
+
+# Open Document Outline (Ctrl+Shift+O) for Org-mode document
+KEY ctrl+shift+o
+STEP 2
+
+# Also verify LaTeX markup outline (\chapter, \section, \subsection)
+NEW
+SET lang latex
+SET_TEXT "\\chapter{Introduction}\nWelcome to NoteDesk.\n\\section{Design}\nPure C11 architecture.\n\\subsection{Outline}\nExtra markup support.\n"
+STEP 2
+
+# Verify outline sidebar renders cleanly at narrow viewport
+VIEWPORT 800 600 1.0
+STEP 2
+VIEWPORT 1280 720 1.0
+STEP 1
+
+# Close Document Outline cleanly
+KEY ctrl+shift+o
+STEP 1

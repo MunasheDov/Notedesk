@@ -887,6 +887,7 @@ static i32 vui_run_extra_scenario(VuiSession *s, const char *name, b32 *out_matc
     if (cstr_eq(name, "wysiwyg_and_csv_highlights"))           return vui_scen_wysiwyg_and_csv_highlights(s, name);
     if (cstr_eq(name, "diff_split_unified_and_compare"))       return vui_scen_diff_split_unified_and_compare(s, name);
     if (cstr_eq(name, "dirty_close_recent_and_author_ovl"))    return vui_scen_dirty_close_recent_and_author_ovl(s, name);
+    if (cstr_eq(name, "multisheet_split_and_json"))            return vui_scen_multisheet_split_and_json(s, name);
     *out_matched = 0;
     return 0;
 }

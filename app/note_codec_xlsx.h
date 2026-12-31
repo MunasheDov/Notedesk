@@ -27,7 +27,7 @@ enum {
     XLSX_ALPHA_BASE         = 26,
     XLSX_GROW_MUL           = 2,
     XLSX_COL_REF_CAP        = 32,
-    XLSX_FMT_TMP_CAP        = 128,
+    XLSX_FMT_TMP_CAP        = 512,
     XLSX_ZIP_MAGIC_LEN      = 4,
     XLSX_NUM_MAX_LEN        = 24,
     XLSX_PREVIEW_MAX_ROWS   = 10,

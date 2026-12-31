@@ -1,0 +1,89 @@
+# Wave 5: Privileged Spreadsheet Column Header UX, Auto-Format & Cleanup Rules
+VIEWPORT 1280 720 1.0
+NEW
+SET lang csv
+SET_TEXT "Item,Price,Category\n  Widget ,12.5,Tools\n  Gadget ,99.0,Tools\n  Widget ,12.5,Tools\n  Sprocket ,250,"
+STEP 1
+
+EXPECT_LINE 1 "Item,Price,Category"
+EXPECT_STATE lines == 5
+
+# Switch to Table WYSIWYG grid (Ctrl+Shift+M)
+KEY ctrl+shift+m
+EXPECT_STATE md_wysiwyg == 1
+EXPECT_STATE status contains "Table WYSIWYG: On"
+STEP 2
+
+# Click Column 0 ("Item") header to select column and reveal the Col: Action Strip
+CLICK 80 67
+STEP 2
+
+# Apply Trim Whitespace on Column 0 via command
+CMD "Column: Trim Whitespace"
+EXPECT_STATE status contains "Trimmed column 1"
+EXPECT_LINE 2 "Widget,12.5,Tools"
+EXPECT_LINE 3 "Gadget,99.0,Tools"
+EXPECT_LINE 5 "Sprocket,250,"
+STEP 1
+
+# Apply Deduplicate Rows on Column 0 (removes duplicate Widget row)
+CMD "Column: Deduplicate Rows"
+EXPECT_STATE status contains "Removed duplicates in column 1"
+EXPECT_STATE lines == 4
+STEP 2
+
+# Click Column 1 ("Price") header (shifted down 26px while Col: strip is open)
+CLICK 180 93
+STEP 2
+
+# Sort Price column numerically descending then ascending
+CMD "Sort Column Descending"
+EXPECT_STATE status contains "Sorted column 2 (descending)"
+EXPECT_LINE 2 "Sprocket,250,"
+EXPECT_LINE 4 "Widget,12.5,Tools"
+STEP 1
+
+CMD "Sort Column Ascending"
+EXPECT_STATE status contains "Sorted column 2 (ascending)"
+EXPECT_LINE 2 "Widget,12.5,Tools"
+EXPECT_LINE 4 "Sprocket,250,"
+STEP 1
+
+# Format Column 1 as Currency and Right-Align
+CMD "Column Format: Currency"
+EXPECT_STATE status contains "Formatted column 2 as Currency"
+EXPECT_LINE 2 "Widget,$12.50,Tools"
+EXPECT_LINE 3 "Gadget,$99.00,Tools"
+EXPECT_LINE 4 "Sprocket,$250.00,"
+STEP 1
+
+CMD "Column Align: Right"
+STEP 2
+
+# Select Column 2 ("Category") via keyboard and run Fill Down to populate Sprocket's empty cell
+KEY right
+STEP 1
+CMD "Column: Fill Down"
+EXPECT_STATE status contains "Filled down column 3"
+EXPECT_LINE 4 "Sprocket,$250.00,Tools"
+STEP 2
+
+# Re-open Col: strip on Column 0 ("Item"), click "Sort ↓" on the Col: strip, and verify narrow viewport
+CLICK 80 67
+STEP 2
+CLICK 138 68
+EXPECT_STATE status contains "Sorted column 1 (descending)"
+EXPECT_LINE 2 "Widget,$12.50,Tools"
+EXPECT_LINE 4 "Gadget,$99.00,Tools"
+STEP 1
+VIEWPORT 800 600 1.0
+STEP 2
+VIEWPORT 1280 720 1.0
+STEP 1
+
+# Dismiss column selection and return to Raw Text cleanly
+KEY escape
+STEP 1
+KEY ctrl+shift+m
+EXPECT_STATE md_wysiwyg == 0
+STEP 1

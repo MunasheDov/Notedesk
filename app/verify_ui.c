@@ -552,6 +552,7 @@ static const VuiScenSpec kAllScenarios[] = {
     { "wysiwyg_and_csv_highlights",           1280, 720,  1.0f },
     { "diff_split_unified_and_compare",       1280, 720,  1.0f },
     { "dirty_close_recent_and_author_ovl",    1280, 720,  1.0f },
+    { "multisheet_split_and_json",            1280, 720,  1.0f },
 };
 
 static const VuiScenSpec kExtraRuns[] = {
@@ -571,6 +572,8 @@ static const VuiScenSpec kExtraRuns[] = {
     { "settings",                             1920, 1080, 1.5f },
     { "updater",                              1920, 1080, 1.5f },
     { "markdown_raw_and_wysiwyg",             1920, 1080, 1.5f },
+    { "multisheet_split_and_json",            1920, 1080, 1.0f },
+    { "multisheet_split_and_json",            800,  600,  1.0f },
 };
 
 static b32 vui_matches_filter(const char *name, const char *filter) {

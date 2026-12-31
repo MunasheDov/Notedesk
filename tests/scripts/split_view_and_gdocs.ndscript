@@ -1,0 +1,147 @@
+# Wave 5: Split View (Same-File & Pane Switching) and Google Docs UX
+VIEWPORT 1280 720 1.0
+NEW
+SET lang markdown
+STEP 1
+
+# Seed a multi-line Markdown document with separate undo steps for Version History
+TYPE "# Quarterly Review"
+KEY enter
+STEP 1 700
+TYPE "**Important** *summary* text"
+KEY enter
+STEP 1 700
+TYPE "Plain target paragraph"
+KEY enter
+TYPE "Link target"
+KEY enter
+TYPE "Comment anchor line"
+STEP 1
+
+EXPECT_LINE 1 "# Quarterly Review"
+EXPECT_LINE 2 "**Important** *summary* text"
+EXPECT_LINE 3 "Plain target paragraph"
+EXPECT_LINE 4 "Link target"
+EXPECT_LINE 5 "Comment anchor line"
+
+# 1. Split View: toggle same-file split, switch pane focus, verify independent cursors, close
+CMD "Split Same File"
+EXPECT_STATE status contains "Split View: Same File"
+STEP 2
+
+GOTO 1 1
+STEP 1
+EXPECT_STATE line == 1
+
+# Switch focus to right pane (Ctrl+Alt+P) and move cursor independently
+KEY ctrl+alt+p
+STEP 2
+GOTO 5 1
+STEP 1
+EXPECT_STATE line == 5
+
+# Switch back to left pane and verify cursor remained at line 1
+KEY ctrl+alt+p
+STEP 1
+EXPECT_STATE line == 1
+
+# Verify split layout renders cleanly at narrow viewport
+VIEWPORT 800 600 1.0
+STEP 2
+VIEWPORT 1280 720 1.0
+STEP 1
+
+# Close Split View
+CMD "Close Split View"
+STEP 2
+
+# 2. Google Docs UX: toggle live word count (Ctrl+Shift+C)
+KEY ctrl+shift+c
+EXPECT_STATE status contains "Live Word Count ON"
+STEP 2
+KEY ctrl+shift+c
+EXPECT_STATE status contains "Live Word Count OFF"
+STEP 1
+KEY ctrl+shift+c
+EXPECT_STATE status contains "Live Word Count ON"
+STEP 1
+
+# 3. Paint Format Copy (Ctrl+Alt+C) & Apply (Ctrl+Alt+V)
+GOTO 2 5
+KEY ctrl+alt+c
+EXPECT_STATE status contains "Format copied"
+STEP 1
+
+GOTO 3 1
+KEY ctrl+alt+v
+EXPECT_STATE status contains "Applied copied format"
+EXPECT_LINE 3 "**Plain target paragraph**"
+STEP 1
+
+# 4. Clear Formatting on line 2
+GOTO 2 1
+CMD "Clear Formatting"
+EXPECT_STATE status contains "Cleared formatting"
+EXPECT_LINE 2 "Important summary text"
+STEP 1
+
+# 5. Insert Link modal (Ctrl+K): open & cancel with Escape, then open & confirm
+GOTO 4 1
+KEY ctrl+k
+EXPECT_STATE popover != none
+STEP 2
+KEY escape
+EXPECT_STATE popover == none
+EXPECT_STATE focus == editor
+STEP 1
+
+SELECT_LINES 4 4
+KEY ctrl+k
+EXPECT_STATE popover != none
+STEP 1
+TYPE "https://notedesk.dev"
+STEP 1
+KEY enter
+EXPECT_STATE popover == none
+EXPECT_STATE focus == editor
+EXPECT_STATE status contains "Inserted link"
+EXPECT_LINE 4 "[Link target](https://notedesk.dev)"
+STEP 2
+
+# 6. Add Margin Comment modal (Ctrl+Alt+M): submit comment and verify overlay created
+GOTO 5 1
+KEY ctrl+alt+m
+EXPECT_STATE popover != none
+STEP 2
+TYPE "Check quarterly numbers"
+STEP 1
+KEY enter
+EXPECT_STATE popover == none
+EXPECT_STATE focus == editor
+EXPECT_STATE status contains "Added margin comment"
+STEP 2
+
+# Verify overlay exists and is navigable from line 1 via Alt+]
+GOTO 1 1
+STEP 1
+KEY alt+]
+STEP 1
+EXPECT_STATE line == 5
+
+# 7. Version History modal: open, navigate entries, and close cleanly
+CMD "Version History"
+EXPECT_STATE popover != none
+STEP 2
+KEY down
+STEP 1
+KEY up
+STEP 1
+KEY escape
+EXPECT_STATE popover == none
+EXPECT_STATE focus == editor
+STEP 1
+
+# Clean up live word count toggle
+KEY ctrl+shift+c
+EXPECT_STATE status contains "Live Word Count OFF"
+STEP 1

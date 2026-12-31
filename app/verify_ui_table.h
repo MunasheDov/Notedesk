@@ -51,6 +51,9 @@ static NoteTab *vui_tbl_setup_tab(NoteApp *app, const char *path, const char *ti
     if (!tab) return 0;
     note_tab_free_table_state(tab);
     note_tab_free_md_tbl_edit(tab);
+    note_sheet_book_free(&tab->sheets);
+    tab->codec_id = CODEC_ID_RAW_TEXT;
+    tab->view_id = VIEW_RAW;
     tab->is_scratch = 0;
     cstr_copy_cstr(tab->path, PATH_CAP, path);
     cstr_copy_cstr(tab->display_title, (isize)sizeof(tab->display_title), title);
@@ -435,5 +438,236 @@ static i32 vui_scen_odin_and_toml_views(VuiSession *s, const char *name) {
     if (!vui_tbl_setup_tab(app, "/tmp/notedesk_vui_demo/config.toml", "config.toml", SYN_LANG_TOML, 0, STR(kTomlDoc))) return 1;
     app->theme_id = THEME_LIGHT;
     viols += vui_step_frame(s, name);
+    return viols;
+}
+
+static b32 vui_has_widget_node(const VuiSession *s, UiWidgetType wt, Str id_sub) {
+    if (!s || !s->verify) return 0;
+    for (i32 i = 1; i <= s->verify->node_count; ++i) {
+        const UiWidgetNode *nd = &s->verify->nodes[i];
+        if (nd->type_id != wt || nd->clipped_rect.w <= 0 || nd->clipped_rect.h <= 0) continue;
+        if (id_sub.len <= 0 || str_contains_nocase(str_from_cstr(nd->id), id_sub)) return 1;
+    }
+    return 0;
+}
+
+static NoteSheetBook *vui_sheet_book_make(const Str *names, const Str *csvs, i32 count) {
+    if (!names || !csvs || count <= 0 || count > NOTE_SHEET_MAX_COUNT) return 0;
+    NoteSheetBook *book = (NoteSheetBook *)os_mem_calloc(1, sizeof(NoteSheetBook));
+    if (!book) return 0;
+    book->sheets = (NoteSheetEntry *)os_mem_calloc((usize)count, sizeof(NoteSheetEntry));
+    if (!book->sheets) {
+        os_mem_free(book);
+        return 0;
+    }
+    book->count = count;
+    for (i32 i = 0; i < count; ++i) {
+        cstr_copy(book->sheets[i].name, NOTE_SHEET_NAME_CAP, names[i]);
+        if (csvs[i].data && csvs[i].len > 0) {
+            u8 *copy = (u8 *)os_mem_alloc((usize)csvs[i].len);
+            if (!copy) {
+                note_sheet_book_free(&book);
+                return 0;
+            }
+            mem_copy(copy, csvs[i].data, (usize)csvs[i].len);
+            book->sheets[i].csv_bytes = copy;
+            book->sheets[i].csv_len = csvs[i].len;
+        }
+    }
+    return book;
+}
+
+static i32 vui_check_multisheet_bar(VuiSession *s, const char *name) {
+    static const Str kNames[3] = { STR("Sales"), STR("Costs"), STR("Summary") };
+    static const Str kCsvs[3] = {
+        STR("Region,Q1,Q2,Total\nNorth,1200,1450,2650\nSouth,980,1120,2100\nWest,1540,1680,3220\n"),
+        STR("Category,Budget,Actual,Delta\nInfra,400,380,-20\nStaff,1800,1850,50\nTravel,250,210,-40\n"),
+        STR("Metric,Value,Notes\nRevenue,7970,On target\nExpenses,2440,Under budget\nMargin,5530,Healthy\n"),
+    };
+    i32 viols = 0;
+    NoteApp *app = s->app;
+    NoteTab *tab = vui_tbl_setup_tab(app, "/tmp/notedesk_vui_demo/quarterly.xlsx",
+                                     "quarterly.xlsx", SYN_LANG_CSV, 1, kCsvs[0]);
+    if (!tab) return 1;
+    tab->codec_id = CODEC_ID_XLSX;
+    tab->sheets = vui_sheet_book_make(kNames, kCsvs, 3);
+    if (!tab->sheets) return 1;
+    (void)note_tab_set_view(app, tab, VIEW_TABLE);
+
+    app->theme_id = THEME_DARK;
+    viols += vui_step_frame(s, name);
+    app->theme_id = THEME_LIGHT;
+    viols += vui_step_frame(s, name);
+    if (!vui_has_widget_node(s, NOTE_WT_SHEET_BAR, STR("sheet_bar"))) {
+        vui_printf(1, "ASSERT_FAIL %s missing NOTE_WT_SHEET_BAR\n", name);
+        viols++;
+    }
+
+    viols += vui_click_widget(s, name, STR("Costs"));
+    viols += vui_step_frame(s, name);
+    if (tab->sheets->active_idx != 1) {
+        vui_printf(1, "ASSERT_FAIL %s clicking Costs sheet did not switch active_idx=%d\n",
+                   name, tab->sheets->active_idx);
+        viols++;
+    }
+    viols += vui_expect_line(&tab->doc, 0, STR("Category,Budget,Actual,Delta"), name, "sheet_costs_hdr");
+    viols += vui_expect_line(&tab->doc, 1, STR("Infra,400,380,-20"), name, "sheet_costs_r1");
+
+    /* Click column 1 header to show top 26dp Column Action Strip AND bottom 24dp Sheet Bar together */
+    NoteTableState *ts = tab->table;
+    if (!ts || ts->col_count < 2) {
+        vui_printf(1, "ASSERT_FAIL %s Costs sheet table state invalid\n", name);
+        note_sheet_book_free(&tab->sheets);
+        return viols + 1;
+    }
+    VuiTblMetrics m = vui_tbl_calc_metrics(app, tab, ts);
+    Rect er = app->anchors.editor_rect;
+    viols += vui_click(s, name, vui_tbl_col_cx(app, ts, &m, 1), er.y + m.hdr_h / 2, OS_MBTN_LEFT);
+    viols += vui_step_frame(s, name);
+    if (ts->col_selected != 1 ||
+        !vui_has_widget_node(s, NOTE_WT_FORMAT_BAR, STR("col_action_bar")) ||
+        !vui_has_widget_node(s, NOTE_WT_SHEET_BAR, STR("sheet_bar"))) {
+        vui_printf(1, "ASSERT_FAIL %s col_action_bar + sheet_bar not simultaneously active (sel=%d)\n",
+                   name, ts->col_selected);
+        viols++;
+    }
+    app->theme_id = THEME_DARK;
+    viols += vui_step_frame(s, name);
+
+    viols += vui_click_widget(s, name, STR("Summary"));
+    viols += vui_step_frame(s, name);
+    if (tab->sheets->active_idx != 2) viols++;
+    viols += vui_expect_line(&tab->doc, 0, STR("Metric,Value,Notes"), name, "sheet_summary_hdr");
+    note_sheet_book_free(&tab->sheets);
+    return viols;
+}
+
+static i32 vui_check_split_view(VuiSession *s, const char *name) {
+    i32 viols = 0;
+    NoteApp *app = s->app;
+    ArenaTemp tmp = scratch_begin(0, 0);
+    char *cbuf = arena_push_raw(tmp.arena, char, 4096);
+    StrBuf sb = sb_from_buf(cbuf, 4096);
+    sb_cstr(&sb, "/* Split View Auto-Margin Layout Verification */\n");
+    for (i32 i = 1; i <= 26; ++i) {
+        sb_fmt(&sb, "static i32 split_row_%02d(i32 x) { return x * %d + %d; }\n", i, i + 1, i * 3);
+    }
+    NoteTab *tab = vui_tbl_setup_tab(app, "/tmp/notedesk_vui_demo/split_demo.c",
+                                     "split_demo.c", SYN_LANG_C, 0, str_make(sb.buf, sb.len));
+    scratch_end(tmp);
+    if (!tab) return 1;
+
+    app->wide_margin = NOTE_MARGIN_AUTO;
+    app->theme_id = THEME_DARK;
+    viols += vui_step_frame(s, name);
+
+    /* 1. Same-file split view */
+    note_split_toggle(app, 1);
+    viols += vui_step_frame(s, name);
+    if (!app->split_active || app->split_tab_idx != app->active_tab ||
+        !vui_has_widget_node(s, NOTE_WT_SPLIT_BAR, STR("split_bar"))) {
+        vui_printf(1, "ASSERT_FAIL %s same-file split failed active=%d idx=%d\n",
+                   name, app->split_active, app->split_tab_idx);
+        viols++;
+    }
+    note_split_switch_focus(app);
+    viols += vui_step_frame(s, name);
+    if (!app->split_focus_right) viols++;
+    app->theme_id = THEME_LIGHT;
+    viols += vui_step_frame(s, name);
+
+    /* 2. Multi-tab split view */
+    note_split_toggle(app, 0);
+    viols += vui_step_frame(s, name);
+    if (!app->split_active || app->split_tab_idx == app->active_tab) {
+        vui_printf(1, "ASSERT_FAIL %s multi-tab split failed active=%d idx=%d act=%d\n",
+                   name, app->split_active, app->split_tab_idx, app->active_tab);
+        viols++;
+    }
+    note_split_switch_focus(app);
+    app->theme_id = THEME_DARK;
+    viols += vui_step_frame(s, name);
+
+    note_split_close(app);
+    app->active_tab = 0;
+    app->wide_margin = NOTE_MARGIN_OFF;
+    viols += vui_step_frame(s, name);
+    if (app->split_active) viols++;
+    return viols;
+}
+
+static i32 vui_check_json_tree(VuiSession *s, const char *name) {
+    i32 viols = 0;
+    NoteApp *app = s->app;
+    ArenaTemp tmp = scratch_begin(0, 0);
+    char *jbuf = arena_push_raw(tmp.arena, char, 8192);
+    StrBuf sb = sb_from_buf(jbuf, 8192);
+    sb_cstr(&sb, "{\n  \"service\": \"notedesk-telemetry\",\n  \"config\": {\n"
+                 "    \"retries\": 3,\n    \"enabled\": true,\n    \"region\": \"us-west\"\n  },\n"
+                 "  \"records\": [\n");
+    for (i32 i = 0; i < 18; ++i) {
+        sb_fmt(&sb, "    {\"id\": %d, \"node\": \"worker-%02d\", \"ok\": %s}%s\n",
+               i + 1, i + 1, (i % 3 == 0) ? "false" : "true", (i + 1 < 18) ? "," : "");
+    }
+    sb_cstr(&sb, "  ]\n}\n");
+    NoteTab *tab = vui_tbl_setup_tab(app, "/tmp/notedesk_vui_demo/telemetry.json",
+                                     "telemetry.json", SYN_LANG_JSON, 0, str_make(sb.buf, sb.len));
+    scratch_end(tmp);
+    if (!tab) return 1;
+
+    note_json_tree_toggle(app);
+    app->theme_id = THEME_DARK;
+    viols += vui_step_frame(s, name);
+    if (tab->view_id != VIEW_JSON_TREE || !tab->json_tree ||
+        !vui_has_widget_node(s, NOTE_WT_FORMAT_BAR, STR("json_bar"))) {
+        vui_printf(1, "ASSERT_FAIL %s VIEW_JSON_TREE did not activate view=%u\n",
+                   name, (u32)tab->view_id);
+        return viols + 1;
+    }
+
+    viols += vui_click_widget(s, name, STR("Collapse All"));
+    app->theme_id = THEME_LIGHT;
+    viols += vui_step_frame(s, name);
+
+    viols += vui_click_widget(s, name, STR("Expand All"));
+    app->theme_id = THEME_DARK;
+    viols += vui_step_frame(s, name);
+
+    /* Scroll tree body and select/navigate nodes */
+    Rect er = app->anchors.editor_rect;
+    s->inp.mouse_x = er.x + er.w / 2;
+    s->inp.mouse_y = er.y + er.h / 2;
+    s->inp.scroll_y = -4.0f;
+    viols += vui_step_frame(s, name);
+
+    viols += vui_click(s, name, er.x + 80, er.y + 70, OS_MBTN_LEFT);
+    vui_send_key(s, OS_KEY_DOWN, 0);
+    viols += vui_step_frame(s, name);
+    vui_send_key(s, OS_KEY_DOWN, 0);
+    viols += vui_step_frame(s, name);
+    vui_send_key(s, OS_KEY_LEFT, 0);
+    viols += vui_step_frame(s, name);
+    vui_send_key(s, OS_KEY_RIGHT, 0);
+    viols += vui_step_frame(s, name);
+
+    viols += vui_click_widget(s, name, STR("Copy Path"));
+    if (!str_starts_with(str_from_cstr(app->status_msg), STR("Copied path: $"))) {
+        vui_printf(1, "ASSERT_FAIL %s Copy Path unexpected status '%s'\n", name, app->status_msg);
+        viols++;
+    }
+
+    viols += vui_click_widget(s, name, STR("Raw Text"));
+    if (tab->view_id != VIEW_RAW) {
+        vui_printf(1, "ASSERT_FAIL %s Raw Text button did not restore VIEW_RAW\n", name);
+        viols++;
+    }
+    return viols;
+}
+
+static i32 vui_scen_multisheet_split_and_json(VuiSession *s, const char *name) {
+    i32 viols = 0;
+    viols += vui_check_multisheet_bar(s, name);
+    viols += vui_check_split_view(s, name);
+    viols += vui_check_json_tree(s, name);
     return viols;
 }
