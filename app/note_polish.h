@@ -32,6 +32,7 @@ static const char *const kNoteOpenWithExts[] = {
     "html", "css", "lua", "zig", "log",
     "rtf", "docx", "odt", "doc", "xlsx", "ods", "epub",
     "org", "adoc", "rst", "tex",
+    "db", "sqlite", "sqlite3",
 };
 
 /* ---- External File Change Detection & Reload ---- */
@@ -57,6 +58,7 @@ static b32 note_app_reload_tab_idx(NoteApp *app, i32 idx, b32 preserve_view) {
     i32 prev_ovl = app->overlay_count;
     b32 ok = note_codec_open_into_tab(app, tmp, t->path, err, ERR_CAP);
     if (!ok) {
+        note_tab_free_sqlite(tmp);
         note_asset_store_free(&tmp->assets);
         note_sheet_book_free(&tmp->sheets);
         doc_free(&tmp->doc);
@@ -68,6 +70,7 @@ static b32 note_app_reload_tab_idx(NoteApp *app, i32 idx, b32 preserve_view) {
         if (app->overlays[oi].tab_idx < 0) app->overlays[oi].tab_idx = idx;
     }
 
+    note_tab_free_sqlite(t);
     note_asset_store_free(&t->assets);
     note_sheet_book_free(&t->sheets);
     doc_free(&t->doc);
@@ -75,6 +78,7 @@ static b32 note_app_reload_tab_idx(NoteApp *app, i32 idx, b32 preserve_view) {
     t->codec_id = tmp->codec_id;
     t->assets = tmp->assets;
     t->sheets = tmp->sheets;
+    t->sqlite_view = tmp->sqlite_view;
     if (tmp->codec_id != CODEC_ID_RAW_TEXT) {
         t->word_mode = tmp->word_mode;
         t->md_wysiwyg = tmp->md_wysiwyg;

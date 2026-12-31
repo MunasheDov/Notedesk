@@ -749,7 +749,7 @@ static b32 run_dist(i32 jobs) {
     free(cl_raw);
     b32 wrote_ok = nob_write_file("dist/notedesk-manifest.ini", manifest, mlen);
     free(manifest);
-    if (!wrote_ok) return 0;
+    if (!wrote_ok || !dist_copy_plugins()) return 0;
 
     nob_print("[DIST] v%s (seq=%llu)\n  Linux: dist/notedesk (%lld bytes)\n  Win64: dist/notedesk.exe (%lld bytes)\n",
               NOTE_VERSION_STR, seq, (i64)lin_len, (i64)win_len);

@@ -112,6 +112,7 @@ static void note_codecs_register_extra(void) {
     note_codec_ods_register();
     note_codec_doc_register();
     note_codec_epub_register();
+    note_codec_sqlite_register();
 }
 
 /* ---- Path Resolution & Unified Export Dispatch ---- */

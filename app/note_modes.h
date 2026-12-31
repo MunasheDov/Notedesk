@@ -74,7 +74,7 @@ static const NoteModeMeta kNoteModeMeta[NOTE_MODE_COUNT] = {
     [NOTE_MODE_DATABASE] = {
         .pill  = "DB",
         .title = "Database",
-        .desc  = "Read-only SQLite database schema and row browser",
+        .desc  = "SQLite database workbench, schema browser and SQL console",
     },
 };
 
@@ -89,7 +89,8 @@ static b32 nmode_path_is_sqlite(const char *path) {
 
 NoteDocMode note_doc_mode_derive(const NoteTab *tab) {
     if (!tab || tab->is_diff) return NOTE_MODE_PLAIN;
-    if (tab->view_id == VIEW_SQLITE || nmode_path_is_sqlite(tab->path)) {
+    if (tab->codec_id == CODEC_ID_SQLITE || tab->view_id == VIEW_SQLITE ||
+        nmode_path_is_sqlite(tab->path)) {
         return NOTE_MODE_DATABASE;
     }
     if (tab->is_scratch && tab->lang == SYN_LANG_PLAIN && !tab->word_mode &&
@@ -126,6 +127,7 @@ const char *note_doc_mode_label(NoteDocMode mode) {
 
 void note_doc_mode_sync(NoteTab *tab) {
     if (!tab) return;
+    note_sqlite_adopt_tab(tab);
     if (!tab->doc_mode_manual) {
         tab->doc_mode = note_doc_mode_derive(tab);
     }

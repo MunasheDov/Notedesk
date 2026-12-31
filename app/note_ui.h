@@ -373,3 +373,8 @@ b32         note_tasks_open_output(NoteApp *app);
 i32         note_tasks_parse_errors_to_overlays(NoteApp *app, Str output, Str base_dir, Str fmt_tpl);
 b32         note_tasks_external_pipe(NoteApp *app, Str shell_cmd, Str in_data,
                                      Arena *out_arena, Str *out_data, char *err, isize err_cap);
+
+/* ---- Wave 13: SQLite Workbench View & Codec ---- */
+
+void        note_tab_free_sqlite(NoteTab *tab);
+void        note_codec_sqlite_register(void);

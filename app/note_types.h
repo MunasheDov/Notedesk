@@ -163,6 +163,7 @@ enum {
     CODEC_ID_EPUB     = 7,
     CODEC_ID_HTML     = 8,
     CODEC_ID_PDF      = 9,
+    CODEC_ID_SQLITE   = 10,
     CODEC_ID_MAX      = 16,
 };
 
@@ -506,6 +507,7 @@ typedef struct {
     void           *md_fence_cache;
     void           *syn_cache;
     void           *json_tree;
+    void           *sqlite_view;
     i32             custom_lang_id;
     NoteDocMode     doc_mode;
     b32             doc_mode_manual;

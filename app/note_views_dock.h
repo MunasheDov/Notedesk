@@ -27,6 +27,7 @@
 #include "app/note_kbd_assign.h"
 #include "app/note_bincache.h"
 #include "app/note_nav_hist.h"
+static void note_sqlite_adopt_tab(NoteTab *tab);
 #define NOTE_MODES_IMPL
 #include "app/note_modes.h"
 #include "app/note_help_docs.h"
@@ -34,6 +35,9 @@
 #include "app/note_plan9.h"
 #include "app/note_plugins.h"
 #include "app/note_tasks.h"
+#include "widgets/w_grid.h"
+#include "app/note_sqlite_btree.h"
+#include "app/note_sqlite_view.h"
 
 enum {
     NVD_WBAR_MIN_H       = 22,
@@ -164,6 +168,8 @@ static void note_views_draw_single_pane(NoteUi *ui, Rect pane_r) {
     } else if (tab && tab->view_id == VIEW_HTML_WYSIWYG && !tab->is_diff &&
                !tab->doc.is_binary && tab->lang == SYN_LANG_HTML) {
         note_html_wy_draw_viewport(ui, tab, pane_r);
+    } else if (tab && tab->view_id == VIEW_SQLITE && !tab->is_diff) {
+        note_sqlite_draw_viewport(ui, tab, pane_r);
     } else {
         draw_editor_viewport(ui, tab, pane_r);
     }
@@ -184,7 +190,9 @@ static void note_views_render_editor_area(NoteUi *ui, NoteTab *tab, ChromeAnchor
 
 static b32 note_views_w4_f2_table_guard(const NoteTab *tab, NoteCmdId cid, OS_Key k, u32 mods) {
     if (cid != CMD_NEXT_BOOKMARK || k != OS_KEY_F2 || (mods & (u32)NVD_MOD_MASK) != 0u) return 0;
-    if (!tab || !tab->md_wysiwyg || tab->doc.is_binary) return 0;
+    if (!tab) return 0;
+    if (tab->view_id == VIEW_SQLITE && !tab->is_diff) return 1;
+    if (!tab->md_wysiwyg || tab->doc.is_binary) return 0;
     if (syn_lang_is_table(tab->lang)) return 1;
     return (tab->lang == SYN_LANG_MARKDOWN && md_tbl_is_active(tab)) ? 1 : 0;
 }
@@ -207,6 +215,10 @@ static b32 note_views_w4_handle_input(NoteApp *app, const OS_Input *inp, b32 *ou
     if (app->focus == FOCUS_SEARCH_PANEL && app->show_search_panel) {
         note_search_panel_handle_input(app, inp, out_redraw);
         return 1;
+    }
+    NoteTab *tab = note_app_active_tab(app);
+    if (app->focus == FOCUS_EDITOR && tab && tab->view_id == VIEW_SQLITE && !tab->is_diff) {
+        return note_sqlite_handle_input(app, tab, inp, out_redraw);
     }
     return 0;
 }

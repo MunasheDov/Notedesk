@@ -780,6 +780,7 @@ i32 note_app_open_path_ex(NoteApp *app, const char *path, b32 is_scratch, b32 re
     i32 prev_idx = app ? app->active_tab : IDX_NONE;
     u64 prev_uid = prev ? prev->tab_uid : 0;
     void *prev_hist = prev ? prev->nav_hist : 0;
+    void *prev_sql = prev ? prev->sqlite_view : 0;
     b32 prev_empty = note_tab_is_empty_untouched_scratch(prev);
     i64 prev_cur = prev ? prev->doc.cursor : 0;
     i64 prev_top = prev ? prev->top_line : 0;
@@ -794,6 +795,11 @@ i32 note_app_open_path_ex(NoteApp *app, const char *path, b32 is_scratch, b32 re
     if (idx >= 0 && app && app->tabs && idx < app->tab_count) {
         NoteTab *t = &app->tabs[idx];
         if (idx == prev_idx && t->tab_uid != prev_uid) {
+            if (prev_sql && prev_sql != t->sqlite_view) {
+                NoteTab *dt = arena_new(sc.arena, NoteTab);
+                dt->sqlite_view = prev_sql;
+                note_tab_free_sqlite(dt);
+            }
             t->nav_hist = prev_hist;
             if (prev_uri[0]) note_tab_hist_push(t, prev_uri, prev_cur, prev_top);
         }
@@ -822,7 +828,10 @@ void note_app_close_tab(NoteApp *app, i32 idx, b32 force_discard) {
     if (!app || !app->tabs || idx < 0 || idx >= app->tab_count) return;
     NoteTab *t = &app->tabs[idx];
     b32 will_close = (t->is_diff || t->is_scratch || !t->doc.dirty || force_discard) ? 1 : 0;
-    if (will_close) note_tab_hist_free(t);
+    if (will_close) {
+        note_tab_hist_free(t);
+        note_tab_free_sqlite(t);
+    }
     note_app_close_tab_inner(app, idx, force_discard);
 }
 /* ---- App Lifecycle ---- */
@@ -951,6 +960,7 @@ void note_app_shutdown(NoteApp *app) {
     if (app->tabs) {
         for (i32 i = 0; i < app->tab_count; ++i) {
             note_tab_hist_free(&app->tabs[i]);
+            note_tab_free_sqlite(&app->tabs[i]);
             note_tab_free_diff_view(&app->tabs[i]);
             note_tab_free_diff_snaps(&app->tabs[i]);
             note_tab_free_table_state(&app->tabs[i]);
