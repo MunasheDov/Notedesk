@@ -897,20 +897,10 @@ static b32 codec_xlsx_probe(const char *path, Str head_bytes) {
 static b32 codec_sheet_probe_meta(const char *path, Str head, Str badge, b32 is_ods, NoteCodecMeta *out_meta) {
     (void)head;
     if (!path || !out_meta) return 0;
-    OS_FileMap fm = {0};
-    u8 *heap_buf = 0;
-    const u8 *data = 0;
-    isize len = 0;
-    if (os_fs_mmap_ro(path, &fm)) {
-        if (fm.size <= 0 || fm.size > (i64)XLSX_MAX_IMPORT_BYTES) {
-            os_fs_munmap(&fm);
-            return 0;
-        }
-        data = fm.data;
-        len = (isize)fm.size;
-    } else if (os_fs_read_file(path, XLSX_MAX_IMPORT_BYTES, &heap_buf, &len)) {
-        data = heap_buf;
-    } else return 0;
+    NoteCodecFileView fv = {0};
+    if (!note_codec_read_bounded_preview_file(path, XLSX_MAX_IMPORT_BYTES, XLSX_MAX_IMPORT_BYTES, &fv)) {
+        return 0;
+    }
 
     ArenaTemp scratch = scratch_begin(0, 0);
     Arena *a = scratch.arena;
@@ -918,7 +908,7 @@ static b32 codec_sheet_probe_meta(const char *path, Str head, Str badge, b32 is_
     XmlBuf summary = {0};
     XmlBuf csv0 = {0};
     b32 ok = 0;
-    if (data && len > 0 && zip_open(data, len, a, &za)) {
+    if (zip_open(fv.bytes.data, fv.bytes.len, a, &za)) {
         Str *names = arena_push(a, Str, NOTE_SHEET_MAX_COUNT);
         i32 sc = codec_sheet_decode_zip(&za, a, is_ods, XLSX_PREVIEW_MAX_ROWS, 0, 0, names, &csv0, 0);
         if (sc > 0) {
@@ -938,8 +928,7 @@ static b32 codec_sheet_probe_meta(const char *path, Str head, Str badge, b32 is_
     xml_buf_free(&summary);
     xml_buf_free(&csv0);
     scratch_end(scratch);
-    if (fm.mapped || fm.data) os_fs_munmap(&fm);
-    if (heap_buf) os_mem_free(heap_buf);
+    note_codec_close_preview_file(&fv);
     return ok;
 }
 

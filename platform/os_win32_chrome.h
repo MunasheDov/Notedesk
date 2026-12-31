@@ -40,9 +40,9 @@ enum {
     WIN32_IDC_SCROLL_UP       = 32655,
     WIN32_IDC_SCROLL_DN       = 32656,
     WIN32_OLD_SUFFIX_MARGIN   = 5,
-    WIN32_DND_MAX_PATHS       = 16,
-    WIN32_DND_MAX_WCHARS      = 32768,
-    WIN32_DWM_SPIN_MAX        = 4,
+    WIN32_DND_MAX_PATHS       = 16,   WIN32_DND_MAX_WCHARS      = 32768,
+    WIN32_DWM_SPIN_MAX        = 4,    WIN32_SCHEME_MAX_LEN      = 16,
+    WIN32_SCHEME_SL_LEN       = 3,
 };
 
 static const UINT WIN32_DND_QUERY_COUNT  = 0xFFFFFFFFu;
@@ -932,35 +932,57 @@ void os_set_cursor(OS_Cursor cursor) {
     if (g_win.cursors[cursor]) SetCursor(g_win.cursors[cursor]);
 }
 
+static b32 win32_has_no_ctrl(const char *s, b32 reject_space) {
+    if (!s || !s[0]) return 0;
+    for (const u8 *p = (const u8 *)s; *p; ++p) {
+        if ((reject_space ? (*p <= (u8)ASCII_SPACE) : (*p < (u8)ASCII_SPACE)) || *p == (u8)ASCII_DEL) return 0;
+    }
+    return 1;
+}
+
+static b32 win32_url_is_safe(const char *url) {
+    if (!win32_has_no_ctrl(url, 1) || url[0] == '-') return 0;
+    Str s = str_from_cstr(url);
+    if (s.len > STR_URL_MAX_LEN || !ascii_is_alpha(s.data[0])) return 0;
+    isize c = 0;
+    while (c < s.len && (ascii_is_alnum(s.data[c]) || s.data[c] == '+' || s.data[c] == '-' || s.data[c] == '.')) c++;
+    if (c < 2 || c > WIN32_SCHEME_MAX_LEN || c + 1 >= s.len || s.data[c] != ':') return 0;
+    Str sch = str_slice(s, 0, c);
+    static const char *const kBad[] = { "javascript", "vbscript", "data", "blob" };
+    for (isize k = 0; k < countof(kBad); ++k) {
+        if (str_eq_nocase(sch, str_from_cstr(kBad[k]))) return 0;
+    }
+    if (c + WIN32_SCHEME_SL_LEN < s.len && s.data[c + 1] == '/' && s.data[c + 2] == '/') return 1;
+    static const char *const kOpq[] = { "mailto", "tel", "magnet", "sms", "geo", "sip", "sips", "ms-settings" };
+    for (isize k = 0; k < countof(kOpq); ++k) {
+        if (str_eq_nocase(sch, str_from_cstr(kOpq[k]))) return 1;
+    }
+    return 0;
+}
+
+static void win32_shell_open_utf8(const char *s, b32 check_fs, b32 need_dir) {
+    wchar_t *ws = (wchar_t *)os_mem_alloc((usize)WIN32_PATH_CAP * sizeof(wchar_t));
+    if (!ws) return;
+    win32_utf8_to_wide(s, cstr_len(s), ws, WIN32_PATH_CAP);
+    b32 ok = 1;
+    if (check_fs) {
+        DWORD attr = GetFileAttributesW(ws);
+        ok = (attr != INVALID_FILE_ATTRIBUTES && (!need_dir || (attr & FILE_ATTRIBUTE_DIRECTORY) != 0)) ? 1 : 0;
+    }
+    if (ok) ShellExecuteW(0, L"open", ws, 0, 0, SW_SHOWNORMAL);
+    os_mem_free(ws);
+}
+
 void os_open_url(const char *url) {
-    if (!str_url_is_http(url)) return;
-    wchar_t wurl[WIN32_PATH_CAP];
-    win32_utf8_to_wide(url, cstr_len(url), wurl, WIN32_PATH_CAP);
-    ShellExecuteW(0, L"open", wurl, 0, 0, SW_SHOWNORMAL);
+    if (win32_url_is_safe(url)) win32_shell_open_utf8(url, 0, 0);
 }
 
 void os_open_folder(const char *dir_path) {
-    if (!dir_path || !dir_path[0]) return;
-    wchar_t *wdir = (wchar_t *)os_mem_alloc((usize)WIN32_PATH_CAP * sizeof(wchar_t));
-    if (!wdir) return;
-    win32_utf8_to_wide(dir_path, cstr_len(dir_path), wdir, WIN32_PATH_CAP);
-    DWORD attr = GetFileAttributesW(wdir);
-    if (attr != INVALID_FILE_ATTRIBUTES && (attr & FILE_ATTRIBUTE_DIRECTORY) != 0) {
-        ShellExecuteW(0, L"open", wdir, 0, 0, SW_SHOWNORMAL);
-    }
-    os_mem_free(wdir);
+    if (win32_has_no_ctrl(dir_path, 0)) win32_shell_open_utf8(dir_path, 1, 1);
 }
 
 void os_open_path(const char *path) {
-    if (!path || !path[0]) return;
-    wchar_t *wpath = (wchar_t *)os_mem_alloc((usize)WIN32_PATH_CAP * sizeof(wchar_t));
-    if (!wpath) return;
-    win32_utf8_to_wide(path, cstr_len(path), wpath, WIN32_PATH_CAP);
-    DWORD attr = GetFileAttributesW(wpath);
-    if (attr != INVALID_FILE_ATTRIBUTES) {
-        ShellExecuteW(0, L"open", wpath, 0, 0, SW_SHOWNORMAL);
-    }
-    os_mem_free(wpath);
+    if (win32_has_no_ctrl(path, 0)) win32_shell_open_utf8(path, 1, 0);
 }
 
 b32 os_get_home_dir(char *out, isize cap) {

@@ -9,14 +9,29 @@
  * Zero libc/POSIX headers, Win64 -Wstack-usage=4096 safe, zero verify-ui violations.
  */
 
+#include "app/note_ui.h"
+#include "app/note_ime.h"
+
 enum {
-    NTBL_CMN_SEL_BORDER_W  = 2,
-    NTBL_CMN_EDIT_PAD_X_DP = 6,
-    NTBL_CMN_EDIT_PAD_MIN  = 3,
-    NTBL_CMN_SORT_TRI_SZ   = 4,
-    NTBL_CMN_ELL_EXTRA     = 4,
-    NTBL_CMN_MIN_CLIP_PX   = 2,
+    NTBL_CMN_SEL_BORDER_W   = 2,
+    NTBL_CMN_EDIT_PAD_X_DP  = 6,
+    NTBL_CMN_EDIT_PAD_MIN   = 3,
+    NTBL_CMN_SORT_TRI_SZ    = 4,
+    NTBL_CMN_ELL_EXTRA      = 4,
+    NTBL_CMN_MIN_CLIP_PX    = 2,
+    NTBL_CMN_CARET_W_MIN    = 2,
+    NTBL_CMN_ASCII_CTRL_MAX = 0x20u,
+    NTBL_CMN_ASCII_DEL      = 0x7Fu,
+    NTBL_CMN_ALPHA_BASE     = 26,
+    NTBL_CMN_ALPHA_CAP      = 16,
+    NTBL_CMN_SBAR_MIN_H     = 4,
+    NTBL_CMN_SBAR_THUMB_MIN = 24,
+    NTBL_CMN_SBAR_INSET     = 2,
+    NTBL_CMN_BUF_INIT_CAP   = 4096,
+    NTBL_CMN_BUF_GROW       = 2,
 };
+
+static const f64 NTBL_CMN_HALF_F64 = 0.5;
 
 typedef u8 NoteTblEditAction;
 enum {
@@ -51,7 +66,7 @@ static void note_tbl_common_draw_cell_editor(NoteApp *app, SwCanvas *c, const Th
     draw_rect_fill(c, cr, th->input_bg);
     draw_rect_outline(c, cr, th->accent_bg, NTBL_CMN_SEL_BORDER_W);
     i32 pad_x = ui_sc(dpi, (f32)NTBL_CMN_EDIT_PAD_X_DP, NTBL_CMN_EDIT_PAD_MIN);
-    i32 caret_w = ui_sc(dpi, (f32)NE_CARET_W_MIN, NE_CARET_W_MIN);
+    i32 caret_w = ui_sc(dpi, (f32)NTBL_CMN_CARET_W_MIN, NTBL_CMN_CARET_W_MIN);
     Rect inner = rect_pad_xy(cr, pad_x, NTBL_CMN_SEL_BORDER_W);
     Rect clip_r = rect_intersect(outer_clip, inner);
     if (clip_r.w <= NTBL_CMN_MIN_CLIP_PX || clip_r.h <= NTBL_CMN_MIN_CLIP_PX) return;
@@ -153,7 +168,158 @@ static Str note_tbl_common_filter_typed_text(Arena *a, const OS_Input *inp) {
     isize clen = 0;
     for (isize i = 0; i < inp->text_len; ++i) {
         u8 b = inp->text_utf8[i];
-        if (b >= NE_ASCII_CTRL_MAX && b != NE_ASCII_DEL) clean[clen++] = b;
+        if (b >= NTBL_CMN_ASCII_CTRL_MAX && b != NTBL_CMN_ASCII_DEL) clean[clen++] = b;
     }
     return (clen > 0) ? str_make(clean, clen) : STR_EMPTY;
+}
+
+static inline Str note_tbl_common_alpha_label(i32 col, char *buf, isize cap) {
+    if (!buf || cap <= 0) return STR_EMPTY;
+    i32 v = (col < 0) ? 0 : col;
+    char rev[NTBL_CMN_ALPHA_CAP];
+    isize n = 0;
+    while (v >= 0 && n < (isize)NTBL_CMN_ALPHA_CAP) {
+        rev[n++] = (char)('A' + (v % NTBL_CMN_ALPHA_BASE));
+        v = (v / NTBL_CMN_ALPHA_BASE) - 1;
+    }
+    isize out_n = isize_min(n, cap - 1);
+    for (isize k = 0; k < out_n; ++k) buf[k] = rev[n - 1 - k];
+    buf[out_n] = 0;
+    return str_make(buf, out_n);
+}
+
+static inline b32 note_tbl_common_is_numeric(Str s) {
+    Str t = str_trim(s);
+    if (!t.data || t.len <= 0) return 0;
+    isize p = (t.data[0] == '-' || t.data[0] == '+') ? 1 : 0;
+    isize digs = 0;
+    while (p < t.len && ascii_is_digit(t.data[p])) {
+        p++;
+        digs++;
+    }
+    if (p < t.len && t.data[p] == '.') {
+        p++;
+        while (p < t.len && ascii_is_digit(t.data[p])) {
+            p++;
+            digs++;
+        }
+    }
+    if (digs == 0) return 0;
+    if (p < t.len && (t.data[p] == 'e' || t.data[p] == 'E')) {
+        p++;
+        if (p < t.len && (t.data[p] == '-' || t.data[p] == '+')) p++;
+        isize ed = 0;
+        while (p < t.len && ascii_is_digit(t.data[p])) {
+            p++;
+            ed++;
+        }
+        if (ed == 0) return 0;
+    }
+    return (p == t.len) ? 1 : 0;
+}
+
+static inline void note_tbl_common_draw_sbar(NoteUi *ui, Rect sr, b32 horiz, i32 corner_h,
+                                             f64 vis_ratio, f64 cur_frac, b32 enabled,
+                                             b32 *dragging, i32 *grab_off,
+                                             b32 *out_dragged, f64 *out_frac) {
+    SwCanvas *c = ui->f.c;
+    const OS_Input *inp = ui->f.inp;
+    if (out_dragged) *out_dragged = 0;
+    b32 hot = note_vscrollbar_begin(c, inp, ui->f.allow_input, sr);
+    draw_rect_fill(c, sr, ui->th->scroll_track);
+    Rect trk = horiz ? sr : rect_make(sr.x, sr.y, sr.w, i32_max(0, sr.h - corner_h));
+    b32 hot_trk = hot && ui_region_contains(trk, inp->mouse_x, inp->mouse_y);
+    i32 trk_len = horiz ? trk.w : trk.h;
+    if (!enabled || trk_len <= NTBL_CMN_SBAR_MIN_H) {
+        if (dragging) *dragging = 0;
+        note_vscrollbar_end(c);
+        return;
+    }
+    i32 tmin = i32_min(trk_len, ui_sc(ui->f.scale, (f32)NTBL_CMN_SBAR_THUMB_MIN, UI_SCROLL_THUMB_MIN));
+    i32 inset = ui_sc(ui->f.scale, (f32)NTBL_CMN_SBAR_INSET, 1);
+    i32 tlen = i32_clamp(tmin, (i32)((f64)trk_len * vis_ratio + NTBL_CMN_HALF_F64), trk_len);
+    i32 travel = i32_max(1, trk_len - tlen);
+    i32 tbase = horiz ? trk.x : trk.y;
+    i32 tpos = tbase + (i32)(f64_clamp(0.0, cur_frac, 1.0) * (f64)travel + NTBL_CMN_HALF_F64);
+    i32 axis = horiz ? inp->mouse_x : inp->mouse_y;
+    if (hot_trk) {
+        if (ui->f.cursor) *ui->f.cursor = OS_CURSOR_HAND;
+        if (inp->btn_pressed[OS_MBTN_LEFT] && dragging && grab_off) {
+            *dragging = 1;
+            b32 on_t = (axis >= tpos && axis < tpos + tlen) ? 1 : 0;
+            *grab_off = on_t ? (axis - tpos) : (tlen / 2);
+        }
+    }
+    if (dragging && !inp->btn_down[OS_MBTN_LEFT]) *dragging = 0;
+    if (dragging && *dragging && grab_off) {
+        if (ui->f.cursor) *ui->f.cursor = OS_CURSOR_HAND;
+        tpos = i32_clamp(tbase, axis - *grab_off, tbase + travel);
+        if (out_dragged) *out_dragged = 1;
+        if (out_frac) *out_frac = (f64)(tpos - tbase) / (f64)travel;
+    }
+    Color tc = (dragging && *dragging) ? ui->th->accent_bg
+                                       : (hot_trk ? ui->th->scroll_thumb_hot : ui->th->scroll_thumb);
+    Rect thumb_r = horiz
+        ? rect_make(tpos, trk.y + inset, tlen, i32_max(NTBL_CMN_MIN_CLIP_PX, trk.h - inset * 2))
+        : rect_make(trk.x + inset, tpos, i32_max(NTBL_CMN_MIN_CLIP_PX, trk.w - inset * 2), tlen);
+    draw_rect_fill(c, thumb_r, tc);
+    note_vscrollbar_end(c);
+}
+
+typedef struct {
+    u8   *data;
+    isize len, cap, max_cap;
+    b32   failed;
+} NoteTblDynBuf;
+
+static inline b32 note_tbl_common_buf_reserve(NoteTblDynBuf *b, isize add) {
+    if (b->failed || add < 0 || add > b->max_cap - b->len) {
+        b->failed = 1;
+        return 0;
+    }
+    isize need = b->len + add;
+    if (need <= b->cap) return 1;
+    isize ncap = (b->cap > 0) ? b->cap : (isize)NTBL_CMN_BUF_INIT_CAP;
+    while (ncap < need) ncap = (ncap >= b->max_cap / NTBL_CMN_BUF_GROW) ? b->max_cap : (ncap * NTBL_CMN_BUF_GROW);
+    u8 *nb = (u8 *)os_mem_realloc(b->data, (usize)ncap);
+    if (!nb) {
+        b->failed = 1;
+        return 0;
+    }
+    b->data = nb;
+    b->cap = ncap;
+    return 1;
+}
+
+static inline void note_tbl_common_buf_push(NoteTblDynBuf *b, const u8 *src, isize n) {
+    if (n > 0 && note_tbl_common_buf_reserve(b, n)) {
+        mem_copy(b->data + b->len, src, (usize)n);
+        b->len += n;
+    }
+}
+
+static inline void note_tbl_common_buf_byte(NoteTblDynBuf *b, u8 ch) {
+    if (note_tbl_common_buf_reserve(b, 1)) b->data[b->len++] = ch;
+}
+
+static inline void note_tbl_common_buf_csv_field(NoteTblDynBuf *b, Str s) {
+    if (s.len <= 0) return;
+    b32 quote = 0;
+    for (isize i = 0; i < s.len; ++i) {
+        u8 ch = s.data[i];
+        if (ch == ',' || ch == '"' || ch == '\r' || ch == '\n') {
+            quote = 1;
+            break;
+        }
+    }
+    if (!quote) {
+        note_tbl_common_buf_push(b, s.data, s.len);
+        return;
+    }
+    note_tbl_common_buf_byte(b, '"');
+    for (isize i = 0; i < s.len && !b->failed; ++i) {
+        if (s.data[i] == '"') note_tbl_common_buf_byte(b, '"');
+        note_tbl_common_buf_byte(b, s.data[i]);
+    }
+    note_tbl_common_buf_byte(b, '"');
 }

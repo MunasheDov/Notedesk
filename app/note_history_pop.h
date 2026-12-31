@@ -23,21 +23,7 @@ enum {
     HISTPOP_BTN_MIN_H      = 22,
     HISTPOP_BTN_PAD_MIN    = 10,
     HISTPOP_SB_MIN_W       = 6,
-    HISTPOP_SCRIM_A        = 110,
-    HISTPOP_SHAD_LAY       = 3,
-    HISTPOP_SHAD_A         = 52,
-    HISTPOP_CLAMP_M        = 6,
     HISTPOP_EDGE_PAD       = 12,
-    HISTPOP_VARINT_MASK    = 0x7Fu,
-    HISTPOP_VARINT_CONT    = 0x80u,
-    HISTPOP_VARINT_SHIFT   = 7,
-    HISTPOP_VARINT_MAX_SH  = 63,
-    HISTPOP_TAG_KIND_MASK  = 0x03u,
-    HISTPOP_TAG_SEL_BEFORE = 1u << 2,
-    HISTPOP_TAG_SEL_AFTER  = 1u << 3,
-    HISTPOP_TAG_SAME_GROUP = 1u << 4,
-    HISTPOP_TAG_HAS_DEL    = 1u << 5,
-    HISTPOP_TAG_HAS_INS    = 1u << 6,
     HISTPOP_SEC_PER_MIN    = 60,
     HISTPOP_SEC_PER_HOUR   = 3600,
     HISTPOP_SEC_PER_DAY    = 86400,
@@ -77,34 +63,6 @@ typedef struct {
 } NoteHistoryCache;
 
 static NoteHistoryCache g_note_hist_cache;
-
-/* ---- Snapshot V2 Entry Varint Decoder (Read-Only) ---- */
-
-static b32 hpop_rd_uvarint(const u8 *src, i64 len, i64 *pos, u64 *out) {
-    u64 v = 0u;
-    u32 sh = 0u;
-    i64 p = *pos;
-    while (p < len) {
-        u8 b = src[p++];
-        if (sh == (u32)HISTPOP_VARINT_MAX_SH && b > 1u) return 0;
-        v |= ((u64)(b & (u8)HISTPOP_VARINT_MASK)) << sh;
-        if ((b & (u8)HISTPOP_VARINT_CONT) == 0u) {
-            *pos = p;
-            *out = v;
-            return 1;
-        }
-        sh += (u32)HISTPOP_VARINT_SHIFT;
-        if (sh > (u32)HISTPOP_VARINT_MAX_SH) return 0;
-    }
-    return 0;
-}
-
-static b32 hpop_rd_svarint(const u8 *src, i64 len, i64 *pos, i64 *out) {
-    u64 z = 0u;
-    if (!hpop_rd_uvarint(src, len, pos, &z)) return 0;
-    *out = (z & 1u) ? (-(i64)(z >> 1) - 1) : (i64)(z >> 1);
-    return 1;
-}
 
 static void hpop_refresh_cache(const NoteTab *tab) {
     if (!tab || tab->is_diff) {
@@ -159,29 +117,29 @@ static void hpop_refresh_cache(const NoteTab *tab) {
         i32 cur_g = 0;
         for (i32 i = 0; i < snap.count && pos < elen; ++i) {
             u8 tag = snap.raw_buf[pos++];
-            if ((tag & (u8)HISTPOP_TAG_SAME_GROUP) == 0u) {
+            if ((tag & (u8)UNDO_TAG_SAME_GROUP) == 0u) {
                 i64 d_gid = 0;
-                if (!hpop_rd_svarint(snap.raw_buf, elen, &pos, &d_gid)) break;
+                if (!note_undo_rd_svarint(snap.raw_buf, elen, &pos, &d_gid)) break;
                 cur_g++;
             }
             i64 tmp_s = 0;
             u64 d_len = 0u;
             u64 i_len = 0u;
-            if (!hpop_rd_svarint(snap.raw_buf, elen, &pos, &tmp_s)) break;
-            if (tag & (u8)HISTPOP_TAG_HAS_DEL) {
-                if (!hpop_rd_svarint(snap.raw_buf, elen, &pos, &tmp_s) ||
-                    !hpop_rd_uvarint(snap.raw_buf, elen, &pos, &d_len)) break;
+            if (!note_undo_rd_svarint(snap.raw_buf, elen, &pos, &tmp_s)) break;
+            if (tag & (u8)UNDO_TAG_HAS_DEL) {
+                if (!note_undo_rd_svarint(snap.raw_buf, elen, &pos, &tmp_s) ||
+                    !note_undo_rd_uvarint(snap.raw_buf, elen, &pos, &d_len)) break;
             }
-            if (tag & (u8)HISTPOP_TAG_HAS_INS) {
-                if (!hpop_rd_svarint(snap.raw_buf, elen, &pos, &tmp_s) ||
-                    !hpop_rd_uvarint(snap.raw_buf, elen, &pos, &i_len)) break;
+            if (tag & (u8)UNDO_TAG_HAS_INS) {
+                if (!note_undo_rd_svarint(snap.raw_buf, elen, &pos, &tmp_s) ||
+                    !note_undo_rd_uvarint(snap.raw_buf, elen, &pos, &i_len)) break;
             }
-            if (!hpop_rd_svarint(snap.raw_buf, elen, &pos, &tmp_s)) break;
-            if ((tag & (u8)HISTPOP_TAG_SEL_BEFORE) && !hpop_rd_svarint(snap.raw_buf, elen, &pos, &tmp_s)) break;
-            if (!hpop_rd_svarint(snap.raw_buf, elen, &pos, &tmp_s)) break;
-            if ((tag & (u8)HISTPOP_TAG_SEL_AFTER) && !hpop_rd_svarint(snap.raw_buf, elen, &pos, &tmp_s)) break;
+            if (!note_undo_rd_svarint(snap.raw_buf, elen, &pos, &tmp_s)) break;
+            if ((tag & (u8)UNDO_TAG_SEL_BEFORE) && !note_undo_rd_svarint(snap.raw_buf, elen, &pos, &tmp_s)) break;
+            if (!note_undo_rd_svarint(snap.raw_buf, elen, &pos, &tmp_s)) break;
+            if ((tag & (u8)UNDO_TAG_SEL_AFTER) && !note_undo_rd_svarint(snap.raw_buf, elen, &pos, &tmp_s)) break;
             i64 d_tms = 0;
-            if (!hpop_rd_svarint(snap.raw_buf, elen, &pos, &d_tms)) break;
+            if (!note_undo_rd_svarint(snap.raw_buf, elen, &pos, &d_tms)) break;
             time_ms += d_tms;
 
             if (cur_g >= start_g && cur_g < start_g + out_n) {
@@ -190,7 +148,7 @@ static void hpop_refresh_cache(const NoteTab *tab) {
                 it->del_bytes += (i64)d_len;
                 it->ins_bytes += (i64)i_len;
                 it->time_sec = (f64)time_ms / HISTPOP_MS_PER_SEC;
-                it->kind = (u8)(tag & (u8)HISTPOP_TAG_KIND_MASK);
+                it->kind = (u8)(tag & (u8)UNDO_TAG_KIND_MASK);
             }
         }
     }
@@ -384,7 +342,6 @@ void note_draw_history_popover(NoteUi *ui) {
     if (!ui || !ui->app || !ui->f.c || !ui->f.inp) return;
     NoteApp *app = ui->app;
     SwCanvas *c = ui->f.c;
-    const OS_Input *inp = ui->f.inp;
     const ThemePalette *th = ui->th;
     f32 z = ui->f.scale;
 
@@ -400,42 +357,13 @@ void note_draw_history_popover(NoteUi *ui) {
 
     i32 pw = i32_min(ui_sc(z, HISTPOP_W_DP, HISTPOP_MIN_W), i32_max(HISTPOP_MIN_W, c->w - HISTPOP_EDGE_PAD));
     i32 ph = i32_min(ui_sc(z, HISTPOP_H_DP, HISTPOP_MIN_H), i32_max(HISTPOP_MIN_H, c->h - HISTPOP_EDGE_PAD));
-    Rect bounds = rect_make(0, 0, c->w, c->h);
-    Rect pop_rect = rect_clamp_in(rect_make((c->w - pw) / 2, (c->h - ph) / 2, pw, ph),
-                                  bounds, HISTPOP_CLAMP_M);
-
-    b32 allow = !app->anchors.clicked_chrome_toggle;
-    if (allow && !ui_region_contains(pop_rect, inp->mouse_x, inp->mouse_y) &&
-        (inp->btn_pressed[OS_MBTN_LEFT] || inp->btn_pressed[OS_MBTN_RIGHT])) {
-        note_app_close_popover(app, 0);
-        app->focus = FOCUS_EDITOR;
-        *ui->f.needs_redraw = 1;
-        return;
-    }
-
-    UiFrame puf = ui->f;
-    puf.allow_input = allow;
-
-    UI_VERIFY_LAYER(c, UI_LAYER_POPOVER);
-    note_surface_begin(c, NOTE_WT_POPOVER, STR("history_popover"), bounds, UI_WF_NONE);
-    draw_rect_fill(c, bounds, rgba(0, 0, 0, HISTPOP_SCRIM_A));
-    draw_soft_shadow(c, pop_rect, HISTPOP_SHAD_LAY, HISTPOP_SHAD_A);
-    draw_rect_fill(c, pop_rect, th->bar_bg);
-    draw_rect_outline(c, pop_rect, th->bar_border, 1);
-
-    Rect client = {0};
-    Rect hdr_r = note_pop_hdr_begin(c, th, pop_rect, z, &client);
-    if (note_pop_hdr_close(&puf, th, &hdr_r)) {
-        note_app_close_popover(app, 0);
-        app->focus = FOCUS_EDITOR;
-        *ui->f.needs_redraw = 1;
-        note_surface_end(c);
-        return;
-    }
     Str htitle = str_fmt(&app->frame, "Version History (%d states)", g_note_hist_cache.count);
-    note_pop_hdr_title(app, c, th, hdr_r, z, f12, htitle);
+    UiFrame puf = {0};
+    Rect inner = {0};
+    if (!note_pop_centered_modal_begin(ui, STR("history_popover"), htitle, pw, ph, f12, pad, &puf, &inner)) {
+        return;
+    }
 
-    Rect inner = rect_pad(client, pad);
     Rect foot = rect_cut_bottom(&inner, btn_h);
     (void)rect_cut_bottom(&inner, gap);
     draw_rect_fill(c, rect_cut_bottom(&inner, 1), th->bar_border);
@@ -448,7 +376,7 @@ void note_draw_history_popover(NoteUi *ui) {
     Rect list_sb = {0};
     b32 need_sb = 0;
     UiFrame list_f = {0};
-    if (note_pop_begin_scroll_list(ui, &puf, &inner, tot_h, sb_w, allow,
+    if (note_pop_begin_scroll_list(ui, &puf, &inner, tot_h, sb_w, puf.allow_input,
                                    &app->history_scroll, &list_sb, &need_sb, &list_f)) {
         Rect list_r = inner;
         canvas_push_clip(c, list_r);
@@ -460,7 +388,7 @@ void note_draw_history_popover(NoteUi *ui) {
             Str lbl = hpop_format_label(&app->frame, it);
             Str meta = hpop_format_meta(&app->frame, it, ui->now_sec);
             b32 is_sel = (i == app->pop_kbd_idx) ? 1 : 0;
-            if (ui_list_row(&list_f, rr, lbl, meta, f12, is_sel, allow).clicked) {
+            if (ui_list_row(&list_f, rr, lbl, meta, f12, is_sel, puf.allow_input).clicked) {
                 app->pop_kbd_idx = i;
                 *ui->f.needs_redraw = 1;
             }
@@ -472,21 +400,13 @@ void note_draw_history_popover(NoteUi *ui) {
     b32 has_pick = (tab && count > 0 && app->pop_kbd_idx >= 0 && app->pop_kbd_idx < count) ? 1 : 0;
     const NoteHistoryItem *sel_it = has_pick ? &g_note_hist_cache.items[app->pop_kbd_idx] : 0;
     b32 can_act = (sel_it && !sel_it->is_current) ? 1 : 0;
-
     i32 bpad = ui_sc(z, HISTPOP_BTN_PAD_DP, HISTPOP_BTN_PAD_MIN);
-    Str s_jump = STR("Jump to Version");
-    Str s_cmp = STR("Compare with Current");
-    i32 w_jump = os_text_width(OS_FONT_BOLD, f12, s_jump) + bpad * 2;
-    i32 w_cmp = os_text_width(OS_FONT_REGULAR, f12, s_cmp) + bpad * 2;
-
-    Rect r_jump = rect_cut_right(&foot, w_jump);
-    (void)rect_cut_right(&foot, gap);
-    Rect r_cmp = rect_cut_right(&foot, w_cmp);
-
-    if (ui_button(&puf, r_jump, s_jump, f12, can_act, can_act, 1, 0).clicked && sel_it) {
+    i32 act = note_pop_two_btn_row(&puf, &foot, f12, gap, bpad,
+                                   STR("Jump to Version"), STR("Compare with Current"), can_act, can_act);
+    if (act > 0 && sel_it) {
         (void)hpop_jump_to_group(app, tab, sel_it->group_idx);
         *ui->f.needs_redraw = 1;
-    } else if (ui_button(&puf, r_cmp, s_cmp, f12, can_act, 0, 0, 0).clicked && sel_it) {
+    } else if (act < 0 && sel_it) {
         (void)hpop_compare_with_current(app, app->active_tab, sel_it->group_idx);
         *ui->f.needs_redraw = 1;
     }

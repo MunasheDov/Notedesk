@@ -7,39 +7,14 @@
  * Zero libc/POSIX headers, Win64 -Wstack-usage=4096 safe.
  */
 
-#include "app/note_ui.h"
-
-enum {
-    WORD_FMT_BOLD         = 1u << 0,
-    WORD_FMT_ITALIC       = 1u << 1,
-    WORD_FMT_UNDERLINE    = 1u << 2,
-    WORD_FMT_STRIKE       = 1u << 3,
-    WORD_FMT_HIGHLIGHT    = 1u << 4,
-    WORD_FMT_CODE         = 1u << 5,
-    WORD_FMT_H1           = 1u << 6,
-    WORD_FMT_H2           = 1u << 7,
-    WORD_FMT_H3           = 1u << 8,
-    WORD_FMT_NORMAL       = 1u << 9,
-    WORD_FMT_ALIGN_LEFT   = 1u << 10,
-    WORD_FMT_ALIGN_CENTER = 1u << 11,
-    WORD_FMT_ALIGN_RIGHT  = 1u << 12,
-    WORD_FMT_ALIGN_JUST   = 1u << 13,
-    WORD_FMT_BULLET       = 1u << 14,
-    WORD_FMT_NUMBERED     = 1u << 15,
-    WORD_FMT_CHECKBOX     = 1u << 16,
-    WORD_FMT_QUOTE        = 1u << 17,
-};
+#include "app/note_word_shared.h"
 
 enum {
     WFMT_MAX_SEL_BYTES  = 256 * 1024,
     WFMT_EXTRA_CAP      = 64,
     WFMT_ALIGN_SCAN_MAX = 16,
-    WFMT_MAX_HEAD_IND   = 3,
-    WFMT_MAX_HEAD_LVL   = 6,
-    WFMT_MAX_ORD_DIGS   = 6,
-    WFMT_CHK_LEN        = 3,
     WFMT_DELIM_BUF_CAP  = 16,
-    WFMT_H3_LVL         = 3,
+    WFMT_H3_LVL         = WSH_H3_LVL,
     WFMT_ALIGN_NONE     = 0,
     WFMT_ALIGN_CENTER_V = 1,
     WFMT_ALIGN_RIGHT_V  = 2,
@@ -131,97 +106,6 @@ static i32 word_fmt_find_para_align(const NoteDoc *doc, i64 cur_ln, u8 *lbuf,
     return WFMT_ALIGN_NONE;
 }
 
-static b32 word_fmt_pos_in_tag_pair(Str line, isize pos, Str open, Str close) {
-    if (line.len < open.len + close.len) return 0;
-    b32 is_single_star = (open.len == 1 && open.data[0] == '*' && close.len == 1 && close.data[0] == '*');
-    isize p = 0;
-    b32 in_span = 0;
-    isize span_s = 0;
-    while (p < line.len) {
-        if (line.data[p] == '\\' && p + 1 < line.len) {
-            p += 2;
-            continue;
-        }
-        if (!in_span) {
-            if (p + open.len <= line.len && str_eq_nocase(str_slice(line, p, p + open.len), open)) {
-                if (is_single_star && p + 1 < line.len && line.data[p + 1] == '*') {
-                    p += 2;
-                    continue;
-                }
-                in_span = 1;
-                span_s = p;
-                p += open.len;
-                continue;
-            }
-        } else {
-            if (p + close.len <= line.len && str_eq_nocase(str_slice(line, p, p + close.len), close)) {
-                if (is_single_star && p + 1 < line.len && line.data[p + 1] == '*') {
-                    p += 2;
-                    continue;
-                }
-                isize span_e = p + close.len;
-                if (pos >= span_s && pos <= span_e) return 1;
-                in_span = 0;
-                p = span_e;
-                continue;
-            }
-        }
-        p++;
-    }
-    return 0;
-}
-
-static i32 word_fmt_detect_block(Str line, isize *out_ind_end, isize *out_pfx_end, i32 *out_hlvl) {
-    isize ind = 0;
-    while (ind < line.len && (line.data[ind] == ' ' || line.data[ind] == '\t')) ind++;
-    if (out_ind_end) *out_ind_end = ind;
-    if (out_pfx_end) *out_pfx_end = ind;
-    if (out_hlvl) *out_hlvl = 0;
-    if (ind >= line.len) return 0;
-
-    if (ind <= WFMT_MAX_HEAD_IND && line.data[ind] == '#') {
-        isize hp = ind;
-        while (hp < line.len && line.data[hp] == '#' && hp - ind < WFMT_MAX_HEAD_LVL) hp++;
-        i32 lvl = (i32)(hp - ind);
-        if (lvl > 0 && (hp == line.len || line.data[hp] == ' ' || line.data[hp] == '\t')) {
-            while (hp < line.len && (line.data[hp] == ' ' || line.data[hp] == '\t')) hp++;
-            if (out_ind_end) *out_ind_end = 0;
-            if (out_pfx_end) *out_pfx_end = hp;
-            if (out_hlvl) *out_hlvl = lvl;
-            return WORD_FMT_H1;
-        }
-    }
-    if (line.data[ind] == '>') {
-        isize qp = ind + 1;
-        if (qp < line.len && line.data[qp] == ' ') qp++;
-        if (out_pfx_end) *out_pfx_end = qp;
-        return WORD_FMT_QUOTE;
-    }
-    if (ind + 1 < line.len && (line.data[ind] == '-' || line.data[ind] == '*' || line.data[ind] == '+') &&
-        (line.data[ind + 1] == ' ' || line.data[ind + 1] == '\t')) {
-        isize ap = ind + 2;
-        if (ap + WFMT_CHK_LEN <= line.len && line.data[ap] == '[' && line.data[ap + 2] == ']' &&
-            (line.data[ap + 1] == ' ' || line.data[ap + 1] == 'x' || line.data[ap + 1] == 'X')) {
-            isize cp = ap + WFMT_CHK_LEN;
-            if (cp < line.len && (line.data[cp] == ' ' || line.data[cp] == '\t')) cp++;
-            if (out_pfx_end) *out_pfx_end = cp;
-            return WORD_FMT_CHECKBOX;
-        }
-        if (out_pfx_end) *out_pfx_end = ap;
-        return WORD_FMT_BULLET;
-    }
-    if (ascii_is_digit(line.data[ind])) {
-        isize dp = ind;
-        while (dp < line.len && ascii_is_digit(line.data[dp]) && dp - ind < WFMT_MAX_ORD_DIGS) dp++;
-        if (dp > ind && dp + 1 < line.len && (line.data[dp] == '.' || line.data[dp] == ')') &&
-            (line.data[dp + 1] == ' ' || line.data[dp + 1] == '\t')) {
-            if (out_pfx_end) *out_pfx_end = dp + 2;
-            return WORD_FMT_NUMBERED;
-        }
-    }
-    return 0;
-}
-
 static void note_word_active_fmt_state(const NoteTab *tab, u32 *out_flags) {
     if (!out_flags) return;
     *out_flags = 0u;
@@ -229,30 +113,8 @@ static void note_word_active_fmt_state(const NoteTab *tab, u32 *out_flags) {
 
     ArenaTemp scratch = scratch_begin(0, 0);
     u8 *lbuf = arena_push_raw(scratch.arena, u8, NOTE_LINE_READ_CAP);
-    i64 cur_ln = doc_line_from_offset(&tab->doc, tab->doc.cursor);
-    i64 lstart = 0;
-    i64 lread = doc_read_line(&tab->doc, cur_ln, lbuf, NOTE_LINE_READ_CAP, &lstart, 0);
-    Str line = str_make(lbuf, (isize)lread);
-    isize rel = (isize)i64_clamp(0, tab->doc.cursor - lstart, lread);
-
-    u32 fl = 0u;
-    i32 hlvl = 0;
-    i32 blk = word_fmt_detect_block(line, 0, 0, &hlvl);
-    if (blk == WORD_FMT_H1) {
-        if (hlvl == 1) fl |= WORD_FMT_H1;
-        else if (hlvl == 2) fl |= WORD_FMT_H2;
-        else if (hlvl == WFMT_H3_LVL) fl |= WORD_FMT_H3;
-    } else {
-        fl |= WORD_FMT_NORMAL;
-        if (blk != 0) fl |= (u32)blk;
-    }
-
-    if (word_fmt_pos_in_tag_pair(line, rel, STR("**"), STR("**"))) fl |= WORD_FMT_BOLD;
-    if (word_fmt_pos_in_tag_pair(line, rel, STR("*"), STR("*"))) fl |= WORD_FMT_ITALIC;
-    if (word_fmt_pos_in_tag_pair(line, rel, STR("<u>"), STR("</u>"))) fl |= WORD_FMT_UNDERLINE;
-    if (word_fmt_pos_in_tag_pair(line, rel, STR("~~"), STR("~~"))) fl |= WORD_FMT_STRIKE;
-    if (word_fmt_pos_in_tag_pair(line, rel, STR("=="), STR("=="))) fl |= WORD_FMT_HIGHLIGHT;
-    if (word_fmt_pos_in_tag_pair(line, rel, STR("`"), STR("`"))) fl |= WORD_FMT_CODE;
+    i64 cur_ln = 0;
+    u32 fl = note_word_detect_cursor_fmt(tab, lbuf, 1, &cur_ln);
 
     i32 al = word_fmt_find_para_align(&tab->doc, cur_ln, lbuf, 0, 0);
     if (al == WFMT_ALIGN_CENTER_V) fl |= WORD_FMT_ALIGN_CENTER;
@@ -357,10 +219,11 @@ static b32 word_fmt_apply_block(NoteTab *tab, NoteWordFmtCmd cmd, f64 now_sec) {
     i64 lread = doc_read_line(&tab->doc, cur_ln, lbuf, NOTE_LINE_READ_CAP, &lstart, 0);
     Str line = str_make(lbuf, (isize)lread);
 
-    isize ind_end = 0;
-    isize pfx_end = 0;
-    i32 cur_hlvl = 0;
-    i32 cur_blk = word_fmt_detect_block(line, &ind_end, &pfx_end, &cur_hlvl);
+    NoteWordBlockPrefix bp = note_word_parse_block_prefix(line, 0);
+    isize ind_end = bp.ind_end;
+    isize pfx_end = bp.pfx_end;
+    i32 cur_hlvl = bp.head_lvl;
+    i32 cur_blk = bp.kind;
     i64 orig_cur = tab->doc.cursor;
 
     Str target = STR_EMPTY;

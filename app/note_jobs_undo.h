@@ -81,23 +81,8 @@ static void note_io_task_free(NoteIoTask *t) {
     os_mem_free(t);
 }
 
-static void note_io_ensure_parent_dir(const char *path) {
-    if (!path || !path[0]) return;
-    const char *s1 = cstr_find_last_char(path, '/');
-    const char *s2 = cstr_find_last_char(path, '\\');
-    const char *sep = (s2 && (!s1 || s2 > s1)) ? s2 : s1;
-    if (!sep || sep <= path) return;
-    ArenaTemp scratch = scratch_begin(0, 0);
-    isize dlen = (isize)(sep - path);
-    char *dir = arena_push_raw(scratch.arena, char, dlen + 1);
-    mem_copy(dir, path, (usize)dlen);
-    dir[dlen] = 0;
-    os_fs_mkdir_p(dir);
-    scratch_end(scratch);
-}
-
 static void note_io_exec_write_file(const NoteIoTask *task) {
-    note_io_ensure_parent_dir(task->path);
+    note_undo_ensure_parent_dir(task->path);
     if (task->fast_atomic) {
         (void)os_fs_write_file_atomic_fast(task->path, task->data, task->len);
     } else {

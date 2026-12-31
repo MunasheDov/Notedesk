@@ -224,11 +224,7 @@ static void note_draw_recent_popover(NoteUi *ui, UiFrame *puf, Rect pop_rect, b3
     f32 z = ui->f.scale;
 
     app->recent_pop_rect = pop_rect;
-    i32 f11 = ui_font_px(z, app->tw.font_ui_xs);
-    i32 f12 = ui_font_px(z, app->tw.font_ui_sm);
-    i32 f13 = ui_font_px(z, app->tw.font_ui_md);
-    OS_FontMetrics fm11 = os_font_metrics(OS_FONT_REGULAR, f11);
-    OS_FontMetrics fm12 = os_font_metrics(OS_FONT_REGULAR, f12);
+    NotePopFonts pf = note_pop_fonts_calc(app, z);
     i32 pad = ui_sc(z, POP_LIST_PAD_DP, POP_SEARCH_GAP_MIN);
     i32 col_hdr_h = ui_sc(z, REC_POP_COL_HDR_DP, REC_POP_COL_HDR_MIN);
     i32 ftr_h = ui_sc(z, REC_POP_FTR_DP, REC_POP_FTR_MIN);
@@ -239,20 +235,20 @@ static void note_draw_recent_popover(NoteUi *ui, UiFrame *puf, Rect pop_rect, b3
     Rect client = {0};
     Rect hdr_r = note_pop_hdr_begin(c, th, pop_rect, z, &client);
     if (app->scratch_dir[0] &&
-        note_pop_hdr_btn(puf, th, &hdr_r, STR("Open Scratches"), f11, 1, REC_POP_TITLE_MIN)) {
+        note_pop_hdr_btn(puf, th, &hdr_r, STR("Open Scratches"), pf.f11, 1, REC_POP_TITLE_MIN)) {
         note_app_open_scratch_folder(app);
         note_app_close_popover(app, 0);
         *ui->f.needs_redraw = 1;
         return;
     }
-    note_pop_hdr_title(app, c, th, hdr_r, z, f13, STR("Recent Files & Scratches"));
+    note_pop_hdr_title(app, c, th, hdr_r, z, pf.f13, STR("Recent Files & Scratches"));
 
     if (app->recent_count <= 0) {
         Rect inner = rect_pad(client, pad);
         app->recent_hover_idx = IDX_NONE;
         app->recent_hover_since_sec = 0.0;
-        draw_text(c, OS_FONT_REGULAR, f12, inner.x + text_pad,
-                  inner.y + (row_h - fm12.line_height) / 2,
+        draw_text(c, OS_FONT_REGULAR, pf.f12, inner.x + text_pad,
+                  inner.y + (row_h - pf.fm12.line_height) / 2,
                   STR("No recent files yet"), th->muted_text);
         return;
     }
@@ -269,12 +265,12 @@ static void note_draw_recent_popover(NoteUi *ui, UiFrame *puf, Rect pop_rect, b3
     if (inner.h > row_h + ftr_h + 2) {
         Rect ftr_r = rect_cut_bottom(&inner, ftr_h);
         draw_rect_fill(c, rect_cut_bottom(&inner, 1), th->bar_border);
-        Str hint_s = note_pop_ellipsize(&app->frame, OS_FONT_REGULAR, f11,
+        Str hint_s = note_pop_ellipsize(&app->frame, OS_FONT_REGULAR, pf.f11,
                                         STR("Left-click: replace tab \xC2\xB7 Middle-click: new tab"),
                                         i32_max(1, ftr_r.w - POP_ROW_PAD_MIN * 2));
         canvas_push_clip(c, ftr_r);
-        draw_text(c, OS_FONT_REGULAR, f11, ftr_r.x + POP_ROW_PAD_MIN,
-                  ftr_r.y + (ftr_r.h - fm11.line_height) / 2, hint_s, th->muted_text);
+        draw_text(c, OS_FONT_REGULAR, pf.f11, ftr_r.x + POP_ROW_PAD_MIN,
+                  ftr_r.y + (ftr_r.h - pf.fm11.line_height) / 2, hint_s, th->muted_text);
         canvas_pop_clip(c);
     }
 
@@ -293,7 +289,7 @@ static void note_draw_recent_popover(NoteUi *ui, UiFrame *puf, Rect pop_rect, b3
     NoteRecentCols cols = {0};
     note_recent_cols_layout(list_r, z, text_pad, &cols);
     if (has_col_hdr) {
-        note_recent_draw_col_hdr(c, th, col_hdr_r, col_rule_r, &cols, f11, fm11);
+        note_recent_draw_col_hdr(c, th, col_hdr_r, col_rule_r, &cols, pf.f11, pf.fm11);
     }
 
     if (list_f.allow_input && app->pop_kbd_idx >= 0) {
@@ -312,7 +308,7 @@ static void note_draw_recent_popover(NoteUi *ui, UiFrame *puf, Rect pop_rect, b3
     i32 pill_pad_x = ui_sc(z, REC_PILL_PAD_X_DP, REC_PILL_PAD_X_MIN);
     i32 pill_gap = ui_sc(z, REC_PILL_GAP_DP, REC_PILL_GAP_MIN);
     Str pill_lbl = STR("Scratch");
-    i32 pill_w = os_text_width(OS_FONT_BOLD, f11, pill_lbl) + pill_pad_x * 2;
+    i32 pill_w = os_text_width(OS_FONT_BOLD, pf.f11, pill_lbl) + pill_pad_x * 2;
     Color alt_bg = rgba(th->text.r, th->text.g, th->text.b, REC_ALT_ROW_ALPHA);
     i64 now_unix = os_unix_time_sec();
     i32 utc_off = os_utc_offset_sec();
@@ -339,23 +335,23 @@ static void note_draw_recent_popover(NoteUi *ui, UiFrame *puf, Rect pop_rect, b3
         b32 show_pill = (item->is_scratch && cols.name_w > pill_w + pill_gap + POP_ROW_MIN_SZ) ? 1 : 0;
         i32 name_max_w = show_pill ? i32_max(POP_ROW_MIN_SZ, cols.name_w - pill_w - pill_gap)
                                    : cols.name_w;
-        Str fit_name = note_pop_ellipsize(&app->frame, name_st, f12, raw_name, name_max_w);
+        Str fit_name = note_pop_ellipsize(&app->frame, name_st, pf.f12, raw_name, name_max_w);
 
         char dt_buf[NPREV_FMT_CAP];
         i64 use_mt = (meta && meta->mtime_sec > 0) ? meta->mtime_sec : item->mtime_sec;
         note_format_date_short(use_mt, now_unix, utc_off, dt_buf, (isize)sizeof(dt_buf));
-        Str fit_mod = note_pop_ellipsize(&app->frame, OS_FONT_REGULAR, f12,
+        Str fit_mod = note_pop_ellipsize(&app->frame, OS_FONT_REGULAR, pf.f12,
                                          str_from_cstr(dt_buf), cols.mod_w);
 
-        UiBtnResult res = ui_list_row(&list_f, rr, fit_name, fit_mod, f12, is_kbd, pop_allow_click);
+        UiBtnResult res = ui_list_row(&list_f, rr, fit_name, fit_mod, pf.f12, is_kbd, pop_allow_click);
         b32 sel_only = (is_kbd && !res.hovered) ? 1 : 0;
         Color muted_col = sel_only ? th->accent_fg : th->muted_text;
-        i32 ty12 = rr.y + (rr.h - fm12.line_height) / 2;
+        i32 ty12 = rr.y + (rr.h - pf.fm12.line_height) / 2;
 
         if (show_pill) {
-            i32 name_px = os_text_width(name_st, f12, fit_name);
+            i32 name_px = os_text_width(name_st, pf.f12, fit_name);
             i32 px = cols.name_x + name_px + pill_gap;
-            i32 ph = i32_min(rr.h - REC_PILL_PAD_Y * 2, fm11.line_height + REC_PILL_PAD_Y);
+            i32 ph = i32_min(rr.h - REC_PILL_PAD_Y * 2, pf.fm11.line_height + REC_PILL_PAD_Y);
             Rect pb = rect_make(px, rr.y + (rr.h - ph) / 2, pill_w, ph);
             Color pbg = sel_only ? rgba(th->accent_fg.r, th->accent_fg.g, th->accent_fg.b,
                                         REC_SEL_PILL_ALPHA)
@@ -364,8 +360,8 @@ static void note_draw_recent_popover(NoteUi *ui, UiFrame *puf, Rect pop_rect, b3
             canvas_push_clip(c, rect_make(cols.name_x, rr.y, cols.name_w, rr.h));
             draw_rect_fill(c, pb, pbg);
             draw_rect_outline(c, pb, pbdr, 1);
-            draw_text(c, OS_FONT_BOLD, f11, pb.x + pill_pad_x,
-                      pb.y + (pb.h - fm11.line_height) / 2, pill_lbl, muted_col);
+            draw_text(c, OS_FONT_BOLD, pf.f11, pb.x + pill_pad_x,
+                      pb.y + (pb.h - pf.fm11.line_height) / 2, pill_lbl, muted_col);
             canvas_pop_clip(c);
         }
 
@@ -373,11 +369,11 @@ static void note_draw_recent_popover(NoteUi *ui, UiFrame *puf, Rect pop_rect, b3
             Str raw_loc = item->is_scratch
                               ? STR("Auto-saved")
                               : note_recent_shorten_parent(&app->frame, path_s, home_s);
-            Str fit_loc = note_recent_ellipsize_loc(&app->frame, OS_FONT_REGULAR, f12,
+            Str fit_loc = note_recent_ellipsize_loc(&app->frame, OS_FONT_REGULAR, pf.f12,
                                                     raw_loc, cols.loc_w);
             if (fit_loc.len > 0) {
                 canvas_push_clip(c, rect_make(cols.loc_x, rr.y, cols.loc_w, rr.h));
-                draw_text(c, OS_FONT_REGULAR, f12, cols.loc_x, ty12, fit_loc, muted_col);
+                draw_text(c, OS_FONT_REGULAR, pf.f12, cols.loc_x, ty12, fit_loc, muted_col);
                 canvas_pop_clip(c);
             }
         }
@@ -385,13 +381,13 @@ static void note_draw_recent_popover(NoteUi *ui, UiFrame *puf, Rect pop_rect, b3
         char ln_buf[NPREV_FMT_CAP];
         b32 is_missing = 0;
         note_recent_format_lines(meta, ln_buf, (isize)sizeof(ln_buf), &is_missing);
-        Str fit_ln = note_pop_ellipsize(&app->frame, OS_FONT_REGULAR, f12,
+        Str fit_ln = note_pop_ellipsize(&app->frame, OS_FONT_REGULAR, pf.f12,
                                         str_from_cstr(ln_buf), cols.lines_w);
         if (fit_ln.len > 0) {
-            i32 lw = os_text_width(OS_FONT_REGULAR, f12, fit_ln);
+            i32 lw = os_text_width(OS_FONT_REGULAR, pf.f12, fit_ln);
             Color ln_col = is_missing ? (sel_only ? th->accent_fg : th->danger_fg) : muted_col;
             canvas_push_clip(c, rect_make(cols.lines_x, rr.y, cols.lines_w, rr.h));
-            draw_text(c, OS_FONT_REGULAR, f12, cols.lines_x + cols.lines_w - lw,
+            draw_text(c, OS_FONT_REGULAR, pf.f12, cols.lines_x + cols.lines_w - lw,
                       ty12, fit_ln, ln_col);
             canvas_pop_clip(c);
         }

@@ -160,41 +160,41 @@ static b32 agent_parse_lit(Str s, isize pos, isize *out_off, isize *out_len, b32
     return 1;
 }
 
-static b32 agent_next_cmd_slice(Str stream, isize *io_pos, Str *out_cmd, b32 *out_in_q) {
+static b32 agent_next_cmd_slice_ex(Str stream, isize *io_pos, i32 *io_line, b32 skip_comments,
+                                   Str *out_cmd, i32 *out_cmd_line, b32 *out_in_q) {
     isize pos = *io_pos;
+    i32 line = io_line ? *io_line : 1;
     if (out_in_q) *out_in_q = 0;
     while (pos < stream.len) {
-        while (pos < stream.len && (stream.data[pos] == ';' || ascii_is_space(stream.data[pos]))) pos++;
+        while (pos < stream.len && (stream.data[pos] == ';' || ascii_is_space(stream.data[pos]))) {
+            if (stream.data[pos] == '\n') line++;
+            pos++;
+        }
         if (pos >= stream.len) break;
+        if (skip_comments && stream.data[pos] == '#') {
+            while (pos < stream.len && stream.data[pos] != '\n') pos++;
+            continue;
+        }
         isize start = pos;
         isize min_end = start;
+        i32 cmd_line = line;
         i32 qmode = OS_IPC_Q_NONE;
         b32 at_tok = 1;
         b32 trunc = 0;
         while (pos < stream.len) {
             u8 ch = stream.data[pos];
-            if (qmode == OS_IPC_Q_DBL) {
-                if (ch == '\\' && pos + 1 < stream.len) {
+            if (qmode != OS_IPC_Q_NONE) {
+                if (qmode == OS_IPC_Q_DBL && ch == '\\' && pos + 1 < stream.len) {
+                    if (stream.data[pos + 1] == '\n') line++;
                     pos += 2;
                     continue;
                 }
-                if (ch == '"') qmode = OS_IPC_Q_NONE;
-                pos++;
-                continue;
-            }
-            if (qmode == OS_IPC_Q_SINGLE) {
-                if (ch == '\'') {
-                    if (pos + 1 < stream.len && stream.data[pos + 1] == '\'') {
-                        pos += 2;
-                        continue;
-                    }
-                    qmode = OS_IPC_Q_NONE;
+                if (qmode == OS_IPC_Q_SINGLE && ch == '\'' && pos + 1 < stream.len && stream.data[pos + 1] == '\'') {
+                    pos += 2;
+                    continue;
                 }
-                pos++;
-                continue;
-            }
-            if (qmode == OS_IPC_Q_RAW) {
-                if (ch == '"') qmode = OS_IPC_Q_NONE;
+                if (ch == '\n') line++;
+                if ((qmode == OS_IPC_Q_SINGLE && ch == '\'') || (qmode != OS_IPC_Q_SINGLE && ch == '"')) qmode = OS_IPC_Q_NONE;
                 pos++;
                 continue;
             }
@@ -218,13 +218,13 @@ static b32 agent_next_cmd_slice(Str stream, isize *io_pos, Str *out_cmd, b32 *ou
             }
             if (ch == ';' || ch == '\n' || ch == '\r') break;
             if (at_tok && ch == '@') {
-                isize doff = 0;
-                isize dlen = 0;
+                isize doff = 0, dlen = 0;
                 if (agent_parse_lit(stream, pos, &doff, &dlen, &trunc)) {
                     if (trunc) {
                         pos = stream.len;
                         break;
                     }
+                    for (isize k = pos; io_line && k < doff + dlen; ++k) if (stream.data[k] == '\n') line++;
                     pos = doff + dlen;
                     min_end = pos;
                     at_tok = 0;
@@ -237,16 +237,25 @@ static b32 agent_next_cmd_slice(Str stream, isize *io_pos, Str *out_cmd, b32 *ou
         isize end = pos;
         while (end > min_end && ascii_is_space(stream.data[end - 1])) end--;
         Str slice = str_make(stream.data + start, end - start);
-        if (pos < stream.len && (stream.data[pos] == ';' || stream.data[pos] == '\n' || stream.data[pos] == '\r')) pos++;
+        if (pos < stream.len && (stream.data[pos] == ';' || stream.data[pos] == '\n' || stream.data[pos] == '\r')) {
+            if (stream.data[pos] == '\n') line++;
+            pos++;
+        }
         *io_pos = pos;
+        if (io_line) *io_line = line;
         if (out_in_q) *out_in_q = (qmode != OS_IPC_Q_NONE || trunc) ? 1 : 0;
         if (slice.len <= 0) continue;
         *out_cmd = slice;
+        if (out_cmd_line) *out_cmd_line = cmd_line;
         return 1;
     }
     *io_pos = pos;
+    if (io_line) *io_line = line;
     *out_cmd = STR_EMPTY;
     return 0;
+}
+static b32 agent_next_cmd_slice(Str stream, isize *io_pos, Str *out_cmd, b32 *out_in_q) {
+    return agent_next_cmd_slice_ex(stream, io_pos, 0, 0, out_cmd, 0, out_in_q);
 }
 static b32 agent_read_quoted(Arena *a, Str cmd, isize pfx_start, isize pfx_len,
                              isize *io_pos, u8 q, Str *out_arg) {

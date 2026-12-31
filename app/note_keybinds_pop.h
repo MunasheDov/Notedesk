@@ -155,11 +155,12 @@ static void note_draw_keybinds_popover(NoteUi *ui, UiFrame *puf, ChromeAnchors *
     const ThemePalette *th = ui->th;
     f32 z = puf->scale;
 
-    i32 f11 = ui_font_px(z, app->tw.font_ui_xs);
-    i32 f12 = ui_font_px(z, app->tw.font_ui_sm);
-    i32 f13 = ui_font_px(z, app->tw.font_ui_md);
-    OS_FontMetrics fm11 = os_font_metrics(OS_FONT_REGULAR, f11);
-    OS_FontMetrics fm12 = os_font_metrics(OS_FONT_REGULAR, f12);
+    NotePopFonts pf = note_pop_fonts_calc(app, z);
+    i32 f11 = pf.f11;
+    i32 f12 = pf.f12;
+    i32 f13 = pf.f13;
+    OS_FontMetrics fm11 = pf.fm11;
+    OS_FontMetrics fm12 = pf.fm12;
 
     i32 pad = ui_sc(z, KBPOP_PAD_DP, KBPOP_PAD_MIN);
     i32 search_h = ui_sc(z, KBPOP_SEARCH_DP, KBPOP_SEARCH_MIN_H);
@@ -169,15 +170,9 @@ static void note_draw_keybinds_popover(NoteUi *ui, UiFrame *puf, ChromeAnchors *
     i32 sb_w = ui_sc(z, app->tw.sbar_w, KBPOP_SB_MIN_W);
     i32 btn_pad = ui_sc(z, KBPOP_BTN_PAD_DP, KBPOP_BTN_PAD_MIN);
 
-    canvas_push_clip(c, rect_pad(pop_rect, 1));
     Rect client = {0};
-    Rect hdr_r = note_pop_hdr_begin(c, th, pop_rect, z, &client);
-    if (note_pop_hdr_close(puf, th, &hdr_r)) {
-        note_app_close_popover(app, 0);
-        *ui->f.needs_redraw = 1;
-        canvas_pop_clip(c);
-        return;
-    }
+    Rect hdr_r = {0};
+    if (!note_pop_clipped_hdr_begin(ui, puf, pop_rect, z, &hdr_r, &client)) return;
     if (note_pop_hdr_btn(puf, th, &hdr_r, STR("Reset All"), f11,
                          app->keybind_count > 0, KBPOP_TITLE_MIN_W)) {
         note_keybinds_reset_all(app);

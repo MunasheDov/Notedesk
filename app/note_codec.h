@@ -395,6 +395,42 @@ static void codec_format_preview_text(Str badge, Str md_text, char *dst, isize c
     if (out_lines) *out_lines = (total_ln > 0) ? total_ln : 1;
 }
 
+typedef struct {
+    OS_FileMap fm;
+    u8        *heap_buf;
+    Str        bytes;
+} NoteCodecFileView;
+
+static inline b32 note_codec_read_bounded_preview_file(const char *path, isize max_mmap_bytes,
+                                                       isize max_read_bytes, NoteCodecFileView *out) {
+    if (!out) return 0;
+    mem_zero(out, sizeof(*out));
+    if (!path || !path[0]) return 0;
+    if (os_fs_mmap_ro(path, &out->fm)) {
+        if (out->fm.size <= 0 || out->fm.size > (i64)max_mmap_bytes) {
+            os_fs_munmap(&out->fm);
+            return 0;
+        }
+        out->bytes = str_make(out->fm.data, (isize)out->fm.size);
+        return (out->bytes.data != 0 && out->bytes.len > 0) ? 1 : 0;
+    }
+    isize len = 0;
+    if (os_fs_read_file(path, max_read_bytes, &out->heap_buf, &len) && out->heap_buf && len > 0) {
+        out->bytes = str_make(out->heap_buf, len);
+        return 1;
+    }
+    os_mem_free(out->heap_buf);
+    out->heap_buf = 0;
+    return 0;
+}
+
+static inline void note_codec_close_preview_file(NoteCodecFileView *v) {
+    if (!v) return;
+    if (v->fm.mapped || v->fm.data) os_fs_munmap(&v->fm);
+    os_mem_free(v->heap_buf);
+    mem_zero(v, sizeof(*v));
+}
+
 static inline void note_codec_format_preview_from_str(Str badge, Str md,
                                                       NoteCodecMeta *out_meta, b32 approx) {
     if (!out_meta) return;

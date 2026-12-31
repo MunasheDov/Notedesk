@@ -593,16 +593,8 @@ static isize md_find_closing_delim(Str s, isize from, u8 ch, i32 count, b32 word
     return IDX_NONE;
 }
 static b32 md_try_parse_link(Str s, isize pos, Str *out_label, Str *out_url, isize *out_next) {
-    if (pos >= s.len || s.data[pos] != '[') return 0;
-    isize rb = md_find_close_bracket(s, pos + 1);
-    if (rb == IDX_NONE || rb <= pos + 1 || rb + 2 >= s.len || s.data[rb + 1] != '(') return 0;
     isize rp = IDX_NONE;
-    for (isize i = rb + 2; i < s.len && rp == IDX_NONE; ++i) {
-        if (s.data[i] == ')') rp = i;
-    }
-    if (rp == IDX_NONE || rp <= rb + 2) return 0;
-    *out_label = str_slice(s, pos + 1, rb);
-    *out_url = str_slice(s, rb + 2, rp);
+    if (!nlk_parse_md_link_at(s, pos, out_label, out_url, &rp) || out_label->len <= 0) return 0;
     *out_next = rp + 1;
     return 1;
 }
@@ -867,30 +859,35 @@ static b32 md_handle_interactions(NoteUi *ui, NoteTab *tab, VisRowInfo *rows, co
                 }
             }
         }
+        if (vr->md_kind == MD_ROW_FENCE_BODY) {
+            i32 cx = md_fence_card_x(text_r, text_pad_x, 0) + ui_sc(dpi, (f32)MD_CODE_PAD_X, MD_CODE_PAD_MIN) - hscroll;
+            return note_links_row_hover_and_click(ui, tab, vr, row_lines[ri], cx, OS_FONT_CODE, fpx, eff_tab_w, 0, 0);
+        }
         if (vr->md_kind != MD_ROW_RAW && vr->md_kind != MD_ROW_HR && vr->md_kind != MD_ROW_PAGE_BREAK &&
-            vr->md_kind != MD_ROW_DIRECTIVE && vr->md_kind != MD_ROW_FENCE_BODY &&
-            vr->md_kind != MD_ROW_FENCE_CLOSE && vr->md_kind != MD_ROW_IMAGE) {
+            vr->md_kind != MD_ROW_DIRECTIVE && vr->md_kind != MD_ROW_FENCE_CLOSE && vr->md_kind != MD_ROW_IMAGE) {
             i32 tx = 0, use_px = fpx;
             OS_FontStyle st = OS_FONT_REGULAR;
             md_row_inline_layout(vr, row_lines[ri], text_r, base_x, text_pad_x, hscroll, fpx, dpi, eff_tab_w, &tx, &st, &use_px);
+            Str seg = str_slice(row_lines[ri], vr->seg_start, vr->seg_end);
             MdLinkHit lh_hit = {0};
             i32 cy = vr->y + vr->md_pad_top, ch = i32_max(1, vr->row_h - vr->md_pad_top - vr->md_pad_bot);
-            (void)md_draw_inline_runs(0, ui->th, str_slice(row_lines[ri], vr->seg_start, vr->seg_end),
-                                      tx, cy, cy, ch, st, use_px, dpi, eff_tab_w, ui->th->text, DECO_NONE, 0, 0u, inp, &lh_hit);
-            if (lh_hit.hit) {
-                char *tbuf = arena_push_raw(&app->frame, char, NOTE_TIP_CAP);
-                if (note_links_format_tooltip(app, tab, lh_hit.url, tbuf, NOTE_TIP_CAP)) {
-                    note_links_set_hover_tip(ui, lh_hit.rect, str_from_cstr(tbuf), 1);
-                }
-                if ((inp->mods & OS_MOD_CTRL) != 0u) {
-                    if (ui->f.cursor) *ui->f.cursor = OS_CURSOR_HAND;
-                    if (clicked) {
-                        (void)note_links_open_target(app, tab, lh_hit.url);
-                        *ui->f.needs_redraw = 1;
-                        return 1;
+            (void)md_draw_inline_runs(0, ui->th, seg, tx, cy, cy, ch, st, use_px, dpi, eff_tab_w, ui->th->text, DECO_NONE, 0, 0u, inp, &lh_hit);
+            if (!lh_hit.hit && inp->mouse_x >= tx) {
+                MdLinkHit q = { .want_offset = 1, .target_x_26_6 = inp->mouse_x * (1 << OS_FONT_ADV_SHIFT) };
+                (void)md_draw_inline_runs(0, 0, seg, tx, cy, cy, ch, st, use_px, dpi, eff_tab_w, rgba(0, 0, 0, 0), DECO_NONE, 0, 0u, 0, &q);
+                NoteLinkSpan sp;
+                if (q.found_offset && nlk_find_confirmed_at_col(app, tab, ui->now_sec, row_lines[ri], vr->seg_start, vr->seg_end, vr->seg_start + (i32)q.hit_byte, &sp)) {
+                    MdLinkHit sqh = { .span_q = { .active = 1, .q_lo = i32_max(0, sp.byte_s - vr->seg_start), .q_hi = i32_min(vr->seg_end - vr->seg_start, sp.byte_e - vr->seg_start) } };
+                    (void)md_draw_inline_runs(0, 0, seg, tx, cy, cy, ch, st, use_px, dpi, eff_tab_w, rgba(0, 0, 0, 0), DECO_NONE, 0, 0u, 0, &sqh);
+                    Rect lr = rect_make(sqh.span_q.x0, cy, i32_max(1, sqh.span_q.x1 - sqh.span_q.x0), ch);
+                    if (sqh.span_q.has_lo && sqh.span_q.has_hi && ui_region_contains(lr, inp->mouse_x, inp->mouse_y)) {
+                        lh_hit.hit = 1;
+                        lh_hit.url = sp.target;
+                        lh_hit.rect = lr;
                     }
                 }
             }
+            if (lh_hit.hit && note_links_handle_hit(ui, tab, lh_hit.url, lh_hit.rect, 1)) return 1;
         }
         break;
     }

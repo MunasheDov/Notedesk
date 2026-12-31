@@ -1,53 +1,33 @@
 #pragma once
 
 /*
- * app/note_links.h — Ctrl+Click URL & Local File Links + Cached Hover Details Tooltip (Pure C11).
+ * app/note_links.h — Universal Ctrl+Click Link Detection, Routing & Cached Hover Tooltip (Pure C11).
  *
- * Included by app/note_editor_view.h right before app/note_md_wysiwyg.h so both raw text mode
- * and Markdown WYSIWYG / table views share detection, resolution, metadata caching, tooltips,
+ * Included by app/note_editor_view.h right before app/note_md_wysiwyg.h so raw text, code,
+ * plaintext, Markdown, and WYSIWYG share detection, resolution, metadata caching, tooltips,
  * and open dispatch. Zero libc/POSIX headers, Win64 -Wstack-usage=4096 safe, verify-ui clean.
  */
 
-enum {
-    NLK_CACHE_SLOTS      = 16,   NLK_STAT_CACHE_SLOTS = 32,
-    NLK_READ_MAX_BYTES   = 256 * 1024,
-    NLK_BIN_SAMPLE_BYTES = 4096, NLK_BIN_CTRL_LIMIT   = 0x20,
-    NLK_BIN_DEL          = 0x7F, NLK_BIN_CTRL_DIV     = 10,
-    NLK_KILO_BIN         = 1024, NLK_MEGA_BIN         = 1024 * 1024,
-    NLK_GIGA_BIN         = 1024 * 1024 * 1024,
-    NLK_DEC_TENTHS       = 10,   NLK_DEC_HUNDRED      = 100,
-    NLK_DEC_KILO         = 1000, NLK_SIZE_BUF_CAP     = 32,
-    NLK_HTTP_LEN         = 7,    NLK_HTTPS_LEN        = 8,
-    NLK_FILE_SCHEME_LEN  = 7,    NLK_DRIVE_PFX_LEN    = 3,
-    NLK_URL_TIP_MAX      = 112,  NLK_EXT_MAX_LEN      = 12,
-    NLK_STEM_SHORT_MAX   = 2,    NLK_MD_MIN_LEN       = 5,
-    NLK_DOTDOT_LEN       = 3,    NLK_PATH_SEGS_MAX    = 128,
-    NLK_ULINE_OFF_Y      = 2,    NLK_STAT_TRY_MAX     = 3,
-};
+#include "app/note_codec.h"
+#include "app/note_links_ext.h"
 
 static const f64 NLK_CACHE_TTL_SEC = 1.0;
 static const f64 NLK_STAT_TTL_SEC  = 2.5;
 
 typedef struct {
-    i32 byte_s;
-    i32 byte_e;
-    Str target;
-    b32 is_url;
-} NoteLinkSpan;
-
-typedef struct {
-    b32     used;
-    char    path[PATH_CAP];
-    f64     checked_sec;
-    u64     last_use;
-    b32     exists;
-    b32     is_dir;
-    i64     size_bytes;
-    i64     mtime_sec;
-    i64     line_count;
-    b32     is_binary;
-    SynLang lang;
-    b32     supported;
+    b32         used;
+    char        path[PATH_CAP];
+    f64         checked_sec;
+    u64         last_use;
+    b32         exists;
+    b32         is_dir;
+    i64         size_bytes;
+    i64         mtime_sec;
+    i64         line_count;
+    b32         is_binary;
+    SynLang     lang;
+    NoteCodecId codec_id;
+    b32         supported;
 } NoteLinkMetaEntry;
 
 typedef struct {
@@ -78,158 +58,6 @@ static NoteLinkMetaCache *nlk_cache_ensure(NoteApp *app) {
     return (NoteLinkMetaCache *)app->link_meta_cache;
 }
 
-static const char *const kNlkUnsupExts[] = {
-    ".pdf", ".zip", ".tar", ".gz", ".bz2", ".xz", ".7z", ".rar",
-    ".mp3", ".mp4", ".mkv", ".avi", ".mov", ".webm", ".wav", ".flac", ".ogg",
-    ".exe", ".dll", ".so", ".dylib", ".o", ".a", ".obj", ".bin",
-    ".ttf", ".otf", ".woff", ".woff2", ".ico",
-    ".doc", ".docx", ".xls", ".xlsx", ".ppt", ".pptx",
-};
-
-/* ---- Low-Level String, URL & Path Classification Helpers ---- */
-
-static inline b32 nlk_is_sep(u8 c) { return (c == '/' || c == '\\') ? 1 : 0; }
-static inline b32 nlk_is_file_uri(Str s) { return (str_starts_with_nocase(s, STR("file://")) && s.len > NLK_FILE_SCHEME_LEN) ? 1 : 0; }
-static inline b32 nlk_is_drive_pfx(Str s) {
-    return (s.len >= NLK_DRIVE_PFX_LEN && ascii_is_alpha(s.data[0]) && s.data[1] == ':' && nlk_is_sep(s.data[2])) ? 1 : 0;
-}
-static inline b32 nlk_is_abs_path(Str s) { return (s.len > 0 && (nlk_is_sep(s.data[0]) || nlk_is_drive_pfx(s))) ? 1 : 0; }
-
-static inline b32 nlk_is_http_url(Str s) {
-    if (str_starts_with_nocase(s, STR("https://"))) return (s.len > NLK_HTTPS_LEN) ? 1 : 0;
-    if (str_starts_with_nocase(s, STR("http://"))) return (s.len > NLK_HTTP_LEN) ? 1 : 0;
-    return 0;
-}
-
-static inline b32 nlk_set_span(NoteLinkSpan *out, isize s, isize e, Str target, b32 is_url) {
-    if (out) {
-        out->byte_s = (i32)s;
-        out->byte_e = (i32)e;
-        out->target = target;
-        out->is_url = is_url;
-    }
-    return 1;
-}
-
-static inline b32 nlk_has_other_scheme(Str s) {
-    if (nlk_is_http_url(s) || nlk_is_file_uri(s)) return 0;
-    isize i = 0;
-    while (i < s.len && (ascii_is_alnum(s.data[i]) || s.data[i] == '+' || s.data[i] == '-' || s.data[i] == '.')) {
-        if (i == 0 && !ascii_is_alpha(s.data[i])) return 0;
-        i++;
-    }
-    return (i >= 2 && i < s.len && s.data[i] == ':') ? 1 : 0;
-}
-
-static inline isize nlk_last_sep(Str s) {
-    for (isize i = s.len - 1; i >= 0; --i) {
-        if (nlk_is_sep(s.data[i])) return i;
-    }
-    return IDX_NONE;
-}
-
-static b32 nlk_parse_pos_int(Str s, i64 *out) {
-    if (!s.data || s.len <= 0) return 0;
-    for (isize i = 0; i < s.len; ++i) {
-        if (!ascii_is_digit(s.data[i])) return 0;
-    }
-    i64 val = 0;
-    if (!str_parse_i64(s, &val) || val <= 0) return 0;
-    if (out) *out = val;
-    return 1;
-}
-
-static inline b32 nlk_colon_is_drive(Str s, isize idx) {
-    return ((idx == 1 && ascii_is_alpha(s.data[0])) ||
-            (idx >= 2 && s.data[idx - 2] == '/' && ascii_is_alpha(s.data[idx - 1]))) ? 1 : 0;
-}
-
-static isize nlk_rfind_colon_leaf(Str s, isize from) {
-    for (isize i = from; i >= 0; --i) {
-        if (s.data[i] == ':') return i;
-        if (nlk_is_sep(s.data[i])) break;
-    }
-    return IDX_NONE;
-}
-
-static void nlk_split_line_col(Str raw, Str *out_base, i64 *out_line, i32 *out_col) {
-    Str base = raw;
-    i64 line = 0;
-    i32 col = 0;
-    isize c1 = nlk_rfind_colon_leaf(raw, raw.len - 1);
-    i64 n1 = 0;
-    if (c1 > 0 && !nlk_colon_is_drive(raw, c1) && nlk_parse_pos_int(str_slice(raw, c1 + 1, raw.len), &n1)) {
-        isize c0 = nlk_rfind_colon_leaf(raw, c1 - 1);
-        i64 n0 = 0;
-        if (c0 > 0 && !nlk_colon_is_drive(raw, c0) && nlk_parse_pos_int(str_slice(raw, c0 + 1, c1), &n0)) {
-            base = str_slice(raw, 0, c0);
-            line = n0;
-            col = (i32)i64_clamp(1, n1, (i64)I32_MAX);
-        } else {
-            base = str_slice(raw, 0, c1);
-            line = n1;
-        }
-    }
-    if (out_base) *out_base = base;
-    if (out_line) *out_line = line;
-    if (out_col) *out_col = col;
-}
-
-static b32 nlk_ext_in_list(Str path, const char *const *exts, isize count) {
-    for (isize i = 0; i < count; ++i) {
-        if (str_ends_with_nocase(path, str_from_cstr(exts[i]))) return 1;
-    }
-    return 0;
-}
-
-static b32 note_links_is_supported_file(const char *path, b32 is_binary) {
-    if (is_binary || !path || !path[0] || note_path_is_image(path)) return 0;
-    return nlk_ext_in_list(str_from_cstr(path), kNlkUnsupExts, countof(kNlkUnsupExts)) ? 0 : 1;
-}
-
-static b32 nlk_has_known_file_ext(Str path) {
-    if (!path.data || path.len < NLK_DRIVE_PFX_LEN) return 0;
-    if (syn_detect_lang_by_path(path, STR_EMPTY) != SYN_LANG_PLAIN) return 1;
-    if (nlk_ext_in_list(path, kNlkUnsupExts, countof(kNlkUnsupExts))) return 1;
-    static const char *const kKnownExts[] = {
-        ".png", ".jpg", ".jpeg", ".bmp", ".gif", ".webp", ".svg",
-        ".txt", ".log", ".xml", ".yaml", ".yml", ".env", ".lock", ".cmake", ".mk",
-    };
-    return nlk_ext_in_list(path, kKnownExts, countof(kKnownExts));
-}
-
-static b32 nlk_has_plausible_ext(Str seg) {
-    isize dot = IDX_NONE;
-    for (isize i = seg.len - 1; i > 0 && dot == IDX_NONE; --i) {
-        if (seg.data[i] == '.') dot = i;
-    }
-    if (dot <= 0 || dot + 1 >= seg.len) return 0;
-    isize ext_len = seg.len - (dot + 1);
-    if (ext_len < 1 || ext_len > NLK_EXT_MAX_LEN) return 0;
-    b32 ext_alpha = 0;
-    for (isize i = dot + 1; i < seg.len; ++i) {
-        if (!ascii_is_alnum(seg.data[i])) return 0;
-        if (ascii_is_alpha(seg.data[i])) ext_alpha = 1;
-    }
-    if (!ext_alpha) return 0;
-    for (isize i = 0; i < dot; ++i) {
-        if (ascii_is_alpha(seg.data[i]) || seg.data[i] == '_') return 1;
-    }
-    return 0;
-}
-
-static b32 nlk_path_chars_valid(Str s) {
-    if (!s.data || s.len <= 0) return 0;
-    b32 has_alnum = 0;
-    for (isize i = 0; i < s.len; ++i) {
-        u8 ch = s.data[i];
-        if (ch < (u8)NLK_BIN_CTRL_LIMIT || ch == (u8)NLK_BIN_DEL || ch == '"' || ch == '\'' ||
-            ch == '`' || ch == '<' || ch == '>' || ch == '|' || ch == '*' || ch == '?') return 0;
-        if (ascii_is_alnum(ch)) has_alnum = 1;
-    }
-    return has_alnum;
-}
-
 /* ---- Link & File Path Detection at Byte Column ---- */
 
 static b32 nlk_find_md_link_at_col(Str line, i32 byte_col, NoteLinkSpan *out) {
@@ -237,56 +65,13 @@ static b32 nlk_find_md_link_at_col(Str line, i32 byte_col, NoteLinkSpan *out) {
     for (isize i = 0; i < line.len; ++i) {
         if (line.data[i] != '[') continue;
         isize start = (i > 0 && line.data[i - 1] == '!') ? (i - 1) : i;
-        isize rb = IDX_NONE;
-        for (isize k = i + 1; k < line.len && rb == IDX_NONE; ++k) {
-            if (line.data[k] == '\\' && k + 1 < line.len) k++;
-            else if (line.data[k] == '[') break;
-            else if (line.data[k] == ']') rb = k;
-        }
-        if (rb == IDX_NONE || rb + 2 >= line.len || line.data[rb + 1] != '(') continue;
-        isize p = rb + 2;
-        while (p < line.len && (line.data[p] == ' ' || line.data[p] == '\t')) p++;
-        if (p >= line.len) continue;
-
         Str dest = STR_EMPTY;
         isize rp = IDX_NONE;
-        if (line.data[p] == '<') {
-            isize gt = IDX_NONE;
-            for (isize k = p + 1; k < line.len && gt == IDX_NONE; ++k) {
-                if (line.data[k] == '<') break;
-                if (line.data[k] == '>') gt = k;
-            }
-            if (gt == IDX_NONE || gt <= p + 1) continue;
-            dest = str_slice(line, p + 1, gt);
-            for (isize k = gt + 1; k < line.len && rp == IDX_NONE; ++k) {
-                if (line.data[k] == ')') rp = k;
-            }
-        } else {
-            i32 depth = 0;
-            isize d_end = p;
-            while (d_end < line.len) {
-                u8 ch = line.data[d_end];
-                if (ch == ' ' || ch == '\t') break;
-                if (ch == '(') depth++;
-                else if (ch == ')') {
-                    if (depth == 0) {
-                        rp = d_end;
-                        break;
-                    }
-                    depth--;
-                }
-                d_end++;
-            }
-            if (d_end <= p) continue;
-            dest = str_slice(line, p, d_end);
-            for (isize k = d_end; k < line.len && rp == IDX_NONE; ++k) {
-                if (line.data[k] == ')') rp = k;
-            }
-        }
-        if (rp == IDX_NONE || dest.len <= 0) continue;
+        if (!nlk_parse_md_link_at(line, i, 0, &dest, &rp)) continue;
         if ((isize)byte_col >= start && (isize)byte_col <= rp) {
-            if (dest.data[0] == '#' || nlk_has_other_scheme(dest)) return 0;
-            return nlk_set_span(out, start, rp + 1, dest, nlk_is_http_url(dest));
+            NoteLinkKind kind = nlk_classify_target(dest);
+            if (kind == NLK_KIND_NONE) return 0;
+            return nlk_set_span(out, start, rp + 1, dest, kind, 1);
         }
         i = rp;
     }
@@ -351,10 +136,11 @@ static b32 nlk_stat_exists_cached(NoteApp *app, Str s, f64 now_sec) {
 static b32 nlk_classify_bare_token(NoteApp *app, f64 now_sec, Str line,
                                    isize tok_s, isize tok_e, NoteLinkSpan *out) {
     Str tok = str_slice(line, tok_s, tok_e);
-    if (tok.len <= 0) return 0;
-    if (nlk_is_http_url(tok)) return nlk_set_span(out, tok_s, tok_e, tok, 1);
-    if (nlk_is_file_uri(tok)) return nlk_set_span(out, tok_s, tok_e, tok, 0);
-    if (nlk_has_other_scheme(tok)) return 0;
+    if (tok.len <= 0 || nlk_is_dangerous_scheme(tok)) return 0;
+    if (nlk_is_web_url(tok)) return nlk_set_span(out, tok_s, tok_e, tok, NLK_KIND_WEB, 0);
+    if (nlk_is_file_uri(tok)) return nlk_set_span(out, tok_s, tok_e, tok, NLK_KIND_FILE, 0);
+    if (nlk_is_safe_os_uri(tok)) return nlk_set_span(out, tok_s, tok_e, tok, NLK_KIND_URI, 0);
+    if (nlk_is_anchor_target(tok)) return nlk_set_span(out, tok_s, tok_e, tok, NLK_KIND_ANCHOR, 0);
 
     Str base = STR_EMPTY;
     i64 ln = 0;
@@ -401,7 +187,7 @@ static b32 nlk_classify_bare_token(NoteApp *app, f64 now_sec, Str line,
             accepted = (dot > 0) ? 1 : 0;
         }
     }
-    return accepted ? nlk_set_span(out, tok_s, tok_e, tok, 0) : 0;
+    return accepted ? nlk_set_span(out, tok_s, tok_e, tok, NLK_KIND_FILE, 0) : 0;
 }
 
 static b32 note_links_find_at_col(NoteApp *app, f64 now_sec, Str line, i32 byte_col, NoteLinkSpan *out) {
@@ -481,6 +267,14 @@ static void nlk_join_path(Str base_dir, Str rel, char *out, isize cap) {
     nlk_normalize_path(out, cap);
 }
 
+static Str nlk_strip_angle_trim(Str raw) {
+    Str s = str_trim(raw);
+    if (s.len >= 2 && s.data[0] == '<' && s.data[s.len - 1] == '>') {
+        s = str_trim(str_slice(s, 1, s.len - 1));
+    }
+    return s;
+}
+
 static b32 note_links_resolve_path(const NoteApp *app, const NoteTab *tab, Str raw_target,
                                    char *out_path, isize out_cap, i64 *out_line, i32 *out_col) {
     if (out_path && out_cap > 0) out_path[0] = 0;
@@ -488,9 +282,8 @@ static b32 note_links_resolve_path(const NoteApp *app, const NoteTab *tab, Str r
     if (out_col) *out_col = 0;
     if (!out_path || out_cap <= 1) return 0;
 
-    Str s = str_trim(raw_target);
-    if (s.len >= 2 && s.data[0] == '<' && s.data[s.len - 1] == '>') s = str_trim(str_slice(s, 1, s.len - 1));
-    if (s.len <= 0 || nlk_is_http_url(s) || nlk_has_other_scheme(s)) return 0;
+    Str s = nlk_strip_angle_trim(raw_target);
+    if (nlk_classify_target(s) != NLK_KIND_FILE) return 0;
 
     ArenaTemp scratch = scratch_begin(0, 0);
     char *dec_buf = arena_push_raw(scratch.arena, char, PATH_CAP);
@@ -666,11 +459,15 @@ static const NoteLinkMetaEntry *nlk_meta_get(NoteApp *app, const char *resolved,
     slot->mtime_sec = mt;
     slot->line_count = IDX_NONE;
     slot->lang = SYN_LANG_PLAIN;
+    slot->codec_id = CODEC_ID_RAW_TEXT;
 
     if (exists && !is_dir) {
-        b32 ext_ok = note_links_is_supported_file(resolved, 0);
+        const NoteFormatCodec *codec = note_codec_find_by_ext(resolved, CODEC_F_READ);
+        b32 is_import_codec = (codec && (codec->flags & CODEC_F_STREAM_MMAP) == 0u) ? 1 : 0;
+        b32 ext_ok = is_import_codec ? 1 : note_links_is_supported_file(resolved, 0);
         slot->supported = ext_ok;
-        if (ext_ok) {
+        if (is_import_codec) slot->codec_id = codec->id;
+        if (ext_ok && !is_import_codec) {
             Str rstr = str_from_cstr(resolved);
             slot->lang = syn_detect_lang_by_path(rstr, STR_EMPTY);
             if (sz == 0) slot->line_count = 0;
@@ -719,22 +516,40 @@ static Str nlk_basename(Str path) {
     return (sep != IDX_NONE && sep + 1 < path.len) ? str_slice(path, sep + 1, path.len) : path;
 }
 
+static void nlk_sb_trunc(StrBuf *sb, Str s, isize max_len) {
+    if (s.len > max_len) {
+        isize cut = max_len;
+        while (cut > 0 && (s.data[cut] & UTF8_CONT_MASK) == UTF8_CONT_TAG) cut--;
+        sb_fmt(sb, "%.*s...", (i32)cut, s.cdata);
+    } else {
+        sb_str(sb, s);
+    }
+}
+
 static b32 note_links_format_tooltip(NoteApp *app, const NoteTab *tab, Str raw_target, char *out, isize cap) {
     if (!out || cap <= 1) return 0;
     out[0] = 0;
-    Str s = str_trim(raw_target);
-    if (s.len <= 0) return 0;
+    Str s = nlk_strip_angle_trim(raw_target);
+    NoteLinkKind kind = nlk_classify_target(s);
+    if (kind == NLK_KIND_NONE) return 0;
 
-    if (nlk_is_http_url(s)) {
+    if (kind == NLK_KIND_WEB) {
         StrBuf sb = sb_from_buf(out, cap);
-        if (s.len > NLK_URL_TIP_MAX) {
-            isize cut = NLK_URL_TIP_MAX;
-            while (cut > 0 && (s.data[cut] & UTF8_CONT_MASK) == UTF8_CONT_TAG) cut--;
-            sb_fmt(&sb, "%.*s...", (i32)cut, s.cdata);
-        } else {
-            sb_str(&sb, s);
-        }
+        if (nlk_is_bare_www(s)) sb_cstr(&sb, "https://");
+        nlk_sb_trunc(&sb, s, NLK_URL_TIP_MAX);
         sb_cstr(&sb, " \xC2\xB7 Ctrl+Click to open in browser");
+        return sb.len > 0;
+    }
+    if (kind == NLK_KIND_URI) {
+        StrBuf sb = sb_from_buf(out, cap);
+        nlk_sb_trunc(&sb, s, NLK_URL_TIP_MAX);
+        sb_cstr(&sb, " \xC2\xB7 Ctrl+Click to open with default app");
+        return sb.len > 0;
+    }
+    if (kind == NLK_KIND_ANCHOR) {
+        StrBuf sb = sb_from_buf(out, cap);
+        nlk_sb_trunc(&sb, s, NLK_URL_TIP_MAX);
+        sb_cstr(&sb, " \xE2\x80\x94 Ctrl+Click to jump to heading");
         return sb.len > 0;
     }
 
@@ -753,6 +568,8 @@ static b32 note_links_format_tooltip(NoteApp *app, const NoteTab *tab, Str raw_t
         NoteLinkMetaEntry *lm = arena_push(scratch.arena, NoteLinkMetaEntry, 1);
         lm->line_count = IDX_NONE;
         lm->exists = os_fs_stat(resolved, &lm->size_bytes, &lm->mtime_sec, &lm->is_dir);
+        const NoteFormatCodec *cd = note_codec_find_by_ext(resolved, CODEC_F_READ);
+        lm->codec_id = (cd && (cd->flags & CODEC_F_STREAM_MMAP) == 0u) ? cd->id : CODEC_ID_RAW_TEXT;
         lm->supported = note_links_is_supported_file(resolved, 0);
         lm->lang = syn_detect_lang_by_path(str_from_cstr(resolved), STR_EMPTY);
         meta = lm;
@@ -770,7 +587,8 @@ static b32 note_links_format_tooltip(NoteApp *app, const NoteTab *tab, Str raw_t
         char sz_buf[NLK_SIZE_BUF_CAP];
         nlk_fmt_bytes(meta->size_bytes, sz_buf, NLK_SIZE_BUF_CAP);
         if (meta->supported) {
-            Str lang_lbl = syn_lang_label(meta->lang);
+            const char *cd_sn = (meta->codec_id != CODEC_ID_RAW_TEXT) ? note_codec_short_name(meta->codec_id) : "";
+            Str lang_lbl = (cd_sn && cd_sn[0]) ? str_from_cstr(cd_sn) : syn_lang_label(meta->lang);
             sb_fmt(&sb, "%.*s \xE2\x80\x94 %.*s \xC2\xB7 %s",
                    (i32)name.len, name.cdata ? name.cdata : "",
                    (i32)lang_lbl.len, lang_lbl.cdata ? lang_lbl.cdata : "Text", sz_buf);
@@ -783,9 +601,9 @@ static b32 note_links_format_tooltip(NoteApp *app, const NoteTab *tab, Str raw_t
                 else sb_fmt(&sb, " (line %lld)", line);
             }
         } else {
-            const char *kind = note_path_is_image(resolved) ? "Image" : "External file";
-            sb_fmt(&sb, "%.*s \xE2\x80\x94 %s \xC2\xB7 %s \xC2\xB7 Ctrl+Click to open externally",
-                   (i32)name.len, name.cdata ? name.cdata : "", kind, sz_buf);
+            const char *kind_lbl = note_path_is_image(resolved) ? "Image" : "External file";
+            sb_fmt(&sb, "%.*s \xE2\x80\x94 %s \xC2\xB7 %s \xC2\xB7 Ctrl+Click to open with default app",
+                   (i32)name.len, name.cdata ? name.cdata : "", kind_lbl, sz_buf);
         }
     }
     scratch_end(scratch);
@@ -800,19 +618,60 @@ static void note_links_set_hover_tip(NoteUi *ui, Rect anchor, Str tip, b32 below
                            below ? (anchor.y + anchor.h) : anchor.y, below, ui->now_sec);
 }
 
-/* ---- Link Open Dispatch (URL / Folder / In-App Tab + Line Jump / External App) ---- */
+static b32 note_links_open_target(NoteApp *app, NoteTab *tab, Str raw_target);
+
+static b32 note_links_handle_hit(NoteUi *ui, NoteTab *tab, Str target, Rect rect, b32 tip_below) {
+    if (!ui || !ui->app || !ui->f.inp) return 0;
+    NoteApp *app = ui->app;
+    const OS_Input *inp = ui->f.inp;
+    char *tbuf = arena_push_raw(&app->frame, char, NOTE_TIP_CAP);
+    if (!note_links_format_tooltip(app, tab, target, tbuf, NOTE_TIP_CAP)) return 0;
+    note_links_set_hover_tip(ui, rect, str_from_cstr(tbuf), tip_below);
+    if ((inp->mods & OS_MOD_CTRL) == 0u) return 0;
+    if (ui->f.cursor) *ui->f.cursor = OS_CURSOR_HAND;
+    if (!inp->btn_pressed[OS_MBTN_LEFT]) return 0;
+    note_app_close_popover(app, 1);
+    app->focus = FOCUS_EDITOR;
+    (void)note_links_open_target(app, tab, target);
+    *ui->f.needs_redraw = 1;
+    return 1;
+}
+
+/* ---- Link Open Dispatch (Web / OS URI / Heading Anchor / Folder / Native Tab / Default App) ---- */
+
+static void nlk_jump_tab_line_col(NoteApp *app, NoteTab *dst, i64 line_1based, i32 col_1based) {
+    i64 tot = doc_total_lines(&dst->doc);
+    i64 line_no = i64_clamp(1, line_1based, i64_max(1, tot));
+    i64 ls = 0;
+    i64 le = 0;
+    doc_line_bounds(&dst->doc, line_no - 1, &ls, &le, 0);
+    i64 off = ls;
+    for (i32 c_i = 1; c_i < col_1based && off < le; ++c_i) off = doc_step_right(&dst->doc, off);
+    doc_move_cursor(&dst->doc, off, 0);
+    dst->preferred_x_px = IDX_NONE;
+    note_app_center_cursor(app, dst);
+}
 
 static b32 note_links_open_target(NoteApp *app, NoteTab *tab, Str raw_target) {
     if (!app || raw_target.len <= 0) return 0;
-    Str s = str_trim(raw_target);
+    Str s = nlk_strip_angle_trim(raw_target);
     if (s.len <= 0) return 0;
+    if (nlk_is_dangerous_scheme(s)) {
+        note_app_set_status(app, "Blocked unsafe link scheme");
+        return 0;
+    }
+
+    NoteLinkKind kind = nlk_classify_target(s);
+    if (kind == NLK_KIND_NONE) return 0;
 
     ArenaTemp scratch = scratch_begin(0, 0);
-    if (nlk_is_http_url(s)) {
+    if (kind == NLK_KIND_WEB) {
         char *url_buf = arena_push_raw(scratch.arena, char, URL_CAP);
-        b32 valid = (s.len < URL_CAP) ? 1 : 0;
+        b32 bare_www = nlk_is_bare_www(s);
+        b32 valid = (s.len + (bare_www ? NLK_HTTPS_LEN : 0) < URL_CAP) ? 1 : 0;
         if (valid) {
-            cstr_copy(url_buf, URL_CAP, s);
+            if (bare_www) cstr_fmt(url_buf, URL_CAP, "https://%.*s", (i32)s.len, s.cdata);
+            else cstr_copy(url_buf, URL_CAP, s);
             valid = str_url_is_http(url_buf);
         }
         if (!valid) {
@@ -823,6 +682,34 @@ static b32 note_links_open_target(NoteApp *app, NoteTab *tab, Str raw_target) {
         os_open_url(url_buf);
         note_app_set_status(app, "Opened URL in browser");
         scratch_end(scratch);
+        return 1;
+    }
+
+    if (kind == NLK_KIND_URI) {
+        char *uri_buf = arena_push_raw(scratch.arena, char, URL_CAP);
+        if (s.len >= URL_CAP || !nlk_is_safe_os_uri(s)) {
+            note_app_set_status(app, "Blocked invalid URI");
+            scratch_end(scratch);
+            return 0;
+        }
+        cstr_copy(uri_buf, URL_CAP, s);
+        os_open_url(uri_buf);
+        note_app_set_status(app, "Opened link with default app");
+        scratch_end(scratch);
+        return 1;
+    }
+
+    if (kind == NLK_KIND_ANCHOR) {
+        scratch_end(scratch);
+        if (!tab) return 0;
+        i64 target_ln = nlk_find_heading_line(&tab->doc, tab->lang, s);
+        if (target_ln < 0) {
+            note_app_set_status_fmt(app, "Heading not found: %.*s", (i32)s.len, s.cdata ? s.cdata : "");
+            return 0;
+        }
+        nlk_jump_tab_line_col(app, tab, target_ln + 1, 1);
+        note_app_set_status_fmt(app, "Jumped to %.*s (line %lld)",
+                                (i32)s.len, s.cdata ? s.cdata : "", target_ln + 1);
         return 1;
     }
 
@@ -859,24 +746,14 @@ static b32 note_links_open_target(NoteApp *app, NoteTab *tab, Str raw_target) {
             return 0;
         }
         if (line > 0 && ti < app->tab_count) {
-            NoteTab *dst = &app->tabs[ti];
-            i64 tot = doc_total_lines(&dst->doc);
-            i64 line_no = i64_clamp(1, line, i64_max(1, tot));
-            i64 ls = 0;
-            i64 le = 0;
-            doc_line_bounds(&dst->doc, line_no - 1, &ls, &le, 0);
-            i64 off = ls;
-            for (i32 c_i = 1; c_i < col && off < le; ++c_i) off = doc_step_right(&dst->doc, off);
-            doc_move_cursor(&dst->doc, off, 0);
-            dst->preferred_x_px = IDX_NONE;
-            note_app_center_cursor(app, dst);
+            nlk_jump_tab_line_col(app, &app->tabs[ti], line, col);
         }
         scratch_end(scratch);
         return 1;
     }
 
     os_open_path(resolved);
-    note_app_set_status_fmt(app, "Opened externally: %.*s", (i32)name.len, name.cdata ? name.cdata : "");
+    note_app_set_status_fmt(app, "Opened with default app: %.*s", (i32)name.len, name.cdata ? name.cdata : "");
     scratch_end(scratch);
     return 1;
 }
@@ -884,7 +761,7 @@ static b32 note_links_open_target(NoteApp *app, NoteTab *tab, Str raw_target) {
 /* ---- Editor Hover Tooltip, Ctrl-Underline & Ctrl+Click Handler ---- */
 
 static b32 nlk_needs_disk_confirm(Str line, const NoteLinkSpan *sp) {
-    if (sp->is_url || nlk_is_file_uri(sp->target)) return 0;
+    if (sp->kind != NLK_KIND_FILE || nlk_is_file_uri(sp->target) || sp->is_md_syntax) return 0;
     if (sp->byte_s < sp->byte_e && line.data[sp->byte_s] == '[') return 0;
     if (sp->byte_s + 1 < sp->byte_e && line.data[sp->byte_s] == '!' && line.data[sp->byte_s + 1] == '[') return 0;
     Str base = STR_EMPTY;
@@ -897,63 +774,52 @@ static b32 nlk_needs_disk_confirm(Str line, const NoteLinkSpan *sp) {
             (base.len - 2) <= NLK_STEM_SHORT_MAX) ? 1 : 0;
 }
 
-static b32 note_links_editor_hover_and_click(NoteUi *ui, NoteTab *tab,
-                                             const VisRowInfo *rows, const Str *row_lines, i32 row_count,
-                                             const EditorHitCtx *hit_ctx, b32 hot, b32 md_wy,
-                                             NoteLinkSpan *out_hl_span, i64 *out_hl_line) {
-    if (out_hl_span) mem_zero(out_hl_span, sizeof(*out_hl_span));
-    if (out_hl_line) *out_hl_line = IDX_NONE;
-    if (!ui || !ui->app || !ui->f.inp || !tab || !rows || !row_lines || !hit_ctx || !hot || row_count <= 0) return 0;
-    if (tab->selecting_text || tab->drag_text_state != DRAG_TEXT_IDLE || tab->drag_img_pending) return 0;
+static b32 nlk_find_confirmed_at_col(NoteApp *app, const NoteTab *tab, f64 now_sec, Str lstr,
+                                     i32 seg_start, i32 seg_end, i32 bcol, NoteLinkSpan *out) {
+    NoteLinkSpan sp;
+    b32 found = (bcol < seg_end) && note_links_find_at_col(app, now_sec, lstr, bcol, &sp);
+    if (!found && bcol > seg_start) found = note_links_find_at_col(app, now_sec, lstr, bcol - 1, &sp);
+    if (!found) return 0;
+    if (sp.kind == NLK_KIND_ANCHOR && !sp.is_md_syntax) {
+        if (!tab || nlk_find_heading_line(&tab->doc, tab->lang, sp.target) < 0) return 0;
+    }
+    if (nlk_needs_disk_confirm(lstr, &sp)) {
+        ArenaTemp scratch = scratch_begin(0, 0);
+        char *chk_path = arena_push_raw(scratch.arena, char, PATH_CAP);
+        b32 ok_res = nlk_resolve_cached(app, tab, sp.target, now_sec, chk_path, PATH_CAP, 0, 0);
+        const NoteLinkMetaEntry *m = ok_res ? nlk_meta_get(app, chk_path, now_sec) : 0;
+        b32 exists = (m && m->exists) ? 1 : 0;
+        scratch_end(scratch);
+        if (!exists) return 0;
+    }
+    if (out) *out = sp;
+    return 1;
+}
+
+static b32 note_links_row_hover_and_click(NoteUi *ui, NoteTab *tab, const VisRowInfo *vr, Str lstr,
+                                          i32 base_x, OS_FontStyle font_st, i32 fpx, i32 eff_tab_w,
+                                          NoteLinkSpan *out_hl_span, i64 *out_hl_line) {
+    if (!ui || !ui->app || !ui->f.inp || !tab || !vr || !lstr.data || vr->seg_end <= vr->seg_start) return 0;
     NoteApp *app = ui->app;
     const OS_Input *inp = ui->f.inp;
-    if (!ui_region_contains(hit_ctx->text_r, inp->mouse_x, inp->mouse_y)) return 0;
-
-    i32 hit_r = IDX_NONE;
-    for (i32 ri = 0; ri < row_count; ++ri) {
-        if (inp->mouse_y >= rows[ri].y && inp->mouse_y < rows[ri].y + rows[ri].row_h) {
-            hit_r = ri;
-            break;
-        }
-    }
-    if (hit_r == IDX_NONE) return 0;
-    const VisRowInfo *vr = &rows[hit_r];
-    if (md_wy && vr->md_kind != 0) return 0;
-
-    Str lstr = row_lines[hit_r];
-    if (!lstr.data || vr->seg_end <= vr->seg_start) return 0;
-    i32 rel_x = inp->mouse_x - hit_ctx->base_x;
+    i32 rel_x = inp->mouse_x - base_x;
     if (rel_x < 0) return 0;
-    i32 seg_w = note_measure_span_px(lstr, vr->seg_start, vr->seg_end, 0,
-                                     OS_FONT_MONO, hit_ctx->fpx, hit_ctx->eff_tab_w);
+    i32 seg_w = note_measure_span_px(lstr, vr->seg_start, vr->seg_end, 0, font_st, fpx, eff_tab_w);
     if (rel_x >= seg_w) return 0;
 
-    i32 bcol = (i32)note_byte_from_x_px(lstr, vr->seg_start, vr->seg_end, rel_x,
-                                        OS_FONT_MONO, hit_ctx->fpx, hit_ctx->eff_tab_w);
+    i32 bcol = (i32)note_byte_from_x_px(lstr, vr->seg_start, vr->seg_end, rel_x, font_st, fpx, eff_tab_w);
     NoteLinkSpan sp;
-    b32 found = (bcol < vr->seg_end) && note_links_find_at_col(app, ui->now_sec, lstr, bcol, &sp);
-    if (!found && bcol > vr->seg_start) found = note_links_find_at_col(app, ui->now_sec, lstr, bcol - 1, &sp);
-    if (!found) return 0;
+    if (!nlk_find_confirmed_at_col(app, tab, ui->now_sec, lstr, vr->seg_start, vr->seg_end, bcol, &sp)) return 0;
 
     i32 vis_s = i32_clamp(vr->seg_start, sp.byte_s, vr->seg_end);
     i32 vis_e = i32_clamp(vis_s, sp.byte_e, vr->seg_end);
     if (vis_e <= vis_s) return 0;
-    i32 sx0 = hit_ctx->base_x + note_measure_span_px(lstr, vr->seg_start, vis_s, 0, OS_FONT_MONO, hit_ctx->fpx, hit_ctx->eff_tab_w);
-    i32 sx1 = hit_ctx->base_x + note_measure_span_px(lstr, vr->seg_start, vis_e, 0, OS_FONT_MONO, hit_ctx->fpx, hit_ctx->eff_tab_w);
+    i32 sx0 = base_x + note_measure_span_px(lstr, vr->seg_start, vis_s, 0, font_st, fpx, eff_tab_w);
+    i32 sx1 = base_x + note_measure_span_px(lstr, vr->seg_start, vis_e, 0, font_st, fpx, eff_tab_w);
     Rect span_r = rect_make(sx0, vr->y, i32_max(1, sx1 - sx0), vr->row_h);
     if (!ui_region_contains(span_r, inp->mouse_x, inp->mouse_y)) return 0;
 
     ArenaTemp scratch = scratch_begin(0, 0);
-    if (nlk_needs_disk_confirm(lstr, &sp)) {
-        char *chk_path = arena_push_raw(scratch.arena, char, PATH_CAP);
-        b32 ok_res = nlk_resolve_cached(app, tab, sp.target, ui->now_sec, chk_path, PATH_CAP, 0, 0);
-        const NoteLinkMetaEntry *m = ok_res ? nlk_meta_get(app, chk_path, ui->now_sec) : 0;
-        if (!m || !m->exists) {
-            scratch_end(scratch);
-            return 0;
-        }
-    }
-
     char *tip_buf = arena_push_raw(scratch.arena, char, NOTE_TIP_CAP);
     if (note_links_format_tooltip(app, tab, sp.target, tip_buf, NOTE_TIP_CAP)) {
         note_links_set_hover_tip(ui, span_r, str_from_cstr(tip_buf), 0);
@@ -973,6 +839,32 @@ static b32 note_links_editor_hover_and_click(NoteUi *ui, NoteTab *tab,
         }
     }
     return 0;
+}
+
+static b32 note_links_editor_hover_and_click(NoteUi *ui, NoteTab *tab,
+                                             const VisRowInfo *rows, const Str *row_lines, i32 row_count,
+                                             const EditorHitCtx *hit_ctx, b32 hot, b32 md_wy,
+                                             NoteLinkSpan *out_hl_span, i64 *out_hl_line) {
+    if (out_hl_span) mem_zero(out_hl_span, sizeof(*out_hl_span));
+    if (out_hl_line) *out_hl_line = IDX_NONE;
+    if (!ui || !ui->app || !ui->f.inp || !tab || !rows || !row_lines || !hit_ctx || !hot || row_count <= 0) return 0;
+    if (tab->selecting_text || tab->drag_text_state != DRAG_TEXT_IDLE || tab->drag_img_pending) return 0;
+    const OS_Input *inp = ui->f.inp;
+    if (!ui_region_contains(hit_ctx->text_r, inp->mouse_x, inp->mouse_y)) return 0;
+
+    i32 hit_r = IDX_NONE;
+    for (i32 ri = 0; ri < row_count; ++ri) {
+        if (inp->mouse_y >= rows[ri].y && inp->mouse_y < rows[ri].y + rows[ri].row_h) {
+            hit_r = ri;
+            break;
+        }
+    }
+    if (hit_r == IDX_NONE) return 0;
+    const VisRowInfo *vr = &rows[hit_r];
+    if (md_wy && vr->md_kind != 0) return 0;
+    return note_links_row_hover_and_click(ui, tab, vr, row_lines[hit_r], hit_ctx->base_x,
+                                          OS_FONT_MONO, hit_ctx->fpx, hit_ctx->eff_tab_w,
+                                          out_hl_span, out_hl_line);
 }
 
 static void note_links_draw_row_underline(SwCanvas *c, const ThemePalette *th,

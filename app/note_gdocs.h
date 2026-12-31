@@ -11,33 +11,13 @@
  * Zero libc/POSIX headers, Win64 -Wstack-usage=4096 safe, zero verify-ui violations.
  */
 
-#include "app/note_ui.h"
+#include "app/note_word_shared.h"
 
 b32 note_history_handle_keys(NoteApp *app, const OS_Input *inp, f64 now_sec, b32 *out_redraw);
 
 enum {
-    GD_FMT_BOLD         = 1u << 0,
-    GD_FMT_ITALIC       = 1u << 1,
-    GD_FMT_UNDERLINE    = 1u << 2,
-    GD_FMT_STRIKE       = 1u << 3,
-    GD_FMT_HIGHLIGHT    = 1u << 4,
-    GD_FMT_CODE         = 1u << 5,
-    GD_FMT_H1           = 1u << 6,
-    GD_FMT_H2           = 1u << 7,
-    GD_FMT_H3           = 1u << 8,
-    GD_FMT_NORMAL       = 1u << 9,
-    GD_FMT_BULLET       = 1u << 14,
-    GD_FMT_NUMBERED     = 1u << 15,
-    GD_FMT_CHECKBOX     = 1u << 16,
-    GD_FMT_QUOTE        = 1u << 17,
-
     GD_MAX_OP_BYTES     = 256 * 1024,
     GD_WRAP_EXTRA_LINE  = 48,
-    GD_MAX_HEAD_IND     = 3,
-    GD_MAX_HEAD_LVL     = 6,
-    GD_H3_LVL           = 3,
-    GD_MAX_ORD_DIGS     = 6,
-    GD_CHK_LEN          = 3,
     GD_U_OPEN_LEN       = 3,
     GD_U_CLOSE_LEN      = 4,
     GD_UTF8_3B_LEAD     = 0xE2u,
@@ -57,10 +37,6 @@ enum {
     GD_UTF8_3B_LEN      = 3,
     GD_ENTITY_MAX_LEN   = 10,
 
-    GD_MODAL_SCRIM_A    = 110,
-    GD_MODAL_SHAD_LAY   = 3,
-    GD_MODAL_SHAD_A     = 52,
-    GD_MODAL_CLAMP_M    = 6,
     GD_MODAL_EDGE_PAD   = 12,
     GD_LINK_MIN_W       = 320,
     GD_LINK_MIN_H       = 156,
@@ -84,118 +60,16 @@ static const f32 GD_BTN_PAD_DP   = 14.0f;
 
 /* ---- Markdown Format Detection & Atomic Strip/Apply Helpers ---- */
 
-static b32 gdocs_pos_in_pair(Str line, isize pos, Str open, Str close) {
-    if (line.len < open.len + close.len) return 0;
-    b32 single_star = (open.len == 1 && open.data[0] == '*' && close.len == 1 && close.data[0] == '*');
-    isize p = 0;
-    b32 in_span = 0;
-    isize span_s = 0;
-    while (p < line.len) {
-        if (line.data[p] == '\\' && p + 1 < line.len) {
-            p += 2;
-            continue;
-        }
-        if (!in_span) {
-            if (p + open.len <= line.len && str_eq_nocase(str_slice(line, p, p + open.len), open)) {
-                if (single_star && p + 1 < line.len && line.data[p + 1] == '*') {
-                    p += 2;
-                    continue;
-                }
-                in_span = 1;
-                span_s = p;
-                p += open.len;
-                continue;
-            }
-        } else if (p + close.len <= line.len && str_eq_nocase(str_slice(line, p, p + close.len), close)) {
-            if (single_star && p + 1 < line.len && line.data[p + 1] == '*') {
-                p += 2;
-                continue;
-            }
-            isize span_e = p + close.len;
-            if (pos >= span_s && pos <= span_e) return 1;
-            in_span = 0;
-            p = span_e;
-            continue;
-        }
-        p++;
-    }
-    return 0;
-}
-
-static isize gdocs_block_prefix_end(Str line, u32 *out_blk_flag) {
-    isize ind = 0;
-    while (ind < line.len && (line.data[ind] == ' ' || line.data[ind] == '\t')) ind++;
-    if (out_blk_flag) *out_blk_flag = 0u;
-    if (ind >= line.len) return 0;
-
-    if (ind <= GD_MAX_HEAD_IND && line.data[ind] == '#') {
-        isize hp = ind;
-        while (hp < line.len && line.data[hp] == '#' && hp - ind < GD_MAX_HEAD_LVL) hp++;
-        i32 lvl = (i32)(hp - ind);
-        if (lvl > 0 && (hp == line.len || line.data[hp] == ' ' || line.data[hp] == '\t')) {
-            while (hp < line.len && (line.data[hp] == ' ' || line.data[hp] == '\t')) hp++;
-            if (out_blk_flag) {
-                if (lvl == 1) *out_blk_flag = GD_FMT_H1;
-                else if (lvl == 2) *out_blk_flag = GD_FMT_H2;
-                else if (lvl == GD_H3_LVL) *out_blk_flag = GD_FMT_H3;
-            }
-            return hp;
-        }
-    }
-    if (line.data[ind] == '>') {
-        isize qp = ind + 1;
-        if (qp < line.len && line.data[qp] == ' ') qp++;
-        if (out_blk_flag) *out_blk_flag = GD_FMT_QUOTE;
-        return qp;
-    }
-    if (ind + 1 < line.len && (line.data[ind] == '-' || line.data[ind] == '*' || line.data[ind] == '+') &&
-        (line.data[ind + 1] == ' ' || line.data[ind + 1] == '\t')) {
-        isize ap = ind + 2;
-        if (ap + GD_CHK_LEN <= line.len && line.data[ap] == '[' && line.data[ap + 2] == ']' &&
-            (line.data[ap + 1] == ' ' || line.data[ap + 1] == 'x' || line.data[ap + 1] == 'X')) {
-            isize cp = ap + GD_CHK_LEN;
-            if (cp < line.len && (line.data[cp] == ' ' || line.data[cp] == '\t')) cp++;
-            if (out_blk_flag) *out_blk_flag = GD_FMT_CHECKBOX;
-            return cp;
-        }
-        if (out_blk_flag) *out_blk_flag = GD_FMT_BULLET;
-        return ap;
-    }
-    if (ascii_is_digit(line.data[ind])) {
-        isize dp = ind;
-        while (dp < line.len && ascii_is_digit(line.data[dp]) && dp - ind < GD_MAX_ORD_DIGS) dp++;
-        if (dp > ind && dp + 1 < line.len && (line.data[dp] == '.' || line.data[dp] == ')') &&
-            (line.data[dp + 1] == ' ' || line.data[dp + 1] == '\t')) {
-            if (out_blk_flag) *out_blk_flag = GD_FMT_NUMBERED;
-            return dp + 2;
-        }
-    }
-    return 0;
+static isize gdocs_block_prefix_end(Str line) {
+    NoteWordBlockPrefix bp = note_word_parse_block_prefix(line, 0);
+    return (bp.kind != 0) ? bp.pfx_end : 0;
 }
 
 static u32 gdocs_detect_fmt_at_cursor(const NoteTab *tab) {
     if (!tab || tab->is_diff || tab->doc.is_binary) return 0u;
     ArenaTemp scratch = scratch_begin(0, 0);
     u8 *lbuf = arena_push_raw(scratch.arena, u8, NOTE_LINE_READ_CAP);
-    i64 cur_ln = doc_line_from_offset(&tab->doc, tab->doc.cursor);
-    i64 lstart = 0;
-    i64 lread = doc_read_line(&tab->doc, cur_ln, lbuf, NOTE_LINE_READ_CAP, &lstart, 0);
-    Str line = str_make(lbuf, (isize)lread);
-    isize rel = (isize)i64_clamp(0, tab->doc.cursor - lstart, lread);
-
-    u32 fl = 0u;
-    u32 blk = 0u;
-    (void)gdocs_block_prefix_end(line, &blk);
-    if (blk != 0u) fl |= blk;
-    else fl |= GD_FMT_NORMAL;
-
-    if (gdocs_pos_in_pair(line, rel, STR("**"), STR("**"))) fl |= GD_FMT_BOLD;
-    if (gdocs_pos_in_pair(line, rel, STR("*"), STR("*"))) fl |= GD_FMT_ITALIC;
-    if (gdocs_pos_in_pair(line, rel, STR("<u>"), STR("</u>"))) fl |= GD_FMT_UNDERLINE;
-    if (gdocs_pos_in_pair(line, rel, STR("~~"), STR("~~"))) fl |= GD_FMT_STRIKE;
-    if (gdocs_pos_in_pair(line, rel, STR("=="), STR("=="))) fl |= GD_FMT_HIGHLIGHT;
-    if (gdocs_pos_in_pair(line, rel, STR("`"), STR("`"))) fl |= GD_FMT_CODE;
-
+    u32 fl = note_word_detect_cursor_fmt(tab, lbuf, 0, 0);
     scratch_end(scratch);
     return fl;
 }
@@ -246,7 +120,7 @@ static isize gdocs_strip_md_text(Str src, b32 strip_blocks, u8 *dst) {
         isize ls = p;
         while (p < src.len && src.data[p] != '\n' && src.data[p] != '\r') p++;
         Str line = str_slice(src, ls, p);
-        isize body_s = strip_blocks ? gdocs_block_prefix_end(line, 0) : 0;
+        isize body_s = strip_blocks ? gdocs_block_prefix_end(line) : 0;
         w += gdocs_strip_inline_line(str_slice(line, body_s, line.len), dst + w);
         if (p < src.len) {
             if (src.data[p] == '\r' && p + 1 < src.len && src.data[p + 1] == '\n') {
@@ -274,55 +148,85 @@ static void gdocs_finish_doc_edit(NoteApp *app, NoteTab *tab, f64 now_sec, const
     if (status && status[0]) note_app_set_status(app, status);
 }
 
+typedef struct {
+    NoteTab *tab;
+    i64      lo;
+    i64      hi;
+    b32      had_sel;
+    u8      *src;
+    u8      *work;
+    i64      got;
+} GdocsRangeOp;
+
+static b32 gdocs_range_op_begin(NoteApp *app, GdocsRangeOp *op) {
+    mem_zero(op, sizeof(*op));
+    op->tab = note_app_active_tab(app);
+    if (!op->tab || op->tab->is_diff || op->tab->doc.is_binary) return 0;
+
+    op->had_sel = doc_sel_range(&op->tab->doc, &op->lo, &op->hi);
+    if (!op->had_sel) {
+        i64 cur_ln = doc_line_from_offset(&op->tab->doc, op->tab->doc.cursor);
+        doc_line_bounds(&op->tab->doc, cur_ln, &op->lo, &op->hi, 0);
+    }
+    i64 span = op->hi - op->lo;
+    if (span <= 0 || span > (i64)GD_MAX_OP_BYTES) return 0;
+
+    op->src = (u8 *)os_mem_alloc((usize)span);
+    op->work = (u8 *)os_mem_alloc((usize)span);
+    if (!op->src || !op->work) {
+        os_mem_free(op->src);
+        os_mem_free(op->work);
+        mem_zero(op, sizeof(*op));
+        return 0;
+    }
+    op->got = doc_read_bytes(&op->tab->doc, op->lo, op->src, span);
+    return 1;
+}
+
+static b32 gdocs_range_op_commit(NoteApp *app, const GdocsRangeOp *op, Str repl,
+                                 b32 group_undo, f64 now_sec, const char *status) {
+    NoteTab *tab = op->tab;
+    if (group_undo) note_undo_begin_group(&tab->doc);
+    tab->doc.sel_anchor = op->lo;
+    tab->doc.cursor = op->hi;
+    tab->doc.has_sel = 1;
+    b32 ok = doc_insert_text(&tab->doc, repl, now_sec, 0);
+    if (group_undo) note_undo_end_group(&tab->doc);
+    if (ok) {
+        if (op->had_sel) {
+            tab->doc.sel_anchor = op->lo;
+            tab->doc.cursor = op->lo + (i64)repl.len;
+            tab->doc.has_sel = (repl.len > 0) ? 1 : 0;
+        } else {
+            tab->doc.cursor = i64_clamp(0, op->lo + (i64)repl.len, tab->doc.total_bytes);
+            doc_clear_sel(&tab->doc);
+        }
+        gdocs_finish_doc_edit(app, tab, now_sec, status);
+    }
+    return ok;
+}
+
+static void gdocs_range_op_end(GdocsRangeOp *op) {
+    os_mem_free(op->work);
+    os_mem_free(op->src);
+    mem_zero(op, sizeof(*op));
+}
+
 /* ---- 1. Clear Formatting (Ctrl+\) ---- */
 
 b32 note_gdocs_clear_formatting(NoteApp *app, f64 now_sec) {
-    NoteTab *tab = note_app_active_tab(app);
-    if (!tab || tab->is_diff || tab->doc.is_binary) return 0;
+    GdocsRangeOp op = {0};
+    if (!gdocs_range_op_begin(app, &op)) return 0;
 
-    i64 lo = 0;
-    i64 hi = 0;
-    b32 had_sel = doc_sel_range(&tab->doc, &lo, &hi);
-    if (!had_sel) {
-        i64 cur_ln = doc_line_from_offset(&tab->doc, tab->doc.cursor);
-        doc_line_bounds(&tab->doc, cur_ln, &lo, &hi, 0);
-    }
-    i64 span = hi - lo;
-    if (span <= 0 || span > (i64)GD_MAX_OP_BYTES) return 0;
-
-    u8 *src = (u8 *)os_mem_alloc((usize)span);
-    u8 *dst = (u8 *)os_mem_alloc((usize)span);
-    if (!src || !dst) {
-        os_mem_free(src);
-        os_mem_free(dst);
-        return 0;
-    }
-
-    i64 got = doc_read_bytes(&tab->doc, lo, src, span);
-    isize out_len = gdocs_strip_md_text(str_make(src, (isize)got), 1, dst);
+    isize out_len = gdocs_strip_md_text(str_make(op.src, (isize)op.got), 1, op.work);
     b32 ok = 0;
-    if (out_len == (isize)got && mem_eq(src, dst, (usize)out_len)) {
+    if (out_len == (isize)op.got && mem_eq(op.src, op.work, (usize)out_len)) {
         note_app_set_status(app, "No formatting to clear");
     } else {
-        tab->doc.sel_anchor = lo;
-        tab->doc.cursor = hi;
-        tab->doc.has_sel = 1;
-        ok = doc_insert_text(&tab->doc, str_make(dst, out_len), now_sec, 0);
-        if (ok) {
-            if (had_sel) {
-                tab->doc.sel_anchor = lo;
-                tab->doc.cursor = lo + (i64)out_len;
-                tab->doc.has_sel = (out_len > 0) ? 1 : 0;
-            } else {
-                tab->doc.cursor = i64_clamp(0, lo + (i64)out_len, tab->doc.total_bytes);
-                doc_clear_sel(&tab->doc);
-            }
-            gdocs_finish_doc_edit(app, tab, now_sec, "Cleared formatting");
-        }
+        ok = gdocs_range_op_commit(app, &op, str_make(op.work, out_len), 0, now_sec, "Cleared formatting");
     }
 
-    os_mem_free(dst);
-    os_mem_free(src);
+    gdocs_range_op_end(&op);
     return ok;
 }
 
@@ -352,13 +256,13 @@ static void gdocs_buf_append(u8 *dst, isize *io_len, isize cap, Str s) {
 }
 
 static Str gdocs_block_prefix_for_flags(u32 fl) {
-    if (fl & GD_FMT_H1) return STR("# ");
-    if (fl & GD_FMT_H2) return STR("## ");
-    if (fl & GD_FMT_H3) return STR("### ");
-    if (fl & GD_FMT_QUOTE) return STR("> ");
-    if (fl & GD_FMT_CHECKBOX) return STR("- [ ] ");
-    if (fl & GD_FMT_BULLET) return STR("- ");
-    if (fl & GD_FMT_NUMBERED) return STR("1. ");
+    if (fl & WORD_FMT_H1) return STR("# ");
+    if (fl & WORD_FMT_H2) return STR("## ");
+    if (fl & WORD_FMT_H3) return STR("### ");
+    if (fl & WORD_FMT_QUOTE) return STR("> ");
+    if (fl & WORD_FMT_CHECKBOX) return STR("- [ ] ");
+    if (fl & WORD_FMT_BULLET) return STR("- ");
+    if (fl & WORD_FMT_NUMBERED) return STR("1. ");
     return STR_EMPTY;
 }
 
@@ -370,106 +274,68 @@ static void gdocs_emit_wrapped_line(u8 *dst, isize *io_len, isize cap, Str clean
     }
     if (clean_line.len <= 0) return;
 
-    if (fl & GD_FMT_BOLD)      gdocs_buf_append(dst, io_len, cap, STR("**"));
-    if (fl & GD_FMT_ITALIC)    gdocs_buf_append(dst, io_len, cap, STR("*"));
-    if (fl & GD_FMT_UNDERLINE) gdocs_buf_append(dst, io_len, cap, STR("<u>"));
-    if (fl & GD_FMT_STRIKE)    gdocs_buf_append(dst, io_len, cap, STR("~~"));
-    if (fl & GD_FMT_HIGHLIGHT) gdocs_buf_append(dst, io_len, cap, STR("=="));
-    if (fl & GD_FMT_CODE)      gdocs_buf_append(dst, io_len, cap, STR("`"));
+    if (fl & WORD_FMT_BOLD)      gdocs_buf_append(dst, io_len, cap, STR("**"));
+    if (fl & WORD_FMT_ITALIC)    gdocs_buf_append(dst, io_len, cap, STR("*"));
+    if (fl & WORD_FMT_UNDERLINE) gdocs_buf_append(dst, io_len, cap, STR("<u>"));
+    if (fl & WORD_FMT_STRIKE)    gdocs_buf_append(dst, io_len, cap, STR("~~"));
+    if (fl & WORD_FMT_HIGHLIGHT) gdocs_buf_append(dst, io_len, cap, STR("=="));
+    if (fl & WORD_FMT_CODE)      gdocs_buf_append(dst, io_len, cap, STR("`"));
     gdocs_buf_append(dst, io_len, cap, clean_line);
-    if (fl & GD_FMT_CODE)      gdocs_buf_append(dst, io_len, cap, STR("`"));
-    if (fl & GD_FMT_HIGHLIGHT) gdocs_buf_append(dst, io_len, cap, STR("=="));
-    if (fl & GD_FMT_STRIKE)    gdocs_buf_append(dst, io_len, cap, STR("~~"));
-    if (fl & GD_FMT_UNDERLINE) gdocs_buf_append(dst, io_len, cap, STR("</u>"));
-    if (fl & GD_FMT_ITALIC)    gdocs_buf_append(dst, io_len, cap, STR("*"));
-    if (fl & GD_FMT_BOLD)      gdocs_buf_append(dst, io_len, cap, STR("**"));
+    if (fl & WORD_FMT_CODE)      gdocs_buf_append(dst, io_len, cap, STR("`"));
+    if (fl & WORD_FMT_HIGHLIGHT) gdocs_buf_append(dst, io_len, cap, STR("=="));
+    if (fl & WORD_FMT_STRIKE)    gdocs_buf_append(dst, io_len, cap, STR("~~"));
+    if (fl & WORD_FMT_UNDERLINE) gdocs_buf_append(dst, io_len, cap, STR("</u>"));
+    if (fl & WORD_FMT_ITALIC)    gdocs_buf_append(dst, io_len, cap, STR("*"));
+    if (fl & WORD_FMT_BOLD)      gdocs_buf_append(dst, io_len, cap, STR("**"));
 }
 
 b32 note_gdocs_paint_format_apply(NoteApp *app, f64 now_sec) {
     if (!app || !app->paint_fmt_active) return 0;
-    NoteTab *tab = note_app_active_tab(app);
-    if (!tab || tab->is_diff || tab->doc.is_binary) return 0;
+    GdocsRangeOp op = {0};
+    if (!gdocs_range_op_begin(app, &op)) return 0;
 
-    i64 lo = 0;
-    i64 hi = 0;
-    b32 had_sel = doc_sel_range(&tab->doc, &lo, &hi);
-    if (!had_sel) {
-        i64 cur_ln = doc_line_from_offset(&tab->doc, tab->doc.cursor);
-        doc_line_bounds(&tab->doc, cur_ln, &lo, &hi, 0);
-    }
-    i64 span = hi - lo;
-    if (span <= 0 || span > (i64)GD_MAX_OP_BYTES) return 0;
-
-    u8 *src = (u8 *)os_mem_alloc((usize)span);
-    u8 *stripped = (u8 *)os_mem_alloc((usize)span);
-    if (!src || !stripped) {
-        os_mem_free(src);
-        os_mem_free(stripped);
-        return 0;
-    }
-
-    i64 got = doc_read_bytes(&tab->doc, lo, src, span);
     isize line_cnt = 1;
-    for (i64 i = 0; i < got; ++i) {
-        if (src[i] == '\n' || src[i] == '\r') line_cnt++;
+    for (i64 i = 0; i < op.got; ++i) {
+        if (op.src[i] == '\n' || op.src[i] == '\r') line_cnt++;
     }
-    isize out_cap = (isize)got + line_cnt * GD_WRAP_EXTRA_LINE + GD_WRAP_EXTRA_LINE;
+    isize out_cap = (isize)op.got + line_cnt * GD_WRAP_EXTRA_LINE + GD_WRAP_EXTRA_LINE;
     u8 *out = (u8 *)os_mem_alloc((usize)out_cap);
     if (!out) {
-        os_mem_free(stripped);
-        os_mem_free(src);
+        gdocs_range_op_end(&op);
         return 0;
     }
 
-    b32 at_line_start = (lo == 0 || doc_byte_at(&tab->doc, lo - 1) == '\n' ||
-                         doc_byte_at(&tab->doc, lo - 1) == '\r') ? 1 : 0;
+    b32 at_line_start = (op.lo == 0 || doc_byte_at(&op.tab->doc, op.lo - 1) == '\n' ||
+                         doc_byte_at(&op.tab->doc, op.lo - 1) == '\r') ? 1 : 0;
     u32 fl = app->paint_fmt_flags;
     isize out_len = 0;
     isize p = 0;
     b32 first_line = 1;
-    while (p < (isize)got) {
+    while (p < (isize)op.got) {
         isize ls = p;
-        while (p < (isize)got && src[p] != '\n' && src[p] != '\r') p++;
-        b32 do_blk = (!had_sel || !first_line || at_line_start) ? 1 : 0;
-        Str raw_line = str_make(src + ls, p - ls);
-        isize body_s = do_blk ? gdocs_block_prefix_end(raw_line, 0) : 0;
-        isize clen = gdocs_strip_inline_line(str_slice(raw_line, body_s, raw_line.len), stripped);
-        gdocs_emit_wrapped_line(out, &out_len, out_cap, str_make(stripped, clen), fl, do_blk);
+        while (p < (isize)op.got && op.src[p] != '\n' && op.src[p] != '\r') p++;
+        b32 do_blk = (!op.had_sel || !first_line || at_line_start) ? 1 : 0;
+        Str raw_line = str_make(op.src + ls, p - ls);
+        isize body_s = do_blk ? gdocs_block_prefix_end(raw_line) : 0;
+        isize clen = gdocs_strip_inline_line(str_slice(raw_line, body_s, raw_line.len), op.work);
+        gdocs_emit_wrapped_line(out, &out_len, out_cap, str_make(op.work, clen), fl, do_blk);
         first_line = 0;
-        if (p < (isize)got) {
-            if (src[p] == '\r' && p + 1 < (isize)got && src[p + 1] == '\n') {
+        if (p < (isize)op.got) {
+            if (op.src[p] == '\r' && p + 1 < (isize)op.got && op.src[p + 1] == '\n') {
                 gdocs_buf_append(out, &out_len, out_cap, STR("\r\n"));
                 p += 2;
             } else {
-                gdocs_buf_append(out, &out_len, out_cap, str_make(src + p, 1));
+                gdocs_buf_append(out, &out_len, out_cap, str_make(op.src + p, 1));
                 p++;
             }
         }
     }
 
-    note_undo_begin_group(&tab->doc);
-    tab->doc.sel_anchor = lo;
-    tab->doc.cursor = hi;
-    tab->doc.has_sel = 1;
-    b32 ok = doc_insert_text(&tab->doc, str_make(out, out_len), now_sec, 0);
-    note_undo_end_group(&tab->doc);
-
-    if (ok) {
-        if (had_sel) {
-            tab->doc.sel_anchor = lo;
-            tab->doc.cursor = lo + (i64)out_len;
-            tab->doc.has_sel = (out_len > 0) ? 1 : 0;
-        } else {
-            tab->doc.cursor = i64_clamp(0, lo + (i64)out_len, tab->doc.total_bytes);
-            doc_clear_sel(&tab->doc);
-        }
-        if (!app->paint_fmt_locked) app->paint_fmt_active = 0;
-        gdocs_finish_doc_edit(app, tab, now_sec, "Applied copied format");
-    }
+    b32 ok = gdocs_range_op_commit(app, &op, str_make(out, out_len), 1, now_sec, "Applied copied format");
+    if (ok && !app->paint_fmt_locked) app->paint_fmt_active = 0;
 
     os_mem_free(out);
-    os_mem_free(stripped);
-    os_mem_free(src);
+    gdocs_range_op_end(&op);
     return ok;
 }
 
@@ -666,122 +532,86 @@ static b32 gdocs_commit_link(NoteApp *app, f64 now_sec) {
     return ok;
 }
 
-static b32 gdocs_modal_begin(NoteUi *ui, Str surf_name, Str title, i32 pw, i32 ph,
-                             i32 f12, UiFrame *out_puf, Rect *out_body) {
-    NoteApp *app = ui->app;
-    SwCanvas *c = ui->f.c;
-    const OS_Input *inp = ui->f.inp;
-    const ThemePalette *th = ui->th;
-    f32 z = ui->f.scale;
+typedef struct {
+    i32 f12;
+    i32 lh12;
+    i32 pad;
+    i32 gap;
+    i32 sgap;
+    i32 tb_h;
+    i32 btn_h;
+    i32 hdr_h;
+} GdocsModalLayout;
 
-    Rect bounds = rect_make(0, 0, c->w, c->h);
-    Rect pop_rect = rect_clamp_in(rect_make((c->w - pw) / 2, (c->h - ph) / 2, pw, ph),
-                                  bounds, GD_MODAL_CLAMP_M);
-    b32 allow = !app->anchors.clicked_chrome_toggle;
-    if (allow && !ui_region_contains(pop_rect, inp->mouse_x, inp->mouse_y) &&
-        (inp->btn_pressed[OS_MBTN_LEFT] || inp->btn_pressed[OS_MBTN_RIGHT])) {
-        note_app_close_popover(app, 0);
-        app->focus = FOCUS_EDITOR;
-        *ui->f.needs_redraw = 1;
-        return 0;
-    }
-
-    *out_puf = ui->f;
-    out_puf->allow_input = allow;
-
-    UI_VERIFY_LAYER(c, UI_LAYER_POPOVER);
-    note_surface_begin(c, NOTE_WT_POPOVER, surf_name, bounds, UI_WF_NONE);
-    draw_rect_fill(c, bounds, rgba(0, 0, 0, GD_MODAL_SCRIM_A));
-    draw_soft_shadow(c, pop_rect, GD_MODAL_SHAD_LAY, GD_MODAL_SHAD_A);
-    draw_rect_fill(c, pop_rect, th->bar_bg);
-    draw_rect_outline(c, pop_rect, th->bar_border, 1);
-
-    Rect client = {0};
-    Rect hdr_r = note_pop_hdr_begin(c, th, pop_rect, z, &client);
-    if (note_pop_hdr_close(out_puf, th, &hdr_r)) {
-        note_app_close_popover(app, 0);
-        app->focus = FOCUS_EDITOR;
-        *ui->f.needs_redraw = 1;
-        note_surface_end(c);
-        return 0;
-    }
-    note_pop_hdr_title(app, c, th, hdr_r, z, f12, title);
-    *out_body = rect_pad(client, ui_sc(z, GD_PAD_DP, GD_PAD_MIN));
-    return 1;
+static GdocsModalLayout gdocs_modal_layout_calc(const NoteApp *app, f32 z) {
+    GdocsModalLayout ml;
+    ml.f12 = ui_font_px(z, app->tw.font_ui_sm);
+    ml.lh12 = os_font_metrics(OS_FONT_REGULAR, ml.f12).line_height;
+    ml.pad = ui_sc(z, GD_PAD_DP, GD_PAD_MIN);
+    ml.gap = ui_sc(z, GD_GAP_DP, GD_GAP_MIN);
+    ml.sgap = ui_sc(z, GD_SMALL_GAP_DP, 2);
+    ml.tb_h = ui_sc(z, GD_TB_H_DP, GD_TB_MIN_H);
+    ml.btn_h = ui_sc(z, GD_BTN_H_DP, GD_BTN_MIN_H);
+    ml.hdr_h = note_pop_hdr_height(z);
+    return ml;
 }
 
-static i32 gdocs_modal_footer(const UiFrame *puf, Rect *body, f32 z, i32 f12,
-                              i32 btn_h, i32 gap, Str primary_lbl) {
-    Rect btn_row = rect_cut_bottom(body, btn_h);
-    i32 bpad = ui_sc(z, GD_BTN_PAD_DP, GD_BTN_PAD_MIN);
-    Str s_can = STR("Cancel");
-    i32 w_pri = os_text_width(OS_FONT_BOLD, f12, primary_lbl) + bpad * 2;
-    i32 w_can = os_text_width(OS_FONT_REGULAR, f12, s_can) + bpad * 2;
-    Rect r_pri = rect_cut_right(&btn_row, w_pri);
-    (void)rect_cut_right(&btn_row, gap);
-    Rect r_can = rect_cut_right(&btn_row, w_can);
-    if (ui_button(puf, r_pri, primary_lbl, f12, 1, 1, 1, 0).clicked) return 1;
-    if (ui_button(puf, r_can, s_can, f12, 1, 0, 0, 0).clicked) return -1;
-    return 0;
+static b32 gdocs_modal_open_shell(NoteUi *ui, Str surf_name, Str title, f32 w_dp, i32 min_w,
+                                  i32 min_h, i32 n_fields, GdocsModalLayout *out_ml,
+                                  UiFrame *out_puf, Rect *out_body) {
+    if (!ui || !ui->app || !ui->f.c || !ui->f.inp) return 0;
+    GdocsModalLayout ml = gdocs_modal_layout_calc(ui->app, ui->f.scale);
+    i32 field_h = ml.lh12 + ml.sgap + ml.tb_h;
+    i32 pw = i32_min(ui_sc(ui->f.scale, w_dp, min_w), i32_max(min_w, ui->f.c->w - GD_MODAL_EDGE_PAD));
+    i32 ph = i32_max(min_h, 2 + ml.hdr_h + 1 + ml.pad * 2 + field_h * n_fields + ml.gap * n_fields + ml.btn_h);
+    *out_ml = ml;
+    return note_pop_centered_modal_begin(ui, surf_name, title, pw, ph, ml.f12, ml.pad, out_puf, out_body);
+}
+
+static void gdocs_modal_field(NoteUi *ui, const UiFrame *puf, Rect *body, const GdocsModalLayout *ml,
+                              Str lbl, TextBox *tb, Str placeholder, NoteFocusKind focus_kind) {
+    Rect lr = rect_cut_top(body, ml->lh12);
+    draw_text(ui->f.c, OS_FONT_REGULAR, ml->f12, lr.x, lr.y, lbl, ui->th->muted_text);
+    (void)rect_cut_top(body, ml->sgap);
+    Rect tbr = rect_cut_top(body, ml->tb_h);
+    if (ui_textbox(puf, tbr, tb, placeholder, ui->app->focus == focus_kind)) {
+        ui->app->focus = focus_kind;
+        ui->app->anchors.textbox_clicked = 1;
+        *ui->f.needs_redraw = 1;
+    }
+}
+
+static b32 gdocs_modal_finish(NoteUi *ui, const UiFrame *puf, Rect *body,
+                              const GdocsModalLayout *ml, Str primary_lbl) {
+    Rect btn_row = rect_cut_bottom(body, ml->btn_h);
+    i32 bpad = ui_sc(ui->f.scale, GD_BTN_PAD_DP, GD_BTN_PAD_MIN);
+    i32 act = note_pop_two_btn_row(puf, &btn_row, ml->f12, ml->gap, bpad, primary_lbl, STR("Cancel"), 1, 1);
+    if (act < 0) {
+        note_app_close_popover(ui->app, 0);
+        ui->app->focus = FOCUS_EDITOR;
+        *ui->f.needs_redraw = 1;
+    }
+    note_surface_end(ui->f.c);
+    return (act > 0) ? 1 : 0;
 }
 
 void note_draw_link_popover(NoteUi *ui) {
-    if (!ui || !ui->app || !ui->f.c || !ui->f.inp) return;
-    NoteApp *app = ui->app;
-    SwCanvas *c = ui->f.c;
-    const ThemePalette *th = ui->th;
-    f32 z = ui->f.scale;
-
-    i32 f12 = ui_font_px(z, app->tw.font_ui_sm);
-    i32 lh12 = os_font_metrics(OS_FONT_REGULAR, f12).line_height;
-    i32 pad = ui_sc(z, GD_PAD_DP, GD_PAD_MIN);
-    i32 gap = ui_sc(z, GD_GAP_DP, GD_GAP_MIN);
-    i32 sgap = ui_sc(z, GD_SMALL_GAP_DP, 2);
-    i32 tb_h = ui_sc(z, GD_TB_H_DP, GD_TB_MIN_H);
-    i32 btn_h = ui_sc(z, GD_BTN_H_DP, GD_BTN_MIN_H);
-    i32 hdr_h = note_pop_hdr_height(z);
-
-    i32 pw = i32_min(ui_sc(z, GD_LINK_W_DP, GD_LINK_MIN_W), i32_max(GD_LINK_MIN_W, c->w - GD_MODAL_EDGE_PAD));
-    i32 ph = i32_max(GD_LINK_MIN_H,
-                     2 + hdr_h + 1 + pad * 2 + lh12 + sgap + tb_h + gap + lh12 + sgap + tb_h + gap + btn_h);
+    GdocsModalLayout ml = {0};
     UiFrame puf = {0};
     Rect body = {0};
-    if (!gdocs_modal_begin(ui, STR("link_popover"), STR("Insert Link"), pw, ph, f12, &puf, &body)) {
+    if (!gdocs_modal_open_shell(ui, STR("link_popover"), STR("Insert Link"),
+                                GD_LINK_W_DP, GD_LINK_MIN_W, GD_LINK_MIN_H, 2, &ml, &puf, &body)) {
         return;
     }
-
-    Rect lbl1_r = rect_cut_top(&body, lh12);
-    draw_text(c, OS_FONT_REGULAR, f12, lbl1_r.x, lbl1_r.y, STR("Text"), th->muted_text);
-    (void)rect_cut_top(&body, sgap);
-    Rect tb1_r = rect_cut_top(&body, tb_h);
-    if (ui_textbox(&puf, tb1_r, &app->link_label_box, STR("Link label"), app->focus == FOCUS_LINK_LABEL)) {
-        app->focus = FOCUS_LINK_LABEL;
-        app->anchors.textbox_clicked = 1;
+    gdocs_modal_field(ui, &puf, &body, &ml, STR("Text"), &ui->app->link_label_box,
+                      STR("Link label"), FOCUS_LINK_LABEL);
+    (void)rect_cut_top(&body, ml.gap);
+    gdocs_modal_field(ui, &puf, &body, &ml, STR("URL / Path"), &ui->app->link_url_box,
+                      STR("https://example.com"), FOCUS_LINK_URL);
+    if (gdocs_modal_finish(ui, &puf, &body, &ml, STR("Insert Link"))) {
+        (void)gdocs_commit_link(ui->app, ui->now_sec);
         *ui->f.needs_redraw = 1;
     }
-
-    (void)rect_cut_top(&body, gap);
-    Rect lbl2_r = rect_cut_top(&body, lh12);
-    draw_text(c, OS_FONT_REGULAR, f12, lbl2_r.x, lbl2_r.y, STR("URL / Path"), th->muted_text);
-    (void)rect_cut_top(&body, sgap);
-    Rect tb2_r = rect_cut_top(&body, tb_h);
-    if (ui_textbox(&puf, tb2_r, &app->link_url_box, STR("https://example.com"), app->focus == FOCUS_LINK_URL)) {
-        app->focus = FOCUS_LINK_URL;
-        app->anchors.textbox_clicked = 1;
-        *ui->f.needs_redraw = 1;
-    }
-
-    i32 act = gdocs_modal_footer(&puf, &body, z, f12, btn_h, gap, STR("Insert Link"));
-    if (act > 0) {
-        (void)gdocs_commit_link(app, ui->now_sec);
-        *ui->f.needs_redraw = 1;
-    } else if (act < 0) {
-        note_app_close_popover(app, 0);
-        app->focus = FOCUS_EDITOR;
-        *ui->f.needs_redraw = 1;
-    }
-
-    note_surface_end(c);
 }
 
 /* ---- 6. Margin Comment Modal (Ctrl+Alt+M, POP_COMMENT) ---- */
@@ -845,54 +675,22 @@ static b32 gdocs_commit_comment(NoteApp *app) {
 }
 
 void note_draw_comment_popover(NoteUi *ui) {
-    if (!ui || !ui->app || !ui->f.c || !ui->f.inp) return;
-    NoteApp *app = ui->app;
-    SwCanvas *c = ui->f.c;
-    const ThemePalette *th = ui->th;
-    f32 z = ui->f.scale;
-
-    i32 f12 = ui_font_px(z, app->tw.font_ui_sm);
-    i32 lh12 = os_font_metrics(OS_FONT_REGULAR, f12).line_height;
-    i32 pad = ui_sc(z, GD_PAD_DP, GD_PAD_MIN);
-    i32 gap = ui_sc(z, GD_GAP_DP, GD_GAP_MIN);
-    i32 sgap = ui_sc(z, GD_SMALL_GAP_DP, 2);
-    i32 tb_h = ui_sc(z, GD_TB_H_DP, GD_TB_MIN_H);
-    i32 btn_h = ui_sc(z, GD_BTN_H_DP, GD_BTN_MIN_H);
-    i32 hdr_h = note_pop_hdr_height(z);
-
-    i32 pw = i32_min(ui_sc(z, GD_CMT_W_DP, GD_CMT_MIN_W), i32_max(GD_CMT_MIN_W, c->w - GD_MODAL_EDGE_PAD));
-    i32 ph = i32_max(GD_CMT_MIN_H, 2 + hdr_h + 1 + pad * 2 + lh12 + sgap + tb_h + gap + btn_h);
+    GdocsModalLayout ml = {0};
     UiFrame puf = {0};
     Rect body = {0};
-    if (!gdocs_modal_begin(ui, STR("comment_popover"), STR("Add Margin Comment"), pw, ph, f12, &puf, &body)) {
+    if (!gdocs_modal_open_shell(ui, STR("comment_popover"), STR("Add Margin Comment"),
+                                GD_CMT_W_DP, GD_CMT_MIN_W, GD_CMT_MIN_H, 1, &ml, &puf, &body)) {
         return;
     }
-
-    NoteTab *tab = note_app_active_tab(app);
+    NoteTab *tab = note_app_active_tab(ui->app);
     i64 ln = tab ? (doc_line_from_offset(&tab->doc, tab->doc.cursor) + 1) : 1;
-    Str hint = str_fmt(&app->frame, "Comment on line %lld (author: You)", ln);
-    Rect lbl_r = rect_cut_top(&body, lh12);
-    draw_text(c, OS_FONT_REGULAR, f12, lbl_r.x, lbl_r.y, hint, th->muted_text);
-
-    (void)rect_cut_top(&body, sgap);
-    Rect tb_r = rect_cut_top(&body, tb_h);
-    if (ui_textbox(&puf, tb_r, &app->comment_box, STR("Write a margin note..."), app->focus == FOCUS_COMMENT)) {
-        app->focus = FOCUS_COMMENT;
-        app->anchors.textbox_clicked = 1;
+    Str hint = str_fmt(&ui->app->frame, "Comment on line %lld (author: You)", ln);
+    gdocs_modal_field(ui, &puf, &body, &ml, hint, &ui->app->comment_box,
+                      STR("Write a margin note..."), FOCUS_COMMENT);
+    if (gdocs_modal_finish(ui, &puf, &body, &ml, STR("Add Comment"))) {
+        (void)gdocs_commit_comment(ui->app);
         *ui->f.needs_redraw = 1;
     }
-
-    i32 act = gdocs_modal_footer(&puf, &body, z, f12, btn_h, gap, STR("Add Comment"));
-    if (act > 0) {
-        (void)gdocs_commit_comment(app);
-        *ui->f.needs_redraw = 1;
-    } else if (act < 0) {
-        note_app_close_popover(app, 0);
-        app->focus = FOCUS_EDITOR;
-        *ui->f.needs_redraw = 1;
-    }
-
-    note_surface_end(c);
 }
 
 /* ---- 7. Shared Popover Key Dispatch (POP_LINK, POP_COMMENT, POP_HISTORY) ---- */

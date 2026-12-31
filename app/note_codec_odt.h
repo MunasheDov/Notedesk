@@ -657,21 +657,15 @@ static b32 codec_odt_probe(const char *path, Str head_bytes) {
 static b32 codec_odt_probe_meta(const char *path, Str head_bytes, NoteCodecMeta *out_meta) {
     (void)head_bytes;
     if (!path || !out_meta) return 0;
-    OS_FileMap fm = {0};
-    u8 *heap_buf = 0;
-    const u8 *data = 0;
-    isize len = 0;
-    if (os_fs_mmap_ro(path, &fm)) {
-        if (fm.size > 0 && fm.size <= (i64)ODT_MAX_IMPORT_BYTES) {
-            data = fm.data;
-            len = (isize)fm.size;
-        }
-    } else if (os_fs_read_file(path, ODT_MAX_IMPORT_BYTES, &heap_buf, &len)) data = heap_buf;
+    NoteCodecFileView fv = {0};
+    if (!note_codec_read_bounded_preview_file(path, ODT_MAX_IMPORT_BYTES, ODT_MAX_IMPORT_BYTES, &fv)) {
+        return 0;
+    }
     ArenaTemp scratch = scratch_begin(0, 0);
     b32 ok = 0;
     ZipArchive za;
     Str xml = STR_EMPTY;
-    if (data && len > 0 && zip_open(data, len, scratch.arena, &za) &&
+    if (zip_open(fv.bytes.data, fv.bytes.len, scratch.arena, &za) &&
         odt_zip_get(&za, STR("content.xml"), scratch.arena, ODT_PREVIEW_MAX_XML, &xml)) {
         XmlBuf prev = {0};
         OdtXmlStream xs = {0};
@@ -706,8 +700,7 @@ static b32 codec_odt_probe_meta(const char *path, Str head_bytes, NoteCodecMeta 
         ok = 1;
     }
     scratch_end(scratch);
-    if (fm.mapped || fm.data) os_fs_munmap(&fm);
-    if (heap_buf) os_mem_free(heap_buf);
+    note_codec_close_preview_file(&fv);
     return ok;
 }
 

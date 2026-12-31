@@ -26,9 +26,6 @@ enum {
     WCOD_TAG_DIRECTIVE = 4,
     WCOD_TAG_EOL       = 5,
     WCOD_LINK_SCAN_MAX = 256,
-    WCOD_MAX_HEAD_LVL  = 6,
-    WCOD_MAX_ORD_DIGS  = 6,
-    WCOD_CHK_LEN       = 3,
     WCOD_U_OPEN_LEN    = 3,
     WCOD_U_CLOSE_LEN   = 4,
     WCOD_BEVEL_HI_A    = 72,
@@ -96,50 +93,19 @@ static i32 word_codes_tokenize_line(Str line, WordCodeTok *toks) {
     }
 
     isize p = 0;
-    isize ind = 0;
-    while (ind < line.len && (line.data[ind] == ' ' || line.data[ind] == '\t')) ind++;
-
-    /* Block-level prefix tags */
-    if (ind < line.len && line.data[ind] == '#') {
-        isize hp = ind;
-        while (hp < line.len && line.data[hp] == '#' && hp - ind < WCOD_MAX_HEAD_LVL) hp++;
-        i32 lvl = (i32)(hp - ind);
-        if (lvl > 0 && (hp == line.len || line.data[hp] == ' ' || line.data[hp] == '\t')) {
-            if (hp < line.len) hp++;
-            char hbuf[WCOD_LABEL_CAP];
-            cstr_fmt(hbuf, (isize)sizeof(hbuf), "[H%d]", lvl);
-            word_codes_push(toks, &n, 0, (i32)hp, 1, WCOD_TAG_HEADING, str_from_cstr(hbuf));
-            p = hp;
-        }
-    } else if (ind < line.len && line.data[ind] == '>') {
-        isize qp = ind + 1;
-        if (qp < line.len && line.data[qp] == ' ') qp++;
-        word_codes_push(toks, &n, (i32)ind, (i32)qp, 1, WCOD_TAG_BLOCK, STR("[Quote]"));
-        p = qp;
-    } else if (ind + 1 < line.len &&
-               (line.data[ind] == '-' || line.data[ind] == '*' || line.data[ind] == '+') &&
-               (line.data[ind + 1] == ' ' || line.data[ind + 1] == '\t')) {
-        isize ap = ind + 2;
-        if (ap + WCOD_CHK_LEN <= line.len && line.data[ap] == '[' && line.data[ap + 2] == ']' &&
-            (line.data[ap + 1] == ' ' || line.data[ap + 1] == 'x' || line.data[ap + 1] == 'X')) {
-            isize cp = ap + WCOD_CHK_LEN;
-            if (cp < line.len && line.data[cp] == ' ') cp++;
-            b32 done = (line.data[ap + 1] != ' ');
-            word_codes_push(toks, &n, (i32)ind, (i32)cp, 1, WCOD_TAG_BLOCK,
-                            done ? STR("[Check:X]") : STR("[Check]"));
-            p = cp;
-        } else {
-            word_codes_push(toks, &n, (i32)ind, (i32)ap, 1, WCOD_TAG_BLOCK, STR("[Bullet]"));
-            p = ap;
-        }
-    } else if (ind < line.len && ascii_is_digit(line.data[ind])) {
-        isize dp = ind;
-        while (dp < line.len && ascii_is_digit(line.data[dp]) && dp - ind < WCOD_MAX_ORD_DIGS) dp++;
-        if (dp > ind && dp + 1 < line.len && (line.data[dp] == '.' || line.data[dp] == ')') &&
-            (line.data[dp + 1] == ' ' || line.data[dp + 1] == '\t')) {
-            word_codes_push(toks, &n, (i32)ind, (i32)(dp + 2), 1, WCOD_TAG_BLOCK, STR("[Num]"));
-            p = dp + 2;
-        }
+    NoteWordBlockPrefix bp = note_word_parse_block_prefix(line, 1);
+    if (bp.kind == WORD_FMT_H1) {
+        char hbuf[WCOD_LABEL_CAP];
+        cstr_fmt(hbuf, (isize)sizeof(hbuf), "[H%d]", bp.head_lvl);
+        word_codes_push(toks, &n, 0, (i32)bp.pfx_end, 1, WCOD_TAG_HEADING, str_from_cstr(hbuf));
+        p = bp.pfx_end;
+    } else if (bp.kind != 0) {
+        Str blbl = STR("[Num]");
+        if (bp.kind == WORD_FMT_QUOTE) blbl = STR("[Quote]");
+        else if (bp.kind == WORD_FMT_CHECKBOX) blbl = bp.check_done ? STR("[Check:X]") : STR("[Check]");
+        else if (bp.kind == WORD_FMT_BULLET) blbl = STR("[Bullet]");
+        word_codes_push(toks, &n, (i32)bp.ind_end, (i32)bp.pfx_end, 1, WCOD_TAG_BLOCK, blbl);
+        p = bp.pfx_end;
     }
 
     b32 in_bold = 0;
@@ -399,27 +365,11 @@ void note_word_draw_reveal_codes(NoteUi *ui, Rect dock_r) {
     draw_rect_fill(c, rect_get_top(dock_r, 1), th->bar_border);
 
     Rect body = rect_make(dock_r.x, dock_r.y + 1, dock_r.w, i32_max(1, dock_r.h - 1));
-    i32 hdr_h = ui_sc(z, WCOD_HDR_H_DP, WCOD_HDR_H_MIN);
-    Rect hdr = rect_cut_top(&body, hdr_h);
-    draw_rect_fill(c, hdr, th->tab_bg);
-    draw_rect_fill(c, rect_cut_top(&body, 1), th->bar_border);
-
-    /* Flush close button */
-    i32 cw = i32_max(hdr.h, ui_sc(z, WCOD_CLOSE_W_DP, WCOD_CLOSE_W_MIN));
-    if (hdr.w >= cw) {
-        Rect close_r = rect_cut_right(&hdr, cw);
-        UiBtnResult cr = ui_icon_button(&ui->f, close_r, DRAW_ICON_CLOSE, 1, 0, 0, 1);
-        if (!cr.hovered) draw_rect_fill(c, rect_make(close_r.x, close_r.y, 1, close_r.h), th->bar_border);
-        if (cr.hovered) {
-            note_set_hover_tooltip(app, STR("Close Reveal Codes (Alt+F3)"),
-                                   close_r.x + close_r.w / 2, close_r.y, 0, ui->now_sec);
-            app->anchors.hit_tooltip = 1;
-        }
-        if (cr.clicked) {
-            app->show_reveal_codes = 0;
-            app->fast_paint.valid = 0;
-            *ui->f.needs_redraw = 1;
-        }
+    Rect hdr = {0};
+    if (note_word_draw_dock_hdr(ui, &body, WCOD_HDR_H_DP, WCOD_HDR_H_MIN,
+                                WCOD_CLOSE_W_DP, WCOD_CLOSE_W_MIN,
+                                STR("Close Reveal Codes (Alt+F3)"), 0, &hdr)) {
+        app->show_reveal_codes = 0;
     }
 
     i32 f11 = ui_font_px(z, app->tw.font_ui_xs);

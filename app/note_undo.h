@@ -19,11 +19,63 @@ enum {
 };
 
 enum {
-    UNDO_CACHE_MAX_BYTES = 512 * 1024 * 1024,
-    UNDO_CACHE_MAX_AGE_S = 30 * 24 * 3600,
-    UNDO_MAX_ENTRIES     = 1000000,
-    UNDO_MAX_BLOB_BYTES  = 256 * 1024 * 1024,
+    UNDO_CACHE_MAX_BYTES   = 512 * 1024 * 1024,
+    UNDO_CACHE_MAX_AGE_S   = 30 * 24 * 3600,
+    UNDO_MAX_ENTRIES       = 1000000,
+    UNDO_MAX_BLOB_BYTES    = 256 * 1024 * 1024,
+    UNDO_VARINT_MASK       = 0x7Fu,
+    UNDO_VARINT_CONT       = 0x80u,
+    UNDO_VARINT_SHIFT      = 7,
+    UNDO_VARINT_LAST_SHIFT = 63,
+    UNDO_TAG_KIND_MASK     = 0x03u,
+    UNDO_TAG_SEL_BEFORE    = 1u << 2,
+    UNDO_TAG_SEL_AFTER     = 1u << 3,
+    UNDO_TAG_SAME_GROUP    = 1u << 4,
+    UNDO_TAG_HAS_DEL       = 1u << 5,
+    UNDO_TAG_HAS_INS       = 1u << 6,
+    UNDO_TAG_VALID_MASK    = 0x7Fu,
 };
+
+static inline b32 note_undo_rd_uvarint(const u8 *src, i64 len, i64 *pos, u64 *out) {
+    u64 v = 0u;
+    u32 shift = 0u;
+    i64 p = *pos;
+    while (p < len) {
+        u8 b = src[p++];
+        if (shift == (u32)UNDO_VARINT_LAST_SHIFT && b > 1u) return 0;
+        v |= ((u64)(b & (u8)UNDO_VARINT_MASK)) << shift;
+        if ((b & (u8)UNDO_VARINT_CONT) == 0u) {
+            *pos = p;
+            *out = v;
+            return 1;
+        }
+        shift += (u32)UNDO_VARINT_SHIFT;
+        if (shift > (u32)UNDO_VARINT_LAST_SHIFT) return 0;
+    }
+    return 0;
+}
+
+static inline b32 note_undo_rd_svarint(const u8 *src, i64 len, i64 *pos, i64 *out) {
+    u64 z = 0u;
+    if (!note_undo_rd_uvarint(src, len, pos, &z)) return 0;
+    *out = (z & 1u) ? (-(i64)(z >> 1) - 1) : (i64)(z >> 1);
+    return 1;
+}
+
+static inline void note_undo_ensure_parent_dir(const char *path) {
+    if (!path || !path[0]) return;
+    const char *s1 = cstr_find_last_char(path, '/');
+    const char *s2 = cstr_find_last_char(path, '\\');
+    const char *sep = (s2 && (!s1 || s2 > s1)) ? s2 : s1;
+    if (!sep || sep <= path) return;
+    ArenaTemp scratch = scratch_begin(0, 0);
+    isize dlen = (isize)(sep - path);
+    char *dir = arena_push_raw(scratch.arena, char, dlen + 1);
+    mem_copy(dir, path, (usize)dlen);
+    dir[dlen] = 0;
+    os_fs_mkdir_p(dir);
+    scratch_end(scratch);
+}
 
 NoteUndoLog *note_undo_create(void);
 void         note_undo_destroy(NoteUndoLog *u);

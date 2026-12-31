@@ -479,36 +479,23 @@ static b32 codec_doc_probe_meta(const char *path, Str head_bytes, NoteCodecMeta 
     (void)head_bytes;
     if (!path || !out_meta) return 0;
 
-    OS_FileMap fm = {0};
-    u8 *heap_buf = 0;
-    const u8 *data = 0;
-    isize len = 0;
-    if (os_fs_mmap_ro(path, &fm)) {
-        if (fm.size <= 0 || fm.size > (i64)DOC_MAX_IMPORT_BYTES) {
-            os_fs_munmap(&fm);
-            return 0;
-        }
-        data = fm.data;
-        len  = (isize)fm.size;
-    } else if (os_fs_read_file(path, DOC_PREVIEW_READ_CAP, &heap_buf, &len)) {
-        data = heap_buf;
-    } else {
+    NoteCodecFileView fv = {0};
+    if (!note_codec_read_bounded_preview_file(path, DOC_MAX_IMPORT_BYTES, DOC_PREVIEW_READ_CAP, &fv)) {
         return 0;
     }
 
     ArenaTemp scratch = scratch_begin(0, 0);
     Str md = STR_EMPTY;
     b32 capped = 0;
-    b32 ok = (data && len >= OLE2_HDR_SIZE)
-             ? doc_extract_markdown(scratch.arena, str_make(data, len),
+    b32 ok = (fv.bytes.len >= OLE2_HDR_SIZE)
+             ? doc_extract_markdown(scratch.arena, fv.bytes,
                                     DOC_PREVIEW_OUT_CAP, &md, &capped, 0, 0)
              : 0;
     if (ok) {
         note_codec_format_preview_from_str(STR("DOC"), md, out_meta, capped);
     }
     scratch_end(scratch);
-    if (fm.mapped || fm.data) os_fs_munmap(&fm);
-    if (heap_buf) os_mem_free(heap_buf);
+    note_codec_close_preview_file(&fv);
     return ok;
 }
 

@@ -162,6 +162,94 @@ static Rect note_pop_anchor_above(Rect btn, i32 pw, i32 ph, i32 win_w, i32 win_h
 }
 
 #include "app/note_pop_hdr.h"
+
+typedef struct {
+    i32            f11;
+    i32            f12;
+    i32            f13;
+    OS_FontMetrics fm11;
+    OS_FontMetrics fm12;
+} NotePopFonts;
+
+static NotePopFonts note_pop_fonts_calc(const NoteApp *app, f32 z) {
+    NotePopFonts f;
+    f.f11 = ui_font_px(z, app->tw.font_ui_xs);
+    f.f12 = ui_font_px(z, app->tw.font_ui_sm);
+    f.f13 = ui_font_px(z, app->tw.font_ui_md);
+    f.fm11 = os_font_metrics(OS_FONT_REGULAR, f.f11);
+    f.fm12 = os_font_metrics(OS_FONT_REGULAR, f.f12);
+    return f;
+}
+
+static b32 note_pop_clipped_hdr_begin(NoteUi *ui, UiFrame *puf, Rect pop_rect, f32 z,
+                                      Rect *out_hdr, Rect *out_client) {
+    canvas_push_clip(ui->f.c, rect_pad(pop_rect, 1));
+    *out_hdr = note_pop_hdr_begin(ui->f.c, ui->th, pop_rect, z, out_client);
+    if (note_pop_hdr_close(puf, ui->th, out_hdr)) {
+        note_app_close_popover(ui->app, 0);
+        *ui->f.needs_redraw = 1;
+        canvas_pop_clip(ui->f.c);
+        return 0;
+    }
+    return 1;
+}
+
+static b32 note_pop_centered_modal_begin(NoteUi *ui, Str surf_name, Str title, i32 pw, i32 ph,
+                                         i32 f12, i32 pad, UiFrame *out_puf, Rect *out_body) {
+    NoteApp *app = ui->app;
+    SwCanvas *c = ui->f.c;
+    const OS_Input *inp = ui->f.inp;
+    const ThemePalette *th = ui->th;
+    f32 z = ui->f.scale;
+
+    Rect bounds = rect_make(0, 0, c->w, c->h);
+    Rect pop_rect = rect_clamp_in(rect_make((c->w - pw) / 2, (c->h - ph) / 2, pw, ph),
+                                  bounds, POP_CLAMP_MARGIN);
+    b32 allow = !app->anchors.clicked_chrome_toggle;
+    if (allow && !ui_region_contains(pop_rect, inp->mouse_x, inp->mouse_y) &&
+        (inp->btn_pressed[OS_MBTN_LEFT] || inp->btn_pressed[OS_MBTN_RIGHT])) {
+        note_app_close_popover(app, 0);
+        app->focus = FOCUS_EDITOR;
+        *ui->f.needs_redraw = 1;
+        return 0;
+    }
+
+    *out_puf = ui->f;
+    out_puf->allow_input = allow;
+
+    UI_VERIFY_LAYER(c, UI_LAYER_POPOVER);
+    note_surface_begin(c, NOTE_WT_POPOVER, surf_name, bounds, UI_WF_NONE);
+    draw_rect_fill(c, bounds, rgba(0, 0, 0, POP_SCRIM_ALPHA));
+    draw_soft_shadow(c, pop_rect, POP_SHADOW_LAYERS, POP_SHADOW_ALPHA);
+    draw_rect_fill(c, pop_rect, th->bar_bg);
+    draw_rect_outline(c, pop_rect, th->bar_border, 1);
+
+    Rect client = {0};
+    Rect hdr_r = note_pop_hdr_begin(c, th, pop_rect, z, &client);
+    if (note_pop_hdr_close(out_puf, th, &hdr_r)) {
+        note_app_close_popover(app, 0);
+        app->focus = FOCUS_EDITOR;
+        *ui->f.needs_redraw = 1;
+        note_surface_end(c);
+        return 0;
+    }
+    note_pop_hdr_title(app, c, th, hdr_r, z, f12, title);
+    *out_body = rect_pad(client, pad);
+    return 1;
+}
+
+static i32 note_pop_two_btn_row(const UiFrame *puf, Rect *row, i32 f12, i32 gap, i32 bpad,
+                                Str pri_lbl, Str sec_lbl, b32 pri_en, b32 sec_en) {
+    i32 w_pri = os_text_width(OS_FONT_BOLD, f12, pri_lbl) + bpad * 2;
+    i32 w_sec = os_text_width(OS_FONT_REGULAR, f12, sec_lbl) + bpad * 2;
+    Rect r_pri = rect_cut_right(row, w_pri);
+    (void)rect_cut_right(row, gap);
+    Rect r_sec = rect_cut_right(row, w_sec);
+    if (ui_button(puf, r_pri, pri_lbl, f12, pri_en, pri_en, 1, 0).clicked) return 1;
+    if (ui_button(puf, r_sec, sec_lbl, f12, sec_en, 0, 0, 0).clicked) return -1;
+    return 0;
+}
+
 #include "app/note_gdocs.h"
 #include "app/note_history_pop.h"
 #include "app/note_recent_pop.h"

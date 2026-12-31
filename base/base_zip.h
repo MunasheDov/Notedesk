@@ -431,22 +431,7 @@ static inline u32 zip_def_hash3(const u8 *p) {
 }
 
 static inline isize zip_deflate_fixed(const u8 *src, isize src_len, u8 *dst, isize dst_cap) {
-    static const u16 kLenBase[INF_LEN_TABLE_COUNT] = {
-        3, 4, 5, 6, 7, 8, 9, 10, 11, 13, 15, 17, 19, 23, 27, 31,
-        35, 43, 51, 59, 67, 83, 99, 115, 131, 163, 195, 227, 258,
-    };
-    static const u8 kLenExtra[INF_LEN_TABLE_COUNT] = {
-        0, 0, 0, 0, 0, 0, 0, 0, 1, 1, 1, 1, 2, 2, 2, 2,
-        3, 3, 3, 3, 4, 4, 4, 4, 5, 5, 5, 5, 0,
-    };
-    static const u16 kDistBase[INF_DIST_VALID_MAX] = {
-        1, 2, 3, 4, 5, 7, 9, 13, 17, 25, 33, 49, 65, 97, 129, 193,
-        257, 385, 513, 769, 1025, 1537, 2049, 3073, 4097, 6145, 8193, 12289, 16385, 24577,
-    };
-    static const u8 kDistExtra[INF_DIST_VALID_MAX] = {
-        0, 0, 0, 0, 1, 1, 2, 2, 3, 3, 4, 4, 5, 5, 6, 6,
-        7, 7, 8, 8, 9, 9, 10, 10, 11, 11, 12, 12, 13, 13,
-    };
+    const InfDeflateTables *tbl = inf_deflate_tables();
 
     if (!src || !dst || src_len < ZIP_DEF_MIN_INPUT || dst_cap <= 0) return IDX_NONE;
     i32 *ht = (i32 *)os_mem_alloc((usize)ZIP_DEF_HASH_SIZE * sizeof(i32));
@@ -480,25 +465,25 @@ static inline isize zip_deflate_fixed(const u8 *src, isize src_len, u8 *dst, isi
 
         if (best_len >= ZIP_DEF_MIN_MATCH) {
             i32 lidx = 0;
-            while (lidx + 1 < INF_LEN_TABLE_COUNT && (isize)kLenBase[lidx + 1] <= best_len) lidx++;
+            while (lidx + 1 < INF_LEN_TABLE_COUNT && (isize)tbl->len_base[lidx + 1] <= best_len) lidx++;
             if (!zip_bw_put_litlen(&bw, (u32)(INF_LEN_SYM_BASE + lidx))) {
                 os_mem_free(ht);
                 return IDX_NONE;
             }
-            if (kLenExtra[lidx] > 0u &&
-                !zip_bw_put(&bw, (u32)(best_len - (isize)kLenBase[lidx]), (i32)kLenExtra[lidx])) {
+            if (tbl->len_extra[lidx] > 0u &&
+                !zip_bw_put(&bw, (u32)(best_len - (isize)tbl->len_base[lidx]), (i32)tbl->len_extra[lidx])) {
                 os_mem_free(ht);
                 return IDX_NONE;
             }
 
             i32 didx = 0;
-            while (didx + 1 < INF_DIST_VALID_MAX && (isize)kDistBase[didx + 1] <= best_dist) didx++;
+            while (didx + 1 < INF_DIST_VALID_MAX && (isize)tbl->dist_base[didx + 1] <= best_dist) didx++;
             if (!zip_bw_put(&bw, zip_bitrev((u32)didx, ZIP_DEF_DIST_BITS), ZIP_DEF_DIST_BITS)) {
                 os_mem_free(ht);
                 return IDX_NONE;
             }
-            if (kDistExtra[didx] > 0u &&
-                !zip_bw_put(&bw, (u32)(best_dist - (isize)kDistBase[didx]), (i32)kDistExtra[didx])) {
+            if (tbl->dist_extra[didx] > 0u &&
+                !zip_bw_put(&bw, (u32)(best_dist - (isize)tbl->dist_base[didx]), (i32)tbl->dist_extra[didx])) {
                 os_mem_free(ht);
                 return IDX_NONE;
             }

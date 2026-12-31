@@ -408,22 +408,39 @@ static i32 note_help_count_cat(const char *cat_a, const char *cat_b, const char 
     return n;
 }
 
+typedef struct {
+    i32 pad;
+    i32 gap;
+    i32 col_gap;
+    i32 sec_h;
+    i32 row_h;
+    i32 tip_h;
+    i32 sec_gap;
+} NoteHelpLayout;
+
+static NoteHelpLayout note_help_layout(f32 z) {
+    NoteHelpLayout l;
+    l.pad = ui_sc(z, HELPPOP_PAD_DP, HELPPOP_PAD_MIN);
+    l.gap = ui_sc(z, HELPPOP_GAP_DP, HELPPOP_GAP_MIN);
+    l.col_gap = ui_sc(z, HELPPOP_COL_GAP_DP, HELPPOP_COL_GAP_MIN);
+    l.sec_h = ui_sc(z, HELPPOP_SEC_H_DP, HELPPOP_SEC_H_MIN);
+    l.row_h = ui_sc(z, HELPPOP_ROW_H_DP, HELPPOP_ROW_H_MIN);
+    l.tip_h = ui_sc(z, HELPPOP_TIP_H_DP, HELPPOP_TIP_H_MIN);
+    l.sec_gap = ui_sc(z, HELPPOP_SEC_GAP_DP, HELPPOP_SEC_GAP_MIN);
+    return l;
+}
+
 static Rect note_help_calc_rect(i32 win_w, i32 win_h, f32 z) {
-    i32 pad = ui_sc(z, HELPPOP_PAD_DP, HELPPOP_PAD_MIN);
+    NoteHelpLayout l = note_help_layout(z);
     i32 hdr_h = note_pop_hdr_height(z);
-    i32 gap = ui_sc(z, HELPPOP_GAP_DP, HELPPOP_GAP_MIN);
-    i32 sec_h = ui_sc(z, HELPPOP_SEC_H_DP, HELPPOP_SEC_H_MIN);
-    i32 row_h = ui_sc(z, HELPPOP_ROW_H_DP, HELPPOP_ROW_H_MIN);
-    i32 tip_h = ui_sc(z, HELPPOP_TIP_H_DP, HELPPOP_TIP_H_MIN);
-    i32 sec_gap = ui_sc(z, HELPPOP_SEC_GAP_DP, HELPPOP_SEC_GAP_MIN);
     i32 left_rows = note_help_count_cat("File", 0, 0) + note_help_count_cat("Edit", 0, 0);
     i32 right_rows = note_help_count_cat("Search", 0, 0) +
                      note_help_count_cat("View", "Markdown", "Help");
     i32 col_rows = i32_max(1, i32_max(left_rows, right_rows));
-    i32 tips_h = gap + 1 + gap + sec_h + tip_h * HELPPOP_TIP_COUNT;
+    i32 tips_h = l.gap + 1 + l.gap + l.sec_h + l.tip_h * HELPPOP_TIP_COUNT;
     i32 avail_w = win_w - POP_EDGE_PAD;
     i32 pw = note_pop_fit_dim(z, HELPPOP_W_DP, HELPPOP_MIN_W, avail_w);
-    i32 want_h = 2 + hdr_h + 1 + pad * 2 + sec_h * 2 + row_h * col_rows + sec_gap + tips_h;
+    i32 want_h = 2 + hdr_h + 1 + l.pad * 2 + l.sec_h * 2 + l.row_h * col_rows + l.sec_gap + tips_h;
     i32 ph = i32_min(want_h, i32_max(HELPPOP_MIN_H, win_h - POP_EDGE_PAD));
     return rect_clamp_in(rect_make((win_w - pw) / 2, (win_h - ph) / 2, pw, ph),
                          rect_make(0, 0, win_w, win_h), POP_CLAMP_MARGIN);
@@ -467,83 +484,68 @@ static void note_draw_help_popover(NoteUi *ui, UiFrame *puf, Rect pop_rect) {
     const ThemePalette *th = ui->th;
     f32 z = ui->f.scale;
 
-    i32 f11 = ui_font_px(z, app->tw.font_ui_xs);
-    i32 f12 = ui_font_px(z, app->tw.font_ui_sm);
-    i32 f13 = ui_font_px(z, app->tw.font_ui_md);
-    OS_FontMetrics fm11 = os_font_metrics(OS_FONT_REGULAR, f11);
-    OS_FontMetrics fm12 = os_font_metrics(OS_FONT_BOLD, f12);
-    i32 pad = ui_sc(z, HELPPOP_PAD_DP, HELPPOP_PAD_MIN);
-    i32 gap = ui_sc(z, HELPPOP_GAP_DP, HELPPOP_GAP_MIN);
-    i32 col_gap = ui_sc(z, HELPPOP_COL_GAP_DP, HELPPOP_COL_GAP_MIN);
-    i32 sec_h = ui_sc(z, HELPPOP_SEC_H_DP, HELPPOP_SEC_H_MIN);
-    i32 row_h = ui_sc(z, HELPPOP_ROW_H_DP, HELPPOP_ROW_H_MIN);
-    i32 tip_h = ui_sc(z, HELPPOP_TIP_H_DP, HELPPOP_TIP_H_MIN);
-    i32 sec_gap = ui_sc(z, HELPPOP_SEC_GAP_DP, HELPPOP_SEC_GAP_MIN);
+    NotePopFonts pf = note_pop_fonts_calc(app, z);
+    OS_FontMetrics fm12_b = os_font_metrics(OS_FONT_BOLD, pf.f12);
+    NoteHelpLayout l = note_help_layout(z);
 
-    canvas_push_clip(c, rect_pad(pop_rect, 1));
     Rect client = {0};
-    Rect hdr_r = note_pop_hdr_begin(c, th, pop_rect, z, &client);
-    if (note_pop_hdr_close(puf, th, &hdr_r)) {
-        note_app_close_popover(app, 0);
-        *ui->f.needs_redraw = 1;
-        canvas_pop_clip(c);
-        return;
-    }
-    if (note_pop_hdr_btn(puf, th, &hdr_r, STR("Changelog"), f11, 1, HELPPOP_TITLE_MIN_W)) {
+    Rect hdr_r = {0};
+    if (!note_pop_clipped_hdr_begin(ui, puf, pop_rect, z, &hdr_r, &client)) return;
+    if (note_pop_hdr_btn(puf, th, &hdr_r, STR("Changelog"), pf.f11, 1, HELPPOP_TITLE_MIN_W)) {
         note_app_toggle_popover(app, POP_CHANGELOG);
         *ui->f.needs_redraw = 1;
         canvas_pop_clip(c);
         return;
     }
-    if (note_pop_hdr_btn(puf, th, &hdr_r, STR("Keybindings"), f11, 1, HELPPOP_TITLE_MIN_W)) {
+    if (note_pop_hdr_btn(puf, th, &hdr_r, STR("Keybindings"), pf.f11, 1, HELPPOP_TITLE_MIN_W)) {
         note_app_toggle_popover(app, POP_KEYBINDS);
         *ui->f.needs_redraw = 1;
         canvas_pop_clip(c);
         return;
     }
     Str raw_title = str_fmt(&app->frame, "NoteDesk v%s \xE2\x80\x94 Help Card", NOTE_VERSION_STR);
-    note_pop_hdr_title(app, c, th, hdr_r, z, f13, raw_title);
-    Rect body = rect_pad(client, pad);
+    note_pop_hdr_title(app, c, th, hdr_r, z, pf.f13, raw_title);
+    Rect body = rect_pad(client, l.pad);
 
-    i32 tips_inner_h = sec_h + tip_h * HELPPOP_TIP_COUNT;
-    if (body.h > tips_inner_h + gap * 2 + 1 + sec_h * 2) {
+    i32 tips_inner_h = l.sec_h + l.tip_h * HELPPOP_TIP_COUNT;
+    if (body.h > tips_inner_h + l.gap * 2 + 1 + l.sec_h * 2) {
         Rect tips_r = rect_cut_bottom(&body, tips_inner_h);
-        (void)rect_cut_bottom(&body, gap);
+        (void)rect_cut_bottom(&body, l.gap);
         draw_rect_fill(c, rect_cut_bottom(&body, 1), th->bar_border);
-        (void)rect_cut_bottom(&body, gap);
+        (void)rect_cut_bottom(&body, l.gap);
 
-        Rect thdr = rect_cut_top(&tips_r, sec_h);
-        draw_text(c, OS_FONT_BOLD, f12, thdr.x, thdr.y + (thdr.h - fm12.line_height) / 2,
+        Rect thdr = rect_cut_top(&tips_r, l.sec_h);
+        draw_text(c, OS_FONT_BOLD, pf.f12, thdr.x, thdr.y + (thdr.h - fm12_b.line_height) / 2,
                   STR("Quick Tips"), th->text);
         for (i32 ti = 0; ti < HELPPOP_TIP_COUNT; ++ti) {
-            Rect tr = rect_cut_top(&tips_r, tip_h);
+            Rect tr = rect_cut_top(&tips_r, l.tip_h);
             if (tr.h <= 0) break;
-            Str tip_s = note_pop_ellipsize(&app->frame, OS_FONT_REGULAR, f11,
+            Str tip_s = note_pop_ellipsize(&app->frame, OS_FONT_REGULAR, pf.f11,
                                            note_help_tip_line(app, ti), i32_max(1, tr.w));
-            draw_text(c, OS_FONT_REGULAR, f11, tr.x, tr.y + (tr.h - fm11.line_height) / 2,
+            draw_text(c, OS_FONT_REGULAR, pf.f11, tr.x, tr.y + (tr.h - pf.fm11.line_height) / 2,
                       tip_s, th->muted_text);
         }
     }
 
-    i32 col_w = i32_max(POP_ROW_MIN_SZ, (body.w - col_gap) / 2);
+    i32 col_w = i32_max(POP_ROW_MIN_SZ, (body.w - l.col_gap) / 2);
     Rect left_col = rect_cut_left(&body, col_w);
-    (void)rect_cut_left(&body, col_gap);
+    (void)rect_cut_left(&body, l.col_gap);
     Rect right_col = body;
 
     canvas_push_clip(c, left_col);
     note_draw_help_section(ui, &left_col, STR("File"), "File", 0, 0,
-                           f12, f11, sec_h, row_h, gap);
-    (void)rect_cut_top(&left_col, sec_gap);
+                           pf.f12, pf.f11, l.sec_h, l.row_h, l.gap);
+    (void)rect_cut_top(&left_col, l.sec_gap);
     note_draw_help_section(ui, &left_col, STR("Edit"), "Edit", 0, 0,
-                           f12, f11, sec_h, row_h, gap);
+                           pf.f12, pf.f11, l.sec_h, l.row_h, l.gap);
     canvas_pop_clip(c);
 
     canvas_push_clip(c, right_col);
     note_draw_help_section(ui, &right_col, STR("Search"), "Search", 0, 0,
-                           f12, f11, sec_h, row_h, gap);
-    (void)rect_cut_top(&right_col, sec_gap);
+                           pf.f12, pf.f11, l.sec_h, l.row_h, l.gap);
+    (void)rect_cut_top(&right_col, l.sec_gap);
     note_draw_help_section(ui, &right_col, STR("View, Markdown & Help"),
-                           "View", "Markdown", "Help", f12, f11, sec_h, row_h, gap);
+                           "View", "Markdown", "Help", pf.f12, pf.f11, l.sec_h, l.row_h, l.gap);
     canvas_pop_clip(c);
 
     canvas_pop_clip(c);
@@ -585,31 +587,23 @@ static void note_draw_changelog_popover(NoteUi *ui, UiFrame *puf, Rect pop_rect)
     const ThemePalette *th = ui->th;
     f32 z = ui->f.scale;
 
-    i32 f11 = ui_font_px(z, app->tw.font_ui_xs);
-    i32 f12 = ui_font_px(z, app->tw.font_ui_sm);
-    i32 f13 = ui_font_px(z, app->tw.font_ui_md);
+    NotePopFonts pf = note_pop_fonts_calc(app, z);
     i32 pad = ui_sc(z, HELPPOP_PAD_DP, HELPPOP_PAD_MIN);
 
-    canvas_push_clip(c, rect_pad(pop_rect, 1));
     Rect client = {0};
-    Rect hdr_r = note_pop_hdr_begin(c, th, pop_rect, z, &client);
-    if (note_pop_hdr_close(puf, th, &hdr_r)) {
-        note_app_close_popover(app, 0);
-        *ui->f.needs_redraw = 1;
-        canvas_pop_clip(c);
-        return;
-    }
-    if (note_pop_hdr_btn(puf, th, &hdr_r, STR("Check for Updates"), f11, 1, HELPPOP_TITLE_MIN_W)) {
+    Rect hdr_r = {0};
+    if (!note_pop_clipped_hdr_begin(ui, puf, pop_rect, z, &hdr_r, &client)) return;
+    if (note_pop_hdr_btn(puf, th, &hdr_r, STR("Check for Updates"), pf.f11, 1, HELPPOP_TITLE_MIN_W)) {
         note_app_toggle_popover(app, POP_UPDATER);
         *ui->f.needs_redraw = 1;
         canvas_pop_clip(c);
         return;
     }
     Str raw_title = str_fmt(&app->frame, "NoteDesk Changelog \xE2\x80\x94 v%s", NOTE_VERSION_STR);
-    note_pop_hdr_title(app, c, th, hdr_r, z, f13, raw_title);
+    note_pop_hdr_title(app, c, th, hdr_r, z, pf.f13, raw_title);
 
     note_draw_changelog_box(ui, puf, rect_pad(client, pad), note_changelog_source(app),
-                            STR_EMPTY, &app->changelog_scroll, f12, f11, z);
+                            STR_EMPTY, &app->changelog_scroll, pf.f12, pf.f11, z);
     canvas_pop_clip(c);
 }
 

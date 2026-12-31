@@ -7,7 +7,7 @@
  * Zero libc/POSIX headers, Win64 -Wstack-usage=4096 safe, zero verify-ui violations.
  */
 
-#include "app/note_ui.h"
+#include "app/note_word_shared.h"
 
 enum {
     WOUT_MAX_ITEMS     = 512,
@@ -329,27 +329,11 @@ void note_word_draw_outline(NoteUi *ui, Rect side_r) {
     draw_rect_fill(c, rect_get_right(side_r, 1), th->bar_border);
 
     Rect body = rect_make(side_r.x, side_r.y, i32_max(1, side_r.w - 1), side_r.h);
-    i32 hdr_h = ui_sc(z, WOUT_HDR_H_DP, WOUT_HDR_H_MIN);
-    Rect hdr = rect_cut_top(&body, hdr_h);
-    draw_rect_fill(c, hdr, th->tab_bg);
-    draw_rect_fill(c, rect_cut_top(&body, 1), th->bar_border);
-
-    /* Flush close button in header */
-    i32 cw = i32_max(hdr.h, ui_sc(z, WOUT_CLOSE_W_DP, WOUT_CLOSE_W_MIN));
-    if (hdr.w >= cw) {
-        Rect close_r = rect_cut_right(&hdr, cw);
-        UiBtnResult cr = ui_icon_button(&ui->f, close_r, DRAW_ICON_CLOSE, 1, 0, 0, 1);
-        if (!cr.hovered) draw_rect_fill(c, rect_make(close_r.x, close_r.y, 1, close_r.h), th->bar_border);
-        if (cr.hovered) {
-            note_set_hover_tooltip(app, STR("Close Document Map (Ctrl+Shift+O)"),
-                                   close_r.x + close_r.w / 2, close_r.y + close_r.h, 1, ui->now_sec);
-            app->anchors.hit_tooltip = 1;
-        }
-        if (cr.clicked) {
-            app->show_outline = 0;
-            app->fast_paint.valid = 0;
-            *ui->f.needs_redraw = 1;
-        }
+    Rect hdr = {0};
+    if (note_word_draw_dock_hdr(ui, &body, WOUT_HDR_H_DP, WOUT_HDR_H_MIN,
+                                WOUT_CLOSE_W_DP, WOUT_CLOSE_W_MIN,
+                                STR("Close Document Map (Ctrl+Shift+O)"), 1, &hdr)) {
+        app->show_outline = 0;
     }
 
     i32 f11 = ui_font_px(z, app->tw.font_ui_xs);

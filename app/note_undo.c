@@ -29,17 +29,6 @@ enum {
     UNDO_DISK_V2_HDR_SIZE   = 64,          /* 4*u32 + 2*u64 + 2*u32 + 3*u64 */
     UNDO_DISK_ENTRY_SIZE    = 88,
     UNDO_FLAG_LZ_COMPRESSED = 1u << 0,
-    UNDO_VARINT_MASK        = 0x7Fu,
-    UNDO_VARINT_CONT        = 0x80u,
-    UNDO_VARINT_SHIFT       = 7,
-    UNDO_VARINT_LAST_SHIFT  = 63,
-    UNDO_TAG_KIND_MASK      = 0x03u,
-    UNDO_TAG_SEL_BEFORE     = 1u << 2,
-    UNDO_TAG_SEL_AFTER      = 1u << 3,
-    UNDO_TAG_SAME_GROUP     = 1u << 4,
-    UNDO_TAG_HAS_DEL        = 1u << 5,
-    UNDO_TAG_HAS_INS        = 1u << 6,
-    UNDO_TAG_VALID_MASK     = 0x7Fu,
 };
 
 static const f64 UNDO_MAX_TIME_SEC = 1e15;
@@ -95,7 +84,6 @@ static u64 undo_rd_le(const u8 *src, i64 *pos, i32 nbytes) {
     return v;
 }
 static u64 undo_zigzag_enc(i64 v) { return (v >= 0) ? ((u64)v << 1) : ((((u64)(-(v + 1))) << 1) | 1u); }
-static i64 undo_zigzag_dec(u64 z) { return (z & 1u) ? (-(i64)(z >> 1) - 1) : (i64)(z >> 1); }
 static b32 undo_add_i64(i64 a, i64 b, i64 *out) {
     if ((b > 0 && a > I64_MAX - b) || (b < 0 && a < I64_MIN - b)) return 0;
     *out = a + b;
@@ -114,32 +102,6 @@ static void undo_wr_uvarint(u8 *dst, i64 *pos, u64 v) {
 }
 
 static void undo_wr_svarint(u8 *dst, i64 *pos, i64 v) { undo_wr_uvarint(dst, pos, undo_zigzag_enc(v)); }
-
-static b32 undo_rd_uvarint(const u8 *src, i64 len, i64 *pos, u64 *out) {
-    u64 v = 0u;
-    u32 shift = 0u;
-    i64 p = *pos;
-    while (p < len) {
-        u8 b = src[p++];
-        if (shift == (u32)UNDO_VARINT_LAST_SHIFT && b > 1u) return 0;
-        v |= ((u64)(b & (u8)UNDO_VARINT_MASK)) << shift;
-        if ((b & (u8)UNDO_VARINT_CONT) == 0u) {
-            *pos = p;
-            *out = v;
-            return 1;
-        }
-        shift += (u32)UNDO_VARINT_SHIFT;
-        if (shift > (u32)UNDO_VARINT_LAST_SHIFT) return 0;
-    }
-    return 0;
-}
-
-static b32 undo_rd_svarint(const u8 *src, i64 len, i64 *pos, i64 *out) {
-    u64 z = 0u;
-    if (!undo_rd_uvarint(src, len, pos, &z)) return 0;
-    *out = undo_zigzag_dec(z);
-    return 1;
-}
 
 /* ---- Internal Buffer, Compaction & Coalescing ---- */
 
@@ -500,20 +462,6 @@ static isize undo_trim_dir_len(const char *dir) {
     return len;
 }
 
-static void undo_ensure_parent_dir(const char *path) {
-    const char *sl1 = cstr_find_last_char(path, '/');
-    const char *sl2 = cstr_find_last_char(path, '\\');
-    const char *sep = (sl2 && (!sl1 || sl2 > sl1)) ? sl2 : sl1;
-    if (!sep || sep <= path) return;
-    ArenaTemp scratch = scratch_begin(0, 0);
-    isize dlen = (isize)(sep - path);
-    char *dir = arena_push_raw(scratch.arena, char, dlen + 1);
-    mem_copy(dir, path, (usize)dlen);
-    dir[dlen] = 0;
-    os_fs_mkdir_p(dir);
-    scratch_end(scratch);
-}
-
 static b32 undo_span_valid(i64 off, i64 len, i64 blob_len) { return len >= 0 && off >= 0 && len <= blob_len && off <= blob_len - len; }
 static b32 undo_unpack_entry_v1(const u8 *buf, i64 *pos, i64 blob_len, NoteUndoEntry *out) {
     NoteUndoEntry e = {0};
@@ -590,7 +538,7 @@ static b32 undo_rd_v2_span(const u8 *src, i64 len, i64 *pos, i64 blob_len,
                            i64 *io_prev_end, i64 *out_off, i64 *out_len) {
     i64 d_off = 0;
     u64 ulen = 0u;
-    if (!undo_rd_svarint(src, len, pos, &d_off) || !undo_rd_uvarint(src, len, pos, &ulen) ||
+    if (!note_undo_rd_svarint(src, len, pos, &d_off) || !note_undo_rd_uvarint(src, len, pos, &ulen) ||
         ulen == 0u || ulen > (u64)blob_len || !undo_add_i64(*io_prev_end, d_off, out_off)) return 0;
     *out_len = (i64)ulen;
     if (!undo_span_valid(*out_off, *out_len, blob_len)) return 0;
@@ -601,14 +549,14 @@ static b32 undo_rd_v2_span(const u8 *src, i64 len, i64 *pos, i64 blob_len,
 static b32 undo_rd_v2_cursor(const u8 *src, i64 len, i64 *pos, i64 base_off,
                              b32 has_sel, i64 *out_cur, i64 *out_anc) {
     i64 d_cur = 0;
-    if (!undo_rd_svarint(src, len, pos, &d_cur) ||
+    if (!note_undo_rd_svarint(src, len, pos, &d_cur) ||
         !undo_add_i64(base_off, d_cur, out_cur) || *out_cur < 0) return 0;
     if (!has_sel) {
         *out_anc = *out_cur;
         return 1;
     }
     i64 d_anc = 0;
-    return undo_rd_svarint(src, len, pos, &d_anc) &&
+    return note_undo_rd_svarint(src, len, pos, &d_anc) &&
            undo_add_i64(*out_cur, d_anc, out_anc) && *out_anc >= 0;
 }
 
@@ -638,14 +586,14 @@ static b32 undo_unpack_v2_entries(const u8 *src, i64 entries_len, i32 count, i64
         } else {
             i64 d_gid = 0;
             i64 gid64 = 0;
-            if (!undo_rd_svarint(src, entries_len, &pos, &d_gid) ||
+            if (!note_undo_rd_svarint(src, entries_len, &pos, &d_gid) ||
                 !undo_add_i64((i64)prev_gid, d_gid, &gid64) ||
                 gid64 <= 0 || (u64)gid64 > UNDO_U32_MAX_U64) return 0;
             e.group_id = (u32)gid64;
         }
 
         i64 d_off = 0;
-        if (!undo_rd_svarint(src, entries_len, &pos, &d_off) ||
+        if (!note_undo_rd_svarint(src, entries_len, &pos, &d_off) ||
             !undo_add_i64(prev_off, d_off, &e.offset) || e.offset < 0) return 0;
         if ((tag & (u8)UNDO_TAG_HAS_DEL) &&
             !undo_rd_v2_span(src, entries_len, &pos, blob_len, &prev_blob_end, &e.del_off, &e.del_len)) return 0;
@@ -656,7 +604,7 @@ static b32 undo_unpack_v2_entries(const u8 *src, i64 entries_len, i32 count, i64
 
         i64 d_tms = 0;
         i64 time_ms = 0;
-        if (!undo_rd_svarint(src, entries_len, &pos, &d_tms) ||
+        if (!note_undo_rd_svarint(src, entries_len, &pos, &d_tms) ||
             !undo_add_i64(prev_time_ms, d_tms, &time_ms) ||
             time_ms < 0 || time_ms > UNDO_MAX_TIME_MS) return 0;
         e.time_sec = (f64)time_ms / UNDO_MS_PER_SEC;
@@ -734,7 +682,7 @@ b32 note_undo_write_snapshot(NoteUndoSnapshot *snap, const char *cache_path) {
         return 0;
     }
     i64 raw_len = snap->raw_len;
-    undo_ensure_parent_dir(cache_path);
+    note_undo_ensure_parent_dir(cache_path);
     u64 payload_hash = hash64_bytes(snap->raw_buf, (isize)raw_len);
     u8 *out_buf = (u8 *)os_mem_alloc((usize)((i64)UNDO_DISK_V2_HDR_SIZE + raw_len));
     if (!out_buf) {

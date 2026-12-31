@@ -290,23 +290,37 @@ static inline b32 inf_build_dynamic(InfBits *b, InfState *st) {
     return inf_huff_build(&st->dist, st->lens + hlit, hdist, 1);
 }
 
+typedef struct {
+    u16 len_base[INF_LEN_TABLE_COUNT];
+    u8  len_extra[INF_LEN_TABLE_COUNT];
+    u16 dist_base[INF_DIST_VALID_MAX];
+    u8  dist_extra[INF_DIST_VALID_MAX];
+} InfDeflateTables;
+
+static inline const InfDeflateTables *inf_deflate_tables(void) {
+    static const InfDeflateTables kTbl = {
+        {
+            3, 4, 5, 6, 7, 8, 9, 10, 11, 13, 15, 17, 19, 23, 27, 31,
+            35, 43, 51, 59, 67, 83, 99, 115, 131, 163, 195, 227, 258,
+        },
+        {
+            0, 0, 0, 0, 0, 0, 0, 0, 1, 1, 1, 1, 2, 2, 2, 2,
+            3, 3, 3, 3, 4, 4, 4, 4, 5, 5, 5, 5, 0,
+        },
+        {
+            1, 2, 3, 4, 5, 7, 9, 13, 17, 25, 33, 49, 65, 97, 129, 193,
+            257, 385, 513, 769, 1025, 1537, 2049, 3073, 4097, 6145, 8193, 12289, 16385, 24577,
+        },
+        {
+            0, 0, 0, 0, 1, 1, 2, 2, 3, 3, 4, 4, 5, 5, 6, 6,
+            7, 7, 8, 8, 9, 9, 10, 10, 11, 11, 12, 12, 13, 13,
+        },
+    };
+    return &kTbl;
+}
+
 static inline b32 inf_decode_block(InfBits *b, const InfState *st, u8 *dst, isize dst_cap, isize *out_pos) {
-    static const u16 kLenBase[INF_LEN_TABLE_COUNT] = {
-        3, 4, 5, 6, 7, 8, 9, 10, 11, 13, 15, 17, 19, 23, 27, 31,
-        35, 43, 51, 59, 67, 83, 99, 115, 131, 163, 195, 227, 258,
-    };
-    static const u8 kLenExtra[INF_LEN_TABLE_COUNT] = {
-        0, 0, 0, 0, 0, 0, 0, 0, 1, 1, 1, 1, 2, 2, 2, 2,
-        3, 3, 3, 3, 4, 4, 4, 4, 5, 5, 5, 5, 0,
-    };
-    static const u16 kDistBase[INF_DIST_VALID_MAX] = {
-        1, 2, 3, 4, 5, 7, 9, 13, 17, 25, 33, 49, 65, 97, 129, 193,
-        257, 385, 513, 769, 1025, 1537, 2049, 3073, 4097, 6145, 8193, 12289, 16385, 24577,
-    };
-    static const u8 kDistExtra[INF_DIST_VALID_MAX] = {
-        0, 0, 0, 0, 1, 1, 2, 2, 3, 3, 4, 4, 5, 5, 6, 6,
-        7, 7, 8, 8, 9, 9, 10, 10, 11, 11, 12, 12, 13, 13,
-    };
+    const InfDeflateTables *tbl = inf_deflate_tables();
 
     isize pos = *out_pos;
     for (;;) {
@@ -322,15 +336,15 @@ static inline b32 inf_decode_block(InfBits *b, const InfState *st, u8 *dst, isiz
             if (sym > (u32)INF_LEN_SYM_MAX) return 0;
             u32 lidx = sym - (u32)INF_LEN_SYM_BASE;
             u32 lextra = 0u;
-            if (!inf_read_bits(b, (i32)kLenExtra[lidx], &lextra)) return 0;
-            u32 mlen = (u32)kLenBase[lidx] + lextra;
+            if (!inf_read_bits(b, (i32)tbl->len_extra[lidx], &lextra)) return 0;
+            u32 mlen = (u32)tbl->len_base[lidx] + lextra;
 
             u32 dsym = 0u;
             if (!inf_huff_decode(b, &st->dist, &dsym)) return 0;
             if (dsym >= (u32)INF_DIST_VALID_MAX) return 0;
             u32 dextra = 0u;
-            if (!inf_read_bits(b, (i32)kDistExtra[dsym], &dextra)) return 0;
-            u32 dist = (u32)kDistBase[dsym] + dextra;
+            if (!inf_read_bits(b, (i32)tbl->dist_extra[dsym], &dextra)) return 0;
+            u32 dist = (u32)tbl->dist_base[dsym] + dextra;
 
             if (dist == 0u || (isize)dist > pos || (isize)mlen > dst_cap - pos) return 0;
             for (u32 i = 0u; i < mlen; ++i) {

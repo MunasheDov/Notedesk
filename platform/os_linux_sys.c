@@ -49,6 +49,8 @@ enum {
     LINUX_CLOSE_FD_MAX        = 8192,
     LINUX_TMP_SUFFIX_RESERVE  = 64,
     LINUX_SELF_REPLACE_MAX_MB = 64,
+    LINUX_SCHEME_MAX_LEN      = 16,
+    LINUX_SCHEME_SL_LEN       = 3,
 };
 
 static const f64 LINUX_INV_NS_PER_SEC   = 1e-9;
@@ -467,56 +469,67 @@ static b32 run_url_helper_sync(const char *prog, const char *arg1, const char *a
     return WIFEXITED(st) && WEXITSTATUS(st) == 0;
 }
 
+static b32 linux_url_is_safe(const char *url) {
+    if (!url || !url[0] || url[0] == '-') return 0;
+    Str s = str_from_cstr(url);
+    if (s.len > STR_URL_MAX_LEN || !ascii_is_alpha(s.data[0])) return 0;
+    isize col = 0;
+    while (col < s.len && (ascii_is_alnum(s.data[col]) || s.data[col] == '+' || s.data[col] == '-' || s.data[col] == '.')) col++;
+    if (col < 2 || col > LINUX_SCHEME_MAX_LEN || col + 1 >= s.len || s.data[col] != ':') return 0;
+    for (isize i = 0; i < s.len; ++i) {
+        if (s.data[i] <= (u8)ASCII_SPACE || s.data[i] == (u8)ASCII_DEL) return 0;
+    }
+    Str sch = str_slice(s, 0, col);
+    if (str_eq_nocase(sch, STR("javascript")) || str_eq_nocase(sch, STR("vbscript")) ||
+        str_eq_nocase(sch, STR("data")) || str_eq_nocase(sch, STR("blob"))) return 0;
+    if (col + LINUX_SCHEME_SL_LEN < s.len && s.data[col + 1] == '/' && s.data[col + 2] == '/') return 1;
+    return str_eq_nocase(sch, STR("mailto")) || str_eq_nocase(sch, STR("tel")) || str_eq_nocase(sch, STR("magnet")) ||
+           str_eq_nocase(sch, STR("sms")) || str_eq_nocase(sch, STR("geo")) ||
+           str_eq_nocase(sch, STR("sip")) || str_eq_nocase(sch, STR("sips"));
+}
+
+static b32 linux_path_is_safe(const char *path) {
+    if (!path || !path[0]) return 0;
+    for (const u8 *p = (const u8 *)path; *p; ++p) {
+        if (*p < (u8)ASCII_SPACE || *p == (u8)ASCII_DEL) return 0;
+    }
+    return 1;
+}
+
 void os_open_url(const char *url) {
-    if (!str_url_is_http(url)) {
-        return;
-    }
+    if (!linux_url_is_safe(url)) return;
+    b32 is_http = str_url_is_http(url);
     pid_t pid = fork();
-    if (pid < 0) {
-        return;
-    }
+    if (pid < 0) return;
     if (pid == 0) {
         pid_t gc = fork();
-        if (gc != 0) {
-            _exit(0);
-        }
+        if (gc != 0) _exit(0);
         setsid();
         int dn = open("/dev/null", O_RDWR | O_CLOEXEC);
         if (dn >= 0) {
             dup2(dn, STDIN_FILENO);
             dup2(dn, STDOUT_FILENO);
             dup2(dn, STDERR_FILENO);
-            if (dn > STDERR_FILENO) {
-                close(dn);
-            }
+            if (dn > STDERR_FILENO) close(dn);
         }
         linux_close_extra_fds();
-        const char *env_browser = getenv("BROWSER");
-        if (env_browser && env_browser[0]) {
-            execlp(env_browser, env_browser, "--", url, (char *)0);
+        if (is_http) {
+            const char *env_browser = getenv("BROWSER");
+            if (env_browser && env_browser[0]) execlp(env_browser, env_browser, "--", url, (char *)0);
         }
-        if (run_url_helper_sync("gio", "open", "--", url)) {
-            _exit(0);
-        }
-        if (run_url_helper_sync("xdg-open", url, 0, 0)) {
-            _exit(0);
-        }
-        static const char *const fallbacks[] = {
-            "firefox",
-            "chromium",
-            "google-chrome",
-            "brave-browser",
-            "librewolf",
-            "vivaldi",
-        };
-        for (isize i = 0; i < countof(fallbacks); ++i) {
-            execlp(fallbacks[i], fallbacks[i], "--", url, (char *)0);
+        if (run_url_helper_sync("gio", "open", "--", url)) _exit(0);
+        if (run_url_helper_sync("xdg-open", "--", url, 0)) _exit(0);
+        if (run_url_helper_sync("xdg-open", url, 0, 0)) _exit(0);
+        if (is_http) {
+            static const char *const fallbacks[] = {
+                "firefox", "chromium", "google-chrome", "brave-browser", "librewolf", "vivaldi",
+            };
+            for (isize i = 0; i < countof(fallbacks); ++i) execlp(fallbacks[i], fallbacks[i], "--", url, (char *)0);
         }
         _exit(LINUX_EXIT_EXEC_FAIL);
     }
     int st = 0;
-    while (waitpid(pid, &st, 0) < 0 && errno == EINTR) {
-    }
+    while (waitpid(pid, &st, 0) < 0 && errno == EINTR) {}
 }
 
 static void linux_spawn_open_path(const char *path) {
@@ -535,23 +548,23 @@ static void linux_spawn_open_path(const char *path) {
         }
         linux_close_extra_fds();
         if (run_url_helper_sync("gio", "open", "--", path)) _exit(0);
-        if (run_url_helper_sync("xdg-open", path, 0, 0)) _exit(0);
+        if (run_url_helper_sync("xdg-open", "--", path, 0)) _exit(0);
+        if (path[0] != '-' && run_url_helper_sync("xdg-open", path, 0, 0)) _exit(0);
         _exit(LINUX_EXIT_EXEC_FAIL);
     }
     int st = 0;
-    while (waitpid(pid, &st, 0) < 0 && errno == EINTR) {
-    }
+    while (waitpid(pid, &st, 0) < 0 && errno == EINTR) {}
 }
 
 void os_open_folder(const char *dir_path) {
-    if (!dir_path || !dir_path[0]) return;
+    if (!linux_path_is_safe(dir_path)) return;
     struct stat sb;
     if (stat(dir_path, &sb) != 0 || !S_ISDIR(sb.st_mode)) return;
     linux_spawn_open_path(dir_path);
 }
 
 void os_open_path(const char *path) {
-    if (!path || !path[0]) return;
+    if (!linux_path_is_safe(path)) return;
     struct stat sb;
     if (stat(path, &sb) != 0) return;
     linux_spawn_open_path(path);

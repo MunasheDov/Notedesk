@@ -675,20 +675,15 @@ static b32 codec_docx_probe(const char *path, Str head_bytes) {
 static b32 codec_docx_probe_meta(const char *path, Str head_bytes, NoteCodecMeta *out_meta) {
     (void)head_bytes;
     if (!path || !out_meta) return 0;
-    OS_FileMap fm = {0};
-    u8 *heap_buf = 0;
-    const u8 *data = 0;
-    isize len = 0;
-    if (os_fs_mmap_ro(path, &fm)) {
-        data = fm.data;
-        len = (fm.size > (i64)DOCX_MAX_IMPORT_BYTES) ? 0 : (isize)fm.size;
-    } else if (os_fs_read_file(path, DOCX_MAX_IMPORT_BYTES, &heap_buf, &len)) data = heap_buf;
-    else return 0;
+    NoteCodecFileView fv = {0};
+    if (!note_codec_read_bounded_preview_file(path, DOCX_MAX_IMPORT_BYTES, DOCX_MAX_IMPORT_BYTES, &fv)) {
+        return 0;
+    }
     b32 ok = 0;
     ArenaTemp scratch = scratch_begin(0, 0);
     ZipArchive za;
     Str xml = STR_EMPTY;
-    if (data && len > 0 && zip_open(data, len, scratch.arena, &za) &&
+    if (zip_open(fv.bytes.data, fv.bytes.len, scratch.arena, &za) &&
         docx_extract_xml(&za, scratch.arena, STR("word/document.xml"), DOCX_PREVIEW_MAX_XML, &xml)) {
         XmlReader r = xml_reader_from_str(xml);
         XmlTok tok;
@@ -711,8 +706,7 @@ static b32 codec_docx_probe_meta(const char *path, Str head_bytes, NoteCodecMeta
         ok = 1;
     }
     scratch_end(scratch);
-    if (fm.mapped || fm.data) os_fs_munmap(&fm);
-    if (heap_buf) os_mem_free(heap_buf);
+    note_codec_close_preview_file(&fv);
     return ok;
 }
 
