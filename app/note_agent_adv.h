@@ -75,12 +75,12 @@ static void agent_diff_ring_destroy(void *raw) {
 static i32 agent_cmd_help(AgentCtx *c, NoteTab *tab) {
     (void)tab;
     static const char *const kCats[] = {
-        "files", "read", "edit", "overlays", "input", "diff", "checkpoint", "settings"
+        "files", "read", "edit", "overlays", "input", "diff", "checkpoint", "settings", "plugins"
     };
     if (c->argc < 2) {
         sb_cstr(c->out,
                 "NoteDesk Agent Protocol — Progressive Help\n"
-                "Categories: files, read, edit, overlays, input, diff, checkpoint, settings\n"
+                "Categories: files, read, edit, overlays, input, diff, checkpoint, settings, plugins\n"
                 "Tip: HELP <category> for commands, HELP <command> for details.\n"
                 "Framing: ';' or '\\n' separated, END-terminated; raw binary literal: @<N>\\n<N bytes>.\n"
                 "Raw strings: use '...' ('' -> ') or r\"...\" (or @<N>) for Windows paths to avoid \\n/\\t escapes.\n"
@@ -89,6 +89,7 @@ static i32 agent_cmd_help(AgentCtx *c, NoteTab *tab) {
         return 1;
     }
     Str topic = c->argv[1];
+    if (agent_cmd_help_plugins(c, topic)) return 1;
     isize ncmds = 0;
     const AgentCmdSpec *tbl = agent_cmd_table(&ncmds);
     for (isize ci = 0; ci < countof(kCats); ++ci) {

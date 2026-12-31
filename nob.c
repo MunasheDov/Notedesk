@@ -311,28 +311,7 @@ static b32 run_clint_tests(BuildCfg cfg) {
 }
 
 static b32 nob_copy_file(const char *src, const char *dst, b32 exec_perm);
-
-static b32 build_win_ctl_shims(const char *cc) {
-    const char *deps[] = { "tools/notedesk_ctl_win.c", "base/base.h", "base/base_str.h" };
-    if (nob_needs_rebuild("bin/notedesk.com", deps, countof(deps))) {
-        NobCmd cmd = {0};
-        nob_cmd_push(&cmd, cc);
-        nob_cmd_add(&cmd, "-std=c11", "-Os", "-Wall", "-Wextra", "-Wno-unused-parameter",
-                    "-Wno-unused-function", "-DWIN32_LEAN_AND_MEAN", "-D_WIN32_WINNT=0x0601",
-                    "-fno-stack-protector", "-Wstack-usage=4096", "-ffunction-sections",
-                    "-fdata-sections", "-I.", "-nostdlib", "-mconsole", "-Wl,-e,mainCRTStartup",
-                    "-Wl,--gc-sections", "-s", "tools/notedesk_ctl_win.c",
-                    "-lkernel32", "-lshell32", "-o", "bin/notedesk.com");
-        if (!run_cmd_free(&cmd, "[CC] bin/notedesk.com")) return 0;
-        i64 sz = nob_file_size("bin/notedesk.com");
-        if (sz > 0) nob_print("[OK] bin/notedesk.com (%.1f KB)\n", (f64)sz / 1024.0);
-    }
-    const char *cdeps[] = { "bin/notedesk.com" };
-    if (nob_needs_rebuild("bin/notedesk-ctl.exe", cdeps, countof(cdeps))) {
-        if (!nob_copy_file("bin/notedesk.com", "bin/notedesk-ctl.exe", 0)) return 0;
-    }
-    return 1;
-}
+#include "tools/nob_plugins.h"
 
 static b32 link_binary(const char *cc, TargetOS os, BuildCfg cfg, const char *out_bin,
                        const char *const *objs, isize n_objs, const char *stamp1,
@@ -559,6 +538,7 @@ static b32 build_target(TargetOS os, BuildCfg cfg, b32 build_app, b32 build_test
         if (res_obj[0]) app_link[n_app++] = res_obj;
         if (!link_binary(cc, os, cfg, out_bin, app_link, n_app, stamp_path, 0, 1)) return 0;
         if (os == TARGET_WIN32 && !build_win_ctl_shims(cc)) return 0;
+        if (!build_guest_host(os, cc)) return 0;
     }
 
     if (build_test) {
@@ -645,15 +625,17 @@ static b32 run_dist(i32 jobs) {
     }
 
     static const struct { const char *src; const char *dst; b32 exec; } kDistCopies[] = {
-        { "bin/notedesk",         "dist/notedesk-linux/notedesk",         1 },
-        { "bin/notedesk",         "dist/notedesk",                        1 },
-        { "bin/notedesk.exe",     "dist/notedesk-win64/notedesk.exe",     0 },
-        { "bin/notedesk.exe",     "dist/notedesk.exe",                    0 },
-        { "bin/notedesk.com",     "dist/notedesk-win64/notedesk.com",     0 },
-        { "bin/notedesk.com",     "dist/notedesk.com",                    0 },
-        { "bin/notedesk-ctl.exe", "dist/notedesk-win64/notedesk-ctl.exe", 0 },
-        { "bin/notedesk-ctl.exe", "dist/notedesk-ctl.exe",                0 },
-        { "assets/notedesk.png",  "dist/notedesk-linux/notedesk.png",     0 },
+        { "bin/notedesk",           "dist/notedesk-linux/notedesk",           1 },
+        { "bin/notedesk",           "dist/notedesk",                          1 },
+        { "bin/notedesk-guest",     "dist/notedesk-linux/notedesk-guest",     1 },
+        { "bin/notedesk.exe",       "dist/notedesk-win64/notedesk.exe",       0 },
+        { "bin/notedesk.exe",       "dist/notedesk.exe",                      0 },
+        { "bin/notedesk-guest.exe", "dist/notedesk-win64/notedesk-guest.exe", 0 },
+        { "bin/notedesk.com",       "dist/notedesk-win64/notedesk.com",       0 },
+        { "bin/notedesk.com",       "dist/notedesk.com",                      0 },
+        { "bin/notedesk-ctl.exe",   "dist/notedesk-win64/notedesk-ctl.exe",   0 },
+        { "bin/notedesk-ctl.exe",   "dist/notedesk-ctl.exe",                  0 },
+        { "assets/notedesk.png",    "dist/notedesk-linux/notedesk.png",       0 },
     };
     for (isize i = 0; i < countof(kDistCopies); ++i) {
         if (!nob_copy_file(kDistCopies[i].src, kDistCopies[i].dst, kDistCopies[i].exec)) return 0;
@@ -883,7 +865,7 @@ enum {
 
 int main(int argc, char **argv) {
     NOB_SELF_REBUILD(argc, argv, "base/nob.h", "base/base.h", "base/base_str.h",
-                     "base/base_updater.h", "app/note_version.h");
+                     "base/base_updater.h", "app/note_version.h", "tools/nob_plugins.h");
 
     b32 opt[OPT_COUNT] = {0};
     i32 jobs = 0;

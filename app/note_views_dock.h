@@ -32,6 +32,8 @@
 #include "app/note_help_docs.h"
 #include "app/note_html_wy.h"
 #include "app/note_plan9.h"
+#include "app/note_plugins.h"
+#include "app/note_tasks.h"
 
 enum {
     NVD_WBAR_MIN_H       = 22,

@@ -874,6 +874,7 @@ typedef struct {
     void                *kbd_assign;
     void                *addr_bar;
     void                *plumber;
+    void                *task_mgr;
     Rect                 mode_pill_btn;
     Rect                 nav_back_btn;
     Rect                 nav_fwd_btn;

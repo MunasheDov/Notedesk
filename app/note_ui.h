@@ -363,3 +363,13 @@ void        note_plumber_free(NoteApp *app);
 b32         note_plumber_route(NoteApp *app, NoteTab *tab, Str clicked_text,
                                char *out_tip, isize tip_cap, b32 execute);
 b32         note_pipe_exec(NoteApp *app, Str shell_cmd, f64 now_sec);
+
+/* ---- Wave 12: Per-Filetype Run Commands, Compiler Error Inlays & External Pipe ---- */
+
+void        note_tasks_free(NoteApp *app);
+b32         note_tasks_run_active(NoteApp *app, f64 now_sec);
+b32         note_tasks_run_cmd(NoteApp *app, Str cmd_tpl, Str err_fmt, f64 now_sec);
+b32         note_tasks_open_output(NoteApp *app);
+i32         note_tasks_parse_errors_to_overlays(NoteApp *app, Str output, Str base_dir, Str fmt_tpl);
+b32         note_tasks_external_pipe(NoteApp *app, Str shell_cmd, Str in_data,
+                                     Arena *out_arena, Str *out_data, char *err, isize err_cap);

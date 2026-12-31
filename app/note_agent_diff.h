@@ -286,7 +286,7 @@ static const AgentCmdSpec *agent_find_cmd_spec(Str name) {
             return &kAgentCmds[i];
         }
     }
-    return 0;
+    return agent_find_plugin_cmd_spec(name);
 }
 
 static inline Str note_agent_usage_text(void) {

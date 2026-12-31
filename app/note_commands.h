@@ -237,6 +237,7 @@ static const NoteCmdDef kNoteCommands[] = {
     { CMD_OPEN_LANG, "Settings", "Select Syntax Language", "", OS_KEY_NONE, 0, CMD_F_PALETTE },
     { CMD_OPEN_INDENT, "Settings", "Indentation Settings", "", OS_KEY_NONE, 0, CMD_F_PALETTE },
     { CMD_OPEN_UPDATER, "Settings", "Check for Updates", "", OS_KEY_NONE, 0, CMD_F_PALETTE },
+    { CMD_OPEN_PLUGINS, "Settings", "Plugins & Diagnostics\xE2\x80\xA6", "", OS_KEY_NONE, 0, CMD_F_PALETTE },
     { CMD_TOGGLE_RESTORE_SESSION, "Settings", "Restore Open Tabs on Startup", "", OS_KEY_NONE, 0, CMD_F_PALETTE },
     { CMD_TOGGLE_AGENT_IPC, "Settings", "Agent Interface (IPC)", "", OS_KEY_NONE, 0, CMD_F_PALETTE },
     { CMD_REGISTER_OPEN_WITH, "Settings", "Register in OS 'Open With' Menu", "", OS_KEY_NONE, 0, CMD_F_PALETTE },
@@ -331,6 +332,11 @@ static const NoteCmdDef kNoteCommands[] = {
     { CMD_TOGGLE_HTML_WYSIWYG, "View", "Toggle HTML WYSIWYG", "", OS_KEY_NONE, 0, CMD_F_PALETTE | CMD_F_NEEDS_TAB },
     { CMD_PIPE_COMMAND, "Tools", "Pipe Selection\xE2\x80\xA6", "", OS_KEY_NONE, 0, CMD_F_PALETTE | CMD_F_TOOLS | CMD_F_NEEDS_TAB },
     { CMD_OPEN_MODE_PICKER, "View", "Select Document Mode\xE2\x80\xA6", "", OS_KEY_NONE, 0, CMD_F_PALETTE | CMD_F_NEEDS_TAB },
+
+    /* Wave 12: Filetype Run Tasks & Diagnostics */
+    { CMD_RUN_FILE_TASK, "Tools", "Run File Task", "Ctrl+F5", OS_KEY_F5, OS_MOD_CTRL,
+      CMD_F_GLOBAL | CMD_F_PALETTE | CMD_F_TOOLS | CMD_F_HELP | CMD_F_NEEDS_TAB },
+    { CMD_OPEN_TASK_OUTPUT, "Tools", "Task Output", "", OS_KEY_NONE, 0, CMD_F_PALETTE | CMD_F_TOOLS },
 };
 
 const NoteCmdDef *note_commands_table(isize *out_count) {
@@ -655,7 +661,7 @@ static b32 note_cmd_is_popover_cmd(NoteCmdId id) {
            id == CMD_OPEN_SETTINGS || id == CMD_OPEN_THEME_STUDIO || id == CMD_OPEN_KEYBINDS ||
            id == CMD_OPEN_TOOLS || id == CMD_OPEN_RECENT ||
            id == CMD_OPEN_LANG || id == CMD_OPEN_INDENT || id == CMD_OPEN_UPDATER ||
-           id == CMD_OPEN_MODE_PICKER;
+           id == CMD_OPEN_PLUGINS || id == CMD_OPEN_MODE_PICKER;
 }
 
 b32 note_cmd_exec(NoteApp *app, NoteCmdId id, f64 now_sec) {
@@ -682,7 +688,7 @@ b32 note_cmd_exec(NoteApp *app, NoteCmdId id, f64 now_sec) {
     if (id >= CMD_DIFF_COMPARE && id <= CMD_DIFF_CLOSE) {
         return note_diff_exec_cmd(app, id, now_sec);
     }
-    if (id >= CMD_TOGGLE_WORD_MODE && id < CMD_COUNT) {
+    if (id == CMD_OPEN_PLUGINS || (id >= CMD_TOGGLE_WORD_MODE && id < CMD_COUNT)) {
         return note_cmd_exec_w4(app, tab, target_tab, id, now_sec);
     }
 

@@ -326,8 +326,12 @@ typedef struct {
 } OS_Subproc;
 
 b32   os_subproc_spawn(const char *exe_path, const char *const *argv, OS_Subproc *out);
+b32   os_subproc_spawn_ex(const char *exe_path, const char *const *argv,
+                          const char *cwd, OS_Subproc *out);
 b32   os_subproc_write_all(OS_Subproc *p, const u8 *data, isize len, i32 timeout_ms);
 isize os_subproc_read_exact(OS_Subproc *p, u8 *dst, isize len, i32 timeout_ms);
+isize os_subproc_read_avail(OS_Subproc *p, u8 *dst, isize cap, i32 timeout_ms);
+void  os_subproc_close_stdin(OS_Subproc *p);
 b32   os_subproc_is_alive(OS_Subproc *p, i32 *out_exit_code);
 void  os_subproc_kill(OS_Subproc *p);
 

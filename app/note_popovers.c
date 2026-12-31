@@ -227,6 +227,7 @@ static i32 note_pop_two_btn_row(const UiFrame *puf, Rect *row, i32 f12, i32 gap,
 #include "app/note_palette.h"
 #include "app/note_keybinds_pop.h"
 #include "app/note_theme_studio.h"
+#include "app/note_plugins_pop.h"
 #define NOTE_MENU_IMPL
 #include "app/note_menu.h"
 
@@ -313,6 +314,8 @@ void note_app_toggle_popover(NoteApp *app, NotePopoverKind kind) {
         app->focus = FOCUS_KEYBIND_SEARCH;
     } else if (kind == POP_THEME_STUDIO) {
         (void)note_ts_ensure(app);
+    } else if (kind == POP_PLUGINS) {
+        mem_zero(&app->plugins_scroll, sizeof(app->plugins_scroll));
     }
 }
 
@@ -756,6 +759,9 @@ b32 note_handle_popover_keys(NoteApp *app, const OS_Input *inp, f64 now_sec, b32
     if (app && app->popover == POP_MODE) {
         return note_mode_pop_handle_keys(app, inp, out_redraw);
     }
+    if (app && app->popover == POP_PLUGINS) {
+        return note_plugins_pop_handle_keys(app, inp, out_redraw);
+    }
     return note_handle_popover_keys_inner(app, inp, now_sec, out_redraw);
 }
 
@@ -855,6 +861,10 @@ static void note_draw_popovers_body(NoteUi *ui, ChromeAnchors *ca) {
     }
     if (app->popover == POP_HISTORY) {
         note_draw_history_popover(ui);
+        return;
+    }
+    if (app->popover == POP_PLUGINS) {
+        note_draw_plugins_popover(ui);
         return;
     }
     SwCanvas *c = ui->f.c;

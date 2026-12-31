@@ -248,6 +248,13 @@ static b32 note_cmd_exec_w4(NoteApp *app, NoteTab *tab, i32 target_tab, NoteCmdI
             if (!tab || tab->is_diff) return 0;
             note_app_toggle_popover(app, POP_MODE);
             return 1;
+        case CMD_OPEN_PLUGINS:
+            note_app_toggle_popover(app, POP_PLUGINS);
+            return 1;
+        case CMD_RUN_FILE_TASK:
+            return note_tasks_run_active(app, now_sec);
+        case CMD_OPEN_TASK_OUTPUT:
+            return note_tasks_open_output(app);
         default:
             if (id >= CMD_TBL_COL_FMT_AUTO && id <= CMD_TBL_COL_DROP_EMPTY) {
                 return note_cmd_exec_w5_tbl_col(app, tab, id, now_sec);

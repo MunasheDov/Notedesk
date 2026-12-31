@@ -439,7 +439,7 @@ void os_wake_event_loop(void) {
 #include "platform/os_win32_clip.h"
 #include "platform/os_win32_ime.h"
 #include "platform/os_win32_chrome.h"
-
+#include "platform/os_win32_proc.h"
 static void win32_fb_ensure(i32 w, i32 h) {
     w = i32_clamp(WIN32_FB_MIN_DIM, w, WIN32_FB_MAX_DIM);
     h = i32_clamp(WIN32_FB_MIN_DIM, h, WIN32_FB_MAX_DIM);

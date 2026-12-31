@@ -599,6 +599,7 @@ void note_app_poll_config_reload(NoteApp *app, f64 now_sec) {
     if (app->next_config_poll_t > 0.0 && now_sec < app->next_config_poll_t) return;
     app->next_config_poll_t = now_sec + app->tw.config_reload_sec;
     (void)note_data_layer_poll_reload(app, now_sec);
+    (void)note_plugins_poll_reload(app, now_sec);
 
     ArenaTemp scratch = scratch_begin(0, 0);
     char *cfg_path = arena_push(scratch.arena, char, PATH_CAP);
@@ -886,6 +887,7 @@ void note_app_init_opts(NoteApp *app, b32 secondary_instance, b32 no_config) {
     app->overlay_cur = IDX_NONE;
     if (!app->no_config) {
         note_data_layer_init(app);
+        note_plugins_init(app);
         ArenaTemp scratch = scratch_begin(0, 0);
         NoteSessionList sess = { .items = arena_push(scratch.arena, NoteSessionEntry, NOTE_MAX_TABS) };
         note_app_load_config_ex(app, &sess);
@@ -943,6 +945,8 @@ void note_app_shutdown(NoteApp *app) {
     note_addr_bar_free(app);
     note_plumber_free(app);
     note_macro_free(app);
+    note_plugins_free(app);
+    note_tasks_free(app);
     note_data_layer_free(app);
     if (app->tabs) {
         for (i32 i = 0; i < app->tab_count; ++i) {

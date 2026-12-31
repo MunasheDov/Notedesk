@@ -693,3 +693,56 @@ void os_instance_release(OS_InstanceLock *lock) {
     }
     mem_zero(lock, sizeof(*lock));
 }
+
+/* ---- Subprocess Stubs ---- */
+
+b32 os_subproc_spawn_ex(const char *exe_path, const char *const *argv,
+                        const char *cwd, OS_Subproc *out) {
+    (void)exe_path;
+    (void)argv;
+    (void)cwd;
+    if (out) mem_zero(out, sizeof(*out));
+    return 0;
+}
+
+b32 os_subproc_spawn(const char *exe_path, const char *const *argv, OS_Subproc *out) {
+    return os_subproc_spawn_ex(exe_path, argv, 0, out);
+}
+
+b32 os_subproc_write_all(OS_Subproc *p, const u8 *data, isize len, i32 timeout_ms) {
+    (void)p;
+    (void)data;
+    (void)len;
+    (void)timeout_ms;
+    return 0;
+}
+
+isize os_subproc_read_exact(OS_Subproc *p, u8 *dst, isize len, i32 timeout_ms) {
+    (void)p;
+    (void)dst;
+    (void)len;
+    (void)timeout_ms;
+    return IDX_NONE;
+}
+
+isize os_subproc_read_avail(OS_Subproc *p, u8 *dst, isize cap, i32 timeout_ms) {
+    (void)p;
+    (void)dst;
+    (void)cap;
+    (void)timeout_ms;
+    return IDX_NONE;
+}
+
+void os_subproc_close_stdin(OS_Subproc *p) {
+    if (p) p->h_in = 0;
+}
+
+b32 os_subproc_is_alive(OS_Subproc *p, i32 *out_exit_code) {
+    if (out_exit_code) *out_exit_code = IDX_NONE;
+    if (p) p->alive = 0;
+    return 0;
+}
+
+void os_subproc_kill(OS_Subproc *p) {
+    if (p) mem_zero(p, sizeof(*p));
+}

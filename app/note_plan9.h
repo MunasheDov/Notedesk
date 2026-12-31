@@ -403,9 +403,11 @@ static b32 pipe_line_filter(Str verb, Str args, Str input, XmlBuf *out, char *er
     os_mem_free(lines);
     return ok;
 }
-static b32 note_pipe_run_builtin(Str raw_cmd, Str input, u8 **out_buf, isize *out_len, char *err, isize err_cap) {
+static b32 note_pipe_run_builtin(Str raw_cmd, Str input, u8 **out_buf, isize *out_len,
+                                 b32 *out_unknown, char *err, isize err_cap) {
     *out_buf = 0;
     *out_len = 0;
+    if (out_unknown) *out_unknown = 0;
     Str cmd = str_trim(raw_cmd);
     if (cmd.len > 0 && cmd.data[0] == '|') cmd = str_trim(str_slice(cmd, 1, cmd.len));
     if (cmd.len <= 0) {
@@ -438,8 +440,7 @@ static b32 note_pipe_run_builtin(Str raw_cmd, Str input, u8 **out_buf, isize *ou
                str_eq_nocase(verb, STR("reverse")) || str_eq_nocase(verb, STR("number")) ||
                str_eq_nocase(verb, STR("grep")) || str_eq_nocase(verb, STR("fmt"))) ok = pipe_line_filter(verb, args, input, &out, err, err_cap);
     else {
-        /* Wave 12 connects external os_subproc shell fallback */
-        if (err && err_cap > 0) cstr_fmt(err, err_cap, "Pipe: unknown filter '%.*s' (external shell connects in Wave 12)", (i32)verb.len, verb.cdata);
+        if (out_unknown) *out_unknown = 1;
         ok = 0;
     }
     if (!ok) {
@@ -469,20 +470,34 @@ b32 note_pipe_exec(NoteApp *app, Str shell_cmd, f64 now_sec) {
     if (span > 0 && !in_buf) return 0;
     if (span > 0) (void)doc_read_bytes(&tab->doc, lo, in_buf, span);
     isize out_len = 0;
+    b32 is_unknown = 0;
     char err[PIPE_ERR_CAP] = {0};
-    b32 ok = note_pipe_run_builtin(shell_cmd, str_make(in_buf, (isize)span), &out_buf, &out_len, err, PIPE_ERR_CAP);
+    b32 ok = note_pipe_run_builtin(shell_cmd, str_make(in_buf, (isize)span), &out_buf, &out_len, &is_unknown, err, PIPE_ERR_CAP);
+    Arena ext_arena = {0};
+    Str ext_out = STR_EMPTY;
+    b32 used_ext = 0;
+    if (!ok && is_unknown) {
+        Str ext_cmd = str_trim(shell_cmd);
+        if (ext_cmd.len > 0 && ext_cmd.data[0] == '|') ext_cmd = str_trim(str_slice(ext_cmd, 1, ext_cmd.len));
+        ext_arena = arena_create(KB(PIPE_LINES_INIT));
+        ok = note_tasks_external_pipe(app, ext_cmd, str_make(in_buf, (isize)span), &ext_arena, &ext_out, err, PIPE_ERR_CAP);
+        used_ext = 1;
+    }
     os_mem_free(in_buf);
     if (!ok) {
+        arena_destroy(&ext_arena);
         note_app_set_status(app, err[0] ? err : "Pipe command failed");
         return 0;
     }
+    Str final_out = used_ext ? ext_out : str_make(out_buf, out_len);
     if (!has_sel && tab->doc.total_bytes > 0) {
         tab->doc.sel_anchor = 0;
         tab->doc.cursor = tab->doc.total_bytes;
         tab->doc.has_sel = 1;
     }
-    b32 applied = doc_paste_text(&tab->doc, str_make(out_buf, out_len), now_sec);
+    b32 applied = doc_paste_text(&tab->doc, final_out, now_sec);
     os_mem_free(out_buf);
+    arena_destroy(&ext_arena);
     if (applied) {
         if (has_sel && tab->doc.cursor > lo) {
             tab->doc.sel_anchor = lo;
@@ -491,7 +506,7 @@ b32 note_pipe_exec(NoteApp *app, Str shell_cmd, f64 now_sec) {
         tab->max_scroll_valid = app->fast_paint.valid = 0;
         app->immediate_redraw = 1;
         Str cs = str_trim(shell_cmd);
-        note_app_set_status_fmt(app, "Pipe '%.*s' applied (%lld -> %lld bytes)", (i32)isize_min(cs.len, PIPE_NUM_BUF_CAP), cs.cdata, span, (i64)out_len);
+        note_app_set_status_fmt(app, "Pipe '%.*s' applied (%lld -> %lld bytes)", (i32)isize_min(cs.len, PIPE_NUM_BUF_CAP), cs.cdata, span, (i64)final_out.len);
     }
     return applied;
 }

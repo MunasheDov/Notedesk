@@ -206,5 +206,9 @@ enum {
     CMD_PIPE_COMMAND,
     CMD_OPEN_MODE_PICKER,
 
+    /* Wave 12: Filetype Run Tasks & Diagnostics */
+    CMD_RUN_FILE_TASK,
+    CMD_OPEN_TASK_OUTPUT,
+
     CMD_COUNT,
 };

@@ -35,6 +35,7 @@ static const char *agent_popover_name(NotePopoverKind pk) {
         [POP_UPDATER] = "updater", [POP_CONFIRM_CLOSE] = "confirm_close",
         [POP_CONTEXT] = "context", [POP_INDENT] = "indent", [POP_HELP] = "help",
         [POP_PALETTE] = "palette", [POP_COMPARE] = "compare",
+        [POP_PLUGINS] = "plugins",
     };
     return (pk < (NotePopoverKind)countof(kNames) && kNames[pk]) ? kNames[pk] : "unknown";
 }
@@ -673,4 +674,141 @@ static i32 agent_cmd_overlays(AgentCtx *c, NoteTab *tab) {
         return 1;
     }
     return NOTE_AGENT_UNHANDLED;
+}
+
+/* ---- Wave 12: Hybrid Plugin & Filetype Task Agent IPC Commands ---- */
+
+static i32 agent_cmd_plugins(AgentCtx *c, NoteTab *tab) {
+    (void)tab;
+    Str cmd = c->argv[0];
+    if (agent_is(cmd, "GET_PLUGINS")) {
+        note_plugins_format_list(c->app, c->out);
+        sb_fmt(c->out, "OK GET_PLUGINS count=%d\n", note_plugins_count(c->app));
+        return 1;
+    }
+    if (agent_is(cmd, "GET_PLUGIN_ERRORS")) {
+        note_plugins_format_errors(c->app, c->out);
+        sb_fmt(c->out, "OK GET_PLUGIN_ERRORS count=%d\n", note_plugins_error_count(c->app));
+        return 1;
+    }
+    if (agent_is(cmd, "PLUGIN_CALL")) {
+        if (c->argc < NOTE_AGENT_ARG_THREE || c->argv[1].len <= 0 || c->argv[2].len <= 0) {
+            return agent_err(c->out, "PLUGIN_CALL", "missing plugin name or op");
+        }
+        Str payload = (c->argc >= NOTE_AGENT_ARG_FOUR) ? c->argv[NOTE_AGENT_ARG_THREE] : STR_EMPTY;
+        Str reply = STR_EMPTY;
+        char *err = arena_push(c->a, char, ERR_CAP);
+        if (!note_plugins_call(c->app, c->argv[1], c->argv[2], payload, c->a, &reply, err, ERR_CAP)) {
+            return agent_err(c->out, "PLUGIN_CALL", err[0] ? err : "plugin call failed");
+        }
+        (void)agent_emit_str_data(c->out, reply);
+        sb_fmt(c->out, "OK PLUGIN_CALL bytes=%lld\n", (i64)reply.len);
+        return 1;
+    }
+    if (agent_is(cmd, "PLUGIN_RELOAD")) {
+        if (c->argc < 2 || c->argv[1].len <= 0) {
+            return agent_err(c->out, "PLUGIN_RELOAD", "missing plugin name");
+        }
+        if (agent_is(c->argv[1], "all") || str_eq(c->argv[1], STR("*"))) {
+            (void)note_plugins_poll_reload(c->app, c->now);
+            sb_fmt(c->out, "OK PLUGIN_RELOAD count=%d\n", note_plugins_count(c->app));
+            return 1;
+        }
+        if (!note_plugins_reload_one(c->app, c->argv[1])) {
+            return agent_err(c->out, "PLUGIN_RELOAD", "plugin not found or reload failed");
+        }
+        sb_fmt(c->out, "OK PLUGIN_RELOAD name=%.*s\n", (i32)c->argv[1].len, c->argv[1].cdata);
+        return 1;
+    }
+    if (agent_is(cmd, "PLUGIN_ENABLE")) {
+        b32 en = 0;
+        if (c->argc < NOTE_AGENT_ARG_THREE || c->argv[1].len <= 0 ||
+            !agent_parse_bool(c->argv[2], &en)) {
+            return agent_err(c->out, "PLUGIN_ENABLE", "expected PLUGIN_ENABLE <name> <0|1>");
+        }
+        if (!note_plugins_set_enabled(c->app, c->argv[1], en)) {
+            return agent_err(c->out, "PLUGIN_ENABLE", "plugin not found");
+        }
+        sb_fmt(c->out, "OK PLUGIN_ENABLE name=%.*s enabled=%d\n",
+               (i32)c->argv[1].len, c->argv[1].cdata, en ? 1 : 0);
+        return 1;
+    }
+    if (agent_is(cmd, "PLUGIN_UNQUARANTINE")) {
+        if (c->argc < 2 || c->argv[1].len <= 0) {
+            return agent_err(c->out, "PLUGIN_UNQUARANTINE", "missing plugin name");
+        }
+        if (!note_plugins_unquarantine(c->app, c->argv[1])) {
+            return agent_err(c->out, "PLUGIN_UNQUARANTINE", "plugin not found");
+        }
+        sb_fmt(c->out, "OK PLUGIN_UNQUARANTINE name=%.*s\n", (i32)c->argv[1].len, c->argv[1].cdata);
+        return 1;
+    }
+    if (agent_is(cmd, "PLUGIN_CLEAR_ERRORS")) {
+        note_plugins_clear_errors(c->app);
+        sb_cstr(c->out, "OK PLUGIN_CLEAR_ERRORS\n");
+        return 1;
+    }
+    if (agent_is(cmd, "RUN_TASK")) {
+        b32 ok = 0;
+        if (c->argc >= 2 && c->argv[1].len > 0) {
+            Str err_fmt = (c->argc >= NOTE_AGENT_ARG_THREE) ? c->argv[2] : STR_EMPTY;
+            ok = note_tasks_run_cmd(c->app, c->argv[1], err_fmt, c->now);
+        } else {
+            ok = note_tasks_run_active(c->app, c->now);
+        }
+        c->app->fast_paint.valid = 0;
+        if (!ok) {
+            return agent_err(c->out, "RUN_TASK",
+                             c->app->status_msg[0] ? c->app->status_msg : "task failed");
+        }
+        sb_fmt(c->out, "OK RUN_TASK overlays=%d", c->app->overlay_count);
+        agent_sb_qkv(c->out, " status=", c->app->status_msg);
+        sb_char(c->out, '\n');
+        return 1;
+    }
+    return NOTE_AGENT_UNHANDLED;
+}
+
+static const AgentCmdSpec kAgentPluginCmds[] = {
+    { "GET_PLUGINS", 0, "plugins", 1, agent_cmd_plugins, "GET_PLUGINS", "List discovered WASM, native, and auto-compiled C plugins with runtime state", "GET_PLUGINS", "PLUGIN lines + OK GET_PLUGINS count=<N>" },
+    { "GET_PLUGIN_ERRORS", 0, "plugins", 1, agent_cmd_plugins, "GET_PLUGIN_ERRORS", "List structured plugin error log entries (compile, load, trap, crash, timeout)", "GET_PLUGIN_ERRORS", "ERROR lines + OK GET_PLUGIN_ERRORS count=<N>" },
+    { "PLUGIN_CALL", 0, "plugins", NOTE_AGENT_ARG_FOUR, agent_cmd_plugins, "PLUGIN_CALL <name> <op> [payload]", "Invoke an enabled plugin operation with optional payload", "PLUGIN_CALL upper transform \"hello\"", "DATA_BEGIN..DATA_END + OK PLUGIN_CALL bytes=<N>" },
+    { "PLUGIN_RELOAD", 0, "plugins", 2, agent_cmd_plugins, "PLUGIN_RELOAD <name|all>", "Reload one plugin (recompiling .c if changed) or rescan all plugins", "PLUGIN_RELOAD upper", "OK PLUGIN_RELOAD name=<name>" },
+    { "PLUGIN_ENABLE", 0, "plugins", NOTE_AGENT_ARG_THREE, agent_cmd_plugins, "PLUGIN_ENABLE <name> <0|1>", "Enable or disable a discovered plugin", "PLUGIN_ENABLE upper 1", "OK PLUGIN_ENABLE name=<name> enabled=<0|1>" },
+    { "PLUGIN_UNQUARANTINE", 0, "plugins", 2, agent_cmd_plugins, "PLUGIN_UNQUARANTINE <name>", "Clear quarantine and trap counter for a faulted plugin", "PLUGIN_UNQUARANTINE upper", "OK PLUGIN_UNQUARANTINE name=<name>" },
+    { "PLUGIN_CLEAR_ERRORS", 0, "plugins", 1, agent_cmd_plugins, "PLUGIN_CLEAR_ERRORS", "Clear the 64-entry plugin diagnostics error log", "PLUGIN_CLEAR_ERRORS", "OK PLUGIN_CLEAR_ERRORS" },
+    { "RUN_TASK", 0, "plugins", 2, agent_cmd_plugins, "RUN_TASK [cmd_override [err_fmt]]", "Run configured filetype task or custom command and attach compiler error overlays", "RUN_TASK \"cc -fsyntax-only {file}\"", "OK RUN_TASK overlays=<N> status=\"<msg>\"" },
+};
+
+static const AgentCmdSpec *agent_plugin_cmd_table(isize *out_count) {
+    if (out_count) *out_count = countof(kAgentPluginCmds);
+    return kAgentPluginCmds;
+}
+
+static const AgentCmdSpec *agent_find_plugin_cmd_spec(Str name) {
+    for (isize i = 0; i < countof(kAgentPluginCmds); ++i) {
+        if (agent_is(name, kAgentPluginCmds[i].name) ||
+            (kAgentPluginCmds[i].alias && agent_is(name, kAgentPluginCmds[i].alias))) {
+            return &kAgentPluginCmds[i];
+        }
+    }
+    return 0;
+}
+
+static b32 agent_cmd_help_plugins(AgentCtx *c, Str topic) {
+    if (agent_is(topic, "plugins") || agent_is(topic, "tasks")) {
+        sb_cstr(c->out, "Category: plugins\n");
+        for (isize i = 0; i < countof(kAgentPluginCmds); ++i) {
+            sb_fmt(c->out, "  %-18s %s\n", kAgentPluginCmds[i].name, kAgentPluginCmds[i].syntax);
+        }
+        sb_cstr(c->out, "OK HELP topic=plugins\n");
+        return 1;
+    }
+    const AgentCmdSpec *sp = agent_find_plugin_cmd_spec(topic);
+    if (sp) {
+        sb_fmt(c->out, "Command: %s [%s]\n  Syntax:  %s\n  Desc:    %s\n  Example: %s\n  Returns: %s\nOK HELP topic=%s\n",
+               sp->name, sp->cat, sp->syntax, sp->desc, sp->example, sp->ret, sp->name);
+        return 1;
+    }
+    return 0;
 }

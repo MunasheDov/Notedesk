@@ -49,11 +49,7 @@ typedef struct {
 } NoteMenuItem;
 
 static const NotePopoverKind kNoteMenuCycle[NMENU_BAR_COUNT] = {
-    POP_MENU_FILE,
-    POP_MENU_EDIT,
-    POP_MENU_VIEW,
-    POP_TOOLS,
-    POP_MENU_HELP,
+    POP_MENU_FILE, POP_MENU_EDIT, POP_MENU_VIEW, POP_TOOLS, POP_MENU_HELP,
 };
 
 static u8 note_menu_ascii_upper(u8 ch) {
@@ -137,6 +133,7 @@ enum {
     NMEN_M_HTML   = 1u << NOTE_MODE_HTML,
     NMEN_M_SHEET  = 1u << NOTE_MODE_SPREADSHEET,
     NMEN_M_PROSE  = NMEN_M_DOC | NMEN_M_MD | NMEN_M_HTML,
+    NMEN_M_TASK   = NMEN_M_CODE | NMEN_M_PLAIN | NMEN_M_MD | NMEN_M_HTML,
 };
 
 typedef struct {
@@ -337,8 +334,13 @@ static i32 note_menu_build(const NoteApp *app, NotePopoverKind kind, NoteMenuIte
         { "Compare with Clipboard", CMD_DIFF_WITH_CLIPBOARD, 'B', NMEN_E_TEXT, NMENU_ACT_NONE, NMEN_M_ALL, 0 },
         { 0, 0, 0, 0, 0, 0, 0 },
         { "Pipe Selection\xE2\x80\xA6", CMD_PIPE_COMMAND, 'X', NMEN_E_TEXT, NMENU_ACT_NONE, NMEN_M_ALL, 0 },
+        { "Run File Task", CMD_RUN_FILE_TASK, 0, NMEN_E_TEXT, NMENU_ACT_NONE, NMEN_M_TASK, 0 },
+        { "Task Output", CMD_OPEN_TASK_OUTPUT, 'O', NMEN_E_ALWAYS, NMENU_ACT_NONE, NMEN_M_TASK, 0 },
+        { 0, 0, 0, 0, 0, 0, 0 },
         { "Record Macro", CMD_MACRO_RECORD, 'G', NMEN_E_TEXT, NMENU_ACT_NONE, NMEN_M_ALL, 0 },
         { "Play Macro", CMD_MACRO_PLAY, 'Y', NMEN_E_TEXT, NMENU_ACT_NONE, NMEN_M_ALL, 0 },
+        { 0, 0, 0, 0, 0, 0, 0 },
+        { "Plugins & Diagnostics\xE2\x80\xA6", CMD_OPEN_PLUGINS, 0, NMEN_E_ALWAYS, NMENU_ACT_NONE, NMEN_M_ALL, 0 },
     };
     static const NoteMenuSpec kHelpMenu[] = {
         { "Documentation (help://)\xE2\x80\xA6", CMD_OPEN_HELP_DOCS, 'D', NMEN_E_ALWAYS, NMENU_ACT_NONE, NMEN_M_ALL, 0 },
@@ -438,7 +440,7 @@ static void note_menu_exec_item(NoteApp *app, const NoteMenuItem *it, f64 now_se
     if (act == NMENU_ACT_RECENT) note_app_toggle_popover(app, POP_RECENT);
     else if (act == NMENU_ACT_SETTINGS) note_app_toggle_popover(app, POP_SETTINGS);
     else if (act == NMENU_ACT_EXIT) note_app_request_quit(app);
-    else if (plug.len > 0) note_app_set_status_fmt(app, "Plugin action pending: %.*s", (i32)plug.len, plug.cdata);
+    else if (plug.len > 0) (void)note_plugins_exec_menu_op(app, plug, now_sec);
     else if (cid != CMD_NONE) {
         (void)note_cmd_exec(app, cid, now_sec);
         NoteTab *tab = note_app_active_tab(app);
@@ -535,11 +537,7 @@ void note_menu_draw_bar(NoteUi *ui, NoteTab *tab, ChromeAnchors *ca, Rect row, i
     }
 
     Rect *anchors[NMENU_BAR_COUNT] = {
-        &ca->menu_file_btn,
-        &ca->menu_edit_btn,
-        &ca->menu_view_btn,
-        &ca->tools_btn,
-        &ca->menu_help_btn,
+        &ca->menu_file_btn, &ca->menu_edit_btn, &ca->menu_view_btn, &ca->tools_btn, &ca->menu_help_btn,
     };
 
     /* Pre-pass: compute all menu bar button rects & resolve hover-switch before drawing */
@@ -618,13 +616,7 @@ static Rect note_menu_anchor_rect(const ChromeAnchors *ca, NotePopoverKind kind)
 }
 
 typedef struct {
-    i32 f12;
-    i32 pad;
-    i32 row_h;
-    i32 text_pad;
-    i32 chk_col;
-    i32 chk_sz;
-    i32 key_gap;
+    i32 f12, pad, row_h, text_pad, chk_col, chk_sz, key_gap;
 } NoteMenuMetrics;
 
 static NoteMenuMetrics note_menu_metrics(const NoteApp *app, f32 z) {
@@ -870,9 +862,7 @@ b32 note_menu_try_hotkey(NoteApp *app, OS_Key k, u32 mods, b32 *out_redraw) {
         return 1;
     }
     if (m == OS_MOD_ALT) {
-        static const OS_Key kBarKeys[NMENU_BAR_COUNT] = {
-            OS_KEY_F, OS_KEY_E, OS_KEY_V, OS_KEY_T, OS_KEY_H
-        };
+        static const OS_Key kBarKeys[NMENU_BAR_COUNT] = { OS_KEY_F, OS_KEY_E, OS_KEY_V, OS_KEY_T, OS_KEY_H };
         for (i32 i = 0; i < NMENU_BAR_COUNT; ++i) {
             if (k != kBarKeys[i]) continue;
             NotePopoverKind target = kNoteMenuCycle[i];
