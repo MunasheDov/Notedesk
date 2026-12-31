@@ -6,15 +6,31 @@ on:
   pull_request:
 
 jobs:
-  build-and-test:
+  linux-release:
     runs-on: ubuntu-22.04
     steps:
       - uses: actions/checkout@v4
 
-      - name: Install build dependencies
+      - name: Restore build cache
+        uses: actions/cache@v4
+        with:
+          path: build
+          key: build-linux-release-${{ runner.os }}-${{ hashFiles('nob.c', 'base/*.h', 'tools/**') }}
+          restore-keys: |
+            build-linux-release-${{ runner.os }}-
+
+      - name: Install Linux build headers
         run: |
-          sudo apt-get update
-          sudo apt-get install -y --no-install-recommends libx11-dev libxext-dev libfreetype-dev libjpeg-dev libpng-dev zlib1g-dev gcc-mingw-w64-x86-64
+          pkgs=()
+          for p in libx11-dev libxext-dev libfreetype-dev libjpeg-dev libpng-dev; do
+            if ! dpkg-query -W -f='${Status}' "$p" 2>/dev/null | grep -qx 'install ok installed'; then
+              pkgs+=("$p")
+            fi
+          done
+          if ((${#pkgs[@]})); then
+            sudo apt-get update -qq
+            sudo apt-get install -y --no-install-recommends "${pkgs[@]}"
+          fi
 
       - name: Bootstrap nob
         run: cc -std=c11 -O2 -I. -o nob nob.c
@@ -23,10 +39,74 @@ jobs:
         run: ./nob lint
 
       - name: Release tests
-        run: ./nob test
+        run: ./nob --no-lint test
+
+      - name: Kit boundary check (Linux)
+        run: ./nob --no-lint kit-check
+
+      - name: Benchmark gate
+        run: |
+          if [ -f app/bench_gate.c ]; then
+            ./nob --no-lint bench-check
+          fi
+
+  linux-asan:
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Restore build cache
+        uses: actions/cache@v4
+        with:
+          path: build
+          key: build-linux-asan-${{ runner.os }}-${{ hashFiles('nob.c', 'base/*.h', 'tools/**') }}
+          restore-keys: |
+            build-linux-asan-${{ runner.os }}-
+
+      - name: Install Linux build headers
+        run: |
+          pkgs=()
+          for p in libx11-dev libxext-dev libfreetype-dev libjpeg-dev libpng-dev; do
+            if ! dpkg-query -W -f='${Status}' "$p" 2>/dev/null | grep -qx 'install ok installed'; then
+              pkgs+=("$p")
+            fi
+          done
+          if ((${#pkgs[@]})); then
+            sudo apt-get update -qq
+            sudo apt-get install -y --no-install-recommends "${pkgs[@]}"
+          fi
+
+      - name: Bootstrap nob
+        run: cc -std=c11 -O2 -I. -o nob nob.c
 
       - name: Debug tests (ASan + UBSan)
-        run: ./nob debug test
+        run: ./nob --no-lint debug test
 
-      - name: Kit boundary check (Linux + Win64)
-        run: ./nob kit-check win
+  win64:
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Restore build cache
+        uses: actions/cache@v4
+        with:
+          path: build
+          key: build-win64-${{ runner.os }}-${{ hashFiles('nob.c', 'base/*.h', 'tools/**') }}
+          restore-keys: |
+            build-win64-${{ runner.os }}-
+
+      - name: Install MinGW-w64 win32 cross-compiler
+        run: |
+          if ! dpkg-query -W -f='${Status}' gcc-mingw-w64-x86-64-win32 2>/dev/null | grep -qx 'install ok installed'; then
+            sudo apt-get update -qq
+            sudo apt-get install -y --no-install-recommends gcc-mingw-w64-x86-64-win32
+          fi
+
+      - name: Bootstrap nob
+        run: cc -std=c11 -O2 -I. -o nob nob.c
+
+      - name: Kit boundary check (Win64)
+        run: ./nob --no-lint kit-check win
+
+      - name: Win64 core tests build
+        run: ./nob --no-lint win-test

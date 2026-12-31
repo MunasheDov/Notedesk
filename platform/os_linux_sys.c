@@ -709,6 +709,10 @@ b32 os_fs_write_file_atomic(const char *path, const u8 *data, isize len) {
     return 1;
 }
 
+b32 os_fs_write_file_atomic_fast(const char *path, const u8 *data, isize len) {
+    return os_fs_write_file_atomic(path, data, len);
+}
+
 b32 os_fs_remove(const char *path) {
     if (!path || !path[0]) {
         return 0;

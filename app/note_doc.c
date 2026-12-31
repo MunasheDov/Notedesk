@@ -960,12 +960,12 @@ void doc_refresh_dirty(NoteDoc *d) {
     if (!d) return;
     if (d->total_bytes == d->clean_bytes &&
         d->eol == d->clean_eol && d->has_bom == d->clean_bom) {
-        if (d->has_clean_hash && d->total_bytes <= (i64)NOTE_CLEAN_HASH_MAX_BYTES) {
-            d->dirty = (doc_hash_content(d) == d->clean_hash) ? 0 : 1;
-            return;
-        }
         if (note_undo_is_at_saved(d->undo)) {
             d->dirty = 0;
+            return;
+        }
+        if (d->has_clean_hash && d->total_bytes <= (i64)NOTE_CLEAN_HASH_MAX_BYTES) {
+            d->dirty = (doc_hash_content(d) == d->clean_hash) ? 0 : 1;
             return;
         }
     }
@@ -980,3 +980,4 @@ void doc_mark_edited(NoteDoc *d) {
 
 #include "app/note_doc_nav.h"
 #include "app/note_doc_ops.h"
+#include "app/note_doc_xform.h"

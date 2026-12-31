@@ -328,25 +328,284 @@ void os_window_show(void) {
     g_win.mapped = 1;
 }
 
+static void x11_fb_destroy_one(X11FrameBuf *b) {
+    if (!b || !b->ximg) return;
+    if (b->using_shm) {
+        if (b->in_flight && g_win.dpy) g_x11.sync(g_win.dpy, False);
+        g_x11.shm_detach(g_win.dpy, &b->shm_info);
+        b->ximg->data = 0;
+        XDestroyImage(b->ximg);
+        if (b->shm_info.shmaddr && b->shm_info.shmaddr != (char *)-1) {
+            shmdt(b->shm_info.shmaddr);
+        }
+        if (b->shm_info.shmid >= 0) shmctl(b->shm_info.shmid, IPC_RMID, 0);
+    } else {
+        XDestroyImage(b->ximg);
+    }
+    X11FrameBuf z = {0};
+    *b = z;
+}
+
+static void x11_fb_destroy(void) {
+    b32 any_shm = 0;
+    for (i32 i = 0; i < 2; ++i) {
+        if (g_win.fb[i].ximg && g_win.fb[i].using_shm) any_shm = 1;
+    }
+    if (any_shm && g_win.dpy) g_x11.sync(g_win.dpy, False);
+    for (i32 i = 0; i < 2; ++i) {
+        g_win.fb[i].in_flight = 0;
+        x11_fb_destroy_one(&g_win.fb[i]);
+    }
+    g_win.fb_cur = 0;
+    g_win.fb_last_presented = IDX_NONE;
+    g_win.fb_pixels = 0;
+    g_win.fb_w = 0;
+    g_win.fb_h = 0;
+    g_win.fb1_tried = 0;
+}
+
+static b32 x11_fb_alloc_one(X11FrameBuf *b, Visual *vis, unsigned int depth,
+                            i32 w, i32 h, b32 try_shm) {
+    X11FrameBuf z = {0};
+    *b = z;
+    if (try_shm) {
+        b->shm_info.shmid = -1;
+        XImage *img = g_x11.shm_create_image(g_win.dpy, vis, depth, ZPixmap, 0,
+                                             &b->shm_info, (unsigned int)w, (unsigned int)h);
+        if (img) {
+            i32 cap_w = i32_min(X11_FB_MAX_DIM, (w + X11_SHM_BUCKET_MASK) & ~X11_SHM_BUCKET_MASK);
+            i32 cap_h = i32_min(X11_FB_MAX_DIM, (h + X11_SHM_BUCKET_MASK) & ~X11_SHM_BUCKET_MASK);
+            usize img_bytes = (usize)img->bytes_per_line * (usize)h;
+            usize bkt_bytes = (usize)cap_w * (usize)cap_h * (usize)sizeof(u32);
+            usize bytes = (bkt_bytes > img_bytes) ? bkt_bytes : img_bytes;
+            int shmid = shmget(IPC_PRIVATE, bytes, IPC_CREAT | X11_SHM_MODE);
+            if (shmid >= 0) {
+                char *addr = (char *)shmat(shmid, 0, 0);
+                if (addr && addr != (char *)-1) {
+                    b->shm_info.shmid = shmid;
+                    b->shm_info.shmaddr = addr;
+                    b->shm_info.readOnly = False;
+                    img->data = addr;
+                    g_x11_last_err = 0;
+                    if (g_x11.shm_attach(g_win.dpy, &b->shm_info)) {
+                        g_x11.sync(g_win.dpy, False);
+                        if (g_x11_last_err == 0) {
+                            shmctl(shmid, IPC_RMID, 0);
+                            b->shm_info.shmid = -1;
+                            b->ximg = img;
+                            b->pixels = (u32 *)addr;
+                            b->using_shm = 1;
+                            b->cap_bytes = bytes;
+                            b->img_w = w;
+                            b->img_h = h;
+                            return 1;
+                        }
+                        g_win.has_shm_ext = 0;
+                    }
+                    shmdt(addr);
+                }
+                shmctl(shmid, IPC_RMID, 0);
+            }
+            img->data = 0;
+            XDestroyImage(img);
+        }
+    }
+
+    usize mem_bytes = (usize)w * (usize)h * (usize)sizeof(u32);
+    u32 *mem = (u32 *)os_mem_calloc((usize)w * (usize)h, sizeof(u32));
+    if (!mem) return 0;
+    XImage *img = g_x11.create_image(g_win.dpy, vis, depth, ZPixmap, 0, (char *)mem,
+                                     (unsigned int)w, (unsigned int)h, X11_IMAGE_BPP, 0);
+    if (!img) {
+        os_mem_free(mem);
+        return 0;
+    }
+    b->ximg = img;
+    b->pixels = mem;
+    b->using_shm = 0;
+    b->cap_bytes = mem_bytes;
+    b->img_w = w;
+    b->img_h = h;
+    return 1;
+}
+
+static b32 x11_fb_rebind_shm(X11FrameBuf *b, Visual *vis, unsigned int depth, i32 w, i32 h) {
+    if (!b || !b->using_shm || !b->shm_info.shmaddr || !b->pixels) return 0;
+    usize need = (usize)w * (usize)h * (usize)sizeof(u32);
+    if (need > b->cap_bytes) return 0;
+    if (b->ximg && b->img_w == w && b->img_h == h) return 1;
+    XImage *img = g_x11.shm_create_image(g_win.dpy, vis, depth, ZPixmap, 0,
+                                         &b->shm_info, (unsigned int)w, (unsigned int)h);
+    if (!img) return 0;
+    usize img_bytes = (usize)img->bytes_per_line * (usize)h;
+    if (img_bytes > b->cap_bytes) {
+        img->data = 0;
+        XDestroyImage(img);
+        return 0;
+    }
+    img->data = b->shm_info.shmaddr;
+    if (b->ximg) {
+        b->ximg->data = 0;
+        XDestroyImage(b->ximg);
+    }
+    b->ximg = img;
+    b->img_w = w;
+    b->img_h = h;
+    return 1;
+}
+
 static void x11_fb_ensure(i32 w, i32 h) {
     w = i32_clamp(1, w, X11_FB_MAX_DIM);
     h = i32_clamp(1, h, X11_FB_MAX_DIM);
-    if (g_win.fb[0].ximg && g_win.fb_w == w && g_win.fb_h == h) return;
+    if ((g_win.fb[0].ximg || g_win.fb[1].ximg) && g_win.fb_w == w && g_win.fb_h == h) return;
 
     Visual *vis = DefaultVisual(g_win.dpy, g_win.screen);
     unsigned int depth = (unsigned int)DefaultDepth(g_win.dpy, g_win.screen);
+    usize need = (usize)w * (usize)h * (usize)sizeof(u32);
+    x11_drain_shm_completions(0);
+
+    i32 pick = IDX_NONE;
+    for (i32 i = 0; i < 2; ++i) {
+        X11FrameBuf *b = &g_win.fb[i];
+        if (b->using_shm && b->pixels && b->cap_bytes >= need && !b->in_flight) {
+            pick = i;
+            break;
+        }
+    }
+    if (pick < 0) {
+        for (i32 i = 0; i < 2; ++i) {
+            X11FrameBuf *b = &g_win.fb[i];
+            if (b->using_shm && b->pixels && b->cap_bytes >= need) {
+                g_x11.sync(g_win.dpy, False);
+                g_win.fb[0].in_flight = 0;
+                g_win.fb[1].in_flight = 0;
+                pick = i;
+                break;
+            }
+        }
+    }
+    if (pick >= 0 && x11_fb_rebind_shm(&g_win.fb[pick], vis, depth, w, h)) {
+        i32 other = 1 - pick;
+        if (g_win.fb[other].using_shm && g_win.fb[other].pixels &&
+            !g_win.fb[other].in_flight && g_win.fb[other].cap_bytes >= need) {
+            (void)x11_fb_rebind_shm(&g_win.fb[other], vis, depth, w, h);
+        }
+        g_win.fb_cur = pick;
+        g_win.fb_last_presented = IDX_NONE;
+        g_win.fb_pixels = g_win.fb[pick].pixels;
+        g_win.fb_w = w;
+        g_win.fb_h = h;
+        g_win.fb_dirty_full = 1;
+        return;
+    }
+
     X11FrameBuf new_fb = {0};
     if (!x11_fb_alloc_one(&new_fb, vis, depth, w, h, g_win.has_shm_ext)) return;
     x11_fb_destroy();
 
     g_win.fb[0] = new_fb;
     g_win.fb_cur = 0;
-    g_win.fb_last_presented = 0;
+    g_win.fb_last_presented = IDX_NONE;
     g_win.fb_pixels = g_win.fb[0].pixels;
     g_win.fb_w = w;
     g_win.fb_h = h;
     g_win.fb1_tried = 0;
     g_win.fb_dirty_full = 1;
+}
+
+static void x11_blit_fb_full(X11FrameBuf *b) {
+    if (!g_win.dpy || !b || !b->ximg || !b->pixels || g_win.fb_w <= 0 || g_win.fb_h <= 0) return;
+    Drawable target = g_win.use_dbe ? g_win.dbe_back : g_win.win;
+    if (b->using_shm) {
+        Bool send_ev = (g_win.shm_completion_type > 0) ? True : False;
+        g_x11.shm_put_image(g_win.dpy, target, g_win.gc, b->ximg, 0, 0, 0, 0,
+                            (unsigned int)g_win.fb_w, (unsigned int)g_win.fb_h, send_ev);
+        b->in_flight = 1;
+    } else {
+        g_x11.put_image(g_win.dpy, target, g_win.gc, b->ximg, 0, 0, 0, 0,
+                        (unsigned int)g_win.fb_w, (unsigned int)g_win.fb_h);
+    }
+    if (g_win.use_dbe) {
+        XdbeSwapInfo si = { g_win.win, XdbeUndefined };
+        g_x11.dbe_swap(g_win.dpy, &si, 1);
+    }
+    if (b->using_shm && g_win.shm_completion_type <= 0) {
+        g_x11.sync(g_win.dpy, False);
+        b->in_flight = 0;
+    } else {
+        g_x11.flush(g_win.dpy);
+    }
+}
+
+u32 *os_window_pixels(i32 *out_w, i32 *out_h) {
+    if (out_w) *out_w = g_win.fb_w;
+    if (out_h) *out_h = g_win.fb_h;
+    if (!g_win.dpy) return 0;
+
+    x11_drain_shm_completions(0);
+    i32 last = g_win.fb_last_presented;
+    if (last >= 0 && g_win.fb[last].ximg &&
+        g_win.fb[last].img_w == g_win.fb_w && g_win.fb[last].img_h == g_win.fb_h &&
+        (!g_win.fb[last].using_shm || !g_win.fb[last].in_flight)) {
+        g_win.fb_cur = last;
+    } else if (g_win.fb[0].ximg && g_win.fb[0].in_flight && !g_win.fb[1].ximg && !g_win.fb1_tried) {
+        g_win.fb1_tried = 1;
+        Visual *vis = DefaultVisual(g_win.dpy, g_win.screen);
+        unsigned int depth = (unsigned int)DefaultDepth(g_win.dpy, g_win.screen);
+        if (x11_fb_alloc_one(&g_win.fb[1], vis, depth, g_win.fb_w, g_win.fb_h, g_win.fb[0].using_shm)) {
+            g_win.fb_cur = 1;
+        }
+    }
+
+    i32 idx = g_win.fb[1].ximg ? g_win.fb_cur : 0;
+    X11FrameBuf *b = &g_win.fb[idx];
+    if (b->using_shm && b->in_flight) {
+        PROF_BEGIN("x11_shm_wait");
+        g_x11.sync(g_win.dpy, False);
+        g_win.fb[0].in_flight = 0;
+        g_win.fb[1].in_flight = 0;
+        PROF_END();
+    }
+    if (b->img_w != g_win.fb_w || b->img_h != g_win.fb_h) {
+        Visual *vis = DefaultVisual(g_win.dpy, g_win.screen);
+        unsigned int depth = (unsigned int)DefaultDepth(g_win.dpy, g_win.screen);
+        if (!x11_fb_rebind_shm(b, vis, depth, g_win.fb_w, g_win.fb_h)) {
+            X11FrameBuf repl = {0};
+            if (x11_fb_alloc_one(&repl, vis, depth, g_win.fb_w, g_win.fb_h, g_win.has_shm_ext)) {
+                x11_fb_destroy_one(b);
+                *b = repl;
+            } else {
+                idx = 1 - idx;
+                g_win.fb_cur = idx;
+                b = &g_win.fb[idx];
+                if (b->using_shm && b->in_flight) {
+                    g_x11.sync(g_win.dpy, False);
+                    g_win.fb[0].in_flight = 0;
+                    g_win.fb[1].in_flight = 0;
+                }
+            }
+        }
+        g_win.fb_dirty_full = 1;
+    }
+    g_win.frame_start_mono = x11_mono_sec();
+    g_win.fb_pixels = b->pixels;
+    return b->pixels;
+}
+
+u64 os_window_fb_bytes(i32 *out_buf_count, i32 *out_w, i32 *out_h) {
+    i32 n = (g_win.fb[0].ximg ? 1 : 0) + (g_win.fb[1].ximg ? 1 : 0);
+    if (out_buf_count) *out_buf_count = n;
+    if (out_w) *out_w = g_win.fb_w;
+    if (out_h) *out_h = g_win.fb_h;
+    u64 total = 0;
+    for (i32 i = 0; i < 2; ++i) {
+        if (g_win.fb[i].ximg) total += (u64)g_win.fb[i].cap_bytes;
+    }
+    return total;
+}
+
+void os_window_present(void) {
+    os_window_present_rects(0, 0);
 }
 
 static void x11_init_fb_and_show(i32 req_x, i32 req_y, i32 req_w, i32 req_h, b32 use_pos, b32 want_max) {
@@ -436,8 +695,10 @@ void os_window_prewarm(void) {
 b32 os_window_fb_preserved(void) {
     if (!g_win.dpy || g_win.use_dbe || g_win.fb_dirty_full) return 0;
     i32 idx = g_win.fb[1].ximg ? g_win.fb_cur : 0;
-    if (!g_win.fb[idx].ximg) return 0;
-    return (idx == g_win.fb_last_presented) ? 1 : 0;
+    if (!g_win.fb[idx].ximg || g_win.fb[idx].img_w != g_win.fb_w || g_win.fb[idx].img_h != g_win.fb_h) {
+        return 0;
+    }
+    return (g_win.fb_last_presented >= 0 && idx == g_win.fb_last_presented) ? 1 : 0;
 }
 
 void os_window_present_rects(const OS_Rect *rects, isize count) {
@@ -445,7 +706,8 @@ void os_window_present_rects(const OS_Rect *rects, isize count) {
     PROF_BEGIN("x11_present");
     i32 idx = g_win.fb[1].ximg ? g_win.fb_cur : 0;
     X11FrameBuf *b = &g_win.fb[idx];
-    if (!b->ximg || g_win.fb_w <= 0 || g_win.fb_h <= 0) {
+    if (!b->ximg || g_win.fb_w <= 0 || g_win.fb_h <= 0 ||
+        b->img_w != g_win.fb_w || b->img_h != g_win.fb_h) {
         PROF_END();
         return;
     }
@@ -458,11 +720,14 @@ void os_window_present_rects(const OS_Rect *rects, isize count) {
 
     i32 last_valid = IDX_NONE;
     for (isize i = 0; i < n; ++i) {
-        i32 x0 = i32_clamp(0, src[i].x, g_win.fb_w);
-        i32 y0 = i32_clamp(0, src[i].y, g_win.fb_h);
-        i32 x1 = i32_clamp(x0, src[i].x + src[i].w, g_win.fb_w);
-        i32 y1 = i32_clamp(y0, src[i].y + src[i].h, g_win.fb_h);
-        if (x1 > x0 && y1 > y0) last_valid = (i32)i;
+        i32 rx = 0;
+        i32 ry = 0;
+        i32 rw = 0;
+        i32 rh = 0;
+        if (os_rect_clamp_fb(src[i].x, src[i].y, src[i].w, src[i].h,
+                             g_win.fb_w, g_win.fb_h, &rx, &ry, &rw, &rh)) {
+            last_valid = (i32)i;
+        }
     }
     if (last_valid < 0) {
         PROF_END();
@@ -470,19 +735,22 @@ void os_window_present_rects(const OS_Rect *rects, isize count) {
     }
 
     for (isize i = 0; i < n; ++i) {
-        i32 x0 = i32_clamp(0, src[i].x, g_win.fb_w);
-        i32 y0 = i32_clamp(0, src[i].y, g_win.fb_h);
-        i32 x1 = i32_clamp(x0, src[i].x + src[i].w, g_win.fb_w);
-        i32 y1 = i32_clamp(y0, src[i].y + src[i].h, g_win.fb_h);
-        if (x1 <= x0 || y1 <= y0) continue;
+        i32 rx = 0;
+        i32 ry = 0;
+        i32 rw = 0;
+        i32 rh = 0;
+        if (!os_rect_clamp_fb(src[i].x, src[i].y, src[i].w, src[i].h,
+                              g_win.fb_w, g_win.fb_h, &rx, &ry, &rw, &rh)) {
+            continue;
+        }
         if (b->using_shm) {
             Bool send_ev = (i == (isize)last_valid && g_win.shm_completion_type > 0) ? True : False;
-            g_x11.shm_put_image(g_win.dpy, target, g_win.gc, b->ximg, (int)x0, (int)y0,
-                                (int)x0, (int)y0, (unsigned int)(x1 - x0), (unsigned int)(y1 - y0), send_ev);
+            g_x11.shm_put_image(g_win.dpy, target, g_win.gc, b->ximg, (int)rx, (int)ry,
+                                (int)rx, (int)ry, (unsigned int)rw, (unsigned int)rh, send_ev);
             b->in_flight = 1;
         } else {
-            g_x11.put_image(g_win.dpy, target, g_win.gc, b->ximg, (int)x0, (int)y0,
-                            (int)x0, (int)y0, (unsigned int)(x1 - x0), (unsigned int)(y1 - y0));
+            g_x11.put_image(g_win.dpy, target, g_win.gc, b->ximg, (int)rx, (int)ry,
+                            (int)rx, (int)ry, (unsigned int)rw, (unsigned int)rh);
         }
     }
     if (g_win.use_dbe) {

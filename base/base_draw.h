@@ -49,6 +49,9 @@ enum {
     DECO_UNDER_OFF       = 2,
     DECO_DBL_OFF2        = 3,
     DECO_STRIKE_DEN      = 3,
+    DECO_SQUIGGLE_H      = 2,
+    DECO_SQUIGGLE_MASK   = 3,
+    DECO_SQUIGGLE_HI     = 2,
     DRAW_SHADOW_LAYERS_MAX = 6,
     DRAW_SHADOW_Y_OFF    = 2,
 };
@@ -309,8 +312,23 @@ static inline void draw_soft_shadow(SwCanvas *c, Rect r, i32 layers, u8 base_alp
         u32 a = ((u32)base_alpha * (u32)(n - i + 1)) / (u32)(n * 2);
         if (a == 0u) continue;
         if (a > RGBA_MAX) a = RGBA_MAX;
+        Color sc = rgba(0, 0, 0, (u8)a);
         Rect sr = rect_make(r.x - i + 1, r.y - i + DRAW_SHADOW_Y_OFF, r.w + i * 2, r.h + i * 2);
-        draw_rect_fill(c, sr, rgba(0, 0, 0, (u8)a));
+        Rect inner = rect_intersect(sr, r);
+        if (inner.w <= 0 || inner.h <= 0) {
+            draw_rect_fill(c, sr, sc);
+            continue;
+        }
+        i32 top_h = inner.y - sr.y;
+        i32 bot_y = inner.y + inner.h;
+        i32 bot_h = (sr.y + sr.h) - bot_y;
+        i32 left_w = inner.x - sr.x;
+        i32 right_x = inner.x + inner.w;
+        i32 right_w = (sr.x + sr.w) - right_x;
+        if (top_h > 0) draw_rect_fill(c, rect_make(sr.x, sr.y, sr.w, top_h), sc);
+        if (bot_h > 0) draw_rect_fill(c, rect_make(sr.x, bot_y, sr.w, bot_h), sc);
+        if (left_w > 0) draw_rect_fill(c, rect_make(sr.x, inner.y, left_w, inner.h), sc);
+        if (right_w > 0) draw_rect_fill(c, rect_make(right_x, inner.y, right_w, inner.h), sc);
     }
 }
 
@@ -558,9 +576,29 @@ enum {
     DECO_UNDERLINE        = 1u << 0,
     DECO_DOUBLE_UNDERLINE = 1u << 1,
     DECO_STRIKETHROUGH    = 1u << 2,
+    DECO_SQUIGGLE         = 1u << 3,
 };
 
 #include "base_text_blend.h"
+
+static inline void draw_squiggle_underline(SwCanvas *c, i32 x, i32 y, i32 w, Color col) {
+    if (!c || !c->pixels || w <= 0 || col.a == 0) return;
+    Rect vis = rect_intersect(rect_make(x, y, w, DECO_SQUIGGLE_H), c->clip);
+    if (vis.w <= 0 || vis.h <= 0) return;
+    canvas_note_dirty_y(c, vis.y);
+    UI_VERIFY_STAMP_R(c, vis);
+    u32 col_px = color_pack_xrgb(col);
+    u32 s_rb = ((u32)col.r << 16) | (u32)col.b;
+    i32 vx1 = vis.x + vis.w;
+    i32 vy1 = vis.y + vis.h;
+    for (i32 px = vis.x; px < vx1; ++px) {
+        i32 phase = px & DECO_SQUIGGLE_MASK;
+        i32 py = y + ((phase == 1 || phase == DECO_SQUIGGLE_HI) ? 0 : 1);
+        if (py < vis.y || py >= vy1) continue;
+        u32 *dst = &c->pixels[(usize)py * (usize)c->w + (usize)px];
+        *dst = (col.a == RGBA_MAX) ? col_px : blend_xrgb_rb(*dst, s_rb, col.g, col.a);
+    }
+}
 
 static inline BASE_DRAW_HOT i32 draw_text_pen_26_6(SwCanvas *c, OS_FontStyle style, i32 px,
                                                    i32 *io_pen_x_26_6, u32 *io_prev_cp, i32 y,
@@ -688,6 +726,9 @@ static inline BASE_DRAW_HOT i32 draw_text_pen_26_6(SwCanvas *c, OS_FontStyle sty
         }
         if (deco & DECO_STRIKETHROUGH) {
             draw_rect_fill(c, rect_make(start_x, y + (fm.ascent * 2) / DECO_STRIKE_DEN, w, 1), col);
+        }
+        if (deco & DECO_SQUIGGLE) {
+            draw_squiggle_underline(c, start_x, base_y + DECO_UNDER_OFF, w, col);
         }
     }
     return ((pen_x_26_6 - start_pen_26_6) + OS_FONT_ADV_HALF) >> OS_FONT_ADV_SHIFT;

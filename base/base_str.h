@@ -888,7 +888,55 @@ enum {
     BASE_URL_EXT_BUF_CAP = 8,
     BASE_URL_EXT_MIN_LEN = 2,
     BASE_URL_EXT_MAX_LEN = 6,
+    STR_FILE_SCHEME_LEN  = 7,
+    STR_LOCALHOST_LEN    = 9,
+    STR_WIN_URI_MIN_LEN  = 4,
+    STR_URI_ESC_LEN      = 3,
+    STR_HEX_NIBBLE_SHIFT = 4,
 };
+
+static inline i32 str_hex_val(u8 c) {
+    if (c >= '0' && c <= '9') return (i32)(c - '0');
+    if (c >= 'a' && c <= 'f') return (i32)(c - 'a') + STR_DEC_BASE;
+    if (c >= 'A' && c <= 'F') return (i32)(c - 'A') + STR_DEC_BASE;
+    return IDX_NONE;
+}
+
+static inline isize str_uri_decode_file_path(Str uri, char *out, isize cap) {
+    if (!out || cap <= 0) return 0;
+    out[0] = 0;
+    Str s = str_trim(uri);
+    if (s.len <= 0) return 0;
+    if (str_starts_with_nocase(s, STR("file://"))) {
+        s = str_slice(s, STR_FILE_SCHEME_LEN, s.len);
+        if (str_starts_with_nocase(s, STR("localhost/"))) {
+            s = str_slice(s, STR_LOCALHOST_LEN, s.len);
+        }
+        if (s.len >= STR_WIN_URI_MIN_LEN && s.data[0] == '/' &&
+            ascii_is_alpha(s.data[1]) && s.data[2] == ':' &&
+            (s.data[STR_URI_ESC_LEN] == '/' || s.data[STR_URI_ESC_LEN] == '\\')) {
+            s = str_slice(s, 1, s.len);
+        }
+    }
+    if (s.len <= 0) return 0;
+    StrBuf db = sb_from_buf(out, cap);
+    for (isize i = 0; i < s.len; ++i) {
+        if (s.data[i] == '%' && i + STR_URI_ESC_LEN <= s.len) {
+            i32 hi = str_hex_val(s.data[i + 1]);
+            i32 lo = str_hex_val(s.data[i + 2]);
+            if (hi >= 0 && lo >= 0) {
+                u8 ch = (u8)((hi << STR_HEX_NIBBLE_SHIFT) | lo);
+                if (ch != 0) {
+                    sb_char(&db, (char)ch);
+                    i += 2;
+                    continue;
+                }
+            }
+        }
+        sb_char(&db, (char)s.data[i]);
+    }
+    return db.len;
+}
 
 static const u64 BASE_URL_CACHE_SEED2 = 0x84222325cbf29ce4ull;
 

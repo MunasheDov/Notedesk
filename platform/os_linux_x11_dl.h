@@ -23,6 +23,7 @@ enum {
     X11_RESIZE_DIR_COUNT      = 8,
     X11_TITLE_CAP             = 256,
     X11_SHM_MODE              = 0600,
+    X11_SHM_BUCKET_MASK       = 255,
     X11_IMAGE_BPP             = 32,
     X11_FB_MAX_DIM            = 8192,
     X11_WM_CLASS_BUF          = 60,
@@ -592,23 +593,47 @@ static inline b32 x11_alloc_dbe_if_needed(Display *dpy, int screen, Window win, 
 
 typedef void (*X11DrainShmFn)(void *ctx);
 
+static inline b32 x11_vsync_drain_events(Display *dpy, X11DrainShmFn drain_shm, void *drain_ctx,
+                                         b32 *io_has_motion, XEvent *io_last_motion) {
+    if (drain_shm) drain_shm(drain_ctx);
+    if (io_has_motion && io_last_motion && g_x11.check_typed_event && g_x11.put_back_event) {
+        XEvent mev;
+        while (g_x11.check_typed_event(dpy, MotionNotify, &mev)) {
+            *io_last_motion = mev;
+            *io_has_motion = 1;
+        }
+        if (drain_shm) drain_shm(drain_ctx);
+    }
+    return g_x11.pending(dpy) > 0 ? 1 : 0;
+}
+
 static inline b32 x11_vsync_poll_has_input(Display *dpy, const struct pollfd *fds, nfds_t nfds,
-                                           X11DrainShmFn drain_shm, void *drain_ctx) {
+                                           X11DrainShmFn drain_shm, void *drain_ctx,
+                                           b32 *io_has_motion, XEvent *io_last_motion) {
     if (nfds > 1u && fds[1].revents != 0) return 1;
     if (fds[0].revents & (POLLERR | POLLHUP | POLLNVAL)) return 1;
     if (fds[0].revents & POLLIN) {
-        if (drain_shm) drain_shm(drain_ctx);
-        if (g_x11.pending(dpy) > 0) return 1;
+        if (x11_vsync_drain_events(dpy, drain_shm, drain_ctx, io_has_motion, io_last_motion)) return 1;
     }
     return 0;
+}
+
+static inline void x11_vsync_restore_motion(Display *dpy, b32 has_motion, XEvent *last_motion) {
+    if (has_motion && last_motion && g_x11.put_back_event) {
+        g_x11.put_back_event(dpy, last_motion);
+    }
 }
 
 static inline b32 x11_wait_vsync_pace(Display *dpy, int wake_fd, f32 hz, f64 frame_anchor_mono,
                                       f64 *io_next_mono, const volatile sig_atomic_t *quit_flag,
                                       X11DrainShmFn drain_shm, void *drain_ctx) {
     if (!dpy || hz <= 1.0f || !io_next_mono) return 0;
-    if (drain_shm) drain_shm(drain_ctx);
-    if (g_x11.pending(dpy) > 0) return 0;
+    b32 has_motion = 0;
+    XEvent last_motion = {0};
+    if (x11_vsync_drain_events(dpy, drain_shm, drain_ctx, &has_motion, &last_motion)) {
+        x11_vsync_restore_motion(dpy, has_motion, &last_motion);
+        return 0;
+    }
 
     struct pollfd fds[2];
     fds[0].fd = g_x11.connection_number(dpy);
@@ -619,7 +644,8 @@ static inline b32 x11_wait_vsync_pace(Display *dpy, int wake_fd, f32 hz, f64 fra
     fds[1].revents = 0;
     nfds_t nfds = (wake_fd >= 0) ? 2u : 1u;
     if (poll(fds, nfds, 0) > 0 &&
-        x11_vsync_poll_has_input(dpy, fds, nfds, drain_shm, drain_ctx)) {
+        x11_vsync_poll_has_input(dpy, fds, nfds, drain_shm, drain_ctx, &has_motion, &last_motion)) {
+        x11_vsync_restore_motion(dpy, has_motion, &last_motion);
         return 0;
     }
 
@@ -639,21 +665,30 @@ static inline b32 x11_wait_vsync_pace(Display *dpy, int wake_fd, f32 hz, f64 fra
     *io_next_mono = target;
 
     while (target > now) {
-        if (quit_flag && *quit_flag) return 0;
+        if (quit_flag && *quit_flag) {
+            x11_vsync_restore_motion(dpy, has_motion, &last_motion);
+            return 0;
+        }
         f64 rem = target - now;
         if (rem >= X11_POLL_MIN_SEC) {
             int ms = (int)(rem * X11_MS_PER_SEC);
             if (ms < 1) ms = 1;
             int pr = poll(fds, nfds, ms);
             if (pr > 0) {
-                if (x11_vsync_poll_has_input(dpy, fds, nfds, drain_shm, drain_ctx)) return 0;
+                if (x11_vsync_poll_has_input(dpy, fds, nfds, drain_shm, drain_ctx,
+                                             &has_motion, &last_motion)) {
+                    x11_vsync_restore_motion(dpy, has_motion, &last_motion);
+                    return 0;
+                }
             } else if (pr < 0 && errno != EINTR) {
                 break;
             }
             now = x11_mono_sec();
         } else {
             if (poll(fds, nfds, 0) > 0 &&
-                x11_vsync_poll_has_input(dpy, fds, nfds, drain_shm, drain_ctx)) {
+                x11_vsync_poll_has_input(dpy, fds, nfds, drain_shm, drain_ctx,
+                                         &has_motion, &last_motion)) {
+                x11_vsync_restore_motion(dpy, has_motion, &last_motion);
                 return 0;
             }
             if (rem > X11_NANO_MIN_SEC) {
@@ -671,6 +706,7 @@ static inline b32 x11_wait_vsync_pace(Display *dpy, int wake_fd, f32 hz, f64 fra
             break;
         }
     }
+    x11_vsync_restore_motion(dpy, has_motion, &last_motion);
     if (now - target >= period * X11_VSYNC_RESYNC_FRAC) {
         target = now;
     }

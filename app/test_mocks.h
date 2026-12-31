@@ -163,6 +163,9 @@ b32 os_fs_write_file_atomic(const char *path, const u8 *data, isize len) {
     if (g_mock_fail_writes) return 0;
     return mock_vfs_put_ex(path, data, len, g_mock_unix_time, 0);
 }
+b32 os_fs_write_file_atomic_fast(const char *path, const u8 *data, isize len) {
+    return os_fs_write_file_atomic(path, data, len);
+}
 
 b32 os_fs_read_file(const char *path, isize max_bytes, u8 **out_data, isize *out_len) {
     if (out_data) *out_data = 0;
@@ -394,6 +397,11 @@ void os_window_set_extra_wait_fd(i32 fd) {
 void os_window_set_extra_wait_fd_ex(i32 fd, b32 want_write) {
     (void)fd;
     (void)want_write;
+}
+void os_window_set_extra_wait_handle(void *handle) { (void)handle; }
+void *os_ipc_wait_handle(const OS_IpcServer *srv) {
+    (void)srv;
+    return 0;
 }
 void os_window_prewarm(void) {}
 b32  os_window_fb_preserved(void) { return 0; }

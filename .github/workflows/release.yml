@@ -36,7 +36,7 @@ jobs:
       - name: Install build headers and MinGW cross-compiler
         run: |
           pkgs=()
-          for p in libx11-dev libxext-dev libfreetype-dev libjpeg-dev libpng-dev zlib1g-dev gcc-mingw-w64-x86-64; do
+          for p in libx11-dev libxext-dev libfreetype-dev libjpeg-dev libpng-dev zlib1g-dev gcc-mingw-w64-x86-64-win32; do
             if ! dpkg-query -W -f='${Status}' "$p" 2>/dev/null | grep -qx 'install ok installed'; then
               pkgs+=("$p")
             fi
@@ -52,8 +52,8 @@ jobs:
         run: |
           cc -std=c11 -O2 -I. -o nob nob.c
           ./nob test
-          ./nob kit-check win
-          ./nob release win ndpatch
+          ./nob --no-lint kit-check release win
+          ./nob --no-lint release win ndpatch
           mkdir -p dist
 
           prev_tag=$(gh release list --limit 5 --json tagName,isDraft,isPrerelease -q '[.[] | select(.isDraft == false and .isPrerelease == false) | .tagName][0]' 2>/dev/null || true)
@@ -69,8 +69,8 @@ jobs:
 
             delta_attached=0
             if [ -s /tmp/prev_rel/notedesk ] && [ -s bin/notedesk ]; then
-              if ./bin/ndpatch diff /tmp/prev_rel/notedesk bin/notedesk dist/notedesk-linux.ndpatch && \
-                 ./bin/ndpatch verify /tmp/prev_rel/notedesk bin/notedesk dist/notedesk-linux.ndpatch; then
+              if ./build/tools/ndpatch diff /tmp/prev_rel/notedesk bin/notedesk dist/notedesk-linux.ndpatch && \
+                 ./build/tools/ndpatch verify /tmp/prev_rel/notedesk bin/notedesk dist/notedesk-linux.ndpatch; then
                 full_sz=$(stat -c%s bin/notedesk)
                 patch_sz=$(stat -c%s dist/notedesk-linux.ndpatch)
                 if [ $((patch_sz * 100)) -lt $((full_sz * 85)) ]; then
@@ -86,8 +86,8 @@ jobs:
             fi
 
             if [ -s /tmp/prev_rel/notedesk.exe ] && [ -s bin/notedesk.exe ]; then
-              if ./bin/ndpatch diff /tmp/prev_rel/notedesk.exe bin/notedesk.exe dist/notedesk-win.ndpatch && \
-                 ./bin/ndpatch verify /tmp/prev_rel/notedesk.exe bin/notedesk.exe dist/notedesk-win.ndpatch; then
+              if ./build/tools/ndpatch diff /tmp/prev_rel/notedesk.exe bin/notedesk.exe dist/notedesk-win.ndpatch && \
+                 ./build/tools/ndpatch verify /tmp/prev_rel/notedesk.exe bin/notedesk.exe dist/notedesk-win.ndpatch; then
                 full_sz=$(stat -c%s bin/notedesk.exe)
                 patch_sz=$(stat -c%s dist/notedesk-win.ndpatch)
                 if [ $((patch_sz * 100)) -lt $((full_sz * 85)) ]; then
@@ -107,7 +107,7 @@ jobs:
             fi
           fi
 
-          ./nob dist
+          ./nob --no-lint dist
           ls -lh dist/notedesk-manifest.ini dist/notedesk dist/notedesk.exe dist/notedesk.com dist/notedesk-ctl.exe dist/*.ndpatch 2>/dev/null || \
             ls -lh dist/notedesk-manifest.ini dist/notedesk dist/notedesk.exe dist/notedesk.com dist/notedesk-ctl.exe
           cat dist/notedesk-manifest.ini

@@ -13,29 +13,133 @@
 
 /* ---- CRT-Free Runtime Primitives (zero msvcrt.dll) ---- */
 
-__attribute__((used, optimize("no-tree-loop-distribute-patterns")))
-void *memcpy(void *dst, const void *src, usize n) {
+enum {
+    WIN32_MEM_VEC64 = 64,
+    WIN32_MEM_VEC48 = 48,
+    WIN32_MEM_VEC32 = 32,
+    WIN32_MEM_VEC16 = 16,
+    WIN32_MEM_WORD8 = 8,
+};
+
+static const u64 WIN32_MEM_BYTE_REP = 0x0101010101010101ull;
+
+typedef u8 win_v16u8 __attribute__((vector_size(WIN32_MEM_VEC16), aligned(1), may_alias));
+typedef u64 __attribute__((aligned(1), may_alias)) win_u64u;
+
+static __attribute__((optimize("no-tree-loop-distribute-patterns")))
+void *win32_memcpy_fwd(void *dst, const void *src, usize n) {
+    if (n == 0 || dst == src) return dst;
     u8 *d = (u8 *)dst;
     const u8 *s = (const u8 *)src;
-    for (usize i = 0; i < n; ++i) d[i] = s[i];
+    while (n >= WIN32_MEM_VEC64) {
+        win_v16u8 v0 = *(const win_v16u8 *)(s);
+        win_v16u8 v1 = *(const win_v16u8 *)(s + WIN32_MEM_VEC16);
+        win_v16u8 v2 = *(const win_v16u8 *)(s + WIN32_MEM_VEC32);
+        win_v16u8 v3 = *(const win_v16u8 *)(s + WIN32_MEM_VEC48);
+        *(win_v16u8 *)(d)                   = v0;
+        *(win_v16u8 *)(d + WIN32_MEM_VEC16) = v1;
+        *(win_v16u8 *)(d + WIN32_MEM_VEC32) = v2;
+        *(win_v16u8 *)(d + WIN32_MEM_VEC48) = v3;
+        d += WIN32_MEM_VEC64;
+        s += WIN32_MEM_VEC64;
+        n -= WIN32_MEM_VEC64;
+    }
+    while (n >= WIN32_MEM_VEC16) {
+        *(win_v16u8 *)d = *(const win_v16u8 *)s;
+        d += WIN32_MEM_VEC16;
+        s += WIN32_MEM_VEC16;
+        n -= WIN32_MEM_VEC16;
+    }
+    while (n >= WIN32_MEM_WORD8) {
+        *(win_u64u *)d = *(const win_u64u *)s;
+        d += WIN32_MEM_WORD8;
+        s += WIN32_MEM_WORD8;
+        n -= WIN32_MEM_WORD8;
+    }
+    while (n > 0) {
+        *d++ = *s++;
+        n--;
+    }
     return dst;
+}
+
+__attribute__((used, optimize("no-tree-loop-distribute-patterns")))
+void *memcpy(void *dst, const void *src, usize n) {
+    return win32_memcpy_fwd(dst, src, n);
 }
 
 __attribute__((used, optimize("no-tree-loop-distribute-patterns")))
 void *memset(void *dst, int v, usize n) {
     u8 *d = (u8 *)dst;
-    for (usize i = 0; i < n; ++i) d[i] = (u8)v;
+    u8 b = (u8)v;
+    if (n >= WIN32_MEM_VEC16) {
+        win_v16u8 pat = { b, b, b, b, b, b, b, b, b, b, b, b, b, b, b, b };
+        while (n >= WIN32_MEM_VEC64) {
+            *(win_v16u8 *)(d)                   = pat;
+            *(win_v16u8 *)(d + WIN32_MEM_VEC16) = pat;
+            *(win_v16u8 *)(d + WIN32_MEM_VEC32) = pat;
+            *(win_v16u8 *)(d + WIN32_MEM_VEC48) = pat;
+            d += WIN32_MEM_VEC64;
+            n -= WIN32_MEM_VEC64;
+        }
+        while (n >= WIN32_MEM_VEC16) {
+            *(win_v16u8 *)d = pat;
+            d += WIN32_MEM_VEC16;
+            n -= WIN32_MEM_VEC16;
+        }
+    }
+    if (n >= WIN32_MEM_WORD8) {
+        *(win_u64u *)d = (u64)b * WIN32_MEM_BYTE_REP;
+        d += WIN32_MEM_WORD8;
+        n -= WIN32_MEM_WORD8;
+    }
+    while (n > 0) {
+        *d++ = b;
+        n--;
+    }
     return dst;
 }
 
 __attribute__((used, optimize("no-tree-loop-distribute-patterns")))
 void *memmove(void *dst, const void *src, usize n) {
+    if (n == 0 || dst == src) return dst;
     u8 *d = (u8 *)dst;
     const u8 *s = (const u8 *)src;
-    if (d < s) {
-        for (usize i = 0; i < n; ++i) d[i] = s[i];
-    } else if (d > s) {
-        for (usize i = n; i > 0; --i) d[i - 1] = s[i - 1];
+    uptr da = (uptr)d;
+    uptr sa = (uptr)s;
+    if (da < sa || (da - sa) >= (uptr)n) {
+        return win32_memcpy_fwd(dst, src, n);
+    }
+    d += n;
+    s += n;
+    while (n >= WIN32_MEM_VEC64) {
+        d -= WIN32_MEM_VEC64;
+        s -= WIN32_MEM_VEC64;
+        n -= WIN32_MEM_VEC64;
+        win_v16u8 v3 = *(const win_v16u8 *)(s + WIN32_MEM_VEC48);
+        win_v16u8 v2 = *(const win_v16u8 *)(s + WIN32_MEM_VEC32);
+        win_v16u8 v1 = *(const win_v16u8 *)(s + WIN32_MEM_VEC16);
+        win_v16u8 v0 = *(const win_v16u8 *)(s);
+        *(win_v16u8 *)(d + WIN32_MEM_VEC48) = v3;
+        *(win_v16u8 *)(d + WIN32_MEM_VEC32) = v2;
+        *(win_v16u8 *)(d + WIN32_MEM_VEC16) = v1;
+        *(win_v16u8 *)(d)                   = v0;
+    }
+    while (n >= WIN32_MEM_VEC16) {
+        d -= WIN32_MEM_VEC16;
+        s -= WIN32_MEM_VEC16;
+        n -= WIN32_MEM_VEC16;
+        *(win_v16u8 *)d = *(const win_v16u8 *)s;
+    }
+    while (n >= WIN32_MEM_WORD8) {
+        d -= WIN32_MEM_WORD8;
+        s -= WIN32_MEM_WORD8;
+        n -= WIN32_MEM_WORD8;
+        *(win_u64u *)d = *(const win_u64u *)s;
+    }
+    while (n > 0) {
+        *--d = *--s;
+        n--;
     }
     return dst;
 }
@@ -193,6 +297,7 @@ enum {
     WIN32_INIT_UNINIT      = 0,
     WIN32_INIT_BUSY        = 1,
     WIN32_INIT_DONE        = 2,
+    WIN32_WAIT_HANDLE_MAX  = 2,
 };
 
 #define WIN32_BYTES_PER_MB     (1024.0 * 1024.0)
@@ -258,13 +363,6 @@ f32 os_detect_scroll_multiplier(void) {
     return 1.0f;
 }
 
-void os_open_url(const char *url) {
-    if (!str_url_is_http(url)) return;
-    wchar_t wurl[WIN32_PATH_CAP];
-    win32_utf8_to_wide(url, cstr_len(url), wurl, WIN32_PATH_CAP);
-    ShellExecuteW(0, L"open", wurl, 0, 0, SW_SHOWNORMAL);
-}
-
 /* ---- Window, DIBSection Framebuffer, Input & Multi-Format Clipboard ---- */
 
 typedef struct {
@@ -296,6 +394,8 @@ typedef struct {
     f32        refresh_hz;
     HMODULE    dwm_dll;
     HRESULT    (WINAPI *dwm_flush)(void);
+    HRESULT    (WINAPI *dwm_is_comp_enabled)(BOOL *);
+    i32        dwm_fast_spins;
     void      *dwm_extend_frame_raw;
     void      *dwm_set_attr_raw;
     b32        custom_chrome;
@@ -308,6 +408,7 @@ typedef struct {
     HICON      hicon;
     HICON      hicon_sm;
     HANDLE     wake_ev;
+    HANDLE     extra_wait_handle;
     UINT       fmt_png;
     UINT       fmt_gif;
     UINT       fmt_jpg;
@@ -331,65 +432,13 @@ static b32                g_has_init_placement = 0;
 static b32                g_want_custom_chrome = 0;
 static b32                g_start_hidden = 0;
 
-f32 os_detect_dpi_scale(void) {
-    UINT dpi = 0;
-    HMODULE u32 = GetModuleHandleA("user32.dll");
-    if (u32 && g_win.hwnd) {
-        typedef UINT (WINAPI *GetDpiForWindowFn)(HWND);
-        GetDpiForWindowFn wfn = (GetDpiForWindowFn)(void *)GetProcAddress(u32, "GetDpiForWindow");
-        if (wfn) dpi = wfn(g_win.hwnd);
-    }
-    if (dpi == 0 && u32) {
-        typedef UINT (WINAPI *GetDpiForSystemFn)(void);
-        GetDpiForSystemFn fn = (GetDpiForSystemFn)(void *)GetProcAddress(u32, "GetDpiForSystem");
-        if (fn) dpi = fn();
-    }
-    if (dpi == 0) {
-        HDC dc = GetDC(0);
-        if (dc) {
-            int lpx = GetDeviceCaps(dc, LOGPIXELSX);
-            if (lpx > 0) dpi = (UINT)lpx;
-            ReleaseDC(0, dc);
-        }
-    }
-    if (dpi == 0) return 1.0f;
-    f32 s = f32_clamp(WIN32_DPI_SCALE_MIN, (f32)dpi / WIN32_DPI_BASE, WIN32_DPI_SCALE_MAX);
-    return f32_floor(s * WIN32_DPI_STEP + WIN32_DPI_ROUND_HALF) / WIN32_DPI_STEP;
-}
-
 void os_wake_event_loop(void) {
     if (g_win.wake_ev) SetEvent(g_win.wake_ev);
-}
-
-void os_set_window_title(const char *title) {
-    if (!title) return;
-    if (g_win.hwnd && g_win.title_applied && cstr_eq(g_win.pending_title, title)) return;
-    cstr_copy_cstr(g_win.pending_title, (isize)sizeof(g_win.pending_title), title);
-    if (g_win.hwnd) {
-        g_win.title_applied = 1;
-        wchar_t wt[WIN32_TITLE_CAP];
-        win32_utf8_to_wide(title, cstr_len(title), wt, WIN32_TITLE_CAP);
-        SetWindowTextW(g_win.hwnd, wt);
-    }
-}
-
-void os_set_window_icon(const OS_IconImage *icons, isize count) {
-    (void)icons;
-    (void)count;
-}
-
-void os_set_cursor(OS_Cursor cursor) {
-    if (cursor > OS_CURSOR_SCROLL_DOWN) cursor = OS_CURSOR_ARROW;
-    if (cursor == g_win.cur_cursor) return;
-    g_win.cur_cursor = cursor;
-    if (g_win.cursors[cursor]) SetCursor(g_win.cursors[cursor]);
 }
 
 #include "platform/os_win32_clip.h"
 #include "platform/os_win32_ime.h"
 #include "platform/os_win32_chrome.h"
-
-static void win32_do_toggle_fullscreen(void);
 
 static void win32_fb_ensure(i32 w, i32 h) {
     w = i32_clamp(WIN32_FB_MIN_DIM, w, WIN32_FB_MAX_DIM);
@@ -552,8 +601,10 @@ static LRESULT CALLBACK win32_wndproc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
         case WM_ERASEBKGND:
             return 1; // zero flicker
         case WM_PAINT: {
-            if (g_win.in_size_move && g_win.fb_dirty_full) {
-                win32_invoke_resize_cb();
+            b32 was_dirty = g_win.fb_dirty_full;
+            if (g_win.in_size_move && g_win.fb_dirty_full && win32_invoke_resize_cb()) {
+                g_win.fb_dirty_full = 0;
+                was_dirty = 0;
             }
             PAINTSTRUCT ps = {0};
             HDC hdc = BeginPaint(hwnd, &ps);
@@ -561,7 +612,9 @@ static LRESULT CALLBACK win32_wndproc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
                 BitBlt(hdc, 0, 0, g_win.fb_w, g_win.fb_h, g_win.mem_dc, 0, 0, SRCCOPY);
             }
             EndPaint(hwnd, &ps);
-            g_win.exposed = 1;
+            if (was_dirty || !g_win.pixels) {
+                g_win.exposed = 1;
+            }
             return 0;
         }
         case WM_SIZE: {
@@ -584,14 +637,22 @@ static LRESULT CALLBACK win32_wndproc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
                 nw = (i32)(cr.right - cr.left);
                 nh = (i32)(cr.bottom - cr.top);
             }
+            b32 rendered_live = 0;
             if (nw > 0 && nh > 0) {
                 b32 changed = (!g_win.dib || g_win.fb_w != nw || g_win.fb_h != nh) ? 1 : 0;
                 win32_fb_ensure(nw, nh);
-                if (g_win.shown && (changed || was_min || max_chg)) win32_invoke_resize_cb();
+                if (g_win.shown && (changed || was_min || max_chg)) {
+                    rendered_live = win32_invoke_resize_cb();
+                }
             }
             if (g_win.shown) {
-                g_win.fb_dirty_full = 1;
-                g_win.exposed = 1;
+                if (g_win.in_size_move && rendered_live) {
+                    g_win.fb_dirty_full = 0;
+                    g_win.exposed = 0;
+                } else {
+                    g_win.fb_dirty_full = 1;
+                    g_win.exposed = 1;
+                }
                 if (was_min) InvalidateRect(hwnd, 0, FALSE);
             }
             return 0;
@@ -752,77 +813,6 @@ static LRESULT CALLBACK win32_wndproc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
     return DefWindowProcW(hwnd, msg, wp, lp);
 }
 
-void os_window_set_initial_placement(const OS_WindowPlacement *placement) {
-    if (placement) {
-        g_init_placement = *placement;
-        g_has_init_placement = 1;
-    } else {
-        mem_zero(&g_init_placement, sizeof(g_init_placement));
-        g_has_init_placement = 0;
-    }
-}
-
-b32 os_window_get_placement(OS_WindowPlacement *out) {
-    if (!out || !g_win.hwnd) return 0;
-    WINDOWPLACEMENT wp = {0};
-    wp.length = sizeof(wp);
-    if (g_win.fullscreen) {
-        wp = g_win.fs_prev_placement;
-    } else if (!GetWindowPlacement(g_win.hwnd, &wp)) {
-        return 0;
-    }
-    i32 frame_w = 0;
-    i32 frame_h = 0;
-    win32_calc_frame_size(&frame_w, &frame_h);
-    out->x = (i32)wp.rcNormalPosition.left;
-    out->y = (i32)wp.rcNormalPosition.top;
-    out->w = i32_max(WIN32_FB_MIN_DIM, (i32)(wp.rcNormalPosition.right - wp.rcNormalPosition.left) - frame_w);
-    out->h = i32_max(WIN32_FB_MIN_DIM, (i32)(wp.rcNormalPosition.bottom - wp.rcNormalPosition.top) - frame_h);
-    out->has_pos = 1;
-    out->maximized = (wp.showCmd == SW_SHOWMAXIMIZED ||
-                      (wp.showCmd == SW_SHOWMINIMIZED && (wp.flags & WPF_RESTORETOMAXIMIZED))) ? 1 : 0;
-    return 1;
-}
-
-/* Raymond Chen's borderless fullscreen toggle (preserves normal/maximized placement & current monitor). */
-static void win32_do_toggle_fullscreen(void) {
-    if (!g_win.hwnd) return;
-    DWORD style = (DWORD)GetWindowLongW(g_win.hwnd, GWL_STYLE);
-    if (!g_win.fullscreen && (style & WS_OVERLAPPEDWINDOW)) {
-        MONITORINFO mi = {0};
-        mi.cbSize = sizeof(mi);
-        g_win.fs_prev_placement.length = sizeof(g_win.fs_prev_placement);
-        if (GetWindowPlacement(g_win.hwnd, &g_win.fs_prev_placement) &&
-            GetMonitorInfoW(MonitorFromWindow(g_win.hwnd, MONITOR_DEFAULTTOPRIMARY), &mi)) {
-            g_win.fullscreen = 1;
-            SetWindowLongW(g_win.hwnd, GWL_STYLE, (LONG)(style & ~(DWORD)WS_OVERLAPPEDWINDOW));
-            SetWindowPos(g_win.hwnd, HWND_TOP,
-                         mi.rcMonitor.left, mi.rcMonitor.top,
-                         mi.rcMonitor.right - mi.rcMonitor.left,
-                         mi.rcMonitor.bottom - mi.rcMonitor.top,
-                         SWP_NOOWNERZORDER | SWP_FRAMECHANGED);
-        }
-    } else if (g_win.fullscreen) {
-        g_win.fullscreen = 0;
-        SetWindowLongW(g_win.hwnd, GWL_STYLE, (LONG)(style | (DWORD)WS_OVERLAPPEDWINDOW));
-        SetWindowPlacement(g_win.hwnd, &g_win.fs_prev_placement);
-        SetWindowPos(g_win.hwnd, 0, 0, 0, 0, 0,
-                     SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER |
-                     SWP_NOOWNERZORDER | SWP_FRAMECHANGED);
-        if (g_win.custom_chrome) win32_apply_custom_frame(g_win.hwnd);
-    }
-    g_win.exposed = 1;
-}
-
-void os_window_toggle_fullscreen(void) {
-    if (!g_win.hwnd) return;
-    PostMessageW(g_win.hwnd, WIN32_WM_TOGGLE_FS, 0, 0);
-}
-
-b32 os_window_is_fullscreen(void) {
-    return g_win.fullscreen ? 1 : 0;
-}
-
 b32 os_window_init(i32 w, i32 h, const char *title) {
     win32_cleanup_old_exe();
     if (SUCCEEDED(CoInitializeEx(0, COINIT_APARTMENTTHREADED))) {
@@ -940,13 +930,23 @@ void os_window_request_quit(void) {
     os_wake_event_loop();
 }
 
+void os_window_set_extra_wait_handle(void *handle) {
+    g_win.extra_wait_handle = (HANDLE)handle;
+}
+
 void os_window_wait_event(i32 timeout_ms) {
     if (timeout_ms == 0) return;
     MSG msg = {0};
     if (!PeekMessageW(&msg, 0, 0, 0, PM_NOREMOVE)) {
         DWORD wait = (timeout_ms < 0) ? INFINITE : (DWORD)timeout_ms;
-        if (g_win.wake_ev) {
-            MsgWaitForMultipleObjects(1, &g_win.wake_ev, FALSE, wait, QS_ALLINPUT);
+        HANDLE handles[WIN32_WAIT_HANDLE_MAX];
+        DWORD count = 0;
+        if (g_win.wake_ev) handles[count++] = g_win.wake_ev;
+        if (g_win.extra_wait_handle && g_win.extra_wait_handle != g_win.wake_ev) {
+            handles[count++] = g_win.extra_wait_handle;
+        }
+        if (count > 0) {
+            MsgWaitForMultipleObjects(count, handles, FALSE, wait, QS_ALLINPUT);
         } else if (timeout_ms > 0) {
             Sleep((DWORD)timeout_ms);
         }

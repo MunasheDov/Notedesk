@@ -58,7 +58,7 @@ Configure `OS_LoopConfig` before calling `os_loop_step()` in your main loop:
 Define `slice`, `array`, `ring`, and `map` types in a `.def` file and generate a single header:
 
 ```bash
-./bin/gen_containers app/containers.def gen/containers.h
+./build/tools/gen_containers app/containers.def gen/containers.h
 ```
 
 ## 5. Live-Reloading Tweaks (`tweaks.def`)
@@ -66,7 +66,7 @@ Define `slice`, `array`, `ring`, and `map` types in a `.def` file and generate a
 Declare tunable constants in `app/tweaks.def` and generate `gen/tweaks.h`:
 
 ```bash
-./bin/gen_tweaks app/tweaks.def gen/tweaks.h
+./build/tools/gen_tweaks app/tweaks.def gen/tweaks.h
 ```
 
 ## 6. Static Analysis with `clint`
@@ -74,9 +74,9 @@ Declare tunable constants in `app/tweaks.def` and generate `gen/tweaks.h`:
 `tools/clint_cli.c` + `tools/clint/` enforce zero-libc, `< 1000` LOC per file, style rules, architectural boundaries, and token repetition detection configured in `.clint.ini`.
 
 ```bash
-./bin/clint --no-rep                  # Fast CI/build check (no repetition scan)
-./bin/clint                           # Full scan including exact/alpha-renamed clones
-./bin/clint --base HEAD --strict-rep  # Strict check on changes since HEAD
+./build/tools/clint --no-rep                  # Fast CI/build check (no repetition scan)
+./build/tools/clint                           # Full scan including exact/alpha-renamed clones
+./build/tools/clint --base HEAD --strict-rep  # Strict check on changes since HEAD
 ```
 
 Update `[clint] roots` and `[boundaries]` in `.clint.ini` when renaming `app/`.
@@ -122,7 +122,7 @@ Register app-specific reusable widgets via `ui_verify_register_origin()` and `ui
 Compile with `-DBASE_PROFILE=1` (e.g. `./nob bench`) to emit a Spall v3 trace, then inspect it offline:
 
 ```bash
-./bin/prof_dump trace.spall
+./build/tools/prof_dump trace.spall
 ```
 
 ## 10. Minimal `nob.c` Recipe
@@ -132,5 +132,5 @@ See [`examples/hello_kit.c`](examples/hello_kit.c) for a complete single-file st
 ```bash
 cc -std=c11 -Os -I. -I/usr/include/freetype2 \
   examples/hello_kit.c platform/os_linux_*.c \
-  -ldl -lpthread -o bin/hello_kit
+  -ldl -lpthread -o build/tests/release/hello_kit
 ```

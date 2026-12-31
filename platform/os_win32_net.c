@@ -251,7 +251,7 @@ b32 os_fs_read_file(const char *path, isize max_bytes, u8 **out_data, isize *out
     return 1;
 }
 
-b32 os_fs_write_file_atomic(const char *path, const u8 *data, isize len) {
+static b32 win32_write_file_atomic_impl(const char *path, const u8 *data, isize len, b32 durable) {
     if (!path || !path[0] || len < 0 || (len > 0 && !data)) return 0;
 
     ArenaTemp scratch = scratch_begin(0, 0);
@@ -293,13 +293,22 @@ b32 os_fs_write_file_atomic(const char *path, const u8 *data, isize len) {
         }
         sent += (isize)wr;
     }
-    if (write_ok && !FlushFileBuffers(h)) write_ok = 0;
+    if (durable && write_ok && !FlushFileBuffers(h)) write_ok = 0;
     if (!CloseHandle(h)) write_ok = 0;
 
-    b32 ok = (write_ok && MoveFileExW(wtmp, wpath, MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH)) ? 1 : 0;
+    DWORD mv_flags = MOVEFILE_REPLACE_EXISTING | (durable ? MOVEFILE_WRITE_THROUGH : 0u);
+    b32 ok = (write_ok && MoveFileExW(wtmp, wpath, mv_flags)) ? 1 : 0;
     if (!ok) DeleteFileW(wtmp);
     scratch_end(scratch);
     return ok;
+}
+
+b32 os_fs_write_file_atomic(const char *path, const u8 *data, isize len) {
+    return win32_write_file_atomic_impl(path, data, len, 1);
+}
+
+b32 os_fs_write_file_atomic_fast(const char *path, const u8 *data, isize len) {
+    return win32_write_file_atomic_impl(path, data, len, 0);
 }
 
 b32 os_fs_remove(const char *path) {
@@ -782,7 +791,7 @@ finish:
     WinHttpCloseHandle(conn);
     return ok;
 }
-#include "platform/os_win32_range.h"
+
 void os_http_preconnect(const char *origin_url) {
     if (os_gate_enabled() || !origin_url || !origin_url[0]) return;
     HINTERNET sess = winhttp_get_session();

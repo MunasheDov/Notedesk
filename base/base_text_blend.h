@@ -272,7 +272,7 @@ static inline u32 text_blend_subpx_linear_px(u32 dst_px, u32 sr_lin, u32 sg_lin,
 
 enum {
     TEXT_LUT_SIZE          = 256,
-    TEXT_BLEND_SETS        = 16,
+    TEXT_BLEND_SETS        = 64,
     TEXT_BLEND_WAYS        = 2,
     TEXT_BLEND_CACHE_CAP   = TEXT_BLEND_SETS * TEXT_BLEND_WAYS,
     TEXT_BLEND_SET_MASK    = TEXT_BLEND_SETS - 1,
@@ -284,6 +284,8 @@ enum {
     TEXT_SUBPX_SHIFT_MAX   = 2,
     TEXT_SSE2_ALL_EQ       = 0xFFFF,
     TEXT_SSE2_LANE         = 4,
+    TEXT_SSE2_OFF2         = 2,
+    TEXT_SSE2_OFF3         = 3,
 };
 
 typedef struct {
@@ -348,9 +350,25 @@ static inline const TextBlendPairLut *text_blend_lut_get(Color col, u32 bg_px, c
             e->gray[i] = rv | gv | bv;
         }
     }
-    e->key   = key;
-    e->valid = 1;
+    e->gray[0] = bg_rgb;
+    e->key     = key;
+    e->valid   = 1;
     return e;
+}
+
+static inline void text_blit_gray_px(u32 *dst, u32 a, u32 cached_bg, const u32 *lgray,
+                                     const u8 *clut, b32 opaque, u32 alpha,
+                                     u32 sr_lin, u32 sg_lin, u32 sb_lin) {
+    if (a == 0u) return;
+    u32 dpx = *dst;
+    if (dpx == cached_bg) {
+        *dst = lgray[a];
+    } else {
+        u32 cov = opaque ? clut[a] : text_div255(clut[a] * alpha);
+        if (cov > 0u) {
+            *dst = text_blend_gray_linear_px(dpx, sr_lin, sg_lin, sb_lin, cov);
+        }
+    }
 }
 
 static inline BASE_DRAW_HOT void text_blit_glyph_gray_cached(u32 *pixels, i32 cw, Rect clip,
@@ -373,22 +391,45 @@ static inline BASE_DRAW_HOT void text_blit_glyph_gray_cached(u32 *pixels, i32 cw
     b32 opaque = (col.a == RGBA_MAX);
     u32 alpha = col.a;
     const u32 *lgray = lut->gray;
+#if defined(__SSE2__)
+    __m128i v_bg = _mm_set1_epi32((i32)cached_bg);
+    __m128i v_solid = _mm_set1_epi32((i32)lgray[RGBA_MAX]);
+    b32 bg_exact = (lgray[0] == cached_bg);
+#endif
 
     for (i32 row = 0; row < vis.h; row++) {
         const u8 *src = g->alpha + (sy0 + row) * g->w + sx0;
         u32 *dst = pixels + ((usize)(vis.y + row) * (usize)cw + (usize)vis.x);
-        for (i32 c = 0; c < vis.w; c++) {
-            u32 a = src[c];
-            if (a == 0) continue;
-            u32 dpx = dst[c];
-            if (dpx == cached_bg) {
-                dst[c] = lgray[a];
-            } else {
-                u32 cov = opaque ? clut[a] : text_div255(clut[a] * alpha);
-                if (cov > 0) {
-                    dst[c] = text_blend_gray_linear_px(dpx, sr_lin, sg_lin, sb_lin, cov);
-                }
+        i32 c = 0;
+#if defined(__SSE2__)
+        for (; c + TEXT_SSE2_LANE <= vis.w; c += TEXT_SSE2_LANE) {
+            u32 a0 = src[c];
+            u32 a1 = src[c + 1];
+            u32 a2 = src[c + TEXT_SSE2_OFF2];
+            u32 a3 = src[c + TEXT_SSE2_OFF3];
+            if ((a0 | a1 | a2 | a3) == 0u) continue;
+            if (opaque && (a0 & a1 & a2 & a3) == RGBA_MAX) {
+                _mm_storeu_si128((__m128i *)(dst + c), v_solid);
+                continue;
             }
+            __m128i v_dst = _mm_loadu_si128((const __m128i *)(dst + c));
+            if (_mm_movemask_epi8(_mm_cmpeq_epi32(v_dst, v_bg)) == TEXT_SSE2_ALL_EQ) {
+                u32 p0 = (bg_exact || a0 != 0u) ? lgray[a0] : cached_bg;
+                u32 p1 = (bg_exact || a1 != 0u) ? lgray[a1] : cached_bg;
+                u32 p2 = (bg_exact || a2 != 0u) ? lgray[a2] : cached_bg;
+                u32 p3 = (bg_exact || a3 != 0u) ? lgray[a3] : cached_bg;
+                _mm_storeu_si128((__m128i *)(dst + c),
+                                 _mm_set_epi32((i32)p3, (i32)p2, (i32)p1, (i32)p0));
+            } else {
+                text_blit_gray_px(&dst[c], a0, cached_bg, lgray, clut, opaque, alpha, sr_lin, sg_lin, sb_lin);
+                text_blit_gray_px(&dst[c + 1], a1, cached_bg, lgray, clut, opaque, alpha, sr_lin, sg_lin, sb_lin);
+                text_blit_gray_px(&dst[c + TEXT_SSE2_OFF2], a2, cached_bg, lgray, clut, opaque, alpha, sr_lin, sg_lin, sb_lin);
+                text_blit_gray_px(&dst[c + TEXT_SSE2_OFF3], a3, cached_bg, lgray, clut, opaque, alpha, sr_lin, sg_lin, sb_lin);
+            }
+        }
+#endif
+        for (; c < vis.w; c++) {
+            text_blit_gray_px(&dst[c], src[c], cached_bg, lgray, clut, opaque, alpha, sr_lin, sg_lin, sb_lin);
         }
     }
 }

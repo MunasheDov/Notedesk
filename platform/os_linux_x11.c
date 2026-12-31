@@ -62,6 +62,9 @@ typedef struct {
     b32             using_shm;
     b32             in_flight;
     u32            *pixels;
+    usize           cap_bytes;
+    i32             img_w;
+    i32             img_h;
 } X11FrameBuf;
 
 static volatile sig_atomic_t g_sig_quit = 0;
@@ -139,6 +142,7 @@ static struct {
     isize           incr_chunk_size;
     f64             incr_last_sec;
 } g_win = {
+    .fb_last_presented = IDX_NONE,
     .wake_pipe = { -1, -1 },
     .extra_wait_fd = -1,
     .resize_cursor_dir = IDX_NONE,
@@ -209,135 +213,6 @@ f32 os_detect_dpi_scale(void) {
     }
     scale = f32_clamp(DPI_SCALE_MIN, scale, DPI_SCALE_MAX);
     return f32_floor(scale * DPI_QUANT_STEP + DPI_SCALE_MIN) / DPI_QUANT_STEP;
-}
-
-static void x11_fb_destroy(void) {
-    b32 any_shm = 0;
-    for (i32 i = 0; i < 2; ++i) {
-        if (g_win.fb[i].ximg && g_win.fb[i].using_shm) any_shm = 1;
-    }
-    if (any_shm && g_win.dpy) g_x11.sync(g_win.dpy, False);
-    for (i32 i = 0; i < 2; ++i) {
-        X11FrameBuf *b = &g_win.fb[i];
-        if (!b->ximg) continue;
-        if (b->using_shm) {
-            g_x11.shm_detach(g_win.dpy, &b->shm_info);
-            b->ximg->data = 0;
-            XDestroyImage(b->ximg);
-            if (b->shm_info.shmaddr && b->shm_info.shmaddr != (char *)-1) {
-                shmdt(b->shm_info.shmaddr);
-            }
-            if (b->shm_info.shmid >= 0) shmctl(b->shm_info.shmid, IPC_RMID, 0);
-        } else {
-            XDestroyImage(b->ximg);
-        }
-        X11FrameBuf z = {0};
-        *b = z;
-    }
-    g_win.fb_cur = 0;
-    g_win.fb_last_presented = 0;
-    g_win.fb_pixels = 0;
-    g_win.fb_w = 0;
-    g_win.fb_h = 0;
-    g_win.fb1_tried = 0;
-}
-
-static b32 x11_fb_alloc_one(X11FrameBuf *b, Visual *vis, unsigned int depth,
-                            i32 w, i32 h, b32 try_shm) {
-    X11FrameBuf z = {0};
-    *b = z;
-    if (try_shm) {
-        b->shm_info.shmid = -1;
-        XImage *img = g_x11.shm_create_image(g_win.dpy, vis, depth, ZPixmap, 0,
-                                             &b->shm_info, (unsigned int)w, (unsigned int)h);
-        if (img) {
-            usize bytes = (usize)img->bytes_per_line * (usize)h;
-            int shmid = shmget(IPC_PRIVATE, bytes, IPC_CREAT | X11_SHM_MODE);
-            if (shmid >= 0) {
-                char *addr = (char *)shmat(shmid, 0, 0);
-                if (addr && addr != (char *)-1) {
-                    b->shm_info.shmid = shmid;
-                    b->shm_info.shmaddr = addr;
-                    b->shm_info.readOnly = False;
-                    img->data = addr;
-                    g_x11_last_err = 0;
-                    if (g_x11.shm_attach(g_win.dpy, &b->shm_info)) {
-                        g_x11.sync(g_win.dpy, False);
-                        if (g_x11_last_err == 0) {
-                            shmctl(shmid, IPC_RMID, 0);
-                            b->shm_info.shmid = -1;
-                            b->ximg = img;
-                            b->pixels = (u32 *)addr;
-                            b->using_shm = 1;
-                            return 1;
-                        }
-                        g_win.has_shm_ext = 0;
-                    }
-                    shmdt(addr);
-                }
-                shmctl(shmid, IPC_RMID, 0);
-            }
-            img->data = 0;
-            XDestroyImage(img);
-        }
-    }
-
-    u32 *mem = (u32 *)os_mem_calloc((usize)w * (usize)h, sizeof(u32));
-    if (!mem) return 0;
-    XImage *img = g_x11.create_image(g_win.dpy, vis, depth, ZPixmap, 0, (char *)mem,
-                                     (unsigned int)w, (unsigned int)h, X11_IMAGE_BPP, 0);
-    if (!img) {
-        os_mem_free(mem);
-        return 0;
-    }
-    b->ximg = img;
-    b->pixels = mem;
-    b->using_shm = 0;
-    return 1;
-}
-
-u32 *os_window_pixels(i32 *out_w, i32 *out_h) {
-    if (out_w) *out_w = g_win.fb_w;
-    if (out_h) *out_h = g_win.fb_h;
-    if (!g_win.dpy) return 0;
-
-    i32 last = g_win.fb_last_presented;
-    if (g_win.fb[last].ximg && (!g_win.fb[last].using_shm || !g_win.fb[last].in_flight)) {
-        g_win.fb_cur = last;
-    } else if (g_win.fb[0].ximg && g_win.fb[0].in_flight && !g_win.fb[1].ximg && !g_win.fb1_tried) {
-        g_win.fb1_tried = 1;
-        Visual *vis = DefaultVisual(g_win.dpy, g_win.screen);
-        unsigned int depth = (unsigned int)DefaultDepth(g_win.dpy, g_win.screen);
-        if (x11_fb_alloc_one(&g_win.fb[1], vis, depth, g_win.fb_w, g_win.fb_h, g_win.fb[0].using_shm)) {
-            g_win.fb_cur = 1;
-        }
-    }
-
-    i32 idx = g_win.fb[1].ximg ? g_win.fb_cur : 0;
-    X11FrameBuf *b = &g_win.fb[idx];
-    if (b->using_shm && b->in_flight) {
-        PROF_BEGIN("x11_shm_wait");
-        g_x11.sync(g_win.dpy, False);
-        g_win.fb[0].in_flight = 0;
-        g_win.fb[1].in_flight = 0;
-        PROF_END();
-    }
-    g_win.frame_start_mono = x11_mono_sec();
-    g_win.fb_pixels = b->pixels;
-    return b->pixels;
-}
-
-u64 os_window_fb_bytes(i32 *out_buf_count, i32 *out_w, i32 *out_h) {
-    i32 n = (g_win.fb[0].ximg ? 1 : 0) + (g_win.fb[1].ximg ? 1 : 0);
-    if (out_buf_count) *out_buf_count = n;
-    if (out_w) *out_w = g_win.fb_w;
-    if (out_h) *out_h = g_win.fb_h;
-    if (n <= 0 || g_win.fb_w <= 0 || g_win.fb_h <= 0) return 0;
-    return (u64)n * (u64)g_win.fb_w * (u64)g_win.fb_h * (u64)sizeof(u32);
-}
-
-void os_window_present(void) {
-    os_window_present_rects(0, 0);
 }
 
 static void x11_set_wm_class(const char *title) {
@@ -757,6 +632,10 @@ void os_set_cursor(OS_Cursor cursor) {
     }
 }
 
+void os_window_set_extra_wait_handle(void *handle) {
+    (void)handle;
+}
+
 void os_window_wait_event(i32 timeout_ms) {
     if (!g_win.dpy || timeout_ms == 0) return;
     if (g_x11.pending(g_win.dpy) == 0) {
@@ -832,10 +711,13 @@ void os_window_poll(OS_Input *inp) {
             case Expose:
                 if (g_win.mapped && !g_win.minimized) g_win.occluded = 0;
                 if (ev.xexpose.count == 0) {
-                    g_win.exposed = 1;
-                    if (!g_win.fb_dirty_full && g_win.fb[g_win.fb_last_presented].ximg &&
-                        !g_win.fb[g_win.fb_last_presented].in_flight) {
-                        os_window_present();
+                    i32 lp = g_win.fb_last_presented;
+                    if (lp >= 0 && !g_win.fb_dirty_full &&
+                        g_win.fb[lp].ximg && g_win.fb[lp].pixels &&
+                        g_win.fb[lp].img_w == g_win.fb_w && g_win.fb[lp].img_h == g_win.fb_h) {
+                        x11_blit_fb_full(&g_win.fb[lp]);
+                    } else {
+                        g_win.exposed = 1;
                     }
                 }
                 break;

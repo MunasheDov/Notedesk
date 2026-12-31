@@ -15,7 +15,7 @@ enum {
     UNDO_INIT_BLOB_CAP      = 4096,
     UNDO_GROW_FACTOR        = 2,
     UNDO_COMPACT_DIV        = 2,
-    UNDO_COALESCE_MAX_BYTES = 4,
+    UNDO_COALESCE_MAX_BYTES = 16,
     UNDO_COALESCE_ENTRY_MAX = 65536,
     UNDO_REF_MULT           = 2,
     UNDO_PRUNE_MAX_ENTRIES  = 1024,
@@ -268,68 +268,7 @@ static void undo_compact(NoteUndoLog *u) {
     }
 }
 
-static b32 undo_has_type_break_byte(const u8 *bytes, i64 len) {
-    for (i64 i = 0; i < len; ++i) {
-        if (bytes[i] == ' ' || bytes[i] == '\t' || bytes[i] == '\n' || bytes[i] == '\r') return 1;
-    }
-    return 0;
-}
-
-static b32 undo_blob_extend(NoteUndoLog *u, i64 *io_off, i64 *io_len,
-                            const u8 *bytes, i64 add_len, b32 prepend) {
-    i64 cur_off = *io_off;
-    i64 cur_len = *io_len;
-    if (add_len <= 0 || cur_len > (i64)UNDO_COALESCE_ENTRY_MAX - add_len) return 0;
-    b32 at_tail = (cur_off + cur_len == u->blob_len);
-    i64 need = at_tail ? (u->blob_len + add_len) : (u->blob_len + cur_len + add_len);
-    if (!undo_ensure_blob(u, need)) return 0;
-
-    i64 dst_off = at_tail ? cur_off : u->blob_len;
-    if (prepend) {
-        mem_move(u->blob + dst_off + add_len, u->blob + cur_off, (usize)cur_len);
-        mem_copy(u->blob + dst_off, bytes, (usize)add_len);
-    } else {
-        if (!at_tail) mem_copy(u->blob + dst_off, u->blob + cur_off, (usize)cur_len);
-        mem_copy(u->blob + dst_off + cur_len, bytes, (usize)add_len);
-    }
-    *io_off = dst_off;
-    *io_len = cur_len + add_len;
-    u->blob_len = dst_off + *io_len;
-    return 1;
-}
-
-static b32 undo_try_coalesce(NoteUndoLog *u, NoteUndoKind kind, i64 offset,
-                             const u8 *del_bytes, i64 del_len,
-                             const u8 *ins_bytes, i64 ins_len,
-                             i64 cur_after, i64 anc_after, b32 has_sel_after,
-                             f64 now_sec, f64 coalesce_window_sec) {
-    if (u->group_depth != 0 || u->break_coalesce || u->cursor <= 0 ||
-        u->saved_cursor == u->cursor || kind == UNDO_OP_OTHER || coalesce_window_sec <= 0.0) return 0;
-
-    NoteUndoEntry *prev = &u->entries[u->cursor - 1];
-    f64 dt = now_sec - prev->time_sec;
-    if (prev->kind != kind || dt < 0.0 || dt > coalesce_window_sec) return 0;
-
-    if (kind == UNDO_OP_TYPE) {
-        if (del_len != 0 || prev->del_len != 0 || ins_len <= 0 || ins_len > UNDO_COALESCE_MAX_BYTES) return 0;
-        if (offset != prev->offset + prev->ins_len || undo_has_type_break_byte(ins_bytes, ins_len)) return 0;
-        if (!undo_blob_extend(u, &prev->ins_off, &prev->ins_len, ins_bytes, ins_len, 0)) return 0;
-    } else if (kind == UNDO_OP_BACKSPACE || kind == UNDO_OP_DELETE) {
-        b32 is_bs = (kind == UNDO_OP_BACKSPACE);
-        if (ins_len != 0 || prev->ins_len != 0 || del_len <= 0 || del_len > UNDO_COALESCE_MAX_BYTES) return 0;
-        if (is_bs ? (offset + del_len != prev->offset) : (offset != prev->offset)) return 0;
-        if (!undo_blob_extend(u, &prev->del_off, &prev->del_len, del_bytes, del_len, is_bs)) return 0;
-        if (is_bs) prev->offset = offset;
-    } else {
-        return 0;
-    }
-
-    prev->cur_after = cur_after;
-    prev->anc_after = anc_after;
-    prev->has_sel_after = has_sel_after ? 1 : 0;
-    prev->time_sec = now_sec;
-    return 1;
-}
+#include "app/note_undo_coalesce.h"
 
 static void undo_mark_dirty(NoteDoc *d, f64 now_sec) {
     d->undo_dirty = 1;

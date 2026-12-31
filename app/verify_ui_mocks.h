@@ -150,6 +150,7 @@ b32 os_window_fb_preserved(void) {
 
 void os_window_present(void) {
 }
+void os_window_set_extra_wait_handle(void *handle) { (void)handle; }
 
 void os_window_present_rects(const OS_Rect *rects, isize count) {
     (void)rects;

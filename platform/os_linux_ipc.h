@@ -355,6 +355,11 @@ i32 os_ipc_wait_fd(const OS_IpcServer *srv) {
     return (st->client_fd >= 0) ? (i32)st->client_fd : (i32)st->listen_fd;
 }
 
+void *os_ipc_wait_handle(const OS_IpcServer *srv) {
+    (void)srv;
+    return 0;
+}
+
 b32 os_ipc_connect_send(const char *endpoint, const u8 *req, isize req_len,
                         u8 **out_resp, isize *out_resp_len) {
     if (out_resp) *out_resp = 0;

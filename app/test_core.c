@@ -584,12 +584,12 @@ static void test_persistent_undo_and_cache(void) {
     doc_init(&d);
     char err[ERR_CAP];
 
-    /* Typing coalescing + whitespace break */
+    /* Typing coalescing: prose word + trailing space stays 1 group, next word starts group 2 */
     CHECK(doc_insert_text(&d, STR("h"), 10.00, 1));
     CHECK(doc_insert_text(&d, STR("i"), 10.10, 1));
     CHECK(note_doc_undo_depth(&d) == 1);
     CHECK(doc_insert_text(&d, STR(" "), 10.20, 1));
-    CHECK(note_doc_undo_depth(&d) == 2);
+    CHECK(note_doc_undo_depth(&d) == 1);
     CHECK(doc_insert_text(&d, STR("x"), 10.30, 1));
     CHECK(doc_insert_text(&d, STR("y"), 10.40, 1));
     CHECK(note_doc_undo_depth(&d) == 2);

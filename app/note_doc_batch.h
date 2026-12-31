@@ -277,14 +277,14 @@ static void doc_track_pos_del(i64 orig_pos, i64 *io_new_pos, i64 orig_off, i64 l
     }
 }
 
-static b32 doc_read_line_span(NoteDoc *d, i64 first, i64 last,
+static b32 doc_read_line_span(NoteDoc *d, i64 first, i64 last, i64 max_span,
                               i64 *out_start, i64 *out_span, u8 **out_src) {
     doc_ensure_indexed_through_line(d, last);
     i64 r_start = doc_offset_from_line(d, first);
     i64 r_end = 0;
     doc_line_bounds(d, last, 0, &r_end, 0);
     i64 span = r_end - r_start;
-    if (span < 0 || span > DOC_BATCH_MAX_BYTES) return 0;
+    if (span < 0 || span > max_span) return 0;
     u8 *src = 0;
     if (span > 0) {
         src = (u8 *)os_mem_alloc((usize)span);
@@ -307,6 +307,145 @@ static i64 doc_buf_next_line(const u8 *src, i64 span, i64 p, i64 *out_le, i64 *o
     }
     *out_eol_len = eol_len;
     return p;
+}
+
+typedef u8 DocLineScope;
+enum {
+    DOC_SCOPE_SEL_OR_CURSOR = 0,
+    DOC_SCOPE_SEL_OR_ALL    = 1,
+    DOC_SCOPE_MULTISEL_ALL  = 2,
+    DOC_SCOPE_SEL_OR_PAIR   = 3,
+};
+
+typedef struct {
+    i64        first;
+    i64        last;
+    i64        r_start;
+    i64        span;
+    u8        *src;
+    DocGrowBuf out;
+    i64        orig_cur;
+    i64        orig_anc;
+    i64        new_cur;
+    i64        new_anc;
+    b32        had_sel;
+} DocBatchSpan;
+
+static b32 doc_batch_begin_lines(NoteDoc *d, i64 first, i64 last, i64 max_span,
+                                 b32 reserve_out, DocBatchSpan *b) {
+    mem_zero(b, sizeof(*b));
+    b->first = first;
+    b->last = last;
+    if (!doc_read_line_span(d, first, last, max_span, &b->r_start, &b->span, &b->src)) return 0;
+    b->out.max_cap = max_span;
+    b->orig_cur = d->cursor;
+    b->orig_anc = d->sel_anchor;
+    b->new_cur = d->cursor;
+    b->new_anc = d->sel_anchor;
+    b->had_sel = doc_sel_range(d, 0, 0);
+    if (reserve_out && b->span > 0) (void)doc_gb_reserve(&b->out, b->span);
+    return 1;
+}
+
+static b32 doc_batch_begin(NoteDoc *d, DocLineScope scope, i64 max_span,
+                           b32 reserve_out, DocBatchSpan *b) {
+    i64 first = 0;
+    i64 last = 0;
+    b32 has_sel = doc_sel_range(d, 0, 0);
+    if (scope == DOC_SCOPE_SEL_OR_CURSOR || (scope == DOC_SCOPE_SEL_OR_ALL && has_sel)) {
+        doc_ensure_indexed_through_off(d, i64_max(d->cursor, d->sel_anchor));
+        doc_selected_line_range(d, &first, &last);
+    } else if (scope == DOC_SCOPE_SEL_OR_PAIR) {
+        doc_ensure_indexed_through_off(d, i64_max(d->cursor, d->sel_anchor));
+        doc_selected_line_range(d, &first, &last);
+        if (first == last) {
+            doc_ensure_indexed_through_line(d, first + 1);
+            if (first + 1 >= doc_total_lines(d)) return 0;
+            last = first + 1;
+        }
+    } else {
+        b32 use_sel = 0;
+        if (scope == DOC_SCOPE_MULTISEL_ALL && has_sel) {
+            doc_ensure_indexed_through_off(d, i64_max(d->cursor, d->sel_anchor));
+            doc_selected_line_range(d, &first, &last);
+            use_sel = (last > first);
+        }
+        if (!use_sel) {
+            doc_ensure_indexed_through_line(d, I64_MAX);
+            first = 0;
+            last = doc_total_lines(d) - 1;
+        }
+    }
+    return doc_batch_begin_lines(d, first, last, max_span, reserve_out, b);
+}
+
+static void doc_batch_end(DocBatchSpan *b) {
+    os_mem_free(b->src);
+    os_mem_free(b->out.data);
+    b->src = 0;
+    b->out.data = 0;
+}
+
+static b32 doc_batch_commit(NoteDoc *d, DocBatchSpan *b, b32 changed,
+                            i64 cur, i64 anc, b32 has_sel, f64 now_sec) {
+    b32 ok = 0;
+    if (changed && !b->out.failed &&
+        (b->out.len != b->span || (b->out.len > 0 && !mem_eq(b->src, b->out.data, (usize)b->out.len)))) {
+        ok = doc_apply_edit(d, UNDO_OP_OTHER, b->r_start, b->span, b->out.data, b->out.len,
+                            cur, anc, has_sel, now_sec, 0.0);
+    }
+    doc_batch_end(b);
+    return ok;
+}
+
+static i64 doc_trailing_eol_len(const u8 *src, i64 span) {
+    if (!src || span <= 0) return 0;
+    if (src[span - 1] == '\n') return (span >= 2 && src[span - 2] == '\r') ? 2 : 1;
+    return (src[span - 1] == '\r') ? 1 : 0;
+}
+
+static b32 doc_line_is_blank(const u8 *s, i64 len) {
+    for (i64 i = 0; i < len; ++i) {
+        u8 c = s[i];
+        if (c != ' ' && c != '\t' && c != '\v' && c != '\f') return 0;
+    }
+    return 1;
+}
+
+static b32 doc_split_buf_lines(const u8 *src, i64 span, i64 max_lines,
+                               Str **out_lines, isize *out_count) {
+    i64 count = 1;
+    for (i64 i = 0; i < span; ++i) {
+        if (src[i] == '\r' || src[i] == '\n') {
+            if (src[i] == '\r' && i + 1 < span && src[i + 1] == '\n') i++;
+            count++;
+        }
+    }
+    if (count > max_lines) return 0;
+    Str *lines = (Str *)os_mem_alloc((usize)count * sizeof(Str));
+    if (!lines) return 0;
+    isize li = 0;
+    i64 p = 0;
+    while (li < count) {
+        i64 ls = p;
+        i64 le = 0;
+        i64 eol_len = 0;
+        p = doc_buf_next_line(src, span, p, &le, &eol_len);
+        lines[li++] = str_make(src ? (src + ls) : 0, (isize)(le - ls));
+        if (eol_len == 0) break;
+    }
+    *out_lines = lines;
+    *out_count = li;
+    return 1;
+}
+
+static void doc_gb_append_lines_joined(DocGrowBuf *out, const Str *lines, isize count, NoteEol eol) {
+    u8 eol_b[DOC_EOL_MAX_LEN];
+    i64 eol_n = doc_eol_bytes(eol, eol_b);
+    for (isize i = 0; i < count && !out->failed; ++i) {
+        if (i > 0) doc_gb_append(out, eol_b, eol_n);
+        if (lines[i].len > 0) doc_gb_append(out, lines[i].data, (i64)lines[i].len);
+    }
 }
 
 /* ---- Single-Pass Line & Block Editing Operations ---- */
@@ -332,66 +471,45 @@ b32 doc_indent_selection(NoteDoc *d, b32 outdent, i32 tab_width, b32 use_spaces,
                               after, after, 0, now_sec, 0.0);
     }
 
-    doc_ensure_indexed_through_off(d, i64_max(d->cursor, d->sel_anchor));
-    i64 first = 0;
-    i64 last = 0;
-    doc_selected_line_range(d, &first, &last);
-
-    i64 r_start = 0;
-    i64 span = 0;
-    u8 *src = 0;
-    if (!doc_read_line_span(d, first, last, &r_start, &span, &src)) return 0;
+    DocBatchSpan b;
+    if (!doc_batch_begin(d, DOC_SCOPE_SEL_OR_CURSOR, (i64)DOC_BATCH_MAX_BYTES, 1, &b)) return 0;
 
     i64 ind_len = use_spaces ? (i64)tab_width : 1;
     if (use_spaces) mem_set(tab_buf, ' ', (usize)tab_width);
     else tab_buf[0] = '\t';
 
-    i64 orig_cur = d->cursor;
-    i64 orig_anc = d->sel_anchor;
-    i64 new_cur = orig_cur;
-    i64 new_anc = orig_anc;
     b32 changed = 0;
-    DocGrowBuf out = { 0, 0, 0, (i64)DOC_BATCH_MAX_BYTES, 0 };
-    if (span > 0) (void)doc_gb_reserve(&out, span);
-
     i64 p = 0;
-    while (!out.failed) {
+    while (!b.out.failed) {
         i64 ls = p;
         i64 le = 0;
         i64 eol_len = 0;
-        p = doc_buf_next_line(src, span, p, &le, &eol_len);
+        p = doc_buf_next_line(b.src, b.span, p, &le, &eol_len);
         if (outdent) {
             i64 del = 0;
-            if (ls < le && src[ls] == '\t') {
+            if (ls < le && b.src[ls] == '\t') {
                 del = 1;
             } else {
-                while (ls + del < le && del < (i64)tab_width && src[ls + del] == ' ') del++;
+                while (ls + del < le && del < (i64)tab_width && b.src[ls + del] == ' ') del++;
             }
             if (del > 0) {
-                doc_track_pos_del(orig_cur, &new_cur, r_start + ls, del);
-                doc_track_pos_del(orig_anc, &new_anc, r_start + ls, del);
+                doc_track_pos_del(b.orig_cur, &b.new_cur, b.r_start + ls, del);
+                doc_track_pos_del(b.orig_anc, &b.new_anc, b.r_start + ls, del);
                 changed = 1;
             }
-            if ((le - ls) > del) doc_gb_append(&out, src + ls + del, (le - ls) - del);
+            if ((le - ls) > del) doc_gb_append(&b.out, b.src + ls + del, (le - ls) - del);
         } else {
-            doc_track_pos_ins(orig_cur, &new_cur, r_start + ls, ind_len);
-            doc_track_pos_ins(orig_anc, &new_anc, r_start + ls, ind_len);
+            doc_track_pos_ins(b.orig_cur, &b.new_cur, b.r_start + ls, ind_len);
+            doc_track_pos_ins(b.orig_anc, &b.new_anc, b.r_start + ls, ind_len);
             changed = 1;
-            doc_gb_append(&out, tab_buf, ind_len);
-            if (le > ls) doc_gb_append(&out, src + ls, le - ls);
+            doc_gb_append(&b.out, tab_buf, ind_len);
+            if (le > ls) doc_gb_append(&b.out, b.src + ls, le - ls);
         }
-        if (eol_len > 0) doc_gb_append(&out, src + le, eol_len);
+        if (eol_len > 0) doc_gb_append(&b.out, b.src + le, eol_len);
         else break;
     }
 
-    b32 ok = 0;
-    if (changed && !out.failed) {
-        ok = doc_apply_edit(d, UNDO_OP_OTHER, r_start, span, out.data, out.len,
-                            new_cur, new_anc, has_sel, now_sec, 0.0);
-    }
-    os_mem_free(src);
-    os_mem_free(out.data);
-    return ok;
+    return doc_batch_commit(d, &b, changed, b.new_cur, b.new_anc, b.had_sel, now_sec);
 }
 
 b32 doc_duplicate_selection_or_line(NoteDoc *d, f64 now_sec) {
@@ -501,15 +619,8 @@ b32 doc_move_lines(NoteDoc *d, i32 dir, f64 now_sec) {
 
 b32 doc_toggle_line_comment(NoteDoc *d, Str prefix, f64 now_sec) {
     if (!d || !prefix.data || prefix.len <= 0 || prefix.len > DOC_MAX_AUTO_INDENT) return 0;
-    doc_ensure_indexed_through_off(d, i64_max(d->cursor, d->sel_anchor));
-    i64 first = 0;
-    i64 last = 0;
-    doc_selected_line_range(d, &first, &last);
-
-    i64 r_start = 0;
-    i64 span = 0;
-    u8 *src = 0;
-    if (!doc_read_line_span(d, first, last, &r_start, &span, &src)) return 0;
+    DocBatchSpan b;
+    if (!doc_batch_begin(d, DOC_SCOPE_SEL_OR_CURSOR, (i64)DOC_BATCH_MAX_BYTES, 1, &b)) return 0;
 
     b32 all_cmt = 1;
     b32 any_ne = 0;
@@ -518,13 +629,13 @@ b32 doc_toggle_line_comment(NoteDoc *d, Str prefix, f64 now_sec) {
         i64 ls = p;
         i64 le = 0;
         i64 eol_len = 0;
-        p = doc_buf_next_line(src, span, p, &le, &eol_len);
+        p = doc_buf_next_line(b.src, b.span, p, &le, &eol_len);
         i64 ind_lim = i64_min(le, ls + (i64)NOTE_LINE_READ_CAP);
         i64 ind = ls;
-        while (ind < ind_lim && (src[ind] == ' ' || src[ind] == '\t')) ind++;
-        if (ind < le || first == last) {
+        while (ind < ind_lim && (b.src[ind] == ' ' || b.src[ind] == '\t')) ind++;
+        if (ind < le || b.first == b.last) {
             any_ne = 1;
-            if (le - ind < (i64)prefix.len || !mem_eq(src + ind, prefix.data, (usize)prefix.len)) {
+            if (le - ind < (i64)prefix.len || !mem_eq(b.src + ind, prefix.data, (usize)prefix.len)) {
                 all_cmt = 0;
                 break;
             }
@@ -539,116 +650,74 @@ b32 doc_toggle_line_comment(NoteDoc *d, Str prefix, f64 now_sec) {
     mem_copy(ins_buf, prefix.data, (usize)prefix.len);
     if (add_sp) ins_buf[prefix.len] = ' ';
 
-    i64 orig_cur = d->cursor;
-    i64 orig_anc = d->sel_anchor;
-    i64 new_cur = orig_cur;
-    i64 new_anc = orig_anc;
-    b32 had_sel = d->has_sel;
     b32 changed = 0;
-    DocGrowBuf out = { 0, 0, 0, (i64)DOC_BATCH_MAX_BYTES, 0 };
-    if (span > 0) (void)doc_gb_reserve(&out, span);
-
     p = 0;
-    while (!out.failed) {
+    while (!b.out.failed) {
         i64 ls = p;
         i64 le = 0;
         i64 eol_len = 0;
-        p = doc_buf_next_line(src, span, p, &le, &eol_len);
+        p = doc_buf_next_line(b.src, b.span, p, &le, &eol_len);
         i64 ind_lim = i64_min(le, ls + (i64)NOTE_LINE_READ_CAP);
         i64 ind = ls;
-        while (ind < ind_lim && (src[ind] == ' ' || src[ind] == '\t')) ind++;
-        if (ind > ls) doc_gb_append(&out, src + ls, ind - ls);
+        while (ind < ind_lim && (b.src[ind] == ' ' || b.src[ind] == '\t')) ind++;
+        if (ind > ls) doc_gb_append(&b.out, b.src + ls, ind - ls);
         if (all_cmt) {
-            if (le - ind >= (i64)prefix.len && mem_eq(src + ind, prefix.data, (usize)prefix.len)) {
+            if (le - ind >= (i64)prefix.len && mem_eq(b.src + ind, prefix.data, (usize)prefix.len)) {
                 i64 del = (i64)prefix.len;
-                if (ind + del < le && src[ind + del] == ' ') del++;
-                doc_track_pos_del(orig_cur, &new_cur, r_start + ind, del);
-                doc_track_pos_del(orig_anc, &new_anc, r_start + ind, del);
+                if (ind + del < le && b.src[ind + del] == ' ') del++;
+                doc_track_pos_del(b.orig_cur, &b.new_cur, b.r_start + ind, del);
+                doc_track_pos_del(b.orig_anc, &b.new_anc, b.r_start + ind, del);
                 changed = 1;
-                if ((le - ind) > del) doc_gb_append(&out, src + ind + del, (le - ind) - del);
+                if ((le - ind) > del) doc_gb_append(&b.out, b.src + ind + del, (le - ind) - del);
             } else if (le > ind) {
-                doc_gb_append(&out, src + ind, le - ind);
+                doc_gb_append(&b.out, b.src + ind, le - ind);
             }
         } else {
-            if (ind < le || first == last) {
-                doc_track_pos_ins(orig_cur, &new_cur, r_start + ind, ins_len);
-                doc_track_pos_ins(orig_anc, &new_anc, r_start + ind, ins_len);
+            if (ind < le || b.first == b.last) {
+                doc_track_pos_ins(b.orig_cur, &b.new_cur, b.r_start + ind, ins_len);
+                doc_track_pos_ins(b.orig_anc, &b.new_anc, b.r_start + ind, ins_len);
                 changed = 1;
-                doc_gb_append(&out, ins_buf, ins_len);
+                doc_gb_append(&b.out, ins_buf, ins_len);
             }
-            if (le > ind) doc_gb_append(&out, src + ind, le - ind);
+            if (le > ind) doc_gb_append(&b.out, b.src + ind, le - ind);
         }
-        if (eol_len > 0) doc_gb_append(&out, src + le, eol_len);
+        if (eol_len > 0) doc_gb_append(&b.out, b.src + le, eol_len);
         else break;
     }
 
-    b32 ok = 0;
-    if (changed && !out.failed) {
-        ok = doc_apply_edit(d, UNDO_OP_OTHER, r_start, span, out.data, out.len,
-                            new_cur, new_anc, had_sel, now_sec, 0.0);
-    }
-    os_mem_free(src);
-    os_mem_free(out.data);
-    return ok;
+    return doc_batch_commit(d, &b, changed, b.new_cur, b.new_anc, b.had_sel, now_sec);
 }
 
 b32 doc_trim_trailing_whitespace(NoteDoc *d, f64 now_sec) {
     if (!d || d->total_bytes <= 0) return 0;
-    i64 first = 0;
-    i64 last = 0;
-    if (doc_sel_range(d, 0, 0)) {
-        doc_ensure_indexed_through_off(d, i64_max(d->cursor, d->sel_anchor));
-        doc_selected_line_range(d, &first, &last);
-    } else {
-        doc_ensure_indexed_through_line(d, I64_MAX);
-        last = doc_total_lines(d) - 1;
-    }
-
-    i64 r_start = 0;
-    i64 span = 0;
-    u8 *src = 0;
-    if (!doc_read_line_span(d, first, last, &r_start, &span, &src)) return 0;
-    if (span <= 0) {
-        os_mem_free(src);
+    DocBatchSpan b;
+    if (!doc_batch_begin(d, DOC_SCOPE_SEL_OR_ALL, (i64)DOC_BATCH_MAX_BYTES, 1, &b)) return 0;
+    if (b.span <= 0) {
+        doc_batch_end(&b);
         return 0;
     }
 
-    i64 orig_cur = d->cursor;
-    i64 orig_anc = d->sel_anchor;
-    i64 new_cur = orig_cur;
-    i64 new_anc = orig_anc;
-    b32 had_sel = d->has_sel;
     b32 changed = 0;
-    DocGrowBuf out = { 0, 0, 0, (i64)DOC_BATCH_MAX_BYTES, 0 };
-    (void)doc_gb_reserve(&out, span);
-
     i64 p = 0;
-    while (!out.failed) {
+    while (!b.out.failed) {
         i64 ls = p;
         i64 le = 0;
         i64 eol_len = 0;
-        p = doc_buf_next_line(src, span, p, &le, &eol_len);
+        p = doc_buf_next_line(b.src, b.span, p, &le, &eol_len);
         i64 trim = le;
-        while (trim > ls && (src[trim - 1] == ' ' || src[trim - 1] == '\t')) trim--;
+        while (trim > ls && (b.src[trim - 1] == ' ' || b.src[trim - 1] == '\t')) trim--;
         if (trim < le) {
             i64 del = le - trim;
-            doc_track_pos_del(orig_cur, &new_cur, r_start + trim, del);
-            doc_track_pos_del(orig_anc, &new_anc, r_start + trim, del);
+            doc_track_pos_del(b.orig_cur, &b.new_cur, b.r_start + trim, del);
+            doc_track_pos_del(b.orig_anc, &b.new_anc, b.r_start + trim, del);
             changed = 1;
         }
-        doc_gb_append(&out, src + ls, trim - ls);
-        if (eol_len > 0) doc_gb_append(&out, src + le, eol_len);
+        doc_gb_append(&b.out, b.src + ls, trim - ls);
+        if (eol_len > 0) doc_gb_append(&b.out, b.src + le, eol_len);
         else break;
     }
 
-    b32 ok = 0;
-    if (changed && !out.failed) {
-        ok = doc_apply_edit(d, UNDO_OP_OTHER, r_start, span, out.data, out.len,
-                            new_cur, new_anc, had_sel, now_sec, 0.0);
-    }
-    os_mem_free(src);
-    os_mem_free(out.data);
-    return ok;
+    return doc_batch_commit(d, &b, changed, b.new_cur, b.new_anc, b.had_sel, now_sec);
 }
 
 static i32 doc_str_cmp_lex(Str a, Str b) {
@@ -681,108 +750,32 @@ static void doc_merge_sort_lines(Str *arr, Str *tmp, isize count, b32 descending
 
 b32 doc_sort_lines(NoteDoc *d, b32 descending, f64 now_sec) {
     if (!d || d->total_bytes <= 0) return 0;
-    i64 first = 0;
-    i64 last = 0;
-    b32 has_multi_sel = 0;
-    if (doc_sel_range(d, 0, 0)) {
-        doc_ensure_indexed_through_off(d, i64_max(d->cursor, d->sel_anchor));
-        i64 sf = 0;
-        i64 sl = 0;
-        doc_selected_line_range(d, &sf, &sl);
-        if (sl > sf) {
-            first = sf;
-            last = sl;
-            doc_ensure_indexed_through_line(d, last);
-            has_multi_sel = 1;
-        }
-    }
-    if (!has_multi_sel) {
-        doc_ensure_indexed_through_line(d, I64_MAX);
-        first = 0;
-        last = doc_total_lines(d) - 1;
-    }
-    if (last - first + 1 <= 1 || last - first + 1 > DOC_SORT_MAX_LINES) return 0;
-
-    i64 b_start = doc_offset_from_line(d, first);
-    i64 b_end = 0;
-    doc_line_bounds(d, last, 0, &b_end, 0);
-    i64 span = b_end - b_start;
-    if (span <= 0 || span > UNDO_MAX_BLOB_BYTES) return 0;
-
-    u8 *src = (u8 *)os_mem_alloc((usize)span);
-    if (!src) return 0;
-    doc_read_bytes(d, b_start, src, span);
-
-    i64 actual_count = 1;
-    for (i64 i = 0; i < span; ++i) {
-        if (src[i] == '\r' || src[i] == '\n') {
-            if (src[i] == '\r' && i + 1 < span && src[i + 1] == '\n') i++;
-            actual_count++;
-        }
-    }
-    if (actual_count <= 1 || actual_count > DOC_SORT_MAX_LINES) {
-        os_mem_free(src);
+    DocBatchSpan b;
+    if (!doc_batch_begin(d, DOC_SCOPE_MULTISEL_ALL, (i64)DOC_BATCH_MAX_BYTES, 1, &b)) return 0;
+    if (b.span <= 0 || b.last - b.first + 1 <= 1 || b.last - b.first + 1 > DOC_SORT_MAX_LINES) {
+        doc_batch_end(&b);
         return 0;
     }
 
-    Str *lines = (Str *)os_mem_alloc((usize)actual_count * sizeof(Str));
-    Str *tmp = (Str *)os_mem_alloc((usize)actual_count * sizeof(Str));
-    if (!lines || !tmp) {
-        os_mem_free(src);
-        os_mem_free(lines);
-        os_mem_free(tmp);
-        return 0;
-    }
-
+    Str *lines = 0;
     isize li = 0;
-    i64 ls = 0;
-    for (i64 i = 0; i < span && li < actual_count; ++i) {
-        if (src[i] == '\r' || src[i] == '\n') {
-            lines[li++] = str_make(src + ls, (isize)(i - ls));
-            if (src[i] == '\r' && i + 1 < span && src[i + 1] == '\n') i++;
-            ls = i + 1;
-        }
+    if (!doc_split_buf_lines(b.src, b.span, (i64)DOC_SORT_MAX_LINES, &lines, &li) || li <= 1) {
+        os_mem_free(lines);
+        doc_batch_end(&b);
+        return 0;
     }
-    if (li < actual_count) lines[li++] = str_make(src + ls, (isize)(span - ls));
+    Str *tmp = (Str *)os_mem_alloc((usize)li * sizeof(Str));
+    if (!tmp) {
+        os_mem_free(lines);
+        doc_batch_end(&b);
+        return 0;
+    }
 
     doc_merge_sort_lines(lines, tmp, li, descending);
-    u8 eol_b[DOC_EOL_MAX_LEN];
-    i64 eol_n = doc_eol_bytes(d->eol, eol_b);
-    i64 out_len = (li > 0) ? (i64)(li - 1) * eol_n : 0;
-    for (isize i = 0; i < li; ++i) {
-        if ((i64)lines[i].len > (i64)DOC_BATCH_MAX_BYTES - out_len) {
-            out_len = IDX_NONE;
-            break;
-        }
-        out_len += (i64)lines[i].len;
-    }
-
-    b32 ok = 0;
-    if (out_len >= 0) {
-        u8 *out = (u8 *)os_mem_alloc((usize)(out_len > 0 ? out_len : 1));
-        if (out) {
-            i64 pos = 0;
-            for (isize i = 0; i < li; ++i) {
-                if (i > 0) {
-                    mem_copy(out + pos, eol_b, (usize)eol_n);
-                    pos += eol_n;
-                }
-                if (lines[i].len > 0) {
-                    mem_copy(out + pos, lines[i].data, (usize)lines[i].len);
-                    pos += (i64)lines[i].len;
-                }
-            }
-            if (out_len != span || !mem_eq(src, out, (usize)out_len)) {
-                ok = doc_apply_edit(d, UNDO_OP_OTHER, b_start, span, out, out_len,
-                                    b_start, b_start, 0, now_sec, 0.0);
-            }
-            os_mem_free(out);
-        }
-    }
-    os_mem_free(src);
+    doc_gb_append_lines_joined(&b.out, lines, li, d->eol);
     os_mem_free(lines);
     os_mem_free(tmp);
-    return ok;
+    return doc_batch_commit(d, &b, 1, b.r_start, b.r_start, 0, now_sec);
 }
 
 /* ---- Single-Pass Streaming Replace All ---- */

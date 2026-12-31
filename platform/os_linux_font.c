@@ -58,6 +58,8 @@ static struct {
     void  (*object_set_destroy)(void *);
     LinuxFcFontSet *(*font_list)(void *, void *, void *);
     void  (*font_set_destroy)(LinuxFcFontSet *);
+    void *(*config_reference)(void *);
+    void  (*config_destroy)(void *);
 } g_fc;
 
 enum {
@@ -75,14 +77,15 @@ enum {
     GLYPH_MAX_DIM        = 512,
     FC_WEIGHT_REGULAR_V  = 80,
     FC_WEIGHT_BOLD_V     = 200,
+    FC_SLANT_ROMAN_V     = 0,
+    FC_SLANT_ITALIC_V    = 100,
     FT_LCD_FILTER_DEF    = 1,
     FT_LIN_ADV_HALF      = 512,
     FT_LIN_ADV_SHIFT     = 10,
-    FT_SUBPX_BGR_R_OFF   = 2,
-    FT_SUBPX_BGR_G_OFF   = 1,
-    FT_SUBPX_BGR_B_OFF   = 0,
     FT_CJK_INIT_MB       = 8,
     FT_CJK_MAX_MB        = 16,
+    FT_OBLIQUE_ONE       = 0x10000L,
+    FT_OBLIQUE_SHEAR     = 0x0366AL,
 };
 
 typedef struct {
@@ -93,6 +96,7 @@ typedef struct {
 
 static FT_Library          g_ft_lib = 0;
 static FT_Face             g_ft_faces[OS_FONT_COUNT] = {0};
+static b32                 g_face_synth_oblique[OS_FONT_COUNT] = {0};
 static OS_FaceAsciiMetrics g_face_metrics[OS_FONT_COUNT] = {0};
 static u16                 g_face_ascii_gids[OS_FONT_COUNT][OS_ASCII_GLYPH_CAP] = {0};
 static FT_Face             g_ft_fallbacks[FT_FALLBACK_MAX] = {0};
@@ -102,6 +106,8 @@ static b32                 g_fc_tried = 0;
 static pthread_mutex_t     g_fc_mu = PTHREAD_MUTEX_INITIALIZER;
 static FontSizeBucket     *g_font_table[OS_FONT_COUNT][FONT_PX_RANGE] = {0};
 static char                g_exe_dir[FONT_PATH_CAP] = {0};
+static char                g_reg_path[FONT_PATH_CAP] = {0};
+static char                g_bold_path[FONT_PATH_CAP] = {0};
 static char                g_cur_family[OS_FONT_NAME_CAP] = {0};
 static char                g_cur_mono_family[OS_FONT_NAME_CAP] = {0};
 static char                g_cur_code_family[OS_FONT_NAME_CAP] = {0};
@@ -159,87 +165,102 @@ static FT_Face ft_ensure_embedded_cjk(void) {
     return g_ft_embedded_cjk;
 }
 
-static b32 fc_ensure_loaded_locked(void) {
-    if (g_fc_tried) return g_fc.ok;
-    g_fc_tried = 1;
-    static const char *const kFcNames[] = { "libfontconfig.so.1" };
-    g_fc.lib = dl_open_any(kFcNames, countof(kFcNames));
-    if (g_fc.lib) {
-        const DlSym kFcSyms[] = {
-            DL_REQ_ENTRY(g_fc.init,               "FcInit"),
-            DL_REQ_ENTRY(g_fc.pattern_create,     "FcPatternCreate"),
-            DL_REQ_ENTRY(g_fc.pattern_destroy,    "FcPatternDestroy"),
-            DL_REQ_ENTRY(g_fc.pattern_add_string, "FcPatternAddString"),
-            DL_REQ_ENTRY(g_fc.pattern_add_int,    "FcPatternAddInteger"),
-            DL_REQ_ENTRY(g_fc.config_substitute,  "FcConfigSubstitute"),
-            DL_REQ_ENTRY(g_fc.default_substitute, "FcDefaultSubstitute"),
-            DL_REQ_ENTRY(g_fc.font_match,         "FcFontMatch"),
-            DL_REQ_ENTRY(g_fc.pattern_get_string, "FcPatternGetString"),
-            DL_OPT_ENTRY(g_fc.pattern_get_int,    "FcPatternGetInteger"),
-            DL_REQ_ENTRY(g_fc.object_set_create,  "FcObjectSetCreate"),
-            DL_REQ_ENTRY(g_fc.object_set_add,     "FcObjectSetAdd"),
-            DL_REQ_ENTRY(g_fc.object_set_destroy, "FcObjectSetDestroy"),
-            DL_REQ_ENTRY(g_fc.font_list,          "FcFontList"),
-            DL_REQ_ENTRY(g_fc.font_set_destroy,   "FcFontSetDestroy"),
-        };
-        if (dl_load_syms(g_fc.lib, kFcSyms, countof(kFcSyms))) {
-            g_fc.init();
-            g_fc.ok = 1;
-        } else {
-            dlclose(g_fc.lib);
-            g_fc.lib = 0;
-        }
-    }
-    return g_fc.ok;
-}
-
 static b32 fc_ensure_loaded(void) {
+    if (__atomic_load_n(&g_fc_tried, __ATOMIC_ACQUIRE)) return g_fc.ok;
     pthread_mutex_lock(&g_fc_mu);
-    b32 ok = fc_ensure_loaded_locked();
+    if (!g_fc_tried) {
+        static const char *const kFcNames[] = { "libfontconfig.so.1" };
+        g_fc.lib = dl_open_any(kFcNames, countof(kFcNames));
+        if (g_fc.lib) {
+            const DlSym kFcSyms[] = {
+                DL_REQ_ENTRY(g_fc.init,               "FcInit"),
+                DL_REQ_ENTRY(g_fc.pattern_create,     "FcPatternCreate"),
+                DL_REQ_ENTRY(g_fc.pattern_destroy,    "FcPatternDestroy"),
+                DL_REQ_ENTRY(g_fc.pattern_add_string, "FcPatternAddString"),
+                DL_REQ_ENTRY(g_fc.pattern_add_int,    "FcPatternAddInteger"),
+                DL_REQ_ENTRY(g_fc.config_substitute,  "FcConfigSubstitute"),
+                DL_REQ_ENTRY(g_fc.default_substitute, "FcDefaultSubstitute"),
+                DL_REQ_ENTRY(g_fc.font_match,         "FcFontMatch"),
+                DL_REQ_ENTRY(g_fc.pattern_get_string, "FcPatternGetString"),
+                DL_OPT_ENTRY(g_fc.pattern_get_int,    "FcPatternGetInteger"),
+                DL_REQ_ENTRY(g_fc.object_set_create,  "FcObjectSetCreate"),
+                DL_REQ_ENTRY(g_fc.object_set_add,     "FcObjectSetAdd"),
+                DL_REQ_ENTRY(g_fc.object_set_destroy, "FcObjectSetDestroy"),
+                DL_REQ_ENTRY(g_fc.font_list,          "FcFontList"),
+                DL_REQ_ENTRY(g_fc.font_set_destroy,   "FcFontSetDestroy"),
+                DL_OPT_ENTRY(g_fc.config_reference,   "FcConfigReference"),
+                DL_OPT_ENTRY(g_fc.config_destroy,     "FcConfigDestroy"),
+            };
+            if (dl_load_syms(g_fc.lib, kFcSyms, countof(kFcSyms))) {
+                g_fc.init();
+                g_fc.ok = 1;
+            } else {
+                dlclose(g_fc.lib);
+                g_fc.lib = 0;
+            }
+        }
+        __atomic_store_n(&g_fc_tried, 1, __ATOMIC_RELEASE);
+    }
+    b32 ok = g_fc.ok;
     pthread_mutex_unlock(&g_fc_mu);
     return ok;
 }
 
-static b32 fc_find_font_weight(const char *family, i32 weight, char *out_path, isize out_cap) {
-    pthread_mutex_lock(&g_fc_mu);
-    if (!fc_ensure_loaded_locked()) {
-        pthread_mutex_unlock(&g_fc_mu);
-        return 0;
+static b32 fc_acquire_config(void **out_cfg, b32 *out_locked) {
+    *out_cfg = 0;
+    *out_locked = 0;
+    if (!fc_ensure_loaded()) return 0;
+    if (g_fc.config_reference && g_fc.config_destroy) {
+        *out_cfg = g_fc.config_reference(0);
+        return 1;
     }
+    pthread_mutex_lock(&g_fc_mu);
+    *out_locked = 1;
+    return 1;
+}
+
+static void fc_release_config(void *cfg, b32 locked) {
+    if (cfg && g_fc.config_destroy) g_fc.config_destroy(cfg);
+    if (locked) pthread_mutex_unlock(&g_fc_mu);
+}
+
+static b32 fc_find_font_style(const char *family, i32 weight, i32 slant,
+                              char *out_path, isize out_cap) {
+    void *cfg = 0;
+    b32 locked = 0;
+    if (!fc_acquire_config(&cfg, &locked)) return 0;
     void *pat = g_fc.pattern_create();
     if (!pat) {
-        pthread_mutex_unlock(&g_fc_mu);
+        fc_release_config(cfg, locked);
         return 0;
     }
     g_fc.pattern_add_string(pat, "family", (const unsigned char *)family);
-    if (weight > 0) {
-        g_fc.pattern_add_int(pat, "weight", (int)weight);
-    }
-    g_fc.config_substitute(0, pat, 0);
+    if (weight > 0) g_fc.pattern_add_int(pat, "weight", (int)weight);
+    if (slant > 0)  g_fc.pattern_add_int(pat, "slant", (int)slant);
+    g_fc.config_substitute(cfg, pat, 0);
     g_fc.default_substitute(pat);
     int res = 0;
-    void *match = g_fc.font_match(0, pat, &res);
+    void *match = g_fc.font_match(cfg, pat, &res);
     g_fc.pattern_destroy(pat);
-    if (!match) {
-        pthread_mutex_unlock(&g_fc_mu);
-        return 0;
-    }
-    unsigned char *file = 0;
     b32 found = 0;
-    if (g_fc.pattern_get_string(match, "file", 0, &file) == 0 && file && file[0]) {
-        cstr_fmt(out_path, out_cap, "%s", (const char *)file);
-        found = 1;
+    if (match) {
+        unsigned char *file = 0;
+        if (g_fc.pattern_get_string(match, "file", 0, &file) == 0 && file && file[0]) {
+            cstr_fmt(out_path, out_cap, "%s", (const char *)file);
+            found = 1;
+        }
+        g_fc.pattern_destroy(match);
     }
-    g_fc.pattern_destroy(match);
-    pthread_mutex_unlock(&g_fc_mu);
+    fc_release_config(cfg, locked);
     return found;
 }
 
 static b32 fc_find_font(const char *family, char *out_path, isize out_cap) {
-    return fc_find_font_weight(family, 0, out_path, out_cap);
+    return fc_find_font_style(family, 0, FC_SLANT_ROMAN_V, out_path, out_cap);
 }
 
-static b32 ft_open_bundled_face(const char *filename, FT_Face *out_face) {
+static b32 ft_open_bundled_face(const char *filename, FT_Face *out_face,
+                                char *out_path, isize path_cap) {
     if (!g_ft.ok || !g_ft_lib || !filename || !filename[0] || !out_face) return 0;
     const char *candidates[FONT_CANDIDATE_MAX];
     i32 nc = 0;
@@ -256,17 +277,20 @@ static b32 ft_open_bundled_face(const char *filename, FT_Face *out_face) {
     }
     for (i32 ci = 0; ci < nc; ++ci) {
         if (g_ft.new_face(g_ft_lib, candidates[ci], 0, out_face) == 0) {
+            if (out_path && path_cap > 0) cstr_copy_cstr(out_path, path_cap, candidates[ci]);
             return 1;
         }
     }
     return 0;
 }
 
-static b32 ft_open_fc_face(const char *family, i32 weight, FT_Face *out_face) {
+static b32 ft_open_fc_face(const char *family, i32 weight, i32 slant, FT_Face *out_face,
+                           char *out_path, isize path_cap) {
     if (!g_ft.ok || !g_ft_lib || !family || !family[0] || !out_face) return 0;
     char fp[FONT_PATH_CAP];
-    if (fc_find_font_weight(family, weight, fp, (isize)sizeof(fp))) {
+    if (fc_find_font_style(family, weight, slant, fp, (isize)sizeof(fp))) {
         if (g_ft.new_face(g_ft_lib, fp, 0, out_face) == 0) {
+            if (out_path && path_cap > 0) cstr_copy_cstr(out_path, path_cap, fp);
             return 1;
         }
     }
@@ -275,28 +299,14 @@ static b32 ft_open_fc_face(const char *family, i32 weight, FT_Face *out_face) {
 
 static b32 font_probe_next_fallback(void) {
     static const char *const kFbFamilies[] = {
-        "DejaVu Sans",
-        "Noto Sans Symbols2",
-        "Noto Sans Symbols",
-        "Symbola",
-        "Noto Sans CJK JP",
-        "Noto Sans CJK SC",
-        "Noto Sans CJK TC",
-        "Noto Sans CJK KR",
-        "Noto Serif CJK JP",
-        "WenQuanYi Micro Hei",
-        "WenQuanYi Zen Hei",
-        "Droid Sans Fallback",
-        "Source Han Sans",
-        "VL Gothic",
-        "IPAGothic",
-        "UnDotum",
-        "Liberation Sans",
-        "FreeSans",
+        "DejaVu Sans", "Noto Sans Symbols2", "Noto Sans Symbols",
+        "Symbola", "Noto Sans CJK JP", "Noto Sans CJK SC",
+        "Noto Sans CJK TC", "Noto Sans CJK KR", "Noto Serif CJK JP",
+        "WenQuanYi Micro Hei", "WenQuanYi Zen Hei", "Droid Sans Fallback",
+        "Source Han Sans", "VL Gothic", "IPAGothic",
+        "UnDotum", "Liberation Sans", "FreeSans",
     };
-    if (g_ft_fallback_probed >= (i32)countof(kFbFamilies) || g_ft_fallback_count >= FT_FALLBACK_MAX) {
-        return 0;
-    }
+    if (g_ft_fallback_probed >= (i32)countof(kFbFamilies) || g_ft_fallback_count >= FT_FALLBACK_MAX) return 0;
     if (!g_ft.ok || !g_ft_lib || !fc_ensure_loaded()) {
         g_ft_fallback_probed = (i32)countof(kFbFamilies);
         return 0;
@@ -304,28 +314,28 @@ static b32 font_probe_next_fallback(void) {
     PROF_BEGIN("ft_load_fallback_one");
     const char *fam = kFbFamilies[g_ft_fallback_probed++];
     char fp[FONT_PATH_CAP];
-    if (fc_find_font(fam, fp, (isize)sizeof(fp))) {
-        FT_Face face = 0;
-        if (g_ft.new_face(g_ft_lib, fp, 0, &face) == 0) {
-            g_ft_fallbacks[g_ft_fallback_count++] = face;
-        }
+    FT_Face face = 0;
+    if (fc_find_font(fam, fp, (isize)sizeof(fp)) && g_ft.new_face(g_ft_lib, fp, 0, &face) == 0) {
+        g_ft_fallbacks[g_ft_fallback_count++] = face;
     }
     PROF_END();
     return 1;
 }
 
 static OS_OsSubpxPref fc_query_subpx_pref(void) {
-    pthread_mutex_lock(&g_fc_mu);
-    if (!fc_ensure_loaded_locked() || !g_fc.pattern_get_int) {
-        pthread_mutex_unlock(&g_fc_mu);
+    void *cfg = 0;
+    b32 locked = 0;
+    if (!fc_acquire_config(&cfg, &locked)) return OS_SUBPX_PREF_UNKNOWN;
+    if (!g_fc.pattern_get_int) {
+        fc_release_config(cfg, locked);
         return OS_SUBPX_PREF_UNKNOWN;
     }
     void *pat = g_fc.pattern_create();
     if (!pat) {
-        pthread_mutex_unlock(&g_fc_mu);
+        fc_release_config(cfg, locked);
         return OS_SUBPX_PREF_UNKNOWN;
     }
-    g_fc.config_substitute(0, pat, 0);
+    g_fc.config_substitute(cfg, pat, 0);
     g_fc.default_substitute(pat);
     int rgba = 0;
     OS_OsSubpxPref pref = OS_SUBPX_PREF_UNKNOWN;
@@ -340,7 +350,7 @@ static OS_OsSubpxPref fc_query_subpx_pref(void) {
         }
     }
     g_fc.pattern_destroy(pat);
-    pthread_mutex_unlock(&g_fc_mu);
+    fc_release_config(cfg, locked);
     return pref;
 }
 
@@ -356,9 +366,7 @@ static void font_free_style_buckets(OS_FontStyle style) {
 }
 
 static void font_invalidate_all_buckets(void) {
-    for (u32 s = 0; s < OS_FONT_COUNT; ++s) {
-        font_free_style_buckets(s);
-    }
+    for (u32 s = 0; s < OS_FONT_COUNT; ++s) font_free_style_buckets(s);
 }
 
 static void font_ensure_face_metrics(OS_FontStyle style) {
@@ -424,10 +432,7 @@ static void font_ensure_face_metrics(OS_FontStyle style) {
 }
 
 OS_FontRenderMode os_font_effective_render_mode(void) {
-    if (g_render_mode == OS_FONT_RENDER_AUTO) {
-        return g_screen_info.detected_mode;
-    }
-    return g_render_mode;
+    return (g_render_mode == OS_FONT_RENDER_AUTO) ? g_screen_info.detected_mode : g_render_mode;
 }
 
 OS_FontRenderMode os_font_get_render_mode(void) {
@@ -444,31 +449,22 @@ void os_font_refresh_screen_info(void) {
     OS_ScreenFontInfo si = os_linux_detect_screen_info(dpi, OS_SUBPX_PREF_UNKNOWN);
     if (si.reason == OS_SCREEN_REASON_DEFAULT) {
         OS_OsSubpxPref fcp = fc_query_subpx_pref();
-        if (fcp != OS_SUBPX_PREF_UNKNOWN) {
-            si = os_linux_detect_screen_info(dpi, fcp);
-        }
+        if (fcp != OS_SUBPX_PREF_UNKNOWN) si = os_linux_detect_screen_info(dpi, fcp);
     }
     g_screen_info = si;
-    if (os_font_effective_render_mode() != prev) {
-        font_invalidate_all_buckets();
-    }
+    if (os_font_effective_render_mode() != prev) font_invalidate_all_buckets();
 }
 
 void os_font_set_render_mode(OS_FontRenderMode mode) {
     if (mode >= OS_FONT_RENDER_COUNT) mode = OS_FONT_RENDER_AUTO;
     OS_FontRenderMode prev = os_font_effective_render_mode();
     g_render_mode = mode;
-    if (os_font_effective_render_mode() != prev) {
-        font_invalidate_all_buckets();
-    }
+    if (os_font_effective_render_mode() != prev) font_invalidate_all_buckets();
 }
 
 void os_font_init(const char *exe_dir) {
     if (!g_ft.lib) {
-        static const char *const kFtNames[] = {
-            "libfreetype.so.6",
-            "libfreetype.so",
-        };
+        static const char *const kFtNames[] = { "libfreetype.so.6", "libfreetype.so" };
         g_ft.lib = dl_open_any(kFtNames, countof(kFtNames));
         if (g_ft.lib) {
             const DlSym kFtSyms[] = {
@@ -485,9 +481,7 @@ void os_font_init(const char *exe_dir) {
                 DL_OPT_ENTRY(g_ft.load_sfnt_table, "FT_Load_Sfnt_Table"),
                 DL_OPT_ENTRY(g_ft.set_lcd_filter,  "FT_Library_SetLcdFilter"),
             };
-            if (dl_load_syms(g_ft.lib, kFtSyms, countof(kFtSyms))) {
-                g_ft.ok = 1;
-            }
+            if (dl_load_syms(g_ft.lib, kFtSyms, countof(kFtSyms))) g_ft.ok = 1;
         }
     }
     if (g_ft.ok && !g_ft_lib) {
@@ -499,17 +493,58 @@ void os_font_init(const char *exe_dir) {
         }
     }
 
-    if (exe_dir && exe_dir[0]) {
-        cstr_copy_cstr(g_exe_dir, (isize)sizeof(g_exe_dir), exe_dir);
-    } else {
-        g_exe_dir[0] = 0;
-    }
+    if (exe_dir && exe_dir[0]) cstr_copy_cstr(g_exe_dir, (isize)sizeof(g_exe_dir), exe_dir);
+    else g_exe_dir[0] = 0;
     g_cur_family[0] = 0;
     g_cur_mono_family[0] = 0;
     g_cur_code_family[0] = 0;
 
     (void)os_font_set_mono_family("JetBrains Mono");
     (void)os_font_set_family("Arimo");
+}
+
+static void ft_release_face_slot(OS_FontStyle style) {
+    FT_Face f = g_ft_faces[style];
+    if (!f) return;
+    g_ft_faces[style] = 0;
+    g_face_synth_oblique[style] = 0;
+    if (!g_ft.done_face) return;
+    for (u32 s = 0; s < OS_FONT_COUNT; ++s) {
+        if (g_ft_faces[s] == f) return;
+    }
+    g_ft.done_face(f);
+}
+
+static const char *ft_bundled_filename(Str fam, b32 bold, b32 italic) {
+    if (str_eq_nocase(fam, STR("JetBrains Mono")) && !bold && !italic) return "JetBrainsMono-Regular.ttf";
+    if (str_eq_nocase(fam, STR("Arimo"))) {
+        if (bold && italic) return "Arimo-BoldItalic.ttf";
+        if (italic) return "Arimo-Italic.ttf";
+        return bold ? "Arimo-Bold.ttf" : "Arimo-Regular.ttf";
+    }
+    if (str_eq_nocase(fam, STR("Roboto"))) {
+        if (bold && italic) return "Roboto-BoldItalic.ttf";
+        if (italic) return "Roboto-Italic.ttf";
+        return bold ? "Roboto-Bold.ttf" : "Roboto-Regular.ttf";
+    }
+    return 0;
+}
+
+static b32 ft_open_named_face(const char *target, b32 bold, b32 italic,
+                              FT_Face *out_face, char *out_path, isize path_cap) {
+    i32 weight = bold ? FC_WEIGHT_BOLD_V : FC_WEIGHT_REGULAR_V;
+    i32 slant = italic ? FC_SLANT_ITALIC_V : FC_SLANT_ROMAN_V;
+    Str tstr = str_from_cstr(target);
+    const char *bf = ft_bundled_filename(tstr, bold, italic);
+    if (bf && ft_open_bundled_face(bf, out_face, out_path, path_cap)) return 1;
+    if (ft_open_fc_face(target, weight, slant, out_face, out_path, path_cap)) return 1;
+    if (str_eq_nocase(tstr, STR("JetBrains Mono"))) {
+        return ft_open_fc_face("DejaVu Sans Mono", weight, slant, out_face, out_path, path_cap);
+    }
+    if (str_eq_nocase(tstr, STR("Arimo"))) {
+        return ft_open_fc_face("DejaVu Sans", weight, slant, out_face, out_path, path_cap);
+    }
+    return 0;
 }
 
 static b32 ft_set_single_style_family(OS_FontStyle style, char *cur_name, isize cur_cap,
@@ -523,31 +558,9 @@ static b32 ft_set_single_style_family(OS_FontStyle style, char *cur_name, isize 
         cstr_copy_cstr(cur_name, cur_cap, target);
         return 0;
     }
-
     FT_Face new_face = 0;
-    Str tstr = str_from_cstr(target);
-    if (str_eq_nocase(tstr, STR("JetBrains Mono"))) {
-        if (!ft_open_bundled_face("JetBrainsMono-Regular.ttf", &new_face)) {
-            if (!ft_open_fc_face("JetBrains Mono", FC_WEIGHT_REGULAR_V, &new_face)) {
-                ft_open_fc_face("DejaVu Sans Mono", FC_WEIGHT_REGULAR_V, &new_face);
-            }
-        }
-    } else if (str_eq_nocase(tstr, STR("Arimo"))) {
-        if (!ft_open_bundled_face("Arimo-Regular.ttf", &new_face)) {
-            ft_open_fc_face("Arimo", FC_WEIGHT_REGULAR_V, &new_face);
-        }
-    } else if (str_eq_nocase(tstr, STR("Roboto"))) {
-        if (!ft_open_bundled_face("Roboto-Regular.ttf", &new_face)) {
-            ft_open_fc_face("Roboto", FC_WEIGHT_REGULAR_V, &new_face);
-        }
-    } else {
-        ft_open_fc_face(target, FC_WEIGHT_REGULAR_V, &new_face);
-    }
-    if (!new_face) return 0;
-
-    if (g_ft.done_face && g_ft_faces[style]) {
-        g_ft.done_face(g_ft_faces[style]);
-    }
+    if (!ft_open_named_face(target, 0, 0, &new_face, 0, 0) || !new_face) return 0;
+    ft_release_face_slot(style);
     g_ft_faces[style] = new_face;
     cstr_copy_cstr(cur_name, cur_cap, target);
     g_face_metrics[style].ready = 0;
@@ -565,6 +578,41 @@ b32 os_font_set_code_family(const char *family_name) {
                                       (isize)sizeof(g_cur_code_family), family_name);
 }
 
+static void ft_ensure_italic_face(OS_FontStyle style) {
+    if ((style != OS_FONT_ITALIC && style != OS_FONT_BOLD_ITALIC) || g_ft_faces[style]) return;
+    if (!g_ft.ok || !g_ft_lib) return;
+    b32 is_bold = (style == OS_FONT_BOLD_ITALIC);
+    i32 weight = is_bold ? FC_WEIGHT_BOLD_V : FC_WEIGHT_REGULAR_V;
+    const char *target = g_cur_family[0] ? g_cur_family : "Arimo";
+    const char *base_path = is_bold ? g_bold_path : g_reg_path;
+    FT_Face base_face = is_bold ? g_ft_faces[OS_FONT_BOLD] : g_ft_faces[OS_FONT_REGULAR];
+    if (!base_face) base_face = g_ft_faces[OS_FONT_REGULAR];
+
+    FT_Face face = 0;
+    b32 synth = 0;
+    char fp[FONT_PATH_CAP];
+    fp[0] = 0;
+    const char *bf = ft_bundled_filename(str_from_cstr(target), is_bold, 1);
+    if (!bf || !ft_open_bundled_face(bf, &face, fp, (isize)sizeof(fp))) {
+        if (fc_find_font_style(target, weight, FC_SLANT_ITALIC_V, fp, (isize)sizeof(fp))) {
+            if (base_path[0] && cstr_eq(fp, base_path) && base_face) {
+                face = base_face;
+                synth = 1;
+            } else if (g_ft.new_face(g_ft_lib, fp, 0, &face) != 0) {
+                face = 0;
+            }
+        }
+    }
+    if (!face) {
+        face = base_face;
+        synth = 1;
+    } else if (!(face->style_flags & FT_STYLE_FLAG_ITALIC)) {
+        synth = 1;
+    }
+    g_ft_faces[style] = face;
+    g_face_synth_oblique[style] = synth;
+}
+
 b32 os_font_set_family(const char *family_name) {
     const char *target = (family_name && family_name[0]) ? family_name : "Arimo";
     if (g_cur_family[0] && g_ft_faces[OS_FONT_REGULAR] &&
@@ -578,51 +626,35 @@ b32 os_font_set_family(const char *family_name) {
 
     FT_Face new_reg = 0;
     FT_Face new_bold = 0;
-    Str tstr = str_from_cstr(target);
-    if (str_eq_nocase(tstr, STR("Arimo"))) {
-        if (!ft_open_bundled_face("Arimo-Regular.ttf", &new_reg)) {
-            if (!ft_open_fc_face("Arimo", FC_WEIGHT_REGULAR_V, &new_reg)) {
-                ft_open_fc_face("DejaVu Sans", FC_WEIGHT_REGULAR_V, &new_reg);
-            }
-        }
-        if (!ft_open_bundled_face("Arimo-Bold.ttf", &new_bold)) {
-            if (!ft_open_fc_face("Arimo", FC_WEIGHT_BOLD_V, &new_bold)) {
-                ft_open_fc_face("DejaVu Sans", FC_WEIGHT_BOLD_V, &new_bold);
-            }
-        }
-    } else if (str_eq_nocase(tstr, STR("Roboto"))) {
-        if (!ft_open_bundled_face("Roboto-Regular.ttf", &new_reg)) {
-            ft_open_fc_face("Roboto", FC_WEIGHT_REGULAR_V, &new_reg);
-        }
-        if (!ft_open_bundled_face("Roboto-Bold.ttf", &new_bold)) {
-            ft_open_fc_face("Roboto", FC_WEIGHT_BOLD_V, &new_bold);
-        }
-    } else {
-        ft_open_fc_face(target, FC_WEIGHT_REGULAR_V, &new_reg);
-        ft_open_fc_face(target, FC_WEIGHT_BOLD_V, &new_bold);
-    }
-
+    char rp[FONT_PATH_CAP];
+    char bp[FONT_PATH_CAP];
+    rp[0] = 0;
+    bp[0] = 0;
+    (void)ft_open_named_face(target, 0, 0, &new_reg, rp, (isize)sizeof(rp));
+    (void)ft_open_named_face(target, 1, 0, &new_bold, bp, (isize)sizeof(bp));
     if (!new_reg && new_bold) {
         new_reg = new_bold;
         new_bold = 0;
+        cstr_copy_cstr(rp, (isize)sizeof(rp), bp);
     }
     if (!new_reg) return 0;
 
-    if (g_ft.done_face) {
-        if (g_ft_faces[OS_FONT_BOLD] && g_ft_faces[OS_FONT_BOLD] != g_ft_faces[OS_FONT_REGULAR]) {
-            g_ft.done_face(g_ft_faces[OS_FONT_BOLD]);
-        }
-        if (g_ft_faces[OS_FONT_REGULAR]) {
-            g_ft.done_face(g_ft_faces[OS_FONT_REGULAR]);
-        }
-    }
+    ft_release_face_slot(OS_FONT_ITALIC);
+    ft_release_face_slot(OS_FONT_BOLD_ITALIC);
+    ft_release_face_slot(OS_FONT_BOLD);
+    ft_release_face_slot(OS_FONT_REGULAR);
     g_ft_faces[OS_FONT_REGULAR] = new_reg;
     g_ft_faces[OS_FONT_BOLD] = new_bold ? new_bold : new_reg;
+    cstr_copy_cstr(g_reg_path, (isize)sizeof(g_reg_path), rp);
+    cstr_copy_cstr(g_bold_path, (isize)sizeof(g_bold_path), new_bold ? bp : rp);
     cstr_copy_cstr(g_cur_family, (isize)sizeof(g_cur_family), target);
-    g_face_metrics[OS_FONT_REGULAR].ready = 0;
-    g_face_metrics[OS_FONT_BOLD].ready    = 0;
-    font_free_style_buckets(OS_FONT_REGULAR);
-    font_free_style_buckets(OS_FONT_BOLD);
+    static const OS_FontStyle kFamStyles[] = {
+        OS_FONT_REGULAR, OS_FONT_BOLD, OS_FONT_ITALIC, OS_FONT_BOLD_ITALIC,
+    };
+    for (isize i = 0; i < countof(kFamStyles); ++i) {
+        g_face_metrics[kFamStyles[i]].ready = 0;
+        font_free_style_buckets(kFamStyles[i]);
+    }
     return 1;
 }
 
@@ -634,13 +666,14 @@ isize os_font_list_families(OS_FontFamily *out_families, isize max_families) {
     os_font_family_push_unique(out_families, &count, max_families, "Roboto");
     isize pinned = count;
 
-    pthread_mutex_lock(&g_fc_mu);
-    if (fc_ensure_loaded_locked()) {
+    void *cfg = 0;
+    b32 locked = 0;
+    if (fc_acquire_config(&cfg, &locked)) {
         void *pat = g_fc.pattern_create();
         void *os  = g_fc.object_set_create();
         if (pat && os) {
             g_fc.object_set_add(os, "family");
-            LinuxFcFontSet *fs = g_fc.font_list(0, pat, os);
+            LinuxFcFontSet *fs = g_fc.font_list(cfg, pat, os);
             if (fs) {
                 for (i32 i = 0; i < (i32)fs->nfont && count < max_families; ++i) {
                     unsigned char *fam = 0;
@@ -653,8 +686,8 @@ isize os_font_list_families(OS_FontFamily *out_families, isize max_families) {
         }
         if (os)  g_fc.object_set_destroy(os);
         if (pat) g_fc.pattern_destroy(pat);
+        fc_release_config(cfg, locked);
     }
-    pthread_mutex_unlock(&g_fc_mu);
     os_font_family_sort_range(out_families, pinned, count);
     return count;
 }
@@ -663,20 +696,10 @@ void os_font_shutdown(void) {
     font_invalidate_all_buckets();
     mem_zero(g_face_metrics, sizeof(g_face_metrics));
     mem_zero(g_face_ascii_gids, sizeof(g_face_ascii_gids));
+    g_reg_path[0] = 0;
+    g_bold_path[0] = 0;
     if (g_ft.ok && g_ft.done_face) {
-        if (g_ft_faces[OS_FONT_BOLD] && g_ft_faces[OS_FONT_BOLD] != g_ft_faces[OS_FONT_REGULAR]) {
-            g_ft.done_face(g_ft_faces[OS_FONT_BOLD]);
-        }
-        if (g_ft_faces[OS_FONT_REGULAR]) {
-            g_ft.done_face(g_ft_faces[OS_FONT_REGULAR]);
-        }
-        if (g_ft_faces[OS_FONT_MONO]) {
-            g_ft.done_face(g_ft_faces[OS_FONT_MONO]);
-        }
-        if (g_ft_faces[OS_FONT_CODE]) {
-            g_ft.done_face(g_ft_faces[OS_FONT_CODE]);
-        }
-        for (u32 s = 0; s < OS_FONT_COUNT; ++s) g_ft_faces[s] = 0;
+        for (u32 s = 0; s < OS_FONT_COUNT; ++s) ft_release_face_slot(s);
         for (i32 i = 0; i < g_ft_fallback_count; ++i) {
             if (g_ft_fallbacks[i]) {
                 g_ft.done_face(g_ft_fallbacks[i]);
@@ -709,17 +732,16 @@ static b32 ft_ensure_pixel_size(FT_Face face, i32 px) {
 }
 
 static FontSizeBucket *font_get_bucket(OS_FontStyle style, i32 px) {
-    if (style >= OS_FONT_COUNT) {
-        style = OS_FONT_REGULAR;
-    }
+    if (style >= OS_FONT_COUNT) style = OS_FONT_REGULAR;
     if (style == OS_FONT_CODE && !g_ft_faces[OS_FONT_CODE]) {
         (void)os_font_set_code_family(g_cur_code_family[0] ? g_cur_code_family : "JetBrains Mono");
     }
+    if ((style == OS_FONT_ITALIC || style == OS_FONT_BOLD_ITALIC) && !g_ft_faces[style]) {
+        ft_ensure_italic_face(style);
+    }
     px = i32_clamp(FONT_PX_MIN, px, FONT_PX_MAX);
     FontSizeBucket *b = g_font_table[style][px - FONT_PX_MIN];
-    if (b) {
-        return b;
-    }
+    if (b) return b;
 
     PROF_BEGIN("ft_bucket_miss");
     font_ensure_face_metrics(style);
@@ -751,9 +773,7 @@ static FontSizeBucket *font_get_bucket(OS_FontStyle style, i32 px) {
 
 OS_FontMetrics os_font_metrics(OS_FontStyle style, i32 px) {
     FontSizeBucket *b = font_get_bucket(style, px);
-    if (!b) {
-        return (OS_FontMetrics){ (px * FONT_ASC_NUM) / FONT_ASC_DEN, px / FONT_ASC_DEN, px + FONT_FALLBACK_LH_ADD };
-    }
+    if (!b) return (OS_FontMetrics){ (px * FONT_ASC_NUM) / FONT_ASC_DEN, px / FONT_ASC_DEN, px + FONT_FALLBACK_LH_ADD };
     return b->atlas.page.metrics;
 }
 
@@ -833,12 +853,17 @@ static OS_Glyph font_rasterize_into_atlas(FontSizeBucket *b, u32 codepoint, i32 
     b32 want_lcd = (eff == OS_FONT_RENDER_RGB || eff == OS_FONT_RENDER_BGR);
     FT_Int32 load_flags = FT_LOAD_RENDER | (want_lcd ? FT_LOAD_TARGET_LCD : FT_LOAD_TARGET_LIGHT);
 
-    if (g_ft.set_transform && phase != 0) {
+    b32 is_italic_style = (b->style == OS_FONT_ITALIC || b->style == OS_FONT_BOLD_ITALIC);
+    b32 need_oblique = (face == g_ft_faces[b->style])
+        ? g_face_synth_oblique[b->style]
+        : (is_italic_style && !(face->style_flags & FT_STYLE_FLAG_ITALIC));
+    FT_Matrix oblique_m = { FT_OBLIQUE_ONE, FT_OBLIQUE_SHEAR, 0, FT_OBLIQUE_ONE };
+    if (g_ft.set_transform && (need_oblique || phase != 0)) {
         FT_Vector delta = { (FT_Pos)(phase << OS_FONT_PHASE_SHIFT), 0 };
-        g_ft.set_transform(face, 0, &delta);
+        g_ft.set_transform(face, need_oblique ? &oblique_m : 0, phase != 0 ? &delta : 0);
     }
     FT_Error err = g_ft.load_glyph(face, gid, load_flags);
-    if (g_ft.set_transform && phase != 0) {
+    if (g_ft.set_transform && (need_oblique || phase != 0)) {
         g_ft.set_transform(face, 0, 0);
     }
 
@@ -863,11 +888,12 @@ static OS_Glyph font_rasterize_into_atlas(FontSizeBucket *b, u32 codepoint, i32 
         out.top      = (i32)gs->bitmap_top;
         if (bmp->buffer && bw > 0 && bh > 0 && bw <= GLYPH_MAX_DIM && bh <= GLYPH_MAX_DIM) {
             usize pitch = (usize)(bmp->pitch >= 0 ? bmp->pitch : -bmp->pitch);
-            if (bmp->pixel_mode == FT_PIXEL_MODE_LCD && bmp->width >= OS_FONT_SUBPX_CH) {
-                usize row_bytes = (usize)bw * OS_FONT_SUBPX_CH;
+            b32 is_lcd = (bmp->pixel_mode == FT_PIXEL_MODE_LCD && bmp->width >= OS_FONT_SUBPX_CH);
+            b32 is_gray = (bmp->pixel_mode == FT_PIXEL_MODE_GRAY);
+            if (is_lcd || is_gray) {
+                usize row_bytes = (usize)bw * (is_lcd ? (usize)OS_FONT_SUBPX_CH : 1u);
                 if (pitch >= row_bytes) {
-                    u32 need = (u32)(bw * bh * OS_FONT_SUBPX_CH);
-                    u8 *dst = os_font_atlas_alloc_glyph(&b->atlas, need);
+                    u8 *dst = os_font_atlas_alloc_glyph(&b->atlas, (u32)(row_bytes * (usize)bh));
                     if (dst) {
                         for (i32 r = 0; r < bh; ++r) {
                             i32 src_r = (bmp->pitch >= 0) ? r : (bh - 1 - r);
@@ -877,22 +903,10 @@ static OS_Glyph font_rasterize_into_atlas(FontSizeBucket *b, u32 codepoint, i32 
                         out.alpha  = dst;
                         out.w      = bw;
                         out.h      = bh;
-                        out.format = (eff == OS_FONT_RENDER_BGR) ? OS_GLYPH_SUBPX_BGR : OS_GLYPH_SUBPX_RGB;
+                        out.format = is_lcd
+                            ? ((eff == OS_FONT_RENDER_BGR) ? OS_GLYPH_SUBPX_BGR : OS_GLYPH_SUBPX_RGB)
+                            : OS_GLYPH_GRAY;
                     }
-                }
-            } else if (bmp->pixel_mode == FT_PIXEL_MODE_GRAY && pitch >= (usize)bw) {
-                u32 need = (u32)(bw * bh);
-                u8 *dst = os_font_atlas_alloc_glyph(&b->atlas, need);
-                if (dst) {
-                    for (i32 r = 0; r < bh; ++r) {
-                        i32 src_r = (bmp->pitch >= 0) ? r : (bh - 1 - r);
-                        mem_copy(dst + (usize)r * (usize)bw,
-                                 bmp->buffer + (usize)src_r * pitch, (usize)bw);
-                    }
-                    out.alpha  = dst;
-                    out.w      = bw;
-                    out.h      = bh;
-                    out.format = OS_GLYPH_GRAY;
                 }
             }
         }
@@ -903,16 +917,13 @@ static OS_Glyph font_rasterize_into_atlas(FontSizeBucket *b, u32 codepoint, i32 
 
 OS_Glyph os_font_glyph_subpx(OS_FontStyle style, i32 px, u32 codepoint, i32 phase) {
     phase = phase & OS_FONT_PHASE_MASK;
+    i32 fallback_adv = px / 2;
+    OS_Glyph empty = { 0, 0, 0, 0, 0, fallback_adv, fallback_adv << OS_FONT_ADV_SHIFT, OS_GLYPH_GRAY };
     FontSizeBucket *b = font_get_bucket(style, px);
-    if (!b) {
-        i32 fallback_adv = px / 2;
-        return (OS_Glyph){ 0, 0, 0, 0, 0, fallback_adv, fallback_adv << OS_FONT_ADV_SHIFT, OS_GLYPH_GRAY };
-    }
+    if (!b) return empty;
     if (codepoint >= ASCII_SPACE && codepoint <= OS_FONT_ASCII_LAST) {
         u32 idx = codepoint - ASCII_SPACE;
-        if (b->atlas.page.ascii_subpx_ready[phase][idx]) {
-            return b->atlas.page.ascii_subpx[phase][idx];
-        }
+        if (b->atlas.page.ascii_subpx_ready[phase][idx]) return b->atlas.page.ascii_subpx[phase][idx];
         OS_Glyph g = font_rasterize_into_atlas(b, codepoint, phase);
         os_font_atlas_store_ascii_glyph(&b->atlas, codepoint, (u8)phase, g);
         return g;
@@ -920,26 +931,15 @@ OS_Glyph os_font_glyph_subpx(OS_FontStyle style, i32 px, u32 codepoint, i32 phas
 
     b32 hit = 0;
     OS_GlyphSlot *s = os_font_atlas_lookup(&b->atlas, codepoint, (u8)phase, &hit);
-    if (!s) {
-        i32 fallback_adv = px / 2;
-        return (OS_Glyph){ 0, 0, 0, 0, 0, fallback_adv, fallback_adv << OS_FONT_ADV_SHIFT, OS_GLYPH_GRAY };
-    }
-    if (hit) {
-        return os_font_slot_to_glyph(s);
-    }
+    if (!s) return empty;
+    if (hit) return os_font_slot_to_glyph(s);
 
     OS_Glyph g = font_rasterize_into_atlas(b, codepoint, phase);
-    s->codepoint = codepoint;
-    s->phase     = (u8)phase;
-    s->valid     = 1;
-    s->alpha     = (u8 *)g.alpha;
-    s->w         = (i16)g.w;
-    s->h         = (i16)g.h;
-    s->left      = (i16)g.left;
-    s->top       = (i16)g.top;
-    s->advance   = (i16)g.advance;
-    s->adv_26_6  = (i16)g.adv_26_6;
-    s->format    = g.format;
+    *s = (OS_GlyphSlot){
+        .codepoint = codepoint, .phase = (u8)phase, .valid = 1, .format = g.format,
+        .alpha = (u8 *)g.alpha, .w = (i16)g.w, .h = (i16)g.h,
+        .left = (i16)g.left, .top = (i16)g.top, .advance = (i16)g.advance, .adv_26_6 = (i16)g.adv_26_6,
+    };
     return g;
 }
 
@@ -953,12 +953,9 @@ const OS_FontPage *os_font_page(OS_FontStyle style, i32 px) {
 }
 
 b32 os_font_prewarm_step(OS_FontStyle style, i32 px, i32 max_glyphs) {
-    if (font_probe_next_fallback()) {
-        return 1;
-    }
+    if (font_probe_next_fallback()) return 1;
     FontSizeBucket *b = font_get_bucket(style, px);
-    if (!b) return 0;
-    return os_font_atlas_prewarm_step(&b->atlas, style, px, max_glyphs);
+    return b ? os_font_atlas_prewarm_step(&b->atlas, style, px, max_glyphs) : 0;
 }
 
 isize os_font_atlas_stats(OS_FontAtlasStat *out, isize cap) {

@@ -22,7 +22,7 @@ enum {
     WIN32_IPC_READ_CHUNK       = 16384,
     WIN32_IPC_IO_TIMEOUT_MS    = 5000,
     WIN32_IPC_REPLY_TIMEOUT_MS = 15000,
-    WIN32_IPC_CLOSE_WAIT_MS    = 3000,
+    WIN32_IPC_CLOSE_WAIT_MS    = 250,
     WIN32_IPC_RETRY_MS         = 200,
     WIN32_IPC_ERR_SLEEP_MS     = 10,
     WIN32_IPC_CANCEL_WAIT_MS   = 250,
@@ -44,6 +44,7 @@ typedef struct {
     HANDLE            stop_ev;
     HANDLE            reply_ev;
     HANDLE            io_ev;
+    HANDLE            wake_ev;
     HANDLE            listen_pipe;
     HANDLE            client_pipe;
     Win32CancelIoExFn cancel_io_ex;
@@ -331,6 +332,7 @@ static b32 win32_ipc_publish_req(Win32IpcState *st, const u8 *src, isize len) {
             st->has_client = 1;
             st->tx_len = 0;
             ResetEvent(st->reply_ev);
+            if (st->wake_ev) SetEvent(st->wake_ev);
             published = 1;
         }
     }
@@ -360,6 +362,7 @@ static void win32_ipc_service_client(Win32IpcState *st, HANDLE client_pipe,
         st->req_len = 0;
         st->has_client = 0;
         ResetEvent(st->reply_ev);
+        if (st->wake_ev) ResetEvent(st->wake_ev);
         ReleaseSRWLockExclusive(&st->lock);
 
         if (do_write && tx_ptr && tx_len > 0) {
@@ -507,11 +510,13 @@ b32 os_ipc_listen(OS_IpcServer *srv, const char *endpoint) {
     st->stop_ev = CreateEventA(0, TRUE, FALSE, 0);
     st->reply_ev = CreateEventA(0, TRUE, FALSE, 0);
     st->io_ev = CreateEventA(0, TRUE, FALSE, 0);
+    st->wake_ev = CreateEventA(0, TRUE, FALSE, 0);
     st->req_buf = (u8 *)os_mem_alloc((usize)WIN32_IPC_BUF_INIT);
-    if (!st->stop_ev || !st->reply_ev || !st->io_ev || !st->req_buf) {
+    if (!st->stop_ev || !st->reply_ev || !st->io_ev || !st->wake_ev || !st->req_buf) {
         if (st->stop_ev) CloseHandle(st->stop_ev);
         if (st->reply_ev) CloseHandle(st->reply_ev);
         if (st->io_ev) CloseHandle(st->io_ev);
+        if (st->wake_ev) CloseHandle(st->wake_ev);
         os_mem_free(st->req_buf);
         os_mem_free(st);
         CloseHandle(p);
@@ -528,6 +533,7 @@ b32 os_ipc_listen(OS_IpcServer *srv, const char *endpoint) {
         CloseHandle(st->stop_ev);
         CloseHandle(st->reply_ev);
         CloseHandle(st->io_ev);
+        CloseHandle(st->wake_ev);
         os_mem_free(st->req_buf);
         os_mem_free(st);
         CloseHandle(p);
@@ -550,6 +556,7 @@ void os_ipc_close(OS_IpcServer *srv) {
         st->has_client = 0;
         if (st->stop_ev) SetEvent(st->stop_ev);
         if (st->reply_ev) SetEvent(st->reply_ev);
+        if (st->wake_ev) ResetEvent(st->wake_ev);
         if (st->cancel_io_ex) {
             if (st->listen_pipe && st->listen_pipe != INVALID_HANDLE_VALUE) {
                 (void)st->cancel_io_ex(st->listen_pipe, 0);
@@ -578,6 +585,7 @@ void os_ipc_close(OS_IpcServer *srv) {
             if (st->stop_ev) CloseHandle(st->stop_ev);
             if (st->reply_ev) CloseHandle(st->reply_ev);
             if (st->io_ev) CloseHandle(st->io_ev);
+            if (st->wake_ev) CloseHandle(st->wake_ev);
             os_mem_free(st->req_buf);
             os_mem_free(st->tx_buf);
             os_mem_free(st);
@@ -600,6 +608,7 @@ b32 os_ipc_poll_req_view(OS_IpcServer *srv, const u8 **out_data, isize *out_len)
         data = st->req_buf;
         len = st->req_len;
     }
+    if (st->wake_ev) ResetEvent(st->wake_ev);
     ReleaseSRWLockExclusive(&st->lock);
     if (ready) {
         if (out_data) *out_data = data;
@@ -642,6 +651,7 @@ static b32 win32_ipc_submit_reply(Win32IpcState *st, const u8 *data, isize len) 
         }
         st->req_ready = 0;
         st->req_len = 0;
+        if (st->wake_ev) ResetEvent(st->wake_ev);
         SetEvent(st->reply_ev);
     }
     ReleaseSRWLockExclusive(&st->lock);
@@ -668,6 +678,12 @@ b32 os_ipc_is_alive(const OS_IpcServer *srv) {
 i32 os_ipc_wait_fd(const OS_IpcServer *srv) {
     (void)srv;
     return IDX_NONE;
+}
+
+void *os_ipc_wait_handle(const OS_IpcServer *srv) {
+    if (!srv || !srv->active || !srv->impl) return 0;
+    const Win32IpcState *st = (const Win32IpcState *)srv->impl;
+    return (void *)st->wake_ev;
 }
 
 b32 os_ipc_want_write(const OS_IpcServer *srv) {

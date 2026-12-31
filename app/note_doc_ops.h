@@ -23,7 +23,7 @@ enum {
     DOC_CHK_FULL_INS_LEN     = 6,
 };
 
-static const f64 DOC_COALESCE_SEC = 0.75;
+static const f64 DOC_COALESCE_SEC = 1.25;
 
 /* ---- Internal Editing Helpers ---- */
 
@@ -101,6 +101,8 @@ static b32 doc_apply_edit(NoteDoc *d, NoteUndoKind kind, i64 offset, i64 del_len
                              now_sec, coalesce_win);
         } else {
             if (d->undo) note_undo_clear(d->undo);
+            d->clean_bytes = IDX_NONE;
+            d->dirty = 1;
             if (d->undo_dirty_since == 0.0) d->undo_dirty_since = now_sec;
         }
     }
@@ -598,8 +600,8 @@ static inline b32 doc_find_match_ww(const NoteDoc *d, const u8 *chunk, i64 chunk
            doc_find_whole_word_ok(d, chunk_off + idx, chunk_off + idx + (i64)query.len, query);
 }
 
-static b32 doc_find_range_ww(const NoteDoc *d, Str query, i64 lo, i64 hi,
-                             b32 case_sensitive, b32 backward,
+static b32 doc_find_range_ex(const NoteDoc *d, Str query, i64 lo, i64 hi,
+                             b32 case_sensitive, b32 whole_word, b32 backward,
                              u8 *chunk, i64 chunk_cap, i64 *out_pos) {
     i64 qlen = (i64)query.len;
     u8 first = case_sensitive ? query.data[0] : ascii_lower(query.data[0]);
@@ -612,7 +614,7 @@ static b32 doc_find_range_ww(const NoteDoc *d, Str query, i64 lo, i64 hi,
             i64 got = doc_read_bytes(d, pos, chunk, to_read);
             if (got < qlen) break;
             for (i64 i = 0; i <= got - qlen; ++i) {
-                if (doc_find_match_ww(d, chunk, pos, i, query, first, case_sensitive, 1)) {
+                if (doc_find_match_ww(d, chunk, pos, i, query, first, case_sensitive, whole_word)) {
                     *out_pos = pos + i;
                     return 1;
                 }
@@ -631,7 +633,7 @@ static b32 doc_find_range_ww(const NoteDoc *d, Str query, i64 lo, i64 hi,
         i64 got = doc_read_bytes(d, win_start, chunk, cur_end - win_start);
         for (i64 i = got - qlen; i >= 0; --i) {
             if (win_start + i >= hi) continue;
-            if (doc_find_match_ww(d, chunk, win_start, i, query, first, case_sensitive, 1)) {
+            if (doc_find_match_ww(d, chunk, win_start, i, query, first, case_sensitive, whole_word)) {
                 *out_pos = win_start + i;
                 return 1;
             }
@@ -644,9 +646,6 @@ static b32 doc_find_range_ww(const NoteDoc *d, Str query, i64 lo, i64 hi,
 
 b32 doc_find_next_ex(const NoteDoc *d, Str query, i64 from_off, b32 case_sensitive,
                      b32 whole_word, b32 backward, i64 *out_lo, i64 *out_hi) {
-    if (!whole_word) {
-        return doc_find_next(d, query, from_off, case_sensitive, backward, out_lo, out_hi);
-    }
     if (!d || !query.data || query.len <= 0 || (i64)query.len > d->total_bytes) return 0;
     from_off = i64_clamp(0, from_off, d->total_bytes);
 
@@ -662,19 +661,19 @@ b32 doc_find_next_ex(const NoteDoc *d, Str query, i64 from_off, b32 case_sensiti
     i64 found_pos = 0;
     b32 found = 0;
     if (!backward) {
-        found = doc_find_range_ww(d, query, from_off, d->total_bytes,
-                                  case_sensitive, 0, chunk, chunk_cap, &found_pos);
+        found = doc_find_range_ex(d, query, from_off, d->total_bytes,
+                                  case_sensitive, whole_word, 0, chunk, chunk_cap, &found_pos);
         if (!found && from_off > 0) {
             i64 wrap_end = i64_min(d->total_bytes, from_off + (i64)query.len - 1);
-            found = doc_find_range_ww(d, query, 0, wrap_end,
-                                      case_sensitive, 0, chunk, chunk_cap, &found_pos);
+            found = doc_find_range_ex(d, query, 0, wrap_end,
+                                      case_sensitive, whole_word, 0, chunk, chunk_cap, &found_pos);
         }
     } else {
-        found = doc_find_range_ww(d, query, 0, from_off,
-                                  case_sensitive, 1, chunk, chunk_cap, &found_pos);
+        found = doc_find_range_ex(d, query, 0, from_off,
+                                  case_sensitive, whole_word, 1, chunk, chunk_cap, &found_pos);
         if (!found) {
-            found = doc_find_range_ww(d, query, from_off, d->total_bytes,
-                                      case_sensitive, 1, chunk, chunk_cap, &found_pos);
+            found = doc_find_range_ex(d, query, from_off, d->total_bytes,
+                                      case_sensitive, whole_word, 1, chunk, chunk_cap, &found_pos);
         }
     }
 
@@ -688,7 +687,6 @@ b32 doc_find_next_ex(const NoteDoc *d, Str query, i64 from_off, b32 case_sensiti
 
 i32 doc_count_matches_ex(const NoteDoc *d, Str query, b32 case_sensitive,
                          b32 whole_word, i32 cap) {
-    if (!whole_word) return doc_count_matches(d, query, case_sensitive, cap);
     if (!d || !query.data || query.len <= 0 || (i64)query.len > d->total_bytes) return 0;
     if (cap <= 0) cap = NOTE_MAX_FIND_COUNT;
 
@@ -714,7 +712,7 @@ i32 doc_count_matches_ex(const NoteDoc *d, Str query, b32 case_sensitive,
         i64 lim = got - qlen;
         i64 i = 0;
         while (i <= lim && count < cap) {
-            if (doc_find_match_ww(d, chunk, pos, i, query, first, case_sensitive, 1)) {
+            if (doc_find_match_ww(d, chunk, pos, i, query, first, case_sensitive, whole_word)) {
                 count++;
                 i += qlen;
             } else {

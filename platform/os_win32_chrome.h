@@ -42,6 +42,7 @@ enum {
     WIN32_OLD_SUFFIX_MARGIN   = 5,
     WIN32_DND_MAX_PATHS       = 16,
     WIN32_DND_MAX_WCHARS      = 32768,
+    WIN32_DWM_SPIN_MAX        = 4,
 };
 
 static const UINT WIN32_DND_QUERY_COUNT  = 0xFFFFFFFFu;
@@ -162,6 +163,10 @@ static void win32_dwm_ensure_loaded(void) {
         if (!g_win.dwm_flush) {
             g_win.dwm_flush = (HRESULT (WINAPI *)(void))(void *)GetProcAddress(g_win.dwm_dll, "DwmFlush");
         }
+        if (!g_win.dwm_is_comp_enabled) {
+            g_win.dwm_is_comp_enabled = (HRESULT (WINAPI *)(BOOL *))(void *)GetProcAddress(
+                g_win.dwm_dll, "DwmIsCompositionEnabled");
+        }
         if (!g_win.dwm_extend_frame_raw) {
             g_win.dwm_extend_frame_raw = (void *)GetProcAddress(
                 g_win.dwm_dll, "DwmExtendFrameIntoClientArea");
@@ -235,12 +240,14 @@ static void win32_fb_fill_and_preserve(u32 *dst, i32 w, i32 h, const u32 *old_px
     }
 }
 
-static void win32_invoke_resize_cb(void) {
+static b32 win32_invoke_resize_cb(void) {
     if (g_win.resize_cb && !g_win.in_resize_cb) {
         g_win.in_resize_cb = 1;
         g_win.resize_cb(g_win.resize_ctx);
         g_win.in_resize_cb = 0;
+        return 1;
     }
+    return 0;
 }
 
 static void win32_apply_custom_frame(HWND hwnd) {
@@ -483,6 +490,77 @@ void os_window_toggle_maximize(void) {
     g_win.exposed = 1;
 }
 
+void os_window_set_initial_placement(const OS_WindowPlacement *placement) {
+    if (placement) {
+        g_init_placement = *placement;
+        g_has_init_placement = 1;
+    } else {
+        mem_zero(&g_init_placement, sizeof(g_init_placement));
+        g_has_init_placement = 0;
+    }
+}
+
+b32 os_window_get_placement(OS_WindowPlacement *out) {
+    if (!out || !g_win.hwnd) return 0;
+    WINDOWPLACEMENT wp = {0};
+    wp.length = sizeof(wp);
+    if (g_win.fullscreen) {
+        wp = g_win.fs_prev_placement;
+    } else if (!GetWindowPlacement(g_win.hwnd, &wp)) {
+        return 0;
+    }
+    i32 frame_w = 0;
+    i32 frame_h = 0;
+    win32_calc_frame_size(&frame_w, &frame_h);
+    out->x = (i32)wp.rcNormalPosition.left;
+    out->y = (i32)wp.rcNormalPosition.top;
+    out->w = i32_max(WIN32_FB_MIN_DIM, (i32)(wp.rcNormalPosition.right - wp.rcNormalPosition.left) - frame_w);
+    out->h = i32_max(WIN32_FB_MIN_DIM, (i32)(wp.rcNormalPosition.bottom - wp.rcNormalPosition.top) - frame_h);
+    out->has_pos = 1;
+    out->maximized = (wp.showCmd == SW_SHOWMAXIMIZED ||
+                      (wp.showCmd == SW_SHOWMINIMIZED && (wp.flags & WPF_RESTORETOMAXIMIZED))) ? 1 : 0;
+    return 1;
+}
+
+/* Raymond Chen's borderless fullscreen toggle (preserves normal/maximized placement & current monitor). */
+static void win32_do_toggle_fullscreen(void) {
+    if (!g_win.hwnd) return;
+    DWORD style = (DWORD)GetWindowLongW(g_win.hwnd, GWL_STYLE);
+    if (!g_win.fullscreen && (style & WS_OVERLAPPEDWINDOW)) {
+        MONITORINFO mi = {0};
+        mi.cbSize = sizeof(mi);
+        g_win.fs_prev_placement.length = sizeof(g_win.fs_prev_placement);
+        if (GetWindowPlacement(g_win.hwnd, &g_win.fs_prev_placement) &&
+            GetMonitorInfoW(MonitorFromWindow(g_win.hwnd, MONITOR_DEFAULTTOPRIMARY), &mi)) {
+            g_win.fullscreen = 1;
+            SetWindowLongW(g_win.hwnd, GWL_STYLE, (LONG)(style & ~(DWORD)WS_OVERLAPPEDWINDOW));
+            SetWindowPos(g_win.hwnd, HWND_TOP,
+                         mi.rcMonitor.left, mi.rcMonitor.top,
+                         mi.rcMonitor.right - mi.rcMonitor.left,
+                         mi.rcMonitor.bottom - mi.rcMonitor.top,
+                         SWP_NOOWNERZORDER | SWP_FRAMECHANGED);
+        }
+    } else if (g_win.fullscreen) {
+        g_win.fullscreen = 0;
+        SetWindowLongW(g_win.hwnd, GWL_STYLE, (LONG)(style | (DWORD)WS_OVERLAPPEDWINDOW));
+        SetWindowPlacement(g_win.hwnd, &g_win.fs_prev_placement);
+        SetWindowPos(g_win.hwnd, 0, 0, 0, 0, 0,
+                     SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER |
+                     SWP_NOOWNERZORDER | SWP_FRAMECHANGED);
+        if (g_win.custom_chrome) win32_apply_custom_frame(g_win.hwnd);
+    }
+    g_win.exposed = 1;
+}
+
+void os_window_toggle_fullscreen(void) {
+    if (!g_win.hwnd) return;
+    PostMessageW(g_win.hwnd, WIN32_WM_TOGGLE_FS, 0, 0);
+}
+
+b32 os_window_is_fullscreen(void) {
+    return g_win.fullscreen ? 1 : 0;
+}
+
 b32 os_window_is_maximized(void) {
     return (g_win.hwnd && !g_win.fullscreen && IsZoomed(g_win.hwnd)) ? 1 : 0;
 }
@@ -539,17 +617,34 @@ void os_window_present_rects(const OS_Rect *rects, isize count) {
         g_win.fb_dirty_full = 0;
     } else {
         for (isize i = 0; i < count; ++i) {
-            i32 x0 = i32_clamp(0, rects[i].x, g_win.fb_w);
-            i32 y0 = i32_clamp(0, rects[i].y, g_win.fb_h);
-            i32 x1 = i32_clamp(x0, rects[i].x + rects[i].w, g_win.fb_w);
-            i32 y1 = i32_clamp(y0, rects[i].y + rects[i].h, g_win.fb_h);
-            if (x1 > x0 && y1 > y0) {
-                BitBlt(hdc, x0, y0, x1 - x0, y1 - y0, g_win.mem_dc, x0, y0, SRCCOPY);
+            i32 x0 = 0;
+            i32 y0 = 0;
+            i32 rw = 0;
+            i32 rh = 0;
+            if (os_rect_clamp_fb(rects[i].x, rects[i].y, rects[i].w, rects[i].h,
+                                 g_win.fb_w, g_win.fb_h, &x0, &y0, &rw, &rh)) {
+                BitBlt(hdc, x0, y0, rw, rh, g_win.mem_dc, x0, y0, SRCCOPY);
             }
         }
     }
-    GdiFlush();
     ReleaseDC(g_win.hwnd, hdc);
+}
+
+static b32 win32_has_urgent_msg(void) {
+    MSG msg = {0};
+    if (!PeekMessageW(&msg, 0, 0, 0, PM_NOREMOVE)) return 0;
+    static const UINT kUrgent[] = {
+        WM_QUIT, WM_KEYDOWN, WM_SYSKEYDOWN, WM_CHAR,
+        WM_LBUTTONDOWN, WM_RBUTTONDOWN, WM_MBUTTONDOWN,
+        WM_MOUSEWHEEL, WM_MOUSEHWHEEL,
+    };
+    for (isize i = 0; i < (isize)countof(kUrgent); ++i) {
+        if (msg.message == kUrgent[i]) return 1;
+    }
+    for (isize i = 0; i < (isize)countof(kUrgent); ++i) {
+        if (PeekMessageW(&msg, 0, kUrgent[i], kUrgent[i], PM_NOREMOVE)) return 1;
+    }
+    return 0;
 }
 
 static b32 win32_wait_vsync_fallback(void) {
@@ -557,23 +652,41 @@ static b32 win32_wait_vsync_fallback(void) {
     f32 hz = (g_win.refresh_hz > 1.0f) ? g_win.refresh_hz : WIN32_REFRESH_DEF_HZ;
     DWORD ms = (DWORD)(WIN32_MS_PER_SEC / hz);
     if (ms < 1) ms = 1;
-    if (g_win.wake_ev) {
-        return (MsgWaitForMultipleObjects(1, &g_win.wake_ev, FALSE, ms, QS_ALLINPUT) == WAIT_TIMEOUT) ? 1 : 0;
+    HANDLE handles[WIN32_WAIT_HANDLE_MAX];
+    DWORD count = 0;
+    if (g_win.wake_ev) handles[count++] = g_win.wake_ev;
+    if (g_win.extra_wait_handle && g_win.extra_wait_handle != g_win.wake_ev) {
+        handles[count++] = g_win.extra_wait_handle;
+    }
+    if (count > 0) {
+        return (MsgWaitForMultipleObjects(count, handles, FALSE, ms, QS_ALLINPUT) == WAIT_TIMEOUT) ? 1 : 0;
     }
     Sleep(ms);
     return 1;
 }
 
 static b32 win32_wait_vsync_impl(void) {
-    static const f64 WIN32_DWM_MIN_WAIT_SEC = 0.001;
-    MSG msg = {0};
-    if (PeekMessageW(&msg, 0, 0, 0, PM_NOREMOVE)) return 0;
+    static const f64 WIN32_DWM_SPIN_SEC = 0.0002;
+    if (win32_has_urgent_msg()) return 0;
     if (g_win.wake_ev && WaitForSingleObject(g_win.wake_ev, 0) == WAIT_OBJECT_0) return 0;
+    if (g_win.extra_wait_handle && WaitForSingleObject(g_win.extra_wait_handle, 0) == WAIT_OBJECT_0) return 0;
     win32_dwm_ensure_loaded();
     if (g_win.dwm_flush) {
-        f64 t0 = os_now_sec();
-        if (g_win.dwm_flush() == S_OK && (os_now_sec() - t0) >= WIN32_DWM_MIN_WAIT_SEC) {
-            return 1;
+        BOOL comp_enabled = TRUE;
+        b32 dwm_ok = (!g_win.dwm_is_comp_enabled ||
+                      (SUCCEEDED(g_win.dwm_is_comp_enabled(&comp_enabled)) && comp_enabled)) ? 1 : 0;
+        if (dwm_ok) {
+            f64 t0 = os_now_sec();
+            HRESULT hr = g_win.dwm_flush();
+            f64 dt = os_now_sec() - t0;
+            if (SUCCEEDED(hr)) {
+                if (dt < WIN32_DWM_SPIN_SEC) {
+                    if (g_win.dwm_fast_spins <= WIN32_DWM_SPIN_MAX) g_win.dwm_fast_spins++;
+                } else {
+                    g_win.dwm_fast_spins = 0;
+                }
+                if (g_win.dwm_fast_spins <= WIN32_DWM_SPIN_MAX) return 1;
+            }
         }
     }
     return win32_wait_vsync_fallback();
@@ -767,6 +880,63 @@ i32 os_utc_offset_sec(void) {
     if (mode == TIME_ZONE_ID_DAYLIGHT) bias_min += tzi.DaylightBias;
     else if (mode == TIME_ZONE_ID_STANDARD) bias_min += tzi.StandardBias;
     return (i32)(-bias_min * WIN32_SEC_PER_MIN);
+}
+
+f32 os_detect_dpi_scale(void) {
+    UINT dpi = 0;
+    HMODULE u32 = GetModuleHandleA("user32.dll");
+    if (u32 && g_win.hwnd) {
+        typedef UINT (WINAPI *GetDpiForWindowFn)(HWND);
+        GetDpiForWindowFn wfn = (GetDpiForWindowFn)(void *)GetProcAddress(u32, "GetDpiForWindow");
+        if (wfn) dpi = wfn(g_win.hwnd);
+    }
+    if (dpi == 0 && u32) {
+        typedef UINT (WINAPI *GetDpiForSystemFn)(void);
+        GetDpiForSystemFn fn = (GetDpiForSystemFn)(void *)GetProcAddress(u32, "GetDpiForSystem");
+        if (fn) dpi = fn();
+    }
+    if (dpi == 0) {
+        HDC dc = GetDC(0);
+        if (dc) {
+            int lpx = GetDeviceCaps(dc, LOGPIXELSX);
+            if (lpx > 0) dpi = (UINT)lpx;
+            ReleaseDC(0, dc);
+        }
+    }
+    if (dpi == 0) return 1.0f;
+    f32 s = f32_clamp(WIN32_DPI_SCALE_MIN, (f32)dpi / WIN32_DPI_BASE, WIN32_DPI_SCALE_MAX);
+    return f32_floor(s * WIN32_DPI_STEP + WIN32_DPI_ROUND_HALF) / WIN32_DPI_STEP;
+}
+
+void os_set_window_title(const char *title) {
+    if (!title) return;
+    if (g_win.hwnd && g_win.title_applied && cstr_eq(g_win.pending_title, title)) return;
+    cstr_copy_cstr(g_win.pending_title, (isize)sizeof(g_win.pending_title), title);
+    if (g_win.hwnd) {
+        g_win.title_applied = 1;
+        wchar_t wt[WIN32_TITLE_CAP];
+        win32_utf8_to_wide(title, cstr_len(title), wt, WIN32_TITLE_CAP);
+        SetWindowTextW(g_win.hwnd, wt);
+    }
+}
+
+void os_set_window_icon(const OS_IconImage *icons, isize count) {
+    (void)icons;
+    (void)count;
+}
+
+void os_set_cursor(OS_Cursor cursor) {
+    if (cursor > OS_CURSOR_SCROLL_DOWN) cursor = OS_CURSOR_ARROW;
+    if (cursor == g_win.cur_cursor) return;
+    g_win.cur_cursor = cursor;
+    if (g_win.cursors[cursor]) SetCursor(g_win.cursors[cursor]);
+}
+
+void os_open_url(const char *url) {
+    if (!str_url_is_http(url)) return;
+    wchar_t wurl[WIN32_PATH_CAP];
+    win32_utf8_to_wide(url, cstr_len(url), wurl, WIN32_PATH_CAP);
+    ShellExecuteW(0, L"open", wurl, 0, 0, SW_SHOWNORMAL);
 }
 
 void os_open_folder(const char *dir_path) {

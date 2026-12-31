@@ -42,7 +42,7 @@ enum {
     NOTE_LINE_READ_CAP     = 16384,
     NOTE_FIND_CHUNK_BYTES     = 65536,
     NOTE_MAX_FIND_COUNT       = 99999,
-    NOTE_CLEAN_HASH_MAX_BYTES = 2 * 1024 * 1024,
+    NOTE_CLEAN_HASH_MAX_BYTES = 128 * 1024,
 };
 
 typedef struct {
@@ -187,6 +187,12 @@ b32  doc_convert_eol(NoteDoc *d, NoteEol new_eol, f64 now_sec);
 b32  doc_trim_trailing_whitespace(NoteDoc *d, f64 now_sec);
 b32  doc_sort_lines(NoteDoc *d, b32 descending, f64 now_sec);
 b32  doc_transform_case(NoteDoc *d, NoteCaseMode mode, f64 now_sec);
+b32  doc_dedupe_lines(NoteDoc *d, f64 now_sec);
+b32  doc_remove_blank_lines(NoteDoc *d, f64 now_sec);
+b32  doc_join_lines(NoteDoc *d, f64 now_sec);
+b32  doc_reflow_paragraph(NoteDoc *d, i32 wrap_cols, f64 now_sec);
+b32  doc_reverse_lines(NoteDoc *d, f64 now_sec);
+b32  doc_number_lines(NoteDoc *d, f64 now_sec);
 
 b32  doc_find_next(const NoteDoc *d, Str query, i64 from_off, b32 case_sensitive,
                    b32 backward, i64 *out_lo, i64 *out_hi);

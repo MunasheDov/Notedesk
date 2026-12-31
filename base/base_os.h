@@ -153,12 +153,14 @@ typedef struct {
 
 typedef u32 OS_FontStyle;
 enum {
-    OS_FONT_REGULAR  = 0,
-    OS_FONT_BOLD     = 1,
-    OS_FONT_MONO     = 2,
-    OS_FONT_CODE     = 3,
-    OS_FONT_COUNT    = 4,
-    OS_FONT_NAME_CAP = 64,
+    OS_FONT_REGULAR     = 0,
+    OS_FONT_BOLD        = 1,
+    OS_FONT_MONO        = 2,
+    OS_FONT_CODE        = 3,
+    OS_FONT_ITALIC      = 4,
+    OS_FONT_BOLD_ITALIC = 5,
+    OS_FONT_COUNT       = 6,
+    OS_FONT_NAME_CAP    = 64,
 };
 
 typedef struct {
@@ -366,6 +368,7 @@ typedef struct {
 void  os_fs_mkdir_p(const char *path);
 b32   os_fs_read_file(const char *path, isize max_bytes, u8 **out_data, isize *out_len);
 b32   os_fs_write_file_atomic(const char *path, const u8 *data, isize len);
+b32   os_fs_write_file_atomic_fast(const char *path, const u8 *data, isize len);
 b32   os_fs_mmap_ro(const char *path, OS_FileMap *out);
 void  os_fs_munmap(OS_FileMap *m);
 void  os_fs_mmap_prefetch(const OS_FileMap *m, i64 offset, i64 len);
@@ -406,6 +409,7 @@ b32   os_ipc_reply(OS_IpcServer *srv, const u8 *data, isize len);
 void  os_ipc_abort_client(OS_IpcServer *srv, const u8 *data, isize len);
 b32   os_ipc_is_alive(const OS_IpcServer *srv);
 i32   os_ipc_wait_fd(const OS_IpcServer *srv);
+void *os_ipc_wait_handle(const OS_IpcServer *srv);
 b32   os_ipc_want_write(const OS_IpcServer *srv);
 b32   os_ipc_tick_tx(OS_IpcServer *srv, f64 now_sec);
 b32   os_ipc_connect_send(const char *endpoint, const u8 *req, isize req_len,
@@ -555,6 +559,22 @@ void  os_window_poll(OS_Input *inp);
 void  os_window_wait_event(i32 timeout_ms);
 void  os_window_set_extra_wait_fd(i32 fd);
 void  os_window_set_extra_wait_fd_ex(i32 fd, b32 want_write);
+void  os_window_set_extra_wait_handle(void *handle);
+
+static inline b32 os_rect_clamp_fb(i32 rx, i32 ry, i32 rw, i32 rh, i32 fb_w, i32 fb_h,
+                                   i32 *ox, i32 *oy, i32 *ow, i32 *oh) {
+    if (rw <= 0 || rh <= 0 || fb_w <= 0 || fb_h <= 0) return 0;
+    i32 x0 = i32_max(0, rx);
+    i32 y0 = i32_max(0, ry);
+    i32 x1 = i32_min(fb_w, rx + rw);
+    i32 y1 = i32_min(fb_h, ry + rh);
+    if (x1 <= x0 || y1 <= y0) return 0;
+    *ox = x0;
+    *oy = y0;
+    *ow = x1 - x0;
+    *oh = y1 - y0;
+    return 1;
+}
 f32   os_window_refresh_hz(void);
 b32   os_window_wait_vsync(void);
 u32  *os_window_pixels(i32 *out_w, i32 *out_h);
