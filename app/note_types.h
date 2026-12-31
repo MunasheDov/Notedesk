@@ -16,6 +16,7 @@
 
 enum {
     NOTE_MAX_TABS          = 16,
+    NOTE_MAX_CLOSED_TABS   = 8,
     NOTE_MAX_RECENT        = 24,
     NOTE_MAX_FILE_PREFS    = 64,
     NOTE_MAX_OVERLAYS      = 256,
@@ -170,6 +171,14 @@ enum {
 
 typedef struct {
     char path[PATH_CAP];
+    b32  is_scratch;
+    i64  cursor;
+    i64  top_line;
+    b32  md_wysiwyg;
+} NoteClosedTab;
+
+typedef struct {
+    char path[PATH_CAP];
     char label[NOTE_TITLE_CAP];
     b32  is_scratch;
     i64  mtime_sec;
@@ -281,6 +290,8 @@ typedef struct {
     b32     scratch_has_file;
     u64     scratch_id;
     f64     scratch_dirty_since;
+    i64     disk_mtime_sec;
+    b32     disk_changed_warned;
 
     SynLang lang;
     b32     lang_manual;
@@ -510,6 +521,8 @@ typedef struct {
     NoteTab        *tabs;
     i32             tab_count;
     i32             active_tab;
+    NoteClosedTab  *closed_tabs;
+    i32             closed_tab_count;
     u64             next_scratch_seq;
     TabDragState    tab_drag_state;
     i32             dragging_tab_idx;
@@ -548,6 +561,7 @@ typedef struct {
     b32             replace_open;
     b32             goto_open;
     b32             find_case_sensitive;
+    b32             find_whole_word;
     TextBox         find_box;
     TextBox         replace_box;
     TextBox         goto_box;
@@ -605,6 +619,9 @@ typedef struct {
     i32             last_win_h;
     i64             last_vis_start_line;
     i64             last_vis_end_line;
+    i64             bracket_a_off;
+    i64             bracket_b_off;
+    b32             has_bracket_match;
 
     /* Status, Caret Blink, Fullscreen & Deferred Init */
     char            status_msg[NOTE_STATUS_CAP];

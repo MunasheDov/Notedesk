@@ -30,6 +30,8 @@ static const NoteCmdNameEntry kNoteCmdNames[] = {
     { CMD_SAVE,                    "save" },
     { CMD_SAVE_AS,                 "save_as" },
     { CMD_CLOSE_TAB,               "close_tab" },
+    { CMD_REOPEN_CLOSED_TAB,       "reopen_closed_tab" },
+    { CMD_RELOAD_FILE,             "reload_file" },
     { CMD_CLOSE_OTHER_TABS,        "close_other_tabs" },
     { CMD_NEXT_TAB,                "next_tab" },
     { CMD_PREV_TAB,                "prev_tab" },
@@ -120,6 +122,7 @@ static const NoteCmdNameEntry kNoteCmdNames[] = {
     { CMD_OPEN_UPDATER,            "open_updater" },
     { CMD_TOGGLE_RESTORE_SESSION,  "toggle_restore_session" },
     { CMD_TOGGLE_AGENT_IPC,        "toggle_agent_ipc" },
+    { CMD_REGISTER_OPEN_WITH,      "register_open_with" },
 
     /* Agent */
     { CMD_OVERLAY_NEXT,            "overlay_next" },

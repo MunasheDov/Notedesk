@@ -7,6 +7,7 @@
 #include "app/note_ui.h"
 #include "app/note_commands.h"
 #include "app/note_jobs.h"
+#include "app/note_polish.h"
 #include "app/note_chrome.h"
 #include "app/note_fast_paint.h"
 static void note_sync_cursor_horiz(NoteApp *app, NoteTab *tab, i64 cur_ln, b32 center_x);
@@ -710,8 +711,7 @@ b32 note_app_update_and_render(NoteApp *app, const OS_Input *inp, SwCanvas *canv
     note_app_tick_font_preview(app, now_sec);
 
     b32 pre_redraw = 0;
-    if (app->prev_focused_state && !inp->focused) note_app_flush_scratches_and_undo(app, now_sec, 1);
-    app->prev_focused_state = inp->focused ? 1 : 0;
+    note_polish_on_focus_change(app, inp->focused, now_sec);
     if (!app->skip_bg_in_render) {
         if (note_updater_poll(&app->updater)) pre_redraw = 1;
         note_app_poll_config_reload(app, now_sec);
@@ -811,8 +811,8 @@ b32 note_app_update_and_render(NoteApp *app, const OS_Input *inp, SwCanvas *canv
             b32 submit = 0;
             if (textbox_handle_input(&app->replace_box, inp, &app->frame, &submit)) pre_redraw = 1;
             if (submit && tab) {
-                (void)doc_replace_current(&tab->doc, textbox_str(&app->find_box),
-                                          textbox_str(&app->replace_box), app->find_case_sensitive, now_sec);
+                (void)doc_replace_current_ex(&tab->doc, textbox_str(&app->find_box), textbox_str(&app->replace_box),
+                                             app->find_case_sensitive, app->find_whole_word, now_sec);
                 chrome_find_step(app, tab, 0);
                 note_mark_scratch_edited(app, tab, now_sec);
                 pre_redraw = 1;
@@ -870,7 +870,7 @@ b32 note_app_update_and_render(NoteApp *app, const OS_Input *inp, SwCanvas *canv
     app->hover_tooltip.visible_now = 0;
 
     PROF_BEGIN("note_fast_paint");
-    b32 fast_hit = !inp->drag_hovering && app->overlay_count <= 0 && note_try_fast_paint(&ui, tab, ca);
+    b32 fast_hit = !inp->drag_hovering && app->overlay_count <= 0 && !note_polish_fast_paint_blocked(app, tab) && note_try_fast_paint(&ui, tab, ca);
     PROF_END();
     if (fast_hit) {
         os_set_cursor(cursor);

@@ -61,6 +61,12 @@ void     note_app_flush_scratches_and_undo(NoteApp *app, f64 now_sec, b32 force_
 void     note_app_prune_orphan_scratches(NoteApp *app);
 void     note_app_request_quit(NoteApp *app);
 void     note_app_sync_window_title(NoteApp *app);
+void     note_app_check_external_changes(NoteApp *app, f64 now_sec);
+b32      note_app_reload_active_tab(NoteApp *app);
+void     note_app_record_closed_tab(NoteApp *app, const NoteTab *t);
+b32      note_app_reopen_closed_tab(NoteApp *app);
+b32      note_find_matching_bracket(const NoteDoc *doc, i64 cursor, i64 *out_a, i64 *out_b);
+b32      note_app_register_open_with(NoteApp *app, b32 unregister);
 
 /* ---- Popovers & Views (app/note_views.c + app/note_popovers.c) ---- */
 

@@ -479,6 +479,7 @@ i32 note_app_open_path_ex(NoteApp *app, const char *path, b32 is_scratch, b32 re
     cstr_copy_cstr(t->path, (isize)sizeof(t->path), path);
     t->is_scratch = is_scratch ? 1 : 0;
     t->scratch_has_file = is_scratch ? 1 : 0;
+    t->disk_mtime_sec = is_scratch ? 0 : os_fs_mtime_sec(path);
     t->preferred_x_px = IDX_NONE;
 
     note_undo_make_cache_path(app->cache_dir, path, 0,
@@ -526,6 +527,8 @@ b32 note_app_open_dialog(NoteApp *app) {
 }
 
 static void note_finish_tab_save(NoteApp *app, NoteTab *t, b32 is_scratch) {
+    t->disk_mtime_sec = is_scratch ? 0 : os_fs_mtime_sec(t->path);
+    t->disk_changed_warned = 0;
     note_update_tab_undo_path(app, t);
     if (t->undo_cache_path[0]) {
         (void)note_undo_save_disk(&t->doc, t->undo_cache_path);
@@ -757,6 +760,7 @@ void note_app_close_tab(NoteApp *app, i32 idx, b32 force_discard) {
         if (t->undo_cache_path[0]) (void)note_undo_save_disk(&t->doc, t->undo_cache_path);
     }
 
+    note_app_record_closed_tab(app, t);
     note_tab_free_diff_snaps(t);
     note_tab_free_table_state(t);
     doc_free(&t->doc);
@@ -916,6 +920,7 @@ static i32 note_app_open_session_entry(NoteApp *app, const NoteSessionEntry *e) 
     cstr_copy_cstr(t->path, (isize)sizeof(t->path), e->path);
     t->is_scratch = e->is_scratch ? 1 : 0;
     t->scratch_has_file = e->is_scratch ? 1 : 0;
+    t->disk_mtime_sec = e->is_scratch ? 0 : os_fs_mtime_sec(e->path);
     t->preferred_x_px = IDX_NONE;
 
     note_undo_make_cache_path(app->cache_dir, e->path, 0,

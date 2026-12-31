@@ -21,6 +21,8 @@ enum {
     CMD_SAVE,
     CMD_SAVE_AS,
     CMD_CLOSE_TAB,
+    CMD_REOPEN_CLOSED_TAB,
+    CMD_RELOAD_FILE,
     CMD_CLOSE_OTHER_TABS,
     CMD_NEXT_TAB,
     CMD_PREV_TAB,
@@ -111,6 +113,7 @@ enum {
     CMD_OPEN_UPDATER,
     CMD_TOGGLE_RESTORE_SESSION,
     CMD_TOGGLE_AGENT_IPC,
+    CMD_REGISTER_OPEN_WITH,
 
     /* Agent */
     CMD_OVERLAY_NEXT,
@@ -171,6 +174,10 @@ static const NoteCmdDef kNoteCommands[] = {
       OS_KEY_S, OS_MOD_CTRL | OS_MOD_SHIFT, CMD_F_GLOBAL | CMD_F_PALETTE | CMD_F_CTX_TAB | CMD_F_HELP | CMD_F_NEEDS_TAB },
     { CMD_CLOSE_TAB, "File", "Close Tab", "Ctrl+W",
       OS_KEY_W, OS_MOD_CTRL, CMD_F_GLOBAL | CMD_F_PALETTE | CMD_F_CTX_TAB | CMD_F_HELP | CMD_F_NEEDS_TAB },
+    { CMD_REOPEN_CLOSED_TAB, "File", "Reopen Closed Tab", "Ctrl+Shift+T",
+      OS_KEY_T, OS_MOD_CTRL | OS_MOD_SHIFT, CMD_F_GLOBAL | CMD_F_PALETTE | CMD_F_CTX_TAB | CMD_F_HELP },
+    { CMD_RELOAD_FILE, "File", "Reload File from Disk", "Ctrl+R",
+      OS_KEY_R, OS_MOD_CTRL, CMD_F_GLOBAL | CMD_F_PALETTE | CMD_F_CTX_TAB | CMD_F_HELP | CMD_F_NEEDS_TAB },
     { CMD_CLOSE_OTHER_TABS, "File", "Close Other Tabs", "",
       OS_KEY_NONE, 0, CMD_F_PALETTE | CMD_F_CTX_TAB | CMD_F_NEEDS_TAB },
     { CMD_NEXT_TAB, "File", "Next Tab", "Ctrl+Tab",
@@ -320,6 +327,8 @@ static const NoteCmdDef kNoteCommands[] = {
     { CMD_TOGGLE_RESTORE_SESSION, "Settings", "Restore Open Tabs on Startup", "",
       OS_KEY_NONE, 0, CMD_F_PALETTE },
     { CMD_TOGGLE_AGENT_IPC, "Settings", "Agent Interface (IPC)", "",
+      OS_KEY_NONE, 0, CMD_F_PALETTE },
+    { CMD_REGISTER_OPEN_WITH, "Settings", "Register in OS 'Open With' Menu", "",
       OS_KEY_NONE, 0, CMD_F_PALETTE },
 
     /* Agent */
@@ -520,7 +529,8 @@ static b32 note_cmd_exec_find_step(NoteApp *app, NoteTab *tab, b32 backward) {
     i64 start_from = backward ? sel_lo : sel_hi;
     i64 lo = 0;
     i64 hi = 0;
-    if (doc_find_next(&tab->doc, q, start_from, app->find_case_sensitive, backward, &lo, &hi)) {
+    if (doc_find_next_ex(&tab->doc, q, start_from, app->find_case_sensitive,
+                         app->find_whole_word, backward, &lo, &hi)) {
         tab->doc.sel_anchor = lo;
         tab->doc.cursor = hi;
         tab->doc.has_sel = 1;
@@ -690,6 +700,13 @@ b32 note_cmd_exec(NoteApp *app, NoteCmdId id, f64 now_sec) {
                 note_app_close_tab(app, target_tab, 0);
             }
             return 1;
+        case CMD_REOPEN_CLOSED_TAB:
+            return note_app_reopen_closed_tab(app);
+        case CMD_RELOAD_FILE:
+            if (target_tab >= 0 && target_tab < app->tab_count && target_tab != app->active_tab) {
+                app->active_tab = target_tab;
+            }
+            return note_app_reload_active_tab(app);
         case CMD_CLOSE_OTHER_TABS:
             if (target_tab < 0 || target_tab >= app->tab_count) return 0;
             for (i32 i = app->tab_count - 1; i >= 0; --i) {
@@ -848,6 +865,8 @@ b32 note_cmd_exec(NoteApp *app, NoteCmdId id, f64 now_sec) {
         case CMD_TOGGLE_AGENT_IPC:
             note_app_set_agent_ipc(app, !app->agent_ipc_enabled);
             return 1;
+        case CMD_REGISTER_OPEN_WITH:
+            return note_app_register_open_with(app, 0);
         case CMD_OVERLAY_NEXT:
             return note_overlays_step(app, 1);
         case CMD_OVERLAY_PREV:

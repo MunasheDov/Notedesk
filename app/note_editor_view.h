@@ -822,6 +822,7 @@ static void draw_editor_viewport(NoteUi *ui, NoteTab *tab, Rect er) {
     }
 
     Str find_q = app->find_open ? textbox_str(&app->find_box) : STR_EMPTY;
+    app->has_bracket_match = !tab->doc.is_binary && note_find_matching_bracket(&tab->doc, tab->doc.cursor, &app->bracket_a_off, &app->bracket_b_off);
 
     i32 caret_w = ui_sc(dpi, (f32)NE_CARET_W_MIN, NE_CARET_W_MIN);
     i32 text_dy = (lh - fm.line_height) / 2;
@@ -907,10 +908,10 @@ static void draw_editor_viewport(NoteUi *ui, NoteTab *tab, Rect er) {
 
             /* Find match highlights */
             if (find_q.len > 0) {
-                if (editor_highlight_find_on_row(c, th, lstr, vr->seg_start, vr->seg_end,
-                                                 vr->line_doc_start, find_q, app->find_case_sensitive,
-                                                 sel_lo, sel_hi, has_sel, base_x, vr->y, lh,
-                                                 fpx, eff_tab_w)) {
+                if (editor_highlight_find_on_row_ex(c, th, lstr, vr->seg_start, vr->seg_end,
+                                                    vr->line_doc_start, find_q, app->find_case_sensitive,
+                                                    app->find_whole_word, sel_lo, sel_hi, has_sel,
+                                                    base_x, vr->y, lh, fpx, eff_tab_w)) {
                     row_hl = 1;
                 }
             }
@@ -936,6 +937,9 @@ static void draw_editor_viewport(NoteUi *ui, NoteTab *tab, Rect er) {
                     row_hl = 1;
                 }
             }
+
+            /* Bracket match highlight */
+            if (note_draw_bracket_match_row(app, c, th, lstr, vr->line_doc_start, vr->seg_start, vr->seg_end, base_x, vr->y, lh, fpx, eff_tab_w)) row_hl = 1;
 
             /* Text + syntax + whitespace */
             editor_draw_text_row(c, th, lstr, vr->seg_start, vr->seg_end, base_x,

@@ -540,11 +540,11 @@ static i32 editor_utf8_strict_len(const u8 *p, const u8 *end, u32 *out_cp) {
     return 0;
 }
 
-static b32 editor_highlight_find_on_row(SwCanvas *c, const ThemePalette *th, Str line,
-                                        i32 seg_start, i32 seg_end, i64 line_doc_start,
-                                        Str query, b32 case_sens, i64 sel_lo, i64 sel_hi,
-                                        b32 has_sel, i32 base_x, i32 row_y, i32 lh,
-                                        i32 fpx, i32 tab_w) {
+static b32 editor_highlight_find_on_row_ex(SwCanvas *c, const ThemePalette *th, Str line,
+                                           i32 seg_start, i32 seg_end, i64 line_doc_start,
+                                           Str query, b32 case_sens, b32 whole_word,
+                                           i64 sel_lo, i64 sel_hi, b32 has_sel, i32 base_x,
+                                           i32 row_y, i32 lh, i32 fpx, i32 tab_w) {
     if (query.len <= 0 || query.len > seg_end - seg_start) return 0;
     b32 hit = 0;
     i32 lim = seg_end - (i32)query.len;
@@ -562,6 +562,12 @@ static b32 editor_highlight_find_on_row(SwCanvas *c, const ThemePalette *th, Str
                 break;
             }
         }
+        if (ok && whole_word) {
+            b32 left_ok = (p == 0) || !note_polish_is_word_byte((u8)line.data[p - 1]);
+            b32 right_ok = (p + (i32)query.len >= line.len) ||
+                           !note_polish_is_word_byte((u8)line.data[p + (i32)query.len]);
+            if (!left_ok || !right_ok) ok = 0;
+        }
         if (ok) {
             i32 x0 = base_x + note_measure_span_px(line, seg_start, p, 0, OS_FONT_MONO, fpx, tab_w);
             i32 x1 = base_x + note_measure_span_px(line, seg_start, p + (i32)query.len, 0, OS_FONT_MONO, fpx, tab_w);
@@ -577,6 +583,16 @@ static b32 editor_highlight_find_on_row(SwCanvas *c, const ThemePalette *th, Str
         }
     }
     return hit;
+}
+
+static b32 editor_highlight_find_on_row(SwCanvas *c, const ThemePalette *th, Str line,
+                                        i32 seg_start, i32 seg_end, i64 line_doc_start,
+                                        Str query, b32 case_sens, i64 sel_lo, i64 sel_hi,
+                                        b32 has_sel, i32 base_x, i32 row_y, i32 lh,
+                                        i32 fpx, i32 tab_w) {
+    return editor_highlight_find_on_row_ex(c, th, line, seg_start, seg_end, line_doc_start,
+                                           query, case_sens, 0, sel_lo, sel_hi, has_sel,
+                                           base_x, row_y, lh, fpx, tab_w);
 }
 
 static void editor_draw_ws_space(SwCanvas *c, i32 x, i32 y, i32 adv, i32 lh, f32 dpi, Color col) {
