@@ -42,6 +42,7 @@ enum {
 typedef struct {
     NoteDiffSrcKind kind;
     i32             tab_idx;
+    u64             tab_uid;
     u64             tab_edit_gen;
     SynLang         lang;
     b32             is_binary;
@@ -143,7 +144,10 @@ typedef struct {
 } NoteDiffView;
 
 static inline NoteDiffView *note_diff_get(const NoteApp *app) {
-    return app ? (NoteDiffView *)app->diff_view : 0;
+    return (app && app->tabs && app->active_tab >= 0 && app->active_tab < app->tab_count &&
+            app->tabs[app->active_tab].is_diff)
+               ? (NoteDiffView *)app->tabs[app->active_tab].diff_view
+               : 0;
 }
 
 static inline Str note_diff_side_line(const NoteDiffSide *s, i32 line_idx) {
@@ -153,6 +157,7 @@ static inline Str note_diff_side_line(const NoteDiffSide *s, i32 line_idx) {
 
 /* Core engine API (implemented in app/note_diff.c) */
 NoteDiffView *note_diff_ensure(NoteApp *app);
+i32           note_diff_resolve_base_tab(const NoteApp *app, i32 tab_idx, i32 pick_side);
 void          note_diff_sync_live(NoteApp *app);
 void          note_diff_rebuild_vis(NoteDiffView *dv);
 void          note_diff_toggle_fold(NoteDiffView *dv, i32 fold_idx);

@@ -40,8 +40,9 @@ enum {
     NOTE_PREFETCH_BYTES    = 256 * 1024,
     NOTE_SAMPLE_BYTES      = 4096,
     NOTE_LINE_READ_CAP     = 16384,
-    NOTE_FIND_CHUNK_BYTES  = 65536,
-    NOTE_MAX_FIND_COUNT    = 99999,
+    NOTE_FIND_CHUNK_BYTES     = 65536,
+    NOTE_MAX_FIND_COUNT       = 99999,
+    NOTE_CLEAN_HASH_MAX_BYTES = 2 * 1024 * 1024,
 };
 
 typedef struct {
@@ -79,6 +80,11 @@ struct NoteDoc {
     b32          dirty;
     u64          edit_gen;
     u64          saved_gen;
+    u64          clean_hash;
+    i64          clean_bytes;
+    b32          has_clean_hash;
+    NoteEol      clean_eol;
+    b32          clean_bom;
     i64          min_dirty_off;
 
     i64          cursor;
@@ -134,6 +140,8 @@ Str  doc_eol_label(NoteEol eol);
 b32  doc_raw_insert(NoteDoc *d, i64 offset, const u8 *bytes, i64 len);
 b32  doc_raw_delete(NoteDoc *d, i64 offset, i64 len);
 void doc_mark_edited(NoteDoc *d);
+void doc_mark_clean(NoteDoc *d);
+void doc_refresh_dirty(NoteDoc *d);
 
 /* ---- UTF-8 + CJK Stepping & Selection ---- */
 

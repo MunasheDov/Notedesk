@@ -179,11 +179,13 @@ static b32 diff_read_disk(const char *path, u8 **out_buf, isize *out_len, b32 *o
     return 1;
 }
 static b32 diff_side_load_tab(NoteApp *app, NoteDiffSide *s, i32 tab_idx) {
-    if (!app || !s || tab_idx < 0 || tab_idx >= app->tab_count) return 0;
+    if (!app || !app->tabs || !s || tab_idx < 0 || tab_idx >= app->tab_count) return 0;
+    if (app->tabs[tab_idx].is_diff) return 0;
     diff_side_clear(s);
     const NoteTab *t = &app->tabs[tab_idx];
     s->kind = DIFF_SRC_TAB;
     s->tab_idx = tab_idx;
+    s->tab_uid = t->tab_uid;
     s->tab_edit_gen = t->doc.edit_gen;
     s->lang = t->lang;
     s->is_binary = t->doc.is_binary;
@@ -216,9 +218,10 @@ static b32 diff_side_load_disk(NoteDiffSide *s, NoteDiffSrcKind kind, i32 tab_id
     return 1;
 }
 static b32 diff_side_load_saved(NoteApp *app, NoteDiffSide *s, i32 tab_idx) {
-    if (!app || !s || tab_idx < 0 || tab_idx >= app->tab_count) return 0;
+    if (!app || !app->tabs || !s || tab_idx < 0 || tab_idx >= app->tab_count) return 0;
     const NoteTab *t = &app->tabs[tab_idx];
-    if (!t->path[0] || !diff_side_load_disk(s, DIFF_SRC_SAVED, tab_idx, t->path, t->lang, 0)) return 0;
+    if (t->is_diff || !t->path[0] || !diff_side_load_disk(s, DIFF_SRC_SAVED, tab_idx, t->path, t->lang, 0)) return 0;
+    s->tab_uid = t->tab_uid;
     cstr_fmt(s->title, (isize)sizeof(s->title), "%s (Saved)", t->display_title[0] ? t->display_title : "Untitled");
     return 1;
 }
@@ -737,260 +740,6 @@ void note_diff_compute_intraline(Str left, Str right, b32 ignore_ws,
     if (out_nr) *out_nr = nr_out;
 }
 
-/* ---- Lifecycle, Entry Points, Live Sync & Navigation ---- */
+/* ---- Per-Tab Lifecycle, Entry Points, Live Sync & Hunk Merging ---- */
 
-NoteDiffView *note_diff_ensure(NoteApp *app) {
-    if (!app) return 0;
-    if (app->diff_view) return (NoteDiffView *)app->diff_view;
-    NoteDiffView *dv = (NoteDiffView *)os_mem_calloc(1, sizeof(NoteDiffView));
-    if (!dv) return 0;
-    dv->split_ratio = DIFF_DEFAULT_SPLIT_RATIO;
-    dv->cur_hunk = dv->last_click_row = dv->last_click_side = IDX_NONE;
-    dv->left.tab_idx = dv->right.tab_idx = IDX_NONE;
-    app->diff_view = dv;
-    return dv;
-}
-void note_diff_free(NoteApp *app) {
-    NoteDiffView *dv = note_diff_get(app);
-    if (!dv) return;
-    diff_side_clear(&dv->left);
-    diff_side_clear(&dv->right);
-    os_mem_free(dv->rows);
-    os_mem_free(dv->hunks);
-    os_mem_free(dv->vis);
-    os_mem_free(dv->fold_expanded);
-    os_mem_free(dv);
-    app->diff_view = 0;
-}
-b32 note_diff_is_active(const NoteApp *app) {
-    const NoteDiffView *dv = note_diff_get(app);
-    return (dv && dv->active) ? 1 : 0;
-}
-void note_diff_close(NoteApp *app) {
-    NoteDiffView *dv = note_diff_get(app);
-    if (dv) dv->active = 0;
-    if (app) app->fast_paint.valid = 0;
-}
-static b32 diff_activate(NoteApp *app, NoteDiffView *dv) {
-    if (!app || !dv) return 0;
-    dv->scroll_row = dv->scroll_x = dv->cur_hunk = 0;
-    dv->scroll_px_off = dv->scroll_rem_px = dv->scroll_vel_px = 0.0f;
-    if (!note_diff_compute_buffers(dv)) return 0;
-    dv->active = 1;
-    app->fast_paint.valid = 0;
-    if (dv->left.is_binary || dv->right.is_binary) {
-        note_app_set_status(app, "Binary file detected (line diff unavailable)");
-    } else if (dv->left.truncated || dv->right.truncated) {
-        note_app_set_status_fmt(app, "Diff truncated to 16 MiB (+%d -%d, %d hunks)",
-                                dv->stat_added, dv->stat_removed, dv->hunk_count);
-    } else if (dv->hunk_count == 0) {
-        note_app_set_status(app, "Files are identical");
-    } else {
-        note_app_set_status_fmt(app, "Diff: +%d -%d (%d hunks)",
-                                dv->stat_added, dv->stat_removed, dv->hunk_count);
-    }
-    return 1;
-}
-b32 note_diff_open_tabs(NoteApp *app, i32 left_tab, i32 right_tab) {
-    NoteDiffView *dv = note_diff_ensure(app);
-    if (!dv || !diff_side_load_tab(app, &dv->left, left_tab) ||
-        !diff_side_load_tab(app, &dv->right, right_tab)) return 0;
-    return diff_activate(app, dv);
-}
-b32 note_diff_open_saved(NoteApp *app, i32 tab_idx) {
-    if (!app) return 0;
-    if (tab_idx < 0) tab_idx = app->active_tab;
-    if (tab_idx < 0 || tab_idx >= app->tab_count) return 0;
-    if (!app->tabs[tab_idx].path[0]) {
-        note_app_set_status(app, "Tab has no saved file on disk");
-        return 0;
-    }
-    NoteDiffView *dv = note_diff_ensure(app);
-    if (!dv || !diff_side_load_saved(app, &dv->left, tab_idx)) {
-        note_app_set_status(app, "Could not read saved file from disk");
-        return 0;
-    }
-    return diff_side_load_tab(app, &dv->right, tab_idx) ? diff_activate(app, dv) : 0;
-}
-b32 note_diff_open_file(NoteApp *app, i32 tab_idx, const char *path, i32 side) {
-    if (!app || !path || !path[0]) return 0;
-    if (tab_idx < 0) tab_idx = app->active_tab;
-    NoteDiffView *dv = note_diff_ensure(app);
-    if (!dv) return 0;
-    NoteDiffSide *dst = (side == 0) ? &dv->left : &dv->right;
-    NoteDiffSide *other = (side == 0) ? &dv->right : &dv->left;
-    if (!diff_side_load_file(dst, path)) {
-        note_app_set_status(app, "Could not open file for diff");
-        return 0;
-    }
-    if ((!dv->active || other->kind == DIFF_SRC_NONE) && !diff_side_load_tab(app, other, tab_idx)) return 0;
-    return diff_activate(app, dv);
-}
-b32 note_diff_open_files(NoteApp *app, const char *left_path, const char *right_path) {
-    if (!app || !left_path || !left_path[0] || !right_path || !right_path[0]) return 0;
-    i32 lt = note_app_open_path_ex(app, left_path, 0, 0), rt = note_app_open_path_ex(app, right_path, 0, 0);
-    if (lt >= 0 && rt >= 0) return note_diff_open_tabs(app, lt, rt);
-    NoteDiffView *dv = note_diff_ensure(app);
-    if (!dv) return 0;
-    b32 ok_l = (lt >= 0) ? diff_side_load_tab(app, &dv->left, lt) : diff_side_load_file(&dv->left, left_path);
-    b32 ok_r = (rt >= 0) ? diff_side_load_tab(app, &dv->right, rt) : diff_side_load_file(&dv->right, right_path);
-    return (ok_l && ok_r) ? diff_activate(app, dv) : 0;
-}
-b32 note_diff_open_clipboard(NoteApp *app, i32 tab_idx) {
-    if (!app) return 0;
-    if (tab_idx < 0) tab_idx = app->active_tab;
-    NoteDiffView *dv = note_diff_ensure(app);
-    if (!dv || !diff_side_load_tab(app, &dv->left, tab_idx) ||
-        !diff_side_load_clipboard(&dv->right)) return 0;
-    return diff_activate(app, dv);
-}
-void note_diff_sync_live(NoteApp *app) {
-    NoteDiffView *dv = note_diff_get(app);
-    if (!dv || !dv->active) return;
-    NoteDiffSide *sides[2] = { &dv->left, &dv->right };
-    b32 need = dv->dirty_recompute;
-    for (i32 k = 0; k < 2; ++k) {
-        NoteDiffSide *s = sides[k];
-        if (s->kind != DIFF_SRC_TAB) continue;
-        if (s->tab_idx < 0 || s->tab_idx >= app->tab_count) {
-            note_diff_close(app);
-            return;
-        }
-        if (app->tabs[s->tab_idx].doc.edit_gen != s->tab_edit_gen) {
-            diff_side_load_tab(app, s, s->tab_idx);
-            need = 1;
-        }
-    }
-    if (need) {
-        note_diff_compute_buffers(dv);
-        app->fast_paint.valid = 0;
-    }
-}
-void note_diff_swap_sides(NoteApp *app) {
-    NoteDiffView *dv = note_diff_get(app);
-    if (!dv || !dv->active) return;
-    NoteDiffSide tmp = dv->left;
-    dv->left = dv->right;
-    dv->right = tmp;
-    note_diff_compute_buffers(dv);
-    app->fast_paint.valid = 0;
-}
-static b32 diff_opt_set(b32 *f, i32 v) {
-    if (v < 0 || *f == (v ? 1 : 0)) return 0;
-    *f = v ? 1 : 0;
-    return 1;
-}
-void note_diff_set_opts(NoteApp *app, i32 unified, i32 ignore_ws, i32 changes_only) {
-    NoteDiffView *dv = note_diff_get(app);
-    if (!dv) return;
-    b32 vc = diff_opt_set(&dv->unified, unified), ic = diff_opt_set(&dv->ignore_ws, ignore_ws);
-    vc |= diff_opt_set(&dv->changes_only, changes_only);
-    if (ic) {
-        note_diff_compute_buffers(dv);
-        app->fast_paint.valid = 0;
-    } else if (vc) {
-        note_diff_rebuild_vis(dv);
-        dv->scroll_row = i32_clamp(0, dv->scroll_row, i32_max(0, dv->vis_count - 1));
-        app->fast_paint.valid = 0;
-    }
-}
-static i32 diff_find_hunk_vis(const NoteDiffView *dv, i32 hi) {
-    for (i32 v = 0; v < dv->vis_count; ++v) if (dv->vis[v].hunk_idx == hi) return v;
-    return IDX_NONE;
-}
-void note_diff_scroll_to_hunk(NoteDiffView *dv, i32 hunk_idx, i32 vis_rows) {
-    if (!dv || dv->hunk_count <= 0) return;
-    dv->cur_hunk = i32_clamp(0, hunk_idx, dv->hunk_count - 1);
-    i32 tv = diff_find_hunk_vis(dv, dv->cur_hunk);
-    if (tv < 0 && dv->fold_expanded) {
-        mem_set(dv->fold_expanded, 1, (usize)NOTE_DIFF_MAX_FOLDS);
-        note_diff_rebuild_vis(dv);
-        tv = diff_find_hunk_vis(dv, dv->cur_hunk);
-    }
-    if (tv < 0) return;
-    if (vis_rows <= 0) vis_rows = (dv->last_vis_rows > 0) ? dv->last_vis_rows : DIFF_DEFAULT_VIS_ROWS;
-    dv->scroll_row = i32_clamp(0, tv - vis_rows / DIFF_SCROLL_CENTER_DIV,
-                               i32_max(0, dv->vis_count - vis_rows));
-    dv->scroll_px_off = dv->scroll_rem_px = dv->scroll_vel_px = 0.0f;
-}
-b32 note_diff_step_hunk(NoteApp *app, i32 delta) {
-    NoteDiffView *dv = note_diff_get(app);
-    if (!dv || !dv->active || dv->hunk_count <= 0) return 0;
-    i32 next = (dv->cur_hunk < 0 || dv->cur_hunk >= dv->hunk_count)
-                   ? ((delta >= 0) ? 0 : (dv->hunk_count - 1))
-                   : ((dv->cur_hunk + delta) % dv->hunk_count);
-    if (next < 0) next += dv->hunk_count;
-    note_diff_scroll_to_hunk(dv, next, dv->last_vis_rows);
-    app->fast_paint.valid = 0;
-    return 1;
-}
-
-/* ---- Single-Click Undoable Hunk Merging ---- */
-
-static isize diff_copy_chunk(u8 *dst, isize p, const void *src, isize len) {
-    if (len > 0) mem_copy(dst + p, src, (usize)len);
-    return p + len;
-}
-b32 note_diff_apply_hunk(NoteApp *app, i32 hunk_idx, b32 left_to_right, f64 now_sec) {
-    NoteDiffView *dv = note_diff_get(app);
-    if (!dv || !dv->active || hunk_idx < 0 || hunk_idx >= dv->hunk_count) return 0;
-    const NoteDiffSide *src = left_to_right ? &dv->left : &dv->right;
-    const NoteDiffSide *dst = left_to_right ? &dv->right : &dv->left;
-    if (dst->kind != DIFF_SRC_TAB || dst->tab_idx < 0 || dst->tab_idx >= app->tab_count) return 0;
-    NoteTab *tab = &app->tabs[dst->tab_idx];
-    if (tab->doc.is_binary || dst->truncated) return 0;
-    if (tab->doc.edit_gen != dst->tab_edit_gen) {
-        note_diff_sync_live(app);
-        return 0;
-    }
-    const NoteDiffHunk *h = &dv->hunks[hunk_idx];
-    i32 s_beg = left_to_right ? h->left_start : h->right_start;
-    i32 s_cnt = left_to_right ? h->left_count : h->right_count;
-    i32 d_beg = left_to_right ? h->right_start : h->left_start;
-    i32 d_cnt = left_to_right ? h->right_count : h->left_count;
-    if ((s_cnt == 0 && d_cnt == 0) || s_beg < 0 || s_beg + s_cnt > src->line_count ||
-        d_beg < 0 || d_beg + d_cnt > dst->line_count) return 0;
-    u8 eol_b[DIFF_EOL_BUF_CAP];
-    i32 eol_n = (tab->doc.eol == NOTE_EOL_CRLF) ? 2 : 1;
-    eol_b[0] = (tab->doc.eol == NOTE_EOL_LF) ? '\n' : '\r';
-    eol_b[1] = '\n';
-    b32 dst_eol = diff_side_ends_eol(dst), lead_eol = 0, trail_eol = 0;
-    i64 off0 = (i64)dst->line_offs[d_beg], off1 = (i64)dst->line_offs[d_beg + d_cnt];
-    if (s_cnt > 0 && d_cnt > 0) {
-        i32 last = d_beg + d_cnt - 1;
-        trail_eol = (dst->line_offs[last + 1] > dst->line_offs[last] + dst->line_lens[last]) ? 1 : 0;
-    } else if (s_cnt > 0) {
-        if (dst->line_count == 0) trail_eol = diff_side_ends_eol(src);
-        else if (d_beg < dst->line_count) trail_eol = 1;
-        else {
-            lead_eol = !dst_eol;
-            trail_eol = dst_eol;
-        }
-    } else if (d_beg > 0 && d_beg + d_cnt == dst->line_count && !dst_eol) {
-        off0 = (i64)dst->line_offs[d_beg - 1] + (i64)dst->line_lens[d_beg - 1];
-    }
-    isize cap = lead_eol ? (isize)eol_n : 0;
-    for (i32 k = 0; k < s_cnt; ++k) {
-        cap += (isize)src->line_lens[s_beg + k] + ((k + 1 < s_cnt || trail_eol) ? (isize)eol_n : 0);
-    }
-    u8 *repl = (cap > 0) ? (u8 *)os_mem_alloc((usize)cap) : 0;
-    if (cap > 0 && !repl) return 0;
-    if (repl) {
-        isize p = lead_eol ? diff_copy_chunk(repl, 0, eol_b, (isize)eol_n) : 0;
-        for (i32 k = 0; k < s_cnt; ++k) {
-            Str ln = note_diff_side_line(src, s_beg + k);
-            p = diff_copy_chunk(repl, p, ln.data, ln.len);
-            if (k + 1 < s_cnt || trail_eol) p = diff_copy_chunk(repl, p, eol_b, (isize)eol_n);
-        }
-    }
-    tab->doc.sel_anchor = off0;
-    tab->doc.cursor = off1;
-    tab->doc.has_sel = (off1 > off0) ? 1 : 0;
-    b32 ok = doc_insert_text(&tab->doc, str_make(repl, cap), now_sec, 0);
-    os_mem_free(repl);
-    if (!ok) return 0;
-    if (tab->is_scratch && tab->scratch_dirty_since <= 0.0) tab->scratch_dirty_since = now_sec;
-    note_app_refresh_tab_meta(app, tab);
-    note_diff_sync_live(app);
-    return 1;
-}
+#include "app/note_diff_tab.h"

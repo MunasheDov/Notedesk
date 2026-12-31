@@ -41,6 +41,8 @@ static void note_live_resize_cb(void *ctx) {
     b32 prev_skip = app->skip_bg_in_render;
     app->skip_bg_in_render = 1;
     (void)note_app_update_and_render(app, &rinp, &canvas, os_now_sec());
+    app->fast_paint.valid = 0;
+    app->pop_fast_paint.valid = 0;
     app->skip_bg_in_render = prev_skip;
     os_window_present();
 }
@@ -90,6 +92,7 @@ static const f64 NOTE_INDEX_POLL_SEC       = 0.008;
 static const f64 NOTE_AGENT_IPC_POLL_SEC   = 0.05;
 static const f64 NOTE_UNDO_RETRY_SEC       = 0.10;
 static const f64 NOTE_UNDO_PRUNE_DELAY_SEC = 2.0;
+static const f64 NOTE_DEFERRED_PROBE_SEC   = 0.15;
 static const f64 NOTE_TIP_DELAY_SEC        = 0.35;
 static const f64 NOTE_TAB_TIP_DELAY_SEC    = 0.45;
 static const f64 NOTE_TAB_TIP_WARM_DELAY   = 0.15;
@@ -131,6 +134,7 @@ static f64 note_next_timer_deadline(const NoteApp *app, b32 focused, f64 now) {
     if (app->config_save_state == CFG_SAVE_DEBOUNCED && app->config_save_at > 0.0) note_min_deadline(&next_t, app->config_save_at);
     if (app->next_config_poll_t > 0.0) note_min_deadline(&next_t, app->next_config_poll_t);
     if (!app->undo_pruned && app->undo_prune_at_sec > 0.0) note_min_deadline(&next_t, app->undo_prune_at_sec);
+    if (!app->deferred_probe_done && app->deferred_probe_at_sec > 0.0) note_min_deadline(&next_t, app->deferred_probe_at_sec);
     if (app->update_auto_check && !app->update_auto_checked && app->update_auto_check_at > 0.0) note_min_deadline(&next_t, app->update_auto_check_at);
     if (app->status_msg[0] && app->status_until_sec > 0.0) note_min_deadline(&next_t, app->status_until_sec);
     if (app->hover_tooltip.active && !app->hover_tooltip.visible_now && app->hover_tooltip.hover_since_sec > 0.0) note_min_deadline(&next_t, app->hover_tooltip.hover_since_sec + NOTE_TIP_DELAY_SEC);
@@ -262,7 +266,9 @@ static void note_tick_background(NoteApp *app, f64 now, b32 *out_dirty) {
         if (!is_save && app->pending_diff_open) {
             app->pending_diff_open = 0;
             if (accepted && dlg_path[0]) {
-                (void)note_diff_open_file(app, app->active_tab, dlg_path,
+                i32 pick_ti = note_app_find_tab_by_uid(app, app->diff_pick_tab_uid);
+                if (pick_ti < 0) pick_ti = app->active_tab;
+                (void)note_diff_open_file(app, pick_ti, dlg_path,
                                           (app->diff_pick_side == 0) ? 0 : 1);
                 *out_dirty = 1;
             }
@@ -607,6 +613,19 @@ ctl_done:
     return rc;
 }
 
+static void note_init_fonts(NoteApp *app) {
+    ArenaTemp scratch = scratch_begin(0, 0);
+    char *exe_dir = arena_push(scratch.arena, char, PATH_CAP);
+    os_get_app_dir(OS_DIR_EXE, "notedesk", exe_dir, PATH_CAP);
+    os_font_set_embedded_cjk(note_embedded_cjk_font,
+                             (usize)(note_embedded_cjk_font_end - note_embedded_cjk_font));
+    os_font_init(exe_dir);
+    scratch_end(scratch);
+    (void)os_font_set_mono_family(app->editor_font);
+    (void)os_font_set_code_family(app->code_font);
+    os_font_set_render_mode(app->font_render_mode);
+}
+
 static i32 note_run_app(const NoteCliOpts *opts) {
     if (opts && opts->show_help) {
         Str help = note_agent_usage_text();
@@ -644,20 +663,9 @@ static i32 note_run_app(const NoteCliOpts *opts) {
     u64 t_app = os_now_ns();
 
     if (opts && opts->agent_stdio) {
-        ArenaTemp ascr = scratch_begin(0, 0);
-        char *aexe = arena_push(ascr.arena, char, PATH_CAP);
-        os_get_app_dir(OS_DIR_EXE, "notedesk", aexe, PATH_CAP);
-        os_font_set_embedded_cjk(note_embedded_cjk_font,
-                                 (usize)(note_embedded_cjk_font_end - note_embedded_cjk_font));
-        os_font_init(aexe);
-        scratch_end(ascr);
-        (void)os_font_set_mono_family(app->editor_font);
-        (void)os_font_set_code_family(app->code_font);
-        os_font_set_render_mode(app->font_render_mode);
+        note_init_fonts(app);
         note_open_cli_files(app);
-        if (opts->diff_mode && opts->diff_left && opts->diff_right) {
-            (void)note_diff_open_files(app, opts->diff_left, opts->diff_right);
-        }
+        if (opts->diff_mode && opts->diff_left && opts->diff_right) (void)note_diff_open_files(app, opts->diff_left, opts->diff_right);
         i32 rc = note_agent_run_stdio(app);
         note_jobs_wait_undo_save();
         note_app_flush_scratches_and_undo(app, os_now_sec(), 1);
@@ -684,6 +692,7 @@ static i32 note_run_app(const NoteCliOpts *opts) {
     i32 init_h = (app->saved_win.h > 0) ? app->saved_win.h : app->tw.default_win_h;
     os_window_set_initial_placement(&app->saved_win);
     os_window_set_custom_chrome(1);
+    os_window_set_start_hidden(1);
     {
         const ThemePalette *th0 = note_theme_get(app->theme_id);
         b32 dark0 = (app->theme_id != THEME_LIGHT) ? 1 : 0;
@@ -705,17 +714,7 @@ static i32 note_run_app(const NoteCliOpts *opts) {
 
     f32 dpi = os_detect_dpi_scale();
     if (dpi > 0.0f) app->dpi_scale = dpi;
-
-    ArenaTemp scratch = scratch_begin(0, 0);
-    char *exe_dir = arena_push(scratch.arena, char, PATH_CAP);
-    os_get_app_dir(OS_DIR_EXE, "notedesk", exe_dir, PATH_CAP);
-    os_font_set_embedded_cjk(note_embedded_cjk_font,
-                             (usize)(note_embedded_cjk_font_end - note_embedded_cjk_font));
-    os_font_init(exe_dir);
-    scratch_end(scratch);
-    (void)os_font_set_mono_family(app->editor_font);
-    (void)os_font_set_code_family(app->code_font);
-    os_font_set_render_mode(app->font_render_mode);
+    note_init_fonts(app);
     u64 t_font = os_now_ns();
 
     note_open_cli_files(app);
@@ -730,7 +729,8 @@ static i32 note_run_app(const NoteCliOpts *opts) {
     i32 fb_h = 0;
     u32 *pixels = os_window_pixels(&fb_w, &fb_h);
     OS_Input inp = { .win_w = fb_w, .win_h = fb_h, .focused = 1, .visible = 1,
-                     .mouse_in_window = 1, .refresh_hz = OS_HZ_DEFAULT };
+                     .mouse_x = IDX_NONE, .mouse_y = IDX_NONE,
+                     .mouse_in_window = 0, .refresh_hz = OS_HZ_DEFAULT };
     OS_LoopConfig loop_cfg = {0};
     OS_Loop loop = {0};
     f64 now0 = os_now_sec();
@@ -752,6 +752,7 @@ static i32 note_run_app(const NoteCliOpts *opts) {
         }
         t_ren = os_now_ns();
         PROF_BEGIN("note_present");
+        os_window_show();
         os_window_present();
         PROF_END();
         t_pres = os_now_ns();
@@ -759,35 +760,43 @@ static i32 note_run_app(const NoteCliOpts *opts) {
         loop.last_present_t = now0;
         os_loop_snap(&loop, &inp);
     } else {
+        os_window_show();
         t_ren = os_now_ns();
         t_pres = t_ren;
         loop.dirty = 1;
     }
     if (bench_startup) os_window_request_quit();
+    b32 first_loop_done = 0;
     while (!os_window_should_close()) {
-        if (!app->deferred_init_done) {
+        if (first_loop_done && !app->deferred_init_done) {
             app->deferred_init_done = 1;
-            os_window_prewarm();
-            inp.refresh_hz = os_window_refresh_hz();
-            resize_ctx.refresh_hz = inp.refresh_hz;
 #ifndef _WIN32
             os_set_window_icon(kNoteWindowIcons, countof(kNoteWindowIcons));
 #endif
-            OS_FontRenderMode prev_eff = os_font_effective_render_mode();
-            i32 prev_ppi = os_font_screen_info().ppi;
-            os_font_refresh_screen_info();
-            if (os_font_effective_render_mode() != prev_eff || os_font_screen_info().ppi != prev_ppi) loop.dirty = 1;
-            if ((app->cache_dir[0] || app->scratch_dir[0]) && !app->undo_pruned) app->undo_prune_at_sec = os_now_sec() + NOTE_UNDO_PRUNE_DELAY_SEC;
+            f64 t_def = os_now_sec();
+            app->deferred_probe_at_sec = t_def + NOTE_DEFERRED_PROBE_SEC;
+            if ((app->cache_dir[0] || app->scratch_dir[0]) && !app->undo_pruned) app->undo_prune_at_sec = t_def + NOTE_UNDO_PRUNE_DELAY_SEC;
             note_upd_mark_healthy(app->cache_dir, 0);
             if (app->update_rollback_notice[0]) {
                 note_app_set_status(app, app->update_rollback_notice);
                 app->update_rollback_notice[0] = 0;
                 loop.dirty = 1;
             }
-            if (!bench_startup && app->update_auto_check && !app->update_auto_checked) app->update_auto_check_at = os_now_sec() + NOTE_UPD_AUTO_DELAY_SEC;
-            note_sync_agent_ipc(app, opts, &ipc_prev_enabled, &ipc_start_failed);
+            if (!bench_startup && app->update_auto_check && !app->update_auto_checked) app->update_auto_check_at = t_def + NOTE_UPD_AUTO_DELAY_SEC;
+        } else if (app->deferred_init_done && !app->deferred_probe_done &&
+                   app->deferred_probe_at_sec > 0.0 && os_now_sec() >= app->deferred_probe_at_sec) {
+            app->deferred_probe_done = 1;
+            app->deferred_probe_at_sec = 0.0;
+            os_window_prewarm();
+            inp.refresh_hz = os_window_refresh_hz();
+            resize_ctx.refresh_hz = inp.refresh_hz;
+            OS_FontRenderMode prev_eff = os_font_effective_render_mode();
+            i32 prev_ppi = os_font_screen_info().ppi;
+            os_font_refresh_screen_info();
+            if (os_font_effective_render_mode() != prev_eff || os_font_screen_info().ppi != prev_ppi) loop.dirty = 1;
         }
-        note_sync_agent_ipc(app, opts, &ipc_prev_enabled, &ipc_start_failed);
+        if (app->deferred_init_done) note_sync_agent_ipc(app, opts, &ipc_prev_enabled, &ipc_start_failed);
+        first_loop_done = 1;
         f64 now = 0.0;
         f64 next_timer = note_next_timer_deadline(app, inp.focused, os_now_sec());
         b32 synth_wake = (app->has_synth_inp || app->synth_click_release_pending) ? 1 : 0;

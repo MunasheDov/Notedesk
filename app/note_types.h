@@ -21,6 +21,7 @@ enum {
     NOTE_MAX_FILE_PREFS    = 64,
     NOTE_MAX_OVERLAYS      = 256,
     NOTE_OVL_LABEL_CAP     = 256,
+    NOTE_OVL_AUTHOR_CAP    = 48,
     NOTE_MAX_KEYBINDS      = 96,
     NOTE_TBL_MAX_COLS      = 128,
     NOTE_TBL_SORT_MAX_BYTES = 16 * 1024 * 1024,
@@ -131,10 +132,11 @@ enum {
 
 typedef u32 NoteContextKind;
 enum {
-    CTX_NONE   = 0,
-    CTX_EDITOR = 1,
-    CTX_TAB    = 2,
-    CTX_TABLE  = 3,
+    CTX_NONE    = 0,
+    CTX_EDITOR  = 1,
+    CTX_TAB     = 2,
+    CTX_TABLE   = 3,
+    CTX_OVERLAY = 4,
 };
 
 typedef u32 SettingsSubKind;
@@ -246,6 +248,7 @@ typedef struct {
     b32             anchored;
     NoteOverlayKind kind;
     char            label[NOTE_OVL_LABEL_CAP];
+    char            author[NOTE_OVL_AUTHOR_CAP];
 } NoteOverlay;
 
 typedef struct {
@@ -292,6 +295,9 @@ typedef struct {
 
 typedef struct {
     NoteDoc doc;
+    u64     tab_uid;
+    b32     is_diff;
+    void   *diff_view;
     char    path[PATH_CAP];
     char    display_title[NOTE_TITLE_CAP];
     char    undo_cache_path[PATH_CAP];
@@ -588,6 +594,7 @@ typedef struct {
     NoteClosedTab  *closed_tabs;
     i32             closed_tab_count;
     u64             next_scratch_seq;
+    u64             next_tab_uid;
     TabDragState    tab_drag_state;
     i32             dragging_tab_idx;
     i32             drag_tab_start_x;
@@ -645,6 +652,7 @@ typedef struct {
     i32             ctx_x;
     i32             ctx_y;
     i32             ctx_tab_idx;
+    i32             ctx_ovl_idx;
 
     /* Updater */
     UpdaterInfo     updater;
@@ -668,9 +676,9 @@ typedef struct {
     i32                  overlay_count;
     i32                  overlay_cur;
     void                *agent_ckpts;
-    void                *diff_view;
     b32                  pending_diff_open;
     i32                  diff_pick_side;
+    u64                  diff_pick_tab_uid;
     OS_IpcServer         agent_ipc;
     b32                  agent_ipc_active;
     OS_Input             synth_inp;
@@ -698,12 +706,17 @@ typedef struct {
     f64             status_until_sec;
     f64             last_time_sec;
     f64             last_render_sec;
+    f64             app_start_sec;
+    f64             last_user_input_sec;
+    f64             last_user_edit_sec;
     f64             caret_blink_epoch;
     b32             caret_visible;
     b32             frame_theme_synced;
     ThemeId         last_frame_theme_id;
     b32             distraction_free;
     b32             deferred_init_done;
+    b32             deferred_probe_done;
+    f64             deferred_probe_at_sec;
     f64             undo_prune_at_sec;
     HoverTooltip        hover_tooltip;
     NoteAutoScrollState autoscroll;

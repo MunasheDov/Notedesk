@@ -43,6 +43,7 @@ void  note_app_ensure_font_families(NoteApp *app);
 /* ---- Tabs, Scratch Files & Recent Files (app/note_config.c) ---- */
 
 NoteTab *note_app_active_tab(NoteApp *app);
+i32      note_app_find_tab_by_uid(const NoteApp *app, u64 uid);
 i32      note_app_new_scratch_tab(NoteApp *app, b32 switch_to);
 i32      note_app_open_path(NoteApp *app, const char *path, b32 is_scratch);
 i32      note_app_open_path_ex(NoteApp *app, const char *path, b32 is_scratch, b32 replace_current);
@@ -80,6 +81,7 @@ typedef struct {
 void note_app_toggle_popover(NoteApp *app, NotePopoverKind kind);
 void note_app_close_popover(NoteApp *app, b32 revert_preview);
 void note_app_open_context_menu(NoteApp *app, NoteContextKind kind, i32 x, i32 y, i32 tab_idx);
+void note_app_open_overlay_menu(NoteApp *app, i32 ovl_idx, i32 x, i32 y);
 void note_app_open_palette(NoteApp *app);
 void note_app_toggle_md_wysiwyg(NoteApp *app);
 void note_app_tick_font_preview(NoteApp *app, f64 now_sec);
@@ -103,6 +105,8 @@ void note_app_save_file_pref(NoteApp *app, const NoteTab *tab, u32 field_mask);
 void note_app_clear_file_pref_field(NoteApp *app, const NoteTab *tab, u32 field_mask);
 void note_app_apply_file_prefs(NoteApp *app, NoteTab *tab);
 void note_overlays_clear(NoteApp *app);
+b32  note_overlays_remove(NoteApp *app, i32 idx);
+i32  note_overlays_remove_by_author(NoteApp *app, Str author);
 b32  note_overlays_step(NoteApp *app, i32 delta);
 b32  note_overlays_goto(NoteApp *app, i32 idx);
 void note_overlays_doc_edit_cb(void *ctx, const NoteDoc *doc, i64 off, i64 del_len, i64 ins_len);
@@ -115,6 +119,7 @@ b32  note_app_save_frame_png_rect(NoteApp *app, const u32 *live_px, i32 live_w, 
                                   const Rect *crop_rect, const char *png_path,
                                   i32 *out_w, i32 *out_h, isize *out_bytes);
 void note_tab_free_diff_snaps(NoteTab *tab);
+void note_tab_free_diff_view(NoteTab *tab);
 void note_tab_free_table_state(NoteTab *tab);
 void note_tab_free_syn_cache(NoteTab *tab);
 typedef struct { void (*destroy)(void *self); } NoteOpaqueObj;

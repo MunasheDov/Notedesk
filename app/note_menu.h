@@ -153,7 +153,8 @@ static void note_menu_push_sep(NoteMenuItem *items, i32 *io_count) {
 static i32 note_menu_build_file(const NoteApp *app, const NoteTab *tab, NoteMenuItem *items) {
     i32 n = 0;
     b32 has_tab = (tab != 0) ? 1 : 0;
-    b32 can_reload = (tab && tab->path[0] && !tab->is_scratch) ? 1 : 0;
+    b32 is_text = (tab && !tab->is_diff) ? 1 : 0;
+    b32 can_reload = (is_text && tab->path[0] && !tab->is_scratch) ? 1 : 0;
     b32 can_reopen = (app->closed_tab_count > 0) ? 1 : 0;
 
     note_menu_push(items, &n, "New Scratch", CMD_NEW_SCRATCH, 'N', 0, 0, 1, NMENU_ACT_NONE, 0);
@@ -161,8 +162,8 @@ static i32 note_menu_build_file(const NoteApp *app, const NoteTab *tab, NoteMenu
     note_menu_push(items, &n, "Recent Files\xE2\x80\xA6", CMD_OPEN_RECENT, 'R', 0, 0, 1,
                    NMENU_ACT_RECENT, 0);
     note_menu_push_sep(items, &n);
-    note_menu_push(items, &n, "Save", CMD_SAVE, 'S', 0, 0, has_tab, NMENU_ACT_NONE, 0);
-    note_menu_push(items, &n, "Save As\xE2\x80\xA6", CMD_SAVE_AS, 'A', 0, 0, has_tab,
+    note_menu_push(items, &n, "Save", CMD_SAVE, 'S', 0, 0, is_text, NMENU_ACT_NONE, 0);
+    note_menu_push(items, &n, "Save As\xE2\x80\xA6", CMD_SAVE_AS, 'A', 0, 0, is_text,
                    NMENU_ACT_NONE, 0);
     note_menu_push(items, &n, "Reload from Disk", CMD_RELOAD_FILE, 'L', 0, 0, can_reload,
                    NMENU_ACT_NONE, 0);
@@ -179,25 +180,25 @@ static i32 note_menu_build_file(const NoteApp *app, const NoteTab *tab, NoteMenu
 
 static i32 note_menu_build_edit(const NoteTab *tab, NoteMenuItem *items) {
     i32 n = 0;
-    b32 has_tab = (tab != 0) ? 1 : 0;
-    b32 can_undo = (tab && note_doc_can_undo(&tab->doc)) ? 1 : 0;
-    b32 can_redo = (tab && note_doc_can_redo(&tab->doc)) ? 1 : 0;
+    b32 is_text = (tab && !tab->is_diff) ? 1 : 0;
+    b32 can_undo = (is_text && note_doc_can_undo(&tab->doc)) ? 1 : 0;
+    b32 can_redo = (is_text && note_doc_can_redo(&tab->doc)) ? 1 : 0;
 
     note_menu_push(items, &n, "Undo", CMD_UNDO, 'U', 0, 0, can_undo, NMENU_ACT_NONE, 0);
     note_menu_push(items, &n, "Redo", CMD_REDO, 'R', 0, 0, can_redo, NMENU_ACT_NONE, 0);
     note_menu_push_sep(items, &n);
-    note_menu_push(items, &n, "Cut", CMD_CUT, 'T', 0, 0, has_tab, NMENU_ACT_NONE, 0);
-    note_menu_push(items, &n, "Copy", CMD_COPY, 'C', 0, 0, has_tab, NMENU_ACT_NONE, 0);
-    note_menu_push(items, &n, "Paste", CMD_PASTE, 'P', 0, 0, has_tab, NMENU_ACT_NONE, 0);
-    note_menu_push(items, &n, "Select All", CMD_SELECT_ALL, 'A', 0, 0, has_tab, NMENU_ACT_NONE, 0);
+    note_menu_push(items, &n, "Cut", CMD_CUT, 'T', 0, 0, is_text, NMENU_ACT_NONE, 0);
+    note_menu_push(items, &n, "Copy", CMD_COPY, 'C', 0, 0, is_text, NMENU_ACT_NONE, 0);
+    note_menu_push(items, &n, "Paste", CMD_PASTE, 'P', 0, 0, is_text, NMENU_ACT_NONE, 0);
+    note_menu_push(items, &n, "Select All", CMD_SELECT_ALL, 'A', 0, 0, is_text, NMENU_ACT_NONE, 0);
     note_menu_push_sep(items, &n);
-    note_menu_push(items, &n, "Find\xE2\x80\xA6", CMD_FIND, 'F', 0, 0, 1, NMENU_ACT_NONE, 0);
-    note_menu_push(items, &n, "Replace\xE2\x80\xA6", CMD_FIND_REPLACE, 'H', 0, 0, 1,
+    note_menu_push(items, &n, "Find\xE2\x80\xA6", CMD_FIND, 'F', 0, 0, is_text, NMENU_ACT_NONE, 0);
+    note_menu_push(items, &n, "Replace\xE2\x80\xA6", CMD_FIND_REPLACE, 'H', 0, 0, is_text,
                    NMENU_ACT_NONE, 0);
-    note_menu_push(items, &n, "Go To Line\xE2\x80\xA6", CMD_GOTO_LINE, 'G', 0, 0, 1,
+    note_menu_push(items, &n, "Go To Line\xE2\x80\xA6", CMD_GOTO_LINE, 'G', 0, 0, is_text,
                    NMENU_ACT_NONE, 0);
     note_menu_push_sep(items, &n);
-    note_menu_push(items, &n, "Insert Date/Time", CMD_INSERT_DATETIME, 'D', 0, 0, has_tab,
+    note_menu_push(items, &n, "Insert Date/Time", CMD_INSERT_DATETIME, 'D', 0, 0, is_text,
                    NMENU_ACT_NONE, 0);
     return n;
 }
@@ -210,7 +211,7 @@ static i32 note_menu_build_view(const NoteApp *app, const NoteTab *tab, NoteMenu
                    app->show_line_numbers, 1, NMENU_ACT_NONE, 0);
     note_menu_push(items, &n, "Show Whitespace", CMD_TOGGLE_WHITESPACE, 'S', 1,
                    app->show_whitespace, 1, NMENU_ACT_NONE, 0);
-    if (tab && syn_lang_has_wysiwyg(tab->lang)) {
+    if (tab && !tab->is_diff && syn_lang_has_wysiwyg(tab->lang)) {
         b32 is_tbl = syn_lang_is_table(tab->lang);
         note_menu_push(items, &n, is_tbl ? "Table Grid" : "Markdown WYSIWYG",
                        CMD_TOGGLE_MD_WYSIWYG, 'M', 1, tab->md_wysiwyg, 1, NMENU_ACT_NONE, 0);
@@ -231,7 +232,7 @@ static i32 note_menu_build_view(const NoteApp *app, const NoteTab *tab, NoteMenu
                    NMENU_ACT_NONE, 0);
     if (note_diff_is_active(app)) {
         note_menu_push_sep(items, &n);
-        note_menu_push(items, &n, "Exit Diff Mode", CMD_DIFF_CLOSE, 'D', 0, 0, 1,
+        note_menu_push(items, &n, "Close Diff Tab", CMD_DIFF_CLOSE, 'D', 0, 0, 1,
                        NMENU_ACT_NONE, 0);
     }
     return n;
@@ -239,43 +240,43 @@ static i32 note_menu_build_view(const NoteApp *app, const NoteTab *tab, NoteMenu
 
 static i32 note_menu_build_tools(const NoteTab *tab, NoteMenuItem *items) {
     i32 n = 0;
-    b32 has_tab = (tab != 0) ? 1 : 0;
-    NoteEol eol = tab ? tab->doc.eol : NOTE_EOL_LF;
+    b32 is_text = (tab && !tab->is_diff) ? 1 : 0;
+    NoteEol eol = is_text ? tab->doc.eol : NOTE_EOL_LF;
 
-    note_menu_push(items, &n, "Toggle Line Comment", CMD_TOGGLE_COMMENT, 'C', 0, 0, has_tab,
+    note_menu_push(items, &n, "Toggle Line Comment", CMD_TOGGLE_COMMENT, 'C', 0, 0, is_text,
                    NMENU_ACT_NONE, 0);
-    note_menu_push(items, &n, "Duplicate Line", CMD_DUPLICATE_LINE, 'D', 0, 0, has_tab,
+    note_menu_push(items, &n, "Duplicate Line", CMD_DUPLICATE_LINE, 'D', 0, 0, is_text,
                    NMENU_ACT_NONE, 0);
-    note_menu_push(items, &n, "Move Line Up", CMD_MOVE_LINE_UP, 'M', 0, 0, has_tab,
+    note_menu_push(items, &n, "Move Line Up", CMD_MOVE_LINE_UP, 'M', 0, 0, is_text,
                    NMENU_ACT_NONE, 0);
-    note_menu_push(items, &n, "Move Line Down", CMD_MOVE_LINE_DOWN, 'N', 0, 0, has_tab,
+    note_menu_push(items, &n, "Move Line Down", CMD_MOVE_LINE_DOWN, 'N', 0, 0, is_text,
                    NMENU_ACT_NONE, 0);
     note_menu_push_sep(items, &n);
-    note_menu_push(items, &n, "Trim Trailing Whitespace", CMD_TRIM_WHITESPACE, 'W', 0, 0, has_tab,
+    note_menu_push(items, &n, "Trim Trailing Whitespace", CMD_TRIM_WHITESPACE, 'W', 0, 0, is_text,
                    NMENU_ACT_NONE, 0);
     note_menu_push(items, &n, "Sort Lines (A \xE2\x86\x92 Z)", CMD_SORT_LINES_ASC, 'A', 0, 0,
-                   has_tab, NMENU_ACT_NONE, 0);
+                   is_text, NMENU_ACT_NONE, 0);
     note_menu_push(items, &n, "Sort Lines (Z \xE2\x86\x92 A)", CMD_SORT_LINES_DESC, 'Z', 0, 0,
-                   has_tab, NMENU_ACT_NONE, 0);
+                   is_text, NMENU_ACT_NONE, 0);
     note_menu_push_sep(items, &n);
-    note_menu_push(items, &n, "UPPERCASE", CMD_CASE_UPPER, 'U', 0, 0, has_tab, NMENU_ACT_NONE, 0);
-    note_menu_push(items, &n, "lowercase", CMD_CASE_LOWER, 'L', 0, 0, has_tab, NMENU_ACT_NONE, 0);
-    note_menu_push(items, &n, "Title Case", CMD_CASE_TITLE, 'T', 0, 0, has_tab, NMENU_ACT_NONE, 0);
+    note_menu_push(items, &n, "UPPERCASE", CMD_CASE_UPPER, 'U', 0, 0, is_text, NMENU_ACT_NONE, 0);
+    note_menu_push(items, &n, "lowercase", CMD_CASE_LOWER, 'L', 0, 0, is_text, NMENU_ACT_NONE, 0);
+    note_menu_push(items, &n, "Title Case", CMD_CASE_TITLE, 'T', 0, 0, is_text, NMENU_ACT_NONE, 0);
     note_menu_push_sep(items, &n);
     note_menu_push(items, &n, "Line Endings \xE2\x86\x92 LF (\\n)", CMD_EOL_LF, 'F', 1,
-                   has_tab && eol == NOTE_EOL_LF, has_tab, NMENU_ACT_NONE, 0);
+                   is_text && eol == NOTE_EOL_LF, is_text, NMENU_ACT_NONE, 0);
     note_menu_push(items, &n, "Line Endings \xE2\x86\x92 CRLF (\\r\\n)", CMD_EOL_CRLF, 'R', 1,
-                   has_tab && eol == NOTE_EOL_CRLF, has_tab, NMENU_ACT_NONE, 0);
+                   is_text && eol == NOTE_EOL_CRLF, is_text, NMENU_ACT_NONE, 0);
     note_menu_push(items, &n, "Line Endings \xE2\x86\x92 CR (\\r)", CMD_EOL_CR, 'E', 1,
-                   has_tab && eol == NOTE_EOL_CR, has_tab, NMENU_ACT_NONE, 0);
+                   is_text && eol == NOTE_EOL_CR, is_text, NMENU_ACT_NONE, 0);
     note_menu_push_sep(items, &n);
-    b32 can_saved = (tab && tab->path[0] && !tab->is_scratch) ? 1 : 0;
+    b32 can_saved = (is_text && tab->path[0] && !tab->is_scratch) ? 1 : 0;
     note_menu_push(items, &n, "Compare Files\xE2\x80\xA6", CMD_DIFF_COMPARE, 'F', 0, 0, 1,
                    NMENU_ACT_NONE, 0);
     note_menu_push(items, &n, "Compare with Saved", CMD_DIFF_WITH_SAVED, 'V', 0, 0, can_saved,
                    NMENU_ACT_NONE, 0);
     note_menu_push(items, &n, "Compare with Clipboard", CMD_DIFF_WITH_CLIPBOARD, 'B', 0, 0,
-                   has_tab, NMENU_ACT_NONE, 0);
+                   is_text, NMENU_ACT_NONE, 0);
     return n;
 }
 
@@ -380,7 +381,7 @@ static void note_menu_exec_item(NoteApp *app, const NoteMenuItem *it, f64 now_se
     if (cid != CMD_NONE) {
         (void)note_cmd_exec(app, cid, now_sec);
         NoteTab *tab = note_app_active_tab(app);
-        if (tab && tab->path[0]) {
+        if (tab && !tab->is_diff && tab->path[0]) {
             if (cid == CMD_TOGGLE_WORD_WRAP) note_app_save_file_pref(app, tab, FPREF_WRAP);
             else if (cid == CMD_TOGGLE_LINE_NUMBERS) note_app_save_file_pref(app, tab, FPREF_LINE_NUMS);
             else if (cid == CMD_TOGGLE_WHITESPACE) note_app_save_file_pref(app, tab, FPREF_WHITESPACE);
@@ -401,7 +402,7 @@ i32 note_menu_expanded_toolbar_min_w(f32 z, i32 f12, i32 gear_w, i32 sep_w, cons
     for (isize i = 0; i < countof(kExpLabels); ++i) {
         total += os_text_width(OS_FONT_BOLD, f12, str_from_cstr(kExpLabels[i])) + pad;
     }
-    if (tab && syn_lang_has_wysiwyg(tab->lang)) {
+    if (tab && !tab->is_diff && syn_lang_has_wysiwyg(tab->lang)) {
         b32 is_tbl = syn_lang_is_table(tab->lang);
         total += os_text_width(OS_FONT_BOLD, f12, is_tbl ? STR("Table") : STR("WYSIWYG")) + pad;
         if (is_tbl && tab->md_wysiwyg) {
@@ -442,7 +443,7 @@ void note_menu_draw_bar(NoteUi *ui, NoteTab *tab, ChromeAnchors *ca, Rect row, i
         menus_min_w += os_text_width(OS_FONT_BOLD, f12, str_from_cstr(kBarLabels[bi])) + pad;
     }
 
-    if (tab && syn_lang_has_wysiwyg(tab->lang)) {
+    if (tab && !tab->is_diff && syn_lang_has_wysiwyg(tab->lang)) {
         b32 is_tbl = syn_lang_is_table(tab->lang);
         Str wlbl = is_tbl ? STR("Table") : STR("WYSIWYG");
         i32 ww = os_text_width(OS_FONT_BOLD, f12, wlbl) + pad;

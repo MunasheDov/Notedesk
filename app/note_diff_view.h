@@ -45,7 +45,10 @@ typedef struct {
     i32     *row_syn_off;
 } NoteDiffSideSyn;
 typedef struct {
-    i32 apply_hunk, toggle_fold, jump_tab, jump_line;
+    i32 apply_hunk;
+    i32 toggle_fold;
+    i32 jump_line;
+    u64 jump_tab_uid;
     b32 apply_l2r;
 } NoteDiffBodyAct;
 static NoteDiffPalette note_diff_palette(const ThemePalette *th) {
@@ -124,9 +127,10 @@ static b32 note_diff_smooth_scroll_step(const NoteApp *app, NoteDiffView *dv, f3
     dv->scroll_vel_px = nv;
     return 1;
 }
-static void note_diff_jump_to_tab_line(NoteApp *app, i32 tab_idx, i32 line_idx) {
+static void note_diff_jump_to_tab_line(NoteApp *app, u64 tab_uid, i32 line_idx) {
+    i32 tab_idx = note_app_find_tab_by_uid(app, tab_uid);
     if (!app || !app->tabs || tab_idx < 0 || tab_idx >= app->tab_count) return;
-    note_diff_close(app);
+    if (app->tabs[tab_idx].is_diff) return;
     app->active_tab = tab_idx;
     app->focus = FOCUS_EDITOR;
     NoteTab *tab = note_app_active_tab(app);
@@ -191,11 +195,6 @@ static void note_diff_handle_keys(NoteApp *app, const OS_Input *inp, f64 now_sec
         OS_Key k = inp->keys[i].key;
         u32 m = inp->keys[i].mods;
         b32 shift = (m & OS_MOD_SHIFT) != 0, alt = (m & OS_MOD_ALT) != 0, ctrl = (m & OS_MOD_CTRL) != 0;
-        if (k == OS_KEY_ESCAPE) {
-            note_diff_close(app);
-            changed = 1;
-            break;
-        }
         if ((k == OS_KEY_F7 && !shift && !ctrl && !alt) || (k == OS_KEY_DOWN && alt && !ctrl)) (void)note_diff_step_hunk(app, 1);
         else if ((k == OS_KEY_F7 && shift && !ctrl && !alt) || (k == OS_KEY_UP && alt && !ctrl)) (void)note_diff_step_hunk(app, -1);
         else if (k == OS_KEY_UP || k == OS_KEY_DOWN) {
@@ -230,7 +229,7 @@ static b32 note_diff_draw_hdr_close(NoteUi *ui, Rect cr) {
     if (hot) {
         if (ui->f.cursor) *ui->f.cursor = OS_CURSOR_HAND;
         draw_rect_fill(c, cr, rgb_hex(dn ? NDIFF_CLOSE_DN_HEX : NDIFF_CLOSE_HEX));
-        note_chrome_set_tooltip(ui, &ui->app->anchors, cr, STR("Close Compare (Esc)"), 1);
+        note_chrome_set_tooltip(ui, &ui->app->anchors, cr, STR("Close Diff Tab (Ctrl+W)"), 1);
     } else {
         draw_rect_fill(c, rect_make(cr.x, cr.y, 1, cr.h), ui->th->bar_border);
     }
@@ -386,8 +385,8 @@ static NoteDiffGeom note_diff_calc_geom(const NoteApp *app, const NoteDiffView *
     g.gut_pad_x = editor_gutter_pad_x(app);
     g.sb_w = ui_sc(z, app->tw.sbar_w, NE_VBAR_MIN_W);
     g.gutter_w = note_diff_gutter_width(app, dv, g.fpx);
-    g.can_l2r = (dv->right.kind == DIFF_SRC_TAB) ? 1 : 0;
-    g.can_r2l = (dv->left.kind == DIFF_SRC_TAB) ? 1 : 0;
+    g.can_l2r = (dv->right.kind == DIFF_SRC_TAB && note_app_find_tab_by_uid(app, dv->right.tab_uid) >= 0) ? 1 : 0;
+    g.can_r2l = (dv->left.kind == DIFF_SRC_TAB && note_app_find_tab_by_uid(app, dv->left.tab_uid) >= 0) ? 1 : 0;
     g.div_w = (g.can_l2r && g.can_r2l) ? ui_sc(z, NDIFF_DIV_DUAL_W_DP, NDIFF_DIV_DUAL_MIN_W)
                                        : ui_sc(z, NDIFF_DIV_W_DP, NDIFF_DIV_MIN_W);
 
@@ -600,9 +599,10 @@ static void note_diff_handle_body_click(NoteUi *ui, NoteDiffView *dv, i32 vi, i3
     f64 dt = ui->now_sec - dv->last_click_t;
     if (dv->last_click_row == vi && dv->last_click_side == side && dt >= 0.0 && dt <= NE_DBLCLK_SEC && line_idx >= 0) {
         const NoteDiffSide *s = (side == 0) ? &dv->left : &dv->right;
-        if (s->kind == DIFF_SRC_TAB && s->tab_idx >= 0 && s->tab_idx < ui->app->tab_count) {
+        if (s->kind == DIFF_SRC_TAB && s->tab_uid != 0 &&
+            note_app_find_tab_by_uid(ui->app, s->tab_uid) >= 0) {
             dv->last_click_row = IDX_NONE;
-            act->jump_tab = s->tab_idx;
+            act->jump_tab_uid = s->tab_uid;
             act->jump_line = line_idx;
             return;
         }
@@ -707,7 +707,7 @@ static void note_diff_draw_body(NoteUi *ui, NoteDiffView *dv, const NoteDiffGeom
     NoteDiffIntraSpan *sp_l = arena_push_raw(&app->frame, NoteDiffIntraSpan, NOTE_DIFF_MAX_INTRA_SPANS);
     NoteDiffIntraSpan *sp_r = arena_push_raw(&app->frame, NoteDiffIntraSpan, NOTE_DIFF_MAX_INTRA_SPANS);
 
-    NoteDiffBodyAct act = { IDX_NONE, IDX_NONE, IDX_NONE, 0, 0 };
+    NoteDiffBodyAct act = { IDX_NONE, IDX_NONE, 0, 0, 0 };
     b32 div_btn_hit = 0;
     i32 vis_max_px = 0;
     i32 start_y = g->body_r.y + g->text_pad_y - (i32)dv->scroll_px_off;
@@ -865,8 +865,8 @@ static void note_diff_draw_body(NoteUi *ui, NoteDiffView *dv, const NoteDiffGeom
     }
 
     if (out_max_px) *out_max_px = vis_max_px;
-    if (act.jump_tab >= 0) {
-        note_diff_jump_to_tab_line(app, act.jump_tab, act.jump_line);
+    if (act.jump_tab_uid != 0) {
+        note_diff_jump_to_tab_line(app, act.jump_tab_uid, act.jump_line);
         *ui->f.needs_redraw = 1;
     } else if (act.toggle_fold >= 0) {
         note_diff_toggle_fold(dv, act.toggle_fold);
@@ -891,7 +891,7 @@ static void note_diff_draw_viewport(NoteUi *ui, Rect er) {
     NoteDiffPalette pal = note_diff_palette(ui->th);
     NoteDiffGeom g = note_diff_calc_geom(app, dv, er);
     note_diff_draw_header(ui, dv, &pal, g.hdr_r);
-    if (!note_diff_is_active(app)) return;
+    if (note_diff_get(app) != dv || !dv->active) return;
     g = note_diff_calc_geom(app, dv, er);
     dv->last_vis_rows = g.vis_rows;
     dv->scroll_row = i32_clamp(0, dv->scroll_row, g.max_scroll_row);
@@ -933,7 +933,7 @@ static void note_diff_draw_viewport(NoteUi *ui, Rect er) {
     } else {
         note_diff_draw_body(ui, dv, &g, &pal, hot, &vis_max_px);
     }
-    if (note_diff_is_active(app)) {
+    if (note_diff_get(app) == dv && dv->active) {
         dv->max_vis_line_px = dv->dragging_hbar ? i32_max(dv->max_vis_line_px, vis_max_px) : vis_max_px;
         b32 next_hbar = (er.h - g.hdr_r.h > g.sb_w * 2 && (dv->scroll_x > 0 || dv->max_vis_line_px > g.pane_text_w)) ? 1 : 0;
         if (next_hbar != g.show_hbar) *ui->f.needs_redraw = 1;

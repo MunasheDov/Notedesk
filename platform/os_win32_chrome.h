@@ -196,6 +196,7 @@ void os_window_set_resize_cb(void (*cb)(void *ctx), void *ctx) {
 }
 
 static void win32_fb_fill_and_preserve(u32 *dst, i32 w, i32 h, const u32 *old_px, i32 old_w, i32 old_h) {
+    if (!old_px && g_start_hidden && !g_win.shown) return;
     u32 fill = g_win.bg_fill_xrgb ? g_win.bg_fill_xrgb : WIN32_BG_FILL_DEFAULT;
     usize total = (usize)w * (usize)h;
     for (usize i = 0; i < total; ++i) {
@@ -349,14 +350,85 @@ void os_window_set_caption_rect(i32 x, i32 y, i32 w, i32 h) {
     g_win.cap_h = i32_max(0, h);
 }
 
+void os_window_set_start_hidden(b32 hidden) {
+    g_start_hidden = hidden ? 1 : 0;
+}
+
+static void win32_prepare_show_placement(i32 init_w, i32 init_h, i32 frame_w, i32 frame_h,
+                                         i32 *out_dib_w, i32 *out_dib_h) {
+    STARTUPINFOW si = {0};
+    si.cb = sizeof(si);
+    GetStartupInfoW(&si);
+    int nshow = (si.dwFlags & STARTF_USESHOWWINDOW) ? (int)si.wShowWindow : SW_SHOWDEFAULT;
+    b32 want_max = (g_has_init_placement && g_init_placement.maximized) ? 1 : 0;
+    if (g_has_init_placement && g_init_placement.has_pos) {
+        WINDOWPLACEMENT wp = {0};
+        wp.length = sizeof(wp);
+        wp.rcNormalPosition.left   = (LONG)g_init_placement.x;
+        wp.rcNormalPosition.top    = (LONG)g_init_placement.y;
+        wp.rcNormalPosition.right  = (LONG)(g_init_placement.x + init_w + frame_w);
+        wp.rcNormalPosition.bottom = (LONG)(g_init_placement.y + init_h + frame_h);
+        if (nshow == SW_SHOWMINIMIZED || nshow == SW_SHOWMINNOACTIVE) {
+            wp.flags = want_max ? WPF_RESTORETOMAXIMIZED : 0;
+            wp.showCmd = (UINT)nshow;
+        } else {
+            wp.showCmd = want_max ? SW_SHOWMAXIMIZED : SW_SHOWNORMAL;
+        }
+        g_win.pending_wp = wp;
+        g_win.has_pending_wp = 1;
+    } else {
+        g_win.pending_show_cmd = want_max ? SW_SHOWMAXIMIZED : (nshow ? nshow : SW_SHOWDEFAULT);
+        g_win.has_pending_wp = 0;
+    }
+    i32 dw = init_w;
+    i32 dh = init_h;
+    if (want_max) {
+        HMONITOR mon = 0;
+        if (g_has_init_placement && g_init_placement.has_pos) {
+            POINT pt = { (LONG)(g_init_placement.x + WIN32_CORNER_RESIZE_W),
+                         (LONG)(g_init_placement.y + WIN32_CORNER_RESIZE_W) };
+            mon = MonitorFromPoint(pt, MONITOR_DEFAULTTOPRIMARY);
+        } else {
+            mon = MonitorFromWindow(g_win.hwnd, MONITOR_DEFAULTTOPRIMARY);
+        }
+        MONITORINFO mi = {0};
+        mi.cbSize = sizeof(mi);
+        if (mon && GetMonitorInfoW(mon, &mi)) {
+            i32 rw = (i32)(mi.rcWork.right - mi.rcWork.left);
+            i32 rh = (i32)(mi.rcWork.bottom - mi.rcWork.top);
+            if (rw >= WIN32_FB_MIN_DIM && rh >= WIN32_FB_MIN_DIM) {
+                dw = rw;
+                dh = rh;
+            }
+        }
+    }
+    if (out_dib_w) *out_dib_w = dw;
+    if (out_dib_h) *out_dib_h = dh;
+}
+
+void os_window_show(void) {
+    if (!g_win.hwnd || g_win.shown) return;
+    g_win.shown = 1;
+    g_win.fb_dirty_full = 0;
+    if (g_win.has_pending_wp) {
+        SetWindowPlacement(g_win.hwnd, &g_win.pending_wp);
+    } else {
+        ShowWindow(g_win.hwnd, g_win.pending_show_cmd ? g_win.pending_show_cmd : SW_SHOWDEFAULT);
+    }
+    UpdateWindow(g_win.hwnd);
+    GdiFlush();
+}
+
 void os_window_minimize(void) {
     if (!g_win.hwnd) return;
     if (GetCapture() == g_win.hwnd) ReleaseCapture();
+    mem_zero(g_win.btn_down, sizeof(g_win.btn_down));
     PostMessageW(g_win.hwnd, WM_SYSCOMMAND, SC_MINIMIZE, 0);
 }
 
 void os_window_toggle_maximize(void) {
     if (!g_win.hwnd) return;
+    mem_zero(g_win.btn_down, sizeof(g_win.btn_down));
     if (g_win.fullscreen) {
         os_window_toggle_fullscreen();
         return;
@@ -431,6 +503,7 @@ void os_window_present_rects(const OS_Rect *rects, isize count) {
             }
         }
     }
+    GdiFlush();
     ReleaseDC(g_win.hwnd, hdc);
 }
 

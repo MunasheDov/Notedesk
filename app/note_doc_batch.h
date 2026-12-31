@@ -201,8 +201,7 @@ b32 doc_save_file(NoteDoc *d, const char *path, char *err, isize err_cap) {
     d->edit_gen = saved_gen;
     cstr_copy_cstr(d->orig_path, PATH_CAP, path);
     if (eol_changed && d->undo) note_undo_clear(d->undo);
-    d->dirty = 0;
-    d->saved_gen = d->edit_gen;
+    doc_mark_clean(d);
     scratch_end(scratch);
     return 1;
 }

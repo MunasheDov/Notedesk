@@ -27,6 +27,8 @@ enum {
     NOTE_AGENT_ARG_FOUR       = 4,
     NOTE_AGENT_ARG_FIVE       = 5,
     NOTE_AGENT_UNHANDLED      = -1,
+    NOTE_AGENT_MS_PER_SEC     = 1000,
+    NOTE_AGENT_TYPING_MS      = 1500,
 };
 
 typedef struct AgentPatchBuf AgentPatchBuf;
@@ -49,6 +51,16 @@ typedef struct {
     u32         val;
 } AgentEnumMap;
 
+static i64 agent_idle_ms(const NoteApp *app, f64 now) {
+    f64 base = (app->last_user_input_sec > 0.0) ? app->last_user_input_sec : app->app_start_sec;
+    if (base <= 0.0 || now <= base) return 0;
+    return (i64)((now - base) * (f64)NOTE_AGENT_MS_PER_SEC);
+}
+static i64 agent_edit_idle_ms(const NoteApp *app, f64 now) {
+    if (app->last_user_edit_sec <= 0.0) return IDX_NONE;
+    if (now <= app->last_user_edit_sec) return 0;
+    return (i64)((now - app->last_user_edit_sec) * (f64)NOTE_AGENT_MS_PER_SEC);
+}
 static b32 agent_is(Str s, const char *lit) { return str_eq_nocase(s, str_from_cstr(lit)); }
 static i32 agent_err(StrBuf *out, const char *cmd, const char *msg) {
     sb_fmt(out, "ERR %s %s\n", cmd, msg);
@@ -169,7 +181,7 @@ static b32 agent_next_cmd_slice(Str stream, isize *io_pos, Str *out_cmd, b32 *ou
                 pos += 2;
                 continue;
             }
-            if (at_tok && ch == '\'') {
+            if ((at_tok || (pos > start && stream.data[pos - 1] == '=')) && ch == '\'') {
                 qmode = OS_IPC_Q_SINGLE;
                 at_tok = 0;
                 pos++;
@@ -283,8 +295,43 @@ static b32 agent_tokenize_cmd(Arena *a, Str cmd, Str *out_args, i32 max_args, i3
             }
         } else {
             isize start = pos;
-            while (pos < cmd.len && !ascii_is_space(cmd.data[pos])) pos++;
-            out_args[argc++] = str_make(cmd.data + start, pos - start);
+            while (pos < cmd.len && !ascii_is_space(cmd.data[pos]) &&
+                   !(cmd.data[pos] == '=' && pos + 1 < cmd.len &&
+                     (cmd.data[pos + 1] == '"' || cmd.data[pos + 1] == '\''))) {
+                pos++;
+            }
+            if (pos < cmd.len && cmd.data[pos] == '=' && pos + 1 < cmd.len &&
+                (cmd.data[pos + 1] == '"' || cmd.data[pos + 1] == '\'')) {
+                u8 q = cmd.data[pos + 1];
+                isize klen = (pos - start) + 1;
+                pos += 2;
+                u8 *dst = arena_push_raw(a, u8, klen + (cmd.len - pos) + 1);
+                mem_copy(dst, cmd.data + start, (usize)klen);
+                isize dlen = klen;
+                b32 closed = 0;
+                while (pos < cmd.len) {
+                    u8 ch = cmd.data[pos++];
+                    if (ch == q) {
+                        if (q == '\'' && pos < cmd.len && cmd.data[pos] == '\'') {
+                            dst[dlen++] = '\'';
+                            pos++;
+                            continue;
+                        }
+                        closed = 1;
+                        break;
+                    }
+                    if (q == '"' && ch == '\\' && pos < cmd.len) {
+                        u8 e = cmd.data[pos++];
+                        ch = (e == 'n') ? '\n' : (e == 'r') ? '\r' : (e == 't') ? '\t' : e;
+                    }
+                    dst[dlen++] = ch;
+                }
+                if (!closed) return 0;
+                dst[dlen] = 0;
+                out_args[argc++] = str_make(dst, dlen);
+            } else {
+                out_args[argc++] = str_make(cmd.data + start, pos - start);
+            }
         }
     }
     *out_argc = argc;
@@ -510,11 +557,11 @@ static i32 agent_cmd_read(AgentCtx *c, NoteTab *tab) {
                (i32)lang.len, lang.cdata, (tab && tab->md_wysiwyg) ? 1 : 0, note_app_theme(app)->id);
         agent_sb_qkv(c->out, "\neditor_font=", app->editor_font);
         agent_sb_qkv(c->out, "\ncode_font=", app->code_font);
-        sb_fmt(c->out, "\nfont_size=%d\nword_wrap=%d\nline_numbers=%d\nwhitespace=%d\nwide_margin=%.*s\nrestore_session=%d\nagent_ipc=%d\ndistraction_free=%d",
+        sb_fmt(c->out, "\nfont_size=%d\nword_wrap=%d\nline_numbers=%d\nwhitespace=%d\nwide_margin=%.*s\nrestore_session=%d\nagent_ipc=%d\ndistraction_free=%d\nidle_ms=%lld",
                app->editor_font_size, app->word_wrap ? 1 : 0, app->show_line_numbers ? 1 : 0,
                app->show_whitespace ? 1 : 0, (i32)margin.len, margin.cdata,
                app->restore_session ? 1 : 0, app->agent_ipc_enabled ? 1 : 0,
-               app->distraction_free ? 1 : 0);
+               app->distraction_free ? 1 : 0, (i64)agent_idle_ms(app, c->now));
         agent_sb_qkv(c->out, "\nstatus=", app->status_msg);
         sb_cstr(c->out, "\nOK GET_STATE\n");
         return 1;

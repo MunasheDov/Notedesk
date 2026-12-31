@@ -697,7 +697,7 @@ static void draw_editor_viewport(NoteUi *ui, NoteTab *tab, Rect er) {
         tab->selecting_dragged = 0;
         tab->drag_text_state = DRAG_TEXT_IDLE;
         tab->drag_img_pending = 0;
-        if (!tab->doc.has_sel && row_count > 0) {
+        if (!in_right_m && !tab->doc.has_sel && row_count > 0) {
             i64 r_off = editor_hit_doc_offset(rows, row_lines, row_count, inp->mouse_x,
                                               inp->mouse_y, &hit_ctx, 0);
             doc_move_cursor(&tab->doc, r_off, 0);
@@ -836,7 +836,7 @@ static void draw_editor_viewport(NoteUi *ui, NoteTab *tab, Rect er) {
                                  ? arena_push_raw(&app->frame, OvlMarginItem, (usize)app->overlay_count)
                                  : 0;
     i32 m_count = 0;
-    OvlHoverTip ovl_tip = {0};
+    OvlHoverTip ovl_tip = { .ov_idx = IDX_NONE, .rclick_ov = IDX_NONE };
 
     PROF_BEGIN("note_editor_draw_rows");
     for (i32 ri = 0; ri < row_count; ++ri) {
@@ -969,6 +969,10 @@ static void draw_editor_viewport(NoteUi *ui, NoteTab *tab, Rect er) {
     }
     PROF_END();
 
+    if (ovl_tip.rclick_ov >= 0) {
+        note_app_open_overlay_menu(app, ovl_tip.rclick_ov, inp->mouse_x, inp->mouse_y);
+        *ui->f.needs_redraw = 1;
+    }
     if (tufte_mode && m_count > 0) ovl_draw_tufte_margin(ui, right_m, m_items, m_count, fpx, dpi, hot, &ovl_tip);
     if (ovl_tip.active) ovl_draw_hover_card(ui, er, &ovl_tip, fpx, dpi);
     note_fast_paint_capture(app, tab, inp, c, text_r, base_x, wrap_w, lh, fpx, text_dy,

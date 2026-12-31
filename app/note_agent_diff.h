@@ -9,13 +9,15 @@
 
 #include "app/note_diff.h"
 
-static void agent_diff_emit_summary(StrBuf *out, const char *tag, const NoteDiffView *dv) {
-    sb_fmt(out, "OK %s hunks=%d added=%d removed=%d modified=%d\n",
+static void agent_diff_emit_summary(StrBuf *out, const char *tag, const NoteApp *app,
+                                    const NoteDiffView *dv) {
+    sb_fmt(out, "OK %s hunks=%d added=%d removed=%d modified=%d tab=%d\n",
            tag,
            dv ? dv->hunk_count : 0,
            dv ? dv->stat_added : 0,
            dv ? dv->stat_removed : 0,
-           dv ? dv->stat_modified : 0);
+           dv ? dv->stat_modified : 0,
+           (app && dv) ? app->active_tab : IDX_NONE);
 }
 
 static i32 agent_cmd_diff_mode(AgentCtx *c, NoteTab *tab) {
@@ -28,11 +30,14 @@ static i32 agent_cmd_diff_mode(AgentCtx *c, NoteTab *tab) {
             a < 0 || b < 0 || a >= (i64)c->app->tab_count || b >= (i64)c->app->tab_count) {
             return agent_err(c->out, "DIFF_TABS", "invalid tab indices");
         }
+        if (c->app->tabs[a].is_diff || c->app->tabs[b].is_diff) {
+            return agent_err(c->out, "DIFF_TABS", "cannot compare diff tabs");
+        }
         if (!note_diff_open_tabs(c->app, (i32)a, (i32)b)) {
             return agent_err(c->out, "DIFF_TABS", "failed to open diff");
         }
         c->app->fast_paint.valid = 0;
-        agent_diff_emit_summary(c->out, "DIFF_TABS", note_diff_get(c->app));
+        agent_diff_emit_summary(c->out, "DIFF_TABS", c->app, note_diff_get(c->app));
         return 1;
     }
     if (agent_is(cmd, "DIFF_OPEN")) {
@@ -45,7 +50,7 @@ static i32 agent_cmd_diff_mode(AgentCtx *c, NoteTab *tab) {
             return agent_err(c->out, "DIFF_OPEN", "failed to open files");
         }
         c->app->fast_paint.valid = 0;
-        agent_diff_emit_summary(c->out, "DIFF_OPEN", note_diff_get(c->app));
+        agent_diff_emit_summary(c->out, "DIFF_OPEN", c->app, note_diff_get(c->app));
         return 1;
     }
     if (agent_is(cmd, "DIFF_SAVED")) {
@@ -54,7 +59,7 @@ static i32 agent_cmd_diff_mode(AgentCtx *c, NoteTab *tab) {
             return agent_err(c->out, "DIFF_SAVED", "failed to compare with saved file");
         }
         c->app->fast_paint.valid = 0;
-        agent_diff_emit_summary(c->out, "DIFF_SAVED", note_diff_get(c->app));
+        agent_diff_emit_summary(c->out, "DIFF_SAVED", c->app, note_diff_get(c->app));
         return 1;
     }
     if (agent_is(cmd, "DIFF_CLIPBOARD")) {
@@ -63,13 +68,14 @@ static i32 agent_cmd_diff_mode(AgentCtx *c, NoteTab *tab) {
             return agent_err(c->out, "DIFF_CLIPBOARD", "failed to compare with clipboard");
         }
         c->app->fast_paint.valid = 0;
-        agent_diff_emit_summary(c->out, "DIFF_CLIPBOARD", note_diff_get(c->app));
+        agent_diff_emit_summary(c->out, "DIFF_CLIPBOARD", c->app, note_diff_get(c->app));
         return 1;
     }
     if (agent_is(cmd, "DIFF_CLOSE")) {
+        i32 closed_tab = note_diff_is_active(c->app) ? c->app->active_tab : IDX_NONE;
         note_diff_close(c->app);
         c->app->fast_paint.valid = 0;
-        sb_cstr(c->out, "OK DIFF_CLOSE\n");
+        sb_fmt(c->out, "OK DIFF_CLOSE tab=%d\n", closed_tab);
         return 1;
     }
     if (agent_is(cmd, "DIFF_NEXT") || agent_is(cmd, "DIFF_PREV")) {
@@ -81,8 +87,9 @@ static i32 agent_cmd_diff_mode(AgentCtx *c, NoteTab *tab) {
         (void)note_diff_step_hunk(c->app, is_next ? 1 : -1);
         const NoteDiffView *dv = note_diff_get(c->app);
         c->app->fast_paint.valid = 0;
-        sb_fmt(c->out, "OK %s hunk=%d count=%d\n", tag,
-               dv ? dv->cur_hunk : IDX_NONE, dv ? dv->hunk_count : 0);
+        sb_fmt(c->out, "OK %s hunk=%d count=%d tab=%d\n", tag,
+               dv ? dv->cur_hunk : IDX_NONE, dv ? dv->hunk_count : 0,
+               dv ? c->app->active_tab : IDX_NONE);
         return 1;
     }
     if (agent_is(cmd, "DIFF_SET")) {
@@ -103,11 +110,12 @@ static i32 agent_cmd_diff_mode(AgentCtx *c, NoteTab *tab) {
         note_diff_set_opts(c->app, unified, ignore_ws, changes_only);
         const NoteDiffView *dv = note_diff_get(c->app);
         c->app->fast_paint.valid = 0;
-        sb_fmt(c->out, "OK DIFF_SET unified=%d ignore_ws=%d changes_only=%d hunks=%d\n",
+        sb_fmt(c->out, "OK DIFF_SET unified=%d ignore_ws=%d changes_only=%d hunks=%d tab=%d\n",
                (dv && dv->unified) ? 1 : 0,
                (dv && dv->ignore_ws) ? 1 : 0,
                (dv && dv->changes_only) ? 1 : 0,
-               dv ? dv->hunk_count : 0);
+               dv ? dv->hunk_count : 0,
+               dv ? c->app->active_tab : IDX_NONE);
         return 1;
     }
     if (agent_is(cmd, "DIFF_APPLY")) {
@@ -134,17 +142,19 @@ static i32 agent_cmd_diff_mode(AgentCtx *c, NoteTab *tab) {
         }
         const NoteDiffView *dv = note_diff_get(c->app);
         c->app->fast_paint.valid = 0;
-        sb_fmt(c->out, "OK DIFF_APPLY hunk=%d dir=%s hunks=%d\n",
-               (i32)hunk_idx, dir_s, dv ? dv->hunk_count : 0);
+        sb_fmt(c->out, "OK DIFF_APPLY hunk=%d dir=%s hunks=%d tab=%d\n",
+               (i32)hunk_idx, dir_s, dv ? dv->hunk_count : 0,
+               dv ? c->app->active_tab : IDX_NONE);
         return 1;
     }
     if (agent_is(cmd, "GET_DIFF_VIEW")) {
         const NoteDiffView *dv = note_diff_get(c->app);
         b32 active = (dv && dv->active) ? 1 : 0;
         sb_fmt(c->out,
-               "active=%d\nunified=%d\nignore_ws=%d\nchanges_only=%d\n"
+               "active=%d\ntab=%d\nunified=%d\nignore_ws=%d\nchanges_only=%d\n"
                "hunks=%d\ncur_hunk=%d\nadded=%d\nremoved=%d\nmodified=%d",
                active,
+               active ? c->app->active_tab : IDX_NONE,
                (dv && dv->unified) ? 1 : 0,
                (dv && dv->ignore_ws) ? 1 : 0,
                (dv && dv->changes_only) ? 1 : 0,

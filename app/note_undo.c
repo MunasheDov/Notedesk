@@ -70,6 +70,7 @@ struct NoteUndoLog {
     i32            count;
     i32            cap;
     i32            cursor;
+    i32            saved_cursor;
     u8            *blob;
     i64            blob_len;
     i64            blob_cap;
@@ -148,7 +149,6 @@ static u32 undo_alloc_group_id(NoteUndoLog *u) {
     if (u->next_group_id == 0u) u->next_group_id = 1u;
     return id;
 }
-
 static b32 undo_ensure_entries(NoteUndoLog *u, i32 need) {
     if (need <= u->cap) return 1;
     i32 ncap = u->cap > 0 ? u->cap : UNDO_INIT_ENTRY_CAP;
@@ -159,7 +159,6 @@ static b32 undo_ensure_entries(NoteUndoLog *u, i32 need) {
     u->cap = ncap;
     return 1;
 }
-
 static b32 undo_ensure_blob(NoteUndoLog *u, i64 need) {
     if (need <= u->blob_cap) return 1;
     i64 ncap = u->blob_cap > 0 ? u->blob_cap : (i64)UNDO_INIT_BLOB_CAP;
@@ -170,7 +169,6 @@ static b32 undo_ensure_blob(NoteUndoLog *u, i64 need) {
     u->blob_cap = ncap;
     return 1;
 }
-
 static i64 undo_append_span(NoteUndoLog *u, const u8 *bytes, i64 len) {
     if (len <= 0) return 0;
     i64 off = u->blob_len;
@@ -178,7 +176,6 @@ static i64 undo_append_span(NoteUndoLog *u, const u8 *bytes, i64 len) {
     u->blob_len += len;
     return off;
 }
-
 static void undo_copy_span(u8 *dst, i64 *pos, const u8 *src, i64 *io_off, i64 len) {
     if (len <= 0) {
         *io_off = 0;
@@ -236,6 +233,7 @@ static void undo_compact(NoteUndoLog *u) {
     if (remain <= 0) {
         u->count = 0;
         u->cursor = 0;
+        u->saved_cursor = IDX_NONE;
         u->blob_len = 0;
         return;
     }
@@ -244,6 +242,7 @@ static void undo_compact(NoteUndoLog *u) {
     u8 *new_blob = (u8 *)os_mem_alloc((usize)new_cap);
     if (!new_blob) {
         note_undo_clear(u);
+        u->saved_cursor = IDX_NONE;
         os_mem_free(u->blob);
         u->blob = 0;
         u->blob_cap = 0;
@@ -265,6 +264,7 @@ static void undo_compact(NoteUndoLog *u) {
         mem_move(u->entries, u->entries + drop, (usize)remain * sizeof(NoteUndoEntry));
         u->count = remain;
         u->cursor = i32_max(0, u->cursor - drop);
+        if (u->saved_cursor >= 0) u->saved_cursor = (u->saved_cursor >= drop) ? (u->saved_cursor - drop) : IDX_NONE;
     }
 }
 
@@ -303,8 +303,8 @@ static b32 undo_try_coalesce(NoteUndoLog *u, NoteUndoKind kind, i64 offset,
                              const u8 *ins_bytes, i64 ins_len,
                              i64 cur_after, i64 anc_after, b32 has_sel_after,
                              f64 now_sec, f64 coalesce_window_sec) {
-    if (u->group_depth != 0 || u->break_coalesce || u->cursor <= 0 || kind == UNDO_OP_OTHER) return 0;
-    if (coalesce_window_sec <= 0.0) return 0;
+    if (u->group_depth != 0 || u->break_coalesce || u->cursor <= 0 ||
+        u->saved_cursor == u->cursor || kind == UNDO_OP_OTHER || coalesce_window_sec <= 0.0) return 0;
 
     NoteUndoEntry *prev = &u->entries[u->cursor - 1];
     f64 dt = now_sec - prev->time_sec;
@@ -334,8 +334,8 @@ static b32 undo_try_coalesce(NoteUndoLog *u, NoteUndoKind kind, i64 offset,
 static void undo_mark_dirty(NoteDoc *d, f64 now_sec) {
     d->undo_dirty = 1;
     if (d->undo_dirty_since == 0.0) d->undo_dirty_since = now_sec;
+    doc_refresh_dirty(d);
 }
-
 static i32 undo_count_groups(const NoteUndoLog *u, i32 lo, i32 hi) {
     i32 groups = 0;
     u32 last_gid = 0u;
@@ -347,33 +347,31 @@ static i32 undo_count_groups(const NoteUndoLog *u, i32 lo, i32 hi) {
     }
     return groups;
 }
-
 /* ---- Public Lifecycle & Recording API ---- */
-
 NoteUndoLog *note_undo_create(void) {
     NoteUndoLog *u = (NoteUndoLog *)os_mem_calloc(1, sizeof(NoteUndoLog));
     if (u) note_undo_clear(u);
     return u;
 }
-
 void note_undo_destroy(NoteUndoLog *u) {
     if (!u) return;
     os_mem_free(u->entries);
     os_mem_free(u->blob);
     os_mem_free(u);
 }
-
 void note_undo_clear(NoteUndoLog *u) {
     if (!u) return;
     u->count = 0;
     u->cursor = 0;
+    u->saved_cursor = 0;
     u->blob_len = 0;
     u->group_depth = 0;
     u->active_group_id = 0u;
     u->break_coalesce = 1;
     u->next_group_id = 1u;
 }
-
+void note_undo_mark_saved(NoteUndoLog *u) { if (u) u->saved_cursor = u->cursor; }
+b32 note_undo_is_at_saved(const NoteUndoLog *u) { return (u && u->saved_cursor >= 0 && u->cursor == u->saved_cursor) ? 1 : 0; }
 void note_undo_begin_group(NoteDoc *d) {
     if (!d || !d->undo) return;
     NoteUndoLog *u = d->undo;
@@ -383,7 +381,6 @@ void note_undo_begin_group(NoteDoc *d) {
     }
     u->group_depth++;
 }
-
 void note_undo_end_group(NoteDoc *d) {
     if (!d || !d->undo || d->undo->group_depth <= 0) return;
     NoteUndoLog *u = d->undo;
@@ -393,12 +390,11 @@ void note_undo_end_group(NoteDoc *d) {
         u->break_coalesce = 1;
     }
 }
-
 void note_undo_break_coalesce(NoteDoc *d) { if (d && d->undo) d->undo->break_coalesce = 1; }
-
 static b32 undo_prepare_slot(NoteUndoLog *u, i64 need_bytes) {
     if (u->count > u->cursor) {
         u->count = u->cursor;
+        if (u->saved_cursor > u->cursor) u->saved_cursor = IDX_NONE;
         undo_reclaim_blob_tail(u);
     }
     if (u->count >= UNDO_MAX_ENTRIES || u->blob_len > (i64)UNDO_MAX_BLOB_BYTES - need_bytes) undo_compact(u);
@@ -432,11 +428,13 @@ void note_undo_record(NoteDoc *d, NoteUndoKind kind, i64 offset,
     if (del_len > (i64)UNDO_MAX_BLOB_BYTES || ins_len > (i64)UNDO_MAX_BLOB_BYTES ||
         del_len + ins_len > (i64)UNDO_MAX_BLOB_BYTES) {
         note_undo_clear(u);
+        u->saved_cursor = IDX_NONE;
         undo_mark_dirty(d, now_sec);
         return;
     }
     if (u->count > u->cursor) {
         u->count = u->cursor;
+        if (u->saved_cursor > u->cursor) u->saved_cursor = IDX_NONE;
         undo_reclaim_blob_tail(u);
     }
     if (undo_try_coalesce(u, kind, offset, del_bytes, del_len, ins_bytes, ins_len,
@@ -447,6 +445,7 @@ void note_undo_record(NoteDoc *d, NoteUndoKind kind, i64 offset,
     }
     if (!undo_prepare_slot(u, del_len + ins_len)) {
         note_undo_clear(u);
+        u->saved_cursor = IDX_NONE;
         undo_mark_dirty(d, now_sec);
         return;
     }
@@ -478,6 +477,7 @@ void note_undo_commit_staged(NoteDoc *d, NoteUndoKind kind, i64 offset,
     if (staged_del_off != u->blob_len ||
         staged_del_off > u->blob_cap - (del_len + ins_len) || u->count >= u->cap) {
         note_undo_clear(u);
+        u->saved_cursor = IDX_NONE;
         undo_mark_dirty(d, now_sec);
         return;
     }
@@ -751,19 +751,16 @@ void note_undo_make_cache_path(const char *cache_dir, const char *file_path, u64
 static b32 undo_meta_basic_valid(i32 count, i32 cursor, i64 blob_len) {
     return count >= 0 && count <= UNDO_MAX_ENTRIES && cursor >= 0 && cursor <= count && blob_len >= 0 && blob_len <= (i64)UNDO_MAX_BLOB_BYTES;
 }
-
 static b32 undo_alloc_loaded(i32 count, i64 blob_len, NoteUndoEntry **out_e, u8 **out_b) {
     if (count > 0 && !(*out_e = (NoteUndoEntry *)os_mem_alloc((usize)count * sizeof(NoteUndoEntry)))) return 0;
     if (blob_len > 0 && !(*out_b = (u8 *)os_mem_alloc((usize)blob_len))) return 0;
     return 1;
 }
-
 void note_undo_free_snapshot(NoteUndoSnapshot *snap) {
     if (!snap) return;
     os_mem_free(snap->raw_buf);
     mem_zero(snap, sizeof(*snap));
 }
-
 b32 note_undo_pack_snapshot(const NoteDoc *d, NoteUndoSnapshot *out) {
     if (!out) return 0;
     mem_zero(out, sizeof(*out));
@@ -928,6 +925,7 @@ b32 note_undo_load_disk(NoteDoc *d, const char *cache_path) {
     u->count = count;
     u->cap = count;
     u->cursor = cursor;
+    u->saved_cursor = d->dirty ? IDX_NONE : cursor;
     u->blob = new_blob;
     u->blob_len = blob_len;
     u->blob_cap = blob_len;

@@ -302,6 +302,7 @@ typedef struct {
     i32        cap_x, cap_y, cap_w, cap_h;
     b32        mouse_in_window;
     b32        tracking_leave;
+    b32        btn_down[OS_MBTN_COUNT];
     OS_Cursor  cur_cursor;
     HCURSOR    cursors[WIN32_CURSOR_COUNT];
     HICON      hicon;
@@ -319,14 +320,16 @@ typedef struct {
     u32             bg_fill_xrgb;
     void          (*resize_cb)(void *ctx);
     void           *resize_ctx;
-    b32             in_size_move;
-    b32             in_resize_cb;
+    b32             in_size_move, in_resize_cb, shown, has_pending_wp;
+    WINDOWPLACEMENT pending_wp;
+    int             pending_show_cmd;
 } WinWindowState;
 
 static WinWindowState     g_win = {0};
 static OS_WindowPlacement g_init_placement = {0};
 static b32                g_has_init_placement = 0;
 static b32                g_want_custom_chrome = 0;
+static b32                g_start_hidden = 0;
 
 f32 os_detect_dpi_scale(void) {
     UINT dpi = 0;
@@ -532,6 +535,7 @@ static LRESULT CALLBACK win32_wndproc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
             win32_do_toggle_fullscreen();
             return 0;
         case WM_CAPTURECHANGED:
+            mem_zero(g_win.btn_down, sizeof(g_win.btn_down));
             if (inp) mem_zero(inp->btn_down, sizeof(inp->btn_down));
             return 0;
         case WM_CLOSE:
@@ -563,12 +567,16 @@ static LRESULT CALLBACK win32_wndproc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
                 return 0;
             }
             g_win.minimized = 0;
-            g_win.exposed = 1;
             i32 nw = (i32)(short)LOWORD(lp);
             i32 nh = (i32)(short)HIWORD(lp);
             if (nw > 0 && nh > 0) {
+                b32 changed = (!g_win.dib || g_win.fb_w != nw || g_win.fb_h != nh) ? 1 : 0;
                 win32_fb_ensure(nw, nh);
-                win32_invoke_resize_cb();
+                if (g_win.shown && changed) win32_invoke_resize_cb();
+            }
+            if (g_win.shown) {
+                g_win.fb_dirty_full = 1;
+                g_win.exposed = 1;
             }
             return 0;
         }
@@ -594,6 +602,8 @@ static LRESULT CALLBACK win32_wndproc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
             return 0;
         case WM_KILLFOCUS:
             g_win.focused = 0;
+            mem_zero(g_win.btn_down, sizeof(g_win.btn_down));
+            if (inp) mem_zero(inp->btn_down, sizeof(inp->btn_down));
             return 0;
         case WM_MOUSEMOVE:
             if (!g_win.tracking_leave) {
@@ -624,6 +634,7 @@ static LRESULT CALLBACK win32_wndproc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
             else if (msg == WM_RBUTTONDOWN) btn = OS_MBTN_RIGHT;
             else if (msg == WM_XBUTTONDOWN) btn = (HIWORD(wp) == XBUTTON1) ? OS_MBTN_BACK : OS_MBTN_FWD;
             SetCapture(hwnd);
+            g_win.btn_down[btn] = 1;
             if (inp) {
                 inp->mouse_x = (i32)(short)LOWORD(lp);
                 inp->mouse_y = (i32)(short)HIWORD(lp);
@@ -642,6 +653,7 @@ static LRESULT CALLBACK win32_wndproc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
             else if (msg == WM_RBUTTONUP) btn = OS_MBTN_RIGHT;
             else if (msg == WM_XBUTTONUP) btn = (HIWORD(wp) == XBUTTON1) ? OS_MBTN_BACK : OS_MBTN_FWD;
             if (GetCapture() == hwnd) ReleaseCapture();
+            g_win.btn_down[btn] = 0;
             if (inp) {
                 inp->mouse_x = (i32)(short)LOWORD(lp);
                 inp->mouse_y = (i32)(short)HIWORD(lp);
@@ -842,38 +854,22 @@ b32 os_window_init(i32 w, i32 h, const char *title) {
     if (!g_win.hwnd) return 0;
     win32_init_window_hooks(g_win.hwnd);
 
-    STARTUPINFOW si = {0};
-    si.cb = sizeof(si);
-    GetStartupInfoW(&si);
-    int nshow = (si.dwFlags & STARTF_USESHOWWINDOW) ? (int)si.wShowWindow : SW_SHOWDEFAULT;
-    if (g_has_init_placement && g_init_placement.has_pos) {
-        WINDOWPLACEMENT wp = {0};
-        wp.length = sizeof(wp);
-        wp.rcNormalPosition.left   = (LONG)g_init_placement.x;
-        wp.rcNormalPosition.top    = (LONG)g_init_placement.y;
-        wp.rcNormalPosition.right  = (LONG)(g_init_placement.x + init_w + frame_w);
-        wp.rcNormalPosition.bottom = (LONG)(g_init_placement.y + init_h + frame_h);
-        if (nshow == SW_SHOWMINIMIZED || nshow == SW_SHOWMINNOACTIVE) {
-            wp.flags = g_init_placement.maximized ? WPF_RESTORETOMAXIMIZED : 0;
-            wp.showCmd = (UINT)nshow;
-        } else {
-            wp.showCmd = g_init_placement.maximized ? SW_SHOWMAXIMIZED : SW_SHOWNORMAL;
-        }
-        SetWindowPlacement(g_win.hwnd, &wp);
+    i32 dib_w = init_w;
+    i32 dib_h = init_h;
+    win32_prepare_show_placement(init_w, init_h, frame_w, frame_h, &dib_w, &dib_h);
+    g_win.shown = 0;
+    if (g_start_hidden) {
+        win32_fb_ensure(dib_w, dib_h);
     } else {
-        int show_cmd = (g_has_init_placement && g_init_placement.maximized)
-            ? SW_SHOWMAXIMIZED
-            : (nshow ? nshow : SW_SHOWDEFAULT);
-        ShowWindow(g_win.hwnd, show_cmd);
+        os_window_show();
+        RECT cr = {0};
+        GetClientRect(g_win.hwnd, &cr);
+        win32_fb_ensure(cr.right - cr.left, cr.bottom - cr.top);
     }
-    RECT cr = {0};
-    GetClientRect(g_win.hwnd, &cr);
-    win32_fb_ensure(cr.right - cr.left, cr.bottom - cr.top);
-    UpdateWindow(g_win.hwnd);
 
     g_win.running = 1;
     g_win.focused = 1;
-    g_win.mouse_in_window = 1;
+    g_win.mouse_in_window = 0;
     return 1;
 }
 
@@ -921,14 +917,8 @@ void os_window_shutdown(void) {
     os_scratch_release();
 }
 
-b32 os_window_should_close(void) {
-    return !g_win.running;
-}
-
-void os_window_hide(void) {
-    if (g_win.hwnd) ShowWindow(g_win.hwnd, SW_HIDE);
-}
-
+b32 os_window_should_close(void) { return !g_win.running; }
+void os_window_hide(void) { if (g_win.hwnd) ShowWindow(g_win.hwnd, SW_HIDE); }
 void os_window_request_quit(void) {
     g_win.running = 0;
     os_wake_event_loop();
@@ -971,6 +961,11 @@ void os_window_poll(OS_Input *inp) {
     win32_clipboard_apply_pending();
     g_win.cur_inp = 0;
 
+    if (g_win.hwnd && GetFocus() == g_win.hwnd) g_win.focused = 1;
+    if (GetCapture() != g_win.hwnd && (GetAsyncKeyState(VK_LBUTTON) & WIN32_KEY_DOWN_MASK) == 0) {
+        g_win.btn_down[OS_MBTN_LEFT] = 0;
+    }
+    mem_copy(inp->btn_down, g_win.btn_down, sizeof(inp->btn_down));
     b32 iconic = (g_win.hwnd && IsIconic(g_win.hwnd)) ? 1 : g_win.minimized;
     b32 vis = (g_win.hwnd && IsWindowVisible(g_win.hwnd) && !iconic && g_win.fb_w > 0 && g_win.fb_h > 0) ? 1 : 0;
     inp->win_w = g_win.fb_w;

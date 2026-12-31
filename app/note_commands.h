@@ -373,7 +373,7 @@ static const NoteCmdDef kNoteCommands[] = {
     { CMD_DIFF_NEXT_HUNK, "Compare", "Next Diff Change", "F7", OS_KEY_F7, 0, CMD_F_GLOBAL | CMD_F_PALETTE | CMD_F_HELP },
     { CMD_DIFF_PREV_HUNK, "Compare", "Previous Diff Change", "Shift+F7", OS_KEY_F7, OS_MOD_SHIFT, CMD_F_GLOBAL | CMD_F_PALETTE | CMD_F_HELP },
     { CMD_DIFF_TOGGLE_UNIFIED, "Compare", "Toggle Split / Unified Diff", "", OS_KEY_NONE, 0, CMD_F_PALETTE },
-    { CMD_DIFF_CLOSE, "Compare", "Exit Diff Mode", "", OS_KEY_NONE, 0, CMD_F_PALETTE },
+    { CMD_DIFF_CLOSE, "Compare", "Close Diff Tab", "", OS_KEY_NONE, 0, CMD_F_PALETTE },
 };
 
 const NoteCmdDef *note_commands_table(isize *out_count) {
@@ -501,7 +501,7 @@ void note_app_open_palette(NoteApp *app) {
 void note_app_toggle_md_wysiwyg(NoteApp *app) {
     if (!app) return;
     NoteTab *tab = note_app_active_tab(app);
-    if (!tab || !syn_lang_has_wysiwyg(tab->lang)) return;
+    if (!tab || tab->is_diff || !syn_lang_has_wysiwyg(tab->lang)) return;
     if (tab->md_wysiwyg && tab->table && tab->table->editing) {
         tab->table->editing = 0;
         textbox_clear(&tab->table->edit_box);
@@ -557,7 +557,7 @@ static b32 note_cmd_exec_clipboard(NoteApp *app, NoteTab *tab, b32 is_cut, f64 n
 }
 
 static b32 note_cmd_exec_find_step(NoteApp *app, NoteTab *tab, b32 backward) {
-    if (!tab || app->find_box.len <= 0) return 0;
+    if (!tab || tab->is_diff || app->find_box.len <= 0) return 0;
     Str q = textbox_str(&app->find_box);
     i64 sel_lo = tab->doc.cursor;
     i64 sel_hi = tab->doc.cursor;
@@ -578,7 +578,7 @@ static b32 note_cmd_exec_find_step(NoteApp *app, NoteTab *tab, b32 backward) {
 }
 
 static b32 note_cmd_exec_edit(NoteApp *app, NoteTab *tab, NoteCmdId id, f64 now_sec) {
-    if (!tab) return 0;
+    if (!tab || tab->is_diff) return 0;
     if (id == CMD_UNDO) {
         if (!note_doc_undo(&tab->doc)) return 0;
         note_cmd_mark_tab_edited(app, tab, now_sec);
@@ -710,7 +710,7 @@ b32 note_cmd_exec(NoteApp *app, NoteCmdId id, f64 now_sec) {
         return note_cmd_exec_edit(app, tab, id, now_sec);
     }
     if (id >= CMD_TABLE_TOGGLE_HEADER && id <= CMD_TABLE_DELETE_COL) {
-        return note_table_exec_cmd(app, id, now_sec);
+        return (tab && !tab->is_diff) ? note_table_exec_cmd(app, id, now_sec) : 0;
     }
     if (id >= CMD_DIFF_COMPARE && id <= CMD_DIFF_CLOSE) {
         return note_diff_exec_cmd(app, id, now_sec);
@@ -718,33 +718,32 @@ b32 note_cmd_exec(NoteApp *app, NoteCmdId id, f64 now_sec) {
 
     switch (id) {
         case CMD_NEW_SCRATCH:
+            note_app_close_popover(app, 0);
             (void)note_app_new_scratch_tab(app, 1);
             app->focus = FOCUS_EDITOR;
+            app->fast_paint.valid = 0;
             return 1;
         case CMD_OPEN_FILE:
             (void)note_app_open_dialog(app);
             return 1;
         case CMD_SAVE:
-            if (target_tab >= 0 && target_tab < app->tab_count) {
+            if (target_tab >= 0 && target_tab < app->tab_count && !app->tabs[target_tab].is_diff) {
                 (void)note_app_save_tab(app, target_tab, 0);
             }
             return 1;
         case CMD_SAVE_AS:
-            if (target_tab >= 0 && target_tab < app->tab_count) {
+            if (target_tab >= 0 && target_tab < app->tab_count && !app->tabs[target_tab].is_diff) {
                 (void)note_app_save_tab(app, target_tab, 1);
             }
             return 1;
         case CMD_CLOSE_TAB:
-            if (target_tab >= 0 && target_tab < app->tab_count) {
-                note_app_close_tab(app, target_tab, 0);
-            }
+            if (target_tab >= 0 && target_tab < app->tab_count) note_app_close_tab(app, target_tab, 0);
             return 1;
         case CMD_REOPEN_CLOSED_TAB:
             return note_app_reopen_closed_tab(app);
         case CMD_RELOAD_FILE:
-            if (target_tab >= 0 && target_tab < app->tab_count && target_tab != app->active_tab) {
-                app->active_tab = target_tab;
-            }
+            if (target_tab < 0 || target_tab >= app->tab_count || app->tabs[target_tab].is_diff) return 0;
+            if (target_tab != app->active_tab) app->active_tab = target_tab;
             return note_app_reload_active_tab(app);
         case CMD_CLOSE_OTHER_TABS:
             if (target_tab < 0 || target_tab >= app->tab_count) return 0;
@@ -764,6 +763,7 @@ b32 note_cmd_exec(NoteApp *app, NoteCmdId id, f64 now_sec) {
             if (app->tab_count <= 1) return 0;
             app->active_tab = (app->active_tab + (id == CMD_NEXT_TAB ? 1 : -1) + app->tab_count) %
                               app->tab_count;
+            app->fast_paint.valid = 0;
             note_app_sync_window_title(app);
             return 1;
         case CMD_OPEN_RECENT:
@@ -777,9 +777,11 @@ b32 note_cmd_exec(NoteApp *app, NoteCmdId id, f64 now_sec) {
             else note_app_open_palette(app);
             return 1;
         case CMD_FIND:
+            if (!tab || tab->is_diff) return 0;
             note_app_open_find(app, 0);
             return 1;
         case CMD_FIND_REPLACE:
+            if (!tab || tab->is_diff) return 0;
             note_app_open_find(app, 1);
             return 1;
         case CMD_FIND_NEXT:
@@ -787,13 +789,14 @@ b32 note_cmd_exec(NoteApp *app, NoteCmdId id, f64 now_sec) {
         case CMD_FIND_PREV:
             return note_cmd_exec_find_step(app, tab, 1);
         case CMD_GOTO_LINE:
+            if (!tab || tab->is_diff) return 0;
             note_app_open_goto(app);
             return 1;
         case CMD_TOGGLE_MD_WYSIWYG:
             note_app_toggle_md_wysiwyg(app);
             return 1;
         case CMD_TOGGLE_CHECKBOX:
-            if (!tab) return 0;
+            if (!tab || tab->is_diff) return 0;
             if (doc_toggle_markdown_checkbox(&tab->doc, doc_line_from_offset(&tab->doc, tab->doc.cursor),
                                              now_sec)) {
                 note_cmd_mark_tab_edited(app, tab, now_sec);
@@ -893,9 +896,11 @@ b32 note_cmd_exec(NoteApp *app, NoteCmdId id, f64 now_sec) {
             note_app_toggle_popover(app, POP_TOOLS);
             return 1;
         case CMD_OPEN_LANG:
+            if (!tab || tab->is_diff) return 0;
             note_app_toggle_popover(app, POP_LANG);
             return 1;
         case CMD_OPEN_INDENT:
+            if (!tab || tab->is_diff) return 0;
             note_app_toggle_popover(app, POP_INDENT);
             return 1;
         case CMD_OPEN_UPDATER:
@@ -928,9 +933,9 @@ Str note_cmd_badge(const NoteApp *app, NoteCmdId id) {
                              : 0;
     switch (id) {
         case CMD_TOGGLE_MD_WYSIWYG:
-            return (tab && tab->md_wysiwyg) ? STR("ON") : STR("OFF");
+            return (tab && !tab->is_diff && tab->md_wysiwyg) ? STR("ON") : STR("OFF");
         case CMD_TABLE_TOGGLE_HEADER:
-            return (tab && (!tab->table || tab->table->has_header)) ? STR("ON") : STR("OFF");
+            return (tab && !tab->is_diff && (!tab->table || tab->table->has_header)) ? STR("ON") : STR("OFF");
         case CMD_TOGGLE_WORD_WRAP:
             return app->word_wrap ? STR("ON") : STR("OFF");
         case CMD_TOGGLE_LINE_NUMBERS:
@@ -970,11 +975,11 @@ Str note_cmd_badge(const NoteApp *app, NoteCmdId id) {
         case CMD_MARGIN_WIDE:
             return (app->wide_margin == NOTE_MARGIN_WIDE) ? STR("Active") : STR_EMPTY;
         case CMD_EOL_LF:
-            return (tab && tab->doc.eol == NOTE_EOL_LF) ? STR("Active") : STR_EMPTY;
+            return (tab && !tab->is_diff && tab->doc.eol == NOTE_EOL_LF) ? STR("Active") : STR_EMPTY;
         case CMD_EOL_CRLF:
-            return (tab && tab->doc.eol == NOTE_EOL_CRLF) ? STR("Active") : STR_EMPTY;
+            return (tab && !tab->is_diff && tab->doc.eol == NOTE_EOL_CRLF) ? STR("Active") : STR_EMPTY;
         case CMD_EOL_CR:
-            return (tab && tab->doc.eol == NOTE_EOL_CR) ? STR("Active") : STR_EMPTY;
+            return (tab && !tab->is_diff && tab->doc.eol == NOTE_EOL_CR) ? STR("Active") : STR_EMPTY;
         case CMD_DIFF_COMPARE:
             return note_diff_is_active(app) ? STR("Active") : STR_EMPTY;
         case CMD_DIFF_TOGGLE_UNIFIED: {

@@ -110,7 +110,8 @@ static struct {
     int                extra_wait_fd;
     b32                extra_wait_write;
     b32                running, focused, mouse_in_window, mapped, minimized, occluded, exposed;
-    b32                maximized, fullscreen, custom_chrome;
+    b32                maximized, fullscreen, custom_chrome, shown, init_use_pos, init_want_max;
+    i32                init_req_x, init_req_y, init_req_w, init_req_h;
     i32                cap_x, cap_y, cap_w, cap_h;
     Time               last_cap_click_time;
     i32                last_cap_click_x, last_cap_click_y;
@@ -146,6 +147,7 @@ static struct {
 static OS_WindowPlacement g_init_placement = {0};
 static b32                g_has_init_placement = 0;
 static b32                g_want_custom_chrome = 0;
+static b32                g_start_hidden = 0;
 
 static pthread_mutex_t g_clip_mu = PTHREAD_MUTEX_INITIALIZER;
 static struct {
@@ -373,8 +375,10 @@ static void x11_sync_wm_state(void) {
                        g_win.atom_net_wm_state_hidden, g_win.atom_net_wm_max_h,
                        g_win.atom_net_wm_max_v, g_win.atom_net_wm_fs,
                        &hid, &maxd, &fs);
-    if ((g_win.minimized && !hid) || g_win.maximized != maxd || g_win.fullscreen != fs) {
+    b32 state_chg = (g_win.maximized != maxd || g_win.fullscreen != fs);
+    if ((g_win.minimized && !hid) || state_chg) {
         g_win.exposed = 1;
+        if (state_chg) g_win.fb_dirty_full = 1;
     }
     g_win.minimized = hid;
     g_win.maximized = maxd;
@@ -594,24 +598,16 @@ b32 os_window_init(i32 w, i32 h, const char *title) {
         g_x11.change_property(g_win.dpy, g_win.win, g_win.atom_net_wm_state, XA_ATOM, X11_PROP_FMT_32,
                               PropModeReplace, (const unsigned char *)init_states, 2);
     }
-    PROF_BEGIN("x11_fb_shm_alloc");
-    x11_fb_ensure(req_w, req_h);
-    PROF_END();
-    g_x11.map_window(g_win.dpy, g_win.win);
-    if (use_pos && !want_max && g_x11.move_resize_window) {
-        g_x11.move_resize_window(g_win.dpy, g_win.win, (int)req_x, (int)req_y,
-                                 (unsigned int)req_w, (unsigned int)req_h);
-    }
-    g_x11.flush(g_win.dpy);
+    x11_init_fb_and_show(req_x, req_y, req_w, req_h, use_pos, want_max);
     g_win.running = 1;
     g_win.focused = 1;
-    g_win.mouse_in_window = 1;
-    g_win.mapped = 1;
+    g_win.mouse_in_window = 0;
+    g_win.mapped = g_win.shown ? 1 : 0;
     g_win.minimized = 0;
     g_win.occluded = 0;
     g_win.exposed = 1;
     g_win.refresh_hz = 0.0f;
-    g_win.last_hz_query_t = 0.0;
+    g_win.last_hz_query_t = os_now_sec();
     g_win.extra_wait_fd = -1;
     g_win.extra_wait_write = 0;
     return 1;
@@ -814,6 +810,9 @@ void os_window_poll(OS_Input *inp) {
     }
 
     x11_clipboard_apply_pending();
+    b32 got_cfg = 0;
+    i32 cfg_w = 0;
+    i32 cfg_h = 0;
 
     while (g_x11.pending(g_win.dpy) > 0) {
         XEvent ev;
@@ -831,7 +830,14 @@ void os_window_poll(OS_Input *inp) {
                 if ((Atom)ev.xclient.data.l[0] == g_win.wm_delete) g_win.running = 0;
                 break;
             case Expose:
-                if (ev.xexpose.count == 0) g_win.exposed = 1;
+                if (g_win.mapped && !g_win.minimized) g_win.occluded = 0;
+                if (ev.xexpose.count == 0) {
+                    g_win.exposed = 1;
+                    if (!g_win.fb_dirty_full && g_win.fb[g_win.fb_last_presented].ximg &&
+                        !g_win.fb[g_win.fb_last_presented].in_flight) {
+                        os_window_present();
+                    }
+                }
                 break;
             case MapNotify:
                 g_win.mapped = 1;
@@ -848,18 +854,12 @@ void os_window_poll(OS_Input *inp) {
                 if (!g_win.occluded) g_win.exposed = 1;
                 break;
             case ConfigureNotify:
-                if (ev.xconfigure.width != g_win.fb_w || ev.xconfigure.height != g_win.fb_h) {
-                    x11_fb_ensure(ev.xconfigure.width, ev.xconfigure.height);
-                    g_win.exposed = 1;
-                }
-                x11_sync_wm_state();
-                x11_capture_normal_geom();
-                if (os_now_sec() - g_win.last_hz_query_t >= 0.5) {
-                    g_win.refresh_hz = x11_query_refresh_hz(g_win.dpy, RootWindow(g_win.dpy, g_win.screen), g_win.win, g_win.fb_w, g_win.fb_h);
-                    g_win.last_hz_query_t = os_now_sec();
-                }
+                got_cfg = 1;
+                cfg_w = (i32)ev.xconfigure.width;
+                cfg_h = (i32)ev.xconfigure.height;
                 break;
             case MotionNotify:
+                if (g_win.mapped && !g_win.minimized) g_win.occluded = 0;
                 if (!ev.xmotion.send_event && ev.xmotion.time != CurrentTime) {
                     g_win.last_event_time = ev.xmotion.time;
                 }
@@ -879,6 +879,7 @@ void os_window_poll(OS_Input *inp) {
                 break;
             case FocusIn:
                 g_win.focused = 1;
+                if (g_win.mapped && !g_win.minimized) g_win.occluded = 0;
                 if (g_win.xic && g_x11.set_ic_focus) g_x11.set_ic_focus(g_win.xic);
                 break;
             case FocusOut:
@@ -886,6 +887,7 @@ void os_window_poll(OS_Input *inp) {
                 if (g_win.xic && g_x11.unset_ic_focus) g_x11.unset_ic_focus(g_win.xic);
                 break;
             case ButtonPress: {
+                if (g_win.mapped && !g_win.minimized) g_win.occluded = 0;
                 if (!ev.xbutton.send_event && ev.xbutton.time != CurrentTime) {
                     g_win.last_event_time = ev.xbutton.time;
                 }
@@ -924,6 +926,7 @@ void os_window_poll(OS_Input *inp) {
                 break;
             }
             case KeyPress: {
+                if (g_win.mapped && !g_win.minimized) g_win.occluded = 0;
                 if (!ev.xkey.send_event && ev.xkey.time != CurrentTime) {
                     g_win.last_event_time = ev.xkey.time;
                 }
@@ -966,6 +969,7 @@ void os_window_poll(OS_Input *inp) {
                 break;
         }
     }
+    if (got_cfg) x11_apply_configure(cfg_w, cfg_h);
     x11_incr_tick_timeout();
 
     inp->win_w = g_win.fb_w;

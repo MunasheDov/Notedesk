@@ -385,6 +385,8 @@ b32  os_window_is_maximized(void) { return g_mock_maximized; }
 void os_window_request_quit(void) { g_mock_quit_requested = 1; }
 void os_window_toggle_fullscreen(void) { g_mock_fullscreen = !g_mock_fullscreen; }
 b32  os_window_is_fullscreen(void) { return g_mock_fullscreen; }
+void os_window_set_start_hidden(b32 hidden) { (void)hidden; }
+void os_window_show(void) {}
 void os_window_hide(void) {}
 void os_window_set_extra_wait_fd(i32 fd) {
     (void)fd;

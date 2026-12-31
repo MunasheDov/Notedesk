@@ -649,9 +649,20 @@ static const OS_Input *note_merge_synth_input(NoteApp *app, const OS_Input *inp)
     return m;
 }
 
+static b32 note_raw_input_active(const NoteApp *app, const OS_Input *inp) {
+    if (inp->key_count > 0 || inp->text_len > 0 || inp->ime_changed ||
+        f32_abs(inp->scroll_x) > OS_SCROLL_EPS || f32_abs(inp->scroll_y) > OS_SCROLL_EPS) return 1;
+    for (i32 b = 0; b < OS_MBTN_COUNT; ++b) if (inp->btn_pressed[b] || inp->btn_released[b]) return 1;
+    return (!app->has_synth_mouse && inp->mouse_in_window && app->last_mouse_in &&
+            (inp->mouse_x != app->last_mouse_x || inp->mouse_y != app->last_mouse_y)) ? 1 : 0;
+}
+
 b32 note_app_update_and_render(NoteApp *app, const OS_Input *inp, SwCanvas *canvas, f64 now_sec) {
     if (!app || !inp || !canvas) return 0;
     arena_reset(&app->frame);
+    if (app->app_start_sec <= 0.0) app->app_start_sec = now_sec;
+    b32 is_real_frame = (!app->has_synth_inp && !app->synth_click_release_pending) ? 1 : 0;
+    if (note_raw_input_active(app, inp)) app->last_user_input_sec = now_sec;
     inp = note_merge_synth_input(app, inp);
     app->last_mouse_x = inp->mouse_x;
     app->last_mouse_y = inp->mouse_y;
@@ -755,6 +766,8 @@ b32 note_app_update_and_render(NoteApp *app, const OS_Input *inp, SwCanvas *canv
     }
 
     /* Keyboard handling (runs BEFORE rendering so Frame 0 already reflects the keystroke) */
+    u64 pre_edit_gen = tab ? tab->doc.edit_gen : 0;
+    i32 pre_edit_tab = app->active_tab;
     b32 rec_kb = (app->popover == POP_KEYBINDS && app->keybind_rec_cmd != 0);
     b32 global_hit = rec_kb ? 0 : note_handle_global_shortcuts(app, tab, inp, now_sec, &pre_redraw);
     tab = note_app_active_tab(app);
@@ -808,6 +821,10 @@ b32 note_app_update_and_render(NoteApp *app, const OS_Input *inp, SwCanvas *canv
             }
         }
     }
+    if (is_real_frame && tab && app->active_tab == pre_edit_tab && tab->doc.edit_gen != pre_edit_gen) {
+        app->last_user_edit_sec = now_sec;
+        app->last_user_input_sec = now_sec;
+    }
     (void)pre_redraw;
 
     const ThemePalette *th = note_app_theme(app);
@@ -856,6 +873,7 @@ b32 note_app_update_and_render(NoteApp *app, const OS_Input *inp, SwCanvas *canv
         app->immediate_redraw = mid_redraw || app->synth_click_release_pending || app->has_synth_inp;
         return app->animating;
     }
+    NotePopoverKind pop_before = app->popover;
     PROF_BEGIN("note_chrome");
     if (!app->distraction_free) {
         draw_tab_bar(&ui, ca);
@@ -871,6 +889,7 @@ b32 note_app_update_and_render(NoteApp *app, const OS_Input *inp, SwCanvas *canv
     draw_editor_viewport(&ui, tab, ca->editor_rect);
     PROF_BEGIN("note_status_popovers");
     if (!app->distraction_free) draw_status_bar(&ui, tab, ca);
+    if (pop_before == POP_NONE && app->popover != POP_NONE) ca->clicked_chrome_toggle = 1;
     if (app->popover != POP_NONE) {
         ui.f.allow_input = 1;
         note_draw_popovers(&ui, ca);

@@ -264,6 +264,13 @@ b32 note_updater_poll(UpdaterInfo *out_info) {
     return 0;
 }
 
+void os_window_set_start_hidden(b32 hidden) {
+    (void)hidden;
+}
+
+void os_window_show(void) {
+}
+
 void os_window_hide(void) {
 }
 

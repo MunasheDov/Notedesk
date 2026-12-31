@@ -36,20 +36,16 @@ enum {
 
 /* ---- Internal Piece-Table Helpers ---- */
 
-static inline NotePiece doc_make_piece(i64 off, i64 len, i64 lf_count,
-                                       NotePieceSrc src, b32 lf_known) {
+static inline NotePiece doc_make_piece(i64 off, i64 len, i64 lf_count, NotePieceSrc src, b32 lf_known) {
     NotePiece p = { off, len, lf_count, src, lf_known };
     return p;
 }
-
 static inline const u8 *doc_piece_ptr(const NoteDoc *d, const NotePiece *p) {
     return (p->src == NOTE_SRC_ORIG) ? (d->orig_map.data + p->off) : (d->add_buf + p->off);
 }
-
 static inline u8 doc_piece_first_byte(const NoteDoc *d, i32 idx) {
     return doc_piece_ptr(d, &d->pieces[idx])[0];
 }
-
 static inline void doc_invalidate_cache(NoteDoc *d) {
     d->cache_piece_idx = IDX_NONE;
     d->cache_piece_doc_off = 0;
@@ -59,7 +55,6 @@ static inline void doc_invalidate_cache(NoteDoc *d) {
     d->cache_exact_line = IDX_NONE;
     d->cache_exact_off = 0;
 }
-
 static inline void doc_update_exact_cache(const NoteDoc *d, i32 pi, i64 p_off, i64 line, i64 off) {
     if (!d || pi < 0 || pi >= d->piece_count || !d->pieces[pi].lf_known) return;
     NoteDoc *md = (NoteDoc *)d;
@@ -68,7 +63,6 @@ static inline void doc_update_exact_cache(const NoteDoc *d, i32 pi, i64 p_off, i
     md->cache_exact_line = line;
     md->cache_exact_off = off;
 }
-
 static inline b32 doc_is_break_at(const u8 *buf, i64 len, i64 k, b32 next_is_lf) {
     u8 c = buf[k];
     if (c == '\n') return 1;
@@ -78,12 +72,9 @@ static inline b32 doc_is_break_at(const u8 *buf, i64 len, i64 k, b32 next_is_lf)
     }
     return 0;
 }
-
 #include "app/note_doc_simd.h"
-
 static i64 doc_count_breaks_buf(const u8 *buf, i64 len, b32 next_is_lf) {
-    if (!buf || len <= 0) return 0;
-    return doc_count_breaks_simd(buf, len, next_is_lf);
+    return (buf && len > 0) ? doc_count_breaks_simd(buf, len, next_is_lf) : 0;
 }
 
 static void doc_ensure_piece_indexed(NoteDoc *d, i32 idx) {
@@ -330,6 +321,11 @@ static void doc_reset_buffers(NoteDoc *d, b32 clear_undo) {
     d->dirty = 0;
     d->edit_gen = 0;
     d->saved_gen = 0;
+    d->clean_hash = 0;
+    d->clean_bytes = 0;
+    d->has_clean_hash = 0;
+    d->clean_eol = NOTE_EOL_LF;
+    d->clean_bom = 0;
     d->min_dirty_off = I64_MAX;
     d->cursor = 0;
     d->sel_anchor = 0;
@@ -355,6 +351,7 @@ void doc_init(NoteDoc *d) {
     d->preferred_x = IDX_NONE;
     doc_invalidate_cache(d);
     d->undo = note_undo_create();
+    doc_mark_clean(d);
 }
 
 void doc_free(NoteDoc *d) {
@@ -369,23 +366,24 @@ void doc_free(NoteDoc *d) {
 void doc_set_text_mem(NoteDoc *d, Str text) {
     if (!d) return;
     doc_reset_buffers(d, 1);
-    if (!text.data || text.len <= 0) return;
-
-    i64 start_off = 0;
-    if (doc_has_utf8_bom(text.data, (i64)text.len)) {
-        d->has_bom = 1;
-        start_off = DOC_UTF8_BOM_LEN;
+    if (text.data && text.len > 0) {
+        i64 start_off = 0;
+        if (doc_has_utf8_bom(text.data, (i64)text.len)) {
+            d->has_bom = 1;
+            start_off = DOC_UTF8_BOM_LEN;
+        }
+        i64 logical_len = (i64)text.len - start_off;
+        d->is_binary = doc_detect_binary(text.data + start_off, logical_len);
+        d->eol = doc_detect_eol_buf(text.data + start_off, logical_len);
+        if (logical_len > 0) {
+            i64 add_off = doc_add_append(d, text.data + start_off, logical_len);
+            if (add_off >= 0 &&
+                !doc_build_chunk_pieces(d, NOTE_SRC_ADD, d->add_buf, add_off, add_off + logical_len)) {
+                d->add_len = 0;
+            }
+        }
     }
-    i64 logical_len = (i64)text.len - start_off;
-    d->is_binary = doc_detect_binary(text.data + start_off, logical_len);
-    d->eol = doc_detect_eol_buf(text.data + start_off, logical_len);
-    if (logical_len <= 0) return;
-
-    i64 add_off = doc_add_append(d, text.data + start_off, logical_len);
-    if (add_off < 0) return;
-    if (!doc_build_chunk_pieces(d, NOTE_SRC_ADD, d->add_buf, add_off, add_off + logical_len)) {
-        d->add_len = 0;
-    }
+    doc_mark_clean(d);
 }
 
 b32 doc_open_file(NoteDoc *d, const char *path, char *err, isize err_cap) {
@@ -424,6 +422,7 @@ b32 doc_open_file(NoteDoc *d, const char *path, char *err, isize err_cap) {
         return 0;
     }
     cstr_copy_cstr(d->orig_path, PATH_CAP, path);
+    doc_mark_clean(d);
     return 1;
 }
 
@@ -932,11 +931,51 @@ b32 doc_raw_delete(NoteDoc *d, i64 offset, i64 len) {
     return 1;
 }
 
+static u64 doc_hash_content(const NoteDoc *d) {
+    u64 h = FNV1A_64_OFFSET;
+    if (!d) return h;
+    for (i32 i = 0; i < d->piece_count; ++i) {
+        const NotePiece *p = &d->pieces[i];
+        if (p->len <= 0) continue;
+        const u8 *src = doc_piece_ptr(d, p);
+        for (i64 k = 0; k < p->len; ++k) {
+            h ^= (u64)src[k];
+            h *= FNV1A_64_PRIME;
+        }
+    }
+    return h;
+}
+void doc_mark_clean(NoteDoc *d) {
+    if (!d) return;
+    d->dirty = 0;
+    d->saved_gen = d->edit_gen;
+    d->clean_bytes = d->total_bytes;
+    d->clean_eol = d->eol;
+    d->clean_bom = d->has_bom;
+    note_undo_mark_saved(d->undo);
+    d->has_clean_hash = (d->total_bytes <= (i64)NOTE_CLEAN_HASH_MAX_BYTES) ? 1 : 0;
+    d->clean_hash = d->has_clean_hash ? doc_hash_content(d) : 0;
+}
+void doc_refresh_dirty(NoteDoc *d) {
+    if (!d) return;
+    if (d->total_bytes == d->clean_bytes &&
+        d->eol == d->clean_eol && d->has_bom == d->clean_bom) {
+        if (d->has_clean_hash && d->total_bytes <= (i64)NOTE_CLEAN_HASH_MAX_BYTES) {
+            d->dirty = (doc_hash_content(d) == d->clean_hash) ? 0 : 1;
+            return;
+        }
+        if (note_undo_is_at_saved(d->undo)) {
+            d->dirty = 0;
+            return;
+        }
+    }
+    d->dirty = 1;
+}
 void doc_mark_edited(NoteDoc *d) {
     if (!d) return;
     d->edit_gen++;
-    d->dirty = 1;
     d->undo_dirty = 1;
+    doc_refresh_dirty(d);
 }
 
 #include "app/note_doc_nav.h"

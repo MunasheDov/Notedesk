@@ -710,6 +710,69 @@ static i32 vui_scen_diff_split_unified_and_compare(VuiSession *s, const char *na
     return viols;
 }
 
+static i32 vui_scen_dirty_close_recent_and_author_ovl(VuiSession *s, const char *name) {
+    i32 viols = 0;
+    NoteApp *app = s->app;
+    if (app->tab_count < 2) (void)note_app_new_scratch_tab(app, 1);
+    NoteTab *t = &app->tabs[1];
+    t->is_scratch = 0;
+    cstr_copy_cstr(t->path, PATH_CAP, "/tmp/vui_dirty_test.c");
+    cstr_copy_cstr(t->display_title, NOTE_TITLE_CAP, "vui_dirty_test.c");
+    doc_set_text_mem(&t->doc, STR("int x = 1;\n"));
+    (void)doc_insert_text(&t->doc, STR("// edit\n"), 1.0, 0);
+    app->active_tab = 1;
+    viols += vui_step_frame(s, name);
+
+    /* Click tab 1 close X button -> must open POP_CONFIRM_CLOSE and stay open! */
+    Rect tr1 = app->anchors.tab_rects[1];
+    s->inp.mouse_x = tr1.x + tr1.w - 8;
+    s->inp.mouse_y = tr1.y + tr1.h / 2;
+    s->inp.btn_down[OS_MBTN_LEFT] = 1;
+    s->inp.btn_pressed[OS_MBTN_LEFT] = 1;
+    viols += vui_step_frame(s, name);
+    s->inp.btn_down[OS_MBTN_LEFT] = 0;
+    s->inp.btn_released[OS_MBTN_LEFT] = 1;
+    if (app->popover != POP_CONFIRM_CLOSE) {
+        vui_printf(1, "ASSERT_FAIL %s clicking dirty tab X did not keep POP_CONFIRM_CLOSE open (pop=%u)\n",
+                   name, app->popover);
+        viols++;
+    }
+    viols += vui_step_frame(s, name);
+
+    /* Press D ("Discard Changes") -> must close tab cleanly */
+    i32 prev_cnt = app->tab_count;
+    vui_send_key(s, OS_KEY_D, 0);
+    viols += vui_step_frame(s, name);
+    if (app->popover != POP_NONE || app->tab_count != prev_cnt - 1) {
+        vui_printf(1, "ASSERT_FAIL %s Discard Changes did not close dirty tab (pop=%u cnt=%d->%d)\n",
+                   name, app->popover, prev_cnt, app->tab_count);
+        viols++;
+    }
+
+    /* Tabular POP_RECENT with real + scratch items */
+    note_app_record_recent(app, "/tmp/vui_dirty_test.c", "vui_dirty_test.c", 0);
+    note_app_record_recent(app, "/tmp/vui_scratch_note.txt", "Quick scratch note", 1);
+    note_app_toggle_popover(app, POP_RECENT);
+    viols += vui_step_frame(s, name);
+    note_app_close_popover(app, 0);
+
+    /* Tufte margin cards with author tag + CTX_OVERLAY menu */
+    app->wide_margin = NOTE_MARGIN_COMPACT;
+    if (!app->overlays) app->overlays = arena_push(&app->perm, NoteOverlay, NOTE_MAX_OVERLAYS);
+    app->overlay_count = 2;
+    app->overlay_cur = 0;
+    vui_set_overlay(app, 0, 0, 0, 5, OVL_WARN, "Author tagged warning card");
+    cstr_copy_cstr(app->overlays[0].author, NOTE_OVL_AUTHOR_CAP, "SecurityBot");
+    vui_set_overlay(app, 1, 0, 0, 0, OVL_INFO, "Plain untagged note");
+    viols += vui_step_frame(s, name);
+
+    note_app_open_overlay_menu(app, 0, 980, 180);
+    viols += vui_step_frame(s, name);
+    note_app_close_popover(app, 0);
+    note_overlays_clear(app);
+    return viols;
+}
+
 static i32 vui_scen_md_wrap_click_hscroll_and_overlays(VuiSession *s, const char *name) {
     i32 orig_w = s->w;
     i32 orig_h = s->h;
@@ -877,6 +940,10 @@ static i32 vui_scen_md_wrap_click_hscroll_and_overlays(VuiSession *s, const char
                                 vui_scen_diff_split_unified_and_compare);
         viols += vui_run_md_sub(s, "diff_split_unified_narrow", 800, 600, 1.0f,
                                 vui_scen_diff_split_unified_and_compare);
+        viols += vui_run_md_sub(s, "dirty_close_recent_and_author_ovl", 1280, 720, 1.0f,
+                                vui_scen_dirty_close_recent_and_author_ovl);
+        viols += vui_run_md_sub(s, "dirty_close_recent_narrow", 800, 600, 1.0f,
+                                vui_scen_dirty_close_recent_and_author_ovl);
         vui_ensure_fb(s, orig_w, orig_h);
     }
     return viols;

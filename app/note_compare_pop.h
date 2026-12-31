@@ -31,22 +31,28 @@ static const f32 CMPOP_ROW_H_DP = 25.0f;
 static const f32 CMPOP_SEC_H_DP = 20.0f;
 static const f32 CMPOP_GAP_DP   = 6.0f;
 
-static b32 note_compare_can_saved(const NoteApp *app) {
-    const NoteTab *tab = (app && app->tabs && app->active_tab >= 0 && app->active_tab < app->tab_count)
-                             ? &app->tabs[app->active_tab] : 0;
-    const NoteDiffView *dv = note_diff_get(app);
-    if (dv && dv->active && (app->diff_pick_side == 0 || app->diff_pick_side == 1)) {
-        const NoteDiffSide *other = (app->diff_pick_side == 0) ? &dv->right : &dv->left;
-        if (other->kind == DIFF_SRC_TAB && other->tab_idx >= 0 && other->tab_idx < app->tab_count) {
-            tab = &app->tabs[other->tab_idx];
-        }
+static i32 note_compare_collect_tabs(const NoteApp *app, i32 *out_tabs) {
+    if (!app || !app->tabs) return 0;
+    i32 n = 0;
+    for (i32 i = 0; i < app->tab_count && i < NOTE_MAX_TABS; ++i) {
+        if (app->tabs[i].is_diff) continue;
+        if (out_tabs) out_tabs[n] = i;
+        n++;
     }
-    return (tab && !tab->is_scratch && tab->path[0]) ? 1 : 0;
+    return n;
+}
+
+static b32 note_compare_can_saved(const NoteApp *app) {
+    if (!app || !app->tabs) return 0;
+    i32 bi = note_diff_resolve_base_tab(app, app->active_tab, app->diff_pick_side);
+    if (bi < 0 || bi >= app->tab_count) return 0;
+    const NoteTab *tab = &app->tabs[bi];
+    return (!tab->is_diff && !tab->is_scratch && tab->path[0]) ? 1 : 0;
 }
 
 static i32 note_compare_item_count(const NoteApp *app) {
     if (!app) return CMPOP_QUICK_COUNT;
-    return CMPOP_QUICK_COUNT + i32_clamp(0, app->tab_count, NOTE_MAX_TABS);
+    return CMPOP_QUICK_COUNT + note_compare_collect_tabs(app, 0);
 }
 
 static b32 note_compare_item_enabled(const NoteApp *app, i32 idx) {
@@ -70,8 +76,11 @@ static void note_compare_exec_item(NoteApp *app, i32 idx) {
     i32 pick_side = app->diff_pick_side;
     NoteDiffView *dv = note_diff_get(app);
     b32 dv_act = (dv && dv->active) ? 1 : 0;
+    i32 base_ti = note_diff_resolve_base_tab(app, app->active_tab, pick_side);
 
     if (idx == CMPOP_ACT_FILE) {
+        app->diff_pick_tab_uid = (base_ti >= 0 && base_ti < app->tab_count)
+                                     ? app->tabs[base_ti].tab_uid : 0;
         app->pending_diff_open = 1;
         note_app_close_popover(app, 0);
         if (!note_jobs_open_dialog_async(app->last_open_dir)) {
@@ -81,14 +90,7 @@ static void note_compare_exec_item(NoteApp *app, i32 idx) {
             app->pending_diff_open = 0;
             if (ok && path[0]) {
                 i32 side = (pick_side == 0 || pick_side == 1) ? pick_side : 1;
-                i32 other_tab = app->active_tab;
-                if (dv_act) {
-                    const NoteDiffSide *other = (side == 0) ? &dv->right : &dv->left;
-                    if (other->kind == DIFF_SRC_TAB && other->tab_idx >= 0 && other->tab_idx < app->tab_count) {
-                        other_tab = other->tab_idx;
-                    }
-                }
-                (void)note_diff_open_file(app, other_tab, path, side);
+                (void)note_diff_open_file(app, base_ti, path, side);
             }
             scratch_end(scratch);
         }
@@ -98,31 +100,18 @@ static void note_compare_exec_item(NoteApp *app, i32 idx) {
     note_app_close_popover(app, 0);
 
     if (idx == CMPOP_ACT_SAVED) {
-        i32 ref_tab = app->active_tab;
-        if (dv_act && (pick_side == 0 || pick_side == 1)) {
-            const NoteDiffSide *other = (pick_side == 0) ? &dv->right : &dv->left;
-            if (other->kind == DIFF_SRC_TAB && other->tab_idx >= 0 && other->tab_idx < app->tab_count) {
-                ref_tab = other->tab_idx;
-            }
-        }
-        if (pick_side == 1 && ref_tab >= 0 && ref_tab < app->tab_count &&
-            !app->tabs[ref_tab].is_scratch && app->tabs[ref_tab].path[0]) {
-            (void)note_diff_open_file(app, ref_tab, app->tabs[ref_tab].path, 1);
+        if (base_ti < 0 || base_ti >= app->tab_count) return;
+        if (pick_side == 1 && !app->tabs[base_ti].is_scratch && app->tabs[base_ti].path[0]) {
+            (void)note_diff_open_file(app, base_ti, app->tabs[base_ti].path, 1);
         } else {
-            (void)note_diff_open_saved(app, ref_tab);
+            (void)note_diff_open_saved(app, base_ti);
         }
         return;
     }
 
     if (idx == CMPOP_ACT_CLIPBOARD) {
-        i32 ref_tab = app->active_tab;
-        if (dv_act && (pick_side == 0 || pick_side == 1)) {
-            const NoteDiffSide *other = (pick_side == 0) ? &dv->right : &dv->left;
-            if (other->kind == DIFF_SRC_TAB && other->tab_idx >= 0 && other->tab_idx < app->tab_count) {
-                ref_tab = other->tab_idx;
-            }
-        }
-        if (note_diff_open_clipboard(app, ref_tab)) {
+        if (base_ti < 0 || base_ti >= app->tab_count) return;
+        if (note_diff_open_clipboard(app, base_ti)) {
             dv = note_diff_get(app);
             if (dv && dv->active) {
                 if ((pick_side == 0 && dv->right.kind == DIFF_SRC_CLIPBOARD) ||
@@ -134,14 +123,18 @@ static void note_compare_exec_item(NoteApp *app, i32 idx) {
         return;
     }
 
-    i32 ti = idx - CMPOP_ACT_TAB_BASE;
-    if (ti < 0 || ti >= app->tab_count) return;
+    i32 tab_ids[NOTE_MAX_TABS];
+    i32 ntabs = note_compare_collect_tabs(app, tab_ids);
+    i32 list_i = idx - CMPOP_ACT_TAB_BASE;
+    if (list_i < 0 || list_i >= ntabs) return;
+    i32 ti = tab_ids[list_i];
 
     if (dv_act && (pick_side == 0 || pick_side == 1)) {
         const NoteDiffSide *other = (pick_side == 0) ? &dv->right : &dv->left;
-        if (other->kind == DIFF_SRC_TAB && other->tab_idx >= 0 && other->tab_idx < app->tab_count) {
-            if (pick_side == 0) (void)note_diff_open_tabs(app, ti, other->tab_idx);
-            else (void)note_diff_open_tabs(app, other->tab_idx, ti);
+        i32 oti = (other->kind == DIFF_SRC_TAB) ? note_app_find_tab_by_uid(app, other->tab_uid) : IDX_NONE;
+        if (oti >= 0 && oti < app->tab_count && !app->tabs[oti].is_diff) {
+            if (pick_side == 0) (void)note_diff_open_tabs(app, ti, oti);
+            else (void)note_diff_open_tabs(app, oti, ti);
         } else if ((other->kind == DIFF_SRC_FILE || other->kind == DIFF_SRC_SAVED) && other->path[0]) {
             const char *path_cp = str_to_cstr(&app->frame, str_from_cstr(other->path));
             (void)note_diff_open_file(app, ti, path_cp, (pick_side == 0) ? 1 : 0);
@@ -155,12 +148,13 @@ static void note_compare_exec_item(NoteApp *app, i32 idx) {
                     }
                 }
             }
-        } else {
-            (void)note_diff_open_tabs(app, pick_side == 0 ? ti : app->active_tab,
-                                      pick_side == 0 ? app->active_tab : ti);
+        } else if (base_ti >= 0) {
+            (void)note_diff_open_tabs(app, pick_side == 0 ? ti : base_ti,
+                                      pick_side == 0 ? base_ti : ti);
         }
     } else {
-        (void)note_diff_open_tabs(app, app->active_tab, ti);
+        i32 left_ti = (base_ti >= 0) ? base_ti : ti;
+        (void)note_diff_open_tabs(app, left_ti, ti);
     }
 }
 
@@ -170,7 +164,7 @@ static Rect note_compare_calc_rect(const NoteApp *app, i32 win_w, i32 win_h, f32
     i32 row_h = ui_sc(z, CMPOP_ROW_H_DP, CMPOP_ROW_MIN_H);
     i32 sec_h = ui_sc(z, CMPOP_SEC_H_DP, CMPOP_SEC_MIN_H);
     i32 gap = ui_sc(z, CMPOP_GAP_DP, CMPOP_GAP_MIN);
-    i32 ntabs = i32_clamp(0, app ? app->tab_count : 0, NOTE_MAX_TABS);
+    i32 ntabs = note_compare_collect_tabs(app, 0);
 
     i32 content_h = sec_h + CMPOP_QUICK_COUNT * row_h + gap + 1 + gap + sec_h + i32_max(1, ntabs) * row_h;
     i32 want_h = 2 + hdr_h + 1 + pad * 2 + content_h;
@@ -251,7 +245,8 @@ static void note_draw_compare_popover(NoteUi *ui, UiFrame *puf, Rect pop_rect, b
     Rect inner = rect_pad(client, pad);
     if (inner.w < 1 || inner.h < 1) return;
 
-    i32 ntabs = i32_clamp(0, app->tab_count, NOTE_MAX_TABS);
+    i32 tab_ids[NOTE_MAX_TABS];
+    i32 ntabs = note_compare_collect_tabs(app, tab_ids);
     f32 tot_h = (f32)(sec_h + CMPOP_QUICK_COUNT * row_h + gap + 1 + gap + sec_h + i32_max(1, ntabs) * row_h);
     Rect list_sb = {0};
     b32 need_sb = note_pop_split_sb(&inner, tot_h, sb_w, &list_sb);
@@ -316,22 +311,23 @@ static void note_draw_compare_popover(NoteUi *ui, UiFrame *puf, Rect pop_rect, b
         draw_text(c, OS_FONT_REGULAR, f12, er.x + text_pad, er.y + (er.h - fm12.line_height) / 2,
                   STR("No open tabs"), th->muted_text);
     } else {
-        for (i32 ti = 0; ti < ntabs; ++ti) {
+        for (i32 li = 0; li < ntabs; ++li) {
             Rect rr = rect_cut_top(&rem, row_h);
             if (rr.y + rr.h < list_r.y || rr.y > list_r.y + list_r.h) continue;
+            i32 ti = tab_ids[li];
             const NoteTab *t = &app->tabs[ti];
             Str tag = STR_EMPTY;
-            if (dv && dv->active && dv->left.kind == DIFF_SRC_TAB && dv->left.tab_idx == ti) tag = STR("Left");
-            else if (dv && dv->active && dv->right.kind == DIFF_SRC_TAB && dv->right.tab_idx == ti) tag = STR("Right");
+            if (dv && dv->active && dv->left.kind == DIFF_SRC_TAB && dv->left.tab_uid == t->tab_uid) tag = STR("Left");
+            else if (dv && dv->active && dv->right.kind == DIFF_SRC_TAB && dv->right.tab_uid == t->tab_uid) tag = STR("Right");
             else if (ti == app->active_tab) tag = STR("Active");
 
             i32 tw = (tag.len > 0) ? os_text_width(OS_FONT_REGULAR, f12, tag) : 0;
             i32 max_lbl_w = i32_max(POP_ROW_MIN_SZ, list_r.w - tw - text_pad * POP_ROW_TEXT_GAP_MUL);
             Str raw_t = t->display_title[0] ? str_from_cstr(t->display_title) : STR("Untitled");
             Str fit_t = note_pop_ellipsize(&app->frame, OS_FONT_REGULAR, f12, raw_t, max_lbl_w);
-            b32 sel = (app->pop_kbd_idx == CMPOP_ACT_TAB_BASE + ti) ? 1 : 0;
+            b32 sel = (app->pop_kbd_idx == CMPOP_ACT_TAB_BASE + li) ? 1 : 0;
             if (ui_list_row(&list_f, rr, fit_t, tag, f12, sel, pop_allow_click).clicked) {
-                clicked_idx = CMPOP_ACT_TAB_BASE + ti;
+                clicked_idx = CMPOP_ACT_TAB_BASE + li;
             }
         }
     }

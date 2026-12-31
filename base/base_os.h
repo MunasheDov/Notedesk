@@ -528,6 +528,8 @@ void  os_window_set_bg_color(u32 bg_rgb);
 void  os_window_set_resize_cb(void (*cb)(void *ctx), void *ctx);
 void  os_font_set_embedded_cjk(const u8 *data, usize len);
 void  os_window_minimize(void);
+void  os_window_set_start_hidden(b32 hidden);
+void  os_window_show(void);
 void  os_window_hide(void);
 void  os_window_toggle_maximize(void);
 b32   os_window_is_maximized(void);

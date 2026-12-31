@@ -373,8 +373,103 @@ static void test_diff_engine_and_agent(void) {
     ), &out, &quit, 22.0));
     Str r3 = str_make(out.buf, out.len);
     CHECK(str_find_nocase_from(r3, STR("OK DIFF_TABS hunks=1"), 0) >= 0);
-    CHECK(str_find_nocase_from(r3, STR("OK DIFF_SET unified=1 ignore_ws=1 changes_only=1 hunks=0"), 0) >= 0);
+    CHECK(str_find_nocase_from(r3, STR("OK DIFF_SET unified=0 ignore_ws=1 changes_only=0 hunks=0"), 0) >= 0);
     CHECK(str_find_nocase_from(r3, STR("Command: DIFF_TABS"), 0) >= 0);
+
+    /* 5. Diff Tab independence: switching away & back, tab_uid resilience across reorder/close */
+    CHECK(app->tab_count == 3);
+    CHECK(app->active_tab == 2);
+    CHECK(app->tabs[2].is_diff == 1);
+    app->active_tab = 0;
+    CHECK(!note_diff_is_active(app));
+    app->active_tab = 2;
+    CHECK(note_diff_is_active(app));
+    note_app_reorder_tab(app, 0, 1);
+    note_diff_sync_live(app);
+    CHECK(note_diff_is_active(app));
+    note_app_close_tab(app, app->active_tab, 0);
+    CHECK(app->popover == POP_NONE);
+    CHECK(app->tab_count == 2);
+
+    os_mem_free(rbuf);
+    note_app_shutdown(app);
+    os_mem_free(app);
+}
+
+static void test_dirty_tracking_idle_and_overlay_author(void) {
+    /* 1. Accurate dirty tracking: undo to clean, redo to dirty, type+backspace hash clean, branch invalidation */
+    NoteDoc d;
+    doc_init(&d);
+    doc_set_text_mem(&d, STR("hello world\n"));
+    CHECK(!d.dirty);
+
+    CHECK(doc_insert_text(&d, STR("!"), 1.0, 0));
+    CHECK(d.dirty);
+    CHECK(note_doc_undo(&d));
+    CHECK(!d.dirty);
+    CHECK(note_doc_redo(&d));
+    CHECK(d.dirty);
+    CHECK(note_doc_undo(&d));
+    CHECK(!d.dirty);
+
+    /* Type + Backspace without undo -> clean content hash clears dirty */
+    CHECK(doc_insert_text(&d, STR("Z"), 5.0, 0));
+    CHECK(d.dirty);
+    CHECK(doc_backspace(&d, 0, 0, 6.0));
+    CHECK(!d.dirty);
+
+    /* Branching past saved_cursor invalidates undo saved_cursor */
+    doc_mark_clean(&d);
+    CHECK(doc_insert_text(&d, STR("A"), 10.0, 0));
+    doc_mark_clean(&d);
+    CHECK(!d.dirty);
+    CHECK(note_doc_undo(&d));
+    CHECK(d.dirty);
+    CHECK(doc_insert_text(&d, STR("B"), 12.0, 0));
+    CHECK(d.dirty);
+    CHECK(note_doc_undo(&d));
+    CHECK(d.dirty);
+    doc_free(&d);
+
+    /* 2. GET_IDLE + idle_ms in GET_STATE + Annotation author & OVERLAY_REMOVE */
+    NoteApp *app = (NoteApp *)os_mem_calloc(1, sizeof(NoteApp));
+    CHECK(app != 0);
+    note_app_init(app);
+    app->app_start_sec = 100.0;
+    app->last_user_input_sec = 102.5;
+    app->last_user_edit_sec = 103.0;
+    app->prev_focused_state = 1;
+
+    char *rbuf = (char *)os_mem_alloc(65536);
+    CHECK(rbuf != 0);
+    b32 quit = 0;
+
+    StrBuf out = sb_from_buf(rbuf, 65536);
+    CHECK(note_agent_exec_batch(app, STR(
+        "SET_TEXT \"alpha\\nbeta\\ngamma\\n\";"
+        "GET_IDLE;"
+        "GET_STATE;"
+        "OVERLAY_ADD 1 0 5 warn \"Watch out\" author=\"Helium\";"
+        "OVERLAY_ADD 2 info \"Note\" by=\"Claude\";"
+        "OVERLAY_ADD 3 hint \"Plain\";"
+        "GET_OVERLAYS;"
+        "OVERLAY_REMOVE 2;"
+        "GET_OVERLAYS;"
+        "OVERLAY_REMOVE author=\"Helium\";"
+        "GET_OVERLAYS;"
+        "END"
+    ), &out, &quit, 104.0));
+    Str r = str_make(out.buf, out.len);
+    CHECK(str_find_nocase_from(r, STR("idle_ms=1500"), 0) >= 0);
+    CHECK(str_find_nocase_from(r, STR("edit_idle_ms=1000"), 0) >= 0);
+    CHECK(str_find_nocase_from(r, STR("typing=1"), 0) >= 0);
+    CHECK(str_find_nocase_from(r, STR("OK GET_IDLE"), 0) >= 0);
+    CHECK(str_find_nocase_from(r, STR("author=\"Helium\""), 0) >= 0);
+    CHECK(str_find_nocase_from(r, STR("author=\"Claude\""), 0) >= 0);
+    CHECK(str_find_nocase_from(r, STR("OK OVERLAY_REMOVE count=2"), 0) >= 0);
+    CHECK(str_find_nocase_from(r, STR("OK OVERLAY_REMOVE removed=1 count=1"), 0) >= 0);
+    CHECK(app->overlay_count == 1);
+    CHECK(cstr_eq(app->overlays[0].author, "Claude"));
 
     os_mem_free(rbuf);
     note_app_shutdown(app);
@@ -386,4 +481,5 @@ static void run_perf_and_agent_tests(void) {
     test_multiline_syn_state_ex();
     test_agent_ckpts_with_tab_and_ergonomics();
     test_diff_engine_and_agent();
+    test_dirty_tracking_idle_and_overlay_author();
 }

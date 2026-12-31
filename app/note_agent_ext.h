@@ -256,6 +256,14 @@ static i32 agent_cmd_get_ext(AgentCtx *c, NoteTab *tab) {
                c->app->last_mouse_x, c->app->last_mouse_y, c->app->last_mouse_in ? 1 : 0);
         return 1;
     }
+    if (agent_is(cmd, "GET_IDLE")) {
+        i64 idle = agent_idle_ms(c->app, c->now);
+        i64 edit_idle = agent_edit_idle_ms(c->app, c->now);
+        b32 typing = (edit_idle >= 0 && edit_idle < (i64)NOTE_AGENT_TYPING_MS) ? 1 : 0;
+        sb_fmt(c->out, "idle_ms=%lld\nedit_idle_ms=%lld\nfocused=%d\ntyping=%d\nOK GET_IDLE\n",
+               (i64)idle, (i64)edit_idle, c->app->prev_focused_state ? 1 : 0, typing ? 1 : 0);
+        return 1;
+    }
     if (agent_is(cmd, "GET_CURSOR")) {
         if (!tab) return agent_err(c->out, "GET_CURSOR", "no active tab");
         i64 cur = tab->doc.cursor;
@@ -323,6 +331,7 @@ static i32 agent_cmd_get_ext(AgentCtx *c, NoteTab *tab) {
                    i, (i == c->app->overlay_cur) ? 1 : 0, o->tab_idx,
                    (i64)(o->line + 1), o->col_start, o->col_end, agent_ovl_kind_name(o->kind));
             agent_sb_qkv(c->out, " label=", o->label);
+            if (o->author[0]) agent_sb_qkv(c->out, " author=", o->author);
             sb_char(c->out, '\n');
             emitted++;
         }
@@ -541,6 +550,16 @@ static void agent_ovl_clear_tab(NoteApp *app, i32 target_tab) {
     app->fast_paint.valid = 0;
 }
 
+static b32 agent_ovl_parse_author(Str arg, Str *out_author) {
+    Cut kv = str_cut(arg, '=');
+    if (!kv.ok) return 0;
+    if (agent_is(kv.head, "author") || agent_is(kv.head, "by") || agent_is(kv.head, "agent")) {
+        *out_author = kv.tail;
+        return 1;
+    }
+    return 0;
+}
+
 static i32 agent_cmd_overlays(AgentCtx *c, NoteTab *tab) {
     static const AgentEnumMap kOvlKinds[] = {
         { "info", OVL_INFO }, { "warn", OVL_WARN }, { "warning", OVL_WARN },
@@ -555,29 +574,61 @@ static i32 agent_cmd_overlays(AgentCtx *c, NoteTab *tab) {
         sb_cstr(c->out, "OK OVERLAY_CLEAR\n");
         return 1;
     }
+    if (agent_is(cmd, "OVERLAY_REMOVE")) {
+        if (c->argc < 2 || c->argv[1].len <= 0) {
+            return agent_err(c->out, "OVERLAY_REMOVE", "missing index or author");
+        }
+        Str author = STR_EMPTY;
+        if (agent_ovl_parse_author(c->argv[1], &author)) {
+            if (author.len <= 0) return agent_err(c->out, "OVERLAY_REMOVE", "empty author");
+            i32 removed = note_overlays_remove_by_author(c->app, author);
+            sb_fmt(c->out, "OK OVERLAY_REMOVE removed=%d count=%d\n", removed, c->app->overlay_count);
+            return 1;
+        }
+        i64 idx = 0;
+        if (!str_parse_i64(c->argv[1], &idx) || idx < 0 || idx >= (i64)c->app->overlay_count) {
+            return agent_err(c->out, "OVERLAY_REMOVE", "invalid overlay index");
+        }
+        (void)note_overlays_remove(c->app, (i32)idx);
+        sb_fmt(c->out, "OK OVERLAY_REMOVE count=%d\n", c->app->overlay_count);
+        return 1;
+    }
     if (agent_is(cmd, "OVERLAY_ADD") || agent_is(cmd, "ADD_OVERLAY")) {
         i64 line = 1;
         i64 c0 = 0;
         i64 c1 = 0;
-        if (!tab || c->argc < NOTE_AGENT_ARG_FOUR || !str_parse_i64(c->argv[1], &line) ||
-            !str_parse_i64(c->argv[2], &c0) || !str_parse_i64(c->argv[NOTE_AGENT_ARG_THREE], &c1)) {
+        if (!tab || c->argc < 2 || !str_parse_i64(c->argv[1], &line)) {
             return agent_err(c->out, "OVERLAY_ADD", "invalid arguments");
+        }
+        i32 next_a = 2;
+        if (c->argc >= NOTE_AGENT_ARG_FOUR &&
+            str_parse_i64(c->argv[2], &c0) && str_parse_i64(c->argv[NOTE_AGENT_ARG_THREE], &c1)) {
+            next_a = NOTE_AGENT_ARG_FOUR;
+        } else {
+            c0 = 0;
+            c1 = 0;
         }
         if (!agent_ensure_overlays(c->app) || c->app->overlay_count >= NOTE_MAX_OVERLAYS) {
             return agent_err(c->out, "OVERLAY_ADD", "max overlays reached");
         }
         NoteOverlayKind kind = OVL_INFO;
+        b32 got_kind = 0;
         Str lbl = STR_EMPTY;
-        i32 next_a = NOTE_AGENT_ARG_FOUR;
-        if (next_a < c->argc) {
+        Str author = STR_EMPTY;
+        for (i32 i = next_a; i < c->argc; ++i) {
             u32 kv = 0;
-            if (agent_parse_enum(c->argv[next_a], kOvlKinds, countof(kOvlKinds),
+            if (agent_ovl_parse_author(c->argv[i], &author)) {
+                continue;
+            }
+            if (!got_kind && lbl.len == 0 &&
+                agent_parse_enum(c->argv[i], kOvlKinds, countof(kOvlKinds),
                                  NOTE_AGENT_OVL_KINDS, &kv)) {
                 kind = (NoteOverlayKind)kv;
-                next_a++;
+                got_kind = 1;
+            } else if (lbl.len == 0) {
+                lbl = c->argv[i];
             }
         }
-        if (next_a < c->argc) lbl = c->argv[next_a];
         i64 total = doc_total_lines(&tab->doc);
         NoteOverlay *o = &c->app->overlays[c->app->overlay_count];
         mem_zero(o, sizeof(*o));
@@ -587,6 +638,7 @@ static i32 agent_cmd_overlays(AgentCtx *c, NoteTab *tab) {
         o->col_end = i32_max(o->col_start, (i32)c1);
         o->kind = kind;
         if (lbl.len > 0) cstr_copy(o->label, NOTE_OVL_LABEL_CAP, lbl);
+        if (author.len > 0) cstr_copy(o->author, NOTE_OVL_AUTHOR_CAP, author);
         note_overlays_sync_offsets(c->app, o);
         i32 idx = c->app->overlay_count++;
         if (c->app->overlay_cur < 0 && !bg_tab) (void)note_overlays_goto(c->app, idx);
@@ -602,11 +654,14 @@ static i32 agent_cmd_overlays(AgentCtx *c, NoteTab *tab) {
         b32 got_kind = 0;
         NoteOverlayKind kind = OVL_INFO;
         Str lbl = STR_EMPTY;
+        Str author = STR_EMPTY;
         for (i32 i = 2; i < c->argc; ++i) {
             Cut kv = str_cut(c->argv[i], '=');
             b32 bv = 0;
             u32 ev = 0;
-            if (kv.ok && agent_is(kv.head, "case") && agent_parse_bool(kv.tail, &bv)) {
+            if (agent_ovl_parse_author(c->argv[i], &author)) {
+                continue;
+            } else if (kv.ok && agent_is(kv.head, "case") && agent_parse_bool(kv.tail, &bv)) {
                 cs = bv;
             } else if (!got_kind && agent_parse_enum(c->argv[i], kOvlKinds, countof(kOvlKinds),
                                                      NOTE_AGENT_OVL_KINDS, &ev)) {
@@ -639,6 +694,7 @@ static i32 agent_cmd_overlays(AgentCtx *c, NoteTab *tab) {
             o->col_start = (i32)i64_max(0, lo - ls);
             o->col_end = (i32)i64_max((i64)o->col_start, i64_min(hi, le) - ls);
             o->kind = kind;
+            if (author.len > 0) cstr_copy(o->author, NOTE_OVL_AUTHOR_CAP, author);
             note_overlays_sync_offsets(c->app, o);
             pos = (hi > lo) ? hi : (lo + 1);
         }
@@ -725,7 +781,7 @@ static inline Str note_agent_usage_text(void) {
         "\n"
         "INSPECTION (GET_* & READ):\n"
         "  GET_STATE | GET_CURSOR | GET_LINE [line_1based] | GET_LINES <start> <end> [numbered=1]\n"
-        "  GET_VISIBLE | GET_SCROLL | GET_SELECTION | GET_MOUSE | GET_WIDGET_TREE\n"
+        "  GET_VISIBLE | GET_SCROLL | GET_SELECTION | GET_MOUSE | GET_IDLE | GET_WIDGET_TREE\n"
         "  GET_FRAME <png_path> [x y w h | editor | toolbar | status | tabs]\n"
         "  READ [start_line [end_line]] | READ_BYTES <off> <len>\n"
         "  FIND_ALL <query> [case=0|1] [max=N] | LIST_COMMANDS | HELP [category|command]\n"
@@ -752,9 +808,10 @@ static inline Str note_agent_usage_text(void) {
         "SYNTHETIC INPUT & LIVE OVERLAYS:\n"
         "  INPUT_CLICK <x> <y> [left|middle|right] | INPUT_MOVE <x> <y> | INPUT_SCROLL <dx> <dy>\n"
         "  INPUT_KEY <key> [mods] | INPUT_TEXT <payload>\n"
-        "  OVERLAY_ADD <line_1based> <col0> <col1> [info|warn|err|hint] [\"<label>\"]\n"
-        "  OVERLAY_MARK_ALL <query> [case=0|1] [info|warn|err|hint] [\"<label>\"]\n"
-        "  OVERLAY_NEXT | OVERLAY_PREV | OVERLAY_GOTO <idx> | OVERLAY_CLEAR | GET_OVERLAYS\n"
+        "  OVERLAY_ADD <line_1based> [col0 col1] [info|warn|err|hint] [\"<label>\"] [author=<name>]\n"
+        "  OVERLAY_MARK_ALL <query> [case=0|1] [info|warn|err|hint] [\"<label>\"] [author=<name>]\n"
+        "  OVERLAY_REMOVE <idx | author=<name>> | OVERLAY_NEXT | OVERLAY_PREV | OVERLAY_GOTO <idx>\n"
+        "  OVERLAY_CLEAR | GET_OVERLAYS\n"
         "\n"
         "SETTINGS & COMMANDS:\n"
         "  SET <key> <val> | PUT_SETTING <key> <val>\n"

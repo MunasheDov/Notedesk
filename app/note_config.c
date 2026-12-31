@@ -981,6 +981,7 @@ void note_app_shutdown(NoteApp *app) {
     note_keybinds_free(app);
     if (app->tabs) {
         for (i32 i = 0; i < app->tab_count; ++i) {
+            note_tab_free_diff_view(&app->tabs[i]);
             note_tab_free_diff_snaps(&app->tabs[i]);
             note_tab_free_table_state(&app->tabs[i]);
             note_tab_free_syn_cache(&app->tabs[i]);
