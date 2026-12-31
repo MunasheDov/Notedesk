@@ -1,0 +1,263 @@
+#pragma once
+
+/*
+ * app/verify_ui_mocks.h — Headless Window, Clipboard & Updater Stubs for app/verify_ui.c.
+ * Real memory, filesystem, and bundled FreeType2 fonts come from
+ * platform/os_linux_sys.c and platform/os_linux_font.c (zero X11 required).
+ */
+
+static b32                g_vui_custom_chrome = 1;
+static b32                g_vui_maximized = 0;
+static b32                g_vui_fullscreen = 0;
+static b32                g_vui_should_close = 0;
+static f32                g_vui_dpi_scale = 1.0f;
+static OS_WindowPlacement g_vui_placement = {0};
+static char               g_vui_clip[1024];
+
+f32 os_detect_dpi_scale(void) {
+    return g_vui_dpi_scale;
+}
+
+void os_window_set_initial_placement(const OS_WindowPlacement *placement) {
+    if (placement) g_vui_placement = *placement;
+}
+
+b32 os_window_get_placement(OS_WindowPlacement *out) {
+    if (out) *out = g_vui_placement;
+    return 0;
+}
+
+void os_window_set_custom_chrome(b32 enabled) {
+    g_vui_custom_chrome = enabled ? 1 : 0;
+}
+
+b32 os_window_has_custom_chrome(void) {
+    return g_vui_custom_chrome;
+}
+
+void os_window_set_caption_rect(i32 x, i32 y, i32 w, i32 h) {
+    (void)x;
+    (void)y;
+    (void)w;
+    (void)h;
+}
+
+void os_window_minimize(void) {
+}
+
+void os_window_toggle_maximize(void) {
+    g_vui_maximized = !g_vui_maximized;
+}
+
+b32 os_window_is_maximized(void) {
+    return g_vui_maximized && !g_vui_fullscreen;
+}
+
+b32 os_window_init(i32 w, i32 h, const char *title) {
+    (void)w;
+    (void)h;
+    (void)title;
+    return 1;
+}
+
+void os_window_shutdown(void) {
+}
+
+b32 os_window_should_close(void) {
+    return g_vui_should_close;
+}
+
+void os_window_request_quit(void) {
+    g_vui_should_close = 1;
+}
+
+void os_window_toggle_fullscreen(void) {
+    g_vui_fullscreen = !g_vui_fullscreen;
+}
+
+b32 os_window_is_fullscreen(void) {
+    return g_vui_fullscreen;
+}
+
+void os_window_poll(OS_Input *inp) {
+    (void)inp;
+}
+
+void os_window_wait_event(i32 timeout_ms) {
+    (void)timeout_ms;
+}
+
+f32 os_window_refresh_hz(void) {
+    return 60.0f;
+}
+
+b32 os_window_wait_vsync(void) {
+    return 0;
+}
+
+u32 *os_window_pixels(i32 *out_w, i32 *out_h) {
+    if (out_w) *out_w = 0;
+    if (out_h) *out_h = 0;
+    return 0;
+}
+
+u64 os_window_fb_bytes(i32 *out_buf_count, i32 *out_w, i32 *out_h) {
+    if (out_buf_count) *out_buf_count = 1;
+    if (out_w) *out_w = 1280;
+    if (out_h) *out_h = 720;
+    return 1280u * 720u * 4u;
+}
+
+void os_window_prewarm(void) {
+}
+
+b32 os_window_fb_preserved(void) {
+    return 0;
+}
+
+void os_window_present(void) {
+}
+
+void os_window_present_rects(const OS_Rect *rects, isize count) {
+    (void)rects;
+    (void)count;
+}
+
+void os_set_window_title(const char *title) {
+    (void)title;
+}
+
+void os_set_window_icon(const OS_IconImage *icons, isize count) {
+    (void)icons;
+    (void)count;
+}
+
+void os_set_cursor(OS_Cursor cursor) {
+    (void)cursor;
+}
+
+void os_wake_event_loop(void) {
+}
+
+isize os_window_take_dropped_files(Arena *a, Str *out_paths, isize max_paths) {
+    (void)a;
+    (void)out_paths;
+    (void)max_paths;
+    return 0;
+}
+
+void os_clipboard_set(Str text) {
+    cstr_copy(g_vui_clip, (isize)sizeof(g_vui_clip), text);
+}
+
+Str os_clipboard_get(Arena *scratch) {
+    return g_vui_clip[0] ? str_clone(scratch, str_from_cstr(g_vui_clip)) : STR_EMPTY;
+}
+
+void os_clipboard_set_media(u8 *png, isize png_len, u8 *bmp, isize bmp_len,
+                            u8 *orig, isize orig_len, OS_MediaMime orig_mime) {
+    (void)png;
+    (void)png_len;
+    (void)bmp;
+    (void)bmp_len;
+    (void)orig;
+    (void)orig_len;
+    (void)orig_mime;
+}
+
+/* ---- Background Job & Updater Mocks ---- */
+
+void note_jobs_init(void) {
+}
+
+void note_jobs_shutdown(void) {
+}
+
+b32 note_jobs_take_wakeup(void) {
+    return 0;
+}
+
+void note_updater_check_async(const char *manifest_url) {
+    (void)manifest_url;
+}
+
+void note_updater_download_async(const char *asset_url, const char *expected_sha256,
+                                 i64 expected_size, const char *cache_dir) {
+    (void)asset_url;
+    (void)expected_sha256;
+    (void)expected_size;
+    (void)cache_dir;
+}
+
+b32 note_updater_poll(UpdaterInfo *out_info) {
+    (void)out_info;
+    return 0;
+}
+
+void os_window_hide(void) {
+}
+
+b32 note_jobs_open_dialog_async(const char *initial_dir) {
+    (void)initial_dir;
+    return 0;
+}
+
+b32 note_jobs_save_dialog_async(i32 tab_idx, const char *initial_dir, const char *default_name) {
+    (void)tab_idx;
+    (void)initial_dir;
+    (void)default_name;
+    return 0;
+}
+
+b32 note_jobs_poll_dialog(b32 *out_is_save, i32 *out_tab_idx, b32 *out_accepted,
+                          char *out_path, isize out_cap) {
+    (void)out_is_save;
+    (void)out_tab_idx;
+    (void)out_accepted;
+    (void)out_path;
+    (void)out_cap;
+    return 0;
+}
+
+void note_jobs_list_fonts_async(void) {
+}
+
+b32 note_jobs_poll_fonts(OS_FontFamily *out_families, isize cap, isize *out_count) {
+    (void)out_families;
+    (void)cap;
+    (void)out_count;
+    return 0;
+}
+
+void note_jobs_prune_undo_async(const char *cache_dir) {
+    (void)cache_dir;
+}
+
+b32 os_decode_image(const u8 *data, isize len, i32 max_w, i32 max_h, OS_DecodedImage *out) {
+    if (!data || len < 8 || !out) return 0;
+    mem_zero(out, sizeof(*out));
+    if (data[0] == 0x89u && data[1] == 'P' && data[2] == 'N' && data[3] == 'G') {
+        i32 w = i32_min(max_w > 0 ? max_w : 160, 160);
+        i32 h = i32_min(max_h > 0 ? max_h : 96, 96);
+        u32 *px = (u32 *)os_mem_calloc((usize)w * (usize)h, sizeof(u32));
+        if (!px) return 0;
+        for (i32 y = 0; y < h; ++y) {
+            for (i32 x = 0; x < w; ++x) {
+                u8 r = (u8)(40 + (x * 160) / w);
+                u8 g = (u8)(80 + (y * 120) / h);
+                px[y * w + x] = 0xFF000000u | ((u32)r << 16) | ((u32)g << 8) | 180u;
+            }
+        }
+        out->pixels = px;
+        out->w = w;
+        out->h = h;
+        return 1;
+    }
+    return 0;
+}
+
+void os_decoded_image_free(OS_DecodedImage *img) {
+    if (!img) return;
+    if (img->pixels) os_mem_free(img->pixels);
+    mem_zero(img, sizeof(*img));
+}
