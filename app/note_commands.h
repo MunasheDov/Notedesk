@@ -89,6 +89,7 @@ enum {
     CMD_FONT_SIZE_DEC,
     CMD_FONT_SIZE_RESET,
     CMD_OPEN_HELP,
+    CMD_OPEN_CHANGELOG,
 
     /* Theme */
     CMD_THEME_DARK,
@@ -300,8 +301,10 @@ static const NoteCmdDef kNoteCommands[] = {
       OS_KEY_MINUS, OS_MOD_CTRL, CMD_F_GLOBAL | CMD_F_PALETTE | CMD_F_HELP },
     { CMD_FONT_SIZE_RESET, "View", "Reset Font Size", "Ctrl+0",
       OS_KEY_ZERO, OS_MOD_CTRL, CMD_F_GLOBAL | CMD_F_PALETTE },
-    { CMD_OPEN_HELP, "View", "Keyboard Shortcuts", "F1",
+    { CMD_OPEN_HELP, "Help", "Help Card & Shortcuts", "F1",
       OS_KEY_F1, 0, CMD_F_GLOBAL | CMD_F_PALETTE | CMD_F_HELP },
+    { CMD_OPEN_CHANGELOG, "Help", "Changelog…", "",
+      OS_KEY_NONE, 0, CMD_F_PALETTE },
 
     /* Theme */
     { CMD_THEME_DARK, "Theme", "Dark", "", OS_KEY_NONE, 0, CMD_F_PALETTE },
@@ -649,7 +652,7 @@ static b32 note_cmd_exec_edit(NoteApp *app, NoteTab *tab, NoteCmdId id, f64 now_
 }
 
 static b32 note_cmd_is_popover_cmd(NoteCmdId id) {
-    return id == CMD_OPEN_PALETTE || id == CMD_OPEN_HELP ||
+    return id == CMD_OPEN_PALETTE || id == CMD_OPEN_HELP || id == CMD_OPEN_CHANGELOG ||
            id == CMD_OPEN_SETTINGS || id == CMD_OPEN_KEYBINDS ||
            id == CMD_OPEN_TOOLS || id == CMD_OPEN_RECENT ||
            id == CMD_OPEN_LANG || id == CMD_OPEN_INDENT || id == CMD_OPEN_UPDATER;
@@ -810,6 +813,9 @@ b32 note_cmd_exec(NoteApp *app, NoteCmdId id, f64 now_sec) {
             return 1;
         case CMD_OPEN_HELP:
             note_app_toggle_popover(app, POP_HELP);
+            return 1;
+        case CMD_OPEN_CHANGELOG:
+            note_app_toggle_popover(app, POP_CHANGELOG);
             return 1;
         case CMD_THEME_DARK:
             note_app_set_theme(app, THEME_DARK);

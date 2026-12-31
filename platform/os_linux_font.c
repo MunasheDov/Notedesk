@@ -11,6 +11,7 @@
 #include "platform/os_linux_screen.h"
 #include "base/base_dl.h"
 #include "base/base_prof.h"
+#include "base/base_inflate.h"
 
 #include <pthread.h>
 #include <ft2build.h>
@@ -80,6 +81,8 @@ enum {
     FT_SUBPX_BGR_R_OFF   = 2,
     FT_SUBPX_BGR_G_OFF   = 1,
     FT_SUBPX_BGR_B_OFF   = 0,
+    FT_CJK_INIT_MB       = 8,
+    FT_CJK_MAX_MB        = 16,
 };
 
 typedef struct {
@@ -106,6 +109,7 @@ static OS_FontRenderMode   g_render_mode = OS_FONT_RENDER_AUTO;
 static OS_ScreenFontInfo   g_screen_info = { OS_FONT_RENDER_RGB, OS_SCREEN_REASON_DEFAULT, 0, 0, 0 };
 static const u8           *g_embedded_cjk_data = 0;
 static usize               g_embedded_cjk_len = 0;
+static u8                 *g_ft_embedded_cjk_buf = 0;
 static FT_Face             g_ft_embedded_cjk = 0;
 static b32                 g_ft_embedded_cjk_tried = 0;
 
@@ -121,9 +125,36 @@ static FT_Face ft_ensure_embedded_cjk(void) {
         !g_embedded_cjk_data || g_embedded_cjk_len == 0) {
         return 0;
     }
-    if (g_ft.new_memory_face(g_ft_lib, (const FT_Byte *)g_embedded_cjk_data,
-                             (FT_Long)g_embedded_cjk_len, 0, &g_ft_embedded_cjk) != 0) {
+    const u8 *font_ptr = g_embedded_cjk_data;
+    usize font_len = g_embedded_cjk_len;
+    if (zlib_is_header(g_embedded_cjk_data, (isize)g_embedded_cjk_len)) {
+        ArenaTemp sc = scratch_begin(0, 0);
+        u8 *raw = 0;
+        isize dec = IDX_NONE;
+        for (isize cap = MB(FT_CJK_INIT_MB); cap <= MB(FT_CJK_MAX_MB) && dec <= 0; cap *= 2) {
+            raw = (u8 *)os_mem_alloc((usize)cap);
+            if (!raw) break;
+            dec = zlib_decompress(g_embedded_cjk_data, (isize)g_embedded_cjk_len, raw, cap, sc.arena);
+            if (dec <= 0) {
+                os_mem_free(raw);
+                raw = 0;
+            }
+        }
+        scratch_end(sc);
+        if (!raw || dec <= 0) return 0;
+        u8 *shrunk = (u8 *)os_mem_realloc(raw, (usize)dec);
+        if (shrunk) raw = shrunk;
+        g_ft_embedded_cjk_buf = raw;
+        font_ptr = raw;
+        font_len = (usize)dec;
+    }
+    if (g_ft.new_memory_face(g_ft_lib, (const FT_Byte *)font_ptr,
+                             (FT_Long)font_len, 0, &g_ft_embedded_cjk) != 0) {
         g_ft_embedded_cjk = 0;
+        if (g_ft_embedded_cjk_buf) {
+            os_mem_free(g_ft_embedded_cjk_buf);
+            g_ft_embedded_cjk_buf = 0;
+        }
     }
     return g_ft_embedded_cjk;
 }
@@ -656,6 +687,10 @@ void os_font_shutdown(void) {
             g_ft.done_face(g_ft_embedded_cjk);
             g_ft_embedded_cjk = 0;
         }
+    }
+    if (g_ft_embedded_cjk_buf) {
+        os_mem_free(g_ft_embedded_cjk_buf);
+        g_ft_embedded_cjk_buf = 0;
     }
     g_ft_fallback_count = 0;
     g_ft_fallback_probed = 0;

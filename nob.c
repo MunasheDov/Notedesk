@@ -18,6 +18,7 @@
  *   ./nob win            Build CRT-free Windows x64 Release (bin/notedesk.exe)
  *   ./nob win-test       Build CRT-free Windows x64 test binary (bin/test_core.exe)
  *   ./nob dist           Build Linux + Win64 Release, bundle fonts/desktop, emit dist/notedesk-manifest.ini
+ *   ./nob ndpatch        Build host binary delta patch tool (bin/ndpatch)
  *   ./nob install        Build Linux Release, install to ~/.local/bin/notedesk, register Open With
  *   ./nob kit-check      Compile examples/hello_kit.c against only base/ + platform/ (zero app/)
  *   ./nob all            Gen + Lint + Linux Release + tests + Windows Release + win-test
@@ -27,6 +28,7 @@
 #include "base/nob.h"
 #include "base/base_updater.h"
 #include "app/note_version.h"
+#include <time.h>
 
 #ifndef _WIN32
 #include <sys/stat.h>
@@ -171,6 +173,19 @@ static b32 build_host_tool(const char *cc, const char *src, const char *out_bin,
     return ok;
 }
 
+static b32 run_gen_step(const char *cc, const char *src, const char *bin, const char *lm,
+                        const char *in_file, const char *out_file) {
+    const char *bdeps[] = { src, "base/nob.h", "base/base.h", "base/base_str.h" };
+    if (!build_host_tool(cc, src, bin, bdeps, countof(bdeps), lm)) return 0;
+    const char *rdeps[] = { in_file, bin };
+    if (!nob_needs_rebuild(out_file, rdeps, countof(rdeps))) return 1;
+    NobCmd run = {0};
+    nob_cmd_add(&run, bin, in_file, out_file);
+    b32 ok = nob_run_sync(&run, 0);
+    nob_cmd_free(&run);
+    return ok;
+}
+
 static b32 run_codegen(void) {
     if (!nob_mkdir_p("bin") || !nob_mkdir_p("gen")) return 0;
 #ifdef _WIN32
@@ -178,34 +193,19 @@ static b32 run_codegen(void) {
     const char *gen_bin = "bin/gen_containers.exe";
     const char *tw_bin  = "bin/gen_tweaks.exe";
     const char *ic_bin  = "bin/gen_icon.exe";
+    const char *cl_bin  = "bin/gen_changelog.exe";
     const char *ic_lm   = 0;
 #else
     const char *cc = pick_cc(TARGET_LINUX);
     const char *gen_bin = "bin/gen_containers";
     const char *tw_bin  = "bin/gen_tweaks";
     const char *ic_bin  = "bin/gen_icon";
+    const char *cl_bin  = "bin/gen_changelog";
     const char *ic_lm   = "-lm";
 #endif
-    const char *c_deps[] = { "tools/gen_containers.c", "base/nob.h", "base/base.h", "base/base_str.h" };
-    if (!build_host_tool(cc, "tools/gen_containers.c", gen_bin, c_deps, countof(c_deps), 0)) return 0;
-    const char *gen_deps[] = { "app/containers.def", gen_bin };
-    if (nob_needs_rebuild("gen/containers.h", gen_deps, countof(gen_deps))) {
-        NobCmd run = {0};
-        nob_cmd_add(&run, gen_bin, "app/containers.def", "gen/containers.h");
-        b32 ok = nob_run_sync(&run, 0);
-        nob_cmd_free(&run);
-        if (!ok) return 0;
-    }
-    const char *t_deps[] = { "tools/gen_tweaks.c", "base/nob.h", "base/base.h", "base/base_str.h" };
-    if (!build_host_tool(cc, "tools/gen_tweaks.c", tw_bin, t_deps, countof(t_deps), 0)) return 0;
-    const char *tw_deps[] = { "app/tweaks.def", tw_bin };
-    if (nob_needs_rebuild("gen/tweaks.h", tw_deps, countof(tw_deps))) {
-        NobCmd run = {0};
-        nob_cmd_add(&run, tw_bin, "app/tweaks.def", "gen/tweaks.h");
-        b32 ok = nob_run_sync(&run, 0);
-        nob_cmd_free(&run);
-        if (!ok) return 0;
-    }
+    if (!run_gen_step(cc, "tools/gen_containers.c", gen_bin, 0, "app/containers.def", "gen/containers.h")) return 0;
+    if (!run_gen_step(cc, "tools/gen_tweaks.c", tw_bin, 0, "app/tweaks.def", "gen/tweaks.h")) return 0;
+    if (!run_gen_step(cc, "tools/gen_changelog.c", cl_bin, 0, "CHANGELOG.md", "gen/changelog_data.h")) return 0;
     const char *i_deps[] = { "tools/gen_icon.c", "base/nob.h", "base/base.h", "base/base_str.h" };
     if (!build_host_tool(cc, "tools/gen_icon.c", ic_bin, i_deps, countof(i_deps), ic_lm)) return 0;
     const char *ic_deps[] = { "tools/gen_icon.c", ic_bin };
@@ -474,7 +474,7 @@ static b32 build_target(TargetOS os, BuildCfg cfg, b32 build_app, b32 build_test
         cstr_fmt(cjk_obj, (isize)sizeof(cjk_obj), "%s/cjk_font_embed.o", obj_dir);
         const char *cjk_deps[] = {
             "assets/cjk_font_embed.S",
-            "assets/fonts/DroidSansFallbackFull.ttf",
+            "assets/fonts/DroidSansFallbackFull.ttf.z",
         };
         if (nob_needs_rebuild(cjk_obj, cjk_deps, countof(cjk_deps))) {
             NobCmd acmd = {0};
@@ -546,6 +546,34 @@ static b32 nob_copy_file(const char *src, const char *dst, b32 exec_perm) {
 #else
     (void)exec_perm;
 #endif
+    return 1;
+}
+
+static u64 compute_release_seq(void) {
+    const char *env = getenv("NOTEDESK_RELEASE_SEQ");
+    i64 ev = 0;
+    if (env && env[0] && str_parse_i64(str_from_cstr(env), &ev) && ev > 0) {
+        return (u64)ev;
+    }
+    static const u64 kVer[4] = { NOTE_VERSION_CSV };
+    return kVer[0] * 1000000ULL + kVer[1] * 1000ULL + kVer[2];
+}
+
+static b32 hash_optional_delta(const char *env_key, const char *dist_dst,
+                               char out_sha[UPD_SHA256_HEX_CAP], i64 *out_size) {
+    const char *path = getenv(env_key);
+    if (!path || !path[0]) return 0;
+    isize len = 0;
+    char *data = nob_read_file(path, &len);
+    if (!data || len <= 0) {
+        free(data);
+        return 0;
+    }
+    upd_sha256_hex((const u8 *)data, (usize)len, out_sha);
+    b32 copy_ok = cstr_eq(path, dist_dst) || nob_write_file(dist_dst, data, len);
+    free(data);
+    if (!copy_ok) return 0;
+    *out_size = (i64)len;
     return 1;
 }
 
@@ -626,8 +654,12 @@ static b32 run_dist(i32 jobs) {
         free(cl_raw);
         return 0;
     }
+    u64 seq = compute_release_seq();
+    i64 expires_unix = (i64)time(0) + (i64)180 * 86400;
     isize mlen = cstr_fmt(manifest, (isize)mcap,
         "version = %s\n"
+        "seq = %llu\n"
+        "expires_unix = %lld\n"
         "notes = NoteDesk v%s\n"
         "linux_url = notedesk\n"
         "linux_sha256 = %s\n"
@@ -635,9 +667,40 @@ static b32 run_dist(i32 jobs) {
         "win_url = notedesk.exe\n"
         "win_sha256 = %s\n"
         "win_size = %lld\n",
-        NOTE_VERSION_STR, NOTE_VERSION_STR,
+        NOTE_VERSION_STR, seq, expires_unix, NOTE_VERSION_STR,
         lin_sha, (i64)lin_len,
         win_sha, (i64)win_len);
+
+    const char *delta_from = getenv("NOTEDESK_DELTA_FROM");
+    char lin_dsha[UPD_SHA256_HEX_CAP];
+    char win_dsha[UPD_SHA256_HEX_CAP];
+    i64 lin_dsize = 0;
+    i64 win_dsize = 0;
+    b32 has_lin_delta = 0;
+    b32 has_win_delta = 0;
+    if (delta_from && delta_from[0]) {
+        has_lin_delta = hash_optional_delta("NOTEDESK_LINUX_DELTA", "dist/notedesk-linux.ndpatch",
+                                            lin_dsha, &lin_dsize);
+        has_win_delta = hash_optional_delta("NOTEDESK_WIN_DELTA", "dist/notedesk-win.ndpatch",
+                                            win_dsha, &win_dsize);
+        if (has_lin_delta || has_win_delta) {
+            mlen += cstr_fmt(manifest + mlen, (isize)mcap - mlen, "delta_from = %s\n", delta_from);
+            if (has_lin_delta) {
+                mlen += cstr_fmt(manifest + mlen, (isize)mcap - mlen,
+                    "linux_delta_url = notedesk-linux.ndpatch\n"
+                    "linux_delta_sha256 = %s\n"
+                    "linux_delta_size = %lld\n",
+                    lin_dsha, lin_dsize);
+            }
+            if (has_win_delta) {
+                mlen += cstr_fmt(manifest + mlen, (isize)mcap - mlen,
+                    "win_delta_url = notedesk-win.ndpatch\n"
+                    "win_delta_sha256 = %s\n"
+                    "win_delta_size = %lld\n",
+                    win_dsha, win_dsize);
+            }
+        }
+    }
     if (cl_raw && cl_raw_len > 0) {
         Str rem = str_make(cl_raw, cl_raw_len);
         isize sec_start = -1;
@@ -684,9 +747,11 @@ static b32 run_dist(i32 jobs) {
     free(manifest);
     if (!wrote_ok) return 0;
 
-    nob_print("[DIST] v%s\n", NOTE_VERSION_STR);
+    nob_print("[DIST] v%s (seq=%llu)\n", NOTE_VERSION_STR, seq);
     nob_print("  Linux: dist/notedesk (%lld bytes)\n", (i64)lin_len);
     nob_print("  Win64: dist/notedesk.exe (%lld bytes)\n", (i64)win_len);
+    if (has_lin_delta) nob_print("  Linux delta (from %s): dist/notedesk-linux.ndpatch (%lld bytes)\n", delta_from, lin_dsize);
+    if (has_win_delta) nob_print("  Win64 delta (from %s): dist/notedesk-win.ndpatch (%lld bytes)\n", delta_from, win_dsize);
     nob_print("  Manifest: dist/notedesk-manifest.ini\n");
     return 1;
 }
@@ -776,6 +841,18 @@ static b32 build_prof_dump(void) {
 #endif
 }
 
+static b32 build_ndpatch(void) {
+    const char *deps[] = {
+        "tools/ndpatch.c", "base/nob.h", "base/base_updater.h", "base/base.h", "base/base_str.h",
+    };
+    if (!nob_mkdir_p("bin")) return 0;
+#ifdef _WIN32
+    return build_host_tool(pick_cc(TARGET_WIN32), "tools/ndpatch.c", "bin/ndpatch.exe", deps, countof(deps), "-lz");
+#else
+    return build_host_tool(pick_cc(TARGET_LINUX), "tools/ndpatch.c", "bin/ndpatch", deps, countof(deps), "-lz");
+#endif
+}
+
 static b32 run_test_suite(BuildCfg cfg, i32 jobs, char **extra_argv, i32 extra_argc) {
     NobCmd run = {0};
     nob_cmd_add(&run, "./bin/test_core");
@@ -804,6 +881,7 @@ int main(int argc, char **argv) {
     b32 do_win = 0;
     b32 do_win_test = 0;
     b32 do_dist = 0;
+    b32 do_ndpatch = 0;
     b32 do_install = 0;
     b32 do_kit_check = 0;
     b32 do_all = 0;
@@ -834,11 +912,12 @@ int main(int argc, char **argv) {
         else if (cstr_eq(a, "win") || cstr_eq(a, "windows")) do_win = 1;
         else if (cstr_eq(a, "win-test")) do_win_test = 1;
         else if (cstr_eq(a, "dist")) do_dist = 1;
+        else if (cstr_eq(a, "ndpatch")) do_ndpatch = 1;
         else if (cstr_eq(a, "install")) do_install = 1;
         else if (cstr_eq(a, "kit-check")) do_kit_check = 1;
         else if (cstr_eq(a, "all")) do_all = 1;
         else if (cstr_eq(a, "-h") || cstr_eq(a, "--help")) {
-            nob_print("Usage: %s [release|debug|prof|test|verify-ui|gen|lint|win|win-test|dist|install|kit-check|all|clean] [-v] [-jN] [--no-lint] [-- <tool-args>]\n", argv[0]);
+            nob_print("Usage: %s [release|debug|prof|test|verify-ui|gen|lint|win|win-test|dist|ndpatch|install|kit-check|all|clean] [-v] [-jN] [--no-lint] [-- <tool-args>]\n", argv[0]);
             return 0;
         } else {
             nob_die("unknown argument '%s' (try --help)", a);
@@ -846,7 +925,7 @@ int main(int argc, char **argv) {
     }
 
     b32 has_build_cmd = do_debug || do_prof || do_release || do_test || do_verify_ui ||
-                        do_win || do_win_test || do_dist || do_install || do_kit_check || do_all;
+                        do_win || do_win_test || do_dist || do_ndpatch || do_install || do_kit_check || do_all;
     if (do_clean) {
         nob_print("[CLEAN] build/ bin/\n");
         nob_rm_rf("build");
@@ -860,6 +939,7 @@ int main(int argc, char **argv) {
     if (!do_no_lint && !run_clint(do_lint)) return 1;
     if (do_lint && !has_build_cmd) return 0;
 
+    if (do_ndpatch && !build_ndpatch()) return 1;
     if (do_dist) return run_dist(jobs) ? 0 : 1;
     if (do_install) return run_install(jobs) ? 0 : 1;
     if (do_kit_check) return run_kit_check(do_win) ? 0 : 1;

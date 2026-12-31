@@ -484,14 +484,53 @@ static i32 vui_run_scenario(VuiSession *s, const char *name, i32 w, i32 h, f32 z
         app->classic_menus = 1;
         viols += vui_step_frame(s, name);
         static const NotePopoverKind kMenus[] = {
-            POP_MENU_FILE, POP_MENU_EDIT, POP_MENU_VIEW, POP_TOOLS
+            POP_MENU_FILE, POP_MENU_EDIT, POP_MENU_VIEW, POP_TOOLS, POP_MENU_HELP
         };
         for (isize mi = 0; mi < countof(kMenus); ++mi) {
             note_app_toggle_popover(app, kMenus[mi]);
             app->menu_kb_active = 1;
             app->menu_sel_idx = 0;
             viols += vui_step_frame(s, name);
+            if (kMenus[mi] == POP_MENU_FILE) {
+                i32 nav_bot = app->anchors.tabs_h + app->anchors.tool_h;
+                b32 found_pop = 0;
+                for (i32 ni = 1; ni <= s->verify->node_count; ++ni) {
+                    const UiWidgetNode *nd = &s->verify->nodes[ni];
+                    if (nd->type_id == NOTE_WT_POPOVER) {
+                        found_pop = 1;
+                        if (nd->rect.y != i32_max(0, nav_bot - 1) ||
+                            nd->rect.x != app->anchors.menu_file_btn.x) {
+                            vui_printf(1, "ASSERT_FAIL %s menu gap/align (%d,%d) vs (%d,%d)\n",
+                                       name, nd->rect.x, nd->rect.y,
+                                       app->anchors.menu_file_btn.x, i32_max(0, nav_bot - 1));
+                            viols++;
+                        }
+                        /* Sweep mouse across first 3 rows to verify clean single-highlight hover */
+                        s->inp.mouse_x = nd->rect.x + 24;
+                        s->inp.mouse_y = nd->rect.y + 14;
+                        viols += vui_step_frame(s, name);
+                        s->inp.mouse_y = nd->rect.y + 38;
+                        viols += vui_step_frame(s, name);
+                        if (app->menu_kb_active || app->menu_sel_idx != 1) {
+                            vui_printf(1, "ASSERT_FAIL %s hover tracking kb=%d sel=%d\n",
+                                       name, app->menu_kb_active, app->menu_sel_idx);
+                            viols++;
+                        }
+                        s->inp.mouse_x = -1;
+                        s->inp.mouse_y = -1;
+                        break;
+                    }
+                }
+                if (!found_pop) {
+                    vui_printf(1, "ASSERT_FAIL %s missing popover node\n", name);
+                    viols++;
+                }
+            }
         }
+        note_app_toggle_popover(app, POP_HELP);
+        viols += vui_step_frame(s, name);
+        note_app_toggle_popover(app, POP_CHANGELOG);
+        viols += vui_step_frame(s, name);
         note_app_close_popover(app, 0);
         app->classic_menus = 0;
         viols += vui_step_frame(s, name);

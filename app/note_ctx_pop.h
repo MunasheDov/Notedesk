@@ -1,10 +1,12 @@
 #pragma once
 
 /*
- * app/note_ctx_pop.h — Context Menus (Editor & Tab), Indent Menu, Shortcut Help Sheet,
- * and Full Popover Keyboard Navigation (Pure C11, zero libc, zero OS headers).
+ * app/note_ctx_pop.h — Context Menus (Editor & Tab), Indent Menu, Help Card,
+ * Offline Changelog Modal, and Full Popover Keyboard Navigation (Pure C11).
  * Included by app/note_popovers.c. All context/help items derive from kNoteCommands[].
  */
+
+#include "gen/changelog_data.h"
 
 enum {
     IND_OPT_SPACES    = 0,
@@ -33,9 +35,16 @@ enum {
     HPOP_CLOSE_MIN    = 18,
     HPOP_SEC_H_MIN    = 16,
     HPOP_ROW_H_MIN    = 15,
+    HPOP_TIP_H_MIN    = 14,
+    HPOP_TIP_COUNT    = 4,
+    HPOP_BTN_PAD_X    = 14,
+    HPOP_TITLE_MIN_W  = 120,
     HPOP_GAP_MIN      = 6,
     HPOP_COL_GAP_MIN  = 14,
     HPOP_SEC_GAP_MIN  = 6,
+
+    CLPOP_MIN_W       = 340,
+    CLPOP_MIN_H       = 220,
 };
 
 static const f32 CPOP_W_DP        = 216.0f;
@@ -43,15 +52,27 @@ static const f32 CPOP_IND_W_DP    = 188.0f;
 static const f32 CPOP_CHECK_DP    = 10.0f;
 static const f32 CPOP_KEY_GAP_DP  = 22.0f;
 
-static const f32 HPOP_W_DP        = 548.0f;
+static const f32 HPOP_W_DP        = 560.0f;
 static const f32 HPOP_PAD_DP      = 14.0f;
 static const f32 HPOP_HDR_DP      = 24.0f;
 static const f32 HPOP_CLOSE_DP    = 22.0f;
 static const f32 HPOP_SEC_H_DP    = 20.0f;
 static const f32 HPOP_ROW_H_DP    = 19.0f;
+static const f32 HPOP_TIP_H_DP    = 17.0f;
 static const f32 HPOP_GAP_DP      = 8.0f;
 static const f32 HPOP_COL_GAP_DP  = 20.0f;
 static const f32 HPOP_SEC_GAP_DP  = 10.0f;
+
+static const f32 CLPOP_W_DP        = 540.0f;
+static const f32 CLPOP_H_DP        = 440.0f;
+static const f32 CLPOP_KEY_STEP_DP = 48.0f;
+
+static const char *const kHelpQuickTips[HPOP_TIP_COUNT] = {
+    "Ctrl+P Command Palette \xC2\xB7 Alt+F/E/V/T/H or F10 opens menus",
+    "Ctrl+Click opens file paths & URLs \xC2\xB7 Drag files or images into the window",
+    "Ctrl+Shift+M toggles Markdown WYSIWYG or CSV/TSV Table Grid",
+    "Middle-click in Recent/Open opens a new tab \xC2\xB7 Scratches auto-save",
+};
 
 static const char *const kIndentLabels[IND_OPT_COUNT] = {
     "Indent with Spaces",
@@ -134,6 +155,26 @@ static void note_draw_context_popover(NoteUi *ui, UiFrame *puf, Rect pop_rect, b
     i32 pad = ui_sc(z, POP_PAD_DP, POP_PAD_MIN);
     i32 row_h = ui_sc(z, POP_ROW_H_DP, POP_ROW_MIN_SZ);
     Rect inner = rect_pad(pop_rect, pad);
+    const OS_Input *inp = ui->f.inp;
+    if (puf->allow_input && app->pop_kbd_idx >= 0 &&
+        ui_region_contains(inner, inp->mouse_x, inp->mouse_y)) {
+        Rect scan = inner;
+        i32 s_idx = 0;
+        for (isize i = 0; i < cmd_count; ++i) {
+            const NoteCmdDef *cmd = &table[i];
+            if ((cmd->flags & flag) == 0) continue;
+            Rect rr = rect_cut_top(&scan, row_h);
+            if (rr.h <= 0) break;
+            if (ui_region_contains(rr, inp->mouse_x, inp->mouse_y)) {
+                app->pop_kbd_idx = IDX_NONE;
+                break;
+            }
+            s_idx++;
+            if ((cmd->flags & CMD_F_CTX_DIV_AFTER) != 0 && s_idx < count) {
+                (void)rect_cut_top(&scan, CPOP_DIV_H);
+            }
+        }
+    }
 
     canvas_push_clip(c, inner);
     i32 row_idx = 0;
@@ -252,21 +293,23 @@ static void note_draw_indent_popover(NoteUi *ui, UiFrame *puf, Rect pop_rect, b3
     canvas_pop_clip(c);
 }
 
-/* ---- Keyboard Shortcuts Help Sheet Modal (F1, Unified Command Table) ---- */
+/* ---- Help Card Modal (F1, Unified Command Table) ---- */
 
-static b32 note_help_matches_cat(const NoteCmdDef *cmd, const char *cat_a, const char *cat_b) {
+static b32 note_help_matches_cat(const NoteCmdDef *cmd, const char *cat_a,
+                                 const char *cat_b, const char *cat_c) {
     if ((cmd->flags & CMD_F_HELP) == 0) return 0;
     if (cat_a && cstr_eq(cmd->category, cat_a)) return 1;
     if (cat_b && cstr_eq(cmd->category, cat_b)) return 1;
+    if (cat_c && cstr_eq(cmd->category, cat_c)) return 1;
     return 0;
 }
 
-static i32 note_help_count_cat(const char *cat_a, const char *cat_b) {
+static i32 note_help_count_cat(const char *cat_a, const char *cat_b, const char *cat_c) {
     isize cmd_count = 0;
     const NoteCmdDef *table = note_commands_table(&cmd_count);
     i32 n = 0;
     for (isize i = 0; i < cmd_count; ++i) {
-        if (note_help_matches_cat(&table[i], cat_a, cat_b)) n++;
+        if (note_help_matches_cat(&table[i], cat_a, cat_b, cat_c)) n++;
     }
     return n;
 }
@@ -277,20 +320,23 @@ static Rect note_help_calc_rect(i32 win_w, i32 win_h, f32 z) {
     i32 gap = ui_sc(z, HPOP_GAP_DP, HPOP_GAP_MIN);
     i32 sec_h = ui_sc(z, HPOP_SEC_H_DP, HPOP_SEC_H_MIN);
     i32 row_h = ui_sc(z, HPOP_ROW_H_DP, HPOP_ROW_H_MIN);
+    i32 tip_h = ui_sc(z, HPOP_TIP_H_DP, HPOP_TIP_H_MIN);
     i32 sec_gap = ui_sc(z, HPOP_SEC_GAP_DP, HPOP_SEC_GAP_MIN);
-    i32 left_rows = note_help_count_cat("File", 0) + note_help_count_cat("Edit", 0);
-    i32 right_rows = note_help_count_cat("Search", 0) + note_help_count_cat("View", "Markdown");
+    i32 left_rows = note_help_count_cat("File", 0, 0) + note_help_count_cat("Edit", 0, 0);
+    i32 right_rows = note_help_count_cat("Search", 0, 0) +
+                     note_help_count_cat("View", "Markdown", "Help");
     i32 col_rows = i32_max(1, i32_max(left_rows, right_rows));
+    i32 tips_h = gap + 1 + gap + sec_h + tip_h * HPOP_TIP_COUNT;
     i32 avail_w = win_w - POP_EDGE_PAD;
     i32 pw = note_pop_fit_dim(z, HPOP_W_DP, HPOP_MIN_W, avail_w);
-    i32 want_h = pad * 2 + hdr_h + 1 + gap + sec_h * 2 + row_h * col_rows + sec_gap;
+    i32 want_h = pad * 2 + hdr_h + 1 + gap + sec_h * 2 + row_h * col_rows + sec_gap + tips_h;
     i32 ph = i32_min(want_h, i32_max(HPOP_MIN_H, win_h - POP_EDGE_PAD));
     return rect_clamp_in(rect_make((win_w - pw) / 2, (win_h - ph) / 2, pw, ph),
                          rect_make(0, 0, win_w, win_h), POP_CLAMP_MARGIN);
 }
 
 static void note_draw_help_section(NoteUi *ui, Rect *col, Str title,
-                                   const char *cat_a, const char *cat_b,
+                                   const char *cat_a, const char *cat_b, const char *cat_c,
                                    i32 f12, i32 f11, i32 sec_h, i32 row_h, i32 gap) {
     SwCanvas *c = ui->f.c;
     const ThemePalette *th = ui->th;
@@ -306,7 +352,7 @@ static void note_draw_help_section(NoteUi *ui, Rect *col, Str title,
     }
     for (isize i = 0; i < cmd_count; ++i) {
         const NoteCmdDef *cmd = &table[i];
-        if (!note_help_matches_cat(cmd, cat_a, cat_b)) continue;
+        if (!note_help_matches_cat(cmd, cat_a, cat_b, cat_c)) continue;
         Rect rr = rect_cut_top(col, row_h);
         if (rr.h <= 0) break;
         char kb_buf[NOTE_TITLE_CAP];
@@ -330,6 +376,8 @@ static void note_draw_help_popover(NoteUi *ui, UiFrame *puf, Rect pop_rect) {
     i32 f11 = ui_font_px(z, app->tw.font_ui_xs);
     i32 f12 = ui_font_px(z, app->tw.font_ui_sm);
     i32 f14 = ui_font_px(z, app->tw.font_ui_lg);
+    OS_FontMetrics fm11 = os_font_metrics(OS_FONT_REGULAR, f11);
+    OS_FontMetrics fm12 = os_font_metrics(OS_FONT_BOLD, f12);
     OS_FontMetrics fm14 = os_font_metrics(OS_FONT_BOLD, f14);
     i32 pad = ui_sc(z, HPOP_PAD_DP, HPOP_PAD_MIN);
     i32 hdr_h = ui_sc(z, HPOP_HDR_DP, HPOP_HDR_MIN);
@@ -338,6 +386,7 @@ static void note_draw_help_popover(NoteUi *ui, UiFrame *puf, Rect pop_rect) {
     i32 col_gap = ui_sc(z, HPOP_COL_GAP_DP, HPOP_COL_GAP_MIN);
     i32 sec_h = ui_sc(z, HPOP_SEC_H_DP, HPOP_SEC_H_MIN);
     i32 row_h = ui_sc(z, HPOP_ROW_H_DP, HPOP_ROW_H_MIN);
+    i32 tip_h = ui_sc(z, HPOP_TIP_H_DP, HPOP_TIP_H_MIN);
     i32 sec_gap = ui_sc(z, HPOP_SEC_GAP_DP, HPOP_SEC_GAP_MIN);
 
     canvas_push_clip(c, rect_pad(pop_rect, 1));
@@ -346,10 +395,39 @@ static void note_draw_help_popover(NoteUi *ui, UiFrame *puf, Rect pop_rect) {
     Rect close_r = rect_center_y(rect_cut_right(&hdr_r, close_sz), close_sz);
     (void)rect_cut_right(&hdr_r, gap);
 
-    Str hdr_title = note_pop_ellipsize(&app->frame, OS_FONT_BOLD, f14,
-                                       STR("Keyboard Shortcuts (F1)"), hdr_r.w);
+    Str cl_lbl = STR("Changelog\xE2\x80\xA6");
+    i32 cl_w = os_text_width(OS_FONT_REGULAR, f11, cl_lbl) + HPOP_BTN_PAD_X;
+    Rect cl_r = rect_make(0, 0, 0, 0);
+    if (hdr_r.w > cl_w + HPOP_TITLE_MIN_W) {
+        cl_r = rect_cut_right(&hdr_r, cl_w);
+        (void)rect_cut_right(&hdr_r, gap);
+    }
+
+    Str kb_lbl = STR("Keybindings\xE2\x80\xA6");
+    i32 kb_w = os_text_width(OS_FONT_REGULAR, f11, kb_lbl) + HPOP_BTN_PAD_X;
+    Rect kb_r = rect_make(0, 0, 0, 0);
+    if (hdr_r.w > kb_w + HPOP_TITLE_MIN_W) {
+        kb_r = rect_cut_right(&hdr_r, kb_w);
+        (void)rect_cut_right(&hdr_r, gap);
+    }
+
+    Str raw_title = str_fmt(&app->frame, "NoteDesk v%s \xE2\x80\x94 Help Card", NOTE_VERSION_STR);
+    Str hdr_title = note_pop_ellipsize(&app->frame, OS_FONT_BOLD, f14, raw_title, i32_max(1, hdr_r.w));
     draw_text(c, OS_FONT_BOLD, f14, hdr_r.x, hdr_r.y + (hdr_r.h - fm14.line_height) / 2,
               hdr_title, th->text);
+
+    if (kb_r.w > 0 && ui_button(puf, kb_r, kb_lbl, f11, 1, 0, 0, 0).clicked) {
+        note_app_toggle_popover(app, POP_KEYBINDS);
+        *ui->f.needs_redraw = 1;
+        canvas_pop_clip(c);
+        return;
+    }
+    if (cl_r.w > 0 && ui_button(puf, cl_r, cl_lbl, f11, 1, 0, 0, 0).clicked) {
+        note_app_toggle_popover(app, POP_CHANGELOG);
+        *ui->f.needs_redraw = 1;
+        canvas_pop_clip(c);
+        return;
+    }
     if (ui_icon_button(puf, close_r, DRAW_ICON_CLOSE, 1, 0, 0, 1).clicked) {
         note_app_close_popover(app, 0);
         *ui->f.needs_redraw = 1;
@@ -360,27 +438,186 @@ static void note_draw_help_popover(NoteUi *ui, UiFrame *puf, Rect pop_rect) {
     draw_rect_fill(c, rect_cut_top(&body, 1), th->bar_border);
     (void)rect_cut_top(&body, gap);
 
+    i32 tips_inner_h = sec_h + tip_h * HPOP_TIP_COUNT;
+    if (body.h > tips_inner_h + gap * 2 + 1 + sec_h * 2) {
+        Rect tips_r = rect_cut_bottom(&body, tips_inner_h);
+        (void)rect_cut_bottom(&body, gap);
+        draw_rect_fill(c, rect_cut_bottom(&body, 1), th->bar_border);
+        (void)rect_cut_bottom(&body, gap);
+
+        Rect thdr = rect_cut_top(&tips_r, sec_h);
+        draw_text(c, OS_FONT_BOLD, f12, thdr.x, thdr.y + (thdr.h - fm12.line_height) / 2,
+                  STR("Quick Tips"), th->text);
+        for (i32 ti = 0; ti < HPOP_TIP_COUNT; ++ti) {
+            Rect tr = rect_cut_top(&tips_r, tip_h);
+            if (tr.h <= 0) break;
+            Str tip_s = note_pop_ellipsize(&app->frame, OS_FONT_REGULAR, f11,
+                                           str_from_cstr(kHelpQuickTips[ti]), i32_max(1, tr.w));
+            draw_text(c, OS_FONT_REGULAR, f11, tr.x, tr.y + (tr.h - fm11.line_height) / 2,
+                      tip_s, th->muted_text);
+        }
+    }
+
     i32 col_w = i32_max(POP_ROW_MIN_SZ, (body.w - col_gap) / 2);
     Rect left_col = rect_cut_left(&body, col_w);
     (void)rect_cut_left(&body, col_gap);
     Rect right_col = body;
 
     canvas_push_clip(c, left_col);
-    note_draw_help_section(ui, &left_col, STR("File"), "File", 0,
+    note_draw_help_section(ui, &left_col, STR("File"), "File", 0, 0,
                            f12, f11, sec_h, row_h, gap);
     (void)rect_cut_top(&left_col, sec_gap);
-    note_draw_help_section(ui, &left_col, STR("Edit"), "Edit", 0,
+    note_draw_help_section(ui, &left_col, STR("Edit"), "Edit", 0, 0,
                            f12, f11, sec_h, row_h, gap);
     canvas_pop_clip(c);
 
     canvas_push_clip(c, right_col);
-    note_draw_help_section(ui, &right_col, STR("Search"), "Search", 0,
+    note_draw_help_section(ui, &right_col, STR("Search"), "Search", 0, 0,
                            f12, f11, sec_h, row_h, gap);
     (void)rect_cut_top(&right_col, sec_gap);
-    note_draw_help_section(ui, &right_col, STR("View & Markdown"), "View", "Markdown",
-                           f12, f11, sec_h, row_h, gap);
+    note_draw_help_section(ui, &right_col, STR("View, Markdown & Help"),
+                           "View", "Markdown", "Help", f12, f11, sec_h, row_h, gap);
     canvas_pop_clip(c);
 
+    canvas_pop_clip(c);
+}
+
+/* ---- Offline-Ready Changelog Modal ---- */
+
+static Str note_changelog_source(const NoteApp *app) {
+    if (app && app->updater.changelog[0] != 0) {
+        return str_from_cstr(app->updater.changelog);
+    }
+    return str_make(kNoteBundledChangelog, kNoteBundledChangelogLen);
+}
+
+static Rect note_changelog_calc_rect(i32 win_w, i32 win_h, f32 z) {
+    i32 avail_w = win_w - POP_EDGE_PAD;
+    i32 avail_h = win_h - POP_EDGE_PAD;
+    i32 pw = note_pop_fit_dim(z, CLPOP_W_DP, CLPOP_MIN_W, avail_w);
+    i32 ph = note_pop_fit_dim(z, CLPOP_H_DP, CLPOP_MIN_H, avail_h);
+    return rect_clamp_in(rect_make((win_w - pw) / 2, (win_h - ph) / 2, pw, ph),
+                         rect_make(0, 0, win_w, win_h), POP_CLAMP_MARGIN);
+}
+
+static i32 note_changelog_measure_max_scroll(NoteApp *app, Rect box_r, f32 z, i32 *out_view_h) {
+    i32 f11 = ui_font_px(z, app->tw.font_ui_xs);
+    i32 f12 = ui_font_px(z, app->tw.font_ui_sm);
+    i32 box_pad = ui_sc(z, UPOP_BOX_PAD_DP, UPOP_BOX_PAD_MIN);
+    i32 sbar_w = ui_sc(z, UPOP_SBAR_W_DP, UPOP_SBAR_MIN_W);
+    Rect inner = rect_pad(box_r, box_pad);
+    if (inner.w < UPOP_BOX_EMPTY_MIN) inner.w = UPOP_BOX_EMPTY_MIN;
+    if (inner.h < 1) inner.h = 1;
+    if (out_view_h) *out_view_h = inner.h;
+    NoteWrapSeg *segs = arena_push_raw(&app->frame, NoteWrapSeg, UPOP_WRAP_SEG_CAP);
+    if (!segs) return 0;
+    Str cl = note_changelog_source(app);
+    const ThemePalette *th = note_app_theme(app);
+    i32 ch = note_updater_changelog_layout(0, th, cl, NOTE_VERSION_STR, f12, f11, z,
+                                           inner, 0, 0, segs, UPOP_WRAP_SEG_CAP);
+    if (ch > inner.h) {
+        (void)rect_cut_right(&inner, sbar_w + 2);
+        if (inner.w < UPOP_BOX_EMPTY_MIN) inner.w = UPOP_BOX_EMPTY_MIN;
+        ch = note_updater_changelog_layout(0, th, cl, NOTE_VERSION_STR, f12, f11, z,
+                                           inner, 0, 0, segs, UPOP_WRAP_SEG_CAP);
+    }
+    return i32_max(0, ch - inner.h);
+}
+
+static void note_draw_changelog_popover(NoteUi *ui, UiFrame *puf, Rect pop_rect) {
+    NoteApp *app = ui->app;
+    SwCanvas *c = ui->f.c;
+    const OS_Input *inp = ui->f.inp;
+    const ThemePalette *th = ui->th;
+    f32 z = ui->f.scale;
+
+    i32 f11 = ui_font_px(z, app->tw.font_ui_xs);
+    i32 f12 = ui_font_px(z, app->tw.font_ui_sm);
+    i32 f14 = ui_font_px(z, app->tw.font_ui_lg);
+    OS_FontMetrics fm14 = os_font_metrics(OS_FONT_BOLD, f14);
+    i32 pad = ui_sc(z, HPOP_PAD_DP, HPOP_PAD_MIN);
+    i32 hdr_h = ui_sc(z, HPOP_HDR_DP, HPOP_HDR_MIN);
+    i32 close_sz = ui_sc(z, HPOP_CLOSE_DP, HPOP_CLOSE_MIN);
+    i32 gap = ui_sc(z, HPOP_GAP_DP, HPOP_GAP_MIN);
+    i32 box_pad = ui_sc(z, UPOP_BOX_PAD_DP, UPOP_BOX_PAD_MIN);
+    i32 sbar_w = ui_sc(z, UPOP_SBAR_W_DP, UPOP_SBAR_MIN_W);
+
+    canvas_push_clip(c, rect_pad(pop_rect, 1));
+    Rect body = rect_pad(pop_rect, pad);
+    Rect hdr_r = rect_cut_top(&body, hdr_h);
+    Rect close_r = rect_center_y(rect_cut_right(&hdr_r, close_sz), close_sz);
+    (void)rect_cut_right(&hdr_r, gap);
+
+    Str upd_lbl = STR("Check for Updates");
+    i32 upd_w = os_text_width(OS_FONT_REGULAR, f11, upd_lbl) + HPOP_BTN_PAD_X;
+    Rect upd_r = rect_make(0, 0, 0, 0);
+    if (hdr_r.w > upd_w + HPOP_TITLE_MIN_W) {
+        upd_r = rect_cut_right(&hdr_r, upd_w);
+        (void)rect_cut_right(&hdr_r, gap);
+    }
+
+    Str raw_title = str_fmt(&app->frame, "NoteDesk Changelog \xE2\x80\x94 v%s", NOTE_VERSION_STR);
+    Str hdr_title = note_pop_ellipsize(&app->frame, OS_FONT_BOLD, f14, raw_title, i32_max(1, hdr_r.w));
+    draw_text(c, OS_FONT_BOLD, f14, hdr_r.x, hdr_r.y + (hdr_r.h - fm14.line_height) / 2,
+              hdr_title, th->text);
+
+    if (upd_r.w > 0 && ui_button(puf, upd_r, upd_lbl, f11, 1, 0, 0, 0).clicked) {
+        note_app_toggle_popover(app, POP_UPDATER);
+        *ui->f.needs_redraw = 1;
+        canvas_pop_clip(c);
+        return;
+    }
+    if (ui_icon_button(puf, close_r, DRAW_ICON_CLOSE, 1, 0, 0, 1).clicked) {
+        note_app_close_popover(app, 0);
+        *ui->f.needs_redraw = 1;
+        canvas_pop_clip(c);
+        return;
+    }
+
+    draw_rect_fill(c, rect_cut_top(&body, 1), th->bar_border);
+    (void)rect_cut_top(&body, gap);
+
+    Rect box_r = body;
+    if (box_r.h < UPOP_BOX_EMPTY_MIN) box_r.h = UPOP_BOX_EMPTY_MIN;
+    draw_rect_fill(c, box_r, th->input_bg);
+    draw_rect_outline(c, box_r, th->bar_border, 1);
+
+    Str cl = note_changelog_source(app);
+    NoteWrapSeg *segs = arena_push_raw(&app->frame, NoteWrapSeg, UPOP_WRAP_SEG_CAP);
+    Rect inner = rect_pad(box_r, box_pad);
+    if (inner.w < UPOP_BOX_EMPTY_MIN) inner.w = UPOP_BOX_EMPTY_MIN;
+    if (inner.h < 1) inner.h = 1;
+
+    i32 content_h = note_updater_changelog_layout(c, th, cl, NOTE_VERSION_STR, f12, f11, z,
+                                                  inner, 0, 0, segs, UPOP_WRAP_SEG_CAP);
+    b32 need_sb = (content_h > inner.h) ? 1 : 0;
+    if (need_sb) {
+        (void)rect_cut_right(&inner, sbar_w + 2);
+        if (inner.w < UPOP_BOX_EMPTY_MIN) inner.w = UPOP_BOX_EMPTY_MIN;
+        content_h = note_updater_changelog_layout(c, th, cl, NOTE_VERSION_STR, f12, f11, z,
+                                                  inner, 0, 0, segs, UPOP_WRAP_SEG_CAP);
+    }
+
+    f32 max_s = f32_max(0.0f, (f32)(content_h - inner.h));
+    if (puf->allow_input && f32_abs(inp->scroll_y) > POP_EPS_TINY &&
+        ui_region_contains(box_r, inp->mouse_x, inp->mouse_y)) {
+        f32 step = inp->scroll_y * UPOP_WHEEL_STEP * ui->f.scale * note_effective_scroll_speed(app);
+        app->changelog_scroll.target_y = f32_clamp(0.0f, app->changelog_scroll.target_y + step, max_s);
+        *ui->f.needs_redraw = 1;
+    }
+    if (smooth_scroll_step(&app->changelog_scroll, max_s, ui->f.dt, app->scroll_smooth)) {
+        app->animating = 1;
+    }
+
+    i32 sc_px = (i32)(app->changelog_scroll.cur_y + 0.5f);
+    canvas_push_clip(c, inner);
+    (void)note_updater_changelog_layout(c, th, cl, NOTE_VERSION_STR, f12, f11, z,
+                                        inner, sc_px, 1, segs, UPOP_WRAP_SEG_CAP);
+    canvas_pop_clip(c);
+    if (need_sb) {
+        Rect sbr = rect_get_right(rect_pad(box_r, 1), sbar_w);
+        ui_scrollbar(puf, sbr, (f32)content_h, (f32)inner.h, &app->changelog_scroll);
+    }
     canvas_pop_clip(c);
 }
 
@@ -468,8 +705,10 @@ static void note_pop_kbd_autoscroll(NoteApp *app, const OS_Input *inp, i32 count
         i32 lpad = ui_sc(z, POP_LIST_PAD_DP, POP_SEARCH_GAP_MIN);
         i32 hdr_h = ui_sc(z, POP_RECENT_HDR_DP, POP_RECENT_HDR_MIN);
         i32 nav_bot = app->anchors.tabs_h + app->anchors.tool_h;
-        i32 max_h = note_pop_fit_dim(z, POP_RECENT_H_DP, POP_RECENT_MIN_H,
-                                     win_h - nav_bot - POP_EDGE_PAD);
+        i32 pop_top = i32_max(0, nav_bot - 1);
+        i32 avail_h = i32_max(1, win_h - pop_top);
+        i32 max_h = i32_min(avail_h, note_pop_fit_dim(z, POP_RECENT_H_DP, POP_RECENT_MIN_H,
+                                                      avail_h - POP_EDGE_PAD));
         i32 want_h = lpad * 2 + hdr_h + 1 + POP_PAD_MIN + i32_max(1, count) * row_h;
         i32 view_h = i32_max(row_h, i32_min(want_h, max_h) - lpad * 2 - hdr_h - 1 - POP_PAD_MIN);
         note_pop_scroll_to_idx(&app->recent_pop_scroll, app->pop_kbd_idx, count,
@@ -531,6 +770,46 @@ b32 note_handle_popover_keys(NoteApp *app, const OS_Input *inp, f64 now_sec, b32
             }
         }
         return 0;
+    }
+
+    if (app->popover == POP_CHANGELOG) {
+        f32 z = note_app_effective_scale(app);
+        i32 win_w = (inp->win_w > 0) ? inp->win_w : app->tw.default_win_w;
+        i32 win_h = (inp->win_h > 0) ? inp->win_h : app->tw.default_win_h;
+        Rect pop_r = note_changelog_calc_rect(win_w, win_h, z);
+        i32 pad = ui_sc(z, HPOP_PAD_DP, HPOP_PAD_MIN);
+        i32 hdr_h = ui_sc(z, HPOP_HDR_DP, HPOP_HDR_MIN);
+        i32 gap = ui_sc(z, HPOP_GAP_DP, HPOP_GAP_MIN);
+        Rect box_r = rect_pad(pop_r, pad);
+        (void)rect_cut_top(&box_r, hdr_h + 1 + gap);
+        if (box_r.h < UPOP_BOX_EMPTY_MIN) box_r.h = UPOP_BOX_EMPTY_MIN;
+        i32 view_h = box_r.h;
+        f32 max_s = (f32)note_changelog_measure_max_scroll(app, box_r, z, &view_h);
+        f32 step = (f32)ui_sc(z, CLPOP_KEY_STEP_DP, HPOP_ROW_H_MIN);
+        f32 page = f32_max(step, (f32)view_h - step);
+        b32 consumed = 0;
+        for (isize i = 0; i < inp->key_count; ++i) {
+            OS_Key k = inp->keys[i].key;
+            if (k == OS_KEY_ESCAPE || k == OS_KEY_RETURN) {
+                note_app_close_popover(app, 0);
+                if (out_redraw) *out_redraw = 1;
+                return 1;
+            }
+            if (k == OS_KEY_UP || k == OS_KEY_DOWN || k == OS_KEY_PAGE_UP ||
+                k == OS_KEY_PAGE_DOWN || k == OS_KEY_HOME || k == OS_KEY_END) {
+                f32 tgt = app->changelog_scroll.target_y;
+                if (k == OS_KEY_UP)             tgt -= step;
+                else if (k == OS_KEY_DOWN)      tgt += step;
+                else if (k == OS_KEY_PAGE_UP)   tgt -= page;
+                else if (k == OS_KEY_PAGE_DOWN) tgt += page;
+                else if (k == OS_KEY_HOME)      tgt = 0.0f;
+                else                            tgt = max_s;
+                smooth_scroll_jump(&app->changelog_scroll, tgt, max_s, app->scroll_smooth);
+                if (out_redraw) *out_redraw = 1;
+                consumed = 1;
+            }
+        }
+        return consumed;
     }
 
     if (app->popover == POP_SETTINGS) {

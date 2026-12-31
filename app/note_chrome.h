@@ -459,6 +459,7 @@ static void draw_tool_bar(NoteUi *ui, NoteTab *tab, ChromeAnchors *ca) {
     ca->menu_file_btn = rect_make(0, 0, 0, 0);
     ca->menu_edit_btn = rect_make(0, 0, 0, 0);
     ca->menu_view_btn = rect_make(0, 0, 0, 0);
+    ca->menu_help_btn = rect_make(0, 0, 0, 0);
     ca->tools_btn = rect_make(0, 0, 0, 0);
     ca->recent_btn = rect_make(0, 0, 0, 0);
 
@@ -482,6 +483,14 @@ static void draw_tool_bar(NoteUi *ui, NoteTab *tab, ChromeAnchors *ca) {
         note_menu_draw_bar(ui, tab, ca, row, f12);
         note_surface_end(c);
         return;
+    }
+
+    if (chrome_tool_slot(ui, ca, &row, 1, f12, STR("Help"),
+                         STR("Help, Keybindings, Changelog & Updates (Alt+H)"),
+                         1, app->popover == POP_MENU_HELP, &ca->menu_help_btn)) {
+        note_app_toggle_popover(app, POP_MENU_HELP);
+        ca->clicked_chrome_toggle = 1;
+        *ui->f.needs_redraw = 1;
     }
 
     if (chrome_tool_slot(ui, ca, &row, 1, f12, STR("Tools"), STR("Utilities (Line Endings, Sort, Case, Trim)"),

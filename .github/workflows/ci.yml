@@ -14,7 +14,7 @@ jobs:
       - name: Install build dependencies
         run: |
           sudo apt-get update
-          sudo apt-get install -y --no-install-recommends libx11-dev libxext-dev libfreetype-dev libjpeg-dev libpng-dev gcc-mingw-w64-x86-64
+          sudo apt-get install -y --no-install-recommends libx11-dev libxext-dev libfreetype-dev libjpeg-dev libpng-dev zlib1g-dev gcc-mingw-w64-x86-64
 
       - name: Bootstrap nob
         run: cc -std=c11 -O2 -I. -o nob nob.c

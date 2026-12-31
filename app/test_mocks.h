@@ -552,6 +552,13 @@ i32 os_text_width(OS_FontStyle style, i32 px, Str text) {
 void note_jobs_init(void) {}
 void note_jobs_shutdown(void) {}
 b32  note_jobs_take_wakeup(void) { return 0; }
+void note_updater_set_check_opts(const char *fallback_url, const char *pubkey, const char *cache_dir) {}
+void note_updater_get_check_opts(char *out_fallback, isize fb_cap, char *out_pubkey, isize pk_cap,
+                                 char *out_cache_dir, isize cd_cap) {
+    if (out_fallback && fb_cap > 0) out_fallback[0] = 0;
+    if (out_pubkey && pk_cap > 0) out_pubkey[0] = 0;
+    if (out_cache_dir && cd_cap > 0) out_cache_dir[0] = 0;
+}
 void note_updater_check_async(const char *manifest_url) {}
 void note_updater_download_async(const char *asset_url, const char *expected_sha256,
                                  i64 expected_size, const char *cache_dir) {}

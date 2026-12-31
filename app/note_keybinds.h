@@ -98,6 +98,7 @@ static const NoteCmdNameEntry kNoteCmdNames[] = {
     { CMD_FONT_SIZE_DEC,           "font_size_dec" },
     { CMD_FONT_SIZE_RESET,         "font_size_reset" },
     { CMD_OPEN_HELP,               "open_help" },
+    { CMD_OPEN_CHANGELOG,          "open_changelog" },
 
     /* Theme */
     { CMD_THEME_DARK,              "theme_dark" },

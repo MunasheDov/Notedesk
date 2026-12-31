@@ -783,7 +783,8 @@ b32 note_app_update_and_render(NoteApp *app, const OS_Input *inp, SwCanvas *canv
         if (app->popover != POP_NONE) {
             if ((inp->ime_active || !note_handle_popover_keys(app, inp, now_sec, &pre_redraw)) &&
                 (app->focus == FOCUS_FONT_SEARCH || app->focus == FOCUS_UPDATER_URL ||
-                 app->focus == FOCUS_PALETTE || app->focus == FOCUS_KEYBIND_SEARCH)) {
+                 app->focus == FOCUS_UPDATER_FALLBACK || app->focus == FOCUS_PALETTE ||
+                 app->focus == FOCUS_KEYBIND_SEARCH)) {
                 note_handle_popover_text_input(app, inp, &pre_redraw);
             }
         } else if (note_try_cycle_find_replace_focus(app, inp)) {

@@ -5,6 +5,9 @@
  * Included by app/note_popovers.c. Zero libc, zero OS headers.
  */
 
+#include "app/note_updater_guard.h"
+#include "gen/changelog_data.h"
+
 enum {
     UPOP_W_MIN          = 300,
     UPOP_BOX_H_MIN      = 110,
@@ -16,6 +19,7 @@ enum {
     UPOP_BADGE_PAD_MIN  = 4,
     UPOP_SBAR_MIN_W     = 8,
     UPOP_SRC_ROW_MIN    = 16,
+    UPOP_CHK_ROW_MIN    = 16,
     UPOP_GAP_MIN        = 4,
     UPOP_WRAP_SEG_CAP   = 64,
     UPOP_BTN_PAD_X      = 16,
@@ -33,15 +37,23 @@ static const f32 UPOP_SEC_GAP_DP    = 8.0f;
 static const f32 UPOP_BADGE_PAD_DP  = 5.0f;
 static const f32 UPOP_SBAR_W_DP     = 10.0f;
 static const f32 UPOP_SRC_ROW_DP    = 18.0f;
+static const f32 UPOP_CHK_ROW_DP    = 20.0f;
 static const f32 UPOP_GAP_DP        = 6.0f;
 static const f32 UPOP_WHEEL_STEP    = 44.0f;
 static const f32 UPOP_CLOSE_W_DP    = 66.0f;
 
 static b32 note_updater_source_visible(const NoteApp *app) {
     if (!app) return 0;
-    if (app->updater_source_open || app->focus == FOCUS_UPDATER_URL) return 1;
+    if (app->updater_source_open || app->focus == FOCUS_UPDATER_URL ||
+        app->focus == FOCUS_UPDATER_FALLBACK) {
+        return 1;
+    }
     if (app->updater.stage == UPD_STAGE_ERROR) return 1;
-    if (app->update_url[0] && !cstr_eq(app->update_url, NOTE_DEFAULT_UPDATE_URL)) return 1;
+    if (app->update_url[0] && !str_eq_nocase(str_from_cstr(app->update_url),
+                                             str_from_cstr(NOTE_DEFAULT_UPDATE_URL))) {
+        return 1;
+    }
+    if (app->update_fallback_url[0]) return 1;
     return 0;
 }
 
@@ -53,13 +65,15 @@ static Rect note_updater_calc_rect(const NoteApp *app, const ChromeAnchors *ca,
     i32 btn_h    = ui_sc(z, POP_SET_BTN_H_DP, POP_SET_BTN_MIN_H);
     i32 gap      = ui_sc(z, UPOP_GAP_DP, UPOP_GAP_MIN);
     i32 src_h    = ui_sc(z, UPOP_SRC_ROW_DP, UPOP_SRC_ROW_MIN);
-    b32 has_cl   = (app->updater.changelog[0] != 0);
+    i32 chk_h    = ui_sc(z, UPOP_CHK_ROW_DP, UPOP_CHK_ROW_MIN);
+    b32 has_cl   = (app->updater.changelog[0] != 0 || kNoteBundledChangelogLen > 0);
     i32 box_h    = has_cl ? ui_sc(z, UPOP_BOX_H_DP, UPOP_BOX_H_MIN)
                           : ui_sc(z, UPOP_BOX_EMPTY_DP, UPOP_BOX_EMPTY_MIN);
     b32 show_src = note_updater_source_visible(app);
 
-    i32 total_h = pad_y + hdr_s + spd_s + gap + box_h + gap + src_h +
-                  (show_src ? (gap + btn_h) : 0) + gap + btn_h + pad_y;
+    i32 src_extra = show_src ? ((gap + btn_h) * 2) : 0;
+    i32 total_h = pad_y + hdr_s + spd_s + gap + box_h + gap + chk_h + gap + src_h +
+                  src_extra + gap + btn_h + pad_y;
     i32 pw = i32_min(ui_sc(z, UPOP_W_DP, UPOP_W_MIN), i32_max(UPOP_W_MIN, win_w - POP_EDGE_PAD));
     i32 ph = i32_min(total_h, i32_max(POP_MIN_CLAMP_H, win_h - ca->status_h - POP_EDGE_PAD));
     return note_pop_anchor_above(ca->updater_btn, pw, ph, win_w, win_h, ca->status_h);
@@ -91,6 +105,7 @@ static i32 note_updater_changelog_layout(SwCanvas *c, const ThemePalette *th, St
         if (raw.len > 0 && raw.data[raw.len - 1] == '\r') raw.len--;
         Str line = str_trim(raw);
         if (line.len == 0) continue;
+        if (line.len >= 2 && line.data[0] == '#' && line.data[1] == ' ') continue;
 
         char ver_buf[UPD_VER_CAP] = {0};
         Str hdr_lbl = STR_EMPTY;
@@ -185,6 +200,7 @@ static void note_draw_updater_popover(NoteUi *ui, UiFrame *puf, ChromeAnchors *c
     i32 btn_h   = ui_sc(z, POP_SET_BTN_H_DP, POP_SET_BTN_MIN_H);
     i32 gap     = ui_sc(z, UPOP_GAP_DP, UPOP_GAP_MIN);
     i32 src_h   = ui_sc(z, UPOP_SRC_ROW_DP, UPOP_SRC_ROW_MIN);
+    i32 chk_h   = ui_sc(z, UPOP_CHK_ROW_DP, UPOP_CHK_ROW_MIN);
     i32 box_pad = ui_sc(z, UPOP_BOX_PAD_DP, UPOP_BOX_PAD_MIN);
     i32 sbar_w  = ui_sc(z, UPOP_SBAR_W_DP, UPOP_SBAR_MIN_W);
 
@@ -205,21 +221,31 @@ static void note_draw_updater_popover(NoteUi *ui, UiFrame *puf, ChromeAnchors *c
             st_txt = STR("Up to date");
             st_col = th->success_fg;
             break;
-        case UPD_STAGE_AVAILABLE:
-            if (app->updater.expected_size > 0) {
-                st_txt = str_fmt(&app->frame, "v%s available (%lld KB)",
-                                 app->updater.available_version,
-                                 (i64)(app->updater.expected_size / POP_BYTES_PER_KB));
+        case UPD_STAGE_AVAILABLE: {
+            const char *ver_tag = app->updater.sig_verified ? " · Verified" : "";
+            if (app->updater.delta_available && app->updater.delta_size > 0) {
+                i64 kb = (app->updater.delta_size + POP_BYTES_PER_KB - 1) / POP_BYTES_PER_KB;
+                if (kb < 1) kb = 1;
+                st_txt = str_fmt(&app->frame, "v%s available (%lld KB delta)%s",
+                                 app->updater.available_version, kb, ver_tag);
+            } else if (app->updater.expected_size > 0) {
+                i64 kb = (app->updater.expected_size + POP_BYTES_PER_KB - 1) / POP_BYTES_PER_KB;
+                if (kb < 1) kb = 1;
+                st_txt = str_fmt(&app->frame, "v%s available (%lld KB)%s",
+                                 app->updater.available_version, kb, ver_tag);
             } else {
-                st_txt = str_fmt(&app->frame, "v%s available", app->updater.available_version);
+                st_txt = str_fmt(&app->frame, "v%s available%s",
+                                 app->updater.available_version, ver_tag);
             }
             st_col = th->success_fg;
             break;
+        }
         case UPD_STAGE_DOWNLOADING:
             st_txt = STR("Downloading update…");
             break;
         case UPD_STAGE_READY_RESTART:
-            st_txt = STR("Ready — Restart to apply");
+            st_txt = app->updater.used_delta ? STR("Ready (delta applied) — Restart to apply")
+                                             : STR("Ready — Restart to apply");
             st_col = th->success_fg;
             break;
         case UPD_STAGE_ERROR:
@@ -240,12 +266,17 @@ static void note_draw_updater_popover(NoteUi *ui, UiFrame *puf, ChromeAnchors *c
     b32 show_src = note_updater_source_visible(app);
     Rect act_row = rect_cut_bottom(&body, btn_h);
     (void)rect_cut_bottom(&body, gap);
+    Rect fb_r = {0};
     Rect url_r = {0};
     if (show_src) {
+        fb_r = rect_cut_bottom(&body, btn_h);
+        (void)rect_cut_bottom(&body, gap);
         url_r = rect_cut_bottom(&body, btn_h);
         (void)rect_cut_bottom(&body, gap);
     }
     Rect src_toggle_r = rect_cut_bottom(&body, src_h);
+    (void)rect_cut_bottom(&body, gap);
+    Rect chk_r = rect_cut_bottom(&body, chk_h);
     (void)rect_cut_bottom(&body, gap);
 
     Rect box_r = body;
@@ -254,6 +285,9 @@ static void note_draw_updater_popover(NoteUi *ui, UiFrame *puf, ChromeAnchors *c
     draw_rect_outline(c, box_r, th->bar_border, 1);
 
     Str cl = str_from_cstr(app->updater.changelog);
+    if (cl.len <= 0 && app->updater.stage != UPD_STAGE_CHECKING && kNoteBundledChangelogLen > 0) {
+        cl = str_make(kNoteBundledChangelog, kNoteBundledChangelogLen);
+    }
     if (cl.len > 0) {
         NoteWrapSeg *segs = arena_push_raw(&app->frame, NoteWrapSeg, UPOP_WRAP_SEG_CAP);
         Rect inner = rect_pad(box_r, box_pad);
@@ -300,21 +334,37 @@ static void note_draw_updater_popover(NoteUi *ui, UiFrame *puf, ChromeAnchors *c
         canvas_pop_clip(c);
     }
 
+    if (ui_checkbox(puf, chk_r, STR("Auto-check for updates"), f12, app->update_auto_check)) {
+        app->update_auto_check = !app->update_auto_check;
+        note_app_mark_config_dirty(app, 1, ui->now_sec);
+        *ui->f.needs_redraw = 1;
+    }
+
     OS_FontMetrics fm12 = os_font_metrics(OS_FONT_REGULAR, f12);
     Str src_lbl = show_src ? STR("▾ Update source") : STR("▸ Update source");
     if (ui_link_text(puf, src_toggle_r.x, src_toggle_r.y + (src_toggle_r.h - fm12.line_height) / 2,
                      f12, src_lbl, th->muted_text, th->text, 0, 0)) {
         app->updater_source_open = !app->updater_source_open;
-        if (!app->updater_source_open && app->focus == FOCUS_UPDATER_URL) app->focus = FOCUS_EDITOR;
+        if (!app->updater_source_open &&
+            (app->focus == FOCUS_UPDATER_URL || app->focus == FOCUS_UPDATER_FALLBACK)) {
+            app->focus = FOCUS_EDITOR;
+        }
         *ui->f.needs_redraw = 1;
     }
 
     if (show_src) {
         if (ui_textbox(puf, url_r, &app->updater_url_box,
-                       STR("https://…/notedesk-manifest.ini or local path"),
+                       STR("Primary manifest URL…"),
                        app->focus == FOCUS_UPDATER_URL)) {
             ca->textbox_clicked = 1;
             app->focus = FOCUS_UPDATER_URL;
+            *ui->f.needs_redraw = 1;
+        }
+        if (ui_textbox(puf, fb_r, &app->updater_fallback_box,
+                       STR("Fallback manifest URL (optional)…"),
+                       app->focus == FOCUS_UPDATER_FALLBACK)) {
+            ca->textbox_clicked = 1;
+            app->focus = FOCUS_UPDATER_FALLBACK;
             *ui->f.needs_redraw = 1;
         }
     }
@@ -331,16 +381,14 @@ static void note_draw_updater_popover(NoteUi *ui, UiFrame *puf, ChromeAnchors *c
     (void)rect_cut_right(&act_row, gap);
 
     if (ui_button(puf, check_r, STR("Check Now"), f12, !busy, 0, 0, 0).clicked) {
-        const char *ref = app->update_url[0] ? app->update_url : NOTE_DEFAULT_UPDATE_URL;
-        note_updater_check_async(ref);
+        note_jobs_start_update_check(app);
         *ui->f.needs_redraw = 1;
     }
     if (app->updater.stage == UPD_STAGE_AVAILABLE && act_row.w > 0) {
         Str dl_lbl = note_pop_ellipsize(&app->frame, OS_FONT_REGULAR, f12, STR("Download"),
                                         act_row.w - POP_ROW_PAD_MIN * 2);
         if (ui_button(puf, act_row, dl_lbl, f12, 1, 0, 1, 0).clicked) {
-            note_updater_download_async(app->updater.download_url, app->updater.expected_sha256,
-                                        app->updater.expected_size, app->cache_dir);
+            note_jobs_start_update_download(app);
             *ui->f.needs_redraw = 1;
         }
     } else if (app->updater.stage == UPD_STAGE_READY_RESTART && act_row.w > 0) {
@@ -349,6 +397,7 @@ static void note_draw_updater_popover(NoteUi *ui, UiFrame *puf, ChromeAnchors *c
         if (ui_button(puf, act_row, rs_lbl, f12, 1, 0, 1, 0).clicked) {
             note_app_save_config(app);
             note_app_flush_scratches_and_undo(app, ui->now_sec, 1);
+            note_upd_arm_backup(app->cache_dir, app->updater.available_version, NOTE_VERSION_STR);
             os_self_replace_and_restart(app->updater.staged_path);
         }
     }

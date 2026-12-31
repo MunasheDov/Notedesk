@@ -9,6 +9,7 @@
 #include "base/base_os.h"
 #include "base/base_prof.h"
 #include "app/note_jobs.h"
+#include "app/note_updater_guard.h"
 #include "app/note_ui.h"
 #include "app/note_agent.h"
 #ifndef _WIN32
@@ -33,13 +34,8 @@ static void note_live_resize_cb(void *ctx) {
     if (!px || rw <= 0 || rh <= 0) return;
     f32 ndpi = os_detect_dpi_scale();
     if (ndpi > 0.0f) app->dpi_scale = ndpi;
-    OS_Input rinp = {
-        .win_w = rw,
-        .win_h = rh,
-        .focused = 1,
-        .visible = 1,
-        .refresh_hz = (rc->refresh_hz > 1.0f) ? rc->refresh_hz : OS_HZ_DEFAULT,
-    };
+    OS_Input rinp = { .win_w = rw, .win_h = rh, .focused = 1, .visible = 1,
+                      .refresh_hz = (rc->refresh_hz > 1.0f) ? rc->refresh_hz : OS_HZ_DEFAULT };
     SwCanvas canvas = {0};
     canvas_init(&canvas, px, rw, rh);
     b32 prev_skip = app->skip_bg_in_render;
@@ -129,6 +125,9 @@ static f64 note_next_timer_deadline(const NoteApp *app, b32 focused, f64 now) {
     }
     if (app->next_config_poll_t > 0.0) note_min_deadline(&next_t, app->next_config_poll_t);
     if (!app->undo_pruned && app->undo_prune_at_sec > 0.0) note_min_deadline(&next_t, app->undo_prune_at_sec);
+    if (app->update_auto_check && !app->update_auto_checked && app->update_auto_check_at > 0.0) {
+        note_min_deadline(&next_t, app->update_auto_check_at);
+    }
     if (app->status_msg[0] && app->status_until_sec > 0.0) note_min_deadline(&next_t, app->status_until_sec);
     if (app->hover_tooltip.active && !app->hover_tooltip.visible_now &&
         app->hover_tooltip.hover_since_sec > 0.0) {
@@ -136,9 +135,7 @@ static f64 note_next_timer_deadline(const NoteApp *app, b32 focused, f64 now) {
     }
     note_min_deadline(&next_t, note_tab_hover_due_sec(app));
     note_min_deadline(&next_t, note_recent_hover_due_sec(app));
-    if (app->font_preview_due_sec > 0.0) {
-        note_min_deadline(&next_t, app->font_preview_due_sec);
-    }
+    if (app->font_preview_due_sec > 0.0) note_min_deadline(&next_t, app->font_preview_due_sec);
     if (app->agent_ipc_active && os_ipc_wait_fd(&app->agent_ipc) < 0) {
         note_min_deadline(&next_t, now + NOTE_AGENT_IPC_POLL_SEC);
     }
@@ -233,6 +230,7 @@ static void note_tick_background(NoteApp *app, f64 now, b32 *out_dirty) {
     app->last_time_sec = now;
     note_poll_agent_ipc(app, now, out_dirty);
     if (note_updater_poll(&app->updater)) *out_dirty = 1;
+    note_upd_maybe_auto_check(app, now);
 
     b32 is_save = 0;
     i32 tab_idx = IDX_NONE;
@@ -344,14 +342,9 @@ static void note_start_agent_ipc(NoteApp *app, const char *override_ep) {
     if (!app) return;
     ArenaTemp scratch = scratch_begin(0, 0);
     char *ep = arena_push(scratch.arena, char, PATH_CAP);
-    if (override_ep && override_ep[0]) {
-        cstr_copy_cstr(ep, PATH_CAP, override_ep);
-    } else {
-        note_default_ipc_endpoint(app->cache_dir, 1, ep, PATH_CAP);
-    }
-    if (os_ipc_listen(&app->agent_ipc, ep)) {
-        app->agent_ipc_active = 1;
-    }
+    if (override_ep && override_ep[0]) cstr_copy_cstr(ep, PATH_CAP, override_ep);
+    else note_default_ipc_endpoint(app->cache_dir, 1, ep, PATH_CAP);
+    if (os_ipc_listen(&app->agent_ipc, ep)) app->agent_ipc_active = 1;
     scratch_end(scratch);
 }
 
@@ -616,9 +609,7 @@ static i32 note_run_app(const NoteCliOpts *opts) {
         os_scratch_release();
         return ok ? 0 : 1;
     }
-    if (opts && opts->ctl_mode) {
-        return note_run_ctl(opts);
-    }
+    if (opts && opts->ctl_mode) return note_run_ctl(opts);
     b32 bench_startup = opts ? opts->bench_startup : 0;
     const char *bench_out = opts ? opts->bench_out : 0;
     const char *prof_out = opts ? opts->prof_out : 0;
@@ -650,15 +641,19 @@ static i32 note_run_app(const NoteCliOpts *opts) {
             note_app_save_config(app);
             app->config_save_state = CFG_SAVE_CLEAN;
         }
-        for (i32 i = 0; app->tabs && i < app->tab_count; ++i) {
-            note_tab_free_diff_snaps(&app->tabs[i]);
-        }
+        for (i32 i = 0; app->tabs && i < app->tab_count; ++i) note_tab_free_diff_snaps(&app->tabs[i]);
         note_app_shutdown(app);
         os_font_shutdown();
         os_mem_free(app);
         os_scratch_release();
         prof_shutdown();
         return rc;
+    }
+
+    if (!bench_startup &&
+        note_upd_boot_check(app->cache_dir, app->update_rollback_notice,
+                            (isize)sizeof(app->update_rollback_notice))) {
+        os_fast_exit(0);
     }
 
     i32 init_w = (app->saved_win.w > 0) ? app->saved_win.w : app->tw.default_win_w;
@@ -764,6 +759,15 @@ static i32 note_run_app(const NoteCliOpts *opts) {
             if ((app->cache_dir[0] || app->scratch_dir[0]) && !app->undo_pruned) {
                 app->undo_prune_at_sec = os_now_sec() + NOTE_UNDO_PRUNE_DELAY_SEC;
             }
+            note_upd_mark_healthy(app->cache_dir, 0);
+            if (app->update_rollback_notice[0]) {
+                note_app_set_status(app, app->update_rollback_notice);
+                app->update_rollback_notice[0] = 0;
+                loop.dirty = 1;
+            }
+            if (!bench_startup && app->update_auto_check && !app->update_auto_checked) {
+                app->update_auto_check_at = os_now_sec() + NOTE_UPD_AUTO_DELAY_SEC;
+            }
             note_sync_agent_ipc(app, opts, &ipc_prev_enabled, &ipc_start_failed);
         }
         note_sync_agent_ipc(app, opts, &ipc_prev_enabled, &ipc_start_failed);
@@ -778,9 +782,7 @@ static i32 note_run_app(const NoteCliOpts *opts) {
         OS_Loop prev_loop = loop;
         OS_StepAction act = os_loop_step(&loop, &loop_cfg, &inp, woke, next_timer, &now);
         if (os_window_should_close()) break;
-        if (inp.mouse_x != prev_loop.prev_mouse_x || inp.mouse_y != prev_loop.prev_mouse_y) {
-            app->has_synth_mouse = 0;
-        }
+        if (inp.mouse_x != prev_loop.prev_mouse_x || inp.mouse_y != prev_loop.prev_mouse_y) app->has_synth_mouse = 0;
         if (app->agent_ipc_active) {
             b32 ipc_dirty = 0;
             note_poll_agent_ipc(app, now, &ipc_dirty);
@@ -894,9 +896,7 @@ static i32 note_run_app(const NoteCliOpts *opts) {
     if (bench_startup) note_write_bench(bench_path, t0, t_app, t_win, t_font, t_ren, t_pres, t_cl0, os_now_ns());
     os_fast_exit(0);
 #else
-    for (i32 i = 0; app->tabs && i < app->tab_count; ++i) {
-        note_tab_free_diff_snaps(&app->tabs[i]);
-    }
+    for (i32 i = 0; app->tabs && i < app->tab_count; ++i) note_tab_free_diff_snaps(&app->tabs[i]);
     note_app_shutdown(app);
     note_jobs_shutdown();
     os_font_shutdown();
@@ -969,9 +969,7 @@ void WinMainCRTStartup(void) {
     isize argc = os_get_cli_args(&cli_a, args, NOTE_CLI_MAX_ARGS);
     const char **cargs = arena_push(&cli_a, const char *, NOTE_CLI_MAX_ARGS);
     const char **ctl_buf = arena_push(&cli_a, const char *, NOTE_CLI_MAX_ARGS);
-    for (isize i = 0; i < argc; ++i) {
-        cargs[i] = str_to_cstr(&cli_a, args[i]);
-    }
+    for (isize i = 0; i < argc; ++i) cargs[i] = str_to_cstr(&cli_a, args[i]);
     NoteCliOpts opts = {0};
     note_parse_cli_args(&opts, cargs, argc, ctl_buf, NOTE_CLI_MAX_ARGS);
     i32 rc = note_run_app(&opts);
@@ -983,9 +981,7 @@ int main(int argc, char **argv) {
     NoteCliOpts opts = {0};
     isize n = (argc > 1) ? (isize)(argc - 1) : 0;
     const char **ctl_buf = (n > 0) ? (const char **)os_mem_alloc((usize)n * sizeof(const char *)) : 0;
-    if (n > 0) {
-        note_parse_cli_args(&opts, (const char *const *)(argv + 1), n, ctl_buf, n);
-    }
+    if (n > 0) note_parse_cli_args(&opts, (const char *const *)(argv + 1), n, ctl_buf, n);
     i32 rc = note_run_app(&opts);
     os_mem_free(ctl_buf);
     return (int)rc;

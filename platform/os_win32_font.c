@@ -12,6 +12,7 @@
 #include "os_font_atlas.h"
 #include "os_font_gpos.h"
 #include "os_win32_screen.h"
+#include "base/base_inflate.h"
 
 static const GUID kIID_IDWriteFactory = {
     0xb859ee5a, 0xd838, 0x4b5b, { 0xa2, 0xe8, 0x1a, 0xdc, 0x7d, 0x93, 0xdb, 0x48 }
@@ -23,6 +24,7 @@ enum {
     WIN_FALLBACK_MAX      = 10,
     WIN_PRIV_FONT_MAX     = 9,
     WIN_FONT_FILE_MAX_MB  = 16,
+    WIN_CJK_INIT_MB       = 8,
     WIN_PRIV_FONT_FILES   = 5,
     WIN_PRIV_IDX_ARIMO_B  = 1,
     WIN_PRIV_IDX_ROBO_R   = 2,
@@ -463,18 +465,34 @@ static void win_ensure_embedded_cjk(void) {
     if (g_embedded_cjk_loaded) return;
     g_embedded_cjk_loaded = 1;
     if (!g_embedded_cjk_data || g_embedded_cjk_len == 0) return;
+    const u8 *fp = g_embedded_cjk_data;
+    usize fl = g_embedded_cjk_len;
+    u8 *raw = 0;
+    if (zlib_is_header(g_embedded_cjk_data, (isize)g_embedded_cjk_len)) {
+        ArenaTemp sc = scratch_begin(0, 0);
+        isize dec = IDX_NONE;
+        for (isize cap = MB(WIN_CJK_INIT_MB); cap <= MB(WIN_FONT_FILE_MAX_MB) && dec <= 0; cap *= 2) {
+            raw = (u8 *)os_mem_alloc((usize)cap);
+            if (!raw) break;
+            dec = zlib_decompress(g_embedded_cjk_data, (isize)g_embedded_cjk_len, raw, cap, sc.arena);
+            if (dec <= 0) {
+                os_mem_free(raw);
+                raw = 0;
+            }
+        }
+        scratch_end(sc);
+        if (!raw || dec <= 0) return;
+        fp = raw;
+        fl = (usize)dec;
+    }
     DWORD installed = 0;
-    HANDLE fh = AddFontMemResourceEx((void *)g_embedded_cjk_data, (DWORD)g_embedded_cjk_len, 0, &installed);
-    if (!fh || installed == 0) {
+    HANDLE fh = AddFontMemResourceEx((void *)fp, (DWORD)fl, 0, &installed);
+    if (raw) os_mem_free(raw);
+    if (!fh || installed == 0 || g_priv_font_count >= WIN_PRIV_FONT_MAX) {
         if (fh) RemoveFontMemResourceEx(fh);
         return;
     }
-    if (g_priv_font_count < WIN_PRIV_FONT_MAX) {
-        g_priv_font_handles[g_priv_font_count++] = fh;
-    } else {
-        RemoveFontMemResourceEx(fh);
-        return;
-    }
+    g_priv_font_handles[g_priv_font_count++] = fh;
     HFONT hf = create_font_w(L"Droid Sans Fallback", WIN_FACE_REF_PX, 0);
     if (hf) {
         g_dw_embedded_cjk = dw_face_from_hfont(hf);
@@ -954,13 +972,10 @@ const OS_FontPage *os_font_page(OS_FontStyle style, i32 px) {
     WinFontBucket *b = win_font_get_bucket(style, px);
     return b ? &b->atlas.page : 0;
 }
-
 b32 os_font_prewarm_step(OS_FontStyle style, i32 px, i32 max_glyphs) {
     WinFontBucket *b = win_font_get_bucket(style, px);
-    if (!b) return 0;
-    return os_font_atlas_prewarm_step(&b->atlas, style, px, max_glyphs);
+    return b ? os_font_atlas_prewarm_step(&b->atlas, style, px, max_glyphs) : 0;
 }
-
 isize os_font_atlas_stats(OS_FontAtlasStat *out, isize cap) {
     isize count = 0;
     for (u32 s = 0; s < OS_FONT_COUNT; ++s) {
@@ -977,7 +992,6 @@ isize os_font_atlas_stats(OS_FontAtlasStat *out, isize cap) {
     }
     return count;
 }
-
 i32 os_text_width(OS_FontStyle style, i32 px, Str text) {
     return os_font_atlas_text_width(style, px, text);
 }

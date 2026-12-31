@@ -7,6 +7,11 @@
  */
 
 #include "base/base_lz.h"
+#include "base/base_inflate.h"
+#include "base/base_patch.h"
+#include "app/note_menu.h"
+#include "app/note_updater_guard.h"
+#include "gen/changelog_data.h"
 
 static void test_polish_whole_word_and_brackets(void) {
     mock_vfs_reset();
@@ -636,6 +641,154 @@ static void test_polish_lz_and_undo_v2(void) {
     mock_vfs_reset();
 }
 
+static void test_polish_deflate_delta_ed25519_and_help_menu(void) {
+    Arena scratch = arena_create(MB(2));
+
+    /* 1. Zlib inflate (stored + fixed-Huffman vectors + corrupt Adler32 rejection) */
+    static const u8 kZlibHello[] = {
+        0x78u, 0x9Cu, 0xF3u, 0x48u, 0xCDu, 0xC9u, 0xC9u, 0xD7u, 0x51u, 0x08u,
+        0xCFu, 0x2Fu, 0xCAu, 0x49u, 0x51u, 0x04u, 0x00u, 0x1Fu, 0x9Eu, 0x04u, 0x6Au
+    };
+    u8 zout[64] = {0};
+    isize zlen = zlib_decompress(kZlibHello, (isize)sizeof(kZlibHello), zout, (isize)sizeof(zout), &scratch);
+    CHECK(zlen == 13);
+    CHECK(mem_eq(zout, "Hello, World!", 13));
+    u8 zbad[sizeof(kZlibHello)];
+    mem_copy(zbad, kZlibHello, sizeof(zbad));
+    zbad[sizeof(zbad) - 1] ^= 0x01u;
+    CHECK(zlib_decompress(zbad, (isize)sizeof(zbad), zout, (isize)sizeof(zout), &scratch) < 0);
+
+    /* 2. Ed25519 RFC 8032 test vector #1 (empty message) & #2 (0x72) + tampered sig rejection */
+    static const u8 kPub1[32] = {
+        0xd7u, 0x5au, 0x98u, 0x01u, 0x82u, 0xb1u, 0x0au, 0xb7u, 0xd5u, 0x4bu, 0xfeu, 0xd3u, 0xc9u, 0x64u, 0x07u, 0x3au,
+        0x0eu, 0xe1u, 0x72u, 0xf3u, 0xdau, 0xa6u, 0x23u, 0x25u, 0xafu, 0x02u, 0x1au, 0x68u, 0xf7u, 0x07u, 0x51u, 0x1au
+    };
+    static const u8 kSig1[64] = {
+        0xe5u, 0x56u, 0x43u, 0x00u, 0xc3u, 0x60u, 0xacu, 0x72u, 0x90u, 0x86u, 0xe2u, 0xccu, 0x80u, 0x6eu, 0x82u, 0x8au,
+        0x84u, 0x87u, 0x7fu, 0x1eu, 0xb8u, 0xe5u, 0xd9u, 0x74u, 0xd8u, 0x73u, 0xe0u, 0x65u, 0x22u, 0x49u, 0x01u, 0x55u,
+        0x5fu, 0xb8u, 0x82u, 0x15u, 0x90u, 0xa3u, 0x3bu, 0xacu, 0xc6u, 0x1eu, 0x39u, 0x70u, 0x1cu, 0xf9u, 0xb4u, 0x6bu,
+        0xd2u, 0x5bu, 0xf5u, 0xf0u, 0x59u, 0x5bu, 0xbeu, 0x24u, 0x65u, 0x51u, 0x41u, 0x43u, 0x8eu, 0x7au, 0x10u, 0x0bu
+    };
+    CHECK(ed25519_verify(kSig1, kPub1, (const u8 *)"", 0));
+    u8 bad_sig1[64];
+    mem_copy(bad_sig1, kSig1, 64);
+    bad_sig1[0] ^= 0x01u;
+    CHECK(!ed25519_verify(bad_sig1, kPub1, (const u8 *)"", 0));
+
+    static const u8 kPub2[32] = {
+        0x3du, 0x40u, 0x17u, 0xc3u, 0xe8u, 0x43u, 0x89u, 0x5au, 0x92u, 0xb7u, 0x0au, 0xa7u, 0x4du, 0x1bu, 0x7eu, 0xbcu,
+        0x9cu, 0x98u, 0x2cu, 0xcfu, 0x2eu, 0xc4u, 0x96u, 0x8cu, 0xc0u, 0xcdu, 0x55u, 0xf1u, 0x2au, 0xf4u, 0x66u, 0x0cu
+    };
+    static const u8 kSig2[64] = {
+        0x92u, 0xa0u, 0x09u, 0xa9u, 0xf0u, 0xd4u, 0xcau, 0xb8u, 0x72u, 0x0eu, 0x82u, 0x0bu, 0x5fu, 0x64u, 0x25u, 0x40u,
+        0xa2u, 0xb2u, 0x7bu, 0x54u, 0x16u, 0x50u, 0x3fu, 0x8fu, 0xb3u, 0x76u, 0x22u, 0x23u, 0xebu, 0xdbu, 0x69u, 0xdau,
+        0x08u, 0x5au, 0xc1u, 0xe4u, 0x3eu, 0x15u, 0x99u, 0x6eu, 0x45u, 0x8fu, 0x36u, 0x13u, 0xd0u, 0xf1u, 0x1du, 0x8cu,
+        0x38u, 0x7bu, 0x2eu, 0xaeu, 0xb4u, 0x30u, 0x2au, 0xeeu, 0xb0u, 0x0du, 0x29u, 0x16u, 0x12u, 0xbbu, 0x0cu, 0x00u
+    };
+    static const u8 kMsg2[1] = { 0x72u };
+    CHECK(ed25519_verify(kSig2, kPub2, kMsg2, 1));
+    static const u8 kMsg2Bad[1] = { 0x73u };
+    CHECK(!ed25519_verify(kSig2, kPub2, kMsg2Bad, 1));
+
+    /* 3. Manifest policy (seq rollback + expiry freeze) & NDPT delta apply */
+    UpdateManifest m = {0};
+    m.seq = 10;
+    m.expires_unix = 2000;
+    char perr[ERR_CAP] = {0};
+    CHECK(upd_manifest_check_policy(&m, 10, 1500, perr, ERR_CAP));
+    CHECK(!upd_manifest_check_policy(&m, 11, 1500, perr, ERR_CAP));
+    CHECK(!upd_manifest_check_policy(&m, 10, 2001, perr, ERR_CAP));
+
+    /* Construct a valid NDPT v1 delta: "Hello old world!" -> "Hello NEW world!!" */
+    const u8 old_b[] = "Hello old world!";
+    const u8 new_b[] = "Hello NEW world!!";
+    u8 ops[64];
+    isize op_n = 0;
+    /* COPY delta=0 (zz=0), len=6 -> src_pos becomes 6 */
+    ops[op_n++] = (u8)NDPATCH_OP_COPY;
+    ops[op_n++] = 0u;
+    ops[op_n++] = 6u;
+    /* LIT 3 "NEW" */
+    ops[op_n++] = (u8)NDPATCH_OP_LIT;
+    ops[op_n++] = 3u;
+    ops[op_n++] = 'N';
+    ops[op_n++] = 'E';
+    ops[op_n++] = 'W';
+    /* COPY delta=+3 (zz=6 -> src_pos=9), len=7 (" world!") */
+    ops[op_n++] = (u8)NDPATCH_OP_COPY;
+    ops[op_n++] = 6u;
+    ops[op_n++] = 7u;
+    /* LIT 1 "!" */
+    ops[op_n++] = (u8)NDPATCH_OP_LIT;
+    ops[op_n++] = 1u;
+    ops[op_n++] = '!';
+
+    u8 patch_buf[256] = {0};
+    u32 magic = NDPATCH_MAGIC;
+    u32 ver = NDPATCH_VERSION;
+    u64 osz = 16u;
+    u64 nsz = 17u;
+    u64 rlen = (u64)op_n;
+    for (i32 bi = 0; bi < 4; ++bi) {
+        patch_buf[NDPATCH_OFF_MAGIC + bi] = (u8)(magic >> (bi * 8));
+        patch_buf[NDPATCH_OFF_VERSION + bi] = (u8)(ver >> (bi * 8));
+    }
+    for (i32 bi = 0; bi < 8; ++bi) {
+        patch_buf[NDPATCH_OFF_SRC_SIZE + bi] = (u8)(osz >> (bi * 8));
+        patch_buf[NDPATCH_OFF_DST_SIZE + bi] = (u8)(nsz >> (bi * 8));
+        patch_buf[NDPATCH_OFF_RAW_OPS + bi] = (u8)(rlen >> (bi * 8));
+    }
+    upd_sha256_bytes(old_b, 16, patch_buf + NDPATCH_OFF_SRC_SHA256);
+    upd_sha256_bytes(new_b, 17, patch_buf + NDPATCH_OFF_DST_SHA256);
+    mem_copy(patch_buf + NDPATCH_HDR_SIZE, ops, (usize)op_n);
+    u8 patched[32] = {0};
+    CHECK(ndpatch_apply_into(old_b, 16, patch_buf, NDPATCH_HDR_SIZE + op_n,
+                             patched, (isize)sizeof(patched), 0, 0, &scratch, perr, ERR_CAP));
+    CHECK(mem_eq(patched, new_b, 17));
+    patch_buf[NDPATCH_HDR_SIZE + op_n - 1] ^= 0x01u;
+    CHECK(!ndpatch_apply_into(old_b, 16, patch_buf, NDPATCH_HDR_SIZE + op_n,
+                              patched, (isize)sizeof(patched), 0, 0, &scratch, perr, ERR_CAP));
+
+    /* 4. Updater guard state & pending persistence */
+    mock_vfs_reset();
+    NoteUpdState st = { .last_seen_seq = 42, .last_check_unix = 1700000000 };
+    cstr_copy_cstr(st.quarantined_version, (isize)sizeof(st.quarantined_version), "0.1.9");
+    CHECK(note_upd_state_save("/mock/ucache", &st));
+    NoteUpdState st2 = {0};
+    note_upd_state_load("/mock/ucache", &st2);
+    CHECK(st2.last_seen_seq == 42);
+    CHECK(st2.last_check_unix == 1700000000);
+    CHECK(cstr_eq(st2.quarantined_version, "0.1.9"));
+    CHECK(note_upd_write_pending("/mock/ucache", "0.1.2", "0.1.1", "/mock/ucache/bak"));
+    NoteUpdPending pend = {0};
+    CHECK(note_upd_pending_load("/mock/ucache", &pend));
+    CHECK(cstr_eq(pend.target_version, "0.1.2") && cstr_eq(pend.prev_version, "0.1.1") && pend.attempts == 0);
+    note_upd_clear_pending("/mock/ucache");
+    CHECK(!note_upd_pending_load("/mock/ucache", &pend));
+
+    /* 5. Help dropdown (Alt+H), 5-menu cycling, bundled changelog & CMD_OPEN_CHANGELOG */
+    CHECK(kNoteBundledChangelogLen > 0);
+    NoteApp *app = (NoteApp *)os_mem_calloc(1, sizeof(NoteApp));
+    CHECK(app != 0);
+    note_app_init(app);
+    b32 rd = 0;
+    CHECK(note_menu_process_key(app, OS_KEY_H, OS_MOD_ALT, 1.0, &rd));
+    CHECK(app->popover == POP_MENU_HELP);
+    CHECK(note_menu_process_key(app, OS_KEY_RIGHT, 0, 1.0, &rd));
+    CHECK(app->popover == POP_MENU_FILE);
+    CHECK(note_menu_process_key(app, OS_KEY_LEFT, 0, 1.0, &rd));
+    CHECK(app->popover == POP_MENU_HELP);
+    CHECK(note_cmd_exec(app, CMD_OPEN_CHANGELOG, 1.0));
+    CHECK(app->popover == POP_CHANGELOG);
+    CHECK(note_cmd_exec(app, CMD_OPEN_HELP, 1.0));
+    CHECK(app->popover == POP_HELP);
+    note_app_shutdown(app);
+    os_mem_free(app);
+
+    arena_destroy(&scratch);
+    mock_vfs_reset();
+}
+
 static void run_polish_tests(void) {
     test_polish_whole_word_and_brackets();
     test_polish_reload_reopen_stats_and_assoc();
@@ -643,4 +796,5 @@ static void run_polish_tests(void) {
     test_polish_ime_and_frame_theme();
     test_polish_scroll_margins_and_menus();
     test_polish_lz_and_undo_v2();
+    test_polish_deflate_delta_ed25519_and_help_menu();
 }

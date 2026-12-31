@@ -461,6 +461,14 @@ static void note_ini_apply_setting(NoteApp *app, Str key, Str val, b32 load_win,
             cstr_copy(app->update_url, (isize)sizeof(app->update_url), v);
             textbox_set(&app->updater_url_box, v);
         }
+    } else if (str_eq_nocase(key, STR("update_fallback_url"))) {
+        Str v = str_trim(val);
+        cstr_copy(app->update_fallback_url, (isize)sizeof(app->update_fallback_url), v);
+        textbox_set(&app->updater_fallback_box, v);
+    } else if (str_eq_nocase(key, STR("update_pubkey"))) {
+        cstr_copy(app->update_pubkey, (isize)sizeof(app->update_pubkey), str_trim(val));
+    } else if (str_eq_nocase(key, STR("update_auto_check")) && str_parse_i64(val, &iv)) {
+        app->update_auto_check = (iv != 0);
     } else if (load_win && str_eq_nocase(key, STR("win_w")) && str_parse_i64(val, &iv)) {
         app->saved_win.w = i32_clamp(NOTE_WIN_MIN_W, (i32)iv, NOTE_WIN_MAX_W);
     } else if (load_win && str_eq_nocase(key, STR("win_h")) && str_parse_i64(val, &iv)) {
@@ -602,6 +610,12 @@ static void note_sb_sanitized(StrBuf *sb, const char *s, b32 strip_pipe) {
     }
 }
 
+static void note_sb_kv(StrBuf *sb, const char *key, const char *val) {
+    sb_cstr(sb, key);
+    note_sb_sanitized(sb, val, 0);
+    sb_char(sb, '\n');
+}
+
 b32 note_app_save_config(NoteApp *app) {
     if (!app) return 0;
     if (app->config_dir[0]) os_fs_mkdir_p(app->config_dir);
@@ -617,36 +631,26 @@ b32 note_app_save_config(NoteApp *app) {
     }
 
     StrBuf sb = sb_from_buf(out_buf, NOTE_INI_OUT_CAP);
-    sb_cstr(&sb, "[settings]\n");
-    sb_fmt(&sb, "theme = %s\n", note_app_theme(app)->id);
     NoteMarginMode wm = (app->wide_margin < NOTE_MARGIN_COUNT) ? app->wide_margin : NOTE_MARGIN_AUTO;
-    sb_fmt(&sb, "wide_margin = %s\n", kNoteMarginKeys[wm]);
-    sb_cstr(&sb, "editor_font = ");
-    note_sb_sanitized(&sb, app->editor_font[0] ? app->editor_font : NOTE_DEFAULT_EDITOR_FONT, 0);
-    sb_char(&sb, '\n');
-    sb_cstr(&sb, "code_font = ");
-    note_sb_sanitized(&sb, app->code_font[0] ? app->code_font : NOTE_DEFAULT_EDITOR_FONT, 0);
-    sb_char(&sb, '\n');
-    sb_fmt(&sb, "editor_font_size = %d\n", app->editor_font_size);
+    sb_fmt(&sb, "[settings]\ntheme = %s\nwide_margin = %s\n", note_app_theme(app)->id, kNoteMarginKeys[wm]);
+    note_sb_kv(&sb, "editor_font = ", app->editor_font[0] ? app->editor_font : NOTE_DEFAULT_EDITOR_FONT);
+    note_sb_kv(&sb, "code_font = ", app->code_font[0] ? app->code_font : NOTE_DEFAULT_EDITOR_FONT);
     OS_FontRenderMode rm = (app->font_render_mode < OS_FONT_RENDER_COUNT) ? app->font_render_mode : OS_FONT_RENDER_AUTO;
-    sb_fmt(&sb, "font_render = %s\n", kNoteFontRenderKeys[rm]);
-    sb_fmt(&sb, "zoom = %.3f\n", (f64)app->zoom);
+    sb_fmt(&sb, "editor_font_size = %d\nfont_render = %s\nzoom = %.3f\n",
+           app->editor_font_size, kNoteFontRenderKeys[rm], (f64)app->zoom);
     sb_fmt(&sb, "show_line_numbers = %d\nword_wrap = %d\nshow_whitespace = %d\nsyntax_highlight = %d\n"
                 "auto_indent = %d\nsmart_wrap_selection = %d\nuse_spaces = %d\ntab_width = %d\nscroll_smooth = %d\n",
            app->show_line_numbers ? 1 : 0, app->word_wrap ? 1 : 0, app->show_whitespace ? 1 : 0,
            app->syntax_highlight ? 1 : 0, app->auto_indent ? 1 : 0, app->smart_wrap_selection ? 1 : 0,
            app->use_spaces ? 1 : 0, app->tab_width, app->scroll_smooth ? 1 : 0);
-    sb_fmt(&sb, "scroll_speed = %.3f\nscroll_override = %d\nclassic_menus = %d\nrestore_session = %d\nagent_ipc = %d\n",
+    sb_fmt(&sb, "scroll_speed = %.3f\nscroll_override = %d\nclassic_menus = %d\nrestore_session = %d\n"
+                "agent_ipc = %d\nupdate_auto_check = %d\n",
            (f64)app->scroll_speed, app->scroll_override ? 1 : 0, app->classic_menus ? 1 : 0,
-           app->restore_session ? 1 : 0, app->agent_ipc_enabled ? 1 : 0);
-    if (app->last_open_dir[0]) {
-        sb_cstr(&sb, "last_open_dir = ");
-        note_sb_sanitized(&sb, app->last_open_dir, 0);
-        sb_char(&sb, '\n');
-    }
-    sb_cstr(&sb, "update_url = ");
-    note_sb_sanitized(&sb, app->update_url[0] ? app->update_url : NOTE_DEFAULT_UPDATE_URL, 0);
-    sb_char(&sb, '\n');
+           app->restore_session ? 1 : 0, app->agent_ipc_enabled ? 1 : 0, app->update_auto_check ? 1 : 0);
+    if (app->last_open_dir[0]) note_sb_kv(&sb, "last_open_dir = ", app->last_open_dir);
+    note_sb_kv(&sb, "update_url = ", app->update_url[0] ? app->update_url : NOTE_DEFAULT_UPDATE_URL);
+    if (app->update_fallback_url[0]) note_sb_kv(&sb, "update_fallback_url = ", app->update_fallback_url);
+    if (app->update_pubkey[0]) note_sb_kv(&sb, "update_pubkey = ", app->update_pubkey);
     if (app->saved_win.w > 0 && app->saved_win.h > 0) sb_fmt(&sb, "win_w = %d\nwin_h = %d\n", app->saved_win.w, app->saved_win.h);
     if (app->saved_win.has_pos) sb_fmt(&sb, "win_x = %d\nwin_y = %d\n", app->saved_win.x, app->saved_win.y);
     sb_fmt(&sb, "win_max = %d\n", app->saved_win.maximized ? 1 : 0);
@@ -708,10 +712,8 @@ void note_app_poll_config_reload(NoteApp *app, f64 now_sec) {
     if (mt <= 0) {
         app->config_mtime_sec = 0;
         app->last_saved_cfg_mtime = 0;
-        scratch_end(scratch);
-        return;
     }
-    if (mt == app->config_mtime_sec && mt != app->last_saved_cfg_mtime) {
+    if (mt <= 0 || (mt == app->config_mtime_sec && mt != app->last_saved_cfg_mtime)) {
         scratch_end(scratch);
         return;
     }
@@ -906,7 +908,6 @@ void note_app_init(NoteApp *app) {
     app->dpi_scale = 1.0f;
     app->show_line_numbers = 1;
     app->word_wrap = 1;
-    app->show_whitespace = 0;
     app->syntax_highlight = 1;
     app->auto_indent = 1;
     app->smart_wrap_selection = 1;
@@ -914,15 +915,16 @@ void note_app_init(NoteApp *app) {
     app->tab_width = NOTE_TAB_WIDTH_DEF;
     app->scroll_smooth = 1;
     app->os_scroll_mult = os_detect_scroll_multiplier();
-    app->scroll_override = 0;
     app->scroll_speed = 1.0f;
     app->classic_menus = 1;
     app->restore_session = 1;
     app->agent_ipc_enabled = 1;
+    app->update_auto_check = 1;
     app->saved_win.w = app->tw.default_win_w;
     app->saved_win.h = app->tw.default_win_h;
     cstr_copy_cstr(app->update_url, (isize)sizeof(app->update_url), NOTE_DEFAULT_UPDATE_URL);
     textbox_set(&app->updater_url_box, str_from_cstr(app->update_url));
+    textbox_set(&app->updater_fallback_box, STR_EMPTY);
 
     app->confirm_close_tab = IDX_NONE;
     app->dragging_tab_idx = IDX_NONE;
@@ -953,11 +955,7 @@ void note_app_init(NoteApp *app) {
     app->overlay_cur = IDX_NONE;
 
     ArenaTemp scratch = scratch_begin(0, 0);
-    NoteSessionList sess = {
-        .items = arena_push(scratch.arena, NoteSessionEntry, NOTE_MAX_TABS),
-        .count = 0,
-        .active_tab = 0,
-    };
+    NoteSessionList sess = { .items = arena_push(scratch.arena, NoteSessionEntry, NOTE_MAX_TABS) };
     note_app_load_config_ex(app, &sess);
     app->loaded_win = app->saved_win;
 

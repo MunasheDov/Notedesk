@@ -10,10 +10,26 @@ void note_jobs_init(void);
 void note_jobs_shutdown(void);
 b32  note_jobs_take_wakeup(void);
 
+void note_updater_set_check_opts(const char *fallback_url, const char *pubkey, const char *cache_dir);
+void note_updater_get_check_opts(char *out_fallback, isize fb_cap, char *out_pubkey, isize pk_cap,
+                                 char *out_cache_dir, isize cd_cap);
 void note_updater_check_async(const char *manifest_url);
 void note_updater_download_async(const char *asset_url, const char *expected_sha256,
                                  i64 expected_size, const char *cache_dir);
 b32  note_updater_poll(UpdaterInfo *out_info);
+
+static inline void note_jobs_start_update_check(const NoteApp *app) {
+    if (!app) return;
+    const char *ref = app->update_url[0] ? app->update_url : NOTE_DEFAULT_UPDATE_URL;
+    note_updater_set_check_opts(app->update_fallback_url, app->update_pubkey, app->cache_dir);
+    note_updater_check_async(ref);
+}
+
+static inline void note_jobs_start_update_download(const NoteApp *app) {
+    if (!app) return;
+    note_updater_download_async(app->updater.download_url, app->updater.expected_sha256,
+                                app->updater.expected_size, app->cache_dir);
+}
 
 /* Non-blocking background dialogs & system font enumeration */
 b32  note_jobs_open_dialog_async(const char *initial_dir);

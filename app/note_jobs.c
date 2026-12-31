@@ -6,6 +6,8 @@
  */
 
 #include "app/note_jobs.h"
+#include "app/note_updater_guard.h"
+#include "base/base_patch.h"
 
 typedef u32 NoteJobKind;
 enum {
@@ -20,6 +22,7 @@ enum {
     NOTE_JOB_QUEUE_CAP          = 16,
     NOTE_UPD_MANIFEST_MAX_BYTES = 128 * 1024,
     NOTE_UPD_ASSET_MAX_MB       = 32,
+    NOTE_UPD_PATCH_SCRATCH_MB   = 2,
     NOTE_UPD_MIN_EXE_BYTES      = 4096,
     NOTE_ELF_MAGIC_0            = 0x7Fu,
     NOTE_ELF_MAGIC_IDX3         = 3,
@@ -28,9 +31,15 @@ enum {
 typedef struct {
     NoteJobKind kind;
     char        url[URL_CAP];
+    char        fallback_url[URL_CAP];
+    char        pubkey[NOTE_UPD_PUBKEY_CAP];
     char        expected_sha256[UPD_SHA256_HEX_CAP];
+    char        delta_url[URL_CAP];
+    char        delta_sha256[UPD_SHA256_HEX_CAP];
     char        cache_dir[PATH_CAP];
     i64         expected_size;
+    i64         delta_size;
+    b32         delta_available;
 } NoteJob;
 
 typedef struct {
@@ -54,6 +63,13 @@ static struct {
 
     UpdaterInfo    upd;
     b32            upd_dirty;
+    char           upd_delta_url[URL_CAP];
+    char           upd_delta_sha256[UPD_SHA256_HEX_CAP];
+    i64            upd_delta_size;
+    b32            upd_delta_available;
+    char           opt_fallback_url[URL_CAP];
+    char           opt_pubkey[NOTE_UPD_PUBKEY_CAP];
+    char           opt_cache_dir[PATH_CAP];
 
     OS_Thread      dialog_thread;
     b32            dialog_active;
@@ -120,6 +136,19 @@ static b32 note_upd_has_scheme_prefix(const char *url, Str prefix) {
     return str_starts_with_nocase(str_trim(str_from_cstr(url)), prefix);
 }
 
+static void note_upd_normalize_url(const char *raw, char *out, isize cap) {
+    if (!out || cap <= 0) return;
+    out[0] = 0;
+    if (!raw || !raw[0]) return;
+    Str u = str_trim(str_from_cstr(raw));
+    if (u.len <= 0) return;
+    if (str_starts_with_nocase(u, STR("https://")) && u.data[u.len - 1] == '/') {
+        cstr_fmt(out, cap, "%.*snotedesk-manifest.ini", (i32)u.len, u.cdata);
+    } else {
+        cstr_copy(out, cap, u);
+    }
+}
+
 static b32 note_upd_read_ref(const char *ref, isize max_bytes, u8 **out_data, isize *out_len,
                              char *out_err, isize err_cap) {
     *out_data = 0;
@@ -135,6 +164,10 @@ static b32 note_upd_read_ref(const char *ref, isize max_bytes, u8 **out_data, is
     b32 is_https = note_upd_is_https_url(ref);
     if (note_upd_has_scheme_prefix(ref, STR("https://")) && !is_https) {
         cstr_copy_cstr(out_err, err_cap, "Invalid HTTPS update URL");
+        return 0;
+    }
+    if (!upd_url_ref_safe(ref)) {
+        cstr_copy_cstr(out_err, err_cap, "Unsafe update URL or path");
         return 0;
     }
     if (!is_https) {
@@ -170,7 +203,9 @@ static void note_upd_join_rel(const char *base, const char *rel, char *out, isiz
 
 static void note_upd_commit_info(const char *ver, const char *notes, const char *changelog,
                                  const char *asset_url, const char *sha, i64 sz,
-                                 b32 is_reinstall, UpdaterStage stage, const char *err_msg) {
+                                 b32 delta_avail, const char *delta_url, const char *delta_sha,
+                                 i64 delta_sz, u64 seq, b32 sig_ok,
+                                 UpdaterStage stage, const char *err_msg) {
     os_mutex_lock(g_jobs.mu);
     cstr_copy_cstr(g_jobs.upd.available_version, (isize)sizeof(g_jobs.upd.available_version), ver ? ver : "");
     cstr_copy_cstr(g_jobs.upd.notes, (isize)sizeof(g_jobs.upd.notes), notes ? notes : "");
@@ -178,9 +213,19 @@ static void note_upd_commit_info(const char *ver, const char *notes, const char 
     cstr_copy_cstr(g_jobs.upd.download_url, (isize)sizeof(g_jobs.upd.download_url), asset_url ? asset_url : "");
     cstr_copy_cstr(g_jobs.upd.expected_sha256, (isize)sizeof(g_jobs.upd.expected_sha256), sha ? sha : "");
     g_jobs.upd.expected_size = sz;
-    (void)is_reinstall;
+    g_jobs.upd.delta_available = delta_avail ? 1 : 0;
+    g_jobs.upd.delta_size = delta_avail ? delta_sz : 0;
+    g_jobs.upd.used_delta = 0;
+    g_jobs.upd.manifest_seq = seq;
+    g_jobs.upd.sig_verified = sig_ok ? 1 : 0;
     g_jobs.upd.stage = stage;
     cstr_copy_cstr(g_jobs.upd.error, (isize)sizeof(g_jobs.upd.error), err_msg ? err_msg : "");
+    g_jobs.upd_delta_available = delta_avail ? 1 : 0;
+    cstr_copy_cstr(g_jobs.upd_delta_url, (isize)sizeof(g_jobs.upd_delta_url),
+                   (delta_avail && delta_url) ? delta_url : "");
+    cstr_copy_cstr(g_jobs.upd_delta_sha256, (isize)sizeof(g_jobs.upd_delta_sha256),
+                   (delta_avail && delta_sha) ? delta_sha : "");
+    g_jobs.upd_delta_size = delta_avail ? delta_sz : 0;
     note_upd_wake_locked();
 }
 
@@ -213,24 +258,33 @@ static b32 note_upd_try_local_binary(const char *base_dir, const char *running_s
         b32 differs = !running_sha[0] || !str_eq_nocase(str_from_cstr(cand_sha), str_from_cstr(running_sha));
         cstr_fmt(notes, UPD_NOTES_CAP, "Local binary: %s", cand);
         note_upd_commit_info("local", notes, "", cand, cand_sha, (i64)blen,
-                             !differs, differs ? UPD_STAGE_AVAILABLE : UPD_STAGE_UP_TO_DATE, "");
+                             0, "", "", 0, 0, 0,
+                             differs ? UPD_STAGE_AVAILABLE : UPD_STAGE_UP_TO_DATE, "");
         found = 1;
     }
     scratch_end(scratch);
     return found;
 }
 
-static i32 note_upd_load_manifest(const char *src_url, b32 is_http, UpdateManifest *m,
-                                  char *manifest_ref, char *out_err) {
-    u8 *data = 0;
-    isize len = 0;
-    if (is_http) {
+static i32 note_upd_load_manifest_raw(const char *src_url, b32 allow_local_bin, UpdateManifest *tmp_m,
+                                      b32 *out_is_remote, u8 **out_raw, isize *out_len,
+                                      char *manifest_ref, char *out_err) {
+    *out_raw = 0;
+    *out_len = 0;
+    *out_is_remote = 0;
+    if (note_upd_has_scheme_prefix(src_url, STR("http://"))) {
+        cstr_copy_cstr(out_err, ERR_CAP, "Remote updates require HTTPS");
+        return 0;
+    }
+    b32 is_remote = note_upd_is_https_url(src_url);
+    if (note_upd_has_scheme_prefix(src_url, STR("https://")) && !is_remote) {
+        cstr_copy_cstr(out_err, ERR_CAP, "Invalid HTTPS update URL");
+        return 0;
+    }
+    *out_is_remote = is_remote;
+    if (is_remote) {
         cstr_copy_cstr(manifest_ref, URL_CAP, src_url);
-        if (!note_upd_read_ref(manifest_ref, NOTE_UPD_MANIFEST_MAX_BYTES, &data, &len, out_err, ERR_CAP)) return 0;
-        b32 ok = upd_manifest_parse(str_make(data, len), m);
-        os_mem_free(data);
-        if (!ok) cstr_copy_cstr(out_err, ERR_CAP, "Invalid update manifest");
-        return ok ? 1 : 0;
+        return note_upd_read_ref(manifest_ref, NOTE_UPD_MANIFEST_MAX_BYTES, out_raw, out_len, out_err, ERR_CAP) ? 1 : 0;
     }
     Str s = str_trim(str_from_cstr(src_url));
     while (s.len > 1 && (s.data[s.len - 1] == '/' || s.data[s.len - 1] == '\\')) s.len--;
@@ -240,22 +294,33 @@ static i32 note_upd_load_manifest(const char *src_url, b32 is_http, UpdateManife
     i32 res = 0;
     if (!clean[0]) {
         cstr_copy_cstr(out_err, ERR_CAP, "Empty update path");
+    } else if (!upd_url_ref_safe(clean)) {
+        cstr_copy_cstr(out_err, ERR_CAP, "Unsafe local update path");
     } else {
         static const char *const kRelManifests[] = { "", "notedesk-manifest.ini", "dist/notedesk-manifest.ini" };
         for (isize mi = 0; mi < countof(kRelManifests); ++mi) {
+            u8 *data = 0;
+            isize len = 0;
             note_upd_join_rel(clean, kRelManifests[mi], manifest_ref, URL_CAP);
             if (os_fs_read_file(manifest_ref, NOTE_UPD_MANIFEST_MAX_BYTES, &data, &len) && data && len > 0) {
-                if (upd_manifest_parse(str_make(data, len), m)) res = 1;
+                if (upd_manifest_parse(str_make(data, len), tmp_m)) {
+                    *out_raw = data;
+                    *out_len = len;
+                    res = 1;
+                    break;
+                }
             }
             os_mem_free(data);
-            data = 0;
-            if (res == 1) break;
         }
         if (res == 0) {
-            char running_sha[UPD_SHA256_HEX_CAP];
-            note_upd_running_exe_sha(running_sha);
-            if (note_upd_try_local_binary(clean, running_sha)) res = IDX_NONE;
-            else cstr_copy_cstr(out_err, ERR_CAP, "No manifest or binary found at path");
+            if (allow_local_bin) {
+                char running_sha[UPD_SHA256_HEX_CAP];
+                note_upd_running_exe_sha(running_sha);
+                if (note_upd_try_local_binary(clean, running_sha)) res = IDX_NONE;
+                else cstr_copy_cstr(out_err, ERR_CAP, "No manifest or binary found at path");
+            } else {
+                cstr_copy_cstr(out_err, ERR_CAP, "No manifest found at path");
+            }
         }
     }
     scratch_end(scratch);
@@ -263,16 +328,6 @@ static i32 note_upd_load_manifest(const char *src_url, b32 is_http, UpdateManife
 }
 
 static void note_exec_upd_check(const NoteJob *job) {
-    if (note_upd_has_scheme_prefix(job->url, STR("http://"))) {
-        note_upd_set_error("Remote updates require HTTPS");
-        return;
-    }
-    b32 manifest_is_remote = note_upd_is_https_url(job->url);
-    if (note_upd_has_scheme_prefix(job->url, STR("https://")) && !manifest_is_remote) {
-        note_upd_set_error("Invalid HTTPS update URL");
-        return;
-    }
-
     UpdateManifest *m = (UpdateManifest *)os_mem_calloc(1, sizeof(UpdateManifest));
     if (!m) {
         note_upd_set_error("Out of memory");
@@ -282,40 +337,104 @@ static void note_exec_upd_check(const NoteJob *job) {
     char *err = arena_push(scratch.arena, char, ERR_CAP);
     char *manifest_ref = arena_push(scratch.arena, char, URL_CAP);
     char *resolved_url = arena_push(scratch.arena, char, URL_CAP);
+    char *resolved_delta = arena_push(scratch.arena, char, URL_CAP);
+    char *cache_dir = arena_push(scratch.arena, char, PATH_CAP);
+    if (job->cache_dir[0]) cstr_copy_cstr(cache_dir, PATH_CAP, job->cache_dir);
+    else os_get_app_dir(OS_DIR_CACHE, "notedesk", cache_dir, PATH_CAP);
 
-    i32 loaded = note_upd_load_manifest(job->url, manifest_is_remote, m, manifest_ref, err);
+    b32 manifest_is_remote = 0;
+    u8 *raw_bytes = 0;
+    isize raw_len = 0;
+    b32 has_fb = (job->fallback_url[0] != 0);
+    i32 loaded = note_upd_load_manifest_raw(job->url, !has_fb, m, &manifest_is_remote,
+                                            &raw_bytes, &raw_len, manifest_ref, err);
+    if (loaded == 0 && has_fb) {
+        loaded = note_upd_load_manifest_raw(job->fallback_url, 1, m, &manifest_is_remote,
+                                            &raw_bytes, &raw_len, manifest_ref, err);
+    }
     if (loaded <= 0) {
+        os_mem_free(raw_bytes);
         os_mem_free(m);
         if (loaded == 0) note_upd_set_error(err);
         scratch_end(scratch);
         return;
     }
+
+    Str raw = str_make(raw_bytes, raw_len);
+    b32 sig_ok = 0;
+    if (!upd_manifest_verify_sig(raw, job->pubkey, &sig_ok, err, ERR_CAP)) {
+        os_mem_free(raw_bytes);
+        os_mem_free(m);
+        note_upd_set_error(err[0] ? err : "Manifest signature verification failed");
+        scratch_end(scratch);
+        return;
+    }
+    b32 parsed = upd_manifest_parse(raw, m);
+    os_mem_free(raw_bytes);
+    if (!parsed) {
+        os_mem_free(m);
+        note_upd_set_error("Invalid update manifest");
+        scratch_end(scratch);
+        return;
+    }
+
+    NoteUpdState *ust = arena_new(scratch.arena, NoteUpdState);
+    note_upd_state_load(cache_dir, ust);
+    i64 now_unix = os_unix_time_sec();
+    if (!upd_manifest_check_policy(m, ust->last_seen_seq, now_unix, err, ERR_CAP)) {
+        os_mem_free(m);
+        note_upd_set_error(err[0] ? err : "Manifest rejected by update policy");
+        scratch_end(scratch);
+        return;
+    }
+    ust->last_check_unix = now_unix;
+    if (m->seq > ust->last_seen_seq) ust->last_seen_seq = m->seq;
+    (void)note_upd_state_save(cache_dir, ust);
+
+    if (ust->quarantined_version[0] && cstr_eq(m->version, ust->quarantined_version)) {
+        char *qnote = arena_push(scratch.arena, char, UPD_NOTES_CAP);
+        cstr_fmt(qnote, UPD_NOTES_CAP, "v%s quarantined after rollback", m->version);
+        note_upd_commit_info(m->version, qnote, m->changelog, "", "", 0,
+                             0, "", "", 0, m->seq, sig_ok, UPD_STAGE_UP_TO_DATE, "");
+        os_mem_free(m);
+        scratch_end(scratch);
+        return;
+    }
+
 #ifdef _WIN32
-    const char *raw_asset = m->win_url;
-    const char *raw_sha   = m->win_sha256;
-    i64         raw_size  = m->win_size;
+    const char *raw_asset       = m->win_url;
+    const char *raw_sha         = m->win_sha256;
+    i64         raw_size        = m->win_size;
+    const char *raw_delta_asset = m->win_delta_url;
+    const char *raw_delta_sha   = m->win_delta_sha256;
+    i64         raw_delta_size  = m->win_delta_size;
 #else
-    const char *raw_asset = m->linux_url;
-    const char *raw_sha   = m->linux_sha256;
-    i64         raw_size  = m->linux_size;
+    const char *raw_asset       = m->linux_url;
+    const char *raw_sha         = m->linux_sha256;
+    i64         raw_size        = m->linux_size;
+    const char *raw_delta_asset = m->linux_delta_url;
+    const char *raw_delta_sha   = m->linux_delta_sha256;
+    i64         raw_delta_size  = m->linux_delta_size;
 #endif
     upd_resolve_asset_ref(manifest_ref, raw_asset, resolved_url, URL_CAP);
 
     b32 newer = (upd_semver_cmp(m->version, NOTE_VERSION_STR) > 0);
-    b32 is_reinstall = 0;
     if (!newer && !manifest_is_remote && raw_sha[0]) {
         char running_sha[UPD_SHA256_HEX_CAP];
         if (note_upd_running_exe_sha(running_sha) &&
             !str_eq_nocase(str_from_cstr(raw_sha), str_from_cstr(running_sha))) {
             newer = 1;
-            is_reinstall = 1;
         }
     }
 
     UpdaterStage st = newer ? (resolved_url[0] ? UPD_STAGE_AVAILABLE : UPD_STAGE_ERROR) : UPD_STAGE_UP_TO_DATE;
     const char *e = (st == UPD_STAGE_ERROR) ? "No binary for this platform" : "";
     if (resolved_url[0]) {
-        if (manifest_is_remote && !note_upd_is_https_url(resolved_url)) {
+        if (!upd_url_ref_safe(resolved_url)) {
+            resolved_url[0] = 0;
+            st = UPD_STAGE_ERROR;
+            e = "Unsafe update asset URL";
+        } else if (manifest_is_remote && !note_upd_is_https_url(resolved_url)) {
             resolved_url[0] = 0;
             st = UPD_STAGE_ERROR;
             e = "Remote update asset must use HTTPS";
@@ -330,10 +449,117 @@ static void note_exec_upd_check(const NoteJob *job) {
             e = "Remote update missing valid SHA-256 or size";
         }
     }
+
+    b32 delta_ok = 0;
+    resolved_delta[0] = 0;
+    if (st == UPD_STAGE_AVAILABLE && m->delta_from[0] && cstr_eq(m->delta_from, NOTE_VERSION_STR) &&
+        raw_delta_asset[0] && upd_sha256_is_valid_hex(raw_delta_sha) && raw_delta_size > 0 &&
+        (raw_size <= 0 || raw_delta_size < raw_size)) {
+        upd_resolve_asset_ref(manifest_ref, raw_delta_asset, resolved_delta, URL_CAP);
+        b32 dscheme_ok = manifest_is_remote
+                             ? note_upd_is_https_url(resolved_delta)
+                             : !note_upd_has_scheme_prefix(resolved_delta, STR("http://"));
+        if (resolved_delta[0] && upd_url_ref_safe(resolved_delta) && dscheme_ok) {
+            delta_ok = 1;
+        }
+    }
+
     note_upd_commit_info(m->version, m->notes, m->changelog, resolved_url, raw_sha, raw_size,
-                         is_reinstall, st, e);
+                         delta_ok, resolved_delta, raw_delta_sha, raw_delta_size,
+                         m->seq, sig_ok, st, e);
     os_mem_free(m);
     scratch_end(scratch);
+}
+
+static b32 note_upd_verify_full_binary(const u8 *data, isize len, b32 is_remote,
+                                       const char *expected_sha, i64 expected_size,
+                                       const char **out_fail) {
+    if (!note_upd_is_native_binary(data, len)) {
+        if (out_fail) *out_fail = "Downloaded file is not a valid native binary";
+        return 0;
+    }
+    if ((is_remote || expected_size > 0) && (i64)len != expected_size) {
+        if (out_fail) *out_fail = "Downloaded file size mismatch";
+        return 0;
+    }
+    if (is_remote || (expected_sha && expected_sha[0])) {
+        if (!upd_sha256_is_valid_hex(expected_sha)) {
+            if (out_fail) *out_fail = "Invalid expected SHA-256";
+            return 0;
+        }
+        char got_hex[UPD_SHA256_HEX_CAP];
+        upd_sha256_hex(data, (usize)len, got_hex);
+        if (!str_eq_nocase(str_from_cstr(got_hex), str_from_cstr(expected_sha))) {
+            if (out_fail) *out_fail = "SHA-256 verification failed";
+            return 0;
+        }
+    }
+    return 1;
+}
+
+static b32 note_upd_try_delta_download(const NoteJob *job, u8 **out_data, isize *out_len) {
+    *out_data = 0;
+    *out_len = 0;
+    if (!job->delta_available || !job->delta_url[0] ||
+        !upd_sha256_is_valid_hex(job->delta_sha256) || job->delta_size <= 0) {
+        return 0;
+    }
+    if (!upd_url_ref_safe(job->delta_url)) return 0;
+
+    ArenaTemp scratch = scratch_begin(0, 0);
+    char *err = arena_push(scratch.arena, char, ERR_CAP);
+    char *exe_path = arena_push(scratch.arena, char, PATH_CAP);
+    u8 *patch_data = 0;
+    isize patch_len = 0;
+    u8 *src_data = 0;
+    isize src_len = 0;
+    u8 *dst_buf = 0;
+    u8 *ops_buf = 0;
+    b32 ok = 0;
+
+    if (note_upd_read_ref(job->delta_url, MB(NOTE_UPD_ASSET_MAX_MB), &patch_data, &patch_len, err, ERR_CAP) &&
+        (i64)patch_len == job->delta_size) {
+        char phex[UPD_SHA256_HEX_CAP];
+        upd_sha256_hex(patch_data, (usize)patch_len, phex);
+        NdPatchHeader hdr;
+        mem_zero(&hdr, sizeof(hdr));
+        b32 sha_ok = str_eq_nocase(str_from_cstr(phex), str_from_cstr(job->delta_sha256));
+        if (sha_ok && ndpatch_read_header(patch_data, patch_len, &hdr) &&
+            (i64)hdr.dst_size >= (i64)NOTE_UPD_MIN_EXE_BYTES &&
+            (i64)hdr.dst_size <= (i64)MB(NOTE_UPD_ASSET_MAX_MB) &&
+            (i64)hdr.raw_ops_len <= (i64)MB(NOTE_UPD_ASSET_MAX_MB) &&
+            (job->expected_size <= 0 || (i64)hdr.dst_size == job->expected_size) &&
+            os_get_exe_path(exe_path, PATH_CAP) && exe_path[0] &&
+            os_fs_read_file(exe_path, MB(NOTE_UPD_ASSET_MAX_MB), &src_data, &src_len) &&
+            src_data && (i64)src_len == (i64)hdr.src_size) {
+            isize dst_len = (isize)hdr.dst_size;
+            isize ops_cap = ((isize)hdr.raw_ops_len > 0) ? (isize)hdr.raw_ops_len : 1;
+            dst_buf = (u8 *)os_mem_alloc((usize)dst_len);
+            ops_buf = (u8 *)os_mem_alloc((usize)ops_cap);
+            if (dst_buf && ops_buf) {
+                Arena patch_a = arena_create(MB(NOTE_UPD_PATCH_SCRATCH_MB));
+                b32 applied = ndpatch_apply_into(src_data, src_len, patch_data, patch_len,
+                                                 dst_buf, dst_len, ops_buf, ops_cap,
+                                                 &patch_a, err, ERR_CAP);
+                arena_destroy(&patch_a);
+                b32 is_remote = note_upd_is_https_url(job->url);
+                if (applied && note_upd_verify_full_binary(dst_buf, dst_len, is_remote,
+                                                           job->expected_sha256, job->expected_size, 0)) {
+                    *out_data = dst_buf;
+                    *out_len = dst_len;
+                    dst_buf = 0;
+                    ok = 1;
+                }
+            }
+        }
+    }
+
+    os_mem_free(ops_buf);
+    os_mem_free(dst_buf);
+    os_mem_free(src_data);
+    os_mem_free(patch_data);
+    scratch_end(scratch);
+    return ok;
 }
 
 static void note_exec_upd_download(const NoteJob *job) {
@@ -341,31 +567,27 @@ static void note_exec_upd_download(const NoteJob *job) {
     char *err = arena_push(scratch.arena, char, ERR_CAP);
     u8 *data = 0;
     isize len = 0;
+    b32 used_delta = note_upd_try_delta_download(job, &data, &len);
     const char *fail = 0;
-    b32 is_remote = note_upd_is_https_url(job->url);
-    if (note_upd_has_scheme_prefix(job->url, STR("http://"))) {
-        fail = "Remote updates require HTTPS";
-    } else if (note_upd_has_scheme_prefix(job->url, STR("https://")) && !is_remote) {
-        fail = "Invalid HTTPS update URL";
-    } else if (is_remote && (!upd_sha256_is_valid_hex(job->expected_sha256) || job->expected_size <= 0)) {
-        fail = "Remote update missing valid SHA-256 or size";
-    } else if (!note_upd_read_ref(job->url, MB(NOTE_UPD_ASSET_MAX_MB), &data, &len, err, ERR_CAP)) {
-        fail = err;
-    } else if (!note_upd_is_native_binary(data, len)) {
-        fail = "Downloaded file is not a valid native binary";
-    } else if ((is_remote || job->expected_size > 0) && (i64)len != job->expected_size) {
-        fail = "Downloaded file size mismatch";
-    } else if (is_remote || job->expected_sha256[0]) {
-        if (!upd_sha256_is_valid_hex(job->expected_sha256)) {
-            fail = "Invalid expected SHA-256";
+
+    if (!used_delta) {
+        b32 is_remote = note_upd_is_https_url(job->url);
+        if (note_upd_has_scheme_prefix(job->url, STR("http://"))) {
+            fail = "Remote updates require HTTPS";
+        } else if (note_upd_has_scheme_prefix(job->url, STR("https://")) && !is_remote) {
+            fail = "Invalid HTTPS update URL";
+        } else if (!upd_url_ref_safe(job->url)) {
+            fail = "Unsafe update URL or path";
+        } else if (is_remote && (!upd_sha256_is_valid_hex(job->expected_sha256) || job->expected_size <= 0)) {
+            fail = "Remote update missing valid SHA-256 or size";
+        } else if (!note_upd_read_ref(job->url, MB(NOTE_UPD_ASSET_MAX_MB), &data, &len, err, ERR_CAP)) {
+            fail = err;
         } else {
-            char got_hex[UPD_SHA256_HEX_CAP];
-            upd_sha256_hex(data, (usize)len, got_hex);
-            if (!str_eq_nocase(str_from_cstr(got_hex), str_from_cstr(job->expected_sha256))) {
-                fail = "SHA-256 verification failed";
-            }
+            (void)note_upd_verify_full_binary(data, len, is_remote, job->expected_sha256,
+                                              job->expected_size, &fail);
         }
     }
+
     if (fail) {
         os_mem_free(data);
         note_upd_set_error(fail);
@@ -379,14 +601,7 @@ static void note_exec_upd_download(const NoteJob *job) {
     if (cache_dir[0]) os_fs_mkdir_p(cache_dir);
 
     char *staged = arena_push(scratch.arena, char, PATH_CAP);
-    b32 staged_ok = 1;
-    if (cache_dir[0]) {
-        isize slen = cstr_fmt(staged, PATH_CAP, "%s/notedesk-update.staged", cache_dir);
-        staged_ok = (slen > 0 && slen < PATH_CAP);
-    } else {
-        cstr_copy_cstr(staged, PATH_CAP, "notedesk-update.staged");
-    }
-
+    b32 staged_ok = note_upd_guard_join(cache_dir, "notedesk-update.staged", staged, PATH_CAP);
     if (!staged_ok) {
         os_mem_free(data);
         note_upd_set_error("Update staging path too long");
@@ -401,6 +616,7 @@ static void note_exec_upd_download(const NoteJob *job) {
     } else {
         os_mutex_lock(g_jobs.mu);
         cstr_copy_cstr(g_jobs.upd.staged_path, (isize)sizeof(g_jobs.upd.staged_path), staged);
+        g_jobs.upd.used_delta = used_delta ? 1 : 0;
         g_jobs.upd.error[0] = 0;
         g_jobs.upd.stage = UPD_STAGE_READY_RESTART;
         note_upd_wake_locked();
@@ -575,24 +791,41 @@ b32 note_jobs_take_wakeup(void) {
     return woke;
 }
 
+void note_updater_set_check_opts(const char *fallback_url, const char *pubkey, const char *cache_dir) {
+    cstr_copy_cstr(g_jobs.opt_fallback_url, (isize)sizeof(g_jobs.opt_fallback_url), fallback_url ? fallback_url : "");
+    cstr_copy_cstr(g_jobs.opt_pubkey, (isize)sizeof(g_jobs.opt_pubkey), pubkey ? pubkey : "");
+    cstr_copy_cstr(g_jobs.opt_cache_dir, (isize)sizeof(g_jobs.opt_cache_dir), cache_dir ? cache_dir : "");
+}
+void note_updater_get_check_opts(char *out_fallback, isize fb_cap, char *out_pubkey, isize pk_cap,
+                                 char *out_cache_dir, isize cd_cap) {
+    if (out_fallback && fb_cap > 0) cstr_copy_cstr(out_fallback, fb_cap, g_jobs.opt_fallback_url);
+    if (out_pubkey && pk_cap > 0) cstr_copy_cstr(out_pubkey, pk_cap, g_jobs.opt_pubkey);
+    if (out_cache_dir && cd_cap > 0) cstr_copy_cstr(out_cache_dir, cd_cap, g_jobs.opt_cache_dir);
+}
+
 void note_updater_check_async(const char *manifest_url) {
     if (!note_jobs_ensure_started()) return;
     if (!manifest_url || !manifest_url[0]) {
         note_upd_set_error("Enter an update manifest URL or local path");
         return;
     }
+    ArenaTemp scratch = scratch_begin(0, 0);
+    char *fb_url = arena_push(scratch.arena, char, URL_CAP);
+    char *pubkey = arena_push(scratch.arena, char, NOTE_UPD_PUBKEY_CAP);
+    char *cache_dir = arena_push(scratch.arena, char, PATH_CAP);
+    note_updater_get_check_opts(fb_url, URL_CAP, pubkey, NOTE_UPD_PUBKEY_CAP, cache_dir, PATH_CAP);
+
     os_mutex_lock(g_jobs.mu);
     NoteJob *slot = note_jobs_begin_push_locked(UPD_STAGE_CHECKING);
     if (slot) {
         slot->kind = NOTE_JOB_UPD_CHECK;
-        Str u = str_trim(str_from_cstr(manifest_url));
-        if (str_starts_with_nocase(u, STR("https://")) && u.len > 0 && u.data[u.len - 1] == '/') {
-            cstr_fmt(slot->url, (isize)sizeof(slot->url), "%.*snotedesk-manifest.ini", (i32)u.len, u.cdata);
-        } else {
-            cstr_copy(slot->url, (isize)sizeof(slot->url), u);
-        }
+        note_upd_normalize_url(manifest_url, slot->url, (isize)sizeof(slot->url));
+        note_upd_normalize_url(fb_url, slot->fallback_url, (isize)sizeof(slot->fallback_url));
+        cstr_copy_cstr(slot->pubkey, (isize)sizeof(slot->pubkey), pubkey);
+        cstr_copy_cstr(slot->cache_dir, (isize)sizeof(slot->cache_dir), cache_dir);
     }
     note_jobs_end_push_locked(slot);
+    scratch_end(scratch);
 }
 
 void note_updater_download_async(const char *asset_url, const char *expected_sha256,
@@ -604,6 +837,7 @@ void note_updater_download_async(const char *asset_url, const char *expected_sha
     }
     os_mutex_lock(g_jobs.mu);
     g_jobs.upd.expected_size = expected_size;
+    g_jobs.upd.used_delta = 0;
     NoteJob *slot = note_jobs_begin_push_locked(UPD_STAGE_DOWNLOADING);
     if (slot) {
         slot->kind = NOTE_JOB_UPD_DOWNLOAD;
@@ -611,6 +845,13 @@ void note_updater_download_async(const char *asset_url, const char *expected_sha
         if (expected_sha256) cstr_copy_cstr(slot->expected_sha256, (isize)sizeof(slot->expected_sha256), expected_sha256);
         if (cache_dir) cstr_copy_cstr(slot->cache_dir, (isize)sizeof(slot->cache_dir), cache_dir);
         slot->expected_size = expected_size;
+        if (g_jobs.upd_delta_available && g_jobs.upd_delta_url[0] &&
+            cstr_eq(asset_url, g_jobs.upd.download_url)) {
+            slot->delta_available = 1;
+            slot->delta_size = g_jobs.upd_delta_size;
+            cstr_copy_cstr(slot->delta_url, (isize)sizeof(slot->delta_url), g_jobs.upd_delta_url);
+            cstr_copy_cstr(slot->delta_sha256, (isize)sizeof(slot->delta_sha256), g_jobs.upd_delta_sha256);
+        }
     }
     note_jobs_end_push_locked(slot);
 }

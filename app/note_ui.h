@@ -136,7 +136,8 @@ static inline f32 note_effective_scroll_speed(const NoteApp *app) {
 }
 
 static inline b32 note_is_menu_popover(NotePopoverKind p) {
-    return (p == POP_MENU_FILE || p == POP_MENU_EDIT || p == POP_MENU_VIEW || p == POP_TOOLS) ? 1 : 0;
+    return (p == POP_MENU_FILE || p == POP_MENU_EDIT || p == POP_MENU_VIEW ||
+            p == POP_TOOLS || p == POP_MENU_HELP) ? 1 : 0;
 }
 
 b32  note_app_update_and_render(NoteApp *app, const OS_Input *inp, SwCanvas *canvas, f64 now_sec);

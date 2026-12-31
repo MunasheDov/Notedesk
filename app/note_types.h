@@ -29,6 +29,8 @@ enum {
     NOTE_STATUS_CAP        = 192,
     NOTE_TIP_CAP           = 256,
     NOTE_PREVIEW_BUF_CAP   = 640,
+    NOTE_UPD_PUBKEY_CAP    = 72,
+    NOTE_UPD_NOTICE_CAP    = 192,
     NOTE_FONT_SIZE_MIN     = 9,
     NOTE_FONT_SIZE_DEF     = 15,
     NOTE_FONT_SIZE_MAX     = 40,
@@ -101,6 +103,7 @@ enum {
     FOCUS_UPDATER_URL    = 5,
     FOCUS_PALETTE        = 6,
     FOCUS_KEYBIND_SEARCH = 7,
+    FOCUS_UPDATER_FALLBACK = 8,
 };
 
 typedef u32 NotePopoverKind;
@@ -121,6 +124,8 @@ enum {
     POP_MENU_FILE     = 13,
     POP_MENU_EDIT     = 14,
     POP_MENU_VIEW     = 15,
+    POP_MENU_HELP     = 16,
+    POP_CHANGELOG     = 17,
 };
 
 typedef u32 NoteContextKind;
@@ -377,6 +382,7 @@ typedef struct {
     Rect menu_file_btn;
     Rect menu_edit_btn;
     Rect menu_view_btn;
+    Rect menu_help_btn;
     Rect lang_btn;
     Rect eol_btn;
     Rect indent_btn;
@@ -491,11 +497,23 @@ typedef struct {
     b32             toolbar_auto_folded;
     i32             menu_sel_idx;
     b32             menu_kb_active;
+    i32             menu_prev_mx;
+    i32             menu_prev_my;
+    b32             menu_prev_valid;
+    i32             menu_bar_prev_mx;
+    i32             menu_bar_prev_my;
+    b32             menu_bar_prev_valid;
     b32             restore_session;
     b32             agent_ipc_enabled;
     OS_WindowPlacement saved_win;
     OS_WindowPlacement loaded_win;
     char            update_url[URL_CAP];
+    char            update_fallback_url[URL_CAP];
+    char            update_pubkey[NOTE_UPD_PUBKEY_CAP];
+    b32             update_auto_check;
+    b32             update_auto_checked;
+    f64             update_auto_check_at;
+    char            update_rollback_notice[NOTE_UPD_NOTICE_CAP];
 
     /* Live config, preview & UI pinning state */
     ConfigSaveState config_save_state;
@@ -597,7 +615,9 @@ typedef struct {
     /* Updater */
     UpdaterInfo     updater;
     TextBox         updater_url_box;
+    TextBox         updater_fallback_box;
     ScrollState     updater_pop_scroll;
+    ScrollState     changelog_scroll;
     b32             updater_source_open;
 
     /* Markdown image cache, Link meta cache, Per-file overrides, Keybindings, Agent overlays & IPC */

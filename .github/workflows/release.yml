@@ -36,7 +36,7 @@ jobs:
       - name: Install build headers and MinGW cross-compiler
         run: |
           pkgs=()
-          for p in libx11-dev libxext-dev libfreetype-dev libjpeg-dev libpng-dev gcc-mingw-w64-x86-64; do
+          for p in libx11-dev libxext-dev libfreetype-dev libjpeg-dev libpng-dev zlib1g-dev gcc-mingw-w64-x86-64; do
             if ! dpkg-query -W -f='${Status}' "$p" 2>/dev/null | grep -qx 'install ok installed'; then
               pkgs+=("$p")
             fi
@@ -47,12 +47,69 @@ jobs:
           fi
 
       - name: Build, test, lint, and package dist
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: |
           cc -std=c11 -O2 -I. -o nob nob.c
           ./nob test
           ./nob kit-check win
+          ./nob release win ndpatch
+          mkdir -p dist
+
+          prev_tag=$(gh release list --limit 5 --json tagName,isDraft,isPrerelease -q '[.[] | select(.isDraft == false and .isPrerelease == false) | .tagName][0]' 2>/dev/null || true)
+          if [ "$prev_tag" = "$GITHUB_REF_NAME" ]; then
+            prev_tag=$(gh release list --limit 5 --json tagName,isDraft,isPrerelease -q '[.[] | select(.isDraft == false and .isPrerelease == false) | .tagName][1]' 2>/dev/null || true)
+          fi
+
+          if [ -n "$prev_tag" ] && [ "$prev_tag" != "$GITHUB_REF_NAME" ]; then
+            echo "Generating delta patches from previous release $prev_tag..."
+            rm -rf /tmp/prev_rel
+            mkdir -p /tmp/prev_rel
+            gh release download "$prev_tag" -p "notedesk" -p "notedesk.exe" -D /tmp/prev_rel 2>/dev/null || true
+
+            delta_attached=0
+            if [ -s /tmp/prev_rel/notedesk ] && [ -s bin/notedesk ]; then
+              if ./bin/ndpatch diff /tmp/prev_rel/notedesk bin/notedesk dist/notedesk-linux.ndpatch && \
+                 ./bin/ndpatch verify /tmp/prev_rel/notedesk bin/notedesk dist/notedesk-linux.ndpatch; then
+                full_sz=$(stat -c%s bin/notedesk)
+                patch_sz=$(stat -c%s dist/notedesk-linux.ndpatch)
+                if [ $((patch_sz * 100)) -lt $((full_sz * 85)) ]; then
+                  export NOTEDESK_LINUX_DELTA=dist/notedesk-linux.ndpatch
+                  delta_attached=1
+                else
+                  echo "Linux delta too large ($patch_sz vs $full_sz bytes); omitting."
+                  rm -f dist/notedesk-linux.ndpatch
+                fi
+              else
+                rm -f dist/notedesk-linux.ndpatch
+              fi
+            fi
+
+            if [ -s /tmp/prev_rel/notedesk.exe ] && [ -s bin/notedesk.exe ]; then
+              if ./bin/ndpatch diff /tmp/prev_rel/notedesk.exe bin/notedesk.exe dist/notedesk-win.ndpatch && \
+                 ./bin/ndpatch verify /tmp/prev_rel/notedesk.exe bin/notedesk.exe dist/notedesk-win.ndpatch; then
+                full_sz=$(stat -c%s bin/notedesk.exe)
+                patch_sz=$(stat -c%s dist/notedesk-win.ndpatch)
+                if [ $((patch_sz * 100)) -lt $((full_sz * 85)) ]; then
+                  export NOTEDESK_WIN_DELTA=dist/notedesk-win.ndpatch
+                  delta_attached=1
+                else
+                  echo "Win64 delta too large ($patch_sz vs $full_sz bytes); omitting."
+                  rm -f dist/notedesk-win.ndpatch
+                fi
+              else
+                rm -f dist/notedesk-win.ndpatch
+              fi
+            fi
+
+            if [ "$delta_attached" = "1" ]; then
+              export NOTEDESK_DELTA_FROM="${prev_tag#v}"
+            fi
+          fi
+
           ./nob dist
-          ls -lh dist/notedesk-manifest.ini dist/notedesk dist/notedesk.exe
+          ls -lh dist/notedesk-manifest.ini dist/notedesk dist/notedesk.exe dist/*.ndpatch 2>/dev/null || \
+            ls -lh dist/notedesk-manifest.ini dist/notedesk dist/notedesk.exe
           cat dist/notedesk-manifest.ini
 
       - name: Publish GitHub Release
@@ -74,6 +131,12 @@ jobs:
             dist/notedesk.exe
             dist/notedesk
           )
+          if [ -s dist/notedesk-linux.ndpatch ]; then
+            assets+=(dist/notedesk-linux.ndpatch)
+          fi
+          if [ -s dist/notedesk-win.ndpatch ]; then
+            assets+=(dist/notedesk-win.ndpatch)
+          fi
           if gh release view "$tag" >/dev/null 2>&1; then
             gh release upload "$tag" --clobber "${assets[@]}"
             if [ -s dist/release-notes.md ]; then

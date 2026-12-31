@@ -9,12 +9,16 @@
  */
 
 #include "base/base_str.h"
+#include "base/base_ed25519.h"
 
 enum {
     UPD_VER_CAP        = 32,
     UPD_SHA256_BYTES   = 32,
     UPD_SHA256_HEX_LEN = 64,
     UPD_SHA256_HEX_CAP = 68,
+    UPD_SIG_HEX_LEN    = 128,
+    UPD_SIG_HEX_CAP    = 132,
+    UPD_PUBKEY_HEX_LEN = 64,
     UPD_NOTES_CAP      = 512,
     UPD_CHANGELOG_CAP  = 8192,
     UPD_URL_CAP        = 512,
@@ -54,6 +58,16 @@ typedef struct {
     char win_url[UPD_URL_CAP];
     char win_sha256[UPD_SHA256_HEX_CAP];
     i64  win_size;
+    u64  seq;
+    i64  expires_unix;
+    char sig_ed25519[UPD_SIG_HEX_CAP];
+    char delta_from[UPD_VER_CAP];
+    char linux_delta_url[UPD_URL_CAP];
+    char linux_delta_sha256[UPD_SHA256_HEX_CAP];
+    i64  linux_delta_size;
+    char win_delta_url[UPD_URL_CAP];
+    char win_delta_sha256[UPD_SHA256_HEX_CAP];
+    i64  win_delta_size;
 } UpdateManifest;
 
 typedef struct {
@@ -67,6 +81,11 @@ typedef struct {
     char         changelog[UPD_CHANGELOG_CAP];
     char         error[UPD_ERR_CAP];
     i64          expected_size;
+    b32          delta_available;
+    i64          delta_size;
+    b32          used_delta;
+    u64          manifest_seq;
+    b32          sig_verified;
 } UpdaterInfo;
 
 /* ---- Pure Freestanding SHA-256 (FIPS 180-4) ---- */
@@ -139,13 +158,13 @@ static inline void upd_sha256_transform(u32 state[UPD_SHA_STATE_N], const u8 blk
     state[kIdxH] += h;
 }
 
-static inline void upd_sha256_hex(const u8 *data, usize len, char out_hex[UPD_SHA256_HEX_CAP]) {
+static inline void upd_sha256_bytes(const u8 *data, usize len, u8 out_digest[UPD_SHA256_BYTES]) {
     static const u32 kInit[UPD_SHA_STATE_N] = {
         0x6a09e667u, 0xbb67ae85u, 0x3c6ef372u, 0xa54ff53au,
         0x510e527fu, 0x9b05688cu, 0x1f83d9abu, 0x5be0cd19u,
     };
-    static const char kHex[] = "0123456789abcdef";
     static const i32 kLenBytes = 8;
+    static const i32 kWordBytes = 4;
 
     u32 st[UPD_SHA_STATE_N];
     mem_copy(st, kInit, sizeof(st));
@@ -175,12 +194,21 @@ static inline void upd_sha256_hex(const u8 *data, usize len, char out_hex[UPD_SH
     isize p = 0;
     for (i32 i = 0; i < UPD_SHA_STATE_N; ++i) {
         u32 v = st[i];
-        static const i32 kWordBytes = 4;
         for (i32 b = 0; b < kWordBytes; ++b) {
-            u8 byte = (u8)((v >> ((kWordBytes - 1 - b) * UPD_BITS_PER_BYTE)) & BYTE_MASK);
-            out_hex[p++] = kHex[(byte >> UPD_HEX_NIBBLE_SH) & UPD_HEX_NIBBLE_MSK];
-            out_hex[p++] = kHex[byte & UPD_HEX_NIBBLE_MSK];
+            out_digest[p++] = (u8)((v >> ((kWordBytes - 1 - b) * UPD_BITS_PER_BYTE)) & BYTE_MASK);
         }
+    }
+}
+
+static inline void upd_sha256_hex(const u8 *data, usize len, char out_hex[UPD_SHA256_HEX_CAP]) {
+    static const char kHex[] = "0123456789abcdef";
+    u8 digest[UPD_SHA256_BYTES];
+    upd_sha256_bytes(data, len, digest);
+    isize p = 0;
+    for (i32 i = 0; i < UPD_SHA256_BYTES; ++i) {
+        u8 byte = digest[i];
+        out_hex[p++] = kHex[(byte >> UPD_HEX_NIBBLE_SH) & UPD_HEX_NIBBLE_MSK];
+        out_hex[p++] = kHex[byte & UPD_HEX_NIBBLE_MSK];
     }
     out_hex[p] = 0;
 }
@@ -219,6 +247,20 @@ static inline i32 upd_semver_cmp(const char *a, const char *b) {
 }
 
 /* ---- INI Update Manifest Parser ---- */
+
+static inline b32 upd_parse_u64(Str s, u64 *out) {
+    s = str_trim(s);
+    if (s.len <= 0) return 0;
+    u64 acc = 0u;
+    for (isize i = 0; i < s.len; ++i) {
+        if (!ascii_is_digit(s.data[i])) return 0;
+        u64 d = (u64)(s.data[i] - '0');
+        if (acc > (U64_MAX - d) / (u64)UPD_HEX_DEC_MAX) return 0;
+        acc = acc * (u64)UPD_HEX_DEC_MAX + d;
+    }
+    if (out) *out = acc;
+    return 1;
+}
 
 static inline b32 upd_manifest_parse(Str text, UpdateManifest *out) {
     if (!out) return 0;
@@ -266,6 +308,7 @@ static inline b32 upd_manifest_parse(Str text, UpdateManifest *out) {
         Str key = str_trim(kv.head);
         Str val = str_trim(kv.tail);
         i64 iv = 0;
+        u64 uv = 0u;
         if (str_eq(key, STR("version"))) cstr_copy(out->version, (isize)sizeof(out->version), val);
         else if (str_eq(key, STR("notes"))) cstr_copy(out->notes, (isize)sizeof(out->notes), val);
         else if (str_eq(key, STR("linux_url"))) cstr_copy(out->linux_url, (isize)sizeof(out->linux_url), val);
@@ -274,6 +317,16 @@ static inline b32 upd_manifest_parse(Str text, UpdateManifest *out) {
         else if (str_eq(key, STR("win_url"))) cstr_copy(out->win_url, (isize)sizeof(out->win_url), val);
         else if (str_eq(key, STR("win_sha256"))) cstr_copy(out->win_sha256, (isize)sizeof(out->win_sha256), val);
         else if (str_eq(key, STR("win_size")) && str_parse_i64(val, &iv) && iv > 0) out->win_size = iv;
+        else if (str_eq(key, STR("seq")) && upd_parse_u64(val, &uv)) out->seq = uv;
+        else if (str_eq(key, STR("expires_unix")) && str_parse_i64(val, &iv) && iv > 0) out->expires_unix = iv;
+        else if (str_eq(key, STR("sig_ed25519"))) cstr_copy(out->sig_ed25519, (isize)sizeof(out->sig_ed25519), val);
+        else if (str_eq(key, STR("delta_from"))) cstr_copy(out->delta_from, (isize)sizeof(out->delta_from), val);
+        else if (str_eq(key, STR("linux_delta_url"))) cstr_copy(out->linux_delta_url, (isize)sizeof(out->linux_delta_url), val);
+        else if (str_eq(key, STR("linux_delta_sha256"))) cstr_copy(out->linux_delta_sha256, (isize)sizeof(out->linux_delta_sha256), val);
+        else if (str_eq(key, STR("linux_delta_size")) && str_parse_i64(val, &iv) && iv > 0) out->linux_delta_size = iv;
+        else if (str_eq(key, STR("win_delta_url"))) cstr_copy(out->win_delta_url, (isize)sizeof(out->win_delta_url), val);
+        else if (str_eq(key, STR("win_delta_sha256"))) cstr_copy(out->win_delta_sha256, (isize)sizeof(out->win_delta_sha256), val);
+        else if (str_eq(key, STR("win_delta_size")) && str_parse_i64(val, &iv) && iv > 0) out->win_delta_size = iv;
     }
     while (cl_len > 0 && (out->changelog[cl_len - 1] == '\n' || out->changelog[cl_len - 1] == ' ')) {
         out->changelog[--cl_len] = 0;
@@ -328,4 +381,77 @@ static inline void upd_resolve_asset_ref(const char *manifest_ref, const char *a
     }
     isize plen = (isize)(sep - manifest_ref) + 1;
     cstr_fmt(out, out_cap, "%.*s%s", (i32)plen, manifest_ref, asset_ref);
+}
+
+/* ---- TUF-Lite Security Policy: URL Safety, Ed25519 Verification, Rollback/Freeze Guards ---- */
+
+static inline b32 upd_url_ref_safe(const char *ref) {
+    if (!ref || !ref[0]) return 0;
+    isize len = cstr_len(ref);
+    if (len > UPD_URL_CAP) return 0;
+    for (isize i = 0; i < len; ++i) {
+        u8 c = (u8)ref[i];
+        if (c <= ASCII_SPACE || c == ASCII_DEL || c == '\\') return 0;
+        if (c == '.' && i + 1 < len && ref[i + 1] == '.') return 0;
+    }
+    if (str_url_is_http(ref)) return 1;
+    if (ref[0] == '/') return 0;
+    for (isize i = 0; i < len; ++i) {
+        if (ref[i] == ':') return 0;
+    }
+    return 1;
+}
+
+static inline b32 upd_manifest_verify_sig(Str raw_manifest, const char *pubkey_hex,
+                                          b32 *out_verified, char *err, isize err_cap) {
+    if (out_verified) *out_verified = 0;
+    if (err && err_cap > 0) err[0] = 0;
+    if (!pubkey_hex || !pubkey_hex[0]) return 1;
+
+    u8 pk[ED_PK_BYTES];
+    if (!ed25519_hex_to_bytes(pubkey_hex, cstr_len(pubkey_hex), pk, ED_PK_BYTES)) {
+        if (err && err_cap > 0) cstr_copy_cstr(err, err_cap, "Invalid updater Ed25519 public key");
+        return 0;
+    }
+
+    Cut ln = str_cut(raw_manifest, '\n');
+    if (!ln.ok) {
+        if (err && err_cap > 0) cstr_copy_cstr(err, err_cap, "Manifest missing sig_ed25519 header");
+        return 0;
+    }
+    Str first = ln.head;
+    if (first.len > 0 && first.data[first.len - 1] == '\r') first.len--;
+    Cut kv = str_cut(first, '=');
+    if (!kv.ok || !str_eq(str_trim(kv.head), STR("sig_ed25519"))) {
+        if (err && err_cap > 0) cstr_copy_cstr(err, err_cap, "Manifest first line must be sig_ed25519");
+        return 0;
+    }
+    Str sig_hex = str_trim(kv.tail);
+    u8 sig[ED_SIG_BYTES];
+    if (sig_hex.len != UPD_SIG_HEX_LEN ||
+        !ed25519_hex_to_bytes(sig_hex.cdata, sig_hex.len, sig, ED_SIG_BYTES)) {
+        if (err && err_cap > 0) cstr_copy_cstr(err, err_cap, "Malformed sig_ed25519 value");
+        return 0;
+    }
+    if (!ed25519_verify(sig, pk, ln.tail.data, (usize)ln.tail.len)) {
+        if (err && err_cap > 0) cstr_copy_cstr(err, err_cap, "Manifest Ed25519 signature invalid");
+        return 0;
+    }
+    if (out_verified) *out_verified = 1;
+    return 1;
+}
+
+static inline b32 upd_manifest_check_policy(const UpdateManifest *mf, u64 last_seen_seq,
+                                            i64 now_unix, char *err, isize err_cap) {
+    if (err && err_cap > 0) err[0] = 0;
+    if (!mf) return 0;
+    if (mf->seq > 0u && last_seen_seq > 0u && mf->seq < last_seen_seq) {
+        if (err && err_cap > 0) cstr_copy_cstr(err, err_cap, "Manifest rollback rejected (seq)");
+        return 0;
+    }
+    if (mf->expires_unix > 0 && now_unix > 0 && now_unix > mf->expires_unix) {
+        if (err && err_cap > 0) cstr_copy_cstr(err, err_cap, "Manifest expired (freeze protection)");
+        return 0;
+    }
+    return 1;
 }
