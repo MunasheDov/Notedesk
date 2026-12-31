@@ -722,6 +722,8 @@ typedef struct {
     NoteAutoScrollState autoscroll;
     ChromeAnchors       anchors;
     b32             undo_pruned;
+    b32             is_secondary_instance;
+    OS_InstanceLock instance_lock;
     b32             quit_requested;
     b32             animating;
     b32             immediate_redraw;

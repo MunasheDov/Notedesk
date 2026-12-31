@@ -320,7 +320,7 @@ typedef struct {
     u32             bg_fill_xrgb;
     void          (*resize_cb)(void *ctx);
     void           *resize_ctx;
-    b32             in_size_move, in_resize_cb, shown, has_pending_wp;
+    b32             in_size_move, in_resize_cb, in_frame_sync, was_maximized, shown, has_pending_wp;
     WINDOWPLACEMENT pending_wp;
     int             pending_show_cmd;
 } WinWindowState;
@@ -493,6 +493,7 @@ static LRESULT CALLBACK win32_wndproc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
         }
         case WM_NCACTIVATE:
             if (g_win.custom_chrome && !g_win.fullscreen) {
+                if (IsIconic(hwnd)) break;
                 return DefWindowProcW(hwnd, msg, wp, (LPARAM)-1);
             }
             break;
@@ -512,7 +513,9 @@ static LRESULT CALLBACK win32_wndproc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
             break;
         }
         case WM_DWMCOMPOSITIONCHANGED:
-            if (g_win.custom_chrome && !g_win.fullscreen) win32_apply_custom_frame(hwnd);
+        case WM_THEMECHANGED:
+        case WM_SYSCOLORCHANGE:
+            if (g_win.custom_chrome && !g_win.fullscreen) win32_sync_custom_frame(hwnd);
             return 0;
         case WM_GETMINMAXINFO: {
             MINMAXINFO *mmi = (MINMAXINFO *)lp;
@@ -566,17 +569,30 @@ static LRESULT CALLBACK win32_wndproc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
                 g_win.minimized = 1;
                 return 0;
             }
+            b32 was_min = g_win.minimized;
+            b32 is_max = (wp == SIZE_MAXIMIZED || IsZoomed(hwnd)) ? 1 : 0;
+            b32 max_chg = (is_max != g_win.was_maximized) ? 1 : 0;
             g_win.minimized = 0;
+            g_win.was_maximized = is_max;
+            if (g_win.custom_chrome && !g_win.fullscreen && !g_win.in_frame_sync && (was_min || max_chg)) {
+                win32_sync_custom_frame(hwnd);
+            }
             i32 nw = (i32)(short)LOWORD(lp);
             i32 nh = (i32)(short)HIWORD(lp);
+            RECT cr = {0};
+            if (GetClientRect(hwnd, &cr) && cr.right > cr.left && cr.bottom > cr.top) {
+                nw = (i32)(cr.right - cr.left);
+                nh = (i32)(cr.bottom - cr.top);
+            }
             if (nw > 0 && nh > 0) {
                 b32 changed = (!g_win.dib || g_win.fb_w != nw || g_win.fb_h != nh) ? 1 : 0;
                 win32_fb_ensure(nw, nh);
-                if (g_win.shown && changed) win32_invoke_resize_cb();
+                if (g_win.shown && (changed || was_min || max_chg)) win32_invoke_resize_cb();
             }
             if (g_win.shown) {
                 g_win.fb_dirty_full = 1;
                 g_win.exposed = 1;
+                if (was_min) InvalidateRect(hwnd, 0, FALSE);
             }
             return 0;
         }

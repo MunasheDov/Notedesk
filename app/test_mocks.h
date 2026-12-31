@@ -575,3 +575,44 @@ b32  note_jobs_poll_dialog(b32 *out_is_save, i32 *out_tab_idx, b32 *out_accepted
 void note_jobs_list_fonts_async(void) {}
 b32  note_jobs_poll_fonts(OS_FontFamily *out_families, isize cap, isize *out_count) { return 0; }
 void note_jobs_prune_undo_async(const char *cache_dir) {}
+
+typedef struct {
+    char path[PATH_CAP];
+    i32  ref_count;
+} MockInstSlot;
+
+static MockInstSlot g_mock_inst_locks[8];
+
+b32 os_instance_acquire(const char *lock_path, OS_InstanceLock *out_lock) {
+    if (out_lock) mem_zero(out_lock, sizeof(*out_lock));
+    if (!lock_path || !lock_path[0]) return 1;
+    i32 slot = IDX_NONE;
+    for (i32 i = 0; i < (i32)countof(g_mock_inst_locks); ++i) {
+        if (g_mock_inst_locks[i].ref_count > 0 && cstr_eq(g_mock_inst_locks[i].path, lock_path)) {
+            slot = i;
+            break;
+        }
+        if (slot < 0 && g_mock_inst_locks[i].ref_count == 0) slot = i;
+    }
+    if (slot < 0) return 1;
+    b32 is_primary = (g_mock_inst_locks[slot].ref_count == 0) ? 1 : 0;
+    if (is_primary) cstr_copy_cstr(g_mock_inst_locks[slot].path, PATH_CAP, lock_path);
+    g_mock_inst_locks[slot].ref_count++;
+    if (out_lock) {
+        out_lock->h = &g_mock_inst_locks[slot];
+        out_lock->held = 1;
+    } else {
+        g_mock_inst_locks[slot].ref_count--;
+    }
+    return is_primary;
+}
+
+void os_instance_release(OS_InstanceLock *lock) {
+    if (!lock) return;
+    if (lock->held && lock->h) {
+        MockInstSlot *s = (MockInstSlot *)lock->h;
+        if (s->ref_count > 0) s->ref_count--;
+        if (s->ref_count == 0) s->path[0] = 0;
+    }
+    mem_zero(lock, sizeof(*lock));
+}

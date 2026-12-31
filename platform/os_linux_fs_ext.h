@@ -7,6 +7,7 @@
  */
 
 #include <sys/mman.h>
+#include <sys/file.h>
 
 enum {
     LINUX_MMAP_PREFETCH_PAGE    = 4096,
@@ -198,6 +199,54 @@ void os_fs_writer_abort(OS_FileWriter *w) {
         unlink(w->tmp_path);
     }
     mem_zero(w, sizeof(*w));
+}
+
+static void linux_mkdir_parent_of(const char *path) {
+    const char *sep = cstr_find_last_char(path, '/');
+    if (!sep || sep <= path) return;
+    ArenaTemp scratch = scratch_begin(0, 0);
+    char *dir = arena_push(scratch.arena, char, PATH_CAP);
+    isize dlen = (isize)(sep - path);
+    if (dlen > 0 && dlen < PATH_CAP) {
+        cstr_copy(dir, PATH_CAP, str_make(path, dlen));
+        os_fs_mkdir_p(dir);
+    }
+    scratch_end(scratch);
+}
+
+b32 os_instance_acquire(const char *lock_path, OS_InstanceLock *out_lock) {
+    if (out_lock) mem_zero(out_lock, sizeof(*out_lock));
+    if (!lock_path || !lock_path[0]) return 1;
+    int fd = open(lock_path, O_CREAT | O_RDWR | O_CLOEXEC, LINUX_FILE_MODE);
+    if (fd < 0 && errno == ENOENT) {
+        linux_mkdir_parent_of(lock_path);
+        fd = open(lock_path, O_CREAT | O_RDWR | O_CLOEXEC, LINUX_FILE_MODE);
+    }
+    if (fd < 0) return 1;
+
+    b32 is_primary = 1;
+    if (flock(fd, LOCK_EX | LOCK_NB) == 0) {
+        (void)flock(fd, LOCK_SH | LOCK_NB);
+    } else if (errno == EWOULDBLOCK || errno == EAGAIN) {
+        is_primary = 0;
+        (void)flock(fd, LOCK_SH | LOCK_NB);
+    }
+    if (out_lock) {
+        out_lock->h = (void *)(isize)(fd + 1);
+        out_lock->held = 1;
+    } else {
+        close(fd);
+    }
+    return is_primary;
+}
+
+void os_instance_release(OS_InstanceLock *lock) {
+    if (!lock) return;
+    if (lock->held && lock->h) {
+        int fd = (int)((isize)lock->h - 1);
+        if (fd >= 0) close(fd);
+    }
+    mem_zero(lock, sizeof(*lock));
 }
 
 void os_fast_exit(i32 code) {

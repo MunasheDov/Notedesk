@@ -476,10 +476,81 @@ static void test_dirty_tracking_idle_and_overlay_author(void) {
     os_mem_free(app);
 }
 
+static void test_secondary_instance_scratch_and_session_preserve(void) {
+    mock_vfs_reset();
+    Str fa = STR("alpha file\n");
+    Str fb = STR("beta file\n");
+    mock_vfs_put("/tmp/nd_inst_a.txt", fa.data, fa.len);
+    mock_vfs_put("/tmp/nd_inst_b.txt", fb.data, fb.len);
+
+    /* Instance lock presence lifecycle: 1st=primary, 2nd=secondary, release 1st -> 3rd=secondary, release all -> 4th=primary */
+    OS_InstanceLock l1 = {0};
+    OS_InstanceLock l2 = {0};
+    OS_InstanceLock l3 = {0};
+    OS_InstanceLock l4 = {0};
+    CHECK(os_instance_acquire("/mock/cache/instance.lock", &l1) == 1);
+    CHECK(os_instance_acquire("/mock/cache/instance.lock", &l2) == 0);
+    os_instance_release(&l1);
+    CHECK(os_instance_acquire("/mock/cache/instance.lock", &l3) == 0);
+    os_instance_release(&l2);
+    os_instance_release(&l3);
+    CHECK(os_instance_acquire("/mock/cache/instance.lock", &l4) == 1);
+    os_instance_release(&l4);
+
+    /* 1. Primary instance opens 2 real files, changes theme, saves session */
+    NoteApp *p1 = (NoteApp *)os_mem_calloc(1, sizeof(NoteApp));
+    CHECK(p1 != 0);
+    note_app_init_ex(p1, 0);
+    CHECK(p1->is_secondary_instance == 0);
+    note_app_set_theme(p1, THEME_LIGHT);
+    CHECK(note_app_open_path(p1, "/tmp/nd_inst_a.txt", 0) >= 0);
+    CHECK(note_app_open_path(p1, "/tmp/nd_inst_b.txt", 0) >= 0);
+    CHECK(p1->tab_count == 2);
+    CHECK(note_app_save_config(p1));
+    note_app_shutdown(p1);
+    os_mem_free(p1);
+
+    /* 2. Secondary instance opens to a fresh scratch tab while inheriting settings */
+    NoteApp *s1 = (NoteApp *)os_mem_calloc(1, sizeof(NoteApp));
+    CHECK(s1 != 0);
+    note_app_init_ex(s1, 1);
+    CHECK(s1->is_secondary_instance == 1);
+    CHECK(s1->theme_id == THEME_LIGHT);
+    CHECK(s1->tab_count == 1);
+    CHECK(s1->tabs[0].is_scratch == 1);
+    CHECK(s1->tabs[0].doc.total_bytes == 0);
+
+    /* Writing & auto-saving secondary scratch adds to Recent WITHOUT clobbering primary [session] */
+    CHECK(doc_insert_text(&s1->tabs[0].doc, STR("quick note from second instance\n"), 1.0, 0));
+    s1->tabs[0].scratch_dirty_since = 1.0;
+    note_app_flush_scratches_and_undo(s1, 10.0, 1);
+    CHECK(s1->tabs[0].scratch_has_file == 1);
+    char sec_scratch_path[PATH_CAP];
+    cstr_copy_cstr(sec_scratch_path, PATH_CAP, s1->tabs[0].path);
+    CHECK(sec_scratch_path[0] != 0);
+    CHECK(note_app_save_config(s1));
+    note_app_shutdown(s1);
+    os_mem_free(s1);
+
+    /* 3. Subsequent primary instance restores original 2 files AND sees secondary scratch in Recent */
+    NoteApp *p2 = (NoteApp *)os_mem_calloc(1, sizeof(NoteApp));
+    CHECK(p2 != 0);
+    note_app_init_ex(p2, 0);
+    CHECK(p2->is_secondary_instance == 0);
+    CHECK(p2->tab_count == 2);
+    CHECK(cstr_eq(p2->tabs[0].path, "/tmp/nd_inst_a.txt"));
+    CHECK(cstr_eq(p2->tabs[1].path, "/tmp/nd_inst_b.txt"));
+    CHECK(p2->recent_count > 0);
+    CHECK(cstr_eq(p2->recent[0].path, sec_scratch_path));
+    note_app_shutdown(p2);
+    os_mem_free(p2);
+}
+
 static void run_perf_and_agent_tests(void) {
     test_simd_doc_and_chunked_undo();
     test_multiline_syn_state_ex();
     test_agent_ckpts_with_tab_and_ergonomics();
     test_diff_engine_and_agent();
     test_dirty_tracking_idle_and_overlay_author();
+    test_secondary_instance_scratch_and_session_preserve();
 }

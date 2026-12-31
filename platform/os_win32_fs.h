@@ -279,6 +279,68 @@ void os_fs_writer_abort(OS_FileWriter *w) {
     mem_zero(w, sizeof(*w));
 }
 
+static void win32_mkdir_parent_of_w(const wchar_t *wpath) {
+    isize last = -1;
+    for (isize i = 0; wpath[i]; ++i) {
+        if (wpath[i] == L'\\' || wpath[i] == L'/') last = i;
+    }
+    if (last <= 0 || last >= WIN32_PATH_CAP) return;
+    ArenaTemp scratch = scratch_begin(0, 0);
+    wchar_t *wdir = arena_push(scratch.arena, wchar_t, WIN32_PATH_CAP);
+    mem_copy(wdir, wpath, (usize)last * sizeof(wchar_t));
+    wdir[last] = 0;
+    win32_mkdir_p_w(wdir);
+    scratch_end(scratch);
+}
+
+b32 os_instance_acquire(const char *lock_path, OS_InstanceLock *out_lock) {
+    if (out_lock) mem_zero(out_lock, sizeof(*out_lock));
+    if (!lock_path || !lock_path[0]) return 1;
+
+    ArenaTemp scratch = scratch_begin(0, 0);
+    wchar_t *wpath = arena_push(scratch.arena, wchar_t, WIN32_PATH_CAP);
+    win32_utf8_to_wide(lock_path, cstr_len(lock_path), wpath, WIN32_PATH_CAP);
+    DWORD share = FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE;
+    HANDLE hf = CreateFileW(wpath, GENERIC_READ | GENERIC_WRITE, share, 0,
+                            OPEN_ALWAYS, FILE_ATTRIBUTE_NORMAL, 0);
+    if (hf == INVALID_HANDLE_VALUE) {
+        win32_mkdir_parent_of_w(wpath);
+        hf = CreateFileW(wpath, GENERIC_READ | GENERIC_WRITE, share, 0,
+                         OPEN_ALWAYS, FILE_ATTRIBUTE_NORMAL, 0);
+    }
+    scratch_end(scratch);
+    if (hf == INVALID_HANDLE_VALUE) return 1;
+
+    OVERLAPPED ov_gate = {0};
+    ov_gate.Offset = 1;
+    b32 got_gate = LockFileEx(hf, LOCKFILE_EXCLUSIVE_LOCK, 0, 1, 0, &ov_gate) ? 1 : 0;
+
+    OVERLAPPED ov_pres = {0};
+    b32 is_primary = 1;
+    if (LockFileEx(hf, LOCKFILE_EXCLUSIVE_LOCK | LOCKFILE_FAIL_IMMEDIATELY, 0, 1, 0, &ov_pres)) {
+        (void)UnlockFileEx(hf, 0, 1, 0, &ov_pres);
+        (void)LockFileEx(hf, 0, 0, 1, 0, &ov_pres);
+    } else {
+        is_primary = 0;
+        (void)LockFileEx(hf, 0, 0, 1, 0, &ov_pres);
+    }
+    if (got_gate) (void)UnlockFileEx(hf, 0, 1, 0, &ov_gate);
+
+    if (out_lock) {
+        out_lock->h = (void *)hf;
+        out_lock->held = 1;
+    } else {
+        CloseHandle(hf);
+    }
+    return is_primary;
+}
+
+void os_instance_release(OS_InstanceLock *lock) {
+    if (!lock) return;
+    if (lock->held && lock->h) CloseHandle((HANDLE)lock->h);
+    mem_zero(lock, sizeof(*lock));
+}
+
 void os_fast_exit(i32 code) {
     ExitProcess((UINT)code);
 }

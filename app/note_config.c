@@ -315,7 +315,7 @@ typedef struct {
 } NoteSessionList;
 
 static void note_ini_parse_session(NoteSessionList *sess, Str key, Str val);
-static void note_sb_write_session(const NoteApp *app, StrBuf *sb);
+static void note_sb_write_session_or_preserve(const NoteApp *app, const char *cfg_path, StrBuf *sb);
 static void note_app_restore_session_list(NoteApp *app, const NoteSessionList *sess);
 
 static b32 note_make_config_path(const NoteApp *app, char *out, isize cap) {
@@ -674,7 +674,7 @@ b32 note_app_save_config(NoteApp *app) {
             sb_char(&sb, '\n');
         }
     }
-    note_sb_write_session(app, &sb);
+    note_sb_write_session_or_preserve(app, cfg_path, &sb);
     note_sb_write_file_prefs(&sb, app);
     note_keybinds_ini_write(app, &sb);
 
@@ -872,30 +872,13 @@ void note_app_set_font_render(NoteApp *app, OS_FontRenderMode mode) {
     }
 }
 
-void note_app_ensure_font_families(NoteApp *app) {
-    if (!app) return;
-    if (!app->font_families) {
-        app->font_families = arena_push(&app->perm, OS_FontFamily, NOTE_MAX_FONT_FAMILIES);
-        if (!app->font_families) return;
-    }
-    if (app->font_family_count == 0) {
-        static const char *const kBundledFonts[] = { "JetBrains Mono", "Arimo", "Roboto" };
-        isize n = isize_min((isize)countof(kBundledFonts), (isize)NOTE_MAX_FONT_FAMILIES);
-        for (isize i = 0; i < n; ++i) cstr_copy_cstr(app->font_families[i].name, OS_FONT_NAME_CAP, kBundledFonts[i]);
-        app->font_family_count = n;
-    }
-    if (!app->font_families_loaded && !app->font_families_loading) {
-        app->font_families_loading = 1;
-        note_jobs_list_fonts_async();
-    }
-}
-
 /* ---- Tabs, Scratch Files & Recent Files ---- */
 #include "app/note_scratch.h"
 /* ---- App Lifecycle ---- */
-void note_app_init(NoteApp *app) {
+void note_app_init_ex(NoteApp *app, b32 secondary_instance) {
     if (!app) return;
     mem_zero(app, sizeof(*app));
+    app->is_secondary_instance = secondary_instance ? 1 : 0;
     app->perm = arena_create(MB(NOTE_PERM_ARENA_MB));
     app->frame = arena_create(MB(NOTE_FRAME_ARENA_MB));
     app->tw = note_tweaks_defaults();
@@ -961,12 +944,14 @@ void note_app_init(NoteApp *app) {
     note_app_load_config_ex(app, &sess);
     app->loaded_win = app->saved_win;
 
-    if (app->restore_session && sess.count > 0) note_app_restore_session_list(app, &sess);
+    if (!app->is_secondary_instance && app->restore_session && sess.count > 0) note_app_restore_session_list(app, &sess);
     scratch_end(scratch);
     if (app->tab_count == 0) (void)note_app_new_scratch_tab(app, 1);
     app->config_save_state = CFG_SAVE_CLEAN;
     app->config_save_at = 0.0;
 }
+
+void note_app_init(NoteApp *app) { note_app_init_ex(app, 0); }
 
 void note_app_shutdown(NoteApp *app) {
     if (!app) return;
@@ -975,6 +960,7 @@ void note_app_shutdown(NoteApp *app) {
         note_app_save_config(app);
         app->config_save_state = CFG_SAVE_CLEAN;
     }
+    os_instance_release(&app->instance_lock);
     note_md_img_cache_free(app);
     note_app_free_agent_ckpts(app);
     note_diff_free(app);

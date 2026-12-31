@@ -14,6 +14,7 @@ const ThemePalette *note_app_theme(const NoteApp *app);
 UiStyle             note_make_ui_style(const ThemePalette *th);
 
 void  note_app_init(NoteApp *app);
+void  note_app_init_ex(NoteApp *app, b32 secondary_instance);
 void  note_app_shutdown(NoteApp *app);
 void  note_app_load_config(NoteApp *app);
 b32   note_app_save_config(NoteApp *app);

@@ -373,6 +373,16 @@ b32   os_fs_writer_open(OS_FileWriter *w, const char *dst_path);
 b32   os_fs_writer_write(OS_FileWriter *w, const u8 *data, isize len);
 b32   os_fs_writer_commit(OS_FileWriter *w);
 void  os_fs_writer_abort(OS_FileWriter *w);
+
+/* Multi-instance presence lock (kernel-released on exit or crash).
+ * Returns 1 if this is the first active instance holding lock_path, 0 if another instance is alive. */
+typedef struct {
+    void *h;
+    b32   held;
+} OS_InstanceLock;
+
+b32   os_instance_acquire(const char *lock_path, OS_InstanceLock *out_lock);
+void  os_instance_release(OS_InstanceLock *lock);
 b32   os_fs_remove(const char *path);
 b32   os_fs_touch(const char *path);
 i64   os_fs_mtime_sec(const char *path);

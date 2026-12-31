@@ -13,6 +13,9 @@
 #ifndef WM_DWMCOMPOSITIONCHANGED
 #define WM_DWMCOMPOSITIONCHANGED 0x031E
 #endif
+#ifndef WM_THEMECHANGED
+#define WM_THEMECHANGED 0x031A
+#endif
 
 enum {
     WIN32_DPI_BASE_INT        = 96,
@@ -20,6 +23,7 @@ enum {
     WIN32_EDGE_RESIZE_W       = 6,
     WIN32_CORNER_RESIZE_W     = 12,
     WIN32_AUTOHIDE_EDGE_PX    = 2,
+    WIN32_ICONIC_COORD_MIN    = -30000,
     WIN32_DWMWA_DARK_OLD      = 19,
     WIN32_DWMWA_DARK_MODE     = 20,
     WIN32_DWMWA_BORDER_COLOR  = 34,
@@ -233,6 +237,13 @@ static void win32_apply_custom_frame(HWND hwnd) {
                  SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED);
 }
 
+static void win32_sync_custom_frame(HWND hwnd) {
+    if (!hwnd || !g_win.custom_chrome || g_win.fullscreen || g_win.in_frame_sync) return;
+    g_win.in_frame_sync = 1;
+    win32_apply_custom_frame(hwnd);
+    g_win.in_frame_sync = 0;
+}
+
 static void win32_calc_frame_size(i32 *out_w, i32 *out_h) {
     if (g_win.custom_chrome) {
         if (out_w) *out_w = 0;
@@ -245,47 +256,62 @@ static void win32_calc_frame_size(i32 *out_w, i32 *out_h) {
     if (out_h) *out_h = (i32)(adj.bottom - adj.top);
 }
 
-static b32 win32_handle_nccalcsize(HWND hwnd, WPARAM wp, LPARAM lp, LRESULT *out_res) {
-    if (!g_win.custom_chrome || g_win.fullscreen || wp != TRUE) return 0;
-    NCCALCSIZE_PARAMS *ncp = (NCCALCSIZE_PARAMS *)lp;
-    if (IsZoomed(hwnd)) {
-        i32 fx = win32_system_metric_dpi(hwnd, SM_CXFRAME) +
-                 win32_system_metric_dpi(hwnd, SM_CXPADDEDBORDER);
-        i32 fy = win32_system_metric_dpi(hwnd, SM_CYFRAME) +
-                 win32_system_metric_dpi(hwnd, SM_CXPADDEDBORDER);
-        ncp->rgrc[0].left   += fx;
-        ncp->rgrc[0].top    += fy;
-        ncp->rgrc[0].right  -= fx;
-        ncp->rgrc[0].bottom -= fy;
+static void win32_adjust_maximized_rect(HWND hwnd, RECT *r) {
+    if (!r || IsIconic(hwnd) || !IsZoomed(hwnd)) return;
+    if (r->right <= r->left || r->bottom <= r->top) return;
+    if (r->left <= WIN32_ICONIC_COORD_MIN || r->top <= WIN32_ICONIC_COORD_MIN) return;
 
-        HMONITOR mon = MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST);
-        MONITORINFO mi = {0};
-        mi.cbSize = sizeof(mi);
-        if (mon && GetMonitorInfoW(mon, &mi)) {
-            if (ncp->rgrc[0].left   < mi.rcWork.left)   ncp->rgrc[0].left   = mi.rcWork.left;
-            if (ncp->rgrc[0].top    < mi.rcWork.top)    ncp->rgrc[0].top    = mi.rcWork.top;
-            if (ncp->rgrc[0].right  > mi.rcWork.right)  ncp->rgrc[0].right  = mi.rcWork.right;
-            if (ncp->rgrc[0].bottom > mi.rcWork.bottom) ncp->rgrc[0].bottom = mi.rcWork.bottom;
-            APPBARDATA abd = {0};
-            abd.cbSize = sizeof(abd);
-            if ((SHAppBarMessage(ABM_GETSTATE, &abd) & ABS_AUTOHIDE) != 0 &&
-                mi.rcWork.left == mi.rcMonitor.left && mi.rcWork.top == mi.rcMonitor.top &&
-                mi.rcWork.right == mi.rcMonitor.right && mi.rcWork.bottom == mi.rcMonitor.bottom) {
-                for (UINT edge = ABE_LEFT; edge <= ABE_BOTTOM; ++edge) {
-                    APPBARDATA ea = {0};
-                    ea.cbSize = sizeof(ea);
-                    ea.uEdge = edge;
-                    HWND tb = (HWND)SHAppBarMessage(ABM_GETAUTOHIDEBAR, &ea);
-                    if (tb && MonitorFromWindow(tb, MONITOR_DEFAULTTONEAREST) == mon) {
-                        if (edge == ABE_LEFT)        ncp->rgrc[0].left   += WIN32_AUTOHIDE_EDGE_PX;
-                        else if (edge == ABE_TOP)    ncp->rgrc[0].top    += WIN32_AUTOHIDE_EDGE_PX;
-                        else if (edge == ABE_RIGHT)  ncp->rgrc[0].right  -= WIN32_AUTOHIDE_EDGE_PX;
-                        else if (edge == ABE_BOTTOM) ncp->rgrc[0].bottom -= WIN32_AUTOHIDE_EDGE_PX;
-                    }
+    HMONITOR mon = MonitorFromRect(r, MONITOR_DEFAULTTONEAREST);
+    MONITORINFO mi = {0};
+    mi.cbSize = sizeof(mi);
+    if (mon && GetMonitorInfoW(mon, &mi)) {
+        if (r->right <= mi.rcMonitor.left || r->left >= mi.rcMonitor.right ||
+            r->bottom <= mi.rcMonitor.top || r->top >= mi.rcMonitor.bottom) {
+            return;
+        }
+        if (r->left   < mi.rcWork.left)   r->left   = mi.rcWork.left;
+        if (r->top    < mi.rcWork.top)    r->top    = mi.rcWork.top;
+        if (r->right  > mi.rcWork.right)  r->right  = mi.rcWork.right;
+        if (r->bottom > mi.rcWork.bottom) r->bottom = mi.rcWork.bottom;
+        APPBARDATA abd = {0};
+        abd.cbSize = sizeof(abd);
+        if ((SHAppBarMessage(ABM_GETSTATE, &abd) & ABS_AUTOHIDE) != 0 &&
+            mi.rcWork.left == mi.rcMonitor.left && mi.rcWork.top == mi.rcMonitor.top &&
+            mi.rcWork.right == mi.rcMonitor.right && mi.rcWork.bottom == mi.rcMonitor.bottom) {
+            for (UINT edge = ABE_LEFT; edge <= ABE_BOTTOM; ++edge) {
+                APPBARDATA ea = {0};
+                ea.cbSize = sizeof(ea);
+                ea.uEdge = edge;
+                HWND tb = (HWND)SHAppBarMessage(ABM_GETAUTOHIDEBAR, &ea);
+                if (tb && MonitorFromWindow(tb, MONITOR_DEFAULTTONEAREST) == mon) {
+                    if (edge == ABE_LEFT)        r->left   += WIN32_AUTOHIDE_EDGE_PX;
+                    else if (edge == ABE_TOP)    r->top    += WIN32_AUTOHIDE_EDGE_PX;
+                    else if (edge == ABE_RIGHT)  r->right  -= WIN32_AUTOHIDE_EDGE_PX;
+                    else if (edge == ABE_BOTTOM) r->bottom -= WIN32_AUTOHIDE_EDGE_PX;
                 }
             }
         }
+        return;
     }
+
+    i32 fx = win32_system_metric_dpi(hwnd, SM_CXFRAME) +
+             win32_system_metric_dpi(hwnd, SM_CXPADDEDBORDER);
+    i32 fy = win32_system_metric_dpi(hwnd, SM_CYFRAME) +
+             win32_system_metric_dpi(hwnd, SM_CXPADDEDBORDER);
+    r->left   += fx;
+    r->top    += fy;
+    r->right  -= fx;
+    r->bottom -= fy;
+}
+
+static b32 win32_handle_nccalcsize(HWND hwnd, WPARAM wp, LPARAM lp, LRESULT *out_res) {
+    if (!g_win.custom_chrome || g_win.fullscreen) return 0;
+    if (!lp) {
+        *out_res = 0;
+        return 1;
+    }
+    RECT *r = (wp == TRUE) ? &((NCCALCSIZE_PARAMS *)lp)->rgrc[0] : (RECT *)lp;
+    win32_adjust_maximized_rect(hwnd, r);
     *out_res = 0;
     return 1;
 }
