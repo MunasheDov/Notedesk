@@ -35,7 +35,11 @@ enum {
     SYN_LANG_TOML     = 23,
     SYN_LANG_CSV      = 24,
     SYN_LANG_TSV      = 25,
-    SYN_LANG_COUNT    = 26,
+    SYN_LANG_ORG      = 26,
+    SYN_LANG_ASCIIDOC = 27,
+    SYN_LANG_RST      = 28,
+    SYN_LANG_LATEX    = 29,
+    SYN_LANG_COUNT    = 30,
 };
 
 static inline b32 syn_lang_is_table(SynLang lang) {

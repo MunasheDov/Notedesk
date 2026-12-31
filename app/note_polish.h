@@ -30,6 +30,8 @@ static const char *const kNoteOpenWithExts[] = {
     "c", "h", "cpp", "hpp", "py", "rs", "go", "js", "ts",
     "json", "ini", "cfg", "yaml", "yml", "sh", "sql",
     "html", "css", "lua", "zig", "log",
+    "rtf", "docx", "odt", "doc", "xlsx", "ods", "epub",
+    "org", "adoc", "rst", "tex",
 };
 
 /* ---- External File Change Detection & Reload ---- */

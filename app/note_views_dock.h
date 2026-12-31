@@ -20,6 +20,7 @@
 #include "app/note_view_drv.h"
 #include "app/note_split.h"
 #include "app/note_hex_view.h"
+#include "app/note_json_view.h"
 #include "app/note_search_panel.h"
 #include "app/note_macro.h"
 
@@ -146,6 +147,9 @@ static void note_views_draw_single_pane(NoteUi *ui, Rect pane_r) {
     NoteTab *tab = note_app_active_tab(ui->app);
     if (tab && tab->hex_mode && !tab->is_diff) {
         note_hex_draw_viewport(ui, pane_r);
+    } else if (tab && tab->view_id == VIEW_JSON_TREE && !tab->is_diff &&
+               !tab->doc.is_binary && tab->lang == SYN_LANG_JSON) {
+        note_json_tree_draw_viewport(ui, tab, pane_r);
     } else {
         draw_editor_viewport(ui, tab, pane_r);
     }

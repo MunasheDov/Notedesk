@@ -190,5 +190,10 @@ enum {
     CMD_TBL_COL_DEDUPE,
     CMD_TBL_COL_DROP_EMPTY,
 
+    /* Wave 6: Document Export & JSON Tree View */
+    CMD_EXPORT_DOCX,
+    CMD_EXPORT_ODT,
+    CMD_TOGGLE_JSON_TREE,
+
     CMD_COUNT,
 };

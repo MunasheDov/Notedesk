@@ -487,6 +487,7 @@ typedef struct {
     void           *md_tbl_cache;
     void           *md_fence_cache;
     void           *syn_cache;
+    void           *json_tree;
     i64             last_scroll_top_line;
     i32             last_scroll_top_sub;
     i32             last_scroll_px_int;

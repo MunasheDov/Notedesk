@@ -183,6 +183,8 @@ enum {
     NOTE_EXPORT_PDF  = 0,
     NOTE_EXPORT_RTF  = 1,
     NOTE_EXPORT_HTML = 2,
+    NOTE_EXPORT_DOCX = 3,
+    NOTE_EXPORT_ODT  = 4,
 };
 
 typedef u32 NoteWordFmtCmd;
@@ -247,6 +249,8 @@ const char *note_codec_short_name(NoteCodecId id);
 void note_tab_sync_view_id(NoteTab *tab);
 b32  note_tab_set_view(NoteApp *app, NoteTab *tab, NoteViewId next_id);
 const char *note_view_slug(NoteViewId id);
+void note_json_tree_toggle(NoteApp *app);
+void note_tab_free_json_tree(NoteTab *tab);
 
 void note_split_toggle(NoteApp *app, b32 same_file);
 void note_split_switch_focus(NoteApp *app);

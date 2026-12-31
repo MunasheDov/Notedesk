@@ -316,6 +316,11 @@ static const NoteCmdDef kNoteCommands[] = {
     { CMD_TBL_COL_FILL_DOWN, "Table", "Column: Fill Down", "", OS_KEY_NONE, 0, CMD_F_PALETTE | CMD_F_NEEDS_TAB },
     { CMD_TBL_COL_DEDUPE, "Table", "Column: Deduplicate Rows", "", OS_KEY_NONE, 0, CMD_F_PALETTE | CMD_F_NEEDS_TAB },
     { CMD_TBL_COL_DROP_EMPTY, "Table", "Column: Drop Empty Rows", "", OS_KEY_NONE, 0, CMD_F_PALETTE | CMD_F_NEEDS_TAB },
+
+    /* Wave 6: Document Export & JSON Tree View */
+    { CMD_EXPORT_DOCX, "File", "Export as Word (.docx)\xE2\x80\xA6", "", OS_KEY_NONE, 0, CMD_F_PALETTE | CMD_F_NEEDS_TAB },
+    { CMD_EXPORT_ODT, "File", "Export as OpenDocument (.odt)\xE2\x80\xA6", "", OS_KEY_NONE, 0, CMD_F_PALETTE | CMD_F_NEEDS_TAB },
+    { CMD_TOGGLE_JSON_TREE, "View", "Toggle JSON Tree View", "Ctrl+Alt+J", OS_KEY_J, OS_MOD_CTRL | OS_MOD_ALT, CMD_F_GLOBAL | CMD_F_PALETTE | CMD_F_NEEDS_TAB },
 };
 
 const NoteCmdDef *note_commands_table(isize *out_count) {

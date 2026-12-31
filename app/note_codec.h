@@ -78,10 +78,12 @@ typedef struct {
 
 typedef struct {
     Arena                *scratch;
-    const NoteDoc        *doc;
-    const NoteAssetStore *assets;
-    const NoteSheetBook  *sheets;
-    Str                   title;
+    const NoteDoc          *doc;
+    const NoteAssetStore   *assets;
+    const NoteSheetBook    *sheets;
+    const NoteCodecComment *comments;
+    i32                     comment_count;
+    Str                     title;
     b32                   paper_a4;
     f32                   margin_l_in;
     f32                   margin_r_in;
@@ -393,6 +395,18 @@ static void codec_format_preview_text(Str badge, Str md_text, char *dst, isize c
     if (out_lines) *out_lines = (total_ln > 0) ? total_ln : 1;
 }
 
+static inline void note_codec_format_preview_from_str(Str badge, Str md,
+                                                      NoteCodecMeta *out_meta, b32 approx) {
+    if (!out_meta) return;
+    mem_zero(out_meta, sizeof(*out_meta));
+    cstr_copy(out_meta->badge, CODEC_BADGE_CAP, badge);
+    i64 lines = 0;
+    codec_format_preview_text(badge, md, out_meta->preview, NOTE_PREVIEW_BUF_CAP, &lines);
+    out_meta->line_count = lines;
+    out_meta->line_approx = approx;
+    out_meta->is_binary = 0;
+}
+
 static b32 codec_rtf_probe(const char *path, Str head_bytes) {
     (void)path;
     return str_starts_with(str_trim(head_bytes), STR("{\\rtf"));
@@ -528,6 +542,16 @@ static NoteFormatCodec g_note_codecs[CODEC_ID_MAX] = {
     },
 };
 
+static void note_codecs_register_extra(void);
+static b32 g_note_codecs_extra_ready = 0;
+
+static inline void note_codecs_ensure_init(void) {
+    if (!g_note_codecs_extra_ready) {
+        g_note_codecs_extra_ready = 1;
+        note_codecs_register_extra();
+    }
+}
+
 static inline b32 note_codec_register(const NoteFormatCodec *c) {
     if (!c || c->id >= CODEC_ID_MAX || !c->name) return 0;
     g_note_codecs[c->id] = *c;
@@ -535,11 +559,13 @@ static inline b32 note_codec_register(const NoteFormatCodec *c) {
 }
 
 static const NoteFormatCodec *note_codec_get(NoteCodecId id) {
+    note_codecs_ensure_init();
     if (id >= CODEC_ID_MAX || !g_note_codecs[id].name) return 0;
     return &g_note_codecs[id];
 }
 
 static const NoteFormatCodec *note_codec_find_by_ext(const char *path, u32 req_any_flags) {
+    note_codecs_ensure_init();
     if (!path || !path[0]) return 0;
     for (i32 i = 1; i < CODEC_ID_MAX; ++i) {
         const NoteFormatCodec *c = &g_note_codecs[i];
@@ -749,8 +775,9 @@ b32 note_codec_open_into_tab(NoteApp *app, NoteTab *tab, const char *path,
     return 1;
 }
 
-static b32 note_codec_export_tab_bytes(const NoteFormatCodec *codec, const NoteTab *tab,
-                                       Arena *scratch, u8 **out_bytes, isize *out_len,
+static b32 note_codec_export_tab_bytes(const NoteApp *app, const NoteFormatCodec *codec,
+                                       const NoteTab *tab, Arena *scratch,
+                                       u8 **out_bytes, isize *out_len,
                                        char *err, isize err_cap) {
     if (!codec || !codec->export_doc || !tab || !out_bytes || !out_len) return 0;
     *out_bytes = 0;
@@ -761,6 +788,26 @@ static b32 note_codec_export_tab_bytes(const NoteFormatCodec *codec, const NoteT
     ctx.doc = &tab->doc;
     ctx.assets = tab->assets;
     ctx.sheets = tab->sheets;
+    if (app && app->overlays && app->overlay_count > 0 && app->tabs && scratch) {
+        i32 tab_idx = IDX_NONE;
+        if (tab >= app->tabs && tab < app->tabs + NOTE_MAX_TABS) tab_idx = (i32)(tab - app->tabs);
+        NoteCodecComment *cm_arr = arena_push(scratch, NoteCodecComment, CODEC_MAX_IMPORT_COMMENTS);
+        i32 cm_n = 0;
+        for (i32 i = 0; i < app->overlay_count && cm_n < CODEC_MAX_IMPORT_COMMENTS; ++i) {
+            const NoteOverlay *o = &app->overlays[i];
+            if (o->tab_idx != IDX_NONE && o->tab_idx != tab_idx) continue;
+            if (!o->label[0]) continue;
+            NoteCodecComment *dst = &cm_arr[cm_n++];
+            mem_zero(dst, sizeof(*dst));
+            dst->line = o->line;
+            dst->col_start = o->col_start;
+            dst->col_end = o->col_end;
+            cstr_copy_cstr(dst->author, NOTE_OVL_AUTHOR_CAP, o->author);
+            cstr_copy_cstr(dst->text, NOTE_OVL_LABEL_CAP, o->label);
+        }
+        ctx.comments = cm_arr;
+        ctx.comment_count = cm_n;
+    }
     ctx.title = tab->display_title[0] ? str_from_cstr(tab->display_title) : STR("Untitled");
     ctx.paper_a4 = tab->word_paper_a4;
     ctx.margin_l_in = (tab->word_margin_l_in > 0.0f) ? tab->word_margin_l_in : 1.0f;
@@ -812,7 +859,7 @@ b32 note_codec_save_tab(NoteApp *app, NoteTab *tab, const char *path,
     ArenaTemp scratch = scratch_begin(0, 0);
     u8 *bytes = 0;
     isize len = 0;
-    b32 built = note_codec_export_tab_bytes(codec, tab, scratch.arena, &bytes, &len, err, err_cap);
+    b32 built = note_codec_export_tab_bytes(app, codec, tab, scratch.arena, &bytes, &len, err, err_cap);
     scratch_end(scratch);
     if (!built || !bytes || len <= 0) {
         os_mem_free(bytes);

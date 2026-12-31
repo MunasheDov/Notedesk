@@ -24,6 +24,16 @@ enum {
     WOUT_SB_MIN_W      = 8,
     WOUT_WHEEL_LINES   = 3,
     WOUT_LN_BUF_CAP    = 16,
+    WOUT_RST_ADORN_MIN = 3,
+    WOUT_TEX_LVL_CHAP  = 1,
+    WOUT_TEX_LVL_SEC   = 2,
+    WOUT_TEX_LVL_SUB   = 3,
+    WOUT_TEX_LVL_SSUB  = 4,
+    WOUT_RST_LVL_EQ    = 1,
+    WOUT_RST_LVL_DASH  = 2,
+    WOUT_RST_LVL_TILDE = 3,
+    WOUT_RST_LVL_CARET = 4,
+    WOUT_RST_LVL_OTHER = 5,
 };
 
 static const f32 WOUT_HDR_H_DP    = 26.0f;
@@ -132,6 +142,82 @@ static b32 word_outline_match_code_sym(Str line, Str *out_label, u8 *out_lvl) {
     return 0;
 }
 
+static b32 word_outline_match_prefix_head(Str line, u8 marker, Str *out_title, u8 *out_lvl) {
+    if (line.len < 2 || line.data[0] != marker) return 0;
+    isize hp = 0;
+    while (hp < line.len && line.data[hp] == marker && hp < WOUT_MAX_HEAD_LVL) hp++;
+    if (hp <= 0 || hp >= line.len || (line.data[hp] != ' ' && line.data[hp] != '\t')) return 0;
+    Str title = str_trim(str_slice(line, hp, line.len));
+    if (title.len <= 0) return 0;
+    *out_title = title;
+    *out_lvl = (u8)hp;
+    return 1;
+}
+
+static b32 word_outline_is_rst_adorn(Str line, u8 *out_ch) {
+    Str t = str_trim(line);
+    if (t.len < WOUT_RST_ADORN_MIN) return 0;
+    u8 ch = t.data[0];
+    if (ch != '=' && ch != '-' && ch != '~' && ch != '^' &&
+        ch != '"' && ch != '#' && ch != '*' && ch != '+') {
+        return 0;
+    }
+    for (isize i = 1; i < t.len; ++i) {
+        if (t.data[i] != ch) return 0;
+    }
+    if (out_ch) *out_ch = ch;
+    return 1;
+}
+
+static u8 word_outline_rst_level(u8 ch) {
+    if (ch == '=') return (u8)WOUT_RST_LVL_EQ;
+    if (ch == '-') return (u8)WOUT_RST_LVL_DASH;
+    if (ch == '~') return (u8)WOUT_RST_LVL_TILDE;
+    if (ch == '^') return (u8)WOUT_RST_LVL_CARET;
+    return (u8)WOUT_RST_LVL_OTHER;
+}
+
+static b32 word_outline_match_latex_head(Str line, Str *out_title, u8 *out_lvl) {
+    static const struct { const char *cmd; u8 lvl; } kTexHeads[] = {
+        { "\\chapter",       (u8)WOUT_TEX_LVL_CHAP },
+        { "\\subsubsection", (u8)WOUT_TEX_LVL_SSUB },
+        { "\\subsection",    (u8)WOUT_TEX_LVL_SUB  },
+        { "\\section",       (u8)WOUT_TEX_LVL_SEC  },
+    };
+    Str t = str_trim(line);
+    if (t.len <= 0 || t.data[0] == '%') return 0;
+    for (usize i = 0; i < countof(kTexHeads); ++i) {
+        Str cmd = str_from_cstr(kTexHeads[i].cmd);
+        if (!str_starts_with(t, cmd)) continue;
+        isize p = cmd.len;
+        if (p < t.len && t.data[p] == '*') p++;
+        while (p < t.len && (t.data[p] == ' ' || t.data[p] == '\t')) p++;
+        if (p < t.len && t.data[p] == '[') {
+            while (p < t.len && t.data[p] != ']') p++;
+            if (p < t.len) p++;
+            while (p < t.len && (t.data[p] == ' ' || t.data[p] == '\t')) p++;
+        }
+        if (p >= t.len || t.data[p] != '{') continue;
+        isize s = p + 1;
+        isize e = s;
+        i32 depth = 1;
+        while (e < t.len && depth > 0) {
+            if (t.data[e] == '{') depth++;
+            else if (t.data[e] == '}') {
+                depth--;
+                if (depth == 0) break;
+            }
+            e++;
+        }
+        if (e > s) {
+            *out_title = str_trim(str_slice(t, s, e));
+            *out_lvl = kTexHeads[i].lvl;
+            return (out_title->len > 0) ? 1 : 0;
+        }
+    }
+    return 0;
+}
+
 static WordOutlineCache *word_outline_sync(const NoteTab *tab) {
     if (!tab || tab->is_diff || tab->doc.is_binary) return 0;
     if (!g_word_outline_cache) {
@@ -156,6 +242,9 @@ static WordOutlineCache *word_outline_sync(const NoteTab *tab) {
 
     ArenaTemp scratch = scratch_begin(0, 0);
     u8 *lbuf = arena_push_raw(scratch.arena, u8, NOTE_LINE_READ_CAP);
+    u8 *prev_buf = (tab->lang == SYN_LANG_RST) ? arena_push_raw(scratch.arena, u8, WOUT_LABEL_CAP) : 0;
+    isize prev_len = 0;
+    i64 prev_line_idx = IDX_NONE;
 
     MdFenceState fs;
     md_fence_state_reset(&fs);
@@ -179,6 +268,39 @@ static WordOutlineCache *word_outline_sync(const NoteTab *tab) {
                     while (title.len > 0 && title.data[title.len - 1] == '#') title.len--;
                     word_outline_push(oc, li, (u8)lvl, title);
                 }
+            }
+        } else if (tab->lang == SYN_LANG_ORG || tab->lang == SYN_LANG_ASCIIDOC) {
+            Str title = STR_EMPTY;
+            u8 lvl = 1u;
+            u8 marker = (tab->lang == SYN_LANG_ORG) ? (u8)'*' : (u8)'=';
+            if (word_outline_match_prefix_head(line, marker, &title, &lvl)) {
+                word_outline_push(oc, li, lvl, title);
+            }
+        } else if (tab->lang == SYN_LANG_RST) {
+            u8 ach = 0u;
+            if (word_outline_is_rst_adorn(line, &ach)) {
+                if (prev_buf && prev_len > 0 && prev_line_idx == li - 1) {
+                    word_outline_push(oc, prev_line_idx, word_outline_rst_level(ach),
+                                      str_make(prev_buf, prev_len));
+                }
+                prev_len = 0;
+                prev_line_idx = IDX_NONE;
+            } else {
+                Str tr = str_trim(line);
+                if (prev_buf && tr.len > 0 && !str_starts_with(tr, STR(".. "))) {
+                    prev_len = isize_min(tr.len, (isize)WOUT_LABEL_CAP - 1);
+                    mem_copy(prev_buf, tr.data, (usize)prev_len);
+                    prev_line_idx = li;
+                } else {
+                    prev_len = 0;
+                    prev_line_idx = IDX_NONE;
+                }
+            }
+        } else if (tab->lang == SYN_LANG_LATEX) {
+            Str title = STR_EMPTY;
+            u8 lvl = 1u;
+            if (word_outline_match_latex_head(line, &title, &lvl)) {
+                word_outline_push(oc, li, lvl, title);
             }
         } else {
             Str sym = STR_EMPTY;

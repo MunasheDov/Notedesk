@@ -84,6 +84,15 @@ static b32 note_cmd_exec_w4(NoteApp *app, NoteTab *tab, i32 target_tab, NoteCmdI
         case CMD_EXPORT_HTML:
             if (target_tab < 0 || target_tab >= app->tab_count || app->tabs[target_tab].is_diff) return 0;
             return note_app_export_doc(app, target_tab, NOTE_EXPORT_HTML, now_sec);
+        case CMD_EXPORT_DOCX:
+            if (target_tab < 0 || target_tab >= app->tab_count || app->tabs[target_tab].is_diff) return 0;
+            return note_app_export_doc(app, target_tab, NOTE_EXPORT_DOCX, now_sec);
+        case CMD_EXPORT_ODT:
+            if (target_tab < 0 || target_tab >= app->tab_count || app->tabs[target_tab].is_diff) return 0;
+            return note_app_export_doc(app, target_tab, NOTE_EXPORT_ODT, now_sec);
+        case CMD_TOGGLE_JSON_TREE:
+            note_json_tree_toggle(app);
+            return 1;
 
         case CMD_FIND_IN_TABS:
             note_search_panel_open(app);
@@ -232,6 +241,8 @@ static Str note_cmd_badge_w4(const NoteApp *app, const NoteTab *tab, NoteCmdId i
             return app->show_outline ? STR("ON") : STR("OFF");
         case CMD_TOGGLE_HEX_VIEW:
             return (tab && !tab->is_diff && tab->hex_mode) ? STR("ON") : STR("OFF");
+        case CMD_TOGGLE_JSON_TREE:
+            return (tab && !tab->is_diff && tab->view_id == VIEW_JSON_TREE) ? STR("ON") : STR("OFF");
         case CMD_MACRO_RECORD:
             return app->macro_recording ? STR("REC") : STR("OFF");
         case CMD_SPLIT_TOGGLE:

@@ -492,7 +492,7 @@ static b32 note_try_fast_paint(NoteUi *ui, NoteTab *tab, ChromeAnchors *ca) {
     SwCanvas *c = ui->f.c;
     const OS_Input *inp = ui->f.inp;
     const ThemePalette *th = ui->th;
-    if (!note_fast_paint_can_run(app, tab, inp, c)) return 0;
+    if (!tab || tab->view_id == VIEW_JSON_TREE || !note_fast_paint_can_run(app, tab, inp, c)) return 0;
 
     NoteFastPaint *fp = &app->fast_paint;
     i64 cur_ln = doc_line_from_offset(&tab->doc, tab->doc.cursor);
@@ -798,6 +798,9 @@ b32 note_app_update_and_render(NoteApp *app, const OS_Input *inp, SwCanvas *canv
         } else if (app->focus == FOCUS_EDITOR) {
             if (note_diff_is_active(app)) {
                 note_diff_handle_keys(app, inp, now_sec, &pre_redraw);
+            } else if (tab && tab->view_id == VIEW_JSON_TREE && !tab->is_diff &&
+                       !tab->doc.is_binary && tab->lang == SYN_LANG_JSON) {
+                note_json_tree_handle_input(app, tab, inp, &pre_redraw);
             } else if (tab && syn_lang_is_table(tab->lang) && tab->md_wysiwyg && !tab->doc.is_binary) {
                 note_table_handle_keys(app, tab, inp, now_sec, &pre_redraw);
             } else if (tab && tab->lang == SYN_LANG_MARKDOWN && tab->md_wysiwyg && !tab->doc.is_binary &&

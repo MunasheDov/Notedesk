@@ -36,6 +36,7 @@ typedef struct {
 void note_tab_free_table_state(NoteTab *tab) {
     note_tab_free_md_tbl_edit(tab);
     note_tab_free_md_caches(tab);
+    note_tab_free_json_tree(tab);
     if (!tab || !tab->table) return;
     os_mem_free(tab->table);
     tab->table = 0;

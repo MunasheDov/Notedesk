@@ -26,6 +26,7 @@ enum {
     NOTE_WT_HEX_VIEW      = UI_WT_APP_BASE + 12,
     NOTE_WT_SPLIT_BAR     = UI_WT_APP_BASE + 13,
     NOTE_WT_SHEET_BAR     = UI_WT_APP_BASE + 14,
+    NOTE_WT_JSON_TREE     = UI_WT_APP_BASE + 15,
 };
 
 #if defined(BASE_UI_VERIFY) && BASE_UI_VERIFY
@@ -48,6 +49,7 @@ static inline void note_ui_verify_register_app(UiVerify *v) {
     ui_verify_register_type(v, NOTE_WT_HEX_VIEW,      "hex_view",      UI_WK_INTERACTIVE);
     ui_verify_register_type(v, NOTE_WT_SPLIT_BAR,     "split_bar",     UI_WK_INTERACTIVE);
     ui_verify_register_type(v, NOTE_WT_SHEET_BAR,     "sheet_bar",     UI_WK_SURFACE);
+    ui_verify_register_type(v, NOTE_WT_JSON_TREE,     "json_tree",     UI_WK_INTERACTIVE);
 }
 
 #define NOTE_REG_BEGIN(c, wt, kind, lbl, r, fl, cf, cl) \
@@ -141,6 +143,19 @@ static inline void note_vscrollbar_end(SwCanvas *c) {
     NOTE_REG_END(c);
 }
 
+static inline b32 note_json_tree_canvas_begin_impl(SwCanvas *c, const OS_Input *inp, b32 allow,
+                                                   Rect jr UI_SRC_PARAMS) {
+    NOTE_REG_BEGIN(c, NOTE_WT_JSON_TREE, UI_WK_INTERACTIVE, STR("json_tree"), jr,
+                   UI_WF_ENABLED | UI_WF_ALLOW_TEXT_CLIP | UI_WF_ALLOW_OVERFLOW, ui_f_, ui_l_);
+    (void)c;
+    return allow && rect_contains_raw(jr, inp->mouse_x, inp->mouse_y);
+}
+
+static inline void note_json_tree_canvas_end(SwCanvas *c) {
+    (void)c;
+    NOTE_REG_END(c);
+}
+
 #if defined(BASE_UI_VERIFY) && BASE_UI_VERIFY
 #define note_surface_begin(c, wt, nm, r, fl) \
     note_surface_begin_impl((c), (wt), (nm), (r), (fl), __FILE__, __LINE__)
@@ -154,11 +169,14 @@ static inline void note_vscrollbar_end(SwCanvas *c) {
     note_editor_canvas_begin_impl((c), (inp), (al), (r), __FILE__, __LINE__)
 #define note_vscrollbar_begin(c, inp, al, r) \
     note_vscrollbar_begin_impl((c), (inp), (al), (r), __FILE__, __LINE__)
+#define note_json_tree_canvas_begin(c, inp, al, r) \
+    note_json_tree_canvas_begin_impl((c), (inp), (al), (r), __FILE__, __LINE__)
 #else
-#define note_surface_begin       note_surface_begin_impl
-#define note_win_btn_begin       note_win_btn_begin_impl
-#define note_tab_begin           note_tab_begin_impl
-#define note_tab_close_hit       note_tab_close_hit_impl
-#define note_editor_canvas_begin note_editor_canvas_begin_impl
-#define note_vscrollbar_begin    note_vscrollbar_begin_impl
+#define note_surface_begin          note_surface_begin_impl
+#define note_win_btn_begin          note_win_btn_begin_impl
+#define note_tab_begin              note_tab_begin_impl
+#define note_tab_close_hit          note_tab_close_hit_impl
+#define note_editor_canvas_begin    note_editor_canvas_begin_impl
+#define note_vscrollbar_begin       note_vscrollbar_begin_impl
+#define note_json_tree_canvas_begin note_json_tree_canvas_begin_impl
 #endif

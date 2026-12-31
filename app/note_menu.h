@@ -222,6 +222,10 @@ static i32 note_menu_build_view(const NoteApp *app, const NoteTab *tab, NoteMenu
                    app->show_outline, is_text, NMENU_ACT_NONE, 0);
     note_menu_push(items, &n, "Hex View", CMD_TOGGLE_HEX_VIEW, 'X', 1,
                    is_text && tab->hex_mode, is_text, NMENU_ACT_NONE, 0);
+    note_menu_push(items, &n, "JSON Tree View", CMD_TOGGLE_JSON_TREE, 'J', 1,
+                   is_text && tab->view_id == VIEW_JSON_TREE,
+                   is_text && !tab->doc.is_binary && tab->lang == SYN_LANG_JSON,
+                   NMENU_ACT_NONE, 0);
     note_menu_push_sep(items, &n);
     note_menu_push(items, &n, "Split Editor", CMD_SPLIT_TOGGLE, 'T', 1,
                    app->split_active, 1, NMENU_ACT_NONE, 0);
@@ -256,6 +260,8 @@ static i32 note_menu_build(const NoteApp *app, NotePopoverKind kind, NoteMenuIte
         { "Export PDF\xE2\x80\xA6", CMD_EXPORT_PDF, 'P', NMEN_E_TEXT, NMENU_ACT_NONE, 0 },
         { "Export RTF\xE2\x80\xA6", CMD_EXPORT_RTF, 'F', NMEN_E_TEXT, NMENU_ACT_NONE, 0 },
         { "Export HTML\xE2\x80\xA6", CMD_EXPORT_HTML, 'H', NMEN_E_TEXT, NMENU_ACT_NONE, 0 },
+        { "Export DOCX\xE2\x80\xA6", CMD_EXPORT_DOCX, 'D', NMEN_E_TEXT, NMENU_ACT_NONE, 0 },
+        { "Export ODT\xE2\x80\xA6", CMD_EXPORT_ODT, 'E', NMEN_E_TEXT, NMENU_ACT_NONE, 0 },
         { 0, 0, 0, 0, 0, 0 },
         { "Close Tab", CMD_CLOSE_TAB, 'C', NMEN_E_TAB, NMENU_ACT_NONE, 0 },
         { "Reopen Closed Tab", CMD_REOPEN_CLOSED_TAB, 'T', NMEN_E_REOPEN, NMENU_ACT_NONE, 0 },

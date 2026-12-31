@@ -99,6 +99,20 @@ static b32 note_exp_buf_finish(NoteExpBuf *b, u8 **out_bytes, isize *out_len) {
 #include "app/note_export_rtf.h"
 #include "app/note_export_html.h"
 #include "app/note_codec.h"
+#include "app/note_codec_docx.h"
+#include "app/note_codec_odt.h"
+#include "app/note_codec_xlsx.h"
+#include "app/note_codec_doc.h"
+#include "app/note_codec_epub.h"
+
+static void note_codecs_register_extra(void) {
+    note_codec_docx_register();
+    note_codec_odt_register();
+    note_codec_xlsx_register();
+    note_codec_ods_register();
+    note_codec_doc_register();
+    note_codec_epub_register();
+}
 
 /* ---- Path Resolution & Unified Export Dispatch ---- */
 
@@ -199,7 +213,7 @@ static b32 note_app_export_via_codec(NoteApp *app, i32 tab_idx, NoteCodecId cid,
     u8 *bytes = 0;
     isize len = 0;
     char *err = arena_push(scratch.arena, char, ERR_CAP);
-    b32 built = note_codec_export_tab_bytes(codec, tab, scratch.arena, &bytes, &len, err, ERR_CAP);
+    b32 built = note_codec_export_tab_bytes(app, codec, tab, scratch.arena, &bytes, &len, err, ERR_CAP);
     if (!built || !bytes || len <= 0) {
         os_mem_free(bytes);
         note_app_set_status_fmt(app, "Export %s failed%s%s", fmt_name,
@@ -228,6 +242,8 @@ b32 note_app_export_doc(NoteApp *app, i32 tab_idx, NoteExportFmt fmt, f64 now_se
     NoteCodecId cid = CODEC_ID_PDF;
     if (fmt == NOTE_EXPORT_RTF) cid = CODEC_ID_RTF;
     else if (fmt == NOTE_EXPORT_HTML) cid = CODEC_ID_HTML;
+    else if (fmt == NOTE_EXPORT_DOCX) cid = CODEC_ID_DOCX;
+    else if (fmt == NOTE_EXPORT_ODT) cid = CODEC_ID_ODT;
     else if (fmt != NOTE_EXPORT_PDF) return 0;
     return note_app_export_via_codec(app, tab_idx, cid, now_sec);
 }

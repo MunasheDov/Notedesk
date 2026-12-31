@@ -92,6 +92,10 @@ b32 syn_verify_tables_sorted(void) {
 
 Str syn_lang_label(SynLang lang) {
     if (lang == SYN_LANG_MARKDOWN) return STR("Markdown");
+    if (lang == SYN_LANG_ORG) return STR("Org");
+    if (lang == SYN_LANG_ASCIIDOC) return STR("AsciiDoc");
+    if (lang == SYN_LANG_RST) return STR("reStructuredText");
+    if (lang == SYN_LANG_LATEX) return STR("LaTeX");
     if (lang >= SYN_LANG_COUNT) lang = SYN_LANG_PLAIN;
     return str_from_cstr(kSynLangSpecs[lang].label);
 }
@@ -435,6 +439,60 @@ static b32 syn_try_string(const u8 *d, i32 len, SynFlags flags, i32 *io_i, SynSp
 
 static i32 syn_tokenize_toml(const u8 *d, i32 len, SynSpan *out, i32 max_spans);
 static i32 syn_tokenize_delim_table(const u8 *d, i32 len, u8 delim, SynSpan *out, i32 max_spans);
+static i32 syn_tokenize_extra_markup(const u8 *d, i32 len, SynLang lang, SynSpan *out, i32 max_spans);
+
+static i32 syn_tokenize_latex(const u8 *d, i32 len, SynSpan *out, i32 max_spans) {
+    static const char *const kTexFuncs[] = {
+        "chapter", "part", "section", "subsection", "subsubsection", "title",
+    };
+    SynWordList fn_wl = { kTexFuncs, (i32)countof(kTexFuncs) };
+    i32 out_n = 0;
+    i32 i = 0;
+    for (i32 iter = 0; iter < len && i < len && out_n < max_spans; ++iter) {
+        i32 prev = i;
+        u8 c = d[i];
+        if (c == '%') {
+            i32 e = syn_scan_to_eol(d, len, i + 1);
+            syn_push_span(out, &out_n, max_spans, i, e, SYN_COMMENT, len);
+            i = e;
+        } else if (c == '\\') {
+            i32 w0 = i + 1;
+            if (w0 < len && ascii_is_alpha(d[w0])) {
+                i32 p = w0;
+                for (i32 s = 0; s < SYN_MAX_IDENT_LEN && p < len && ascii_is_alpha(d[p]); ++s) p++;
+                SynTokKind k = syn_wlist_contains(fn_wl, d + w0, p - w0, 0) ? SYN_FUNC : SYN_KEYWORD;
+                if (p < len && d[p] == '*') p++;
+                syn_push_span(out, &out_n, max_spans, i, p, k, len);
+                i = p;
+            } else {
+                i = (w0 < len) ? (w0 + 1) : len;
+            }
+        } else if (c == '$') {
+            b32 dbl = (i + 1 < len && d[i + 1] == '$') ? 1 : 0;
+            i32 p = i + (dbl ? 2 : 1);
+            while (p < len && d[p] != '\n') {
+                if (d[p] == '\\' && p + 1 < len) {
+                    p += 2;
+                    continue;
+                }
+                if (d[p] == '$') {
+                    p += (dbl && p + 1 < len && d[p + 1] == '$') ? 2 : 1;
+                    break;
+                }
+                p++;
+            }
+            syn_push_span(out, &out_n, max_spans, i, p, SYN_STRING, len);
+            i = p;
+        } else if (c == '{' || c == '}' || c == '[' || c == ']') {
+            syn_push_span(out, &out_n, max_spans, i, i + 1, SYN_PUNCT, len);
+            i++;
+        } else {
+            i++;
+        }
+        if (i <= prev) i = prev + 1;
+    }
+    return out_n;
+}
 
 i32 syn_tokenize_ex(Str src, SynLang lang, NoteSynState init_state, SynSpan *out_spans, i32 max_spans) {
     if (!src.data || src.len <= 0 || !out_spans || max_spans <= 0) return 0;
@@ -447,6 +505,10 @@ i32 syn_tokenize_ex(Str src, SynLang lang, NoteSynState init_state, SynSpan *out
     if (lang == SYN_LANG_INI)  return syn_tokenize_ini(d, len, out_spans, cap);
     if (lang == SYN_LANG_CSV)  return syn_tokenize_delim_table(d, len, ',', out_spans, cap);
     if (lang == SYN_LANG_TSV)  return syn_tokenize_delim_table(d, len, '\t', out_spans, cap);
+    if (lang == SYN_LANG_LATEX) return syn_tokenize_latex(d, len, out_spans, cap);
+    if (lang >= SYN_LANG_ORG && lang <= SYN_LANG_RST) {
+        return syn_tokenize_extra_markup(d, len, lang, out_spans, cap);
+    }
     i32 out_n = 0;
     i32 i = 0;
     if (init_state.mode != SYN_ST_NONE) {
