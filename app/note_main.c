@@ -87,6 +87,7 @@ typedef struct {
     const char         *prof_out;
     const char         *agent_ipc_ep;
     const char         *ctl_ep;
+    const char         *script_path;
     const char *const  *ctl_args;
     isize               ctl_argc;
 } NoteCliOpts;
@@ -426,6 +427,7 @@ static void note_sync_agent_ipc(NoteApp *app, const NoteCliOpts *opts,
 }
 
 #include "app/note_ctl.h"
+#include "app/note_main_script.h"
 
 static b32 note_acquire_gui_instance(OS_InstanceLock *out_lock) {
     if (out_lock) mem_zero(out_lock, sizeof(*out_lock));
@@ -490,18 +492,19 @@ static i32 note_run_app(const NoteCliOpts *opts) {
     }
     OS_InstanceLock inst_lock = {0};
     b32 is_secondary = 0;
-    if (!bench_startup && (!opts || !opts->agent_stdio)) {
+    if (!bench_startup && (!opts || (!opts->agent_stdio && !opts->script_path))) {
         is_secondary = !note_acquire_gui_instance(&inst_lock);
     }
     note_app_init_ex(app, is_secondary);
     app->instance_lock = inst_lock;
     u64 t_app = os_now_ns();
 
-    if (opts && opts->agent_stdio) {
+    if (opts && (opts->agent_stdio || opts->script_path)) {
         note_init_fonts(app);
-        note_open_cli_files(app);
+        if (opts->agent_stdio) note_open_cli_files(app);
         if (opts->diff_mode && opts->diff_left && opts->diff_right) (void)note_diff_open_files(app, opts->diff_left, opts->diff_right);
-        i32 rc = note_agent_run_stdio(app);
+        i32 rc = opts->script_path ? note_run_script_headless(app, opts->script_path)
+                                   : note_agent_run_stdio(app);
         note_jobs_wait_undo_save();
         note_app_flush_scratches_and_undo(app, os_now_sec(), 1);
         note_jobs_flush_io();
@@ -814,6 +817,7 @@ static void note_parse_cli_args(NoteCliOpts *opts, const char *const *argv, isiz
             opts->agent_ipc = 1;
             opts->agent_ipc_ep = arg + NOTE_IPC_PREFIX_LEN;
         } else if (cstr_eq(arg, "--no-agent-ipc")) opts->no_agent_ipc = 1;
+        else if (cstr_eq(arg, "--script") && i + 1 < argc) opts->script_path = argv[++i];
         else if (cstr_eq(arg, "--diff") && i + 2 < argc) {
             opts->diff_mode = 1;
             opts->diff_left = argv[++i];

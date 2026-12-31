@@ -1,0 +1,30 @@
+# Regression test: real typing, Ctrl+S save toast lifecycle (hold + fade), and classic menu open/dismiss.
+VIEWPORT 1280 720
+NEW
+STEP
+
+TYPE "Save toast and classic menu verification"
+EXPECT_STATE dirty == 1
+
+# Ctrl+S saves scratch tab and activates cursor-anchored save toast
+KEY ctrl+s
+EXPECT_STATE save_toast == 1
+EXPECT_STATE dirty == 0
+EXPECT_STATE status contains "saved"
+
+# Step past hold (0.85s) + fade (1.10s) -> toast dismisses cleanly with zero G-buffer violations
+STEP 10 150
+EXPECT_STATE save_toast == 0
+
+# Open File menu via widget lookup, navigate down, and dismiss with Escape
+CLICK_WIDGET "File"
+EXPECT_STATE popover == menu_file
+KEY down
+KEY escape
+EXPECT_STATE popover == none
+
+# Also exercise Edit menu open & dismiss
+CLICK_WIDGET "Edit"
+EXPECT_STATE popover == menu_edit
+KEY escape
+EXPECT_STATE popover == none

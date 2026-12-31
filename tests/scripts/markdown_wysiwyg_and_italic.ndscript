@@ -1,0 +1,48 @@
+# Regression test: Markdown headings, *italic*, **bold**, checkboxes, GFM table & WYSIWYG toggle across viewports.
+VIEWPORT 1280 720
+NEW
+SET lang markdown
+STEP
+
+TYPE "# Markdown Regression"
+KEY enter
+TYPE "## Italic, Bold & Tasks"
+KEY enter
+TYPE "Prose with *italic*, **bold**, ***both***, and `code`."
+KEY enter
+TYPE "- [ ] Open task item"
+KEY enter
+TYPE "- [x] Completed task item"
+KEY enter
+TYPE "| Column | Score |"
+KEY enter
+TYPE "| :--- | ---: |"
+KEY enter
+TYPE "| Alpha | 42 |"
+KEY enter
+TYPE "| Beta | 99 |"
+KEY enter
+
+EXPECT_LINE 1 "# Markdown Regression"
+EXPECT_LINE 3 "Prose with *italic*, **bold**, ***both***, and `code`."
+EXPECT_STATE md_wysiwyg == 0
+
+# Toggle Obsidian-style hybrid WYSIWYG via Ctrl+Shift+M
+KEY ctrl+shift+m
+EXPECT_STATE md_wysiwyg == 1
+STEP 3
+
+# Move cursor onto italic/bold prose line and back to EOF
+GOTO 3 12
+STEP 2
+GOTO 10 1
+STEP 2
+
+# Verify zero G-buffer violations at narrow 700x600 viewport
+VIEWPORT 700 600
+STEP 3
+
+# Toggle back to raw Markdown and verify clean rendering
+KEY ctrl+shift+m
+EXPECT_STATE md_wysiwyg == 0
+STEP 2

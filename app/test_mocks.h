@@ -82,6 +82,7 @@ static i32         g_mock_prefetch_calls    = 0;
 static i64         g_mock_prefetch_bytes    = 0;
 static i32         g_mock_open_maps         = 0;
 static b32         g_mock_fail_writes       = 0;
+static i64         g_mock_fail_write_after  = 0;
 static i32         g_mock_glyph_calls       = 0;
 static i32         g_mock_glyph_bad_cp_cnt  = 0;
 static i32         g_mock_ime_x             = 0;
@@ -102,6 +103,7 @@ static void mock_vfs_reset(void) {
     g_mock_prefetch_bytes = 0;
     g_mock_open_maps = 0;
     g_mock_fail_writes = 0;
+    g_mock_fail_write_after = 0;
     g_mock_glyph_calls = 0;
     g_mock_glyph_bad_cp_cnt = 0;
     g_mock_open_with_registered = 0;
@@ -226,6 +228,13 @@ b32 os_fs_writer_open(OS_FileWriter *w, const char *dst_path) {
 b32 os_fs_writer_write(OS_FileWriter *w, const u8 *data, isize len) {
     if (!w || !w->open || !w->h || w->failed) return 0;
     if (len <= 0) return 1;
+    if (g_mock_fail_write_after > 0) {
+        g_mock_fail_write_after--;
+        if (g_mock_fail_write_after == 0) {
+            w->failed = 1;
+            return 0;
+        }
+    }
     MockVfsWriterBuf *wb = (MockVfsWriterBuf *)w->h;
     isize need = wb->len + len;
     if (need > wb->cap) {

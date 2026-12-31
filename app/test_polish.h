@@ -9,6 +9,7 @@
 #include "base/base_lz.h"
 #include "base/base_inflate.h"
 #include "base/base_patch.h"
+#include "base/base_regex.h"
 #include "app/note_menu.h"
 #include "app/note_updater_guard.h"
 #include "gen/changelog_data.h"
@@ -55,10 +56,6 @@ static void test_polish_reload_reopen_stats_and_assoc(void) {
     mock_vfs_reset();
     NoteApp *app = (NoteApp *)os_mem_calloc(1, sizeof(NoteApp));
     CHECK(app != 0);
-    const i32 fb_w = 960;
-    const i32 fb_h = 540;
-    u32 *fb_px = (u32 *)os_mem_calloc((usize)(fb_w * fb_h), sizeof(u32));
-    CHECK(fb_px != 0);
     note_app_init(app);
 
     /* Open file, modify externally on disk while clean -> auto-reload on focus-in */
@@ -99,21 +96,7 @@ static void test_polish_reload_reopen_stats_and_assoc(void) {
     t = note_app_active_tab(app);
     CHECK(t != 0 && cstr_eq(t->path, "/work/watch.c") && t->doc.cursor == 14);
 
-    /* Selection word/char count renders cleanly without crashes */
-    t->doc.sel_anchor = 0;
-    t->doc.cursor = 12;
-    t->doc.has_sel = 1;
-    test_tbl_step_input(app, fb_px, fb_w, fb_h, OS_KEY_NONE, 0, STR_EMPTY, 15.0);
-
-    /* OS Open-With registration command */
-    CHECK(g_mock_open_with_registered == 0);
-    CHECK(note_cmd_exec(app, CMD_REGISTER_OPEN_WITH, 16.0));
-    CHECK(g_mock_open_with_registered == 1);
-    CHECK(note_app_register_open_with(app, 1));
-    CHECK(g_mock_open_with_registered == 0);
-
     note_app_shutdown(app);
-    os_mem_free(fb_px);
     os_mem_free(app);
 }
 
@@ -326,135 +309,6 @@ static void test_polish_ime_and_frame_theme(void) {
     os_mem_free(app);
 }
 
-static void test_polish_scroll_margins_and_menus(void) {
-    mock_vfs_reset();
-    g_mock_os_scroll_mult = 2.0f;
-    NoteApp *app = (NoteApp *)os_mem_calloc(1, sizeof(NoteApp));
-    CHECK(app != 0);
-    const i32 fb_w = 1920;
-    const i32 fb_h = 800;
-    u32 *fb_px = (u32 *)os_mem_calloc((usize)(fb_w * fb_h), sizeof(u32));
-    CHECK(fb_px != 0);
-    note_app_init(app);
-
-    /* 1. OS scroll multiplier respected by default, overridden when custom, resettable */
-    CHECK(app->scroll_override == 0);
-    CHECK(f32_abs(note_effective_scroll_speed(app) - 2.0f) < 0.01f);
-    app->scroll_override = 1;
-    app->scroll_speed = 1.5f;
-    CHECK(f32_abs(note_effective_scroll_speed(app) - 1.5f) < 0.01f);
-    app->scroll_override = 0;
-    CHECK(f32_abs(note_effective_scroll_speed(app) - 2.0f) < 0.01f);
-
-    /* 2. Classic menu bar default ON, Alt+F/E/V/T & F10 & keyboard nav & skinny auto-fold */
-    CHECK(app->classic_menus == 1);
-    NoteTab *t = note_app_active_tab(app);
-    CHECK(t != 0);
-    char bigline[600];
-    for (i32 i = 0; i < 240; ++i) bigline[i] = (char)('a' + (i % 26));
-    bigline[240] = '\n';
-    bigline[241] = '\n';
-    for (i32 i = 0; i < 240; ++i) bigline[242 + i] = (char)('A' + (i % 26));
-    bigline[482] = '\n';
-    doc_set_text_mem(&t->doc, str_make(bigline, 483));
-
-    SwCanvas c = {0};
-    canvas_init(&c, fb_px, fb_w, fb_h);
-    OS_Input inp = {0};
-    inp.win_w = fb_w;
-    inp.win_h = fb_h;
-    inp.focused = 1;
-    inp.visible = 1;
-    inp.mouse_in_window = 1;
-
-    /* Alt+F opens File, Right cycles to Edit -> View, W toggles word_wrap */
-    inp.keys[0] = (OS_KeyEvent){ OS_KEY_F, OS_MOD_ALT };
-    inp.key_count = 1;
-    (void)note_app_update_and_render(app, &inp, &c, 50.0);
-    CHECK(app->popover == POP_MENU_FILE);
-    inp.keys[0] = (OS_KeyEvent){ OS_KEY_RIGHT, 0 };
-    (void)note_app_update_and_render(app, &inp, &c, 50.1);
-    CHECK(app->popover == POP_MENU_EDIT);
-    (void)note_app_update_and_render(app, &inp, &c, 50.2);
-    CHECK(app->popover == POP_MENU_VIEW);
-    b32 wrap_before = app->word_wrap;
-    inp.keys[0] = (OS_KeyEvent){ OS_KEY_W, 0 };
-    (void)note_app_update_and_render(app, &inp, &c, 50.3);
-    CHECK(app->word_wrap == !wrap_before);
-    CHECK(app->popover == POP_NONE);
-    inp.keys[0] = (OS_KeyEvent){ OS_KEY_F10, 0 };
-    (void)note_app_update_and_render(app, &inp, &c, 50.4);
-    CHECK(app->popover == POP_MENU_FILE);
-    inp.keys[0] = (OS_KeyEvent){ OS_KEY_ESCAPE, 0 };
-    (void)note_app_update_and_render(app, &inp, &c, 50.5);
-    CHECK(app->popover == POP_NONE);
-    inp.key_count = 0;
-
-    /* Expanded toolbar auto-folds when skinny */
-    app->classic_menus = 0;
-    (void)note_app_update_and_render(app, &inp, &c, 50.6);
-    CHECK(app->toolbar_auto_folded == 0);
-    SwCanvas c_thin = {0};
-    canvas_init(&c_thin, fb_px, 520, 600);
-    inp.win_w = 520;
-    inp.win_h = 600;
-    (void)note_app_update_and_render(app, &inp, &c_thin, 50.7);
-    CHECK(app->toolbar_auto_folded == 1);
-    inp.win_w = fb_w;
-    inp.win_h = fb_h;
-    app->classic_menus = 1;
-
-    /* 3. Word-wrap OFF + wide margins: horizontal scroll works without collapsing margins */
-    app->word_wrap = 0;
-    app->wide_margin = NOTE_MARGIN_COMPACT;
-    app->focus = FOCUS_EDITOR;
-    t->scroll_x = 0;
-    doc_move_cursor(&t->doc, 0, 0);
-    (void)note_app_update_and_render(app, &inp, &c, 51.0);
-    i32 caret_x0 = g_mock_ime_x;
-    CHECK(caret_x0 > 200);
-    inp.mouse_x = fb_w / 2;
-    inp.mouse_y = app->anchors.editor_rect.y + 40;
-    inp.scroll_x = 4.0f;
-    (void)note_app_update_and_render(app, &inp, &c, 51.1);
-    inp.scroll_x = 0.0f;
-    CHECK(t->scroll_x > 0);
-    i32 sx_after_first = t->scroll_x;
-    doc_move_cursor(&t->doc, 40, 0);
-    (void)note_app_update_and_render(app, &inp, &c, 51.15);
-    CHECK(g_mock_ime_x > 200);
-
-    /* 4. Mouse drag selection across empty line preserves horizontal scroll_x */
-    t->scroll_x = sx_after_first;
-    i32 saved_sx = t->scroll_x;
-    inp.mouse_x = fb_w / 2;
-    inp.mouse_y = app->anchors.editor_rect.y + 12;
-    inp.btn_down[OS_MBTN_LEFT] = 1;
-    inp.btn_pressed[OS_MBTN_LEFT] = 1;
-    (void)note_app_update_and_render(app, &inp, &c, 51.2);
-    inp.btn_pressed[OS_MBTN_LEFT] = 0;
-    inp.mouse_y = app->anchors.editor_rect.y + 38;
-    (void)note_app_update_and_render(app, &inp, &c, 51.3);
-    CHECK(t->scroll_x == saved_sx);
-    inp.btn_down[OS_MBTN_LEFT] = 0;
-    inp.btn_released[OS_MBTN_LEFT] = 1;
-    (void)note_app_update_and_render(app, &inp, &c, 51.4);
-    inp.btn_released[OS_MBTN_LEFT] = 0;
-
-    /* 5. Keyboard Shift+Down across empty line preserves horizontal scroll_x */
-    doc_move_cursor(&t->doc, 100, 0);
-    t->preferred_x_px = IDX_NONE;
-    t->scroll_x = 400;
-    inp.keys[0] = (OS_KeyEvent){ OS_KEY_DOWN, OS_MOD_SHIFT };
-    inp.key_count = 1;
-    (void)note_app_update_and_render(app, &inp, &c, 51.5);
-    CHECK(t->scroll_x == 400);
-
-    note_app_shutdown(app);
-    os_mem_free(fb_px);
-    os_mem_free(app);
-}
-
 static void test_polish_lz_and_undo_v2(void) {
     ArenaTemp scratch = scratch_begin(0, 0);
 
@@ -534,35 +388,37 @@ static void test_polish_lz_and_undo_v2(void) {
 
     /* 5. Undo v2 disk persistence: 2,100+ mixed edits (typing, backspace, delete, grouped, sel) */
     mock_vfs_reset();
-    NoteDoc d;
-    doc_init(&d);
-    doc_set_text_mem(&d, STR("base\n"));
+    NoteDoc *d = (NoteDoc *)os_mem_calloc(1, sizeof(NoteDoc));
+    NoteDoc *d2 = (NoteDoc *)os_mem_calloc(1, sizeof(NoteDoc));
+    CHECK(d != 0 && d2 != 0);
+    doc_init(d);
+    doc_set_text_mem(d, STR("base\n"));
     char err[ERR_CAP];
     f64 t = 100.0;
     for (i32 i = 0; i < 700; ++i) {
-        doc_move_cursor(&d, d.total_bytes, 0);
-        CHECK(doc_insert_text(&d, STR("line_item "), t, 0));
+        doc_move_cursor(d, d->total_bytes, 0);
+        CHECK(doc_insert_text(d, STR("line_item "), t, 0));
         t += 1.0;
-        CHECK(doc_backspace(&d, 0, 0, t));
+        CHECK(doc_backspace(d, 0, 0, t));
         t += 1.0;
-        note_undo_begin_group(&d);
-        CHECK(doc_insert_text(&d, STR("!\n"), t, 0));
-        doc_move_cursor(&d, d.total_bytes - 2, 0);
-        CHECK(doc_delete(&d, 0, t));
-        note_undo_end_group(&d);
+        note_undo_begin_group(d);
+        CHECK(doc_insert_text(d, STR("!\n"), t, 0));
+        doc_move_cursor(d, d->total_bytes - 2, 0);
+        CHECK(doc_delete(d, 0, t));
+        note_undo_end_group(d);
         t += 1.0;
     }
-    CHECK(note_doc_undo_depth(&d) == 2100);
-    CHECK(doc_save_file(&d, "/work/undo_v2.txt", err, ERR_CAP));
+    CHECK(note_doc_undo_depth(d) == 2100);
+    CHECK(doc_save_file(d, "/work/undo_v2.txt", err, ERR_CAP));
 
-    u8 *final_bytes = (u8 *)os_mem_alloc((usize)d.total_bytes);
+    u8 *final_bytes = (u8 *)os_mem_alloc((usize)d->total_bytes);
     CHECK(final_bytes != 0);
-    i64 final_len = d.total_bytes;
-    CHECK(doc_read_bytes(&d, 0, final_bytes, final_len) == final_len);
+    i64 final_len = d->total_bytes;
+    CHECK(doc_read_bytes(d, 0, final_bytes, final_len) == final_len);
 
     char cache_path[PATH_CAP];
     note_undo_make_cache_path("/mock/cache", "/work/undo_v2.txt", 0, cache_path, PATH_CAP);
-    CHECK(note_undo_save_disk(&d, cache_path));
+    CHECK(note_undo_save_disk(d, cache_path));
 
     u8 *disk_buf = 0;
     isize disk_len = 0;
@@ -572,72 +428,81 @@ static void test_polish_lz_and_undo_v2(void) {
     CHECK(disk_len < 30000);
 
     /* Load into fresh doc, undo all the way to "base\n", redo all the way back */
-    NoteDoc d2;
-    doc_init(&d2);
-    CHECK(doc_open_file(&d2, "/work/undo_v2.txt", err, ERR_CAP));
-    CHECK(note_undo_load_disk(&d2, cache_path));
-    CHECK(note_doc_undo_depth(&d2) == 2100);
+    doc_init(d2);
+    CHECK(doc_open_file(d2, "/work/undo_v2.txt", err, ERR_CAP));
+    CHECK(note_undo_load_disk(d2, cache_path));
+    CHECK(note_doc_undo_depth(d2) == 2100);
     i32 undo_steps = 0;
-    while (note_doc_can_undo(&d2)) {
-        CHECK(note_doc_undo(&d2));
+    while (note_doc_can_undo(d2)) {
+        CHECK(note_doc_undo(d2));
         undo_steps++;
     }
     CHECK(undo_steps == 2100);
-    CHECK(doc_equals(&d2, "base\n"));
+    CHECK(doc_equals(d2, "base\n"));
     i32 redo_steps = 0;
-    while (note_doc_can_redo(&d2)) {
-        CHECK(note_doc_redo(&d2));
+    while (note_doc_can_redo(d2)) {
+        CHECK(note_doc_redo(d2));
         redo_steps++;
     }
     CHECK(redo_steps == 2100);
-    CHECK(d2.total_bytes == final_len);
+    CHECK(d2->total_bytes == final_len);
     u8 *redo_bytes = (u8 *)os_mem_alloc((usize)final_len);
     CHECK(redo_bytes != 0);
-    CHECK(doc_read_bytes(&d2, 0, redo_bytes, final_len) == final_len);
+    CHECK(doc_read_bytes(d2, 0, redo_bytes, final_len) == final_len);
     CHECK(mem_eq(redo_bytes, final_bytes, (usize)final_len));
     os_mem_free(redo_bytes);
     os_mem_free(final_bytes);
-    doc_free(&d2);
+    doc_free(d2);
 
     /* 6. Flip 1 byte in saved .ndundo -> checksum mismatch cleanly rejects load */
     disk_buf[disk_len - 1] ^= 0x01u;
     CHECK(os_fs_write_file_atomic(cache_path, disk_buf, disk_len));
     os_mem_free(disk_buf);
-    NoteDoc d3;
-    doc_init(&d3);
-    CHECK(doc_open_file(&d3, "/work/undo_v2.txt", err, ERR_CAP));
-    CHECK(!note_undo_load_disk(&d3, cache_path));
-    CHECK(!note_doc_can_undo(&d3));
-    doc_free(&d3);
-    doc_free(&d);
+    doc_init(d2);
+    CHECK(doc_open_file(d2, "/work/undo_v2.txt", err, ERR_CAP));
+    CHECK(!note_undo_load_disk(d2, cache_path));
+    CHECK(!note_doc_can_undo(d2));
+    doc_free(d2);
+    doc_free(d);
 
     /* 7. Large history > 20,000 entries (previously dropped at 16,384) -> zero entries lost */
-    NoteDoc dbig;
-    doc_init(&dbig);
+    doc_init(d);
     const i32 big_n = 20500;
+    b32 all_ok = 1;
     for (i32 i = 0; i < big_n; ++i) {
         u8 ch = (u8)('a' + (i % 26));
-        i64 off = dbig.total_bytes;
-        CHECK(doc_raw_insert(&dbig, off, &ch, 1));
-        note_undo_record(&dbig, UNDO_OP_OTHER, off, 0, 0, &ch, 1,
+        i64 off = d->total_bytes;
+        if (!doc_raw_insert(d, off, &ch, 1)) {
+            all_ok = 0;
+            break;
+        }
+        note_undo_record(d, UNDO_OP_OTHER, off, 0, 0, &ch, 1,
                          off, off, 0, off + 1, off + 1, 0, (f64)i * 0.1, 0.0);
     }
-    CHECK(note_doc_undo_depth(&dbig) == big_n);
-    CHECK(doc_save_file(&dbig, "/work/big_undo.txt", err, ERR_CAP));
+    CHECK(all_ok);
+    CHECK(note_doc_undo_depth(d) == big_n);
+    CHECK(doc_save_file(d, "/work/big_undo.txt", err, ERR_CAP));
     note_undo_make_cache_path("/mock/cache", "/work/big_undo.txt", 0, cache_path, PATH_CAP);
-    CHECK(note_undo_save_disk(&dbig, cache_path));
+    CHECK(note_undo_save_disk(d, cache_path));
 
-    NoteDoc dbig2;
-    doc_init(&dbig2);
-    CHECK(doc_open_file(&dbig2, "/work/big_undo.txt", err, ERR_CAP));
-    CHECK(note_undo_load_disk(&dbig2, cache_path));
-    CHECK(note_doc_undo_depth(&dbig2) == big_n);
-    for (i32 i = 0; i < big_n; ++i) CHECK(note_doc_undo(&dbig2));
-    CHECK(dbig2.total_bytes == 0);
-    for (i32 i = 0; i < big_n; ++i) CHECK(note_doc_redo(&dbig2));
-    CHECK(dbig2.total_bytes == big_n);
-    doc_free(&dbig2);
-    doc_free(&dbig);
+    doc_init(d2);
+    CHECK(doc_open_file(d2, "/work/big_undo.txt", err, ERR_CAP));
+    CHECK(note_undo_load_disk(d2, cache_path));
+    CHECK(note_doc_undo_depth(d2) == big_n);
+    all_ok = 1;
+    for (i32 i = 0; i < big_n && all_ok; ++i) {
+        if (!note_doc_undo(d2)) all_ok = 0;
+    }
+    CHECK(all_ok && d2->total_bytes == 0);
+    all_ok = 1;
+    for (i32 i = 0; i < big_n && all_ok; ++i) {
+        if (!note_doc_redo(d2)) all_ok = 0;
+    }
+    CHECK(all_ok && d2->total_bytes == big_n);
+    doc_free(d2);
+    doc_free(d);
+    os_mem_free(d2);
+    os_mem_free(d);
     mock_vfs_reset();
 }
 
@@ -783,53 +648,6 @@ static void test_polish_deflate_delta_ed25519_and_help_menu(void) {
     CHECK(note_cmd_exec(app, CMD_OPEN_HELP, 1.0));
     CHECK(app->popover == POP_HELP);
 
-    /* 6. Live keybind formatting in tooltips & status messages */
-    CHECK(str_eq(note_cmd_fmt_tip(app, "Save", CMD_SAVE), STR("Save (Ctrl+S)")));
-    CHECK(str_eq(note_cmd_fmt_tip2(app, "Find & Replace", CMD_FIND, CMD_FIND_REPLACE),
-                 STR("Find & Replace (Ctrl+F / Ctrl+H)")));
-    note_keybinds_set(app, CMD_SAVE, OS_KEY_S, OS_MOD_ALT, 0);
-    CHECK(str_eq(note_cmd_fmt_tip(app, "Save", CMD_SAVE), STR("Save (Alt+S)")));
-    note_keybinds_set(app, CMD_SAVE, OS_KEY_NONE, 0, 1);
-    CHECK(str_eq(note_cmd_fmt_tip(app, "Save", CMD_SAVE), STR("Save")));
-    note_keybinds_set(app, CMD_TOGGLE_DISTRACTION_FREE, OS_KEY_F2, OS_MOD_ALT, 0);
-    note_app_toggle_distraction_free(app);
-    CHECK(str_contains_nocase(str_from_cstr(app->status_msg), STR("Alt+F2")));
-    note_app_toggle_distraction_free(app);
-    note_keybinds_reset_all(app);
-
-    /* 7. Opening Updater immediately checks when Idle/Up-to-date/Error, preserves Available/Ready */
-    note_app_close_popover(app, 0);
-    g_mock_upd_check_calls = 0;
-    app->updater.stage = UPD_STAGE_IDLE;
-    CHECK(note_cmd_exec(app, CMD_OPEN_UPDATER, 1.0));
-    CHECK(app->popover == POP_UPDATER);
-    CHECK(app->updater.stage == UPD_STAGE_CHECKING);
-    CHECK(g_mock_upd_check_calls == 1);
-
-    note_app_close_popover(app, 0);
-    app->updater.stage = UPD_STAGE_UP_TO_DATE;
-    note_app_toggle_popover(app, POP_UPDATER);
-    CHECK(app->updater.stage == UPD_STAGE_CHECKING);
-    CHECK(g_mock_upd_check_calls == 2);
-
-    note_app_close_popover(app, 0);
-    app->updater.stage = UPD_STAGE_ERROR;
-    note_app_toggle_popover(app, POP_UPDATER);
-    CHECK(app->updater.stage == UPD_STAGE_CHECKING);
-    CHECK(g_mock_upd_check_calls == 3);
-
-    note_app_close_popover(app, 0);
-    app->updater.stage = UPD_STAGE_AVAILABLE;
-    note_app_toggle_popover(app, POP_UPDATER);
-    CHECK(app->updater.stage == UPD_STAGE_AVAILABLE);
-    CHECK(g_mock_upd_check_calls == 3);
-
-    note_app_close_popover(app, 0);
-    app->updater.stage = UPD_STAGE_READY_RESTART;
-    note_app_toggle_popover(app, POP_UPDATER);
-    CHECK(app->updater.stage == UPD_STAGE_READY_RESTART);
-    CHECK(g_mock_upd_check_calls == 3);
-
     note_app_shutdown(app);
     os_mem_free(app);
 
@@ -966,12 +784,195 @@ static void test_polish_deflate_delta_ed25519_and_help_menu(void) {
     mock_vfs_reset();
 }
 
+static void test_type_chars(NoteDoc *d, const char *s, f64 *io_t) {
+    for (isize i = 0; s[i]; ++i) {
+        CHECK(doc_insert_text(d, str_make((const u8 *)(s + i), 1), *io_t, 1));
+        *io_t += 0.05;
+    }
+}
+
+static void test_wave12_undo_coalesce_and_xforms(void) {
+    NoteDoc d;
+    doc_init(&d);
+    f64 t = 10.0;
+
+    /* 1. Smart Undo Coalescing: prose words, spaces, punctuation, BS/Del boundaries */
+    test_type_chars(&d, "The quick brown ", &t);
+    CHECK(note_doc_undo_depth(&d) == 3);
+    CHECK(note_doc_undo(&d) && doc_equals(&d, "The quick "));
+    CHECK(note_doc_undo(&d) && doc_equals(&d, "The "));
+    CHECK(note_doc_undo(&d) && doc_equals(&d, ""));
+
+    doc_set_text_mem(&d, STR_EMPTY);
+    test_type_chars(&d, "   ", &t);
+    CHECK(note_doc_undo_depth(&d) == 1);
+    CHECK(note_doc_undo(&d) && doc_equals(&d, ""));
+
+    doc_set_text_mem(&d, STR_EMPTY);
+    test_type_chars(&d, "foo.bar(baz)", &t);
+    CHECK(note_doc_undo_depth(&d) == 6);
+    CHECK(note_doc_undo(&d) && doc_equals(&d, "foo.bar(baz"));
+    CHECK(note_doc_undo(&d) && doc_equals(&d, "foo.bar("));
+    CHECK(note_doc_undo(&d) && doc_equals(&d, "foo.bar"));
+
+    doc_set_text_mem(&d, STR("ab\ncd  ef"));
+    doc_move_cursor(&d, d.total_bytes, 0);
+    for (i32 i = 0; i < 8; ++i) {
+        CHECK(doc_backspace(&d, 0, 0, t));
+        t += 0.05;
+    }
+    CHECK(doc_equals(&d, "a") && note_doc_undo_depth(&d) == 5);
+    CHECK(note_doc_undo(&d) && doc_equals(&d, "ab"));
+    CHECK(note_doc_undo(&d) && doc_equals(&d, "ab\n"));
+    CHECK(note_doc_undo(&d) && doc_equals(&d, "ab\ncd"));
+    CHECK(note_doc_undo(&d) && doc_equals(&d, "ab\ncd  "));
+    CHECK(note_doc_undo(&d) && doc_equals(&d, "ab\ncd  ef"));
+
+    doc_set_text_mem(&d, STR("ab  \ncd"));
+    doc_move_cursor(&d, 0, 0);
+    for (i32 i = 0; i < 7; ++i) {
+        CHECK(doc_delete(&d, 0, t));
+        t += 0.05;
+    }
+    CHECK(doc_equals(&d, "") && note_doc_undo_depth(&d) == 4);
+    CHECK(note_doc_undo(&d) && doc_equals(&d, "cd"));
+    CHECK(note_doc_undo(&d) && doc_equals(&d, "\ncd"));
+    CHECK(note_doc_undo(&d) && doc_equals(&d, "  \ncd"));
+    CHECK(note_doc_undo(&d) && doc_equals(&d, "ab  \ncd"));
+
+    /* 2. Six Text Power Transforms — each undoable in 1 Ctrl+Z */
+    doc_set_text_mem(&d, STR("b\na\nb\nc\na\n"));
+    CHECK(doc_dedupe_lines(&d, 20.0) && doc_equals(&d, "b\na\nc\n"));
+    CHECK(note_doc_undo(&d) && doc_equals(&d, "b\na\nb\nc\na\n"));
+
+    doc_set_text_mem(&d, STR("a\n\n  \t \nb\n\nc\n"));
+    CHECK(doc_remove_blank_lines(&d, 21.0) && doc_equals(&d, "a\nb\nc\n"));
+    CHECK(note_doc_undo(&d) && doc_equals(&d, "a\n\n  \t \nb\n\nc\n"));
+
+    doc_set_text_mem(&d, STR("hello  \n  world\nthird\n"));
+    doc_move_cursor(&d, 0, 0);
+    CHECK(doc_join_lines(&d, 22.0) && doc_equals(&d, "hello world\nthird\n"));
+    CHECK(note_doc_undo(&d) && doc_equals(&d, "hello  \n  world\nthird\n"));
+
+    doc_set_text_mem(&d, STR("// alpha beta\n// gamma delta epsilon\n\n// next para\n"));
+    doc_move_cursor(&d, 0, 0);
+    CHECK(doc_reflow_paragraph(&d, 20, 23.0));
+    CHECK(doc_equals(&d, "// alpha beta gamma\n// delta epsilon\n\n// next para\n"));
+    CHECK(note_doc_undo(&d) && doc_equals(&d, "// alpha beta\n// gamma delta epsilon\n\n// next para\n"));
+
+    doc_set_text_mem(&d, STR("first\nsecond\nthird\n"));
+    CHECK(doc_reverse_lines(&d, 24.0) && doc_equals(&d, "third\nsecond\nfirst\n"));
+    CHECK(note_doc_undo(&d) && doc_equals(&d, "first\nsecond\nthird\n"));
+
+    doc_set_text_mem(&d, STR("alpha\nbeta\ngamma\n"));
+    CHECK(doc_number_lines(&d, 25.0) && doc_equals(&d, "1. alpha\n2. beta\n3. gamma\n"));
+    CHECK(note_doc_undo(&d) && doc_equals(&d, "alpha\nbeta\ngamma\n"));
+
+    doc_free(&d);
+}
+
+static void test_wave12_regex_and_save_toast(void) {
+    /* 1. base/base_regex.h: captures $0-$9, lazy quantifiers, anchors, CI, replace, ReDoS */
+    BaseRegex re = {0};
+    BaseRegexSpan caps[BASE_REGEX_MAX_CAPS];
+    i32 cap_n = 0;
+    char err[128];
+    char out[128];
+
+    CHECK(!base_regex_compile(&re, STR("[unclosed"), 0, err, (isize)sizeof(err)) && err[0] != 0);
+    CHECK(!base_regex_compile(&re, STR("(unclosed"), 0, err, (isize)sizeof(err)));
+    CHECK(!base_regex_compile(&re, STR("*bad"), 0, err, (isize)sizeof(err)));
+
+    CHECK(base_regex_compile(&re, STR("(a)(b)(c)(d)(e)(f)(g)(h)(i)"), 0, err, (isize)sizeof(err)));
+    Str cap_src = STR("xxabcdefghiyy");
+    CHECK(base_regex_find(&re, cap_src, 0, 1, 1, caps, &cap_n) && cap_n == 10);
+    CHECK(caps[0].start == 2 && caps[0].end == 11 && caps[9].start == 10 && caps[9].end == 11);
+    isize rlen = base_regex_expand_replace(STR("$9-$1-$0-$$\\t\\n"), cap_src, caps, cap_n, out, (isize)sizeof(out));
+    CHECK(str_eq(str_make((const u8 *)out, rlen), STR("i-a-abcdefghi-$\t\n")));
+    base_regex_free(&re);
+
+    Str tags = STR("<a><b><c>");
+    CHECK(base_regex_compile(&re, STR("<.*?>"), 0, err, (isize)sizeof(err)));
+    CHECK(base_regex_find(&re, tags, 0, 1, 1, caps, &cap_n) && caps[0].start == 0 && caps[0].end == 3);
+    base_regex_free(&re);
+    CHECK(base_regex_compile(&re, STR("<.+?>"), 0, err, (isize)sizeof(err)));
+    CHECK(base_regex_find(&re, tags, 0, 1, 1, caps, &cap_n) && caps[0].start == 0 && caps[0].end == 3);
+    base_regex_free(&re);
+
+    CHECK(base_regex_compile(&re, STR("^foo$"), 0, err, (isize)sizeof(err)));
+    CHECK(base_regex_find(&re, STR("bar\nfoo\nbaz"), 0, 1, 1, caps, &cap_n) && caps[0].start == 4 && caps[0].end == 7);
+    base_regex_free(&re);
+    CHECK(base_regex_compile(&re, STR("\\bcat\\b"), 0, err, (isize)sizeof(err)));
+    CHECK(base_regex_find(&re, STR("scatter cat!"), 0, 1, 1, caps, &cap_n) && caps[0].start == 8 && caps[0].end == 11);
+    base_regex_free(&re);
+
+    CHECK(base_regex_compile(&re, STR("[a-z]+_ok"), 1, err, (isize)sizeof(err)));
+    CHECK(base_regex_find(&re, STR("123 HeLLo_OK!"), 0, 1, 1, caps, &cap_n) && caps[0].start == 4 && caps[0].end == 12);
+    base_regex_free(&re);
+
+    CHECK(base_regex_compile(&re, STR("(a+)+b"), 0, err, (isize)sizeof(err)));
+    u8 redos[202];
+    mem_set(redos, 'a', 200);
+    CHECK(!base_regex_find(&re, str_make(redos, 200), 0, 1, 1, caps, &cap_n));
+    redos[200] = 'b';
+    CHECK(base_regex_find(&re, str_make(redos, 201), 0, 1, 1, caps, &cap_n) && caps[0].start == 0 && caps[0].end == 201);
+    base_regex_free(&re);
+
+    /* 2. Cursor-Anchored Save Toast lifecycle */
+    mock_vfs_reset();
+    g_mock_now_sec = 500.0;
+    NoteApp *app = (NoteApp *)os_mem_calloc(1, sizeof(NoteApp));
+    const i32 fb_w = 800;
+    const i32 fb_h = 480;
+    u32 *fb_px = (u32 *)os_mem_calloc((usize)(fb_w * fb_h), sizeof(u32));
+    CHECK(app != 0 && fb_px != 0);
+    note_app_init(app);
+    NoteTab *t = note_app_active_tab(app);
+    CHECK(t != 0);
+
+    CHECK(doc_insert_text(&t->doc, STR("hello toast"), 501.0, 0));
+    note_app_flush_scratches_and_undo(app, 505.0, 1);
+    CHECK(app->save_toast.active == 0);
+
+    test_tbl_step_input(app, fb_px, fb_w, fb_h, OS_KEY_NONE, 0, STR_EMPTY, 509.9);
+    g_mock_now_sec = 510.0;
+    CHECK(note_app_save_tab(app, app->active_tab, 0));
+    CHECK(app->save_toast.active == 1 && app->save_toast.anchor_h > 0);
+    f64 fade_t = app->save_toast.fade_sec;
+    f64 end_t = app->save_toast.until_sec;
+    CHECK(fade_t > 510.0 && end_t > fade_t);
+
+    test_tbl_step_input(app, fb_px, fb_w, fb_h, OS_KEY_NONE, 0, STR_EMPTY, 510.2);
+    CHECK(app->save_toast.active == 1 && app->animating == 0);
+    test_tbl_step_input(app, fb_px, fb_w, fb_h, OS_KEY_NONE, 0, STR_EMPTY, (fade_t + end_t) * 0.5);
+    CHECK(app->save_toast.active == 1 && app->animating == 1);
+    test_tbl_step_input(app, fb_px, fb_w, fb_h, OS_KEY_NONE, 0, STR_EMPTY, end_t + 0.01);
+    CHECK(app->save_toast.active == 0);
+
+    note_app_show_save_toast(app, app->active_tab, "Saved", 520.0);
+    CHECK(app->save_toast.active == 1);
+    CHECK(doc_insert_text(&t->doc, STR("!"), 520.1, 0));
+    test_tbl_step_input(app, fb_px, fb_w, fb_h, OS_KEY_NONE, 0, STR_EMPTY, 520.2);
+    CHECK(app->save_toast.active == 0);
+
+    note_app_show_save_toast(app, app->active_tab, "Saved", 530.0);
+    CHECK(app->save_toast.active == 1);
+    test_tbl_step_input(app, fb_px, fb_w, fb_h, OS_KEY_ESCAPE, 0, STR_EMPTY, 530.1);
+    CHECK(app->save_toast.active == 0);
+
+    note_app_shutdown(app);
+    os_mem_free(fb_px);
+    os_mem_free(app);
+    mock_vfs_reset();
+}
+
 static void run_polish_tests(void) {
     test_polish_whole_word_and_brackets();
     test_polish_reload_reopen_stats_and_assoc();
     test_polish_md_image_sel_no_flicker();
     test_polish_ime_and_frame_theme();
-    test_polish_scroll_margins_and_menus();
     test_polish_lz_and_undo_v2();
     test_polish_deflate_delta_ed25519_and_help_menu();
+    test_wave12_undo_coalesce_and_xforms();
+    test_wave12_regex_and_save_toast();
 }

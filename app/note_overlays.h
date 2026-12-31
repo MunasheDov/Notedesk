@@ -335,6 +335,8 @@ void note_overlays_doc_swap_cb(void *ctx, const NoteDoc *doc, i64 a_s, i64 a_e, 
             ov->end_off = s_new + i64_max(0, span);
             note_overlays_sync_line_cols(app, ov);
             changed = 1;
+        } else if (ov->start_off >= b_e) {
+            note_overlays_sync_line_cols(app, ov);
         }
     }
 

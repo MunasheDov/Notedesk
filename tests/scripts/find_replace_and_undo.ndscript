@@ -1,0 +1,33 @@
+# Regression test: real keyboard typing, Ctrl+H Find & Replace All, Escape, and atomic Ctrl+Z undo.
+VIEWPORT 1280 720
+NEW
+STEP
+
+TYPE "alpha foo beta foo"
+KEY enter
+TYPE "gamma foo delta"
+EXPECT_LINE 1 "alpha foo beta foo"
+EXPECT_LINE 2 "gamma foo delta"
+EXPECT_STATE lines == 2
+EXPECT_STATE dirty == 1
+
+# Open Find & Replace via real shortcut, type query, Tab to Replace, click Replace All
+KEY ctrl+h
+EXPECT_STATE focus == find
+EXPECT_STATE replace_open == 1
+TYPE "foo"
+KEY tab
+EXPECT_STATE focus == replace
+TYPE "BAR"
+CLICK_WIDGET "Replace All"
+
+EXPECT_LINE 1 "alpha BAR beta BAR"
+EXPECT_LINE 2 "gamma BAR delta"
+
+# Dismiss Find & Replace bar back to editor and undo Replace All atomically
+KEY escape
+EXPECT_STATE focus == editor
+EXPECT_STATE find_open == 0
+KEY ctrl+z
+EXPECT_LINE 1 "alpha foo beta foo"
+EXPECT_LINE 2 "gamma foo delta"

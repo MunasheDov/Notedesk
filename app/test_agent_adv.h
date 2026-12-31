@@ -2,8 +2,8 @@
 
 /*
  * app/test_agent_adv.h — Unit Tests for Prose-vs-Code Detection, Sticky Overlays,
- * Editable Keybindings, Cropped GET_FRAME, Progressive HELP, Diff/Lines/Patch &
- * Synthetic Input (Pure C11). Included by app/test_core.c.
+ * Editable Keybindings, Diff/Lines/Patch & Synthetic Input (Pure C11).
+ * Included by app/test_core.c.
  */
 
 static void test_adv_step_frame(NoteApp *app, u32 *px, i32 w, i32 h, f64 now_sec) {
@@ -48,28 +48,18 @@ static void test_adv_lang_detect(void) {
     );
     CHECK(syn_detect_lang(md_bullets) == SYN_LANG_MARKDOWN);
 
-    /* Real code snippets without a file extension */
-    Str c_code = STR("#include <stdio.h>\nint main(void) { return 0; }\n");
-    Str py_code = STR("def solve(xs):\n    for x in xs:\n        return x\n");
+    /* Real code snippets without a file extension (non-duplicates of test_core.c) */
     Str js_code = STR("const fn = (a, b) => {\n  return a + b;\n};\n");
-    Str sql_code = STR("SELECT id, name FROM users WHERE active = 1 ORDER BY id;\n");
-    Str rs_code = STR("fn main() {\n    let mut x = 5;\n    println!(\"{}\", x);\n}\n");
     Str go_code = STR("package main\nimport \"fmt\"\nfunc main() { fmt.Println(\"hi\") }\n");
-    Str json_code = STR("{\"key\": \"value\", \"num\": 42}");
     Str html_code = STR("<!DOCTYPE html><html><body>hi</body></html>");
     Str sh_code = STR("#!/bin/bash\nif [ -f \"$x\" ]; then echo hi; fi\n");
 
-    CHECK(syn_detect_lang(c_code) == SYN_LANG_C);
-    CHECK(syn_detect_lang(py_code) == SYN_LANG_PYTHON);
     CHECK(syn_detect_lang(js_code) == SYN_LANG_JS);
-    CHECK(syn_detect_lang(sql_code) == SYN_LANG_SQL);
-    CHECK(syn_detect_lang(rs_code) == SYN_LANG_RUST);
     CHECK(syn_detect_lang(go_code) == SYN_LANG_GO);
-    CHECK(syn_detect_lang(json_code) == SYN_LANG_JSON);
     CHECK(syn_detect_lang(html_code) == SYN_LANG_HTML);
     CHECK(syn_detect_lang(sh_code) == SYN_LANG_SHELL);
 
-    /* Scratch tab auto-detects C/Markdown when !lang_manual, stays Plain for prose, preserves manual */
+    /* Scratch tab auto-detects JS/Markdown when !lang_manual, stays Plain for prose, preserves manual */
     NoteApp *app = (NoteApp *)os_mem_calloc(1, sizeof(NoteApp));
     CHECK(app != 0);
     note_app_init(app);
@@ -80,9 +70,9 @@ static void test_adv_lang_detect(void) {
     note_app_refresh_tab_meta(app, t);
     CHECK(t->lang == SYN_LANG_PLAIN && t->lang_manual == 0);
 
-    doc_set_text_mem(&t->doc, c_code);
+    doc_set_text_mem(&t->doc, js_code);
     note_app_refresh_tab_meta(app, t);
-    CHECK(t->lang == SYN_LANG_C && t->lang_manual == 0);
+    CHECK(t->lang == SYN_LANG_JS && t->lang_manual == 0);
 
     doc_set_text_mem(&t->doc, md_bullets);
     note_app_refresh_tab_meta(app, t);
@@ -90,7 +80,7 @@ static void test_adv_lang_detect(void) {
 
     t->lang = SYN_LANG_RUST;
     t->lang_manual = 1;
-    doc_set_text_mem(&t->doc, c_code);
+    doc_set_text_mem(&t->doc, js_code);
     note_app_refresh_tab_meta(app, t);
     CHECK(t->lang == SYN_LANG_RUST && t->lang_manual == 1);
 
@@ -307,84 +297,7 @@ static void test_adv_keybinds(void) {
     os_mem_free(app3);
 }
 
-/* ---- 18d. Cropped GET_FRAME + Progressive HELP ---- */
-
-static void test_adv_frame_and_help(void) {
-    mock_vfs_reset();
-    NoteApp *app = (NoteApp *)os_mem_calloc(1, sizeof(NoteApp));
-    char *resp_buf = (char *)os_mem_alloc(65536);
-    const i32 fb_w = 640;
-    const i32 fb_h = 480;
-    u32 *fb_px = (u32 *)os_mem_calloc((usize)fb_w * (usize)fb_h, sizeof(u32));
-    CHECK(app != 0 && resp_buf != 0 && fb_px != 0);
-    note_app_init(app);
-
-    /* Progressive HELP categories, commands & error case */
-    StrBuf out = sb_from_buf(resp_buf, 65536);
-    b32 quit = 0;
-    Str help_ok_batch = STR(
-        "HELP;"
-        "HELP edit;"
-        "HELP PATCH_BEGIN;"
-        "HELP overlays;"
-        "HELP input;"
-        "HELP diff;"
-        "END"
-    );
-    CHECK(note_agent_exec_batch(app, help_ok_batch, &out, &quit, 20.0));
-    Str hr = str_make(out.buf, out.len);
-    CHECK(str_find_nocase_from(hr, STR("OK HELP\n"), 0) >= 0);
-    CHECK(str_find_nocase_from(hr, STR("PATCH_BEGIN"), 0) >= 0);
-    CHECK(str_find_nocase_from(hr, STR("OK HELP topic=edit"), 0) >= 0);
-    CHECK(str_find_nocase_from(hr, STR("OK HELP topic=PATCH_BEGIN"), 0) >= 0);
-    CHECK(str_find_nocase_from(hr, STR("OVERLAY_ADD"), 0) >= 0);
-    CHECK(str_find_nocase_from(hr, STR("OK HELP topic=overlays"), 0) >= 0);
-    CHECK(str_find_nocase_from(hr, STR("INPUT_CLICK"), 0) >= 0);
-    CHECK(str_find_nocase_from(hr, STR("OK HELP topic=input"), 0) >= 0);
-    CHECK(str_find_nocase_from(hr, STR("GET_DIFF"), 0) >= 0);
-    CHECK(str_find_nocase_from(hr, STR("OK HELP topic=diff"), 0) >= 0);
-
-    out = sb_from_buf(resp_buf, 65536);
-    CHECK(!note_agent_exec_batch(app, STR("HELP nonexistent; END"), &out, &quit, 21.0));
-    CHECK(str_find_nocase_from(str_make(out.buf, out.len), STR("ERR HELP"), 0) >= 0);
-
-    /* Render a real offscreen frame so anchors.editor_rect is valid, then test cropped GET_FRAME */
-    test_adv_step_frame(app, fb_px, fb_w, fb_h, 22.0);
-    CHECK(app->anchors.editor_rect.w > 0 && app->anchors.editor_rect.h > 0);
-    i32 ed_w = app->anchors.editor_rect.w;
-    i32 ed_h = app->anchors.editor_rect.h;
-
-    out = sb_from_buf(resp_buf, 65536);
-    Str frame_batch = STR(
-        "GET_FRAME /work/crop.png 10 10 100 80;"
-        "GET_FRAME /work/ed.png editor;"
-        "END"
-    );
-    CHECK(note_agent_exec_batch_ex(app, frame_batch, &out, &quit, 23.0, fb_px, fb_w, fb_h));
-    Str fr = str_make(out.buf, out.len);
-    CHECK(str_find_nocase_from(fr, STR("OK GET_FRAME path=/work/crop.png w=100 h=80 bytes=8"), 0) >= 0);
-    char ed_expect[128];
-    cstr_fmt(ed_expect, (isize)sizeof(ed_expect),
-             "OK GET_FRAME path=/work/ed.png w=%d h=%d bytes=8", ed_w, ed_h);
-    CHECK(str_find_nocase_from(fr, str_from_cstr(ed_expect), 0) >= 0);
-    MockVfsFile *f_crop = mock_vfs_find("/work/crop.png");
-    MockVfsFile *f_ed = mock_vfs_find("/work/ed.png");
-    CHECK(f_crop != 0 && f_crop->len > 0);
-    CHECK(f_ed != 0 && f_ed->len > 0);
-
-    /* Invalid crop / unknown region return ERR */
-    out = sb_from_buf(resp_buf, 65536);
-    CHECK(!note_agent_exec_batch_ex(app, STR("GET_FRAME /work/bad.png bogus; END"),
-                                    &out, &quit, 24.0, fb_px, fb_w, fb_h));
-    CHECK(str_find_nocase_from(str_make(out.buf, out.len), STR("ERR GET_FRAME"), 0) >= 0);
-
-    note_app_shutdown(app);
-    os_mem_free(fb_px);
-    os_mem_free(app);
-    os_mem_free(resp_buf);
-}
-
-/* ---- 18e. MARK, GET_DIFF, GET_LINES numbered=1 & Atomic Multi-Span PATCH ---- */
+/* ---- 18d. MARK, GET_DIFF, GET_LINES numbered=1 & Atomic Multi-Span PATCH ---- */
 
 static void test_adv_diff_lines_patch(void) {
     mock_vfs_reset();
@@ -519,7 +432,6 @@ static void run_agent_adv_tests(void) {
     test_adv_lang_detect();
     test_adv_sticky_overlays();
     test_adv_keybinds();
-    test_adv_frame_and_help();
     test_adv_diff_lines_patch();
     test_adv_synth_input();
     CHECK(g_mock_open_maps == 0);

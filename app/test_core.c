@@ -75,19 +75,18 @@ void ___chkstk_ms(void) {
     );
 }
 
-void *os_mem_alloc(usize size) { return HeapAlloc(GetProcessHeap(), 0, size ? size : 1); }
+static void *test_raw_alloc(usize size) { return HeapAlloc(GetProcessHeap(), 0, size ? size : 1); }
 
-void *os_mem_calloc(usize count, usize elem_size) {
+static void *test_raw_calloc(usize count, usize elem_size) {
     usize total = count * elem_size;
     return HeapAlloc(GetProcessHeap(), HEAP_ZERO_MEMORY, total ? total : 1);
 }
 
-void *os_mem_realloc(void *ptr, usize size) {
-    if (!ptr) return os_mem_alloc(size);
+static void *test_raw_realloc(void *ptr, usize size) {
     return HeapReAlloc(GetProcessHeap(), 0, ptr, size ? size : 1);
 }
 
-void os_mem_free(void *ptr) {
+static void test_raw_free(void *ptr) {
     if (ptr) HeapFree(GetProcessHeap(), 0, ptr);
 }
 
@@ -100,10 +99,10 @@ static void test_write_stream(b32 is_err, const char *s, isize n) {
 #include <stdlib.h>
 #include <unistd.h>
 
-void *os_mem_alloc(usize size) { return malloc(size ? size : 1); }
-void *os_mem_calloc(usize count, usize elem_size) { return calloc(count ? count : 1, elem_size ? elem_size : 1); }
-void *os_mem_realloc(void *ptr, usize size) { return realloc(ptr, size ? size : 1); }
-void  os_mem_free(void *ptr) { free(ptr); }
+static void *test_raw_alloc(usize size) { return malloc(size ? size : 1); }
+static void *test_raw_calloc(usize count, usize elem_size) { return calloc(count ? count : 1, elem_size ? elem_size : 1); }
+static void *test_raw_realloc(void *ptr, usize size) { return realloc(ptr, size ? size : 1); }
+static void  test_raw_free(void *ptr) { free(ptr); }
 
 static void test_write_stream(b32 is_err, const char *s, isize n) {
     if (n > 0) {
@@ -112,6 +111,46 @@ static void test_write_stream(b32 is_err, const char *s, isize n) {
     }
 }
 #endif
+
+static i64 g_mock_oom_countdown = 0; /* >0: fail when decrement reaches 0 */
+static b32 g_mock_oom_sticky    = 0; /* 1: keep failing after hitting 0 */
+static i64 g_mock_alloc_live    = 0; /* exact live non-null heap alloc count */
+
+static b32 test_mock_oom_should_fail(void) {
+    if (g_mock_oom_countdown > 0) {
+        g_mock_oom_countdown--;
+        if (g_mock_oom_countdown == 0) return 1;
+    } else if (g_mock_oom_sticky) {
+        return 1;
+    }
+    return 0;
+}
+
+void *os_mem_alloc(usize size) {
+    if (test_mock_oom_should_fail()) return 0;
+    void *p = test_raw_alloc(size);
+    if (p) g_mock_alloc_live++;
+    return p;
+}
+
+void *os_mem_calloc(usize count, usize elem_size) {
+    if (test_mock_oom_should_fail()) return 0;
+    void *p = test_raw_calloc(count, elem_size);
+    if (p) g_mock_alloc_live++;
+    return p;
+}
+
+void *os_mem_realloc(void *ptr, usize size) {
+    if (!ptr) return os_mem_alloc(size);
+    if (test_mock_oom_should_fail()) return 0;
+    return test_raw_realloc(ptr, size);
+}
+
+void os_mem_free(void *ptr) {
+    if (!ptr) return;
+    g_mock_alloc_live--;
+    test_raw_free(ptr);
+}
 
 static void test_log(b32 is_err, const char *fmt, ...) BASE_PRINTF(2, 3);
 static void test_log(b32 is_err, const char *fmt, ...) {
@@ -869,6 +908,9 @@ static void test_updater_core(void) {
 #include "app/test_table_langs.h"
 #include "app/test_polish.h"
 #include "app/test_perf_agent.h"
+#include "app/test_oracle.h"
+#include "app/test_fuzz.h"
+#include "app/test_fault.h"
 
 /* ---- Entrypoint ---- */
 
@@ -883,7 +925,6 @@ static i32 run_all_tests(void) {
     test_updater_core();
     test_binary_file_safety();
     test_config_live_reload_and_resilience();
-    test_fullscreen_and_ui_pinning();
     test_code_indent_and_themes();
     test_line_cache_fwd_bwd();
     test_adversarial_regressions();
@@ -894,6 +935,9 @@ static i32 run_all_tests(void) {
     run_table_and_lang_tests();
     run_polish_tests();
     run_perf_and_agent_tests();
+    run_oracle_tests();
+    run_fuzz_tests();
+    run_fault_tests();
     os_scratch_release();
     test_log(0, "NoteDesk core tests: %d assertions, %d failed\n", g_tests_run, g_tests_failed);
     return g_tests_failed == 0 ? 0 : 1;

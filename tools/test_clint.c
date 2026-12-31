@@ -487,7 +487,12 @@ static void test_fused_benchmark_50k(void) {
     for (usize i = 0; i < eng.file_count; ++i) total_toks += eng.files[i].ntoks;
     nob_print("BENCH: %u files, %u tokens (all rules fused) in %.2f ms\n",
               (u32)eng.file_count, (u32)total_toks, ms);
-    check(total_toks > 45000u && ms < 200.0, "50k-token fused scan < 200 ms");
+#if defined(__SANITIZE_ADDRESS__)
+    f64 ms_limit = 1000.0;
+#else
+    f64 ms_limit = 200.0;
+#endif
+    check(total_toks > 45000u && ms < ms_limit, "50k-token fused scan within budget");
 
     clint_engine_free(&eng);
     for (i32 f = 0; f < 20; ++f) os_mem_free(file_bufs[f]);

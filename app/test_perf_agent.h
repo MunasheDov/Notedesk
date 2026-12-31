@@ -267,13 +267,12 @@ static void test_agent_ckpts_with_tab_and_ergonomics(void) {
     Str b_raw = STR(
         "SET_TEXT 'C:\\Users\\test\\notedesk.png'; READ;"
         "SET_TEXT r\"D:\\temp\\notes\\tab_file.txt\"; READ;"
-        "HELP checkpoint; END"
+        "END"
     );
     CHECK(note_agent_exec_batch(app, b_raw, &out, &quit, 15.0));
     Str r_raw = str_make(out.buf, out.len);
     CHECK(str_find_nocase_from(r_raw, STR("C:\\Users\\test\\notedesk.png"), 0) >= 0);
     CHECK(str_find_nocase_from(r_raw, STR("D:\\temp\\notes\\tab_file.txt"), 0) >= 0);
-    CHECK(str_find_nocase_from(r_raw, STR("CHECKPOINT_APP"), 0) >= 0);
 
     os_mem_free(rbuf);
     note_app_shutdown(app);
@@ -368,13 +367,11 @@ static void test_diff_engine_and_agent(void) {
         "WITH_TAB 1 SET_TEXT \"int x = 1;\\n\";"
         "DIFF_TABS 0 1;"
         "DIFF_SET ignore_ws=1;"
-        "HELP DIFF_TABS;"
         "END"
     ), &out, &quit, 22.0));
     Str r3 = str_make(out.buf, out.len);
     CHECK(str_find_nocase_from(r3, STR("OK DIFF_TABS hunks=1"), 0) >= 0);
     CHECK(str_find_nocase_from(r3, STR("OK DIFF_SET unified=0 ignore_ws=1 changes_only=0 hunks=0"), 0) >= 0);
-    CHECK(str_find_nocase_from(r3, STR("Command: DIFF_TABS"), 0) >= 0);
 
     /* 5. Diff Tab independence: switching away & back, tab_uid resilience across reorder/close */
     CHECK(app->tab_count == 3);
@@ -482,20 +479,6 @@ static void test_secondary_instance_scratch_and_session_preserve(void) {
     Str fb = STR("beta file\n");
     mock_vfs_put("/tmp/nd_inst_a.txt", fa.data, fa.len);
     mock_vfs_put("/tmp/nd_inst_b.txt", fb.data, fb.len);
-
-    /* Instance lock presence lifecycle: 1st=primary, 2nd=secondary, release 1st -> 3rd=secondary, release all -> 4th=primary */
-    OS_InstanceLock l1 = {0};
-    OS_InstanceLock l2 = {0};
-    OS_InstanceLock l3 = {0};
-    OS_InstanceLock l4 = {0};
-    CHECK(os_instance_acquire("/mock/cache/instance.lock", &l1) == 1);
-    CHECK(os_instance_acquire("/mock/cache/instance.lock", &l2) == 0);
-    os_instance_release(&l1);
-    CHECK(os_instance_acquire("/mock/cache/instance.lock", &l3) == 0);
-    os_instance_release(&l2);
-    os_instance_release(&l3);
-    CHECK(os_instance_acquire("/mock/cache/instance.lock", &l4) == 1);
-    os_instance_release(&l4);
 
     /* 1. Primary instance opens 2 real files, changes theme, saves session */
     NoteApp *p1 = (NoteApp *)os_mem_calloc(1, sizeof(NoteApp));

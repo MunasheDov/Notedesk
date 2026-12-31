@@ -180,6 +180,7 @@ b32 doc_save_file(NoteDoc *d, const char *path, char *err, isize err_cap) {
     b32 saved_sel = d->has_sel;
     i32 saved_pref = d->preferred_x;
     u64 saved_gen = d->edit_gen;
+    i64 saved_total = d->total_bytes;
 
     OS_FileMap old_map = d->orig_map;
     d->orig_map = new_map;
@@ -200,7 +201,12 @@ b32 doc_save_file(NoteDoc *d, const char *path, char *err, isize err_cap) {
     d->preferred_x = saved_pref;
     d->edit_gen = saved_gen;
     cstr_copy_cstr(d->orig_path, PATH_CAP, path);
-    if (eol_changed && d->undo) note_undo_clear(d->undo);
+    if (eol_changed) {
+        if (d->undo) note_undo_clear(d->undo);
+        if (d->on_edit && !d->suppress_edit_cb) {
+            d->on_edit(d->on_edit_ctx, d, 0, saved_total, d->total_bytes);
+        }
+    }
     doc_mark_clean(d);
     scratch_end(scratch);
     return 1;

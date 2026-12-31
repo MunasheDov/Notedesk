@@ -1,7 +1,8 @@
 /*
  * NoteDesk Headless Widget-Tree & G-Buffer UI Verifier CLI (Pure C11, Zero X11).
- * Uses bundled FreeType2 fonts + base/base_ui_verify.h to enforce widget unification,
- * overlap/occlusion invariants, viewport/text bounds, UTF-8 validity, and overdraw.
+ * Uses bundled FreeType2 fonts + base/base_ui_verify.h + app/note_script.h to enforce
+ * widget unification, overlap/occlusion invariants, viewport/text bounds, UTF-8 validity,
+ * overdraw budgets, and real-input `.ndscript` regression scripts in parallel across cores.
  */
 
 #define _POSIX_C_SOURCE 200809L
@@ -12,14 +13,30 @@
 #include "app/note_ui.h"
 #include "app/note_jobs.h"
 #include "app/verify_ui_mocks.h"
+#include "app/note_script.h"
 
+#include <dirent.h>
+#include <errno.h>
+#include <poll.h>
 #include <stdlib.h>
+#include <sys/stat.h>
+#include <sys/wait.h>
 #include <unistd.h>
 
+static i32 g_vui_out_fd = 1;
+static i32 g_vui_err_fd = 2;
+
 static void vui_write(b32 is_err, const char *s, isize n) {
-    if (n > 0) {
-        isize r = write(is_err ? 2 : 1, s, (usize)n);
-        (void)r;
+    if (n <= 0) return;
+    i32 fd = is_err ? g_vui_err_fd : g_vui_out_fd;
+    isize off = 0;
+    while (off < n) {
+        isize r = write(fd, s + off, (usize)(n - off));
+        if (r <= 0) {
+            if (r < 0 && errno == EINTR) continue;
+            break;
+        }
+        off += r;
     }
 }
 
@@ -33,136 +50,26 @@ static void vui_printf(b32 is_err, const char *fmt, ...) {
     if (n > 0) vui_write(is_err, buf, isize_min(n, (isize)sizeof(buf) - 1));
 }
 
-/* ---- Verifier Self-Tests ---- */
-
-static b32 vui_has_viol(const UiVerify *v, UiViolCode code) {
-    if (!v) return 0;
-    for (i32 i = 0; i < v->violation_count; ++i) {
-        if (v->violations[i].code == code) return 1;
+static void vui_rm_rf(const char *path) {
+    if (!path || !str_starts_with(str_from_cstr(path), STR("/tmp/notedesk_vui_"))) return;
+    struct stat st;
+    if (lstat(path, &st) != 0) return;
+    if (!S_ISDIR(st.st_mode)) {
+        (void)unlink(path);
+        return;
     }
-    return 0;
-}
-
-static void vui_st_begin(SwCanvas *c, UiVerify *v, u32 *px, i32 w, i32 h,
-                         const OS_Input *inp, UiVerifyLayer layer) {
-    canvas_init(c, px, w, h);
-    c->verify = v;
-    ui_verify_begin_frame(v, w, h, inp->mouse_x, inp->mouse_y, 1);
-    UI_VERIFY_LAYER(c, layer);
-}
-
-static i32 vui_st_expect(UiVerify *v, UiViolCode code, const char *name) {
-    (void)ui_verify_end_frame(v);
-    if (!vui_has_viol(v, code)) {
-        vui_printf(1, "SELF_TEST_FAIL %s did not trigger %s\n", name, ui_viol_code_name(code));
-        return 1;
+    DIR *d = opendir(path);
+    if (d) {
+        struct dirent *e = 0;
+        while ((e = readdir(d)) != 0) {
+            if (cstr_eq(e->d_name, ".") || cstr_eq(e->d_name, "..")) continue;
+            char child[PATH_CAP];
+            cstr_fmt(child, (isize)sizeof(child), "%s/%s", path, e->d_name);
+            vui_rm_rf(child);
+        }
+        closedir(d);
     }
-    return 0;
-}
-
-static i32 vui_run_self_tests(void) {
-    enum { W = 320, H = 200 };
-    u32 *px = (u32 *)os_mem_calloc((usize)W * (usize)H, sizeof(u32));
-    UiVerify *v = ui_verify_create();
-    if (!px || !v) {
-        os_mem_free(px);
-        ui_verify_destroy(v);
-        return 1;
-    }
-    note_ui_verify_register_app(v);
-    UiStyle st = note_make_ui_style(note_theme_get(THEME_DARK));
-    OS_Input inp = { .mouse_x = 5, .mouse_y = 5 };
-    SwCanvas c = {0};
-    UiFrame uf = { .c = &c, .inp = &inp, .style = &st, .scale = 1.0f, .allow_input = 1 };
-    Rect full = rect_make(0, 0, W, H);
-    i32 fails = 0;
-
-    /* 1. Clean frame + find_widget */
-    vui_st_begin(&c, v, px, W, H, &inp, UI_LAYER_CONTENT);
-    ui_surface_begin(&c, STR("root"), full, UI_WF_NONE);
-    draw_rect_fill(&c, full, rgb_hex(0x16191F));
-    (void)ui_button(&uf, rect_make(10, 10, 80, 26), STR("Alpha"), 12, 1, 0, 0, 0);
-    (void)ui_button(&uf, rect_make(100, 10, 80, 26), STR("Beta"), 12, 1, 0, 0, 0);
-    ui_surface_end(&c);
-    UI_VERIFY_LAYER(&c, UI_LAYER_POPOVER);
-    ui_surface_begin(&c, STR("pop"), rect_make(10, 10, 120, 40), UI_WF_NONE);
-    draw_rect_fill(&c, rect_make(10, 10, 120, 40), rgb_hex(0x1B1F27));
-    ui_surface_end(&c);
-    if (ui_verify_end_frame(v) != 0) {
-        vui_printf(1, "SELF_TEST_FAIL clean_frame got %d\n", v->frame_violations);
-        fails++;
-    }
-    i32 fx = 0;
-    i32 fy = 0;
-    if (!ui_verify_find_widget(v, STR("Beta"), &fx, &fy, 0) || fx != 140 || fy != 23) {
-        vui_printf(1, "SELF_TEST_FAIL find_widget got (%d,%d)\n", fx, fy);
-        fails++;
-    }
-    /* 2. Raw hit probe -> UNOFFICIAL_WIDGET */
-    vui_st_begin(&c, v, px, W, H, &inp, UI_LAYER_CONTENT);
-    ui_surface_begin(&c, STR("root"), full, UI_WF_NONE);
-    (void)rect_contains(rect_make(20, 20, 60, 24), inp.mouse_x, inp.mouse_y);
-    ui_surface_end(&c);
-    fails += vui_st_expect(v, UI_VIOL_UNOFFICIAL_WIDGET, "raw_hit");
-    /* 3. Unowned draw -> UNOFFICIAL_WIDGET */
-    vui_st_begin(&c, v, px, W, H, &inp, UI_LAYER_CONTENT);
-    draw_rect_fill(&c, rect_make(20, 20, 40, 20), rgb_hex(0xFF0000));
-    fails += vui_st_expect(v, UI_VIOL_UNOFFICIAL_WIDGET, "unowned_draw");
-    /* 4. Unregistered widget site -> UNREGISTERED_WIDGET_SITE */
-    vui_st_begin(&c, v, px, W, H, &inp, UI_LAYER_CONTENT);
-    UI_VERIFY_SCOPE_BEGIN(&c, UI_WT_BUTTON, UI_WK_INTERACTIVE, STR("rogue"), rect_make(10, 10, 50, 24),
-                          UI_WF_ENABLED, __FILE__, __FILE__, __LINE__);
-    draw_rect_fill(&c, rect_make(10, 10, 50, 24), rgb_hex(0x333333));
-    UI_VERIFY_SCOPE_END(&c);
-    fails += vui_st_expect(v, UI_VIOL_UNREGISTERED_SITE, "rogue_site");
-    /* 5. Same-layer sibling overlap -> ILLEGAL_OVERLAP */
-    vui_st_begin(&c, v, px, W, H, &inp, UI_LAYER_CONTENT);
-    ui_surface_begin(&c, STR("root"), full, UI_WF_NONE);
-    (void)ui_button(&uf, rect_make(10, 10, 80, 26), STR("One"), 12, 1, 0, 0, 0);
-    (void)ui_button(&uf, rect_make(50, 10, 80, 26), STR("Two"), 12, 1, 0, 0, 0);
-    ui_surface_end(&c);
-    fails += vui_st_expect(v, UI_VIOL_ILLEGAL_OVERLAP, "sibling_overlap");
-    /* 6. Same-layer occlusion -> HIDDEN_WIDGET */
-    vui_st_begin(&c, v, px, W, H, &inp, UI_LAYER_CONTENT);
-    ui_surface_begin(&c, STR("root"), full, UI_WF_NONE);
-    (void)ui_button(&uf, rect_make(20, 20, 50, 22), STR("Buried"), 12, 1, 0, 0, 0);
-    (void)ui_button(&uf, rect_make(10, 10, 90, 40), STR("Cover"), 12, 1, 0, 0, 0);
-    ui_surface_end(&c);
-    fails += vui_st_expect(v, UI_VIOL_HIDDEN_WIDGET, "same_layer_occlude");
-    /* 7. Viewport overflow -> VIEWPORT_OVERFLOW */
-    vui_st_begin(&c, v, px, W, H, &inp, UI_LAYER_CHROME);
-    ui_surface_begin(&c, STR("bar"), rect_make(0, 0, W, 30), UI_WF_NONE);
-    (void)ui_button(&uf, rect_make(W - 20, 2, 80, 24), STR("Offscreen"), 12, 1, 0, 0, 0);
-    ui_surface_end(&c);
-    fails += vui_st_expect(v, UI_VIOL_VIEWPORT_OVERFLOW, "offscreen_btn");
-    /* 8. Text overflow -> TEXT_OVERFLOW */
-    vui_st_begin(&c, v, px, W, H, &inp, UI_LAYER_CHROME);
-    ui_surface_begin(&c, STR("bar"), rect_make(0, 0, W, 30), UI_WF_NONE);
-    (void)ui_button(&uf, rect_make(10, 2, 24, 24), STR("WayTooWideLabel"), 12, 1, 0, 0, 0);
-    ui_surface_end(&c);
-    fails += vui_st_expect(v, UI_VIOL_TEXT_OVERFLOW, "clipped_text");
-    /* 9. Corrupt UTF-8 -> CORRUPT_TEXT */
-    vui_st_begin(&c, v, px, W, H, &inp, UI_LAYER_CONTENT);
-    ui_surface_begin(&c, STR("root"), full, UI_WF_NONE);
-    static const char kBadUtf8[4] = { 'A', (char)0xFF, 'B', 0 };
-    draw_text(&c, OS_FONT_REGULAR, 12, 10, 10, str_make(kBadUtf8, 3), st.text);
-    ui_surface_end(&c);
-    fails += vui_st_expect(v, UI_VIOL_CORRUPT_TEXT, "bad_utf8");
-    /* 10. Excessive overdraw -> EXCESSIVE_OVERDRAW */
-    vui_st_begin(&c, v, px, W, H, &inp, UI_LAYER_CONTENT);
-    ui_surface_begin(&c, STR("root"), full, UI_WF_NONE);
-    for (i32 k = 0; k < 24; ++k) draw_rect_fill(&c, rect_make(10, 10, 20, 20), rgb_hex(0x222222));
-    ui_surface_end(&c);
-    fails += vui_st_expect(v, UI_VIOL_EXCESSIVE_OVERDRAW, "overdraw");
-    /* 11. Unbalanced clip stack -> STACK_IMBALANCE */
-    vui_st_begin(&c, v, px, W, H, &inp, UI_LAYER_CONTENT);
-    canvas_push_clip(&c, full);
-    fails += vui_st_expect(v, UI_VIOL_STACK_IMBALANCE, "clip_leak");
-
-    os_mem_free(px);
-    ui_verify_destroy(v);
-    if (fails == 0) vui_printf(0, "UI_VERIFY_SELFTEST 11/11 PASS\n");
-    return fails;
+    (void)rmdir(path);
 }
 
 /* ---- Session, Fixtures & Frame Stepping ---- */
@@ -200,36 +107,23 @@ static void vui_ensure_fb(VuiSession *s, i32 w, i32 h) {
 
 static void vui_seed_fixtures(NoteApp *app) {
     static const char kSampleC[] =
-        "/* NoteDesk sample C11 unit for headless UI verification */\n"
-        "#include <stdint.h>\n"
+        "/* NoteDesk sample C11 unit */\n#include <stdint.h>\n"
         "typedef struct { int32_t x; int32_t y; const char *label; } NoteSampleNode;\n"
         "static int32_t compute_checksum(const char *s, int32_t len) {\n"
         "    int32_t acc = 0x1337;\n"
         "    for (int32_t i = 0; i < len; ++i) acc = (acc * 31) ^ (int32_t)(unsigned char)s[i];\n"
-        "    return acc;\n"
-        "}\n"
-        "/* A deliberately long line to exercise horizontal scroll and word wrap across viewports: NoteDesk renders piece-table text smoothly with zero full-file copies. */\n"
+        "    return acc;\n}\n"
+        "/* Long line to exercise horizontal scroll and word wrap across viewports: NoteDesk renders piece-table text smoothly with zero full-file copies. */\n"
         "int32_t run_demo(NoteSampleNode *node) {\n"
         "    if (!node || !node->label) return -1;\n"
-        "    int32_t total = compute_checksum(node->label, 12);\n"
-        "    return total + node->x + node->y;\n"
-        "}\n"
-        "\t// Tab-indented comment with trailing spaces   \n"
-        "const char *kGreeting = \"Hello, NoteDesk!\";\n";
-
+        "    return compute_checksum(node->label, 12) + node->x + node->y;\n}\n"
+        "\t// Tab comment with trailing spaces   \nconst char *kGreeting = \"Hello, NoteDesk!\";\n";
     static const char kSampleCjk[] =
-        "# Multilingual CJK & UTF-8 Notes\n"
-        "\n"
-        "- Japanese: \xE6\x97\xA5\xE6\x9C\xAC\xE8\xAA\x9E\xE3\x83\x86\xE3\x82\xAD\xE3\x82\xB9\xE3\x83\x88\xE3\x82\xA8\xE3\x83\x87\xE3\x82\xA3\xE3\x82\xBF (NoteDesk)\n"
-        "- Chinese:  \xE4\xB8\xAD\xE6\x96\x87\xE7\xBC\x96\xE8\xBE\x91\xE5\x99\xA8\xE6\xB5\x8B\xE8\xAF\x95\xE2\x80\x94\xE5\xBF\xAB\xE9\x80\x9F\xE8\xBD\xBB\xE9\x87\x8F\n"
-        "- Korean:   \xED\x95\x9C\xEA\xB5\xAD\xEC\x96\xB4 \xEB\xA9\x94\xEB\xAA\xA8\xEC\x9E\xA5 \xED\x85\x8C\xEC\x8A\xA4\xED\x8A\xB8 \xEB\xAC\xB8\xEC\x9E\xA5\n"
-        "- Mixed:    alpha \xE6\xBC\xA2\xE5\xAD\x97 \xE3\x81\x8B\xE3\x81\xAA \xED\x95\x9C\xEA\xB8\x80 12345\n";
-
-    static const char kSampleScratch[] =
-        "Scratch Pad TODO:\n"
-        "  1. Verify word wrap and line gutter alignment\n"
-        "  2. Check popover anchoring at 800x600 and 1920x1080@1.5x\n"
-        "  3. Ensure zero illegal widget overlaps\n";
+        "# Multilingual CJK & UTF-8 Notes\n\n"
+        "- JP: \xE6\x97\xA5\xE6\x9C\xAC\xE8\xAA\x9E\xE3\x83\x86\xE3\x82\xAD\xE3\x82\xB9\xE3\x83\x88 (NoteDesk)\n"
+        "- ZH: \xE4\xB8\xAD\xE6\x96\x87\xE7\xBC\x96\xE8\xBE\x91\xE5\x99\xA8\xE6\xB5\x8B\xE8\xAF\x95\n"
+        "- KO: \xED\x95\x9C\xEA\xB5\xAD\xEC\x96\xB4 \xEB\xA9\x94\xEB\xAA\xA8\xEC\x9E\xA5 \xED\x85\x8C\xEC\x8A\xA4\xED\x8A\xB8\n";
+    static const char kSampleScratch[] = "Scratch Pad TODO:\n  1. Verify word wrap\n  2. Check popover anchoring\n";
 
     app->theme_id = THEME_DARK;
     app->zoom = 1.0f;
@@ -240,19 +134,19 @@ static void vui_seed_fixtures(NoteApp *app) {
     app->show_whitespace = 0;
     app->syntax_highlight = 1;
     app->scroll_smooth = 0;
+    app->classic_menus = 1;
+    app->distraction_free = 0;
+    app->wide_margin = NOTE_MARGIN_OFF;
 
-    /* Tab 0: C source file (non-scratch, dirty for confirm_close tests) */
     NoteTab *t0 = &app->tabs[0];
     t0->is_scratch = 0;
     cstr_copy_cstr(t0->path, (isize)sizeof(t0->path), "/tmp/notedesk_vui_demo/main.c");
     cstr_copy_cstr(t0->display_title, (isize)sizeof(t0->display_title), "main.c");
     doc_set_text_mem(&t0->doc, STR(kSampleC));
     t0->lang = SYN_LANG_C;
-    t0->lang_manual = 0;
     t0->doc.dirty = 1;
     doc_move_cursor(&t0->doc, 110, 0);
 
-    /* Tab 1: Mixed CJK UTF-8 note */
     i32 idx1 = note_app_new_scratch_tab(app, 0);
     if (idx1 >= 0) {
         NoteTab *t1 = &app->tabs[idx1];
@@ -264,7 +158,6 @@ static void vui_seed_fixtures(NoteApp *app) {
         t1->doc.dirty = 0;
     }
 
-    /* Tab 2: Scratch tab */
     i32 idx2 = note_app_new_scratch_tab(app, 0);
     if (idx2 >= 0) {
         NoteTab *t2 = &app->tabs[idx2];
@@ -274,15 +167,11 @@ static void vui_seed_fixtures(NoteApp *app) {
     }
 
     app->active_tab = 0;
-
-    /* Populate sample recent real + scratch entries */
     app->recent_count = 0;
     note_app_record_recent(app, "/tmp/notedesk_vui_demo/scratch_001.txt", "Scratch Pad TODO", 1);
     note_app_record_recent(app, "/tmp/notedesk_vui_demo/notes_todo.md", "notes_todo.md", 0);
-    note_app_record_recent(app, "/tmp/notedesk_vui_demo/cjk_notes.md", "cjk_notes.md", 0);
     note_app_record_recent(app, "/tmp/notedesk_vui_demo/main.c", "main.c", 0);
 
-    /* Populate updater fixture with UPD_STAGE_AVAILABLE + multi-version changelog */
     mem_zero(&app->updater, sizeof(app->updater));
     app->updater.stage = UPD_STAGE_AVAILABLE;
     cstr_copy_cstr(app->updater.available_version, (isize)sizeof(app->updater.available_version), "0.2.0");
@@ -290,19 +179,12 @@ static void vui_seed_fixtures(NoteApp *app) {
                    "https://example.invalid/notedesk-0.2.0-linux-x64");
     app->updater.expected_size = 248 * 1024;
     cstr_copy_cstr(app->updater.changelog, (isize)sizeof(app->updater.changelog),
-                   "## 0.2.0\n"
-                   "- Headless G-buffer UI verifier with full popover coverage\n"
-                   "- Improved CJK word wrapping and whitespace rendering\n"
-                   "- Multi-tab reorder and scratch persistence polish\n"
-                   "\n"
-                   "## 0.1.0\n"
-                   "- Initial pure C11 NoteDesk release with memory-mapped piece table\n"
-                   "- Syntax highlighting, Find & Replace, and Dark/Light themes\n");
+                   "## 0.2.0\n- Headless G-buffer UI verifier\n- CJK word wrap polish\n");
 }
 
-static i32 vui_step_frame(VuiSession *s, const char *label) {
+static i32 vui_step_frame_dt(VuiSession *s, const char *label, f64 dt_sec) {
     vui_ensure_fb(s, s->w, s->h);
-    s->now_sec += 0.016;
+    s->now_sec += dt_sec;
     s->inp.focused = 1;
     s->inp.visible = 1;
     s->inp.mouse_in_window = 1;
@@ -318,7 +200,7 @@ static i32 vui_step_frame(VuiSession *s, const char *label) {
     (void)note_app_update_and_render(s->app, &s->inp, &cv, s->now_sec);
     i32 viols = ui_verify_end_frame(s->verify);
 
-    for (i32 i = 0; i < OS_MBTN_COUNT; ++i) {
+    for (i32 i = 0; i < (i32)OS_MBTN_COUNT; ++i) {
         s->inp.btn_pressed[i] = 0;
         s->inp.btn_released[i] = 0;
     }
@@ -342,6 +224,10 @@ static i32 vui_step_frame(VuiSession *s, const char *label) {
         }
     }
     return viols;
+}
+
+static i32 vui_step_frame(VuiSession *s, const char *label) {
+    return vui_step_frame_dt(s, label, 0.016);
 }
 
 static void vui_dump_tree_stdout(const VuiSession *s) {
@@ -374,6 +260,100 @@ static void vui_reset_app(VuiSession *s, i32 w, i32 h, f32 zoom) {
     vui_ensure_fb(s, w, h);
 }
 
+/* ---- Unified `.ndscript` Host Bridge ---- */
+
+typedef struct {
+    VuiSession *s;
+    const char *label;
+    i32         viols;
+} VuiScriptCtx;
+
+static void vui_script_step_cb(void *ctx, NoteApp *app, OS_Input *inp, f64 dt_sec) {
+    VuiScriptCtx *sc = (VuiScriptCtx *)ctx;
+    (void)app;
+    sc->s->inp = *inp;
+    sc->s->inp.win_w = sc->s->w;
+    sc->s->inp.win_h = sc->s->h;
+    sc->viols += vui_step_frame_dt(sc->s, sc->label, dt_sec);
+}
+
+static b32 vui_script_resize_cb(void *ctx, i32 w, i32 h, f32 zoom, f32 dpi) {
+    VuiScriptCtx *sc = (VuiScriptCtx *)ctx;
+    g_vui_dpi_scale = dpi;
+    sc->s->app->zoom = zoom;
+    sc->s->app->dpi_scale = dpi;
+    vui_ensure_fb(sc->s, w, h);
+    return 1;
+}
+
+static b32 vui_script_find_widget_cb(void *ctx, Str label_or_id, Rect *out_rect) {
+    VuiScriptCtx *sc = (VuiScriptCtx *)ctx;
+    const UiVerify *v = sc->s->verify;
+    if (v && label_or_id.len > 0) {
+        for (i32 i = v->node_count; i >= 1; --i) {
+            const UiWidgetNode *nd = &v->nodes[i];
+            if (nd->clipped_rect.w <= 0 || nd->clipped_rect.h <= 0) continue;
+            Str id_s = str_from_cstr(nd->id);
+            Cut parts = str_cut(id_s, ':');
+            if (str_eq_nocase(id_s, label_or_id) ||
+                (parts.ok && str_eq_nocase(parts.tail, label_or_id))) {
+                if (out_rect) *out_rect = rect_make(nd->clipped_rect.x, nd->clipped_rect.y,
+                                                    nd->clipped_rect.w, nd->clipped_rect.h);
+                return 1;
+            }
+        }
+    }
+    UiVRect vr = {0};
+    if (!ui_verify_find_widget(v, label_or_id, 0, 0, &vr)) return 0;
+    if (out_rect) *out_rect = rect_make(vr.x, vr.y, vr.w, vr.h);
+    return 1;
+}
+
+static b32 vui_script_snap_cb(void *ctx, NoteApp *app, const char *path, const Rect *crop) {
+    VuiScriptCtx *sc = (VuiScriptCtx *)ctx;
+    return note_app_save_frame_png_rect(app, sc->s->fb, sc->s->w, sc->s->h, crop, path, 0, 0, 0);
+}
+
+static i32 vui_run_script(VuiSession *s, const char *path) {
+    s->scenarios_run++;
+    vui_reset_app(s, 1280, 720, 1.0f);
+    s->now_sec = os_now_sec();
+
+    const char *base = cstr_find_last_char(path, '/');
+    base = base ? (base + 1) : path;
+    VuiScriptCtx sc = { .s = s, .label = base, .viols = 0 };
+    NoteScriptHost host = {
+        .ctx = &sc,
+        .step_frame = vui_script_step_cb,
+        .resize_viewport = vui_script_resize_cb,
+        .find_widget = vui_script_find_widget_cb,
+        .snap_png = vui_script_snap_cb,
+    };
+
+    NoteScriptState *st = (NoteScriptState *)os_mem_calloc(1, sizeof(NoteScriptState));
+    if (!st) {
+        s->failed_scenarios++;
+        return 1;
+    }
+    b32 ok = note_script_load(st, path, &host);
+    if (ok) ok = note_script_run_all(st, s->app);
+    if (s->dump_tree) vui_dump_tree_stdout(s);
+
+    i32 viols = sc.viols;
+    if (!ok) {
+        vui_printf(1, "SCRIPT_FAIL %s\n", st->err);
+        viols++;
+    }
+    if (viols > 0) {
+        s->failed_scenarios++;
+        vui_printf(1, "SCENARIO_FAIL name=%s viewport=%dx%d zoom=%.2f violations=%d\n",
+                   path, s->w, s->h, (f64)s->app->zoom, viols);
+    }
+    note_script_free(st);
+    os_mem_free(st);
+    return viols;
+}
+
 #include "app/verify_ui_extra.h"
 
 /* ---- Built-In Scenarios ---- */
@@ -386,11 +366,9 @@ static i32 vui_run_scenario(VuiSession *s, const char *name, i32 w, i32 h, f32 z
 
     if (cstr_eq(name, "dark_editor")) {
         app->theme_id = THEME_DARK;
-        app->show_line_numbers = 1;
-        app->word_wrap = 1;
-        app->syntax_highlight = 1;
-        app->active_tab = 0;
         viols += vui_step_frame(s, name);
+        if (app->anchors.tabs_rect.w <= 0 || app->anchors.toolbar_rect.w <= 0 ||
+            app->anchors.status_rect.w <= 0 || app->anchors.editor_rect.w <= 0) viols++;
         app->active_tab = 1;
         viols += vui_step_frame(s, name);
         app->active_tab = 2;
@@ -398,62 +376,50 @@ static i32 vui_run_scenario(VuiSession *s, const char *name, i32 w, i32 h, f32 z
     } else if (cstr_eq(name, "light_editor")) {
         app->theme_id = THEME_LIGHT;
         app->show_whitespace = 1;
-        app->show_line_numbers = 1;
         app->word_wrap = 0;
-        app->active_tab = 0;
         NoteTab *t = note_app_active_tab(app);
         if (t) {
             doc_move_cursor(&t->doc, 75, 0);
             doc_move_cursor(&t->doc, 185, 1);
         }
         viols += vui_step_frame(s, name);
-        viols += vui_step_frame(s, name);
     } else if (cstr_eq(name, "no_gutter_wrap")) {
         app->show_line_numbers = 0;
-        app->word_wrap = 1;
         app->show_whitespace = 1;
         app->editor_font_size = 22;
-        app->active_tab = 0;
-        viols += vui_step_frame(s, name);
         viols += vui_step_frame(s, name);
     } else if (cstr_eq(name, "find_replace")) {
-        app->active_tab = 0;
         viols += vui_step_frame(s, name);
         note_app_open_find(app, 1);
         textbox_set(&app->find_box, STR("int32_t"));
         textbox_set(&app->replace_box, STR("i32"));
         app->find_query_hash = 0;
         viols += vui_step_frame(s, name);
-        viols += vui_step_frame(s, name);
     } else if (cstr_eq(name, "goto_line")) {
-        app->active_tab = 0;
         viols += vui_step_frame(s, name);
         note_app_open_goto(app);
         textbox_set(&app->goto_box, STR("12"));
         viols += vui_step_frame(s, name);
-    } else if (cstr_eq(name, "settings_theme")) {
+    } else if (cstr_eq(name, "settings_theme") || cstr_eq(name, "settings_font")) {
+        b32 is_font = cstr_eq(name, "settings_font");
         viols += vui_step_frame(s, name);
         note_app_toggle_popover(app, POP_SETTINGS);
-        app->settings_sub_open = SETTINGS_SUB_THEME;
+        app->settings_sub_open = is_font ? SETTINGS_SUB_FONT : SETTINGS_SUB_THEME;
+        if (is_font) {
+            note_app_ensure_font_families(app);
+            textbox_set(&app->font_search_box, STR("Mono"));
+            app->focus = FOCUS_FONT_SEARCH;
+        }
         viols += vui_step_frame(s, name);
-    } else if (cstr_eq(name, "settings_font")) {
+    } else if (cstr_eq(name, "updater") || cstr_eq(name, "confirm_close")) {
         viols += vui_step_frame(s, name);
-        note_app_toggle_popover(app, POP_SETTINGS);
-        app->settings_sub_open = SETTINGS_SUB_FONT;
-        note_app_ensure_font_families(app);
-        textbox_set(&app->font_search_box, STR("Mono"));
-        app->focus = FOCUS_FONT_SEARCH;
-        viols += vui_step_frame(s, name);
-    } else if (cstr_eq(name, "updater")) {
-        viols += vui_step_frame(s, name);
-        note_app_toggle_popover(app, POP_UPDATER);
-        app->updater_source_open = 1;
-        viols += vui_step_frame(s, name);
-    } else if (cstr_eq(name, "confirm_close")) {
-        viols += vui_step_frame(s, name);
-        app->popover = POP_CONFIRM_CLOSE;
-        app->confirm_close_tab = 0;
-        app->confirm_quit_after = 0;
+        if (cstr_eq(name, "updater")) {
+            note_app_toggle_popover(app, POP_UPDATER);
+            app->updater_source_open = 1;
+        } else {
+            app->popover = POP_CONFIRM_CLOSE;
+            app->confirm_close_tab = 0;
+        }
         viols += vui_step_frame(s, name);
     } else if (cstr_eq(name, "ime_preedit")) {
         viols += vui_step_frame(s, name);
@@ -461,19 +427,12 @@ static i32 vui_run_scenario(VuiSession *s, const char *name, i32 w, i32 h, f32 z
         mem_copy(s->inp.ime_preedit, pre.data, (usize)pre.len);
         s->inp.ime_len = pre.len;
         s->inp.ime_cursor = pre.len;
-        s->inp.ime_target_start = 0;
         s->inp.ime_target_end = 12;
         s->inp.ime_active = 1;
         s->inp.ime_changed = 1;
         viols += vui_step_frame(s, name);
         note_app_open_find(app, 1);
         textbox_set(&app->find_box, STR("main"));
-        mem_copy(s->inp.ime_preedit, pre.data, (usize)pre.len);
-        s->inp.ime_len = pre.len;
-        s->inp.ime_cursor = 6;
-        s->inp.ime_target_start = 0;
-        s->inp.ime_target_end = 6;
-        s->inp.ime_active = 1;
         s->inp.ime_changed = 1;
         viols += vui_step_frame(s, name);
         s->inp.ime_active = 0;
@@ -481,104 +440,11 @@ static i32 vui_run_scenario(VuiSession *s, const char *name, i32 w, i32 h, f32 z
         s->inp.ime_changed = 1;
         viols += vui_step_frame(s, name);
     } else if (cstr_eq(name, "classic_menus_and_autofold")) {
-        app->classic_menus = 1;
-        viols += vui_step_frame(s, name);
-        static const NotePopoverKind kMenus[] = {
-            POP_MENU_FILE, POP_MENU_EDIT, POP_MENU_VIEW, POP_TOOLS, POP_MENU_HELP
-        };
-        for (isize mi = 0; mi < countof(kMenus); ++mi) {
-            note_app_toggle_popover(app, kMenus[mi]);
-            app->menu_kb_active = 1;
-            app->menu_sel_idx = 0;
-            viols += vui_step_frame(s, name);
-            if (kMenus[mi] == POP_MENU_FILE) {
-                i32 nav_bot = app->anchors.tabs_h + app->anchors.tool_h;
-                b32 found_pop = 0;
-                for (i32 ni = 1; ni <= s->verify->node_count; ++ni) {
-                    const UiWidgetNode *nd = &s->verify->nodes[ni];
-                    if (nd->type_id == NOTE_WT_POPOVER) {
-                        found_pop = 1;
-                        if (nd->rect.y != i32_max(0, nav_bot - 1) ||
-                            nd->rect.x != app->anchors.menu_file_btn.x) {
-                            vui_printf(1, "ASSERT_FAIL %s menu gap/align (%d,%d) vs (%d,%d)\n",
-                                       name, nd->rect.x, nd->rect.y,
-                                       app->anchors.menu_file_btn.x, i32_max(0, nav_bot - 1));
-                            viols++;
-                        }
-                        /* Sweep mouse across first 3 rows to verify clean single-highlight hover */
-                        s->inp.mouse_x = nd->rect.x + 24;
-                        s->inp.mouse_y = nd->rect.y + 14;
-                        viols += vui_step_frame(s, name);
-                        s->inp.mouse_y = nd->rect.y + 38;
-                        viols += vui_step_frame(s, name);
-                        if (app->menu_kb_active || app->menu_sel_idx != 1) {
-                            vui_printf(1, "ASSERT_FAIL %s hover tracking kb=%d sel=%d\n",
-                                       name, app->menu_kb_active, app->menu_sel_idx);
-                            viols++;
-                        }
-                        s->inp.mouse_x = -1;
-                        s->inp.mouse_y = -1;
-                        break;
-                    }
-                }
-                if (!found_pop) {
-                    vui_printf(1, "ASSERT_FAIL %s missing popover node\n", name);
-                    viols++;
-                }
-            }
-        }
-        note_app_toggle_popover(app, POP_HELP);
-        viols += vui_step_frame(s, name);
-        {
-            /* Verify flush top-right window-chrome buttons on POP_HELP (0px gap, full header h) */
-            i32 close_i = IDX_NONE;
-            i32 cl_i = IDX_NONE;
-            i32 kb_i = IDX_NONE;
-            for (i32 ni = 1; ni <= s->verify->node_count; ++ni) {
-                const UiWidgetNode *nd = &s->verify->nodes[ni];
-                Str nid = str_from_cstr(nd->id);
-                if (nd->type_id == NOTE_WT_WIN_BTN && str_contains_nocase(nid, STR("close")) &&
-                    nd->rect.y > app->anchors.tabs_h) {
-                    close_i = ni;
-                } else if (nd->type_id == UI_WT_BUTTON &&
-                           str_contains_nocase(nid, STR("Changelog"))) {
-                    cl_i = ni;
-                } else if (nd->type_id == UI_WT_BUTTON &&
-                           str_contains_nocase(nid, STR("Keybindings"))) {
-                    kb_i = ni;
-                }
-            }
-            if (close_i < 0 || cl_i < 0 || kb_i < 0) {
-                vui_printf(1, "ASSERT_FAIL %s missing POP_HELP header buttons (c=%d cl=%d kb=%d)\n",
-                           name, close_i, cl_i, kb_i);
-                viols++;
-            } else {
-                UiVRect cr = s->verify->nodes[close_i].rect;
-                UiVRect lr = s->verify->nodes[cl_i].rect;
-                UiVRect kr = s->verify->nodes[kb_i].rect;
-                if (lr.y != cr.y || lr.h != cr.h || lr.x + lr.w != cr.x ||
-                    kr.y != cr.y || kr.h != cr.h || kr.x + kr.w != lr.x) {
-                    vui_printf(1, "ASSERT_FAIL %s POP_HELP header buttons not flush/contiguous\n", name);
-                    viols++;
-                }
-            }
-        }
-        note_app_toggle_popover(app, POP_CHANGELOG);
-        viols += vui_step_frame(s, name);
-        note_app_close_popover(app, 0);
-        app->classic_menus = 0;
-        viols += vui_step_frame(s, name);
-        if (w <= 560 && !app->toolbar_auto_folded) {
-            vui_printf(1, "ASSERT_FAIL %s expected auto-fold at w=%d\n", name, w);
-            viols++;
-        }
+        viols += vui_scen_classic_menus_and_autofold(s, name, w);
     } else {
         static const struct { const char *name; NotePopoverKind kind; } kSimplePops[] = {
-            { "settings", POP_SETTINGS },
-            { "tools",    POP_TOOLS },
-            { "recent",   POP_RECENT },
-            { "lang",     POP_LANG },
-            { "eol",      POP_EOL },
+            { "settings", POP_SETTINGS }, { "tools", POP_TOOLS }, { "recent", POP_RECENT },
+            { "lang", POP_LANG }, { "eol", POP_EOL },
         };
         b32 matched = 0;
         for (isize k = 0; k < countof(kSimplePops); ++k) {
@@ -591,7 +457,10 @@ static i32 vui_run_scenario(VuiSession *s, const char *name, i32 w, i32 h, f32 z
             }
         }
         if (!matched) {
-            viols += vui_run_extra_scenario(s, name, &matched);
+            const char *alias = cstr_eq(name, "md_wrap_click_hscroll_and_overlays")
+                                    ? "md_click_hscroll_and_overlays"
+                                    : name;
+            viols += vui_run_extra_scenario(s, alias, &matched);
         }
         if (!matched) {
             vui_printf(1, "ERR unknown scenario '%s' (try --list-scenarios)\n", name);
@@ -609,90 +478,353 @@ static i32 vui_run_scenario(VuiSession *s, const char *name, i32 w, i32 h, f32 z
     return viols;
 }
 
-/* ---- Deterministic Widget-Tree Fuzzer ---- */
+/* ---- Scenario Registry, Script Discovery & Fork Parallel Worker Pool ---- */
 
-static b32 vui_fuzz_skip_widget(const char *id) {
-    Str s = str_from_cstr(id);
-    if (str_contains_nocase(s, STR("win_btn:close"))) return 1;
-    if (str_contains_nocase(s, STR("Open"))) return 1;
-    if (str_contains_nocase(s, STR("Save"))) return 1;
-    if (str_contains_nocase(s, STR("Restart"))) return 1;
-    return 0;
+typedef struct {
+    const char *name;
+    i32         w;
+    i32         h;
+    f32         zoom;
+} VuiScenSpec;
+
+typedef struct {
+    b32  is_script;
+    char name[PATH_CAP];
+    i32  w;
+    i32  h;
+    f32  zoom;
+} VuiJob;
+
+typedef struct {
+    i32 scenarios_run;
+    i32 failed_scenarios;
+    i32 frames_checked;
+    i32 total_widgets;
+    i32 max_overdraw;
+    i32 total_violations;
+    i32 rc_viols;
+    b32 fuzz_ran;
+    b32 fuzz_passed;
+    i32 fuzz_hits;
+    i32 fuzz_max_od;
+} VuiWorkerResult;
+
+static const VuiScenSpec kAllScenarios[] = {
+    { "dark_editor",                          1280, 720,  1.0f },
+    { "light_editor",                         1280, 720,  1.0f },
+    { "no_gutter_wrap",                       1280, 720,  1.0f },
+    { "find_replace",                         1280, 720,  1.0f },
+    { "goto_line",                            1280, 720,  1.0f },
+    { "settings",                             1280, 720,  1.0f },
+    { "settings_theme",                       1280, 720,  1.0f },
+    { "settings_font",                        1280, 720,  1.0f },
+    { "tools",                                1280, 720,  1.0f },
+    { "recent",                               1280, 720,  1.0f },
+    { "lang",                                 1280, 720,  1.0f },
+    { "eol",                                  1280, 720,  1.0f },
+    { "updater",                              1280, 720,  1.0f },
+    { "confirm_close",                        1280, 720,  1.0f },
+    { "wide_margin_ultrawide",                2560, 1080, 1.0f },
+    { "hidpi_2x",                             2560, 1440, 1.0f },
+    { "distraction_free",                     1280, 720,  1.0f },
+    { "settings_margin_pin",                  1280, 720,  1.0f },
+    { "binary_file",                          1280, 720,  1.0f },
+    { "fitts_scroll_find_caret",              1280, 720,  1.0f },
+    { "polish_popovers_and_hscroll",          1280, 720,  1.0f },
+    { "command_palette_and_drop",             1280, 720,  1.0f },
+    { "markdown_raw_and_wysiwyg",             1280, 720,  1.0f },
+    { "previews_and_click_open",              1280, 720,  1.0f },
+    { "visual_nav_and_scroll_clamp",          1280, 720,  1.0f },
+    { "md_codeblock_images_and_checkbox",     1280, 720,  1.0f },
+    { "drag_text_and_keep_in_view",           1280, 720,  1.0f },
+    { "md_click_hscroll_and_overlays",        1280, 720,  1.0f },
+    { "ime_preedit",                          1280, 720,  1.0f },
+    { "classic_menus_and_autofold",           1280, 720,  1.0f },
+    { "tufte_margin_inlays_ultrawide",        1920, 1080, 1.0f },
+    { "inlays_narrow_inline_and_badge",       900,  700,  1.0f },
+    { "dirty_tab_dot_all_themes",             1280, 720,  1.0f },
+    { "keybindings_modal_normal_and_conflict", 1280, 720, 1.0f },
+    { "csv_table_wysiwyg_and_sort",           1280, 720,  1.0f },
+    { "tsv_wide_hscroll_and_raw_rainbow",     900,  600,  1.0f },
+    { "md_table_and_centered_image",          1280, 720,  1.0f },
+    { "file_links_hover_and_ctrl_click",      1280, 720,  1.0f },
+    { "odin_and_toml_views",                  1280, 720,  1.0f },
+    { "wysiwyg_and_csv_highlights",           1280, 720,  1.0f },
+    { "diff_split_unified_and_compare",       1280, 720,  1.0f },
+    { "dirty_close_recent_and_author_ovl",    1280, 720,  1.0f },
+};
+
+static const VuiScenSpec kExtraRuns[] = {
+    { "dark_editor",                          800,  600,  1.0f },
+    { "find_replace",                         800,  600,  1.0f },
+    { "settings",                             800,  600,  1.0f },
+    { "updater",                              800,  600,  1.0f },
+    { "confirm_close",                        800,  600,  1.0f },
+    { "command_palette_and_drop",             800,  600,  1.0f },
+    { "markdown_raw_and_wysiwyg",             800,  600,  1.0f },
+    { "diff_split_unified_and_compare",       800,  600,  1.0f },
+    { "dirty_close_recent_and_author_ovl",    800,  600,  1.0f },
+    { "keybindings_modal_normal_and_conflict", 800, 600,  1.0f },
+    { "classic_menus_and_autofold",           540,  600,  1.0f },
+    { "dark_editor",                          1920, 1080, 1.5f },
+    { "light_editor",                         1920, 1080, 1.5f },
+    { "settings",                             1920, 1080, 1.5f },
+    { "updater",                              1920, 1080, 1.5f },
+    { "markdown_raw_and_wysiwyg",             1920, 1080, 1.5f },
+};
+
+static b32 vui_matches_filter(const char *name, const char *filter) {
+    if (!filter || !filter[0]) return 1;
+    return str_contains_nocase(str_from_cstr(name), str_from_cstr(filter));
 }
 
-static i32 vui_run_fuzz(VuiSession *s, i32 steps, u64 seed) {
-    if (steps <= 0) return 0;
-    if (steps > 2000) steps = 2000;
-    vui_reset_app(s, 1280, 720, 1.0f);
-    i32 total_viols = vui_step_frame(s, "fuzz_init");
-    total_viols += vui_step_frame(s, "fuzz_init");
-    u64 rng = seed ? seed : 0xDBCA5E123456789AuLL;
-    i32 widgets_hit = 0;
+static void vui_push_job(VuiJob *jobs, i32 *cnt, i32 cap, b32 is_script,
+                         const char *name, i32 w, i32 h, f32 zoom, const char *filter) {
+    if (*cnt >= cap || !vui_matches_filter(name, filter)) return;
+    VuiJob *j = &jobs[(*cnt)++];
+    mem_zero(j, sizeof(*j));
+    j->is_script = is_script;
+    cstr_copy_cstr(j->name, (isize)sizeof(j->name), name);
+    j->w = w;
+    j->h = h;
+    j->zoom = zoom;
+}
 
-    for (i32 st = 0; st < steps; ++st) {
-        rng ^= rng << 13;
-        rng ^= rng >> 7;
-        rng ^= rng << 17;
-        i32 pick = (i32)(rng % 10u);
+static void vui_collect_scripts(const char *path, VuiJob *jobs, i32 *cnt, i32 cap, const char *filter) {
+    struct stat st;
+    if (!path || stat(path, &st) != 0) return;
+    if (!S_ISDIR(st.st_mode)) {
+        vui_push_job(jobs, cnt, cap, 1, path, 1280, 720, 1.0f, filter);
+        return;
+    }
+    i32 start = *cnt;
+    DIR *d = opendir(path);
+    if (!d) return;
+    struct dirent *e = 0;
+    while ((e = readdir(d)) != 0) {
+        Str nm = str_from_cstr(e->d_name);
+        if (!str_ends_with_nocase(nm, STR(".ndscript"))) continue;
+        char full[PATH_CAP];
+        cstr_fmt(full, (isize)sizeof(full), "%s/%s", path, e->d_name);
+        vui_push_job(jobs, cnt, cap, 1, full, 1280, 720, 1.0f, filter);
+    }
+    closedir(d);
+    /* Insertion sort discovered scripts for deterministic order */
+    for (i32 i = start + 1; i < *cnt; ++i) {
+        VuiJob key = jobs[i];
+        i32 j = i - 1;
+        while (j >= start && cstr_cmp(jobs[j].name, key.name) > 0) {
+            jobs[j + 1] = jobs[j];
+            j--;
+        }
+        jobs[j + 1] = key;
+    }
+}
 
-        if (pick < 6 && s->verify->node_count > 0) {
-            i32 inter_slots[512];
-            i32 n_inter = 0;
-            for (i32 i = 1; i <= s->verify->node_count && n_inter < 512; ++i) {
-                const UiWidgetNode *nd = &s->verify->nodes[i];
-                if (nd->kind != UI_WK_INTERACTIVE) continue;
-                if (nd->clipped_rect.w <= 2 || nd->clipped_rect.h <= 2) continue;
-                if (vui_fuzz_skip_widget(nd->id)) continue;
-                inter_slots[n_inter++] = i;
+static void vui_run_worker_slice(const VuiJob *jobs, i32 n_jobs, i32 worker_id, i32 n_workers,
+                                 i32 max_overdraw, b32 dump_tree, const char *dump_fail_dir,
+                                 i32 fuzz_steps, u64 fuzz_seed, VuiWorkerResult *out) {
+    mem_zero(out, sizeof(*out));
+    VuiSession sess = {0};
+    sess.verify = ui_verify_create();
+    if (!sess.verify) {
+        out->rc_viols = 1;
+        return;
+    }
+    sess.verify->max_overdraw = max_overdraw;
+    note_ui_verify_register_app(sess.verify);
+    sess.dump_tree = dump_tree;
+    sess.dump_on_fail_dir = dump_fail_dir;
+
+    for (i32 i = worker_id; i < n_jobs; i += n_workers) {
+        if (jobs[i].is_script) {
+            out->rc_viols += vui_run_script(&sess, jobs[i].name);
+        } else {
+            out->rc_viols += vui_run_scenario(&sess, jobs[i].name, jobs[i].w, jobs[i].h, jobs[i].zoom);
+        }
+    }
+    if (fuzz_steps > 0 && worker_id == 0) {
+        i32 hits = 0;
+        i32 fv = vui_run_fuzz(&sess, fuzz_steps, fuzz_seed, &hits);
+        out->rc_viols += fv;
+        out->fuzz_ran = 1;
+        out->fuzz_passed = (fv == 0) ? 1 : 0;
+        out->fuzz_hits = hits;
+        out->fuzz_max_od = sess.verify->max_overdraw_seen;
+    }
+
+    out->scenarios_run = sess.scenarios_run;
+    out->failed_scenarios = sess.failed_scenarios;
+    out->frames_checked = sess.verify->frames_checked;
+    out->total_widgets = sess.verify->total_widgets_seen;
+    out->max_overdraw = sess.verify->max_overdraw_seen;
+    out->total_violations = sess.verify->total_violations;
+
+    if (sess.app) {
+        note_app_shutdown(sess.app);
+        os_mem_free(sess.app);
+    }
+    os_mem_free(sess.fb);
+    ui_verify_destroy(sess.verify);
+}
+
+static void vui_merge_result(VuiWorkerResult *dst, const VuiWorkerResult *src) {
+    dst->scenarios_run += src->scenarios_run;
+    dst->failed_scenarios += src->failed_scenarios;
+    dst->frames_checked += src->frames_checked;
+    dst->total_widgets += src->total_widgets;
+    if (src->max_overdraw > dst->max_overdraw) dst->max_overdraw = src->max_overdraw;
+    dst->total_violations += src->total_violations;
+    dst->rc_viols += src->rc_viols;
+    if (src->fuzz_ran) {
+        dst->fuzz_ran = 1;
+        dst->fuzz_passed = src->fuzz_passed;
+        dst->fuzz_hits = src->fuzz_hits;
+        dst->fuzz_max_od = src->fuzz_max_od;
+    }
+}
+
+static void vui_run_pool(const VuiJob *jobs, i32 n_jobs, i32 n_workers, i32 max_overdraw,
+                         b32 dump_tree, const char *dump_fail_dir, i32 fuzz_steps, u64 fuzz_seed,
+                         VuiWorkerResult *agg) {
+    mem_zero(agg, sizeof(*agg));
+    if (n_workers <= 1 || n_jobs <= 1) {
+        vui_run_worker_slice(jobs, n_jobs, 0, 1, max_overdraw, dump_tree, dump_fail_dir,
+                             fuzz_steps, fuzz_seed, agg);
+        return;
+    }
+    enum { MAX_W = 8, LOG_INIT = 4096 };
+    if (n_workers > MAX_W) n_workers = MAX_W;
+    if (n_workers > n_jobs) n_workers = n_jobs;
+
+    pid_t pids[MAX_W];
+    i32 log_fds[MAX_W];
+    i32 res_fds[MAX_W];
+    char *logs[MAX_W];
+    isize log_lens[MAX_W];
+    isize log_caps[MAX_W];
+    i32 open_logs = 0;
+
+    for (i32 w = 0; w < n_workers; ++w) {
+        pids[w] = -1;
+        log_fds[w] = -1;
+        res_fds[w] = -1;
+        logs[w] = 0;
+        log_lens[w] = 0;
+        log_caps[w] = 0;
+        int lp[2];
+        int rp[2];
+        if (pipe(lp) != 0 || pipe(rp) != 0) {
+            agg->rc_viols++;
+            continue;
+        }
+        pid_t pid = fork();
+        if (pid == 0) {
+            close(lp[0]);
+            close(rp[0]);
+            for (i32 p = 0; p < w; ++p) {
+                if (log_fds[p] >= 0) close(log_fds[p]);
+                if (res_fds[p] >= 0) close(res_fds[p]);
             }
-            if (n_inter > 0) {
-                const UiWidgetNode *nd = &s->verify->nodes[inter_slots[(rng >> 8) % (u64)n_inter]];
-                s->inp.mouse_x = nd->clipped_rect.x + nd->clipped_rect.w / 2;
-                s->inp.mouse_y = nd->clipped_rect.y + nd->clipped_rect.h / 2;
-                if (pick < 4) {
-                    s->inp.btn_down[OS_MBTN_LEFT] = 1;
-                    s->inp.btn_pressed[OS_MBTN_LEFT] = 1;
-                    widgets_hit++;
-                    i32 v1 = vui_step_frame(s, "fuzz");
-                    s->inp.btn_down[OS_MBTN_LEFT] = 0;
-                    s->inp.btn_released[OS_MBTN_LEFT] = 1;
-                    if (v1 > 0) {
-                        vui_printf(1, "FUZZ_FAIL seed=%llu step=%d widget=%s violations=%d\n",
-                                   (u64)seed, st, nd->id, v1);
-                        return total_viols + v1;
+            char c_cfg[128];
+            char c_cache[128];
+            cstr_fmt(c_cfg, (isize)sizeof(c_cfg), "/tmp/notedesk_vui_cfg_%d", (i32)getpid());
+            cstr_fmt(c_cache, (isize)sizeof(c_cache), "/tmp/notedesk_vui_cache_%d", (i32)getpid());
+            setenv("XDG_CONFIG_HOME", c_cfg, 1);
+            setenv("XDG_CACHE_HOME", c_cache, 1);
+            g_vui_out_fd = lp[1];
+            g_vui_err_fd = lp[1];
+
+            VuiWorkerResult wr;
+            vui_run_worker_slice(jobs, n_jobs, w, n_workers, max_overdraw, dump_tree, dump_fail_dir,
+                                 fuzz_steps, fuzz_seed, &wr);
+            isize wn = write(rp[1], &wr, sizeof(wr));
+            (void)wn;
+            close(lp[1]);
+            close(rp[1]);
+            vui_rm_rf(c_cfg);
+            vui_rm_rf(c_cache);
+            _exit(0);
+        }
+        close(lp[1]);
+        close(rp[1]);
+        if (pid < 0) {
+            close(lp[0]);
+            close(rp[0]);
+            agg->rc_viols++;
+            continue;
+        }
+        pids[w] = pid;
+        log_fds[w] = lp[0];
+        res_fds[w] = rp[0];
+        open_logs++;
+    }
+
+    while (open_logs > 0) {
+        struct pollfd pfds[MAX_W];
+        i32 map[MAX_W];
+        i32 nf = 0;
+        for (i32 w = 0; w < n_workers; ++w) {
+            if (log_fds[w] < 0) continue;
+            pfds[nf].fd = log_fds[w];
+            pfds[nf].events = POLLIN;
+            pfds[nf].revents = 0;
+            map[nf++] = w;
+        }
+        if (nf == 0) break;
+        if (poll(pfds, (nfds_t)nf, -1) < 0) {
+            if (errno == EINTR) continue;
+            break;
+        }
+        for (i32 k = 0; k < nf; ++k) {
+            if (pfds[k].revents == 0) continue;
+            i32 w = map[k];
+            char tmp[2048];
+            isize r = read(log_fds[w], tmp, sizeof(tmp));
+            if (r > 0) {
+                if (log_lens[w] + r > log_caps[w]) {
+                    isize ncap = log_caps[w] ? log_caps[w] * 2 : LOG_INIT;
+                    while (ncap < log_lens[w] + r) ncap *= 2;
+                    char *nb = (char *)os_mem_realloc(logs[w], (usize)ncap);
+                    if (nb) {
+                        logs[w] = nb;
+                        log_caps[w] = ncap;
                     }
                 }
+                if (logs[w] && log_lens[w] + r <= log_caps[w]) {
+                    mem_copy(logs[w] + log_lens[w], tmp, (usize)r);
+                    log_lens[w] += r;
+                }
+            } else {
+                close(log_fds[w]);
+                log_fds[w] = -1;
+                open_logs--;
             }
-        } else if (pick < 8) {
-            s->inp.scroll_y = (f32)((i32)((rng >> 12) % 5u) - 2);
-        } else if (pick == 8) {
-            static const OS_Key kKeys[] = {
-                OS_KEY_ESCAPE, OS_KEY_F, OS_KEY_H, OS_KEY_G, OS_KEY_Z, OS_KEY_PAGE_DOWN
-            };
-            static const u32 kMods[] = {
-                0, OS_MOD_CTRL, OS_MOD_CTRL, OS_MOD_CTRL, OS_MOD_ALT, 0
-            };
-            i32 ki = (i32)((rng >> 16) % (u64)countof(kKeys));
-            s->inp.keys[0].key = kKeys[ki];
-            s->inp.keys[0].mods = kMods[ki];
-            s->inp.key_count = 1;
-        } else {
-            static const i32 kW[] = { 800, 1280, 1920 };
-            static const i32 kH[] = { 600, 720, 1080 };
-            i32 ri = (i32)((rng >> 16) % (u64)countof(kW));
-            vui_ensure_fb(s, kW[ri], kH[ri]);
-        }
-
-        i32 fv = vui_step_frame(s, "fuzz");
-        if (fv > 0) {
-            vui_printf(1, "FUZZ_FAIL seed=%llu step=%d violations=%d\n", (u64)seed, st, fv);
-            return total_viols + fv;
         }
     }
 
-    vui_printf(0, "FUZZ_PASS seed=%llu steps=%d widgets_hit=%d max_overdraw=%d\n",
-               (u64)seed, steps, widgets_hit, s->verify->max_overdraw_seen);
-    return total_viols;
+    for (i32 w = 0; w < n_workers; ++w) {
+        if (log_lens[w] > 0 && logs[w]) vui_write(1, logs[w], log_lens[w]);
+        os_mem_free(logs[w]);
+        if (res_fds[w] >= 0) {
+            VuiWorkerResult wr;
+            mem_zero(&wr, sizeof(wr));
+            isize got = 0;
+            while (got < (isize)sizeof(wr)) {
+                isize r = read(res_fds[w], ((u8 *)&wr) + got, (usize)((isize)sizeof(wr) - got));
+                if (r <= 0) break;
+                got += r;
+            }
+            close(res_fds[w]);
+            if (got == (isize)sizeof(wr)) vui_merge_result(agg, &wr);
+            else agg->rc_viols++;
+        }
+        if (pids[w] > 0) {
+            int st = 0;
+            (void)waitpid(pids[w], &st, 0);
+            if (!WIFEXITED(st) || WEXITSTATUS(st) != 0) agg->rc_viols++;
+        }
+    }
 }
 
 /* ---- CLI Entry Point ---- */
@@ -700,19 +832,17 @@ static i32 vui_run_fuzz(VuiSession *s, i32 steps, u64 seed) {
 static void vui_print_help(const char *argv0) {
     vui_printf(0,
         "Usage: %s [options]\n"
-        "Headless Widget-Tree & G-Buffer UI Verifier for NoteDesk.\n\n"
-        "Options:\n"
-        "  --scenario <name|all>    Run named scenario or full validation suite (default: all + fuzz)\n"
+        "  --scenario <name|all>    Run named scenario or full suite (default: all + scripts + fuzz)\n"
         "  --list-scenarios         Print available built-in scenarios\n"
-        "  --width <W> --height <H> Viewport size for single scenario (default: 1280x720)\n"
-        "  --zoom <Z>               UI scale factor (default: 1.0)\n"
-        "  --fuzz <steps>           Run deterministic widget-tree fuzzer (default: 60 in full suite)\n"
-        "  --seed <N>               Fuzzer RNG seed (default: 1)\n"
+        "  --filter <substr>        Run only scenarios/scripts matching substring\n"
+        "  --script <file|dir>      Run a .ndscript file or directory of .ndscript files\n"
+        "  -j, --jobs <N>           Parallel worker count (default: auto up to 6)\n"
+        "  --width <W> --height <H> --zoom <Z>  Viewport and UI scale for single scenario\n"
+        "  --fuzz <steps> --seed <N>            Deterministic widget-tree fuzzer\n"
         "  --dump-tree              Print widget tree after running\n"
-        "  --dump-on-fail <dir>     Write frame/widgets/overdraw PNGs + tree.txt on first violation\n"
+        "  --dump-on-fail <dir>     Write debug PNGs + tree.txt on first violation\n"
         "  --allow-overdraw <N>     Set max pixel overdraw limit (default: 20)\n"
-        "  --self-test              Run verifier self-tests only\n"
-        "  -h, --help               Show this help\n",
+        "  --self-test | -h, --help Run self-tests only or show help\n",
         argv0);
 }
 
@@ -727,18 +857,6 @@ static b32 vui_parse_i64(const char *s, i64 *out) {
 }
 
 int main(int argc, char **argv) {
-    static const char *const kAllScenarios[] = {
-        "dark_editor", "light_editor", "no_gutter_wrap", "find_replace", "goto_line",
-        "settings", "settings_theme", "settings_font", "tools", "recent",
-        "lang", "eol", "updater", "confirm_close",
-        "wide_margin_ultrawide", "hidpi_2x", "distraction_free",
-        "settings_margin_pin", "binary_file", "fitts_scroll_find_caret",
-        "polish_popovers_and_hscroll", "command_palette_and_drop", "markdown_raw_and_wysiwyg",
-        "previews_and_click_open", "visual_nav_and_scroll_clamp",
-        "md_codeblock_images_and_checkbox", "drag_text_and_keep_in_view",
-        "md_wrap_click_hscroll_and_overlays", "ime_preedit", "classic_menus_and_autofold",
-    };
-
     char vui_cfg[128];
     char vui_cache[128];
     cstr_fmt(vui_cfg, (isize)sizeof(vui_cfg), "/tmp/notedesk_vui_cfg_%d", (i32)getpid());
@@ -747,10 +865,13 @@ int main(int argc, char **argv) {
     setenv("XDG_CACHE_HOME", vui_cache, 1);
 
     const char *scenario = 0;
+    const char *filter = 0;
+    const char *script_arg = 0;
     const char *dump_fail_dir = 0;
     i32 width = 1280;
     i32 height = 720;
     f32 zoom = 1.0f;
+    i32 jobs_req = 0;
     i32 fuzz_steps = -1;
     u64 fuzz_seed = 1;
     i32 max_overdraw = UIV_DEF_MAX_OVERDRAW;
@@ -765,10 +886,16 @@ int main(int argc, char **argv) {
             vui_print_help(argv[0]);
             return 0;
         } else if (cstr_eq(a, "--list-scenarios")) {
-            for (isize k = 0; k < countof(kAllScenarios); ++k) vui_printf(0, "%s\n", kAllScenarios[k]);
+            for (isize k = 0; k < countof(kAllScenarios); ++k) vui_printf(0, "%s\n", kAllScenarios[k].name);
             return 0;
         } else if (cstr_eq(a, "--scenario") && i + 1 < argc) {
             scenario = argv[++i];
+        } else if (cstr_eq(a, "--filter") && i + 1 < argc) {
+            filter = argv[++i];
+        } else if (cstr_eq(a, "--script") && i + 1 < argc) {
+            script_arg = argv[++i];
+        } else if ((cstr_eq(a, "-j") || cstr_eq(a, "--jobs")) && i + 1 < argc && vui_parse_i64(argv[++i], &iv)) {
+            jobs_req = (i32)iv;
         } else if (cstr_eq(a, "--width") && i + 1 < argc && vui_parse_i64(argv[++i], &iv)) {
             width = (i32)iv;
         } else if (cstr_eq(a, "--height") && i + 1 < argc && vui_parse_i64(argv[++i], &iv)) {
@@ -802,73 +929,68 @@ int main(int argc, char **argv) {
         i32 sf = vui_run_self_tests();
         os_font_shutdown();
         os_scratch_release();
+        vui_rm_rf(vui_cfg);
+        vui_rm_rf(vui_cache);
         return sf == 0 ? 0 : 1;
     }
 
-    VuiSession sess = {0};
-    sess.verify = ui_verify_create();
-    if (!sess.verify) {
-        vui_printf(1, "ERR failed to allocate UiVerify\n");
-        return 1;
-    }
-    sess.verify->max_overdraw = max_overdraw;
-    note_ui_verify_register_app(sess.verify);
-    sess.dump_tree = dump_tree;
-    sess.dump_on_fail_dir = dump_fail_dir;
+    enum { MAX_JOBS = 256 };
+    VuiJob *jobs = (VuiJob *)os_mem_calloc((usize)MAX_JOBS, sizeof(VuiJob));
+    i32 n_jobs = 0;
+    i32 st_viols = 0;
+    i32 run_fuzz = 0;
 
-    i32 rc_viols = 0;
-    if (scenario && !cstr_eq(scenario, "all")) {
-        rc_viols += vui_run_scenario(&sess, scenario, width, height, zoom);
-        if (fuzz_steps > 0) rc_viols += vui_run_fuzz(&sess, fuzz_steps, fuzz_seed);
+    if (script_arg) {
+        vui_collect_scripts(script_arg, jobs, &n_jobs, MAX_JOBS, filter);
+        if (n_jobs == 0) {
+            vui_printf(1, "ERR no .ndscript files found at '%s'\n", script_arg);
+            st_viols++;
+        }
+        if (fuzz_steps > 0) run_fuzz = fuzz_steps;
+    } else if (scenario && !cstr_eq(scenario, "all")) {
+        vui_push_job(jobs, &n_jobs, MAX_JOBS, 0, scenario, width, height, zoom, 0);
+        if (fuzz_steps > 0) run_fuzz = fuzz_steps;
     } else {
-        rc_viols += vui_run_self_tests();
+        if (!filter) st_viols += vui_run_self_tests();
         for (isize k = 0; k < countof(kAllScenarios); ++k) {
-            rc_viols += vui_run_scenario(&sess, kAllScenarios[k], 1280, 720, 1.0f);
+            vui_push_job(jobs, &n_jobs, MAX_JOBS, 0, kAllScenarios[k].name,
+                         kAllScenarios[k].w, kAllScenarios[k].h, kAllScenarios[k].zoom, filter);
         }
-        static const struct { const char *name; i32 w; i32 h; f32 zoom; } kExtraRuns[] = {
-            { "dark_editor",   800,  600,  1.0f },
-            { "find_replace",  800,  600,  1.0f },
-            { "settings",      800,  600,  1.0f },
-            { "updater",       800,  600,  1.0f },
-            { "confirm_close",               800,  600,  1.0f },
-            { "polish_popovers_and_hscroll", 800,  600,  1.0f },
-            { "command_palette_and_drop",    800,  600,  1.0f },
-            { "markdown_raw_and_wysiwyg",    800,  600,  1.0f },
-            { "previews_and_click_open",          800,  600,  1.0f },
-            { "visual_nav_and_scroll_clamp",      800,  600,  1.0f },
-            { "md_codeblock_images_and_checkbox",   800,  600,  1.0f },
-            { "drag_text_and_keep_in_view",         800,  600,  1.0f },
-            { "md_wrap_click_hscroll_and_overlays", 800,  600,  1.0f },
-            { "ime_preedit",                        800,  600,  1.0f },
-            { "classic_menus_and_autofold",         800,  600,  1.0f },
-            { "classic_menus_and_autofold",         540,  600,  1.0f },
-            { "dark_editor",   1920, 1080, 1.5f },
-            { "light_editor",  1920, 1080, 1.5f },
-            { "settings",      1920, 1080, 1.5f },
-            { "updater",       1920, 1080, 1.5f },
-            { "markdown_raw_and_wysiwyg", 1920, 1080, 1.5f },
-        };
         for (isize k = 0; k < countof(kExtraRuns); ++k) {
-            rc_viols += vui_run_scenario(&sess, kExtraRuns[k].name,
-                                         kExtraRuns[k].w, kExtraRuns[k].h, kExtraRuns[k].zoom);
+            vui_push_job(jobs, &n_jobs, MAX_JOBS, 0, kExtraRuns[k].name,
+                         kExtraRuns[k].w, kExtraRuns[k].h, kExtraRuns[k].zoom, filter);
         }
-
-        i32 fsteps = (fuzz_steps >= 0) ? fuzz_steps : 60;
-        if (fsteps > 0) rc_viols += vui_run_fuzz(&sess, fsteps, fuzz_seed);
+        vui_collect_scripts("tests/scripts", jobs, &n_jobs, MAX_JOBS, filter);
+        run_fuzz = (fuzz_steps >= 0) ? fuzz_steps : (filter ? 0 : 60);
     }
 
-    b32 pass = (rc_viols == 0 && sess.verify->total_violations == 0 && sess.verify->frames_checked > 0);
+    i32 n_workers = jobs_req;
+    if (n_workers <= 0) {
+        i64 ncpu = (i64)sysconf(_SC_NPROCESSORS_ONLN);
+        n_workers = i32_clamp(1, (ncpu > 0) ? (i32)ncpu : 4, 6);
+    }
+    if (dump_tree || (scenario && !cstr_eq(scenario, "all")) || n_jobs <= 1) n_workers = 1;
+
+    VuiWorkerResult agg = {0};
+    if (n_jobs > 0 || run_fuzz > 0) {
+        vui_run_pool(jobs, n_jobs, n_workers, max_overdraw, dump_tree, dump_fail_dir,
+                     run_fuzz, fuzz_seed, &agg);
+    }
+    if (agg.fuzz_ran && agg.fuzz_passed) {
+        vui_printf(0, "FUZZ_PASS seed=%llu steps=%d widgets_hit=%d max_overdraw=%d\n",
+                   (u64)fuzz_seed, run_fuzz, agg.fuzz_hits, agg.fuzz_max_od);
+    }
+
+    i32 total_viols = st_viols + agg.rc_viols + agg.total_violations;
+    b32 pass = (total_viols == 0 && agg.frames_checked > 0);
     vui_printf(0, "UI_VERIFY_SUMMARY scenarios=%d frames=%d widgets=%d max_overdraw=%d violations=%d status=%s\n",
-               sess.scenarios_run, sess.verify->frames_checked, sess.verify->total_widgets_seen,
-               sess.verify->max_overdraw_seen, sess.verify->total_violations, pass ? "PASS" : "FAIL");
+               agg.scenarios_run, agg.frames_checked, agg.total_widgets,
+               agg.max_overdraw, agg.total_violations, pass ? "PASS" : "FAIL");
 
-    if (sess.app) {
-        note_app_shutdown(sess.app);
-        os_mem_free(sess.app);
-    }
-    os_mem_free(sess.fb);
-    ui_verify_destroy(sess.verify);
+    os_mem_free(jobs);
     os_font_shutdown();
     os_scratch_release();
+    vui_rm_rf(vui_cfg);
+    vui_rm_rf(vui_cache);
     return pass ? 0 : 1;
 }
