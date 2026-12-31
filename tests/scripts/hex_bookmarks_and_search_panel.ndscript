@@ -1,0 +1,53 @@
+# Wave 4: Bookmarks, Find in Open Tabs (Regex), Hex Viewer & Keystroke Macros
+VIEWPORT 1280 720 1.0
+NEW
+STEP 1
+
+TYPE "alpha 100\nbeta 200\ngamma 300\ndelta 400\n"
+STEP 1
+
+# Toggle bookmarks on lines 1 and 3 and cycle with F2 / Shift+F2
+GOTO 1 1
+KEY ctrl+f2
+GOTO 3 1
+KEY ctrl+f2
+STEP 1
+KEY f2
+EXPECT_STATE line == 1
+KEY f2
+EXPECT_STATE line == 3
+KEY shift+f2
+EXPECT_STATE line == 1
+
+# Open Find in Open Tabs dock (Ctrl+Shift+F), type query, then close with Escape
+KEY ctrl+shift+f
+STEP 1
+TYPE "gamma"
+STEP 2
+KEY escape
+STEP 1
+
+# Record and replay a simple keystroke macro (Ctrl+Shift+R -> type -> Ctrl+Shift+R -> Ctrl+Shift+E)
+GOTO 4 1
+KEY ctrl+shift+r
+TYPE ">> "
+KEY ctrl+shift+r
+STEP 1
+GOTO 2 1
+KEY ctrl+shift+e
+STEP 1
+EXPECT_LINE 2 ">> beta 200"
+
+# Undo entire macro replay in 1 Ctrl+Z
+KEY ctrl+z
+EXPECT_LINE 2 "beta 200"
+
+# Toggle Hex View via Command Palette and verify clean rendering
+KEY ctrl+p
+TYPE "Hex View"
+KEY enter
+STEP 2
+KEY ctrl+p
+TYPE "Hex View"
+KEY enter
+STEP 1

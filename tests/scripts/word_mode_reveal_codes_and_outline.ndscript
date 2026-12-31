@@ -1,0 +1,35 @@
+# Wave 4: Word Processing Mode (Word 95 Format Bar, Horizontal Ruler, Outline, WordPerfect Reveal Codes, Page Layout)
+VIEWPORT 1280 720 1.0
+NEW
+STEP 1
+
+# Populate rich Markdown document
+TYPE "# Quarterly Architecture Notes\n\n<!-- align:center -->\nExecutive Summary for ==NoteDesk==\n\n## Design Goals\nThe **fast** *classic* <u>word processor</u> renders cleanly.\n\n- Zero dependencies\n- Physical inch ruler\n- WordPerfect Reveal Codes\n\n<!-- pagebreak -->\n\n## Performance\nSub-millisecond keystrokes."
+STEP 1
+
+# Enter Word Processing Mode (Ctrl+Shift+W)
+KEY ctrl+shift+w
+STEP 2
+
+# Open Document Map Outline (Ctrl+Shift+O) and Reveal Codes (Alt+F3)
+KEY ctrl+shift+o
+STEP 1
+KEY alt+f3
+STEP 2
+
+# Navigate onto formatted paragraph and test inline bold/underline/italic chords
+GOTO 7 5
+STEP 1
+KEY ctrl+b
+STEP 1
+KEY ctrl+z
+STEP 1
+
+# Test responsive layout at narrow width (zero G-buffer violations)
+VIEWPORT 800 600 1.0
+STEP 2
+
+# Close Reveal Codes & Outline cleanly
+KEY alt+f3
+KEY ctrl+shift+o
+STEP 1

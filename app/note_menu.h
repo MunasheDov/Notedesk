@@ -21,7 +21,7 @@ b32  note_menu_process_key(NoteApp *app, OS_Key k, u32 mods, f64 now_sec, b32 *o
 #ifdef NOTE_MENU_IMPL
 
 enum {
-    NMENU_MAX_ITEMS      = 24,
+    NMENU_MAX_ITEMS      = 28,
     NMENU_BAR_COUNT      = 5,
     NMENU_BTN_PAD_MIN    = 10,
     NMENU_STRIPE_H       = 2,
@@ -54,11 +54,11 @@ typedef struct {
     const char *label;
     u32         cmd_id;
     u8          mnemonic;
-    b32         is_sep;
-    b32         is_toggle;
-    b32         checked;
-    b32         enabled;
-    i32         custom_act;
+    u8          is_sep;
+    u8          is_toggle;
+    u8          checked;
+    u8          enabled;
+    u8          custom_act;
     const char *fallback_shortcut;
 } NoteMenuItem;
 
@@ -123,10 +123,10 @@ static void note_menu_push(NoteMenuItem *items, i32 *io_count, const char *label
     it->label = label;
     it->cmd_id = cmd_id;
     it->mnemonic = mnem;
-    it->is_toggle = is_toggle ? 1 : 0;
-    it->checked = checked ? 1 : 0;
-    it->enabled = enabled ? 1 : 0;
-    it->custom_act = custom_act;
+    it->is_toggle = is_toggle ? 1u : 0u;
+    it->checked = checked ? 1u : 0u;
+    it->enabled = enabled ? 1u : 0u;
+    it->custom_act = (u8)custom_act;
     it->fallback_shortcut = fallback_sc;
 }
 
@@ -182,11 +182,14 @@ static void note_menu_emit_specs(NoteMenuItem *items, i32 *io_count, const NoteM
             note_menu_push_sep(items, io_count);
             continue;
         }
-        b32 is_tog = (sp->cmd_id == CMD_EOL_LF || sp->cmd_id == CMD_EOL_CRLF || sp->cmd_id == CMD_EOL_CR);
-        b32 chk = is_tog && is_text &&
-                  ((sp->cmd_id == CMD_EOL_LF && eol == NOTE_EOL_LF) ||
-                   (sp->cmd_id == CMD_EOL_CRLF && eol == NOTE_EOL_CRLF) ||
-                   (sp->cmd_id == CMD_EOL_CR && eol == NOTE_EOL_CR));
+        b32 is_tog = (sp->cmd_id == CMD_EOL_LF || sp->cmd_id == CMD_EOL_CRLF ||
+                      sp->cmd_id == CMD_EOL_CR || sp->cmd_id == CMD_MACRO_RECORD);
+        b32 chk = (sp->cmd_id == CMD_MACRO_RECORD)
+                      ? (app && app->macro_recording)
+                      : (is_tog && is_text &&
+                         ((sp->cmd_id == CMD_EOL_LF && eol == NOTE_EOL_LF) ||
+                          (sp->cmd_id == CMD_EOL_CRLF && eol == NOTE_EOL_CRLF) ||
+                          (sp->cmd_id == CMD_EOL_CR && eol == NOTE_EOL_CR)));
         b32 en = note_menu_rule_enabled(sp->en_rule, app, tab);
         note_menu_push(items, io_count, sp->label, sp->cmd_id, sp->mnemonic,
                        is_tog, chk, en, (i32)sp->custom_act, sp->fallback_sc);
@@ -195,10 +198,11 @@ static void note_menu_emit_specs(NoteMenuItem *items, i32 *io_count, const NoteM
 
 static i32 note_menu_build_view(const NoteApp *app, const NoteTab *tab, NoteMenuItem *items) {
     i32 n = 0;
+    b32 is_text = (tab && !tab->is_diff) ? 1 : 0;
     note_menu_push(items, &n, "Word Wrap", CMD_TOGGLE_WORD_WRAP, 'W', 1, app->word_wrap, 1, NMENU_ACT_NONE, 0);
     note_menu_push(items, &n, "Line Numbers", CMD_TOGGLE_LINE_NUMBERS, 'L', 1, app->show_line_numbers, 1, NMENU_ACT_NONE, 0);
     note_menu_push(items, &n, "Show Whitespace", CMD_TOGGLE_WHITESPACE, 'S', 1, app->show_whitespace, 1, NMENU_ACT_NONE, 0);
-    if (tab && !tab->is_diff && syn_lang_has_wysiwyg(tab->lang)) {
+    if (is_text && syn_lang_has_wysiwyg(tab->lang)) {
         b32 is_tbl = syn_lang_is_table(tab->lang);
         note_menu_push(items, &n, is_tbl ? "Table Grid" : "Markdown WYSIWYG",
                        CMD_TOGGLE_MD_WYSIWYG, 'M', 1, tab->md_wysiwyg, 1, NMENU_ACT_NONE, 0);
@@ -208,6 +212,17 @@ static i32 note_menu_build_view(const NoteApp *app, const NoteTab *tab, NoteMenu
         }
     }
     note_menu_push_sep(items, &n);
+    note_menu_push(items, &n, "Word Processing Mode", CMD_TOGGLE_WORD_MODE, 'D', 1,
+                   is_text && tab->word_mode, is_text, NMENU_ACT_NONE, 0);
+    note_menu_push(items, &n, "Page Layout", CMD_WORD_PAGE_LAYOUT, 'G', 1,
+                   is_text && tab->word_page_layout, is_text && tab->word_mode, NMENU_ACT_NONE, 0);
+    note_menu_push(items, &n, "Reveal Codes", CMD_WORD_REVEAL_CODES, 'R', 1,
+                   app->show_reveal_codes, is_text, NMENU_ACT_NONE, 0);
+    note_menu_push(items, &n, "Document Outline", CMD_WORD_OUTLINE, 'U', 1,
+                   app->show_outline, is_text, NMENU_ACT_NONE, 0);
+    note_menu_push(items, &n, "Hex View", CMD_TOGGLE_HEX_VIEW, 'X', 1,
+                   is_text && tab->hex_mode, is_text, NMENU_ACT_NONE, 0);
+    note_menu_push_sep(items, &n);
     note_menu_push(items, &n, "Zoom In", CMD_FONT_SIZE_INC, 'I', 0, 0, 1, NMENU_ACT_NONE, 0);
     note_menu_push(items, &n, "Zoom Out", CMD_FONT_SIZE_DEC, 'O', 0, 0, 1, NMENU_ACT_NONE, 0);
     note_menu_push(items, &n, "Reset Zoom", CMD_FONT_SIZE_RESET, '0', 0, 0, 1, NMENU_ACT_NONE, 0);
@@ -216,7 +231,7 @@ static i32 note_menu_build_view(const NoteApp *app, const NoteTab *tab, NoteMenu
     note_menu_push(items, &n, "Command Palette\xE2\x80\xA6", CMD_OPEN_PALETTE, 'P', 0, 0, 1, NMENU_ACT_NONE, 0);
     if (note_diff_is_active(app)) {
         note_menu_push_sep(items, &n);
-        note_menu_push(items, &n, "Close Diff Tab", CMD_DIFF_CLOSE, 'D', 0, 0, 1, NMENU_ACT_NONE, 0);
+        note_menu_push(items, &n, "Close Diff Tab", CMD_DIFF_CLOSE, 'C', 0, 0, 1, NMENU_ACT_NONE, 0);
     }
     return n;
 }
@@ -230,6 +245,10 @@ static i32 note_menu_build(const NoteApp *app, NotePopoverKind kind, NoteMenuIte
         { "Save", CMD_SAVE, 'S', NMEN_E_TEXT, NMENU_ACT_NONE, 0 },
         { "Save As\xE2\x80\xA6", CMD_SAVE_AS, 'A', NMEN_E_TEXT, NMENU_ACT_NONE, 0 },
         { "Reload from Disk", CMD_RELOAD_FILE, 'L', NMEN_E_RELOAD, NMENU_ACT_NONE, 0 },
+        { 0, 0, 0, 0, 0, 0 },
+        { "Export PDF\xE2\x80\xA6", CMD_EXPORT_PDF, 'P', NMEN_E_TEXT, NMENU_ACT_NONE, 0 },
+        { "Export RTF\xE2\x80\xA6", CMD_EXPORT_RTF, 'F', NMEN_E_TEXT, NMENU_ACT_NONE, 0 },
+        { "Export HTML\xE2\x80\xA6", CMD_EXPORT_HTML, 'H', NMEN_E_TEXT, NMENU_ACT_NONE, 0 },
         { 0, 0, 0, 0, 0, 0 },
         { "Close Tab", CMD_CLOSE_TAB, 'C', NMEN_E_TAB, NMENU_ACT_NONE, 0 },
         { "Reopen Closed Tab", CMD_REOPEN_CLOSED_TAB, 'T', NMEN_E_REOPEN, NMENU_ACT_NONE, 0 },
@@ -248,8 +267,19 @@ static i32 note_menu_build(const NoteApp *app, NotePopoverKind kind, NoteMenuIte
         { 0, 0, 0, 0, 0, 0 },
         { "Find\xE2\x80\xA6", CMD_FIND, 'F', NMEN_E_TEXT, NMENU_ACT_NONE, 0 },
         { "Replace\xE2\x80\xA6", CMD_FIND_REPLACE, 'H', NMEN_E_TEXT, NMENU_ACT_NONE, 0 },
+        { "Find in Open Tabs\xE2\x80\xA6", CMD_FIND_IN_TABS, 'I', NMEN_E_ALWAYS, NMENU_ACT_NONE, 0 },
         { "Go To Line\xE2\x80\xA6", CMD_GOTO_LINE, 'G', NMEN_E_TEXT, NMENU_ACT_NONE, 0 },
         { 0, 0, 0, 0, 0, 0 },
+        { "Toggle Bookmark", CMD_TOGGLE_BOOKMARK, 'B', NMEN_E_TEXT, NMENU_ACT_NONE, 0 },
+        { "Next Bookmark", CMD_NEXT_BOOKMARK, 'N', NMEN_E_TEXT, NMENU_ACT_NONE, 0 },
+        { 0, 0, 0, 0, 0, 0 },
+        { "Join Lines", CMD_JOIN_LINES, 'J', NMEN_E_TEXT, NMENU_ACT_NONE, 0 },
+        { "Reflow Paragraph", CMD_REFLOW_PARAGRAPH, 'Q', NMEN_E_TEXT, NMENU_ACT_NONE, 0 },
+        { "Deduplicate Lines", CMD_DEDUPE_LINES, 'E', NMEN_E_TEXT, NMENU_ACT_NONE, 0 },
+        { "Remove Blank Lines", CMD_REMOVE_BLANK_LINES, 'K', NMEN_E_TEXT, NMENU_ACT_NONE, 0 },
+        { 0, 0, 0, 0, 0, 0 },
+        { "Record Macro", CMD_MACRO_RECORD, 'M', NMEN_E_TEXT, NMENU_ACT_NONE, 0 },
+        { "Play Macro", CMD_MACRO_PLAY, 'Y', NMEN_E_TEXT, NMENU_ACT_NONE, 0 },
         { "Insert Date/Time", CMD_INSERT_DATETIME, 'D', NMEN_E_TEXT, NMENU_ACT_NONE, 0 },
     };
     static const NoteMenuSpec kToolsMenu[] = {
@@ -261,6 +291,10 @@ static i32 note_menu_build(const NoteApp *app, NotePopoverKind kind, NoteMenuIte
         { "Trim Trailing Whitespace", CMD_TRIM_WHITESPACE, 'W', NMEN_E_TEXT, NMENU_ACT_NONE, 0 },
         { "Sort Lines (A \xE2\x86\x92 Z)", CMD_SORT_LINES_ASC, 'A', NMEN_E_TEXT, NMENU_ACT_NONE, 0 },
         { "Sort Lines (Z \xE2\x86\x92 A)", CMD_SORT_LINES_DESC, 'Z', NMEN_E_TEXT, NMENU_ACT_NONE, 0 },
+        { "Deduplicate Lines", CMD_DEDUPE_LINES, 'Q', NMEN_E_TEXT, NMENU_ACT_NONE, 0 },
+        { "Remove Blank Lines", CMD_REMOVE_BLANK_LINES, 'K', NMEN_E_TEXT, NMENU_ACT_NONE, 0 },
+        { "Reverse Lines", CMD_REVERSE_LINES, 'S', NMEN_E_TEXT, NMENU_ACT_NONE, 0 },
+        { "Number Lines", CMD_NUMBER_LINES, 'I', NMEN_E_TEXT, NMENU_ACT_NONE, 0 },
         { 0, 0, 0, 0, 0, 0 },
         { "UPPERCASE", CMD_CASE_UPPER, 'U', NMEN_E_TEXT, NMENU_ACT_NONE, 0 },
         { "lowercase", CMD_CASE_LOWER, 'L', NMEN_E_TEXT, NMENU_ACT_NONE, 0 },
@@ -270,9 +304,12 @@ static i32 note_menu_build(const NoteApp *app, NotePopoverKind kind, NoteMenuIte
         { "Line Endings \xE2\x86\x92 CRLF (\\r\\n)", CMD_EOL_CRLF, 'R', NMEN_E_TEXT, NMENU_ACT_NONE, 0 },
         { "Line Endings \xE2\x86\x92 CR (\\r)", CMD_EOL_CR, 'E', NMEN_E_TEXT, NMENU_ACT_NONE, 0 },
         { 0, 0, 0, 0, 0, 0 },
-        { "Compare Files\xE2\x80\xA6", CMD_DIFF_COMPARE, 'F', NMEN_E_ALWAYS, NMENU_ACT_NONE, 0 },
+        { "Compare Files\xE2\x80\xA6", CMD_DIFF_COMPARE, 'P', NMEN_E_ALWAYS, NMENU_ACT_NONE, 0 },
         { "Compare with Saved", CMD_DIFF_WITH_SAVED, 'V', NMEN_E_SAVED, NMENU_ACT_NONE, 0 },
         { "Compare with Clipboard", CMD_DIFF_WITH_CLIPBOARD, 'B', NMEN_E_TEXT, NMENU_ACT_NONE, 0 },
+        { 0, 0, 0, 0, 0, 0 },
+        { "Record Macro", CMD_MACRO_RECORD, 'G', NMEN_E_TEXT, NMENU_ACT_NONE, 0 },
+        { "Play Macro", CMD_MACRO_PLAY, 'Y', NMEN_E_TEXT, NMENU_ACT_NONE, 0 },
     };
     static const NoteMenuSpec kHelpMenu[] = {
         { "Help Card & Shortcuts\xE2\x80\xA6", CMD_OPEN_HELP, 'H', NMEN_E_ALWAYS, NMENU_ACT_NONE, 0 },

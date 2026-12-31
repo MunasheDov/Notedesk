@@ -19,6 +19,11 @@ enum {
     NOTE_WT_WIN_BTN       = UI_WT_APP_BASE + 5,
     NOTE_WT_STATUS_BAR    = UI_WT_APP_BASE + 6,
     NOTE_WT_VSCROLLBAR    = UI_WT_APP_BASE + 7,
+    NOTE_WT_FORMAT_BAR    = UI_WT_APP_BASE + 8,
+    NOTE_WT_RULER         = UI_WT_APP_BASE + 9,
+    NOTE_WT_OUTLINE       = UI_WT_APP_BASE + 10,
+    NOTE_WT_DOCK_PANEL    = UI_WT_APP_BASE + 11,
+    NOTE_WT_HEX_VIEW      = UI_WT_APP_BASE + 12,
 };
 
 #if defined(BASE_UI_VERIFY) && BASE_UI_VERIFY
@@ -34,6 +39,11 @@ static inline void note_ui_verify_register_app(UiVerify *v) {
     ui_verify_register_type(v, NOTE_WT_WIN_BTN,       "win_btn",       UI_WK_INTERACTIVE);
     ui_verify_register_type(v, NOTE_WT_STATUS_BAR,    "status_bar",    UI_WK_SURFACE);
     ui_verify_register_type(v, NOTE_WT_VSCROLLBAR,    "vscrollbar",    UI_WK_INTERACTIVE);
+    ui_verify_register_type(v, NOTE_WT_FORMAT_BAR,    "format_bar",    UI_WK_SURFACE);
+    ui_verify_register_type(v, NOTE_WT_RULER,         "ruler",         UI_WK_INTERACTIVE);
+    ui_verify_register_type(v, NOTE_WT_OUTLINE,       "outline",       UI_WK_SURFACE);
+    ui_verify_register_type(v, NOTE_WT_DOCK_PANEL,    "dock_panel",    UI_WK_SURFACE);
+    ui_verify_register_type(v, NOTE_WT_HEX_VIEW,      "hex_view",      UI_WK_INTERACTIVE);
 }
 
 #define NOTE_REG_BEGIN(c, wt, kind, lbl, r, fl, cf, cl) \

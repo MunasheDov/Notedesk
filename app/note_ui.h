@@ -174,3 +174,55 @@ static inline b32 note_is_menu_popover(NotePopoverKind p) {
 }
 
 b32  note_app_update_and_render(NoteApp *app, const OS_Input *inp, SwCanvas *canvas, f64 now_sec);
+
+/* ---- Wave 4: Word Processing Mode, Exporters, Bookmarks, Hex View, Search Panel & Macros ---- */
+
+typedef u32 NoteExportFmt;
+enum {
+    NOTE_EXPORT_PDF  = 0,
+    NOTE_EXPORT_RTF  = 1,
+    NOTE_EXPORT_HTML = 2,
+};
+
+typedef u32 NoteWordFmtCmd;
+enum {
+    NOTE_WFMT_BOLD         = 0,
+    NOTE_WFMT_ITALIC       = 1,
+    NOTE_WFMT_UNDERLINE    = 2,
+    NOTE_WFMT_STRIKE       = 3,
+    NOTE_WFMT_HIGHLIGHT    = 4,
+    NOTE_WFMT_CODE         = 5,
+    NOTE_WFMT_H1           = 6,
+    NOTE_WFMT_H2           = 7,
+    NOTE_WFMT_H3           = 8,
+    NOTE_WFMT_NORMAL       = 9,
+    NOTE_WFMT_ALIGN_LEFT   = 10,
+    NOTE_WFMT_ALIGN_CENTER = 11,
+    NOTE_WFMT_ALIGN_RIGHT  = 12,
+    NOTE_WFMT_ALIGN_JUST   = 13,
+    NOTE_WFMT_BULLET       = 14,
+    NOTE_WFMT_NUMBERED     = 15,
+    NOTE_WFMT_CHECKBOX     = 16,
+    NOTE_WFMT_QUOTE        = 17,
+    NOTE_WFMT_PAGE_BREAK   = 18,
+};
+
+void note_word_toggle_mode(NoteApp *app);
+void note_word_toggle_page_layout(NoteApp *app);
+void note_word_toggle_reveal_codes(NoteApp *app);
+void note_word_toggle_outline(NoteApp *app);
+b32  note_word_exec_fmt(NoteApp *app, NoteWordFmtCmd cmd, f64 now_sec);
+b32  note_app_export_doc(NoteApp *app, i32 tab_idx, NoteExportFmt fmt, f64 now_sec);
+b32  note_rtf_to_markdown(Arena *a, Str rtf_bytes, Str *out_md);
+void note_bookmarks_free(NoteTab *tab);
+b32  note_bookmarks_toggle(NoteTab *tab, i64 line);
+b32  note_bookmarks_has(const NoteTab *tab, i64 line);
+b32  note_bookmarks_step(NoteApp *app, NoteTab *tab, i32 dir);
+void note_bookmarks_clear(NoteTab *tab);
+void note_bookmarks_on_edit(NoteTab *tab, i64 off, i64 del_len, i64 ins_len);
+void note_hex_toggle(NoteApp *app);
+void note_search_panel_open(NoteApp *app);
+void note_macro_free(NoteApp *app);
+void note_macro_toggle_record(NoteApp *app);
+b32  note_macro_play(NoteApp *app, f64 now_sec);
+void note_macro_capture_input(NoteApp *app, const OS_Input *inp);

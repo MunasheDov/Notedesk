@@ -1,0 +1,198 @@
+#pragma once
+
+/*
+ * app/note_word_bar.h — Slim 1-Row Word 95 Contextual Formatting Bar (Pure C11).
+ *
+ * Included by app/note_views.c (via app/note_views_dock.h).
+ * Zero libc/POSIX headers, Win64 -Wstack-usage=4096 safe, zero verify-ui violations.
+ */
+
+#include "app/note_word_fmt.h"
+
+enum {
+    WBAR_MIN_BTN_H    = 18,
+    WBAR_PAD_MIN      = 8,
+    WBAR_SEP_MIN      = 5,
+    WBAR_SEP_PAD_DIV  = 4,
+    WBAR_SEP_PAD_MIN  = 4,
+    WBAR_STRIPE_H     = 2,
+    WBAR_STYLE_COUNT  = 4,
+    WBAR_INLINE_COUNT = 5,
+    WBAR_ALIGN_COUNT  = 4,
+    WBAR_BLOCK_COUNT  = 4,
+    WBAR_EXPORT_COUNT = 3,
+};
+
+static const f32 WBAR_BTN_PAD_DP = 14.0f;
+static const f32 WBAR_SEP_W_DP   = 7.0f;
+
+typedef struct {
+    const char    *label;
+    const char    *tip;
+    NoteWordFmtCmd cmd;
+    u32            flag;
+} WordBarCmdSpec;
+
+static const WordBarCmdSpec kWordBarStyles[WBAR_STYLE_COUNT] = {
+    { "P",  "Normal Paragraph",  NOTE_WFMT_NORMAL, WORD_FMT_NORMAL },
+    { "H1", "Heading 1",         NOTE_WFMT_H1,     WORD_FMT_H1 },
+    { "H2", "Heading 2",         NOTE_WFMT_H2,     WORD_FMT_H2 },
+    { "H3", "Heading 3",         NOTE_WFMT_H3,     WORD_FMT_H3 },
+};
+
+static const WordBarCmdSpec kWordBarInline[WBAR_INLINE_COUNT] = {
+    { "B",  "Bold (**text**) \xC2\xB7 Ctrl+B",           NOTE_WFMT_BOLD,      WORD_FMT_BOLD },
+    { "I",  "Italic (*text*) \xC2\xB7 Ctrl+I",           NOTE_WFMT_ITALIC,    WORD_FMT_ITALIC },
+    { "U",  "Underline (<u>text</u>) \xC2\xB7 Ctrl+U",   NOTE_WFMT_UNDERLINE, WORD_FMT_UNDERLINE },
+    { "S",  "Strikethrough (~~text~~)",                  NOTE_WFMT_STRIKE,    WORD_FMT_STRIKE },
+    { "Hl", "Highlight (==text==)",                      NOTE_WFMT_HIGHLIGHT, WORD_FMT_HIGHLIGHT },
+};
+
+static const WordBarCmdSpec kWordBarAlign[WBAR_ALIGN_COUNT] = {
+    { "L", "Align Left",      NOTE_WFMT_ALIGN_LEFT,   WORD_FMT_ALIGN_LEFT },
+    { "C", "Align Center",    NOTE_WFMT_ALIGN_CENTER, WORD_FMT_ALIGN_CENTER },
+    { "R", "Align Right",     NOTE_WFMT_ALIGN_RIGHT,  WORD_FMT_ALIGN_RIGHT },
+    { "J", "Justify",         NOTE_WFMT_ALIGN_JUST,   WORD_FMT_ALIGN_JUST },
+};
+
+static const WordBarCmdSpec kWordBarBlocks[WBAR_BLOCK_COUNT] = {
+    { "\xE2\x80\xA2", "Bullet List (- )",           NOTE_WFMT_BULLET,   WORD_FMT_BULLET },
+    { "1.",           "Numbered List (1. )",        NOTE_WFMT_NUMBERED, WORD_FMT_NUMBERED },
+    { "\xE2\x98\x91", "Task Checkbox (- [ ] )",     NOTE_WFMT_CHECKBOX, WORD_FMT_CHECKBOX },
+    { "\"",           "Blockquote (> )",            NOTE_WFMT_QUOTE,    WORD_FMT_QUOTE },
+};
+
+typedef struct {
+    const char   *label;
+    const char   *tip;
+    NoteExportFmt fmt;
+} WordBarExportSpec;
+
+static const WordBarExportSpec kWordBarExports[WBAR_EXPORT_COUNT] = {
+    { "PDF",  "Export Document as PDF",  NOTE_EXPORT_PDF },
+    { "RTF",  "Export Document as RTF",  NOTE_EXPORT_RTF },
+    { "HTML", "Export Document as HTML", NOTE_EXPORT_HTML },
+};
+
+static i32 word_bar_btn_w(f32 z, i32 fpx, Str lbl) {
+    return os_text_width(OS_FONT_BOLD, fpx, lbl) + ui_sc(z, WBAR_BTN_PAD_DP, WBAR_PAD_MIN);
+}
+
+static void word_bar_draw_sep(SwCanvas *c, const ThemePalette *th, Rect *row, i32 sep_w) {
+    if (row->w < sep_w) return;
+    Rect sr = rect_cut_left(row, sep_w);
+    i32 pad = i32_max(WBAR_SEP_PAD_MIN, sr.h / WBAR_SEP_PAD_DIV);
+    i32 h = i32_max(2, sr.h - pad * 2);
+    draw_rect_fill(c, rect_make(sr.x + sr.w / 2, sr.y + pad, 1, h), th->bar_border);
+}
+
+static b32 word_bar_slot(NoteUi *ui, Rect *row, i32 fpx, Str lbl, Str tip,
+                         b32 enabled, b32 active) {
+    i32 w = word_bar_btn_w(ui->f.scale, fpx, lbl);
+    if (row->w < w) return 0;
+    Rect r = rect_cut_left(row, w);
+    UiBtnResult res = ui_button(&ui->f, r, lbl, fpx, enabled, active, 0, 1);
+    if (active && r.w > 2) {
+        draw_rect_fill(ui->f.c, rect_get_bottom(r, WBAR_STRIPE_H), ui->th->accent_bg);
+    }
+    if (res.hovered && tip.len > 0) {
+        note_set_hover_tooltip(ui->app, tip, r.x + r.w / 2, r.y + r.h, 1, ui->now_sec);
+        ui->app->anchors.hit_tooltip = 1;
+    }
+    return res.clicked;
+}
+
+static void word_bar_draw_cmd_group(NoteUi *ui, Rect *row, i32 fpx,
+                                    const WordBarCmdSpec *specs, i32 count,
+                                    b32 enabled, u32 fmt_flags) {
+    for (i32 i = 0; i < count; ++i) {
+        b32 act = ((fmt_flags & specs[i].flag) != 0u) ? 1 : 0;
+        if (word_bar_slot(ui, row, fpx, str_from_cstr(specs[i].label),
+                          str_from_cstr(specs[i].tip), enabled, act)) {
+            if (note_word_exec_fmt(ui->app, specs[i].cmd, ui->now_sec)) {
+                ui->app->focus = FOCUS_EDITOR;
+                *ui->f.needs_redraw = 1;
+            }
+        }
+    }
+}
+
+void note_word_draw_format_bar(NoteUi *ui, Rect bar_r) {
+    if (!ui || !ui->app || bar_r.w <= 0 || bar_r.h <= 0) return;
+    NoteApp *app = ui->app;
+    NoteTab *tab = note_app_active_tab(app);
+    SwCanvas *c = ui->f.c;
+    const ThemePalette *th = ui->th;
+    f32 z = ui->f.scale;
+
+    note_surface_begin(c, NOTE_WT_FORMAT_BAR, STR("word_bar"), bar_r, UI_WF_NONE);
+    draw_rect_fill(c, bar_r, th->bar_bg);
+    draw_rect_fill(c, rect_get_bottom(bar_r, 1), th->bar_border);
+
+    i32 f12 = ui_font_px(z, app->tw.font_ui_sm);
+    i32 sep_w = ui_sc(z, WBAR_SEP_W_DP, WBAR_SEP_MIN);
+    Rect row = rect_make(bar_r.x, bar_r.y, bar_r.w, i32_max(WBAR_MIN_BTN_H, bar_r.h - 1));
+    b32 can_edit = (tab && !tab->is_diff && !tab->doc.is_binary) ? 1 : 0;
+
+    u32 fmt_flags = 0u;
+    if (can_edit) note_word_active_fmt_state(tab, &fmt_flags);
+
+    /* Group 1: Paragraph & Heading Styles */
+    word_bar_draw_cmd_group(ui, &row, f12, kWordBarStyles, WBAR_STYLE_COUNT, can_edit, fmt_flags);
+
+    /* Group 2: Inline Formatting */
+    word_bar_draw_sep(c, th, &row, sep_w);
+    word_bar_draw_cmd_group(ui, &row, f12, kWordBarInline, WBAR_INLINE_COUNT, can_edit, fmt_flags);
+
+    /* Group 3: Paragraph Alignment */
+    word_bar_draw_sep(c, th, &row, sep_w);
+    word_bar_draw_cmd_group(ui, &row, f12, kWordBarAlign, WBAR_ALIGN_COUNT, can_edit, fmt_flags);
+
+    /* Group 4: Lists & Blockquote */
+    word_bar_draw_sep(c, th, &row, sep_w);
+    word_bar_draw_cmd_group(ui, &row, f12, kWordBarBlocks, WBAR_BLOCK_COUNT, can_edit, fmt_flags);
+
+    /* Group 5: Page Layout, Paper Size, Reveal Codes & Document Map */
+    word_bar_draw_sep(c, th, &row, sep_w);
+    b32 page_on = (can_edit && tab->word_page_layout) ? 1 : 0;
+    if (word_bar_slot(ui, &row, f12, STR("Page"), STR("Toggle Page Layout View"), can_edit, page_on)) {
+        note_word_toggle_page_layout(app);
+        *ui->f.needs_redraw = 1;
+    }
+    b32 is_a4 = (can_edit && tab->word_paper_a4) ? 1 : 0;
+    if (word_bar_slot(ui, &row, f12, is_a4 ? STR("A4") : STR("Ltr"),
+                      is_a4 ? STR("Paper Size: A4 (click for US Letter)")
+                            : STR("Paper Size: US Letter (click for A4)"),
+                      can_edit, 0) && can_edit) {
+        tab->word_paper_a4 = !tab->word_paper_a4;
+        tab->max_scroll_valid = 0;
+        app->fast_paint.valid = 0;
+        note_app_set_status(app, tab->word_paper_a4 ? "Paper Size: A4 (210x297mm)"
+                                                    : "Paper Size: US Letter (8.5x11in)");
+        *ui->f.needs_redraw = 1;
+    }
+    if (word_bar_slot(ui, &row, f12, STR("Codes"),
+                      STR("Toggle WordPerfect Reveal Codes (Alt+F3)"),
+                      1, app->show_reveal_codes)) {
+        note_word_toggle_reveal_codes(app);
+        *ui->f.needs_redraw = 1;
+    }
+    if (word_bar_slot(ui, &row, f12, STR("Map"),
+                      STR("Toggle Document Map / Outline (Ctrl+Shift+O)"),
+                      1, app->show_outline)) {
+        note_word_toggle_outline(app);
+        *ui->f.needs_redraw = 1;
+    }
+
+    /* Group 6: Export (PDF / RTF / HTML) */
+    word_bar_draw_sep(c, th, &row, sep_w);
+    for (i32 i = 0; i < WBAR_EXPORT_COUNT; ++i) {
+        if (word_bar_slot(ui, &row, f12, str_from_cstr(kWordBarExports[i].label),
+                          str_from_cstr(kWordBarExports[i].tip), can_edit, 0) && can_edit) {
+            (void)note_app_export_doc(app, app->active_tab, kWordBarExports[i].fmt, ui->now_sec);
+            *ui->f.needs_redraw = 1;
+        }
+    }
+
+    note_surface_end(c);
+}

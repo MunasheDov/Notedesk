@@ -10,129 +10,8 @@
  */
 
 #include "app/note_ui.h"
+#include "app/note_cmd_ids.h"
 #include "app/note_diff.h"
-
-typedef u32 NoteCmdId;
-enum {
-    CMD_NONE = 0,
-
-    /* File */
-    CMD_NEW_SCRATCH,
-    CMD_OPEN_FILE,
-    CMD_SAVE,
-    CMD_SAVE_AS,
-    CMD_CLOSE_TAB,
-    CMD_REOPEN_CLOSED_TAB,
-    CMD_RELOAD_FILE,
-    CMD_CLOSE_OTHER_TABS,
-    CMD_NEXT_TAB,
-    CMD_PREV_TAB,
-    CMD_OPEN_RECENT,
-    CMD_OPEN_SCRATCH_FOLDER,
-
-    /* Edit */
-    CMD_UNDO,
-    CMD_REDO,
-    CMD_CUT,
-    CMD_COPY,
-    CMD_PASTE,
-    CMD_SELECT_ALL,
-    CMD_SELECT_LINE,
-    CMD_DUPLICATE_LINE,
-    CMD_DELETE_LINE,
-    CMD_MOVE_LINE_UP,
-    CMD_MOVE_LINE_DOWN,
-    CMD_TOGGLE_COMMENT,
-    CMD_EOL_LF,
-    CMD_EOL_CRLF,
-    CMD_EOL_CR,
-    CMD_TRIM_WHITESPACE,
-    CMD_SORT_LINES_ASC,
-    CMD_SORT_LINES_DESC,
-    CMD_CASE_UPPER,
-    CMD_CASE_LOWER,
-    CMD_CASE_TITLE,
-    CMD_INSERT_DATETIME,
-
-    /* Search */
-    CMD_OPEN_PALETTE,
-    CMD_FIND,
-    CMD_FIND_REPLACE,
-    CMD_FIND_NEXT,
-    CMD_FIND_PREV,
-    CMD_GOTO_LINE,
-
-    /* Markdown */
-    CMD_TOGGLE_MD_WYSIWYG,
-    CMD_TOGGLE_CHECKBOX,
-
-    /* Table */
-    CMD_TABLE_TOGGLE_HEADER,
-    CMD_TABLE_SORT_ASC,
-    CMD_TABLE_SORT_DESC,
-    CMD_TABLE_INSERT_ROW_ABOVE,
-    CMD_TABLE_INSERT_ROW_BELOW,
-    CMD_TABLE_DELETE_ROW,
-    CMD_TABLE_INSERT_COL_LEFT,
-    CMD_TABLE_INSERT_COL_RIGHT,
-    CMD_TABLE_DELETE_COL,
-
-    /* View */
-    CMD_TOGGLE_DISTRACTION_FREE,
-    CMD_TOGGLE_WORD_WRAP,
-    CMD_TOGGLE_LINE_NUMBERS,
-    CMD_TOGGLE_WHITESPACE,
-    CMD_TOGGLE_SYNTAX,
-    CMD_TOGGLE_AUTO_INDENT,
-    CMD_TOGGLE_SMART_WRAP,
-    CMD_TOGGLE_SMOOTH_SCROLL,
-    CMD_FONT_SIZE_INC,
-    CMD_FONT_SIZE_DEC,
-    CMD_FONT_SIZE_RESET,
-    CMD_OPEN_HELP,
-    CMD_OPEN_CHANGELOG,
-
-    /* Theme */
-    CMD_THEME_DARK,
-    CMD_THEME_LIGHT,
-    CMD_THEME_MIDNIGHT,
-    CMD_THEME_HIGH_CONTRAST,
-    CMD_THEME_CYCLE,
-
-    /* Margin */
-    CMD_MARGIN_OFF,
-    CMD_MARGIN_AUTO,
-    CMD_MARGIN_COMPACT,
-    CMD_MARGIN_BALANCED,
-    CMD_MARGIN_WIDE,
-
-    /* Settings */
-    CMD_OPEN_SETTINGS,
-    CMD_OPEN_KEYBINDS,
-    CMD_OPEN_TOOLS,
-    CMD_OPEN_LANG,
-    CMD_OPEN_INDENT,
-    CMD_OPEN_UPDATER,
-    CMD_TOGGLE_RESTORE_SESSION,
-    CMD_TOGGLE_AGENT_IPC,
-    CMD_REGISTER_OPEN_WITH,
-
-    /* Agent */
-    CMD_OVERLAY_NEXT,
-    CMD_OVERLAY_PREV,
-    CMD_OVERLAY_CLEAR,
-
-    /* Compare / Diff */
-    CMD_DIFF_COMPARE,
-    CMD_DIFF_WITH_SAVED,
-    CMD_DIFF_WITH_CLIPBOARD,
-    CMD_DIFF_NEXT_HUNK,
-    CMD_DIFF_PREV_HUNK,
-    CMD_DIFF_TOGGLE_UNIFIED,
-    CMD_DIFF_CLOSE,
-
-    CMD_COUNT,
-};
 
 enum {
     CMD_F_GLOBAL        = 1u << 0,
@@ -374,6 +253,40 @@ static const NoteCmdDef kNoteCommands[] = {
     { CMD_DIFF_PREV_HUNK, "Compare", "Previous Diff Change", "Shift+F7", OS_KEY_F7, OS_MOD_SHIFT, CMD_F_GLOBAL | CMD_F_PALETTE | CMD_F_HELP },
     { CMD_DIFF_TOGGLE_UNIFIED, "Compare", "Toggle Split / Unified Diff", "", OS_KEY_NONE, 0, CMD_F_PALETTE },
     { CMD_DIFF_CLOSE, "Compare", "Close Diff Tab", "", OS_KEY_NONE, 0, CMD_F_PALETTE },
+
+    /* Word Mode */
+    { CMD_TOGGLE_WORD_MODE, "Word", "Word Processing Mode", "Ctrl+Shift+W", OS_KEY_W, OS_MOD_CTRL | OS_MOD_SHIFT, CMD_F_GLOBAL | CMD_F_PALETTE | CMD_F_NEEDS_TAB },
+    { CMD_WORD_BOLD, "Word", "Bold", "Ctrl+B", OS_KEY_B, OS_MOD_CTRL, CMD_F_GLOBAL | CMD_F_EDITOR_ONLY | CMD_F_PALETTE | CMD_F_NEEDS_TAB },
+    { CMD_WORD_ITALIC, "Word", "Italic", "Ctrl+I", OS_KEY_I, OS_MOD_CTRL, CMD_F_GLOBAL | CMD_F_EDITOR_ONLY | CMD_F_PALETTE | CMD_F_NEEDS_TAB },
+    { CMD_WORD_UNDERLINE, "Word", "Underline", "Ctrl+U", OS_KEY_U, OS_MOD_CTRL, CMD_F_GLOBAL | CMD_F_EDITOR_ONLY | CMD_F_PALETTE | CMD_F_NEEDS_TAB },
+    { CMD_WORD_HIGHLIGHT, "Word", "Highlight", "Ctrl+Shift+H", OS_KEY_H, OS_MOD_CTRL | OS_MOD_SHIFT, CMD_F_GLOBAL | CMD_F_EDITOR_ONLY | CMD_F_PALETTE | CMD_F_NEEDS_TAB },
+    { CMD_WORD_PAGE_LAYOUT, "Word", "Toggle Page Layout", "", OS_KEY_NONE, 0, CMD_F_PALETTE | CMD_F_NEEDS_TAB },
+    { CMD_WORD_REVEAL_CODES, "Word", "Toggle Reveal Codes", "Alt+F3", OS_KEY_F3, OS_MOD_ALT, CMD_F_GLOBAL | CMD_F_PALETTE | CMD_F_NEEDS_TAB },
+    { CMD_WORD_OUTLINE, "Word", "Toggle Document Outline", "Ctrl+Shift+O", OS_KEY_O, OS_MOD_CTRL | OS_MOD_SHIFT, CMD_F_GLOBAL | CMD_F_PALETTE | CMD_F_NEEDS_TAB },
+    { CMD_WORD_PAGE_BREAK, "Word", "Insert Page Break", "", OS_KEY_NONE, 0, CMD_F_PALETTE | CMD_F_NEEDS_TAB },
+
+    /* Export */
+    { CMD_EXPORT_PDF, "File", "Export PDF\xE2\x80\xA6", "", OS_KEY_NONE, 0, CMD_F_PALETTE | CMD_F_NEEDS_TAB },
+    { CMD_EXPORT_RTF, "File", "Export RTF\xE2\x80\xA6", "", OS_KEY_NONE, 0, CMD_F_PALETTE | CMD_F_NEEDS_TAB },
+    { CMD_EXPORT_HTML, "File", "Export HTML\xE2\x80\xA6", "", OS_KEY_NONE, 0, CMD_F_PALETTE | CMD_F_NEEDS_TAB },
+
+    /* Editor Blindspots */
+    { CMD_FIND_IN_TABS, "Search", "Find in Open Tabs\xE2\x80\xA6", "Ctrl+Shift+F", OS_KEY_F, OS_MOD_CTRL | OS_MOD_SHIFT, CMD_F_GLOBAL | CMD_F_PALETTE | CMD_F_HELP },
+    { CMD_TOGGLE_BOOKMARK, "Edit", "Toggle Bookmark", "Ctrl+F2", OS_KEY_F2, OS_MOD_CTRL, CMD_F_GLOBAL | CMD_F_EDITOR_ONLY | CMD_F_PALETTE | CMD_F_NEEDS_TAB },
+    { CMD_NEXT_BOOKMARK, "Edit", "Next Bookmark", "F2", OS_KEY_F2, 0, CMD_F_GLOBAL | CMD_F_EDITOR_ONLY | CMD_F_PALETTE | CMD_F_NEEDS_TAB },
+    { CMD_PREV_BOOKMARK, "Edit", "Previous Bookmark", "Shift+F2", OS_KEY_F2, OS_MOD_SHIFT, CMD_F_GLOBAL | CMD_F_EDITOR_ONLY | CMD_F_PALETTE | CMD_F_NEEDS_TAB },
+    { CMD_CLEAR_BOOKMARKS, "Edit", "Clear All Bookmarks", "", OS_KEY_NONE, 0, CMD_F_PALETTE | CMD_F_NEEDS_TAB },
+    { CMD_TOGGLE_HEX_VIEW, "View", "Toggle Hex View", "", OS_KEY_NONE, 0, CMD_F_PALETTE | CMD_F_NEEDS_TAB },
+    { CMD_MACRO_RECORD, "Edit", "Record / Stop Macro", "Ctrl+Shift+R", OS_KEY_R, OS_MOD_CTRL | OS_MOD_SHIFT, CMD_F_GLOBAL | CMD_F_PALETTE | CMD_F_NEEDS_TAB },
+    { CMD_MACRO_PLAY, "Edit", "Play Macro", "Ctrl+Shift+E", OS_KEY_E, OS_MOD_CTRL | OS_MOD_SHIFT, CMD_F_GLOBAL | CMD_F_EDITOR_ONLY | CMD_F_PALETTE | CMD_F_NEEDS_TAB },
+
+    /* Text Power Transforms */
+    { CMD_DEDUPE_LINES, "Edit", "Deduplicate Lines", "", OS_KEY_NONE, 0, CMD_F_PALETTE | CMD_F_TOOLS | CMD_F_NEEDS_TAB },
+    { CMD_REMOVE_BLANK_LINES, "Edit", "Remove Blank Lines", "", OS_KEY_NONE, 0, CMD_F_PALETTE | CMD_F_TOOLS | CMD_F_NEEDS_TAB },
+    { CMD_JOIN_LINES, "Edit", "Join Lines", "Ctrl+J", OS_KEY_J, OS_MOD_CTRL, CMD_F_GLOBAL | CMD_F_EDITOR_ONLY | CMD_F_PALETTE | CMD_F_TOOLS | CMD_F_NEEDS_TAB },
+    { CMD_REFLOW_PARAGRAPH, "Edit", "Reflow Paragraph", "Alt+Q", OS_KEY_Q, OS_MOD_ALT, CMD_F_GLOBAL | CMD_F_EDITOR_ONLY | CMD_F_PALETTE | CMD_F_TOOLS | CMD_F_NEEDS_TAB },
+    { CMD_REVERSE_LINES, "Edit", "Reverse Lines", "", OS_KEY_NONE, 0, CMD_F_PALETTE | CMD_F_TOOLS | CMD_F_NEEDS_TAB },
+    { CMD_NUMBER_LINES, "Edit", "Number Lines", "", OS_KEY_NONE, 0, CMD_F_PALETTE | CMD_F_TOOLS | CMD_F_NEEDS_TAB },
 };
 
 const NoteCmdDef *note_commands_table(isize *out_count) {
@@ -526,6 +439,8 @@ static void note_cmd_mark_tab_edited(NoteApp *app, NoteTab *tab, f64 now_sec) {
     note_app_sync_window_title(app);
     note_app_ensure_cursor_visible(app, tab);
 }
+
+#include "app/note_commands_w4.h"
 
 static b32 note_cmd_exec_clipboard(NoteApp *app, NoteTab *tab, b32 is_cut, f64 now_sec) {
     if (!tab) return 0;
@@ -714,6 +629,9 @@ b32 note_cmd_exec(NoteApp *app, NoteCmdId id, f64 now_sec) {
     }
     if (id >= CMD_DIFF_COMPARE && id <= CMD_DIFF_CLOSE) {
         return note_diff_exec_cmd(app, id, now_sec);
+    }
+    if (id >= CMD_TOGGLE_WORD_MODE && id <= CMD_NUMBER_LINES) {
+        return note_cmd_exec_w4(app, tab, target_tab, id, now_sec);
     }
 
     switch (id) {
@@ -987,7 +905,7 @@ Str note_cmd_badge(const NoteApp *app, NoteCmdId id) {
             return (dv && dv->active) ? (dv->unified ? STR("Unified") : STR("Split")) : STR_EMPTY;
         }
         default:
-            return STR_EMPTY;
+            return note_cmd_badge_w4(app, tab, id);
     }
 }
 

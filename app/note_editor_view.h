@@ -136,15 +136,13 @@ static i32 editor_gutter_width(const NoteApp *app, const NoteTab *tab) {
 
 static f32 editor_physical_ppi(const NoteApp *app) {
     OS_ScreenFontInfo si = os_font_screen_info();
-    if (si.ppi >= NE_PPI_MIN && si.ppi <= NE_PPI_MAX) {
-        return (f32)si.ppi;
-    }
+    if (si.ppi >= NE_PPI_MIN && si.ppi <= NE_PPI_MAX) return (f32)si.ppi;
     return NE_DEFAULT_PPI * editor_dpi(app);
 }
 
 static i32 editor_margin_px(const NoteApp *app, const NoteTab *tab, i32 avail_w, i32 fpx, i32 gutter_w) {
-    (void)tab;
     (void)fpx;
+    if (tab && tab->word_mode && tab->word_page_layout) return note_word_page_margin_px(app, tab, avail_w, gutter_w);
     if (!app || app->wide_margin == NOTE_MARGIN_OFF) return 0;
 
     f32 target_in = NE_MARGIN_IN_AUTO;
@@ -551,6 +549,7 @@ static void draw_editor_viewport(NoteUi *ui, NoteTab *tab, Rect er) {
         draw_rect_fill(c, rect_get_left(right_m, 1), th->gutter_border);
         page_r = rect_make(er.x + margin_x, er.y, i32_max(1, er.w - margin_x * 2), er.h);
     }
+    if (tab->word_mode && tab->word_page_layout) note_word_draw_sheet_frame(c, th, er, page_r, margin_x);
     b32 tufte_mode = (app->overlay_count > 0 &&
                       right_m.w >= ui_sc(dpi, (f32)OVL_TUFTE_MIN_W_DP, OVL_TUFTE_MIN_W_MIN));
     b32 in_right_m = (tufte_mode && hot && ui_region_contains(right_m, inp->mouse_x, inp->mouse_y));
@@ -622,9 +621,7 @@ static void draw_editor_viewport(NoteUi *ui, NoteTab *tab, Rect er) {
     u8 *syn_buf = 0;
     i32 syn_len = 0;
     b32 do_syn = app->syntax_highlight && tab->lang != SYN_LANG_PLAIN;
-    if (do_syn) {
-        syn_buf = arena_push_raw(&app->frame, u8, NE_SYN_BUF_CAP);
-    }
+    if (do_syn) syn_buf = arena_push_raw(&app->frame, u8, NE_SYN_BUF_CAP);
 
     i64 sel_lo = 0;
     i64 sel_hi = 0;
@@ -862,13 +859,17 @@ static void draw_editor_viewport(NoteUi *ui, NoteTab *tab, Rect er) {
         }
 
         /* Gutter line number */
-        if (gutter_w > 0 && vr->subrow == 0 && vr->md_kind != MD_ROW_TABLE_SEP) {
+        if (gutter_w > 0 && vr->subrow == 0 &&
+            vr->md_kind != MD_ROW_TABLE_SEP && vr->md_kind != MD_ROW_DIRECTIVE) {
             Str num_s = str_fmt(&app->frame, "%lld", vr->line_idx + 1);
             i32 nw = os_text_width(OS_FONT_MONO, fpx, num_s);
             i32 nx = gutter_r.x + gutter_r.w - gutter_pad_x - nw;
             i32 ch = i32_max(1, vr->row_h - vr->md_pad_top - vr->md_pad_bot);
             i32 gut_y = vr->y + vr->md_pad_top + (ch - fm.line_height) / 2;
             canvas_push_clip(c, gutter_r);
+            if (note_bookmarks_has(tab, vr->line_idx)) {
+                note_gutter_draw_bookmark(c, th, gutter_r, vr->y + vr->md_pad_top, ch, dpi);
+            }
             i32 pen_g = nx * (1 << OS_FONT_ADV_SHIFT);
             u32 prev_g = 0u;
             (void)draw_text_pen_26_6(c, OS_FONT_MONO, fpx, &pen_g, &prev_g, gut_y,

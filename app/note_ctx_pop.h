@@ -651,7 +651,20 @@ static void note_pop_kbd_commit(NoteApp *app, f64 now_sec) {
 }
 
 b32 note_handle_popover_keys(NoteApp *app, const OS_Input *inp, f64 now_sec, b32 *out_redraw) {
-    if (!app || !inp || app->popover == POP_NONE) return 0;
+    if (!app || !inp) return 0;
+    if (app->popover == POP_NONE) {
+        if (app->show_search_panel && app->focus == FOCUS_SEARCH_PANEL) {
+            for (isize i = 0; i < inp->key_count; ++i) {
+                if (inp->keys[i].key == OS_KEY_ESCAPE) {
+                    app->show_search_panel = 0;
+                    app->focus = FOCUS_EDITOR;
+                    if (out_redraw) *out_redraw = 1;
+                    return 1;
+                }
+            }
+        }
+        return 0;
+    }
 
     if (app->popover == POP_COMPARE) return note_compare_handle_keys(app, inp, now_sec, out_redraw);
     if (app->popover == POP_KEYBINDS) return note_keybinds_handle_keys(app, inp, now_sec, out_redraw);

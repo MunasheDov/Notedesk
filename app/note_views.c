@@ -17,6 +17,9 @@
 static void note_sync_cursor_horiz(NoteApp *app, NoteTab *tab, i64 cur_ln, b32 center_x);
 static void note_table_draw_viewport(NoteUi *ui, NoteTab *tab, Rect ed_r);
 static void note_diff_draw_viewport(NoteUi *ui, Rect er);
+static i32  note_word_page_margin_px(const NoteApp *app, const NoteTab *tab, i32 avail_w, i32 gutter_w);
+static void note_word_draw_sheet_frame(SwCanvas *c, const ThemePalette *th, Rect er, Rect page_r, i32 margin_x);
+static void note_gutter_draw_bookmark(SwCanvas *c, const ThemePalette *th, Rect gutter_r, i32 row_y, i32 row_h, f32 dpi);
 #include "app/note_overlays.h"
 #define NOTE_MD_IMG_IMPL
 #include "app/note_editor_view.h"
@@ -24,6 +27,7 @@ static void note_diff_draw_viewport(NoteUi *ui, Rect er);
 #include "app/note_table_view.h"
 #include "app/note_diff_view.h"
 #include "app/note_preview.h"
+#include "app/note_views_dock.h"
 
 enum {
     NV_MIN_TAB_H       = 22,  NV_MIN_TOOL_H      = 22,  NV_MIN_FIND_H      = 24,  NV_MIN_STATUS_H    = 18,
@@ -342,7 +346,6 @@ static void note_handle_editor_keys(NoteApp *app, NoteTab *tab, const OS_Input *
 
 static b32 note_handle_global_shortcuts(NoteApp *app, NoteTab *tab, const OS_Input *inp,
                                         f64 now_sec, b32 *out_redraw) {
-    (void)tab;
     b32 consumed = 0;
     for (isize i = 0; i < inp->key_count; ++i) {
         OS_Key k = inp->keys[i].key;
@@ -362,6 +365,10 @@ static b32 note_handle_global_shortcuts(NoteApp *app, NoteTab *tab, const OS_Inp
             consumed = 1;
             continue;
         }
+        if (note_views_w4_escape_dock(app, k, out_redraw)) {
+            consumed = 1;
+            continue;
+        }
         if (k == OS_KEY_ESCAPE && (app->find_open || app->goto_open)) {
             app->find_open = 0;
             app->replace_open = 0;
@@ -372,6 +379,7 @@ static b32 note_handle_global_shortcuts(NoteApp *app, NoteTab *tab, const OS_Inp
             continue;
         }
         NoteCmdId cid = note_cmd_match_key_app(app, k, m, app->focus);
+        if (note_views_w4_f2_table_guard(tab, cid, k, m)) continue;
         if (cid != CMD_NONE) {
             if (note_cmd_exec(app, cid, now_sec)) *out_redraw = 1;
             consumed = 1;
@@ -474,28 +482,6 @@ static void note_draw_drop_overlay(NoteUi *ui) {
 
     note_surface_end(c);
     UI_VERIFY_LAYER(c, UI_LAYER_BG);
-}
-
-static b32 note_try_cycle_find_replace_focus(NoteApp *app, const OS_Input *inp) {
-    if (inp->ime_active) return 0;
-    if ((app->focus != FOCUS_FIND && app->focus != FOCUS_REPLACE) ||
-        !app->find_open || !app->replace_open) {
-        return 0;
-    }
-    for (isize i = 0; i < inp->key_count; ++i) {
-        u32 m = inp->keys[i].mods;
-        if (inp->keys[i].key == OS_KEY_TAB && !(m & OS_MOD_CTRL) && !(m & OS_MOD_ALT)) {
-            if (app->focus == FOCUS_FIND) {
-                app->focus = FOCUS_REPLACE;
-                textbox_select_all(&app->replace_box);
-            } else {
-                app->focus = FOCUS_FIND;
-                textbox_select_all(&app->find_box);
-            }
-            return 1;
-        }
-    }
-    return 0;
 }
 
 static b32 note_try_fast_paint(NoteUi *ui, NoteTab *tab, ChromeAnchors *ca) {
@@ -763,6 +749,9 @@ b32 note_app_update_and_render(NoteApp *app, const OS_Input *inp, SwCanvas *canv
     b32 rec_kb = (app->popover == POP_KEYBINDS && app->keybind_rec_cmd != 0);
     b32 global_hit = rec_kb ? 0 : note_handle_global_shortcuts(app, tab, inp, now_sec, &pre_redraw);
     tab = note_app_active_tab(app);
+    if (app->macro_recording && !global_hit && app->popover == POP_NONE && app->focus == FOCUS_EDITOR) {
+        note_macro_capture_input(app, inp);
+    }
     if (!global_hit) {
         if (app->popover != POP_NONE) {
             if ((inp->ime_active || !note_handle_popover_keys(app, inp, now_sec, &pre_redraw)) &&
@@ -771,6 +760,8 @@ b32 note_app_update_and_render(NoteApp *app, const OS_Input *inp, SwCanvas *canv
                  app->focus == FOCUS_KEYBIND_SEARCH)) {
                 note_handle_popover_text_input(app, inp, &pre_redraw);
             }
+        } else if (note_views_w4_handle_input(app, inp, &pre_redraw)) {
+            /* Search Panel dock handled text/key input */
         } else if (note_try_cycle_find_replace_focus(app, inp)) {
             pre_redraw = 1;
         } else if (app->focus == FOCUS_FIND && app->find_open) {
@@ -808,7 +799,7 @@ b32 note_app_update_and_render(NoteApp *app, const OS_Input *inp, SwCanvas *canv
             } else if (tab && tab->lang == SYN_LANG_MARKDOWN && tab->md_wysiwyg && !tab->doc.is_binary &&
                        md_tbl_is_active(tab)) {
                 md_tbl_handle_keys(app, tab, inp, now_sec, &pre_redraw);
-            } else {
+            } else if (!tab || !tab->hex_mode) {
                 note_handle_editor_keys(app, tab, inp, now_sec, &pre_redraw);
             }
         }
@@ -879,7 +870,7 @@ b32 note_app_update_and_render(NoteApp *app, const OS_Input *inp, SwCanvas *canv
     PROF_END();
 
     note_toast_tick_dismiss(app, now_sec);
-    draw_editor_viewport(&ui, tab, ca->editor_rect);
+    note_views_render_editor_area(&ui, tab, ca);
     PROF_BEGIN("note_status_popovers");
     if (!app->distraction_free) draw_status_bar(&ui, tab, ca);
     if (pop_before == POP_NONE && app->popover != POP_NONE) ca->clicked_chrome_toggle = 1;

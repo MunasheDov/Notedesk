@@ -6,40 +6,16 @@
  */
 
 enum {
-    NC_WIN_BTN_COUNT    = 3,
-    NC_WIN_CLOSE_HEX    = 0xE81123u,
-    NC_WIN_CLOSE_FG_HEX = 0xFFFFFFu,
-    NC_WIN_UNFOCUSED_A  = 145,
-    NC_WIN_RESTORE_OFF  = 2,
-    NC_MIN_WIN_ICON     = 8,
-    NC_GAP_XS           = 2,
-    NC_GAP_S            = 4,
-    NC_GAP_M            = 6,
-    NC_GAP_L            = 8,
-    NC_MIN_TAB_W        = 72,
-    NC_MIN_TAB_CAP      = 170,
-    NC_MIN_TAB_XW       = 16,
-    NC_MIN_TAB_TOP_PAD  = 2,
-    NC_MIN_NEW_TAB_W    = 24,
-    NC_MIN_NEW_TAB_H    = 18,
-    NC_MIN_BTN_H        = 18,
-    NC_MIN_BTN_PAD      = 10,
-    NC_DRAG_THRESH      = 6,
-    NC_DRAG_SHADOW_A    = 90,
-    NC_DRAG_GHOST_A     = 225,
-    NC_DRAG_DIM_A       = 100,
-    NC_TAB_IND_W        = 3,
-    NC_TAB_IND_CAP_W    = 7,
-    NC_TAB_IND_CAP_H    = 3,
-    NC_TAB_STRIPE_H     = 2,
-    NC_FIND_BOX_MIN_W   = 120,
-    NC_GOTO_BOX_MIN_W   = 100,
-    NC_STAT_PILL_PAD    = 10,
-    NC_STAT_MIN_LEFT_W  = 80,
-    NC_FIND_ROW_GAP     = 4,
-    NC_TAB_PAD_MULT     = 3,
-    NC_BOX_W_DIV        = 3,
-    NC_DIRTY_DOT_MIN_D  = 6,
+    NC_WIN_BTN_COUNT = 3, NC_WIN_CLOSE_HEX = 0xE81123u, NC_WIN_CLOSE_FG_HEX = 0xFFFFFFu,
+    NC_WIN_UNFOCUSED_A = 145, NC_WIN_RESTORE_OFF = 2, NC_MIN_WIN_ICON = 8,
+    NC_GAP_XS = 2, NC_GAP_S = 4, NC_GAP_M = 6, NC_GAP_L = 8,
+    NC_MIN_TAB_W = 72, NC_MIN_TAB_CAP = 170, NC_MIN_TAB_XW = 16, NC_MIN_TAB_TOP_PAD = 2,
+    NC_MIN_NEW_TAB_W = 24, NC_MIN_NEW_TAB_H = 18, NC_MIN_BTN_H = 18, NC_MIN_BTN_PAD = 10,
+    NC_DRAG_THRESH = 6, NC_DRAG_SHADOW_A = 90, NC_DRAG_GHOST_A = 225, NC_DRAG_DIM_A = 100,
+    NC_TAB_IND_W = 3, NC_TAB_IND_CAP_W = 7, NC_TAB_IND_CAP_H = 3, NC_TAB_STRIPE_H = 2,
+    NC_FIND_BOX_MIN_W = 120, NC_GOTO_BOX_MIN_W = 100, NC_STAT_PILL_PAD = 10,
+    NC_STAT_MIN_LEFT_W = 80, NC_FIND_ROW_GAP = 4, NC_TAB_PAD_MULT = 3,
+    NC_BOX_W_DIV = 3, NC_DIRTY_DOT_MIN_D = 6, NC_BADGE_BG_A = 36, NC_FIND_HASH_REGEX = 4,
 };
 
 static const f32 NC_WIN_ICON_DP     = 10.0f;
@@ -60,6 +36,12 @@ static const f32 NC_HALF_F32        = 0.5f;
 
 static inline void chrome_set_tooltip(NoteUi *ui, ChromeAnchors *ca, Rect r, Str tip, b32 below) {
     note_chrome_set_tooltip(ui, ca, r, tip, below);
+}
+
+static inline void chrome_toggle_pop(NoteUi *ui, ChromeAnchors *ca, NotePopoverKind kind) {
+    note_app_toggle_popover(ui->app, kind);
+    ca->clicked_chrome_toggle = 1;
+    *ui->f.needs_redraw = 1;
 }
 
 static void draw_window_controls(NoteUi *ui, ChromeAnchors *ca, i32 x0, i32 bar_h, i32 btn_w, b32 is_restorable, b32 allow_input) {
@@ -117,10 +99,8 @@ static void draw_window_controls(NoteUi *ui, ChromeAnchors *ca, i32 x0, i32 bar_
                 draw_rect_outline(c, rect_make(cx - half, cy - half, icon_sz, icon_sz), fg, stroke);
             }
         } else {
-            f32 x0_f = (f32)(cx - half) + 0.5f;
-            f32 y0_f = (f32)(cy - half) + 0.5f;
-            f32 x1_f = (f32)(cx - half + icon_sz - 1) + 0.5f;
-            f32 y1_f = (f32)(cy - half + icon_sz - 1) + 0.5f;
+            f32 x0_f = (f32)(cx - half) + NC_HALF_F32, y0_f = (f32)(cy - half) + NC_HALF_F32;
+            f32 x1_f = (f32)(cx - half + icon_sz - 1) + NC_HALF_F32, y1_f = (f32)(cy - half + icon_sz - 1) + NC_HALF_F32;
             f32 lth = f32_max(NC_WIN_CLOSE_THICK, (f32)stroke);
             draw_line_aa(c, x0_f, y0_f, x1_f, y1_f, lth, fg);
             draw_line_aa(c, x1_f, y0_f, x0_f, y1_f, lth, fg);
@@ -152,18 +132,14 @@ static void draw_tab_bar(NoteUi *ui, ChromeAnchors *ca) {
     draw_rect_fill(c, bar, th->tab_bg);
     draw_rect_fill(c, rect_get_bottom(bar, 1), th->bar_border);
 
-    i32 gap_m = ui_sc(z, (f32)NC_GAP_M, NC_GAP_S);
-    i32 win_btn_w = tabs_h;
+    i32 gap_m = ui_sc(z, (f32)NC_GAP_M, NC_GAP_S), win_btn_w = tabs_h;
     i32 win_ctrl_w = custom_chrome ? (win_btn_w * NC_WIN_BTN_COUNT) : 0;
     Rect win_ctrl_r = rect_cut_right(&bar, win_ctrl_w);
     i32 win_ctrl_x0 = win_ctrl_r.x;
     i32 drag_min_w = custom_chrome ? ui_sc(z, NC_WIN_DRAG_MIN_DP, NC_MIN_NEW_TAB_W) : 0;
-
     i32 new_tab_w = i32_max(tabs_h, ui_sc(z, NC_NEW_TAB_W_DP, NC_MIN_NEW_TAB_W));
     i32 tab_x_w = ui_sc(z, NC_TAB_XW_DP, NC_MIN_TAB_XW);
-    i32 tab_area_max = i32_max(0, bar.w - new_tab_w);
-    i32 right_reserve = drag_min_w + new_tab_w;
-    i32 avail_tabs_w = i32_max(NC_MIN_TAB_W, bar.w - right_reserve);
+    i32 tab_area_max = i32_max(0, bar.w - new_tab_w), avail_tabs_w = i32_max(NC_MIN_TAB_W, bar.w - (drag_min_w + new_tab_w));
     i32 tab_slot_cap = i32_max(NC_MIN_TAB_W, avail_tabs_w / i32_max(1, app->tab_count));
     i32 per_tab_fit = (app->tab_count > 0) ? (tab_area_max / app->tab_count) : tab_area_max;
     if (per_tab_fit < tab_slot_cap) tab_slot_cap = i32_max(tab_x_w + gap_m, per_tab_fit);
@@ -173,9 +149,7 @@ static void draw_tab_bar(NoteUi *ui, ChromeAnchors *ca) {
     /* Fitts' law tab strip: flush at (0, 0), full bar height, zero dead gaps between tabs */
     Rect strip = bar;
     strip.w = i32_min(strip.w, tab_area_max);
-
-    i32 close_tab_idx = IDX_NONE;
-    i32 switch_tab_idx = IDX_NONE;
+    i32 close_tab_idx = IDX_NONE, switch_tab_idx = IDX_NONE;
     mem_zero(ca->tab_rects, sizeof(ca->tab_rects));
     Str tab_labels[NOTE_MAX_TABS];
     mem_zero(tab_labels, sizeof(tab_labels));
@@ -326,11 +300,7 @@ static void draw_tab_bar(NoteUi *ui, ChromeAnchors *ca) {
                 app->dragging_tab_idx >= 0 && app->dragging_tab_idx < app->tab_count) {
                 i32 gap = app->tab_count;
                 for (i32 ti = 0; ti < app->tab_count; ++ti) {
-                    if (ca->tab_rects[ti].w <= 0) {
-                        gap = ti;
-                        break;
-                    }
-                    if (inp->mouse_x < ca->tab_rects[ti].x + ca->tab_rects[ti].w / 2) {
+                    if (ca->tab_rects[ti].w <= 0 || inp->mouse_x < ca->tab_rects[ti].x + ca->tab_rects[ti].w / 2) {
                         gap = ti;
                         break;
                     }
@@ -456,12 +426,9 @@ static void draw_tool_bar(NoteUi *ui, NoteTab *tab, ChromeAnchors *ca) {
     i32 sep_w = ui_sc(z, NC_GROUP_SEP_DP, NC_GAP_S + 1);
     i32 gear_w = i32_max(row.h + ui_sc(z, (f32)NC_GAP_M, NC_GAP_S), row.h);
 
-    ca->menu_file_btn = rect_make(0, 0, 0, 0);
-    ca->menu_edit_btn = rect_make(0, 0, 0, 0);
-    ca->menu_view_btn = rect_make(0, 0, 0, 0);
-    ca->menu_help_btn = rect_make(0, 0, 0, 0);
-    ca->tools_btn = rect_make(0, 0, 0, 0);
-    ca->recent_btn = rect_make(0, 0, 0, 0);
+    Rect z_r = rect_make(0, 0, 0, 0);
+    ca->menu_file_btn = ca->menu_edit_btn = ca->menu_view_btn = z_r;
+    ca->menu_help_btn = ca->tools_btn = ca->recent_btn = z_r;
 
     i32 expanded_min_w = note_menu_expanded_toolbar_min_w(z, f12, gear_w, sep_w, tab);
     app->toolbar_auto_folded = (!app->classic_menus && row.w < expanded_min_w) ? 1 : 0;
@@ -472,11 +439,7 @@ static void draw_tool_bar(NoteUi *ui, NoteTab *tab, ChromeAnchors *ca) {
     b32 set_open = (app->popover == POP_SETTINGS);
     UiBtnResult set_r = ui_icon_button(&ui->f, ca->settings_btn, DRAW_ICON_GEAR, 1, set_open, 0, 1);
     if (set_open) draw_rect_fill(c, rect_get_bottom(ca->settings_btn, NC_TAB_STRIPE_H), th->accent_bg);
-    if (set_r.clicked) {
-        note_app_toggle_popover(app, POP_SETTINGS);
-        ca->clicked_chrome_toggle = 1;
-        *ui->f.needs_redraw = 1;
-    }
+    if (set_r.clicked) chrome_toggle_pop(ui, ca, POP_SETTINGS);
     if (set_r.hovered) chrome_set_tooltip(ui, ca, ca->settings_btn, STR("Settings (Font, Size, Theme)"), 1);
 
     if (use_menus) {
@@ -488,16 +451,12 @@ static void draw_tool_bar(NoteUi *ui, NoteTab *tab, ChromeAnchors *ca) {
     if (chrome_tool_slot(ui, ca, &row, 1, f12, STR("Help"),
                          STR("Help, Keybindings, Changelog & Updates (Alt+H)"),
                          1, app->popover == POP_MENU_HELP, &ca->menu_help_btn)) {
-        note_app_toggle_popover(app, POP_MENU_HELP);
-        ca->clicked_chrome_toggle = 1;
-        *ui->f.needs_redraw = 1;
+        chrome_toggle_pop(ui, ca, POP_MENU_HELP);
     }
 
     if (chrome_tool_slot(ui, ca, &row, 1, f12, STR("Tools"), STR("Utilities (Line Endings, Sort, Case, Trim)"),
                          1, app->popover == POP_TOOLS, &ca->tools_btn)) {
-        note_app_toggle_popover(app, POP_TOOLS);
-        ca->clicked_chrome_toggle = 1;
-        *ui->f.needs_redraw = 1;
+        chrome_toggle_pop(ui, ca, POP_TOOLS);
     }
 
     b32 has_text = (tab && !tab->is_diff) ? 1 : 0;
@@ -581,9 +540,7 @@ static void draw_tool_bar(NoteUi *ui, NoteTab *tab, ChromeAnchors *ca) {
     }
     if (chrome_tool_slot(ui, ca, &row, 0, f12, STR("Recent"), STR("Recent files & auto-saved scratches"),
                          1, app->popover == POP_RECENT, &ca->recent_btn)) {
-        note_app_toggle_popover(app, POP_RECENT);
-        ca->clicked_chrome_toggle = 1;
-        *ui->f.needs_redraw = 1;
+        chrome_toggle_pop(ui, ca, POP_RECENT);
     }
     /* Semantic group break between File and Edit controls */
     b32 can_undo = has_text && note_doc_can_undo(&tab->doc);
@@ -619,8 +576,29 @@ static void draw_tool_bar(NoteUi *ui, NoteTab *tab, ChromeAnchors *ca) {
 }
 
 static void chrome_find_step(NoteApp *app, NoteTab *tab, b32 backward) {
-    (void)tab;
-    (void)note_cmd_exec(app, backward ? CMD_FIND_PREV : CMD_FIND_NEXT, app->last_time_sec);
+    if (!app->find_regex) {
+        (void)note_cmd_exec(app, backward ? CMD_FIND_PREV : CMD_FIND_NEXT, app->last_time_sec);
+        return;
+    }
+    if (!tab || tab->is_diff || app->find_box.len <= 0) return;
+    i64 sel_lo = tab->doc.cursor;
+    i64 sel_hi = tab->doc.cursor;
+    (void)doc_sel_range(&tab->doc, &sel_lo, &sel_hi);
+    i64 lo = 0;
+    i64 hi = 0;
+    b32 bad = 0;
+    if (doc_find_next_regex(&tab->doc, textbox_str(&app->find_box),
+                            backward ? sel_lo : sel_hi, app->find_case_sensitive,
+                            backward, &lo, &hi, &bad)) {
+        app->find_regex_err = 0;
+        tab->doc.sel_anchor = lo;
+        tab->doc.cursor = hi;
+        tab->doc.has_sel = (hi != lo) ? 1 : 0;
+        note_app_center_cursor(app, tab);
+    } else {
+        app->find_regex_err = bad;
+        note_app_set_status(app, bad ? "Invalid regular expression" : "No matches found");
+    }
 }
 
 static void chrome_goto_submit(NoteApp *app, NoteTab *tab) {
@@ -636,8 +614,7 @@ static void chrome_goto_submit(NoteApp *app, NoteTab *tab) {
     line_no = i64_clamp(1, line_no, i64_max(1, tot));
     i64 ls = 0;
     i64 le = 0;
-    i64 lnext = 0;
-    doc_line_bounds(&tab->doc, line_no - 1, &ls, &le, &lnext);
+    doc_line_bounds(&tab->doc, line_no - 1, &ls, &le, 0);
     i64 off = ls;
     for (i64 c_i = 1; c_i < col_no && off < le; ++c_i) off = doc_step_right(&tab->doc, off);
     doc_move_cursor(&tab->doc, off, 0);
@@ -661,12 +638,30 @@ static void chrome_draw_clearable_box(NoteUi *ui, ChromeAnchors *ca, Rect slot, 
         if (cr.clicked) {
             textbox_clear(tb);
             app->find_query_hash = 0;
+            app->find_count_gen = 0;
+            app->find_regex_err = 0;
             app->focus = focus_kind;
             ca->textbox_clicked = 1;
             *ui->f.needs_redraw = 1;
         }
         if (cr.hovered) chrome_set_tooltip(ui, ca, clr_r, STR("Clear"), 1);
     }
+}
+
+static void chrome_find_toggle(NoteUi *ui, ChromeAnchors *ca, Rect *row, i32 gap_s,
+                               i32 f12, Str lbl, Str tip, b32 *flag) {
+    NoteApp *app = ui->app;
+    Rect r = rect_cut_left(row, chrome_btn_w(ui->f.scale, f12, lbl));
+    UiBtnResult res = ui_button(&ui->f, r, lbl, f12, 1, *flag, 1, 0);
+    if (res.clicked) {
+        *flag = !*flag;
+        app->find_query_hash = 0;
+        app->find_count_gen = 0;
+        app->find_regex_err = 0;
+        *ui->f.needs_redraw = 1;
+    }
+    if (res.hovered) chrome_set_tooltip(ui, ca, r, tip, 1);
+    (void)rect_cut_left(row, gap_s);
 }
 
 static void draw_find_goto_bar(NoteUi *ui, NoteTab *tab, ChromeAnchors *ca) {
@@ -727,25 +722,9 @@ static void draw_find_goto_bar(NoteUi *ui, NoteTab *tab, ChromeAnchors *ca) {
     chrome_draw_clearable_box(ui, ca, fbox_r, &app->find_box, STR("Find…"), FOCUS_FIND);
     (void)rect_cut_left(&r1, gap_s);
 
-    Rect aa_r = rect_cut_left(&r1, chrome_btn_w(z, f12, STR("Aa")));
-    UiBtnResult aa_res = ui_button(&ui->f, aa_r, STR("Aa"), f12, 1, app->find_case_sensitive, 1, 0);
-    if (aa_res.clicked) {
-        app->find_case_sensitive = !app->find_case_sensitive;
-        app->find_query_hash = 0;
-        *ui->f.needs_redraw = 1;
-    }
-    if (aa_res.hovered) chrome_set_tooltip(ui, ca, aa_r, STR("Match Case"), 1);
-    (void)rect_cut_left(&r1, gap_s);
-
-    Rect ww_r = rect_cut_left(&r1, chrome_btn_w(z, f12, STR("W")));
-    UiBtnResult ww_res = ui_button(&ui->f, ww_r, STR("W"), f12, 1, app->find_whole_word, 1, 0);
-    if (ww_res.clicked) {
-        app->find_whole_word = !app->find_whole_word;
-        app->find_query_hash = 0;
-        *ui->f.needs_redraw = 1;
-    }
-    if (ww_res.hovered) chrome_set_tooltip(ui, ca, ww_r, STR("Match Whole Word"), 1);
-    (void)rect_cut_left(&r1, gap_s);
+    chrome_find_toggle(ui, ca, &r1, gap_s, f12, STR("Aa"), STR("Match Case"), &app->find_case_sensitive);
+    chrome_find_toggle(ui, ca, &r1, gap_s, f12, STR("W"), STR("Match Whole Word"), &app->find_whole_word);
+    chrome_find_toggle(ui, ca, &r1, gap_s, f12, STR(".*"), STR("Regular Expression"), &app->find_regex);
 
     Rect prev_r = rect_cut_left(&r1, chrome_btn_w(z, f12, STR("Prev")));
     if (ui_button(&ui->f, prev_r, STR("Prev"), f12, app->find_box.len > 0, 0, 0, 0).clicked) {
@@ -776,26 +755,41 @@ static void draw_find_goto_bar(NoteUi *ui, NoteTab *tab, ChromeAnchors *ca) {
         *ui->f.needs_redraw = 1;
     }
 
-    /* Match counter */
+    /* Match counter or Bad regex badge */
     if (tab && app->find_box.len > 0) {
         Str q = textbox_str(&app->find_box);
         u64 qh = hash64_bytes(q.data, q.len) ^ (app->find_case_sensitive ? 1u : 0u) ^
-                 (app->find_whole_word ? 2u : 0u);
+                 (app->find_whole_word ? 2u : 0u) ^ (app->find_regex ? (u64)NC_FIND_HASH_REGEX : 0u);
         if (app->find_count_gen != tab->doc.edit_gen || app->find_query_hash != qh) {
-            app->find_match_count = doc_count_matches_ex(&tab->doc, q, app->find_case_sensitive,
-                                                         app->find_whole_word, NOTE_MAX_FIND_COUNT);
+            b32 bad = 0;
+            app->find_match_count = app->find_regex
+                ? doc_count_matches_regex(&tab->doc, q, app->find_case_sensitive, NOTE_MAX_FIND_COUNT, &bad)
+                : doc_count_matches_ex(&tab->doc, q, app->find_case_sensitive, app->find_whole_word, NOTE_MAX_FIND_COUNT);
+            app->find_regex_err = app->find_regex ? bad : 0;
             app->find_count_gen = tab->doc.edit_gen;
             app->find_query_hash = qh;
         }
-        Str cnt_s = (app->find_match_count >= NOTE_MAX_FIND_COUNT)
-                        ? STR("99999+ matches")
-                        : str_fmt(&app->frame, "%d matches", app->find_match_count);
-        i32 cw = os_text_width(OS_FONT_REGULAR, f12, cnt_s);
-        if (r1.w > cw + gap_m * 2) {
+        Str cnt_s = app->find_regex_err ? STR("Bad regex")
+                  : (app->find_match_count >= NOTE_MAX_FIND_COUNT)
+                      ? STR("99999+ matches")
+                      : str_fmt(&app->frame, "%d matches", app->find_match_count);
+        i32 cw = os_text_width(app->find_regex_err ? OS_FONT_BOLD : OS_FONT_REGULAR, f12, cnt_s);
+        i32 need_w = app->find_regex_err ? (cw + NC_STAT_PILL_PAD + gap_m) : (cw + gap_m * 2);
+        if (r1.w >= need_w) {
             (void)rect_cut_left(&r1, gap_m);
-            draw_text(c, OS_FONT_REGULAR, f12, r1.x, r1.y + (r1.h - fm12.line_height) / 2,
-                      cnt_s, app->find_match_count > 0 ? th->muted_text : th->danger_fg);
+            if (app->find_regex_err) {
+                Rect br = rect_cut_left(&r1, cw + NC_STAT_PILL_PAD);
+                draw_rect_fill(c, br, rgba(th->danger_fg.r, th->danger_fg.g, th->danger_fg.b, NC_BADGE_BG_A));
+                draw_rect_outline(c, br, th->danger_fg, 1);
+                draw_text(c, OS_FONT_BOLD, f12, br.x + NC_STAT_PILL_PAD / 2,
+                          br.y + (br.h - fm12.line_height) / 2, cnt_s, th->danger_fg);
+            } else {
+                draw_text(c, OS_FONT_REGULAR, f12, r1.x, r1.y + (r1.h - fm12.line_height) / 2,
+                          cnt_s, app->find_match_count > 0 ? th->muted_text : th->danger_fg);
+            }
         }
+    } else {
+        app->find_regex_err = 0;
     }
 
     /* Row 2: Replace controls */
@@ -805,24 +799,34 @@ static void draw_find_goto_bar(NoteUi *ui, NoteTab *tab, ChromeAnchors *ca) {
         chrome_draw_clearable_box(ui, ca, rbox_r, &app->replace_box, STR("Replace with…"), FOCUS_REPLACE);
         (void)rect_cut_left(&r2, gap_s);
 
+        Str fq = textbox_str(&app->find_box);
+        Str rq = textbox_str(&app->replace_box);
         Rect one_r = rect_cut_left(&r2, chrome_btn_w(z, f12, STR("Replace")));
         if (ui_button(&ui->f, one_r, STR("Replace"), f12, tab && app->find_box.len > 0, 0, 0, 0).clicked && tab) {
-            if (doc_replace_current_ex(&tab->doc, textbox_str(&app->find_box),
-                                       textbox_str(&app->replace_box), app->find_case_sensitive,
-                                       app->find_whole_word, ui->now_sec)) {
+            b32 bad = 0;
+            b32 ok = app->find_regex
+                ? doc_replace_current_regex(&tab->doc, fq, rq, app->find_case_sensitive, ui->now_sec, &bad)
+                : doc_replace_current_ex(&tab->doc, fq, rq, app->find_case_sensitive, app->find_whole_word, ui->now_sec);
+            app->find_regex_err = app->find_regex ? bad : 0;
+            if (ok) {
                 chrome_find_step(app, tab, 0);
                 note_app_refresh_tab_meta(app, tab);
-                *ui->f.needs_redraw = 1;
+            } else if (bad) {
+                note_app_set_status(app, "Invalid regular expression");
             }
+            if (ok || bad) *ui->f.needs_redraw = 1;
         }
         (void)rect_cut_left(&r2, gap_s);
 
         Rect all_r = rect_cut_left(&r2, chrome_btn_w(z, f12, STR("Replace All")));
         if (ui_button(&ui->f, all_r, STR("Replace All"), f12, tab && app->find_box.len > 0, 0, 0, 0).clicked && tab) {
-            i32 n = doc_replace_all_ex(&tab->doc, textbox_str(&app->find_box),
-                                       textbox_str(&app->replace_box), app->find_case_sensitive,
-                                       app->find_whole_word, ui->now_sec);
-            note_app_set_status_fmt(app, "Replaced %d occurrence%s", n, n == 1 ? "" : "s");
+            b32 bad = 0;
+            i32 n = app->find_regex
+                ? doc_replace_all_regex(&tab->doc, fq, rq, app->find_case_sensitive, ui->now_sec, &bad)
+                : doc_replace_all_ex(&tab->doc, fq, rq, app->find_case_sensitive, app->find_whole_word, ui->now_sec);
+            app->find_regex_err = app->find_regex ? bad : 0;
+            if (bad) note_app_set_status(app, "Invalid regular expression");
+            else note_app_set_status_fmt(app, "Replaced %d occurrence%s", n, n == 1 ? "" : "s");
             note_app_refresh_tab_meta(app, tab);
             *ui->f.needs_redraw = 1;
         }
@@ -841,34 +845,36 @@ static void chrome_status_pop_pill(NoteUi *ui, ChromeAnchors *ca, Rect *row, i32
         b32 act = (app->popover == kind || emph) ? 1 : 0;
         UiBtnResult res = ui_button(&ui->f, *out_btn, lbl, f11, 1, act, 0, 1);
         if (emph && out_btn->w > 2) draw_rect_fill(ui->f.c, rect_get_bottom(*out_btn, 1), ui->th->accent_bg);
-        if (res.clicked) {
-            note_app_toggle_popover(app, kind);
-            ca->clicked_chrome_toggle = 1;
-            *ui->f.needs_redraw = 1;
-        }
+        if (res.clicked) chrome_toggle_pop(ui, ca, kind);
         if (res.hovered) chrome_set_tooltip(ui, ca, *out_btn, tip, 0);
     } else {
         *out_btn = rect_make(0, 0, 0, 0);
     }
 }
 
+static void chrome_draw_status_pill(SwCanvas *c, Rect *row, i32 gap_s, i32 f11, i32 lh11,
+                                    Str lbl, Color col) {
+    i32 pw = os_text_width(OS_FONT_BOLD, f11, lbl) + NC_STAT_PILL_PAD;
+    if (row->w <= pw + NC_STAT_MIN_LEFT_W) return;
+    (void)rect_cut_right(row, gap_s);
+    Rect pr = rect_cut_right(row, pw);
+    draw_rect_fill(c, pr, rgba(col.r, col.g, col.b, NC_BADGE_BG_A));
+    draw_rect_outline(c, pr, col, 1);
+    draw_text(c, OS_FONT_BOLD, f11, pr.x + NC_STAT_PILL_PAD / 2,
+              pr.y + (pr.h - lh11) / 2, lbl, col);
+}
+
 static void chrome_draw_overlay_controls(NoteUi *ui, ChromeAnchors *ca, Rect *row,
                                          i32 gap_s, i32 f11, i32 lh11) {
     NoteApp *app = ui->app;
-    ca->overlay_prev_btn = rect_make(0, 0, 0, 0);
-    ca->overlay_next_btn = rect_make(0, 0, 0, 0);
-    ca->overlay_clear_btn = rect_make(0, 0, 0, 0);
+    ca->overlay_prev_btn = ca->overlay_next_btn = ca->overlay_clear_btn = rect_make(0, 0, 0, 0);
     if (app->overlay_count <= 0) return;
 
-    i32 cur_n = (app->overlay_cur >= 0 && app->overlay_cur < app->overlay_count)
-                    ? (app->overlay_cur + 1)
-                    : 0;
+    i32 cur_n = (app->overlay_cur >= 0 && app->overlay_cur < app->overlay_count) ? (app->overlay_cur + 1) : 0;
     Str lbl = str_fmt(&app->frame, "Hints %d/%d", cur_n, app->overlay_count);
     i32 nav_w = os_text_width(OS_FONT_BOLD, f11, STR(">")) + NC_STAT_PILL_PAD;
-    i32 clr_w = i32_max(row->h, nav_w);
-    i32 lbl_w = os_text_width(OS_FONT_BOLD, f11, lbl) + gap_s;
-    i32 tot_w = lbl_w + nav_w * 2 + clr_w + gap_s;
-    if (row->w <= tot_w + NC_STAT_MIN_LEFT_W) return;
+    i32 clr_w = i32_max(row->h, nav_w), lbl_w = os_text_width(OS_FONT_BOLD, f11, lbl) + gap_s;
+    if (row->w <= lbl_w + nav_w * 2 + clr_w + gap_s + NC_STAT_MIN_LEFT_W) return;
 
     (void)rect_cut_right(row, gap_s);
     ca->overlay_clear_btn = rect_cut_right(row, clr_w);
@@ -930,11 +936,7 @@ static void draw_status_bar(NoteUi *ui, NoteTab *tab, ChromeAnchors *ca) {
     ca->updater_btn = rect_cut_right(&row, uw);
     UiBtnResult ures = ui_button(&ui->f, ca->updater_btn, upd_lbl, f11, 1,
                                  upd_hi || app->popover == POP_UPDATER, upd_hi, !upd_hi);
-    if (ures.clicked) {
-        note_app_toggle_popover(app, POP_UPDATER);
-        ca->clicked_chrome_toggle = 1;
-        *ui->f.needs_redraw = 1;
-    }
+    if (ures.clicked) chrome_toggle_pop(ui, ca, POP_UPDATER);
     if (ures.hovered) chrome_set_tooltip(ui, ca, ca->updater_btn, STR("Check for NoteDesk updates"), 0);
 
     if (tab && !tab->is_diff) {
@@ -974,7 +976,9 @@ static void draw_status_bar(NoteUi *ui, NoteTab *tab, ChromeAnchors *ca) {
 
         note_draw_status_muted(c, th, &row, gap_s, f11, fm11.line_height,
                                NC_STAT_PILL_PAD, NC_STAT_MIN_LEFT_W, note_format_sel_status(&app->frame, tab));
+        if (tab->word_mode) chrome_draw_status_pill(c, &row, gap_s, f11, fm11.line_height, STR("Word"), th->accent_bg);
     }
+    if (app->macro_recording) chrome_draw_status_pill(c, &row, gap_s, f11, fm11.line_height, STR("REC"), th->danger_fg);
     chrome_draw_overlay_controls(ui, ca, &row, gap_s, f11, fm11.line_height);
 
     /* Left status message or active file path */

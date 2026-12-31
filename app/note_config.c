@@ -976,6 +976,7 @@ void note_app_shutdown(NoteApp *app) {
     note_app_free_agent_ckpts(app);
     note_diff_free(app);
     note_keybinds_free(app);
+    note_macro_free(app);
     if (app->tabs) {
         for (i32 i = 0; i < app->tab_count; ++i) {
             note_tab_free_diff_view(&app->tabs[i]);
@@ -983,6 +984,7 @@ void note_app_shutdown(NoteApp *app) {
             note_tab_free_table_state(&app->tabs[i]);
             note_tab_free_md_caches(&app->tabs[i]);
             note_tab_free_syn_cache(&app->tabs[i]);
+            note_bookmarks_free(&app->tabs[i]);
             doc_free(&app->tabs[i].doc);
         }
     }

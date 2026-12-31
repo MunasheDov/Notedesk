@@ -138,6 +138,40 @@ static const NoteCmdNameEntry kNoteCmdNames[] = {
     { CMD_DIFF_PREV_HUNK,          "diff_prev_hunk" },
     { CMD_DIFF_TOGGLE_UNIFIED,     "diff_toggle_unified" },
     { CMD_DIFF_CLOSE,              "diff_close" },
+
+    /* Word Mode */
+    { CMD_TOGGLE_WORD_MODE,        "toggle_word_mode" },
+    { CMD_WORD_BOLD,               "word_bold" },
+    { CMD_WORD_ITALIC,             "word_italic" },
+    { CMD_WORD_UNDERLINE,          "word_underline" },
+    { CMD_WORD_HIGHLIGHT,          "word_highlight" },
+    { CMD_WORD_PAGE_LAYOUT,        "word_page_layout" },
+    { CMD_WORD_REVEAL_CODES,       "word_reveal_codes" },
+    { CMD_WORD_OUTLINE,            "word_outline" },
+    { CMD_WORD_PAGE_BREAK,         "word_page_break" },
+
+    /* Export */
+    { CMD_EXPORT_PDF,              "export_pdf" },
+    { CMD_EXPORT_RTF,              "export_rtf" },
+    { CMD_EXPORT_HTML,             "export_html" },
+
+    /* Editor Blindspots */
+    { CMD_FIND_IN_TABS,            "find_in_tabs" },
+    { CMD_TOGGLE_BOOKMARK,         "toggle_bookmark" },
+    { CMD_NEXT_BOOKMARK,           "next_bookmark" },
+    { CMD_PREV_BOOKMARK,           "prev_bookmark" },
+    { CMD_CLEAR_BOOKMARKS,         "clear_bookmarks" },
+    { CMD_TOGGLE_HEX_VIEW,         "toggle_hex_view" },
+    { CMD_MACRO_RECORD,            "macro_record" },
+    { CMD_MACRO_PLAY,              "macro_play" },
+
+    /* Text Power Transforms */
+    { CMD_DEDUPE_LINES,            "dedupe_lines" },
+    { CMD_REMOVE_BLANK_LINES,      "remove_blank_lines" },
+    { CMD_JOIN_LINES,              "join_lines" },
+    { CMD_REFLOW_PARAGRAPH,        "reflow_paragraph" },
+    { CMD_REVERSE_LINES,           "reverse_lines" },
+    { CMD_NUMBER_LINES,            "number_lines" },
 };
 
 static const NoteKeyNameEntry kNoteKeyNames[] = {

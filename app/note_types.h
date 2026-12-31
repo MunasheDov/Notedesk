@@ -105,6 +105,7 @@ enum {
     FOCUS_PALETTE        = 6,
     FOCUS_KEYBIND_SEARCH = 7,
     FOCUS_UPDATER_FALLBACK = 8,
+    FOCUS_SEARCH_PANEL   = 9,
 };
 
 typedef u32 NotePopoverKind;
@@ -311,6 +312,18 @@ typedef struct {
     SynLang lang;
     b32     lang_manual;
     b32     md_wysiwyg;
+    b32     word_mode;
+    b32     word_page_layout;
+    b32     word_paper_a4;
+    f32     word_margin_l_in;
+    f32     word_margin_r_in;
+    f32     word_first_indent_in;
+    b32     hex_mode;
+    i64     hex_scroll_row;
+    i64     hex_sel_off;
+    b32     hex_dragging_vbar;
+    i32     hex_vbar_grab_y;
+    void   *bookmarks;
 
     /* Detected / manual per-file indentation for explicit code files */
     b32     indent_detected;
@@ -663,6 +676,15 @@ typedef struct {
     b32             find_case_sensitive;
     b32             find_whole_word;
     b32             find_regex;
+    b32             find_regex_err;
+    b32             show_outline;
+    ScrollState     outline_scroll;
+    b32             show_reveal_codes;
+    b32             show_search_panel;
+    TextBox         search_panel_box;
+    ScrollState     search_panel_scroll;
+    void           *macro_state;
+    b32             macro_recording;
     TextBox         find_box;
     TextBox         replace_box;
     TextBox         goto_box;

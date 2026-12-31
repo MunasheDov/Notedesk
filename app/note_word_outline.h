@@ -1,0 +1,327 @@
+#pragma once
+
+/*
+ * app/note_word_outline.h — Collapsible Document Map / Outline Sidebar (Pure C11).
+ *
+ * Included by app/note_views.c (via app/note_views_dock.h).
+ * Zero libc/POSIX headers, Win64 -Wstack-usage=4096 safe, zero verify-ui violations.
+ */
+
+#include "app/note_ui.h"
+
+enum {
+    WOUT_MAX_ITEMS     = 512,
+    WOUT_LABEL_CAP     = 80,
+    WOUT_SCAN_LINES    = 4000,
+    WOUT_SCAN_BYTES    = 512 * 1024,
+    WOUT_HDR_H_MIN     = 22,
+    WOUT_ROW_H_MIN     = 20,
+    WOUT_CLOSE_W_MIN   = 22,
+    WOUT_PAD_X_MIN     = 6,
+    WOUT_IND_STEP_MIN  = 8,
+    WOUT_MAX_HEAD_LVL  = 6,
+    WOUT_MAX_HEAD_IND  = 3,
+    WOUT_SB_MIN_W      = 8,
+    WOUT_WHEEL_LINES   = 3,
+    WOUT_LN_BUF_CAP    = 16,
+};
+
+static const f32 WOUT_HDR_H_DP    = 26.0f;
+static const f32 WOUT_ROW_H_DP    = 24.0f;
+static const f32 WOUT_CLOSE_W_DP  = 26.0f;
+static const f32 WOUT_PAD_X_DP    = 8.0f;
+static const f32 WOUT_IND_STEP_DP = 10.0f;
+
+typedef struct {
+    i64  line;
+    u8   level;
+    char label[WOUT_LABEL_CAP];
+} WordOutlineItem;
+
+typedef struct {
+    u64             tab_uid;
+    u64             edit_gen;
+    SynLang         lang;
+    b32             word_mode;
+    i32             count;
+    WordOutlineItem items[WOUT_MAX_ITEMS];
+} WordOutlineCache;
+
+static WordOutlineCache *g_word_outline_cache = 0;
+
+static void word_outline_push(WordOutlineCache *oc, i64 line, u8 level, Str label) {
+    if (!oc || oc->count >= WOUT_MAX_ITEMS) return;
+    Str t = str_trim(label);
+    if (t.len <= 0) return;
+    WordOutlineItem *it = &oc->items[oc->count++];
+    it->line = line;
+    it->level = level;
+    isize n = isize_min(t.len, (isize)WOUT_LABEL_CAP - 1);
+    mem_copy(it->label, t.data, (usize)n);
+    it->label[n] = 0;
+}
+
+static b32 word_outline_match_code_sym(Str line, Str *out_label, u8 *out_lvl) {
+    isize ind = 0;
+    while (ind < line.len && (line.data[ind] == ' ' || line.data[ind] == '\t')) ind++;
+    if (ind >= line.len) return 0;
+    Str t = str_trim(str_slice(line, ind, line.len));
+    if (t.len <= 0) return 0;
+    if (str_starts_with(t, STR("//")) || str_starts_with(t, STR("/*")) ||
+        t.data[0] == '*' || t.data[0] == '#') {
+        return 0;
+    }
+
+    static const char *const kTypeKw[] = {
+        "struct ", "class ", "interface ", "trait ", "enum ", "impl ", "typedef struct",
+    };
+    for (usize i = 0; i < countof(kTypeKw); ++i) {
+        if (str_starts_with(t, str_from_cstr(kTypeKw[i]))) {
+            *out_label = t;
+            *out_lvl = (ind > 0) ? 2u : 1u;
+            return 1;
+        }
+    }
+
+    static const char *const kFnKw[] = {
+        "def ", "async def ", "fn ", "pub fn ", "pub(crate) fn ", "async fn ",
+        "func ", "function ", "export function ", "async function ", "proc ",
+    };
+    for (usize i = 0; i < countof(kFnKw); ++i) {
+        if (str_starts_with(t, str_from_cstr(kFnKw[i]))) {
+            *out_label = t;
+            *out_lvl = (ind > 0) ? 2u : 1u;
+            return 1;
+        }
+    }
+
+    /* Odin declarations: `name :: proc` / `name :: struct` */
+    isize odin_sep = str_find(t, STR("::"));
+    if (odin_sep > 0 && ind == 0) {
+        Str rhs = str_trim(str_slice(t, odin_sep + 2, t.len));
+        if (str_starts_with(rhs, STR("proc")) || str_starts_with(rhs, STR("struct")) ||
+            str_starts_with(rhs, STR("enum")) || str_starts_with(rhs, STR("union"))) {
+            *out_label = str_trim(str_slice(t, 0, odin_sep));
+            *out_lvl = str_starts_with(rhs, STR("proc")) ? 2u : 1u;
+            return 1;
+        }
+    }
+
+    /* C/C++ top-level static or typed function signatures ending in `{` or `)` */
+    if (ind == 0 && (str_starts_with(t, STR("static ")) || str_find(t, STR("(")) > 0)) {
+        isize lp = str_find(t, STR("("));
+        if (lp > 0 && !str_starts_with(t, STR("if ")) && !str_starts_with(t, STR("if(")) &&
+            !str_starts_with(t, STR("for ")) && !str_starts_with(t, STR("for(")) &&
+            !str_starts_with(t, STR("while ")) && !str_starts_with(t, STR("while(")) &&
+            !str_starts_with(t, STR("switch ")) && !str_starts_with(t, STR("return ")) &&
+            !str_starts_with(t, STR("else")) &&
+            (t.data[t.len - 1] == '{' || t.data[t.len - 1] == ')')) {
+            Str sig = str_trim(str_slice(t, 0, lp));
+            isize sp = sig.len;
+            while (sp > 0 && sig.data[sp - 1] != ' ' && sig.data[sp - 1] != '\t' && sig.data[sp - 1] != '*') {
+                sp--;
+            }
+            Str name = str_slice(sig, sp, sig.len);
+            if (name.len > 0 && (ascii_is_alpha(name.data[0]) || name.data[0] == '_')) {
+                *out_label = name;
+                *out_lvl = 1u;
+                return 1;
+            }
+        }
+    }
+    return 0;
+}
+
+static WordOutlineCache *word_outline_sync(const NoteTab *tab) {
+    if (!tab || tab->is_diff || tab->doc.is_binary) return 0;
+    if (!g_word_outline_cache) {
+        g_word_outline_cache = (WordOutlineCache *)os_mem_calloc(1, sizeof(WordOutlineCache));
+        if (!g_word_outline_cache) return 0;
+    }
+    WordOutlineCache *oc = g_word_outline_cache;
+    if (oc->tab_uid == tab->tab_uid && oc->edit_gen == tab->doc.edit_gen &&
+        oc->lang == tab->lang && oc->word_mode == tab->word_mode) {
+        return oc;
+    }
+
+    oc->tab_uid = tab->tab_uid;
+    oc->edit_gen = tab->doc.edit_gen;
+    oc->lang = tab->lang;
+    oc->word_mode = tab->word_mode;
+    oc->count = 0;
+
+    b32 is_md = (tab->lang == SYN_LANG_MARKDOWN || tab->word_mode) ? 1 : 0;
+    i64 total = i64_min(doc_total_lines(&tab->doc), (i64)WOUT_SCAN_LINES);
+    i64 bytes_seen = 0;
+
+    ArenaTemp scratch = scratch_begin(0, 0);
+    u8 *lbuf = arena_push_raw(scratch.arena, u8, NOTE_LINE_READ_CAP);
+
+    MdFenceState fs;
+    md_fence_state_reset(&fs);
+
+    for (i64 li = 0; li < total && oc->count < WOUT_MAX_ITEMS && bytes_seen < (i64)WOUT_SCAN_BYTES; ++li) {
+        i64 lread = doc_read_line(&tab->doc, li, lbuf, NOTE_LINE_READ_CAP, 0, 0);
+        bytes_seen += lread + 1;
+        Str line = str_make(lbuf, (isize)lread);
+
+        if (is_md) {
+            i32 fstep = md_fence_step(&fs, line, li);
+            if (fstep != 0 || fs.in_fence) continue;
+            isize p = 0;
+            while (p < line.len && p < WOUT_MAX_HEAD_IND && line.data[p] == ' ') p++;
+            if (p < line.len && line.data[p] == '#') {
+                isize hp = p;
+                while (hp < line.len && line.data[hp] == '#' && hp - p < WOUT_MAX_HEAD_LVL) hp++;
+                i32 lvl = (i32)(hp - p);
+                if (lvl > 0 && hp < line.len && (line.data[hp] == ' ' || line.data[hp] == '\t')) {
+                    Str title = str_trim(str_slice(line, hp, line.len));
+                    while (title.len > 0 && title.data[title.len - 1] == '#') title.len--;
+                    word_outline_push(oc, li, (u8)lvl, title);
+                }
+            }
+        } else {
+            Str sym = STR_EMPTY;
+            u8 lvl = 1u;
+            if (word_outline_match_code_sym(line, &sym, &lvl)) {
+                word_outline_push(oc, li, lvl, sym);
+            }
+        }
+    }
+
+    scratch_end(scratch);
+    return oc;
+}
+
+void note_word_draw_outline(NoteUi *ui, Rect side_r) {
+    if (!ui || !ui->app || side_r.w <= 0 || side_r.h <= 0) return;
+    NoteApp *app = ui->app;
+    NoteTab *tab = note_app_active_tab(app);
+    SwCanvas *c = ui->f.c;
+    const OS_Input *inp = ui->f.inp;
+    const ThemePalette *th = ui->th;
+    f32 z = ui->f.scale;
+
+    note_surface_begin(c, NOTE_WT_OUTLINE, STR("outline"), side_r, UI_WF_NONE);
+    draw_rect_fill(c, side_r, th->bar_bg);
+    draw_rect_fill(c, rect_get_right(side_r, 1), th->bar_border);
+
+    Rect body = rect_make(side_r.x, side_r.y, i32_max(1, side_r.w - 1), side_r.h);
+    i32 hdr_h = ui_sc(z, WOUT_HDR_H_DP, WOUT_HDR_H_MIN);
+    Rect hdr = rect_cut_top(&body, hdr_h);
+    draw_rect_fill(c, hdr, th->tab_bg);
+    draw_rect_fill(c, rect_cut_top(&body, 1), th->bar_border);
+
+    /* Flush close button in header */
+    i32 cw = i32_max(hdr.h, ui_sc(z, WOUT_CLOSE_W_DP, WOUT_CLOSE_W_MIN));
+    if (hdr.w >= cw) {
+        Rect close_r = rect_cut_right(&hdr, cw);
+        UiBtnResult cr = ui_icon_button(&ui->f, close_r, DRAW_ICON_CLOSE, 1, 0, 0, 1);
+        if (!cr.hovered) draw_rect_fill(c, rect_make(close_r.x, close_r.y, 1, close_r.h), th->bar_border);
+        if (cr.hovered) {
+            note_set_hover_tooltip(app, STR("Close Document Map (Ctrl+Shift+O)"),
+                                   close_r.x + close_r.w / 2, close_r.y + close_r.h, 1, ui->now_sec);
+            app->anchors.hit_tooltip = 1;
+        }
+        if (cr.clicked) {
+            app->show_outline = 0;
+            app->fast_paint.valid = 0;
+            *ui->f.needs_redraw = 1;
+        }
+    }
+
+    i32 f11 = ui_font_px(z, app->tw.font_ui_xs);
+    i32 f12 = ui_font_px(z, app->tw.font_ui_sm);
+    i32 pad_x = ui_sc(z, WOUT_PAD_X_DP, WOUT_PAD_X_MIN);
+    OS_FontMetrics fm12 = os_font_metrics(OS_FONT_BOLD, f12);
+    if (hdr.w > pad_x * 2) {
+        canvas_push_clip(c, rect_pad_xy(hdr, pad_x, 0));
+        draw_text(c, OS_FONT_BOLD, f12, hdr.x + pad_x, hdr.y + (hdr.h - fm12.line_height) / 2,
+                  STR("Outline"), th->text);
+        canvas_pop_clip(c);
+    }
+
+    WordOutlineCache *oc = word_outline_sync(tab);
+    if (!oc || oc->count <= 0) {
+        Str empty = STR("No headings or symbols");
+        i32 ew = os_text_width(OS_FONT_REGULAR, f11, empty);
+        canvas_push_clip(c, body);
+        draw_text(c, OS_FONT_REGULAR, f11, body.x + i32_max(pad_x, (body.w - ew) / 2),
+                  body.y + pad_x * 2, empty, th->muted_text);
+        canvas_pop_clip(c);
+        note_surface_end(c);
+        return;
+    }
+
+    i64 cur_ln = doc_line_from_offset(&tab->doc, tab->doc.cursor);
+    i32 active_idx = IDX_NONE;
+    for (i32 i = 0; i < oc->count; ++i) {
+        if (oc->items[i].line <= cur_ln) active_idx = i;
+        else break;
+    }
+
+    i32 row_h = ui_sc(z, WOUT_ROW_H_DP, WOUT_ROW_H_MIN);
+    f32 content_h = (f32)(oc->count * row_h);
+    f32 max_scroll = f32_max(0.0f, content_h - (f32)body.h);
+
+    if (ui->f.allow_input && ui_region_contains(body, inp->mouse_x, inp->mouse_y) &&
+        f32_abs(inp->scroll_y) > OS_SCROLL_EPS) {
+        f32 delta = inp->scroll_y * (f32)(row_h * WOUT_WHEEL_LINES) * note_effective_scroll_speed(app);
+        app->outline_scroll.target_y = f32_clamp(0.0f, app->outline_scroll.target_y + delta, max_scroll);
+        *ui->f.needs_redraw = 1;
+    }
+    if (smooth_scroll_step(&app->outline_scroll, max_scroll, ui->f.dt, app->scroll_smooth)) {
+        app->animating = 1;
+    }
+
+    Rect list_r = body;
+    if (max_scroll > 1.0f) {
+        i32 sb_w = ui_sc(z, app->tw.sbar_w, WOUT_SB_MIN_W);
+        Rect sb_r = rect_cut_right(&list_r, sb_w);
+        ui_scrollbar(&ui->f, sb_r, content_h, (f32)list_r.h, &app->outline_scroll);
+    } else {
+        app->outline_scroll.dragging_bar = 0;
+    }
+
+    i32 scroll_px = (i32)(app->outline_scroll.cur_y + 0.5f);
+    i32 ind_step = ui_sc(z, WOUT_IND_STEP_DP, WOUT_IND_STEP_MIN);
+    i32 first_i = i32_max(0, scroll_px / i32_max(1, row_h));
+    i32 last_i = i32_min(oc->count, (scroll_px + list_r.h) / i32_max(1, row_h) + 2);
+
+    canvas_push_clip(c, list_r);
+    for (i32 i = first_i; i < last_i; ++i) {
+        const WordOutlineItem *it = &oc->items[i];
+        i32 ry = list_r.y + i * row_h - scroll_px;
+        if (ry + row_h <= list_r.y || ry >= list_r.y + list_r.h) continue;
+
+        Rect rr = rect_make(list_r.x, ry, list_r.w, row_h);
+        i32 lv_ind = i32_clamp(0, (i32)it->level - 1, WOUT_MAX_HEAD_LVL - 1) * ind_step;
+        Rect row_r = rect_make(rr.x + lv_ind, rr.y, i32_max(1, rr.w - lv_ind), rr.h);
+        b32 is_act = (i == active_idx) ? 1 : 0;
+
+        char lnbuf[WOUT_LN_BUF_CAP];
+        cstr_fmt(lnbuf, (isize)sizeof(lnbuf), "%lld", it->line + 1);
+        Str ln_s = str_from_cstr(lnbuf);
+        Str lbl = str_from_cstr(it->label);
+        i32 ln_w = os_text_width(OS_FONT_REGULAR, f11, ln_s);
+        i32 max_lbl_w = i32_max(1, row_r.w - pad_x * 2 - ln_w - pad_x);
+        char *ebuf = arena_push_raw(&app->frame, char, WOUT_LABEL_CAP);
+        Str fit = ui_ellipsize_text(lbl, is_act ? OS_FONT_BOLD : OS_FONT_REGULAR, f11, max_lbl_w,
+                                    ebuf, WOUT_LABEL_CAP);
+
+        UiBtnResult res = ui_list_row(&ui->f, row_r, fit, ln_s, f11, is_act, 1);
+        if (is_act && lv_ind > 0) {
+            draw_rect_fill(c, rect_make(rr.x, rr.y, lv_ind, rr.h), th->accent_bg);
+        }
+        if (res.clicked) {
+            i64 off = doc_offset_from_line(&tab->doc, it->line);
+            doc_move_cursor(&tab->doc, off, 0);
+            note_app_center_cursor(app, tab);
+            app->focus = FOCUS_EDITOR;
+            app->fast_paint.valid = 0;
+            *ui->f.needs_redraw = 1;
+        }
+    }
+    canvas_pop_clip(c);
+    note_surface_end(c);
+}

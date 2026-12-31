@@ -20,6 +20,7 @@ enum {
     NOTE_UTF16_SURR_LO          = 0xD800u,
     NOTE_UTF16_SURR_HI          = 0xDFFFu,
     NOTE_SESSION_TAB_PREFIX_N   = 4,
+    NOTE_RTF_IMPORT_MAX_BYTES   = 16 * 1024 * 1024,
 };
 
 void note_app_ensure_font_families(NoteApp *app) {
@@ -279,6 +280,18 @@ b32 note_tab_effective_use_spaces(const NoteApp *app, const NoteTab *tab) {
     return app ? app->use_spaces : 1;
 }
 
+static void note_tab_on_edit_cb(void *ctx, const NoteDoc *doc, i64 off, i64 del_len, i64 ins_len) {
+    NoteApp *app = (NoteApp *)ctx;
+    note_overlays_doc_edit_cb(ctx, doc, off, del_len, ins_len);
+    if (!app || !app->tabs || !doc) return;
+    for (i32 i = 0; i < app->tab_count; ++i) {
+        if (&app->tabs[i].doc == doc) {
+            note_bookmarks_on_edit(&app->tabs[i], off, del_len, ins_len);
+            break;
+        }
+    }
+}
+
 void note_app_refresh_tab_meta(NoteApp *app, NoteTab *t) {
     if (!app || !t) return;
     if (t->is_diff) {
@@ -293,7 +306,7 @@ void note_app_refresh_tab_meta(NoteApp *app, NoteTab *t) {
         note_build_scratch_preview(&t->doc, t->display_title, (isize)sizeof(t->display_title));
     }
 
-    t->doc.on_edit = note_overlays_doc_edit_cb;
+    t->doc.on_edit = note_tab_on_edit_cb;
     t->doc.on_swap = note_overlays_doc_swap_cb;
     t->doc.on_edit_ctx = app;
 
@@ -348,7 +361,7 @@ i32 note_app_new_scratch_tab(NoteApp *app, b32 switch_to) {
     mem_zero(t, sizeof(*t));
     t->tab_uid = ++app->next_tab_uid;
     doc_init(&t->doc);
-    t->doc.on_edit = note_overlays_doc_edit_cb;
+    t->doc.on_edit = note_tab_on_edit_cb;
     t->doc.on_swap = note_overlays_doc_swap_cb;
     t->doc.on_edit_ctx = app;
 
@@ -525,6 +538,24 @@ i32 note_app_open_path_ex(NoteApp *app, const char *path, b32 is_scratch, b32 re
         return IDX_NONE;
     }
 
+    b32 rtf_imported = 0;
+    if (!is_scratch && str_ends_with_nocase(str_from_cstr(path), STR(".rtf")) &&
+        loaded->total_bytes > 0 && loaded->total_bytes <= (i64)NOTE_RTF_IMPORT_MAX_BYTES) {
+        u8 *rtf_buf = (u8 *)os_mem_alloc((usize)loaded->total_bytes);
+        if (rtf_buf) {
+            i64 got = doc_read_bytes(loaded, 0, rtf_buf, loaded->total_bytes);
+            Str out_md = STR_EMPTY;
+            if (got > 0 && note_rtf_to_markdown(scratch.arena, str_make(rtf_buf, (isize)got), &out_md)) {
+                doc_free(loaded);
+                doc_init(loaded);
+                doc_set_text_mem(loaded, out_md);
+                doc_mark_clean(loaded);
+                rtf_imported = 1;
+            }
+            os_mem_free(rtf_buf);
+        }
+    }
+
     i32 idx = reuse_active ? app->active_tab : app->tab_count++;
     NoteTab *t = &app->tabs[idx];
     if (reuse_active) {
@@ -533,6 +564,7 @@ i32 note_app_open_path_ex(NoteApp *app, const char *path, b32 is_scratch, b32 re
         note_tab_free_table_state(t);
         note_tab_free_md_caches(t);
         note_tab_free_syn_cache(t);
+        note_bookmarks_free(t);
         doc_free(&t->doc);
     }
     mem_zero(t, sizeof(*t));
@@ -556,6 +588,15 @@ i32 note_app_open_path_ex(NoteApp *app, const char *path, b32 is_scratch, b32 re
     note_tab_detect_indent(app, t);
     if (!is_scratch && syn_lang_is_table(t->lang) && !t->doc.is_binary) t->md_wysiwyg = 1;
     note_app_apply_file_prefs(app, t);
+    if (rtf_imported) {
+        t->word_mode = 1;
+        t->md_wysiwyg = 1;
+        t->lang = SYN_LANG_MARKDOWN;
+        t->lang_manual = 1;
+        if (t->word_margin_l_in <= 0.0f) t->word_margin_l_in = 1.0f;
+        if (t->word_margin_r_in <= 0.0f) t->word_margin_r_in = 1.0f;
+        note_app_set_status_fmt(app, "Opened RTF in Word Mode: %s", t->display_title);
+    }
     note_app_record_recent(app, t->path, t->display_title, is_scratch);
     note_app_sync_window_title(app);
     scratch_end(scratch);
@@ -838,6 +879,7 @@ void note_app_close_tab(NoteApp *app, i32 idx, b32 force_discard) {
         note_tab_free_table_state(t);
         note_tab_free_md_caches(t);
         note_tab_free_syn_cache(t);
+        note_bookmarks_free(t);
         doc_free(&t->doc);
     }
     i32 tail = app->tab_count - idx - 1;

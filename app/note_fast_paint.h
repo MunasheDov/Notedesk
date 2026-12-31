@@ -47,7 +47,8 @@ static void note_fast_paint_capture(NoteApp *app, const NoteTab *tab, const OS_I
     mem_zero(fp, sizeof(*fp));
     if (!tab || !inp || !c || cur_nseg <= 0 || cur_y < text_r.y) return;
     if (inp->ime_active || inp->ime_changed) return;
-    if (tab->md_wysiwyg) return;
+    if (tab->md_wysiwyg || tab->word_mode || tab->hex_mode) return;
+    if (app->show_reveal_codes || app->show_outline || app->show_search_panel || app->macro_recording) return;
     if (app->popover != POP_NONE || app->find_open || app->goto_open || app->hover_tooltip.active ||
         app->autoscroll.mode != NOTE_AUTOSCROLL_IDLE) return;
     if (app->save_toast.active) {
@@ -137,7 +138,8 @@ static b32 note_fast_paint_can_run(const NoteApp *app, const NoteTab *tab,
     const NoteFastPaint *fp = &app->fast_paint;
     if (!fp->valid || !tab || !os_window_fb_preserved() || inp->exposed) return 0;
     if (inp->ime_active || inp->ime_changed) return 0;
-    if (tab->md_wysiwyg) return 0;
+    if (tab->md_wysiwyg || tab->word_mode || tab->hex_mode) return 0;
+    if (app->show_reveal_codes || app->show_outline || app->show_search_panel || app->macro_recording) return 0;
     if (app->popover != POP_NONE || app->find_open || app->goto_open ||
         app->autoscroll.mode != NOTE_AUTOSCROLL_IDLE) return 0;
     if (app->focus != FOCUS_EDITOR || app->status_msg[0] || fp->had_status_msg) return 0;

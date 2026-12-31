@@ -315,7 +315,7 @@ static void note_pop_handle_updater_url_input(NoteApp *app, const OS_Input *inp,
 }
 
 void note_handle_popover_text_input(NoteApp *app, const OS_Input *inp, b32 *out_needs_redraw) {
-    if (!app || !inp) return;
+    if (!app || !inp || app->focus == FOCUS_SEARCH_PANEL) return;
     if (app->focus == FOCUS_FONT_SEARCH &&
         (app->popover != POP_SETTINGS || !note_settings_is_font_sub(app->settings_sub_open))) {
         app->focus = FOCUS_EDITOR;
