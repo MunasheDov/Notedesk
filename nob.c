@@ -651,7 +651,14 @@ static b32 run_dist(i32 jobs) {
             pos = (eol < rem.len) ? (eol + 1) : rem.len;
         }
         if (cl_out && cl_out_len > 0 && mlen + cl_out_len + 16 < (isize)mcap) {
-            mlen += cstr_fmt(manifest + mlen, (isize)mcap - mlen, "\n[changelog]\n%.*s\n", (i32)cl_out_len, cl_out);
+            static const char kClHdr[] = "\n[changelog]\n";
+            isize hdr_len = (isize)sizeof(kClHdr) - 1;
+            mem_copy(manifest + mlen, kClHdr, (usize)hdr_len);
+            mlen += hdr_len;
+            mem_copy(manifest + mlen, cl_out, (usize)cl_out_len);
+            mlen += cl_out_len;
+            manifest[mlen++] = '\n';
+            manifest[mlen] = 0;
         }
         free(cl_out);
     }

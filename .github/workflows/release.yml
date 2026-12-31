@@ -36,7 +36,7 @@ jobs:
       - name: Install build headers and MinGW cross-compiler
         run: |
           pkgs=()
-          for p in libx11-dev libxext-dev libfreetype-dev gcc-mingw-w64-x86-64; do
+          for p in libx11-dev libxext-dev libfreetype-dev libjpeg-dev libpng-dev gcc-mingw-w64-x86-64; do
             if ! dpkg-query -W -f='${Status}' "$p" 2>/dev/null | grep -qx 'install ok installed'; then
               pkgs+=("$p")
             fi
