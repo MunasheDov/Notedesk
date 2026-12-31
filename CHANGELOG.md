@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.1.1
+- First-class Windows IMM32/TSF and Linux XIM IME support: inline preedit composition with active-clause underlines, cursor-anchored candidate/emoji popups (`CFS_EXCLUDE` + `IMR_QUERYCHARPOSITION`), and clean click-to-commit across the editor, text boxes, and table cells.
+- Embedded CJK fallback font (`DroidSansFallbackFull.ttf`) bundled directly inside the `notedesk` / `notedesk.exe` binaries with lazy zero-startup-cost loading.
+- Fixed Win64 borderless custom window chrome white outlines on left, bottom, and right edges, added Win11 DWM dark-mode/border theme sync, and eliminated black resize flashes via live resize repainting and pixel preservation on both Windows and Linux.
+- Added classic `File`, `Edit`, `View`, and `Tools` dropdown menu bar (default ON, with responsive auto-folding when skinny, `Alt+F`/`E`/`V`/`T` & `F10` hotkeys, hover-to-switch, and full Windows keyboard navigation) plus a Settings toggle to expand the flat toolbar.
+- Fixed horizontal scrolling when Word Wrap is off with Wide Margins enabled, prevented horizontal scroll snap-back when selecting across shorter/empty lines, eliminated vertical scrollbar sawtooth/lag jitter, and added OS-detected scroll speed with custom override & reset.
+- Plain release binary names (`notedesk` and `notedesk.exe`) and full Windows 10/11 application manifest (Common Controls v6, PerMonitorV2 DPI, UTF-8 activeCodePage, SegmentHeap, LongPathAware).
+- Rewrote Windows Agent IPC server to overlapped multi-instance named pipes (`\\.\pipe\notedesk_agent`) with dedicated event-driven worker thread, instant `CancelIoEx` teardown on Settings toggle, concurrent `--ctl` retry handling, and redirected-stdout safety for PowerShell pipes.
+- Upgraded disk undo/redo persistence (`.ndundo`) to v2 varint + delta-encoded + LZ-compressed + 64-bit checksummed binary format supporting up to 1,000,000 entries / 256 MB per file with backward-compatible v1 loading.
+
 ## 0.1.0
 - Initial release of NoteDesk for Linux x64 and Windows x64.
 - Multi-tab editor with draggable tabs, tab hover previews, reopen closed tab (`Ctrl+Shift+T`), session restore, auto-saved scratch files, and Recent Files menu with hover previews.

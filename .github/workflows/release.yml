@@ -52,7 +52,7 @@ jobs:
           ./nob test
           ./nob kit-check win
           ./nob dist
-          ls -lh dist/notedesk-manifest.ini dist/notedesk-linux-x64 dist/notedesk-win64.exe
+          ls -lh dist/notedesk-manifest.ini dist/notedesk dist/notedesk.exe
           cat dist/notedesk-manifest.ini
 
       - name: Publish GitHub Release
@@ -71,8 +71,8 @@ jobs:
           ' CHANGELOG.md > dist/release-notes.md || true
           assets=(
             dist/notedesk-manifest.ini
-            dist/notedesk-win64.exe
-            dist/notedesk-linux-x64
+            dist/notedesk.exe
+            dist/notedesk
           )
           if gh release view "$tag" >/dev/null 2>&1; then
             gh release upload "$tag" --clobber "${assets[@]}"

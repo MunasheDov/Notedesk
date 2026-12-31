@@ -470,6 +470,22 @@ static b32 build_target(TargetOS os, BuildCfg cfg, b32 build_app, b32 build_test
     if (!nob_pool_finish(&pool)) return 0;
 
     if (build_app) {
+        char cjk_obj[512];
+        cstr_fmt(cjk_obj, (isize)sizeof(cjk_obj), "%s/cjk_font_embed.o", obj_dir);
+        const char *cjk_deps[] = {
+            "assets/cjk_font_embed.S",
+            "assets/fonts/DroidSansFallbackFull.ttf",
+        };
+        if (nob_needs_rebuild(cjk_obj, cjk_deps, countof(cjk_deps))) {
+            NobCmd acmd = {0};
+            nob_cmd_push(&acmd, cc);
+            nob_cmd_add(&acmd, "-c", "assets/cjk_font_embed.S", "-o", cjk_obj);
+            char albl[256];
+            cstr_fmt(albl, (isize)sizeof(albl), "[AS %s-%s] assets/cjk_font_embed.S", os_name, cfg_name);
+            b32 ok = nob_run_sync(&acmd, albl);
+            nob_cmd_free(&acmd);
+            if (!ok) return 0;
+        }
         char res_obj[512];
         res_obj[0] = 0;
         if (os == TARGET_WIN32) {
@@ -491,6 +507,7 @@ static b32 build_target(TargetOS os, BuildCfg cfg, b32 build_app, b32 build_test
         isize n_in = 0;
         for (isize i = 0; i < n_core; ++i) link_in[n_in++] = obj_bufs[i];
         for (isize i = 0; i < app_extra_cnt; ++i) link_in[n_in++] = obj_bufs[app_extra_start + i];
+        link_in[n_in++] = cjk_obj;
         if (res_obj[0]) link_in[n_in++] = res_obj;
         link_in[n_in++] = stamp_path;
         link_in[n_in++] = bin_stamp;
@@ -543,9 +560,9 @@ static b32 run_dist(i32 jobs) {
     }
 
     if (!nob_copy_file("bin/notedesk", "dist/notedesk-linux/notedesk", 1) ||
-        !nob_copy_file("bin/notedesk", "dist/notedesk-linux-x64", 1) ||
+        !nob_copy_file("bin/notedesk", "dist/notedesk", 1) ||
         !nob_copy_file("bin/notedesk.exe", "dist/notedesk-win64/notedesk.exe", 0) ||
-        !nob_copy_file("bin/notedesk.exe", "dist/notedesk-win64.exe", 0)) {
+        !nob_copy_file("bin/notedesk.exe", "dist/notedesk.exe", 0)) {
         return 0;
     }
 
@@ -612,10 +629,10 @@ static b32 run_dist(i32 jobs) {
     isize mlen = cstr_fmt(manifest, (isize)mcap,
         "version = %s\n"
         "notes = NoteDesk v%s\n"
-        "linux_url = notedesk-linux-x64\n"
+        "linux_url = notedesk\n"
         "linux_sha256 = %s\n"
         "linux_size = %lld\n"
-        "win_url = notedesk-win64.exe\n"
+        "win_url = notedesk.exe\n"
         "win_sha256 = %s\n"
         "win_size = %lld\n",
         NOTE_VERSION_STR, NOTE_VERSION_STR,
@@ -668,8 +685,8 @@ static b32 run_dist(i32 jobs) {
     if (!wrote_ok) return 0;
 
     nob_print("[DIST] v%s\n", NOTE_VERSION_STR);
-    nob_print("  Linux: dist/notedesk-linux-x64 (%lld bytes)\n", (i64)lin_len);
-    nob_print("  Win64: dist/notedesk-win64.exe (%lld bytes)\n", (i64)win_len);
+    nob_print("  Linux: dist/notedesk (%lld bytes)\n", (i64)lin_len);
+    nob_print("  Win64: dist/notedesk.exe (%lld bytes)\n", (i64)win_len);
     nob_print("  Manifest: dist/notedesk-manifest.ini\n");
     return 1;
 }
