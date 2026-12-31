@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.1.4
+- Fixed Windows custom window chrome corruption when minimizing a maximized window and bringing it back up (handled `WM_NCCALCSIZE` for both `wParam == TRUE` and `FALSE`, prevented `IsZoomed` clamping while iconic/offscreen, switched monitor lookup to `MonitorFromRect`, respected `IsIconic` in `WM_NCACTIVATE`, and re-synced DWM frame + client rect + repaint on unminimize).
+- Opening a new NoteDesk instance while another instance is already running now opens directly to a fresh scratch file (or just the CLI/"Open With" files) via a kernel-released presence lock, inheriting settings and saving scratches to Recent without overwriting the primary instance's `[session]` tabs.
+
 ## 0.1.3
 - Added Side-by-Side Split and Unified Inline Diff/Compare as first-class tabs (`Ctrl+Shift+D`, `F7`/`Shift+F7`, `--diff <fileA> <fileB>`, and `DIFF_*` agent commands), powered by a Patience + Myers engine with similarity-guided hunk pairing, intra-line word/character emphasis, syntax highlighting under diff tints, collapsible unchanged context folds, live auto-rediff, scrollbar overview minimap ticks, and undoable Left↔Right hunk merging (`»`/`«`).
 - Eliminated startup gray-frame flashes and restored ~11–15 ms time-to-usage on maximized windows by deferring window reveal until Frame 1 is painted (`_NET_WORKAREA` / Win32 work-area pre-sizing), deferring heavy XIM/XRandR/Fontconfig probes past the first visible frame, coalescing X11 `ConfigureNotify` bursts, and removing Frame-1 cursor probes.
