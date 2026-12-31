@@ -26,7 +26,7 @@ enum {
     NOTE_MAX_FONT_FAMILIES = 512,
     NOTE_TITLE_CAP         = 96,
     NOTE_STATUS_CAP        = 192,
-    NOTE_TIP_CAP           = 128,
+    NOTE_TIP_CAP           = 256,
     NOTE_PREVIEW_BUF_CAP   = 640,
     NOTE_FONT_SIZE_MIN     = 9,
     NOTE_FONT_SIZE_DEF     = 15,
@@ -341,6 +341,7 @@ typedef struct {
     i64             click_anchor_hi;
     void           *diff_snaps;
     NoteTableState *table;
+    void           *md_tbl_edit;
 } NoteTab;
 
 typedef struct {
@@ -572,8 +573,9 @@ typedef struct {
     ScrollState     updater_pop_scroll;
     b32             updater_source_open;
 
-    /* Markdown image cache, Per-file overrides, Keybindings, Agent overlays & IPC */
+    /* Markdown image cache, Link meta cache, Per-file overrides, Keybindings, Agent overlays & IPC */
     void                *md_img_cache;
+    void                *link_meta_cache;
     NoteFilePref        *file_prefs;
     i32                  file_pref_count;
     NoteKeybindOverride *keybinds;

@@ -88,6 +88,8 @@ b32  note_tab_effective_use_spaces(const NoteApp *app, const NoteTab *tab);
 void note_draw_popovers(NoteUi *ui, ChromeAnchors *ca);
 void note_handle_popover_text_input(NoteApp *app, const OS_Input *inp, b32 *out_needs_redraw);
 void note_md_img_cache_free(NoteApp *app);
+void note_link_meta_cache_free(NoteApp *app);
+void note_tab_free_md_tbl_edit(NoteTab *tab);
 b32  note_app_embed_md_image(NoteApp *app, NoteTab *tab, const char *img_path, f64 now_sec);
 b32  note_path_is_image(const char *path);
 void note_app_save_file_pref(NoteApp *app, const NoteTab *tab, u32 field_mask);
