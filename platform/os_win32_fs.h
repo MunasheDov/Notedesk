@@ -341,6 +341,85 @@ void os_instance_release(OS_InstanceLock *lock) {
     mem_zero(lock, sizeof(*lock));
 }
 
+enum {
+    WIN32_SELF_OLD_TRIES    = 16,
+    WIN32_SELF_COPY_TRIES   = 5,
+    WIN32_SELF_COPY_WAIT_MS = 40,
+    WIN32_SELF_OLD_MARGIN   = 32,
+};
+
+static b32 win32_move_exe_to_old(const wchar_t *wexe, wchar_t *wold, isize cap) {
+    wstr_copy(wold, cap, wexe);
+    wstr_append(wold, cap, L".old");
+    DeleteFileW(wold);
+    if (MoveFileExW(wexe, wold, MOVEFILE_REPLACE_EXISTING)) return 1;
+
+    DWORD pid = GetCurrentProcessId();
+    char sfx[WIN32_SELF_OLD_MARGIN];
+    wchar_t wsfx[WIN32_SELF_OLD_MARGIN];
+    for (i32 k = 0; k < WIN32_SELF_OLD_TRIES; ++k) {
+        isize slen = cstr_fmt(sfx, (isize)sizeof(sfx), ".%llu.%d.old", (u64)pid, k);
+        if (slen <= 0 || slen >= (isize)sizeof(sfx)) break;
+        win32_utf8_to_wide(sfx, slen, wsfx, WIN32_SELF_OLD_MARGIN);
+        wstr_copy(wold, cap, wexe);
+        wstr_append(wold, cap, wsfx);
+        if (MoveFileExW(wexe, wold, 0)) return 1;
+    }
+    return 0;
+}
+
+b32 os_self_replace_and_restart(const char *staged_path) {
+    if (!staged_path || !staged_path[0]) return 0;
+    ArenaTemp scratch = scratch_begin(0, 0);
+    wchar_t *wstaged = arena_push(scratch.arena, wchar_t, WIN32_PATH_CAP);
+    wchar_t *wexe    = arena_push(scratch.arena, wchar_t, WIN32_PATH_CAP);
+    wchar_t *wold    = arena_push(scratch.arena, wchar_t, WIN32_PATH_CAP);
+    if (win32_utf8_to_wide(staged_path, cstr_len(staged_path), wstaged, WIN32_PATH_CAP) <= 0) {
+        scratch_end(scratch);
+        return 0;
+    }
+
+    DWORD n = GetModuleFileNameW(0, wexe, WIN32_PATH_CAP);
+    if (n == 0 || (isize)n + WIN32_SELF_OLD_MARGIN >= WIN32_PATH_CAP) {
+        scratch_end(scratch);
+        return 0;
+    }
+
+    if (!win32_move_exe_to_old(wexe, wold, WIN32_PATH_CAP)) {
+        scratch_end(scratch);
+        return 0;
+    }
+
+    b32 copied = 0;
+    for (i32 tries = 0; tries < WIN32_SELF_COPY_TRIES; ++tries) {
+        if (CopyFileW(wstaged, wexe, FALSE)) {
+            copied = 1;
+            break;
+        }
+        Sleep(WIN32_SELF_COPY_WAIT_MS);
+    }
+    if (!copied) {
+        MoveFileExW(wold, wexe, MOVEFILE_REPLACE_EXISTING);
+        scratch_end(scratch);
+        return 0;
+    }
+
+    STARTUPINFOW si;
+    PROCESS_INFORMATION pi;
+    mem_zero(&si, sizeof(si));
+    mem_zero(&pi, sizeof(pi));
+    si.cb = sizeof(si);
+    if (CreateProcessW(wexe, 0, 0, 0, FALSE, 0, 0, 0, &si, &pi)) {
+        DeleteFileW(wstaged);
+        CloseHandle(pi.hThread);
+        CloseHandle(pi.hProcess);
+        ExitProcess(0);
+    }
+    MoveFileExW(wold, wexe, MOVEFILE_REPLACE_EXISTING);
+    scratch_end(scratch);
+    return 0;
+}
+
 void os_fast_exit(i32 code) {
     ExitProcess((UINT)code);
 }

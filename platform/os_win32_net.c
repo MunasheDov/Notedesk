@@ -155,53 +155,6 @@ b32 os_get_exe_path(char *out, isize cap) {
     return out[0] != 0;
 }
 
-b32 os_self_replace_and_restart(const char *staged_path) {
-    if (!staged_path || !staged_path[0]) return 0;
-    ArenaTemp scratch = scratch_begin(0, 0);
-    wchar_t *wstaged = arena_push(scratch.arena, wchar_t, WIN32_PATH_CAP);
-    wchar_t *wexe    = arena_push(scratch.arena, wchar_t, WIN32_PATH_CAP);
-    wchar_t *wold    = arena_push(scratch.arena, wchar_t, WIN32_PATH_CAP);
-    if (win32_utf8_to_wide(staged_path, cstr_len(staged_path), wstaged, WIN32_PATH_CAP) <= 0) {
-        scratch_end(scratch);
-        return 0;
-    }
-
-    DWORD n = GetModuleFileNameW(0, wexe, WIN32_PATH_CAP);
-    if (n == 0 || n + WIN32_OLD_SUFFIX_MARGIN >= WIN32_PATH_CAP) {
-        scratch_end(scratch);
-        return 0;
-    }
-
-    wstr_copy(wold, WIN32_PATH_CAP, wexe);
-    wstr_append(wold, WIN32_PATH_CAP, L".old");
-
-    DeleteFileW(wold);
-    if (!MoveFileExW(wexe, wold, MOVEFILE_REPLACE_EXISTING)) {
-        scratch_end(scratch);
-        return 0;
-    }
-    if (!CopyFileW(wstaged, wexe, FALSE)) {
-        MoveFileExW(wold, wexe, MOVEFILE_REPLACE_EXISTING);
-        scratch_end(scratch);
-        return 0;
-    }
-
-    STARTUPINFOW si;
-    PROCESS_INFORMATION pi;
-    mem_zero(&si, sizeof(si));
-    mem_zero(&pi, sizeof(pi));
-    si.cb = sizeof(si);
-    if (CreateProcessW(wexe, 0, 0, 0, FALSE, 0, 0, 0, &si, &pi)) {
-        DeleteFileW(wstaged);
-        CloseHandle(pi.hThread);
-        CloseHandle(pi.hProcess);
-        ExitProcess(0);
-    }
-    MoveFileExW(wold, wexe, MOVEFILE_REPLACE_EXISTING);
-    scratch_end(scratch);
-    return 0;
-}
-
 void os_get_app_dir(OS_DirKind kind, const char *app_name, char *out, isize cap) {
     if (!out || cap <= 0) return;
     out[0] = 0;

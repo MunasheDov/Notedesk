@@ -430,6 +430,7 @@ static b32 note_acquire_gui_instance(OS_InstanceLock *out_lock) {
         ? cstr_fmt(lpath, PATH_CAP, "%s/instance.lock", cdir)
         : cstr_copy_cstr(lpath, PATH_CAP, "notedesk_instance.lock");
     b32 primary = (n > 0 && n < PATH_CAP) ? os_instance_acquire(lpath, out_lock) : 1;
+    if (!primary && cdir[0] && note_upd_pending_wants_primary(cdir)) primary = 1;
     scratch_end(scr);
     return primary;
 }

@@ -400,10 +400,31 @@ static void note_draw_updater_popover(NoteUi *ui, UiFrame *puf, ChromeAnchors *c
         Str rs_lbl = note_pop_ellipsize(&app->frame, OS_FONT_REGULAR, f12, STR("Restart & Update"),
                                         act_row.w - POP_ROW_PAD_MIN * 2);
         if (ui_button(puf, act_row, rs_lbl, f12, 1, 0, 1, 0).clicked) {
-            note_app_save_config(app);
             note_app_flush_scratches_and_undo(app, ui->now_sec, 1);
-            note_upd_arm_backup(app->cache_dir, app->updater.available_version, NOTE_VERSION_STR);
-            os_self_replace_and_restart(app->updater.staged_path);
+            note_app_save_config(app);
+            b32 was_primary = !app->is_secondary_instance;
+            note_upd_arm_backup_ex(app->cache_dir, app->updater.available_version,
+                                   NOTE_VERSION_STR, was_primary);
+            if (app->agent_ipc_active) {
+                os_window_set_extra_wait_fd_ex(IDX_NONE, 0);
+                os_ipc_close(&app->agent_ipc);
+                app->agent_ipc_active = 0;
+            }
+            os_instance_release(&app->instance_lock);
+            if (!os_self_replace_and_restart(app->updater.staged_path)) {
+                note_upd_clear_pending(app->cache_dir);
+                if (app->cache_dir[0]) {
+                    ArenaTemp lscr = scratch_begin(0, 0);
+                    char *lpath = arena_push(lscr.arena, char, PATH_CAP);
+                    isize ln = cstr_fmt(lpath, PATH_CAP, "%s/instance.lock", app->cache_dir);
+                    if (ln > 0 && ln < PATH_CAP) (void)os_instance_acquire(lpath, &app->instance_lock);
+                    scratch_end(lscr);
+                }
+                app->updater.stage = UPD_STAGE_ERROR;
+                cstr_copy_cstr(app->updater.error, (isize)sizeof(app->updater.error),
+                               "Could not replace executable (check permissions or close other instances)");
+                *ui->f.needs_redraw = 1;
+            }
         }
     }
     canvas_pop_clip(c);

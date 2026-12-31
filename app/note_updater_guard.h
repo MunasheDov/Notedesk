@@ -29,6 +29,7 @@ typedef struct {
     char target_version[UPD_VER_CAP];
     char prev_version[UPD_VER_CAP];
     i32  attempts;
+    b32  restore_primary;
     char backup_path[PATH_CAP];
 } NoteUpdPending;
 
@@ -151,6 +152,8 @@ static inline b32 note_upd_pending_load(const char *cache_dir, NoteUpdPending *o
                 cstr_copy(out->prev_version, (isize)sizeof(out->prev_version), val);
             } else if (str_eq_nocase(key, STR("attempts")) && str_parse_i64(val, &iv) && iv >= 0) {
                 out->attempts = (i32)iv;
+            } else if (str_eq_nocase(key, STR("restore_primary")) && str_parse_i64(val, &iv)) {
+                out->restore_primary = (iv != 0) ? 1 : 0;
             } else if (str_eq_nocase(key, STR("backup_path"))) {
                 cstr_copy(out->backup_path, (isize)sizeof(out->backup_path), val);
             }
@@ -161,9 +164,9 @@ static inline b32 note_upd_pending_load(const char *cache_dir, NoteUpdPending *o
     return found;
 }
 
-static inline b32 note_upd_write_pending_ex(const char *cache_dir, const char *target_ver,
-                                            const char *prev_ver, i32 attempts,
-                                            const char *backup_path) {
+static inline b32 note_upd_write_pending_full(const char *cache_dir, const char *target_ver,
+                                              const char *prev_ver, i32 attempts,
+                                              b32 restore_primary, const char *backup_path) {
     if (cache_dir && cache_dir[0]) os_fs_mkdir_p(cache_dir);
     ArenaTemp scratch = scratch_begin(0, 0);
     char *path = arena_push(scratch.arena, char, PATH_CAP);
@@ -171,10 +174,11 @@ static inline b32 note_upd_write_pending_ex(const char *cache_dir, const char *t
     b32 ok = 0;
     if (note_upd_guard_join(cache_dir, "update_pending.ini", path, PATH_CAP)) {
         StrBuf sb = sb_from_buf(buf, NOTE_UPD_INI_OUT_CAP);
-        sb_fmt(&sb, "target_version = %s\nprev_version = %s\nattempts = %d\nbackup_path = %s\n",
+        sb_fmt(&sb, "target_version = %s\nprev_version = %s\nattempts = %d\nrestore_primary = %d\nbackup_path = %s\n",
                target_ver ? target_ver : "",
                prev_ver ? prev_ver : "",
                attempts,
+               restore_primary ? 1 : 0,
                backup_path ? backup_path : "");
         if (sb.len > 0 && sb.len + 1 < sb.cap) {
             ok = os_fs_write_file_atomic(path, sb.buf, sb.len);
@@ -184,9 +188,23 @@ static inline b32 note_upd_write_pending_ex(const char *cache_dir, const char *t
     return ok;
 }
 
+static inline b32 note_upd_write_pending_ex(const char *cache_dir, const char *target_ver,
+                                            const char *prev_ver, i32 attempts,
+                                            const char *backup_path) {
+    return note_upd_write_pending_full(cache_dir, target_ver, prev_ver, attempts, 0, backup_path);
+}
+
 static inline b32 note_upd_write_pending(const char *cache_dir, const char *target_ver,
                                          const char *prev_ver, const char *backup_path) {
-    return note_upd_write_pending_ex(cache_dir, target_ver, prev_ver, 0, backup_path);
+    return note_upd_write_pending_full(cache_dir, target_ver, prev_ver, 0, 0, backup_path);
+}
+
+static inline b32 note_upd_pending_wants_primary(const char *cache_dir) {
+    ArenaTemp scratch = scratch_begin(0, 0);
+    NoteUpdPending *pend = arena_new(scratch.arena, NoteUpdPending);
+    b32 want = (note_upd_pending_load(cache_dir, pend) && pend->restore_primary) ? 1 : 0;
+    scratch_end(scratch);
+    return want;
 }
 
 static inline void note_upd_clear_pending(const char *cache_dir) {
@@ -228,8 +246,8 @@ static inline b32 note_upd_boot_check(const char *cache_dir, char *out_rollback_
             if (replaced) return 1;
             return 0;
         }
-        (void)note_upd_write_pending_ex(cache_dir, pend->target_version, pend->prev_version,
-                                        pend->attempts, pend->backup_path);
+        (void)note_upd_write_pending_full(cache_dir, pend->target_version, pend->prev_version,
+                                          pend->attempts, pend->restore_primary, pend->backup_path);
     }
 
     char *npath = arena_push(scratch.arena, char, PATH_CAP);
@@ -249,46 +267,52 @@ static inline b32 note_upd_boot_check(const char *cache_dir, char *out_rollback_
 
 static inline void note_upd_mark_healthy(const char *cache_dir, u64 manifest_seq) {
     note_upd_clear_pending(cache_dir);
+    ArenaTemp scratch = scratch_begin(0, 0);
+    char *bak = arena_push(scratch.arena, char, PATH_CAP);
+    if (note_upd_guard_join(cache_dir, "notedesk-rollback.bak", bak, PATH_CAP)) {
+        (void)os_fs_remove(bak);
+    }
     if (manifest_seq > 0) {
-        ArenaTemp scratch = scratch_begin(0, 0);
         NoteUpdState *st = arena_new(scratch.arena, NoteUpdState);
         note_upd_state_load(cache_dir, st);
         if (manifest_seq > st->last_seen_seq) {
             st->last_seen_seq = manifest_seq;
             (void)note_upd_state_save(cache_dir, st);
         }
-        scratch_end(scratch);
     }
+    scratch_end(scratch);
 }
 
-static inline void note_upd_arm_backup(const char *cache_dir, const char *target_ver, const char *prev_ver) {
+static inline void note_upd_arm_backup_ex(const char *cache_dir, const char *target_ver,
+                                          const char *prev_ver, b32 restore_primary) {
     ArenaTemp scratch = scratch_begin(0, 0);
     char *exe_path = arena_push(scratch.arena, char, PATH_CAP);
-    char *old_path = arena_push(scratch.arena, char, PATH_CAP);
-    old_path[0] = 0;
+    char *bak_path = arena_push(scratch.arena, char, PATH_CAP);
+    bak_path[0] = 0;
     if (os_get_exe_path(exe_path, PATH_CAP) && exe_path[0]) {
-        isize n = cstr_fmt(old_path, PATH_CAP, "%s.old", exe_path);
-        if (n <= 0 || n >= PATH_CAP) old_path[0] = 0;
-#ifndef _WIN32
         u8 *exe_bytes = 0;
         isize exe_len = 0;
         if (os_fs_read_file(exe_path, MB(NOTE_UPD_BACKUP_MAX_MB), &exe_bytes, &exe_len) &&
             exe_bytes && exe_len > 0) {
-            b32 backed = (old_path[0] != 0) && os_fs_write_file_atomic(old_path, exe_bytes, exe_len);
-            if (!backed) {
-                if (cache_dir && cache_dir[0]) os_fs_mkdir_p(cache_dir);
-                if (note_upd_guard_join(cache_dir, "notedesk-rollback.bak", old_path, PATH_CAP)) {
-                    if (!os_fs_write_file_atomic(old_path, exe_bytes, exe_len)) old_path[0] = 0;
-                } else {
-                    old_path[0] = 0;
+            if (cache_dir && cache_dir[0]) os_fs_mkdir_p(cache_dir);
+            if (note_upd_guard_join(cache_dir, "notedesk-rollback.bak", bak_path, PATH_CAP)) {
+                if (!os_fs_write_file_atomic(bak_path, exe_bytes, exe_len)) bak_path[0] = 0;
+            }
+            if (!bak_path[0]) {
+                isize n = cstr_fmt(bak_path, PATH_CAP, "%s.old", exe_path);
+                if (n <= 0 || n >= PATH_CAP || !os_fs_write_file_atomic(bak_path, exe_bytes, exe_len)) {
+                    bak_path[0] = 0;
                 }
             }
         }
         os_mem_free(exe_bytes);
-#endif
     }
-    (void)note_upd_write_pending(cache_dir, target_ver, prev_ver, old_path);
+    (void)note_upd_write_pending_full(cache_dir, target_ver, prev_ver, 0, restore_primary, bak_path);
     scratch_end(scratch);
+}
+
+static inline void note_upd_arm_backup(const char *cache_dir, const char *target_ver, const char *prev_ver) {
+    note_upd_arm_backup_ex(cache_dir, target_ver, prev_ver, 0);
 }
 
 static inline void note_upd_maybe_auto_check(NoteApp *app, f64 now_sec) {

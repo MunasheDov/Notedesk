@@ -544,6 +544,13 @@ static void test_secondary_instance_scratch_and_session_preserve(void) {
     CHECK(cstr_eq(p2->recent[0].path, sec_scratch_path));
     note_app_shutdown(p2);
     os_mem_free(p2);
+    /* 4. Update restart primary-handoff & rollback backup lifecycle */
+    CHECK(note_upd_pending_wants_primary("/mock/cache") == 0);
+    note_upd_arm_backup_ex("/mock/cache", "0.1.5", "0.1.4", 1);
+    CHECK(note_upd_pending_wants_primary("/mock/cache") == 1);
+    note_upd_mark_healthy("/mock/cache", 1005);
+    CHECK(note_upd_pending_wants_primary("/mock/cache") == 0);
+    CHECK(!note_upd_file_exists("/mock/cache/notedesk-rollback.bak"));
 }
 
 static void run_perf_and_agent_tests(void) {

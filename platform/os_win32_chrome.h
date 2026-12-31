@@ -61,11 +61,30 @@ static struct {
 
 static void win32_cleanup_old_exe(void) {
     ArenaTemp scratch = scratch_begin(0, 0);
-    wchar_t *wold = arena_push(scratch.arena, wchar_t, WIN32_PATH_CAP);
-    DWORD exe_n = GetModuleFileNameW(0, wold, WIN32_PATH_CAP);
-    if (exe_n > 0 && exe_n + WIN32_OLD_SUFFIX_MARGIN < WIN32_PATH_CAP) {
-        wstr_append(wold, WIN32_PATH_CAP, L".old");
-        DeleteFileW(wold);
+    wchar_t *wexe = arena_push(scratch.arena, wchar_t, WIN32_PATH_CAP);
+    wchar_t *wpat = arena_push(scratch.arena, wchar_t, WIN32_PATH_CAP);
+    wchar_t *wdir = arena_push(scratch.arena, wchar_t, WIN32_PATH_CAP);
+    wchar_t *wdel = arena_push(scratch.arena, wchar_t, WIN32_PATH_CAP);
+    WIN32_FIND_DATAW *fd = arena_new(scratch.arena, WIN32_FIND_DATAW);
+    DWORD exe_n = GetModuleFileNameW(0, wexe, WIN32_PATH_CAP);
+    if (exe_n > 0 && exe_n + WIN32_OLD_SUFFIX_MARGIN + 2 < WIN32_PATH_CAP) {
+        wstr_copy(wpat, WIN32_PATH_CAP, wexe);
+        wstr_append(wpat, WIN32_PATH_CAP, L"*.old");
+        wstr_copy(wdir, WIN32_PATH_CAP, wexe);
+        wchar_t *slash = wstr_find_last_char(wdir, L'\\');
+        if (slash) slash[1] = 0;
+        else wdir[0] = 0;
+        HANDLE fh = FindFirstFileW(wpat, fd);
+        if (fh != INVALID_HANDLE_VALUE) {
+            do {
+                if ((fd->dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) == 0 && fd->cFileName[0]) {
+                    wstr_copy(wdel, WIN32_PATH_CAP, wdir);
+                    wstr_append(wdel, WIN32_PATH_CAP, fd->cFileName);
+                    DeleteFileW(wdel);
+                }
+            } while (FindNextFileW(fh, fd));
+            FindClose(fh);
+        }
     }
     scratch_end(scratch);
 }
