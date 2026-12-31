@@ -25,10 +25,13 @@ enum {
     KBPOP_WARN_MIN_W    = 16,
     KBPOP_TITLE_MIN_W   = 60,
     KBPOP_CAT_MIN_GAP   = 28,
+    KBPOP_SB_MIN_W      = 10,
     KBPOP_CONFLICT_BG_A = 34,
     KBPOP_FMT_CAP       = 64,
     KBPOP_TIP_HASH_SH   = 32,
 };
+
+static const f32 KBPOP_HALF        = 0.5f;
 
 static const f32 KBPOP_W_DP        = 560.0f;
 static const f32 KBPOP_H_DP        = 480.0f;
@@ -175,9 +178,8 @@ static void note_draw_keybinds_popover(NoteUi *ui, UiFrame *puf, ChromeAnchors *
     i32 ftr_h = ui_sc(z, KBPOP_FTR_DP, KBPOP_FTR_MIN_H);
     i32 row_h = ui_sc(z, KBPOP_ROW_H_DP, KBPOP_ROW_MIN_H);
     i32 gap = ui_sc(z, KBPOP_GAP_DP, KBPOP_GAP_MIN);
-    i32 sb_w = ui_sc(z, POP_SB_W_DP, POP_SB_MIN_W);
+    i32 sb_w = ui_sc(z, app->tw.sbar_w, KBPOP_SB_MIN_W);
     i32 btn_pad = ui_sc(z, KBPOP_BTN_PAD_DP, KBPOP_BTN_PAD_MIN);
-    i32 text_pad = ui_sc(z, POP_ROW_PAD_DP, POP_ROW_PAD_MIN);
 
     canvas_push_clip(c, rect_pad(pop_rect, 1));
     Rect client = {0};
@@ -199,10 +201,10 @@ static void note_draw_keybinds_popover(NoteUi *ui, UiFrame *puf, ChromeAnchors *
                       ? str_fmt(&app->frame, "Keybindings (%d custom)", app->keybind_count)
                       : STR("Keybindings");
     note_pop_hdr_title(app, c, th, hdr_r, z, f13, raw_hdr);
-    Rect inner = rect_pad(client, pad);
 
-    /* Search box */
-    Rect search_r = rect_cut_top(&inner, search_h);
+    /* Search box strip + full-width separator */
+    Rect search_band = rect_cut_top(&client, search_h + gap * 2);
+    Rect search_r = rect_pad_xy(search_band, pad, gap);
     Rect clr_r = rect_make(0, 0, 0, 0);
     if (app->keybind_search_box.len > 0 && search_r.w > search_r.h * 2) {
         clr_r = rect_cut_right(&search_r, search_r.h);
@@ -223,14 +225,13 @@ static void note_draw_keybinds_popover(NoteUi *ui, UiFrame *puf, ChromeAnchors *
         ca->textbox_clicked = 1;
         *ui->f.needs_redraw = 1;
     }
+    draw_rect_fill(c, rect_cut_top(&client, 1), th->bar_border);
 
-    (void)rect_cut_top(&inner, gap);
-
-    /* Footer hint */
-    if (inner.h > row_h * 2 + ftr_h + gap) {
-        Rect ftr_r = rect_cut_bottom(&inner, ftr_h);
-        draw_rect_fill(c, rect_cut_bottom(&inner, 1), th->bar_border);
-        (void)rect_cut_bottom(&inner, POP_PAD_MIN);
+    /* Footer hint strip + full-width separator */
+    if (client.h > row_h * 2 + ftr_h + gap) {
+        Rect ftr_band = rect_cut_bottom(&client, ftr_h + gap);
+        draw_rect_fill(c, rect_cut_bottom(&client, 1), th->bar_border);
+        Rect ftr_r = rect_pad_xy(ftr_band, pad, 0);
         Str ftr_raw = (app->keybind_rec_cmd != 0)
                           ? STR("Press a key combination to bind · Esc to cancel")
                           : STR("Click a shortcut to rebind · × to unbind · Esc to close");
@@ -252,23 +253,25 @@ static void note_draw_keybinds_popover(NoteUi *ui, UiFrame *puf, ChromeAnchors *
     }
 
     if (match_count <= 0) {
-        draw_text(c, OS_FONT_REGULAR, f12, inner.x + text_pad,
-                  inner.y + (row_h - fm12.line_height) / 2,
+        draw_text(c, OS_FONT_REGULAR, f12, client.x + pad,
+                  client.y + gap + (row_h - fm12.line_height) / 2,
                   STR("No matching commands"), th->muted_text);
         canvas_pop_clip(c);
         return;
     }
 
     f32 tot_h = (f32)(match_count * row_h);
+    Rect scroll_hit_r = client;
     Rect list_sb = {0};
-    b32 need_sb = note_pop_split_sb(&inner, tot_h, sb_w, &list_sb);
-    Rect list_r = inner;
+    b32 need_sb = (tot_h > (f32)client.h + 1.0f) ? 1 : 0;
+    if (need_sb) list_sb = rect_cut_right(&client, sb_w);
+    Rect list_r = client;
     if (list_r.w < 1 || list_r.h < 1) {
         canvas_pop_clip(c);
         return;
     }
 
-    note_pop_step_scroll(ui, list_r, tot_h, &app->keybind_scroll);
+    note_pop_step_scroll(ui, scroll_hit_r, tot_h, &app->keybind_scroll);
     UiFrame list_f = *puf;
     list_f.allow_input = pop_allow_click && ui_region_contains(list_r, inp->mouse_x, inp->mouse_y);
 
@@ -287,8 +290,8 @@ static void note_draw_keybinds_popover(NoteUi *ui, UiFrame *puf, ChromeAnchors *
     u32 act_reset_cmd = CMD_NONE;
 
     canvas_push_clip(c, list_r);
-    Rect row_rem = rect_make(list_r.x, list_r.y - (i32)app->keybind_scroll.cur_y,
-                             list_r.w, (i32)tot_h);
+    i32 sc_px = (i32)(app->keybind_scroll.cur_y + KBPOP_HALF);
+    Rect row_rem = rect_make(list_r.x, list_r.y - sc_px, list_r.w, (i32)tot_h);
     for (i32 mi = 0; mi < match_count; ++mi) {
         Rect rr = rect_cut_top(&row_rem, row_h);
         if (rr.y + rr.h <= list_r.y || rr.y >= list_r.y + list_r.h) continue;
@@ -309,7 +312,7 @@ static void note_draw_keybinds_popover(NoteUi *ui, UiFrame *puf, ChromeAnchors *
         }
 
         Rect rb = rr;
-        (void)rect_cut_right(&rb, KBPOP_ROW_INSET);
+        (void)rect_cut_right(&rb, need_sb ? gap : pad);
         Rect rst_slot = rect_cut_right(&rb, rst_w);
         (void)rect_cut_right(&rb, ctrl_gap);
         Rect unb_slot = rect_cut_right(&rb, unb_w);
@@ -377,7 +380,7 @@ static void note_draw_keybinds_popover(NoteUi *ui, UiFrame *puf, ChromeAnchors *
         }
 
         /* Left: muted category tag + command label */
-        (void)rect_cut_left(&rb, KBPOP_ROW_INSET);
+        (void)rect_cut_left(&rb, pad);
         if (rb.w > 0) {
             Str cat_s = str_from_cstr(cmd->category);
             i32 cat_w = os_text_width(OS_FONT_REGULAR, f11, cat_s);

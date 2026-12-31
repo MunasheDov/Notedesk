@@ -541,10 +541,10 @@ static i32 vui_run_scenario(VuiSession *s, const char *name, i32 w, i32 h, f32 z
                     nd->rect.y > app->anchors.tabs_h) {
                     close_i = ni;
                 } else if (nd->type_id == UI_WT_BUTTON &&
-                           str_contains_nocase(nid, STR("Changelog\xE2\x80\xA6"))) {
+                           str_contains_nocase(nid, STR("Changelog"))) {
                     cl_i = ni;
                 } else if (nd->type_id == UI_WT_BUTTON &&
-                           str_contains_nocase(nid, STR("Keybindings\xE2\x80\xA6"))) {
+                           str_contains_nocase(nid, STR("Keybindings"))) {
                     kb_i = ni;
                 }
             }

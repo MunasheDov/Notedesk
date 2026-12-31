@@ -861,17 +861,18 @@ b32 note_app_update_and_render(NoteApp *app, const OS_Input *inp, SwCanvas *canv
 
     app->hover_tooltip.active = 0;
     app->hover_tooltip.visible_now = 0;
-
     PROF_BEGIN("note_fast_paint");
-    b32 fast_hit = !inp->drag_hovering && app->overlay_count <= 0 && !note_polish_fast_paint_blocked(app, tab) && note_try_fast_paint(&ui, tab, ca);
+    b32 fast_hit = !inp->drag_hovering && app->overlay_count <= 0 &&
+                   ((!note_polish_fast_paint_blocked(app, tab) && note_try_fast_paint(&ui, tab, ca)) ||
+                    note_try_popover_fast_paint(&ui, ca));
     PROF_END();
     if (fast_hit) {
+        if (ca->hit_tooltip) note_draw_hover_tooltip(&ui);
         note_ime_finish_frame(app, inp, ime_pre);
         os_set_cursor(cursor);
         app->immediate_redraw = mid_redraw || app->synth_click_release_pending || app->has_synth_inp;
         return app->animating;
     }
-
     PROF_BEGIN("note_chrome");
     if (!app->distraction_free) {
         draw_tab_bar(&ui, ca);
@@ -885,7 +886,6 @@ b32 note_app_update_and_render(NoteApp *app, const OS_Input *inp, SwCanvas *canv
     PROF_END();
 
     draw_editor_viewport(&ui, tab, ca->editor_rect);
-
     PROF_BEGIN("note_status_popovers");
     if (!app->distraction_free) draw_status_bar(&ui, tab, ca);
     if (app->popover != POP_NONE) {
@@ -896,10 +896,12 @@ b32 note_app_update_and_render(NoteApp *app, const OS_Input *inp, SwCanvas *canv
     if (inp->drag_hovering) {
         note_draw_drop_overlay(&ui);
         app->fast_paint.valid = 0;
+        app->pop_fast_paint.valid = 0;
     }
     if (ca->hit_tooltip) {
         note_draw_hover_tooltip(&ui);
         app->fast_paint.valid = 0;
+        app->pop_fast_paint.valid = 0;
     } else {
         app->hover_tooltip.hover_hash = 0;
         app->hover_tooltip.hover_since_sec = 0.0;
@@ -911,7 +913,6 @@ b32 note_app_update_and_render(NoteApp *app, const OS_Input *inp, SwCanvas *canv
         app->fast_paint.valid = 0;
     }
     PROF_END();
-
     note_ime_finish_frame(app, inp, ime_pre);
     if (app->fast_paint.valid) app->fast_paint.last_cursor = cursor;
     os_set_cursor(cursor);
@@ -943,6 +944,7 @@ b32 note_app_save_frame_png_rect(NoteApp *app, const u32 *live_px, i32 live_w, i
         b32 prev_skip = app->skip_bg_in_render;
         app->skip_bg_in_render = 1;
         app->fast_paint.valid = 0;
+        app->pop_fast_paint.valid = 0;
         f64 now = (app->last_time_sec > 0.0) ? app->last_time_sec : os_now_sec();
         (void)note_app_update_and_render(app, &inp, &cv, now);
         app->skip_bg_in_render = prev_skip;

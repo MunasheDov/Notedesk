@@ -140,49 +140,6 @@ static i32 note_pop_fit_dim(f32 z, f32 dp, i32 min_px, i32 avail_px) {
     return i32_min(ui_sc(z, dp, min_px), i32_max(min_px, avail_px));
 }
 
-static void note_pop_step_scroll(NoteUi *ui, Rect list_r, f32 tot_h, ScrollState *sc) {
-    NoteApp *app = ui->app;
-    const OS_Input *inp = ui->f.inp;
-    f32 max_s = f32_max(0.0f, tot_h - (f32)list_r.h);
-    if (ui_region_contains(list_r, inp->mouse_x, inp->mouse_y) && f32_abs(inp->scroll_y) > POP_EPS_TINY) {
-        f32 step = inp->scroll_y * POP_WHEEL_STEP_DP * ui->f.scale * note_effective_scroll_speed(app);
-        sc->target_y = f32_clamp(0.0f, sc->target_y + step, max_s);
-        *ui->f.needs_redraw = 1;
-    }
-    if (smooth_scroll_step(sc, max_s, ui->f.dt, app->scroll_smooth)) {
-        app->animating = 1;
-    }
-}
-
-static i32 note_pop_step_kbd_idx(i32 cur, i32 delta, i32 count) {
-    if (count <= 0) return IDX_NONE;
-    if (cur < 0 || cur >= count) return (delta > 0) ? 0 : (count - 1);
-    return (cur + delta + count) % count;
-}
-
-static void note_pop_scroll_to_idx(ScrollState *sc, i32 idx, i32 total_rows,
-                                   i32 row_h, i32 view_h, b32 smooth) {
-    if (!sc || idx < 0 || total_rows <= 0 || row_h <= 0 || view_h <= 0) return;
-    f32 tot_h = (f32)(total_rows * row_h);
-    f32 max_s = f32_max(0.0f, tot_h - (f32)view_h);
-    f32 row_top = (f32)(idx * row_h);
-    f32 row_bot = row_top + (f32)row_h;
-    f32 cur = sc->target_y;
-    if (row_top < cur) {
-        smooth_scroll_jump(sc, row_top, max_s, smooth);
-    } else if (row_bot > cur + (f32)view_h) {
-        smooth_scroll_jump(sc, row_bot - (f32)view_h, max_s, smooth);
-    }
-}
-
-static b32 note_pop_split_sb(Rect *inner, f32 tot_h, i32 sb_w, Rect *out_sb) {
-    mem_zero(out_sb, sizeof(*out_sb));
-    if (tot_h <= (f32)inner->h + 1.0f) return 0;
-    *out_sb = rect_cut_right(inner, sb_w);
-    (void)rect_cut_right(inner, 2);
-    return 1;
-}
-
 static i32 note_pop_menu_width(const char *const *labels, i32 count, i32 font_px,
                                i32 pad_s, f32 z, i32 base_w, i32 max_w, i32 min_w) {
     i32 text_pad = ui_sc(z, UI_MENU_TEXT_PAD, UI_MENU_TEXT_PAD_MIN);
@@ -232,6 +189,7 @@ void note_app_close_popover(NoteApp *app, b32 revert_preview) {
     }
     app->settings_sub_open = SETTINGS_SUB_NONE;
     app->pop_pinned = 0;
+    app->pop_fast_paint.valid = 0;
     app->pop_kbd_idx = IDX_NONE;
     app->menu_sel_idx = IDX_NONE;
     app->menu_kb_active = 0;
@@ -962,8 +920,35 @@ void note_draw_popovers(NoteUi *ui, ChromeAnchors *ca) {
     else if (app->popover == POP_PALETTE) note_draw_palette_popover(ui, &puf, pop_rect, pop_allow_click);
     else if (app->popover == POP_KEYBINDS) note_draw_keybinds_popover(ui, &puf, ca, pop_rect, pop_allow_click);
     note_surface_end(c);
+    note_pop_fast_paint_capture(app, inp, c, pop_rect, ca->hit_tooltip);
 
     if (app->popover == POP_RECENT) {
         note_draw_recent_preview_card(ui);
     }
+}
+
+b32 note_try_popover_fast_paint(NoteUi *ui, ChromeAnchors *ca) {
+    if (!ui || !ui->app || !ca) return 0;
+    NoteApp *app = ui->app;
+    SwCanvas *c = ui->f.c;
+    const OS_Input *inp = ui->f.inp;
+    Rect pop_rect = note_calc_popover_rect(app, ca, c->w, c->h, ui->f.scale);
+    if (!note_pop_fast_paint_eligible(app, inp, c, pop_rect)) return 0;
+    UiFrame puf = ui->f;
+    puf.allow_input = 1;
+    draw_rect_fill(c, pop_rect, ui->th->bar_bg);
+    draw_rect_outline(c, pop_rect, ui->th->bar_border, 1);
+    if (app->popover == POP_KEYBINDS) note_draw_keybinds_popover(ui, &puf, ca, pop_rect, 1);
+    else note_draw_changelog_popover(ui, &puf, pop_rect);
+    if (ca->hit_tooltip) {
+        app->pop_fast_paint.valid = 0;
+        app->present_rect_count = 0;
+    } else {
+        app->hover_tooltip.hover_hash = 0;
+        app->hover_tooltip.hover_since_sec = 0.0;
+        app->hover_tooltip.visible_now = 0;
+        app->present_rects[0] = (OS_Rect){ pop_rect.x, pop_rect.y, pop_rect.w, pop_rect.h };
+        app->present_rect_count = 1;
+    }
+    return 1;
 }

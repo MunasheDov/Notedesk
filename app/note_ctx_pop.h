@@ -405,13 +405,13 @@ static void note_draw_help_popover(NoteUi *ui, UiFrame *puf, Rect pop_rect) {
         canvas_pop_clip(c);
         return;
     }
-    if (note_pop_hdr_btn(puf, th, &hdr_r, STR("Changelog\xE2\x80\xA6"), f11, 1, HPOP_TITLE_MIN_W)) {
+    if (note_pop_hdr_btn(puf, th, &hdr_r, STR("Changelog"), f11, 1, HPOP_TITLE_MIN_W)) {
         note_app_toggle_popover(app, POP_CHANGELOG);
         *ui->f.needs_redraw = 1;
         canvas_pop_clip(c);
         return;
     }
-    if (note_pop_hdr_btn(puf, th, &hdr_r, STR("Keybindings\xE2\x80\xA6"), f11, 1, HPOP_TITLE_MIN_W)) {
+    if (note_pop_hdr_btn(puf, th, &hdr_r, STR("Keybindings"), f11, 1, HPOP_TITLE_MIN_W)) {
         note_app_toggle_popover(app, POP_KEYBINDS);
         *ui->f.needs_redraw = 1;
         canvas_pop_clip(c);
@@ -564,8 +564,12 @@ static void note_draw_changelog_popover(NoteUi *ui, UiFrame *puf, Rect pop_rect)
     if (puf->allow_input && f32_abs(inp->scroll_y) > POP_EPS_TINY &&
         ui_region_contains(box_r, inp->mouse_x, inp->mouse_y)) {
         f32 step = inp->scroll_y * UPOP_WHEEL_STEP * ui->f.scale * note_effective_scroll_speed(app);
-        app->changelog_scroll.target_y = f32_clamp(0.0f, app->changelog_scroll.target_y + step, max_s);
-        *ui->f.needs_redraw = 1;
+        f32 next_t = f32_clamp(0.0f, app->changelog_scroll.target_y + step, max_s);
+        if (next_t == app->changelog_scroll.target_y &&
+            ((next_t <= 0.0f && step < 0.0f) || (next_t >= max_s && step > 0.0f))) {
+            app->changelog_scroll.vel_y = 0.0f;
+        }
+        app->changelog_scroll.target_y = next_t;
     }
     if (smooth_scroll_step(&app->changelog_scroll, max_s, ui->f.dt, app->scroll_smooth)) {
         app->animating = 1;

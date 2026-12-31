@@ -30,6 +30,53 @@ static i32 note_pop_hdr_height(f32 z) {
     return ui_sc(z, POP_HDR_H_DP, POP_HDR_MIN_H);
 }
 
+static void note_pop_step_scroll(NoteUi *ui, Rect list_r, f32 tot_h, ScrollState *sc) {
+    NoteApp *app = ui->app;
+    const OS_Input *inp = ui->f.inp;
+    f32 max_s = f32_max(0.0f, tot_h - (f32)list_r.h);
+    if (ui_region_contains(list_r, inp->mouse_x, inp->mouse_y) && f32_abs(inp->scroll_y) > POP_EPS_TINY) {
+        f32 step = inp->scroll_y * POP_WHEEL_STEP_DP * ui->f.scale * note_effective_scroll_speed(app);
+        f32 next_t = f32_clamp(0.0f, sc->target_y + step, max_s);
+        if (next_t == sc->target_y &&
+            ((next_t <= 0.0f && step < 0.0f) || (next_t >= max_s && step > 0.0f))) {
+            sc->vel_y = 0.0f;
+        }
+        sc->target_y = next_t;
+    }
+    if (smooth_scroll_step(sc, max_s, ui->f.dt, app->scroll_smooth)) {
+        app->animating = 1;
+    }
+}
+
+static i32 note_pop_step_kbd_idx(i32 cur, i32 delta, i32 count) {
+    if (count <= 0) return IDX_NONE;
+    if (cur < 0 || cur >= count) return (delta > 0) ? 0 : (count - 1);
+    return (cur + delta + count) % count;
+}
+
+static void note_pop_scroll_to_idx(ScrollState *sc, i32 idx, i32 total_rows,
+                                   i32 row_h, i32 view_h, b32 smooth) {
+    if (!sc || idx < 0 || total_rows <= 0 || row_h <= 0 || view_h <= 0) return;
+    f32 tot_h = (f32)(total_rows * row_h);
+    f32 max_s = f32_max(0.0f, tot_h - (f32)view_h);
+    f32 row_top = (f32)(idx * row_h);
+    f32 row_bot = row_top + (f32)row_h;
+    f32 cur = sc->target_y;
+    if (row_top < cur) {
+        smooth_scroll_jump(sc, row_top, max_s, smooth);
+    } else if (row_bot > cur + (f32)view_h) {
+        smooth_scroll_jump(sc, row_bot - (f32)view_h, max_s, smooth);
+    }
+}
+
+static b32 note_pop_split_sb(Rect *inner, f32 tot_h, i32 sb_w, Rect *out_sb) {
+    mem_zero(out_sb, sizeof(*out_sb));
+    if (tot_h <= (f32)inner->h + 1.0f) return 0;
+    *out_sb = rect_cut_right(inner, sb_w);
+    (void)rect_cut_right(inner, 2);
+    return 1;
+}
+
 static Rect note_pop_hdr_begin(SwCanvas *c, const ThemePalette *th, Rect pop_rect,
                                f32 z, Rect *out_body) {
     Rect client = rect_pad(pop_rect, 1);
@@ -97,4 +144,54 @@ static void note_pop_hdr_title(NoteApp *app, SwCanvas *c, const ThemePalette *th
     OS_FontMetrics fm = os_font_metrics(OS_FONT_BOLD, font_px);
     Str fit = note_pop_ellipsize(&app->frame, OS_FONT_BOLD, font_px, title, tr.w);
     draw_text(c, OS_FONT_BOLD, font_px, tr.x, tr.y + (tr.h - fm.line_height) / 2, fit, th->text);
+}
+
+static void note_pop_fast_paint_capture(NoteApp *app, const OS_Input *inp, const SwCanvas *c,
+                                        Rect pop_rect, b32 hit_tooltip) {
+    NotePopFastPaint *pfp = &app->pop_fast_paint;
+    mem_zero(pfp, sizeof(*pfp));
+    if (!app || !inp || !c || hit_tooltip || inp->drag_hovering) return;
+    if (app->popover != POP_KEYBINDS && app->popover != POP_CHANGELOG) return;
+    if (pop_rect.w <= 0 || pop_rect.h <= 0) return;
+    pfp->valid            = 1;
+    pfp->popover          = app->popover;
+    pfp->win_w            = c->w;
+    pfp->win_h            = c->h;
+    pfp->theme_id         = app->theme_id;
+    pfp->dpi_scale        = app->dpi_scale;
+    pfp->zoom             = app->zoom;
+    pfp->font_render_mode = app->font_render_mode;
+    pfp->focused          = inp->focused;
+    pfp->had_status_msg   = app->status_msg[0] ? 1 : 0;
+    pfp->updater_stage    = app->updater.stage;
+    pfp->pop_rect         = pop_rect;
+}
+
+static b32 note_pop_fast_paint_eligible(const NoteApp *app, const OS_Input *inp,
+                                        const SwCanvas *c, Rect pop_rect) {
+#if defined(BASE_UI_VERIFY) && BASE_UI_VERIFY
+    (void)app;
+    (void)inp;
+    (void)c;
+    (void)pop_rect;
+    return 0;
+#else
+    const NotePopFastPaint *pfp = &app->pop_fast_paint;
+    if (!pfp->valid || !os_window_fb_preserved() || inp->exposed) return 0;
+    if (inp->ime_active || inp->ime_changed || inp->drag_hovering) return 0;
+    if (app->popover != POP_KEYBINDS && app->popover != POP_CHANGELOG) return 0;
+    if (app->popover != pfp->popover) return 0;
+    if (c->w != pfp->win_w || c->h != pfp->win_h) return 0;
+    if (app->theme_id != pfp->theme_id || app->dpi_scale != pfp->dpi_scale ||
+        app->zoom != pfp->zoom || app->font_render_mode != pfp->font_render_mode) return 0;
+    if (inp->focused != pfp->focused || app->updater.stage != pfp->updater_stage) return 0;
+    if (app->status_msg[0] || pfp->had_status_msg || app->hover_tooltip.visible_now) return 0;
+    if (inp->key_count > 0 || inp->text_len > 0) return 0;
+    for (i32 i = 0; i < OS_MBTN_COUNT; ++i) {
+        if (inp->btn_pressed[i] || inp->btn_released[i]) return 0;
+    }
+    if (pop_rect.x != pfp->pop_rect.x || pop_rect.y != pfp->pop_rect.y ||
+        pop_rect.w != pfp->pop_rect.w || pop_rect.h != pfp->pop_rect.h) return 0;
+    return 1;
+#endif
 }

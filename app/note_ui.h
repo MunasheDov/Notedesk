@@ -92,6 +92,7 @@ i32  note_tab_effective_tab_width(const NoteApp *app, const NoteTab *tab);
 b32  note_tab_effective_use_spaces(const NoteApp *app, const NoteTab *tab);
 
 void note_draw_popovers(NoteUi *ui, ChromeAnchors *ca);
+b32  note_try_popover_fast_paint(NoteUi *ui, ChromeAnchors *ca);
 void note_handle_popover_text_input(NoteApp *app, const OS_Input *inp, b32 *out_needs_redraw);
 void note_md_img_cache_free(NoteApp *app);
 void note_link_meta_cache_free(NoteApp *app);

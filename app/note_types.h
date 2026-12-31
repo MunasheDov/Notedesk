@@ -405,6 +405,21 @@ typedef struct {
 } ChromeAnchors;
 
 typedef struct {
+    b32               valid;
+    NotePopoverKind   popover;
+    i32               win_w;
+    i32               win_h;
+    ThemeId           theme_id;
+    f32               dpi_scale;
+    f32               zoom;
+    OS_FontRenderMode font_render_mode;
+    b32               focused;
+    b32               had_status_msg;
+    UpdaterStage      updater_stage;
+    Rect              pop_rect;
+} NotePopFastPaint;
+
+typedef struct {
     b32             valid;
     i32             win_w;
     i32             win_h;
@@ -674,7 +689,8 @@ typedef struct {
     b32             animating;
     b32             immediate_redraw;
     b32             skip_bg_in_render;
-    OS_Rect         present_rects[NOTE_MAX_PRESENT_RECTS];
-    i32             present_rect_count;
-    NoteFastPaint   fast_paint;
+    OS_Rect          present_rects[NOTE_MAX_PRESENT_RECTS];
+    i32              present_rect_count;
+    NoteFastPaint    fast_paint;
+    NotePopFastPaint pop_fast_paint;
 } NoteApp;

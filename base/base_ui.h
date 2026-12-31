@@ -884,7 +884,8 @@ static inline void ui_scrollbar_impl(const UiFrame *ui, Rect bar, f32 content_h,
     b32 over = ui->allow_input && rect_contains(bar, ui->inp->mouse_x, ui->inp->mouse_y);
     if ((over || sc->dragging_bar) && ui->cursor) *ui->cursor = OS_CURSOR_HAND;
     draw_rect_fill(ui->c, bar, ui->style->scroll_track);
-    Color tc = (sc->dragging_bar || over) ? ui->style->scroll_thumb_hot : ui->style->scroll_thumb;
+    Color tc = sc->dragging_bar ? ui->style->accent_bg
+                                : (over ? ui->style->scroll_thumb_hot : ui->style->scroll_thumb);
     i32 inset = ui_sc(ui->scale, UI_SCROLL_INSET_BASE, 1);
     draw_rect_fill(ui->c, rect_make(bar.x + inset, thumb_y + 1,
                                     i32_max(2, bar.w - inset * 2), i32_max(UI_SCROLL_THUMB_HMIN, thumb_h - 2)), tc);

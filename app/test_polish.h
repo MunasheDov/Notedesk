@@ -833,6 +833,58 @@ static void test_polish_deflate_delta_ed25519_and_help_menu(void) {
     note_app_shutdown(app);
     os_mem_free(app);
 
+    /* 8. SSE2 draw_rect_fill alpha blend matches scalar blend_xrgb bit-for-bit */
+    {
+        enum { BLEND_W = 19, BLEND_H = 3, BLEND_ALPHAS = 6 };
+        static const u8 kAlphas[BLEND_ALPHAS] = { 1, 34, 110, 128, 200, 254 };
+        u32 *px = arena_push_raw(&scratch, u32, BLEND_W * BLEND_H);
+        SwCanvas cv;
+        canvas_init(&cv, px, BLEND_W, BLEND_H);
+        for (i32 ai = 0; ai < BLEND_ALPHAS; ++ai) {
+            for (i32 i = 0; i < BLEND_W * BLEND_H; ++i) {
+                px[i] = ARGB_ALPHA_MASK | ((u32)((i * 37) & 0xFF) << 16) |
+                        ((u32)((i * 73) & 0xFF) << 8) | (u32)((i * 19) & 0xFF);
+            }
+            u32 expected[BLEND_W];
+            Color src = rgba(42, 137, 211, kAlphas[ai]);
+            for (i32 x = 0; x < BLEND_W; ++x) {
+                expected[x] = blend_xrgb(px[x], src.r, src.g, src.b, src.a);
+            }
+            draw_rect_fill(&cv, rect_make(0, 0, BLEND_W, 1), src);
+            for (i32 x = 0; x < BLEND_W; ++x) {
+                CHECK(px[x] == expected[x]);
+            }
+        }
+    }
+
+    /* 9. O(1) exact line cache works on partially-indexed multi-piece documents */
+    {
+        enum { LINE_BYTES = 32 };
+        isize big_sz = (isize)NOTE_SYNC_INDEX_LIMIT + (isize)NOTE_PIECE_CHUNK_BYTES;
+        u8 *big = (u8 *)os_mem_alloc((usize)big_sz);
+        CHECK(big != 0);
+        for (isize i = 0; i < big_sz; ++i) {
+            big[i] = ((i % LINE_BYTES) == (LINE_BYTES - 1)) ? '\n' : 'a';
+        }
+        CHECK(mock_vfs_put("/mock/big_partial.c", big, big_sz));
+        os_mem_free(big);
+
+        NoteDoc doc;
+        doc_init(&doc);
+        CHECK(doc_open_file(&doc, "/mock/big_partial.c", 0, 0));
+        CHECK(!doc.fully_indexed && doc.piece_count >= 3);
+        i64 tot = doc_total_lines(&doc);
+        i64 target = tot - 20;
+        i64 off0 = doc_offset_from_line(&doc, target);
+        CHECK(doc.cache_exact_piece > 0 && doc.cache_exact_line == target);
+        for (i64 k = 1; k <= 10; ++k) {
+            i64 offk = doc_offset_from_line(&doc, target + k);
+            CHECK(offk == off0 + k * LINE_BYTES);
+            CHECK(doc.cache_exact_line == target + k);
+        }
+        doc_free(&doc);
+    }
+
     arena_destroy(&scratch);
     mock_vfs_reset();
 }

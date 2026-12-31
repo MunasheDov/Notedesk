@@ -35,6 +35,7 @@ enum {
     SSE2_OFF_3         = 12,
     SSE2_BURST_U32     = 16,
     SSE2_ALPHA_EQ_MASK = 0x8888,
+    SSE2_BLEND_SHIFT   = 8,
     FX16_HALF          = 32768,
     FX16_MAX_DIM       = 65535,
     BILIN_WEIGHT_UNIT  = 256,
@@ -247,9 +248,34 @@ static inline BASE_DRAW_HOT void draw_rect_fill(SwCanvas *c, Rect r, Color col) 
         u32 inv = RGBA_MAX - sa;
         u32 s_rb = (((u32)col.r << 16) | (u32)col.b) * sa + SWAR_RB_ROUND;
         u32 s_g  = (u32)col.g * sa + SWAR_ROUND;
+#if defined(__SSE2__)
+        __m128i zero = _mm_setzero_si128();
+        __m128i inv16 = _mm_set1_epi16((i16)inv);
+        __m128i src_pm = _mm_set_epi16(0, (i16)((u32)col.r * sa + SWAR_ROUND),
+                                       (i16)((u32)col.g * sa + SWAR_ROUND),
+                                       (i16)((u32)col.b * sa + SWAR_ROUND),
+                                       0, (i16)((u32)col.r * sa + SWAR_ROUND),
+                                       (i16)((u32)col.g * sa + SWAR_ROUND),
+                                       (i16)((u32)col.b * sa + SWAR_ROUND));
+        __m128i amask = _mm_set1_epi32((i32)ARGB_ALPHA_MASK);
+#endif
         for (i32 y = y0; y < y1; ++y) {
             u32 *row = c->pixels + (usize)y * (usize)c->w + (usize)x0;
-            for (i32 x = 0; x < w; ++x) {
+            i32 x = 0;
+#if defined(__SSE2__)
+            for (; x + SSE2_LANE_U32 <= w; x += SSE2_LANE_U32) {
+                __m128i dst = _mm_loadu_si128((const __m128i *)(row + x));
+                __m128i lo = _mm_unpacklo_epi8(dst, zero);
+                __m128i hi = _mm_unpackhi_epi8(dst, zero);
+                lo = _mm_add_epi16(src_pm, _mm_mullo_epi16(lo, inv16));
+                hi = _mm_add_epi16(src_pm, _mm_mullo_epi16(hi, inv16));
+                lo = _mm_srli_epi16(_mm_add_epi16(lo, _mm_srli_epi16(lo, SSE2_BLEND_SHIFT)), SSE2_BLEND_SHIFT);
+                hi = _mm_srli_epi16(_mm_add_epi16(hi, _mm_srli_epi16(hi, SSE2_BLEND_SHIFT)), SSE2_BLEND_SHIFT);
+                __m128i out = _mm_or_si128(_mm_packus_epi16(lo, hi), amask);
+                _mm_storeu_si128((__m128i *)(row + x), out);
+            }
+#endif
+            for (; x < w; ++x) {
                 u32 dst = row[x];
                 u32 rb = s_rb + (dst & ARGB_RB_MASK) * inv;
                 rb = ((rb + ((rb >> 8) & ARGB_RB_MASK)) >> 8) & ARGB_RB_MASK;
