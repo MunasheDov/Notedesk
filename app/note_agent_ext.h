@@ -265,6 +265,23 @@ static i32 agent_cmd_put_ext(AgentCtx *c, NoteTab *tab) {
         sb_fmt(c->out, "OK PUT_CURSOR cursor=%lld\n", (i64)tab->doc.cursor);
         return 1;
     }
+    if (agent_is(cmd, "PUT_BYTES")) {
+        i64 off = 0;
+        i64 del_len = 0;
+        if (!tab || c->argc < NOTE_AGENT_ARG_FOUR ||
+            !str_parse_i64(c->argv[1], &off) || !str_parse_i64(c->argv[2], &del_len)) {
+            return agent_err(c->out, "PUT_BYTES", "invalid arguments");
+        }
+        i64 lo = i64_clamp(0, off, tab->doc.total_bytes);
+        i64 hi = i64_clamp(lo, lo + i64_max(0, del_len), tab->doc.total_bytes);
+        agent_set_sel(c->app, tab, lo, hi);
+        if (c->argv[NOTE_AGENT_ARG_THREE].len > 0 || tab->doc.has_sel) {
+            (void)doc_insert_text(&tab->doc, c->argv[NOTE_AGENT_ARG_THREE], c->now, 0);
+            agent_mark_edited(c->app, tab, c->now);
+        }
+        sb_fmt(c->out, "OK PUT_BYTES off=%lld bytes=%lld\n", (i64)lo, (i64)c->argv[NOTE_AGENT_ARG_THREE].len);
+        return 1;
+    }
     if (agent_is(cmd, "PUT_LINE")) {
         i64 line = 1;
         if (!tab || c->argc < NOTE_AGENT_ARG_THREE || !str_parse_i64(c->argv[1], &line)) {
@@ -490,6 +507,8 @@ static inline Str note_agent_usage_text(void) {
         "AGENT PROTOCOL FRAMING:\n"
         "  - Commands are separated by ';' or newline ('\\n').\n"
         "  - Quoted strings \"...\" support escapes: \\n, \\r, \\t, \\\", \\\\ (';' and END are literal).\n"
+        "  - Arbitrary raw/binary input literals: @<bytes>\\n<exact raw bytes> (works in any arg,\n"
+        "    zero escaping, binary/NUL/newline/quote/END safe, up to 16 MB over stdio or IPC).\n"
         "  - Terminate each request batch with 'END'; every response ends with 'END\\n'.\n"
         "  - Lossless payload read-outs use: DATA_BEGIN <bytes>\\n<payload>\\nDATA_END\\n\n"
         "  - Status lines start with 'OK <CMD> ...' or 'ERR <CMD> <reason>'.\n"
@@ -509,7 +528,7 @@ static inline Str note_agent_usage_text(void) {
         "  CURSOR <off> | PUT_CURSOR <off> | GOTO <line> [col] | PUT_SCROLL <line> [scroll_x]\n"
         "  SELECT <lo> <hi> | SELECT_ALL | SELECT_LINE\n"
         "  INSERT <text> | APPEND <text> | SET_TEXT <text> | PUT_TEXT <text>\n"
-        "  PUT_LINE <line_1based> <text> | PUT_SELECTION <text>\n"
+        "  PUT_LINE <line_1based> <text> | PUT_SELECTION <text> | PUT_BYTES <off> <del_len> <text>\n"
         "  DELETE <off> <len> | DELETE_SEL | UNDO | REDO\n"
         "  FIND <q> [case=0|1] [prev=0|1] | REPLACE <q> <r> [case=0|1] | REPLACE_ALL <q> <r> [case=0|1]\n"
         "  TOGGLE_CHECKBOX [line_1based] | EMBED_IMAGE <path>\n"
@@ -529,6 +548,7 @@ static inline Str note_agent_usage_text(void) {
         "EXAMPLES:\n"
         "  printf 'OPEN notes.md; GET_LINE 1; PUT_LINE 1 \"# Updated\"; SAVE; QUIT; END\\n' | notedesk --agent\n"
         "  notedesk --agent-ipc=/tmp/nd.sock app/note_main.c\n"
+        "  printf 'PUT_TEXT @14\\nraw; \"END\"\\0ok!\\n; SAVE; END\\n' | socat - UNIX-CONNECT:/tmp/nd.sock\n"
         "  printf 'OVERLAY_MARK_ALL \"TODO\" warn \"Fix\"; GET_WIDGET_TREE; GET_FRAME /tmp/ui.png; END\\n' \\\n"
         "    | socat - UNIX-CONNECT:/tmp/nd.sock\n"
     );

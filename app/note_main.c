@@ -153,10 +153,16 @@ static void note_step_progressive_index(NoteApp *app, b32 *out_dirty) {
     }
 }
 
-static void note_poll_agent_ipc(NoteApp *app, f64 now, u8 *req_buf, b32 *out_dirty) {
-    if (!app || !app->agent_ipc_active || !req_buf) return;
-    isize got = os_ipc_poll_req(&app->agent_ipc, req_buf, NOTE_AGENT_IPC_REQ_CAP);
-    if (got <= 0) return;
+static void note_poll_agent_ipc(NoteApp *app, f64 now, b32 *out_dirty) {
+    if (!app || !app->agent_ipc_active) return;
+    const u8 *req_data = 0;
+    isize req_len = 0;
+    if (!os_ipc_poll_req_view(&app->agent_ipc, &req_data, &req_len) || req_len <= 0) return;
+    if (!app->agent_ipc_enabled) {
+        Str msg = STR("ERR IPC agent interface is disabled by user\nEND\n");
+        (void)os_ipc_reply(&app->agent_ipc, msg.data, msg.len);
+        return;
+    }
     char *out_mem = (char *)os_mem_alloc((usize)NOTE_AGENT_OUT_CAP);
     if (!out_mem) return;
     StrBuf out_sb = sb_from_buf(out_mem, NOTE_AGENT_OUT_CAP);
@@ -164,7 +170,7 @@ static void note_poll_agent_ipc(NoteApp *app, f64 now, u8 *req_buf, b32 *out_dir
     i32 fb_w = 0;
     i32 fb_h = 0;
     const u32 *live_px = os_window_pixels(&fb_w, &fb_h);
-    (void)note_agent_exec_batch_ex(app, str_make(req_buf, got), &out_sb, &quit, now,
+    (void)note_agent_exec_batch_ex(app, str_make(req_data, req_len), &out_sb, &quit, now,
                                    live_px, fb_w, fb_h);
     (void)os_ipc_reply(&app->agent_ipc, out_sb.buf, out_sb.len);
     os_mem_free(out_mem);
@@ -172,10 +178,10 @@ static void note_poll_agent_ipc(NoteApp *app, f64 now, u8 *req_buf, b32 *out_dir
     if (quit) os_window_request_quit();
 }
 
-static void note_tick_background(NoteApp *app, f64 now, u8 *ipc_req_buf, b32 *out_dirty) {
+static void note_tick_background(NoteApp *app, f64 now, b32 *out_dirty) {
     PROF_BEGIN("note_bg_tick");
     app->last_time_sec = now;
-    note_poll_agent_ipc(app, now, ipc_req_buf, out_dirty);
+    note_poll_agent_ipc(app, now, out_dirty);
     if (note_updater_poll(&app->updater)) *out_dirty = 1;
 
     b32 is_save = 0;
@@ -293,29 +299,33 @@ static void note_start_agent_ipc(NoteApp *app, const char *override_ep) {
     scratch_end(scratch);
 }
 
-static void note_sync_agent_ipc(NoteApp *app, const NoteCliOpts *opts, u8 **io_req_buf,
-                                b32 *io_start_failed) {
-    if (!app || !io_req_buf) return;
-    b32 want = (!opts || (!opts->no_agent_ipc && !opts->bench_startup)) &&
-               (app->agent_ipc_enabled || (opts && opts->agent_ipc));
-    if (!want) {
+static void note_sync_agent_ipc(NoteApp *app, const NoteCliOpts *opts,
+                                b32 *io_prev_enabled, b32 *io_start_failed) {
+    if (!app) return;
+    if (opts && (opts->no_agent_ipc || opts->bench_startup)) return;
+    b32 enabled = app->agent_ipc_enabled ? 1 : 0;
+    b32 prev_en = io_prev_enabled ? *io_prev_enabled : enabled;
+    if (io_prev_enabled) *io_prev_enabled = enabled;
+
+    if (!enabled) {
         if (io_start_failed) *io_start_failed = 0;
         if (app->agent_ipc_active) {
-            os_window_set_extra_wait_fd(IDX_NONE);
-            os_ipc_close(&app->agent_ipc);
-            app->agent_ipc_active = 0;
+            if (prev_en) {
+                Str msg = STR("ERR IPC agent interface was turned off by user\nEND\n");
+                os_ipc_abort_client(&app->agent_ipc, msg.data, msg.len);
+            }
+            os_window_set_extra_wait_fd(os_ipc_wait_fd(&app->agent_ipc));
         }
         return;
     }
+
+    if (app->agent_ipc_active && !prev_en && !os_ipc_is_alive(&app->agent_ipc)) {
+        os_window_set_extra_wait_fd(IDX_NONE);
+        os_ipc_close(&app->agent_ipc);
+        app->agent_ipc_active = 0;
+    }
     if (!app->agent_ipc_active && (!io_start_failed || !*io_start_failed)) {
         note_start_agent_ipc(app, opts ? opts->agent_ipc_ep : 0);
-        if (app->agent_ipc_active && !*io_req_buf) {
-            *io_req_buf = (u8 *)os_mem_alloc((usize)NOTE_AGENT_IPC_REQ_CAP);
-            if (!*io_req_buf) {
-                os_ipc_close(&app->agent_ipc);
-                app->agent_ipc_active = 0;
-            }
-        }
         if (!app->agent_ipc_active && io_start_failed) *io_start_failed = 1;
     }
     if (app->agent_ipc_active) {
@@ -395,7 +405,8 @@ static i32 note_run_app(const NoteCliOpts *opts) {
     note_open_cli_files(app);
     note_app_sync_window_title(app);
 
-    u8 *ipc_req_buf = 0;
+    if (opts && opts->agent_ipc && !opts->no_agent_ipc) app->agent_ipc_enabled = 1;
+    b32 ipc_prev_enabled = app->agent_ipc_enabled ? 1 : 0;
     b32 ipc_start_failed = 0;
 
     i32 fb_w = 0;
@@ -455,9 +466,9 @@ static i32 note_run_app(const NoteCliOpts *opts) {
             if ((app->cache_dir[0] || app->scratch_dir[0]) && !app->undo_pruned) {
                 app->undo_prune_at_sec = os_now_sec() + NOTE_UNDO_PRUNE_DELAY_SEC;
             }
-            note_sync_agent_ipc(app, opts, &ipc_req_buf, &ipc_start_failed);
+            note_sync_agent_ipc(app, opts, &ipc_prev_enabled, &ipc_start_failed);
         }
-        note_sync_agent_ipc(app, opts, &ipc_req_buf, &ipc_start_failed);
+        note_sync_agent_ipc(app, opts, &ipc_prev_enabled, &ipc_start_failed);
         f64 now = 0.0;
         f64 next_timer = note_next_timer_deadline(app, inp.focused, os_now_sec());
         b32 woke = note_jobs_take_wakeup();
@@ -466,13 +477,13 @@ static i32 note_run_app(const NoteCliOpts *opts) {
         if (os_window_should_close()) break;
         if (app->agent_ipc_active) {
             b32 ipc_dirty = 0;
-            note_poll_agent_ipc(app, now, ipc_req_buf, &ipc_dirty);
+            note_poll_agent_ipc(app, now, &ipc_dirty);
             if (os_window_should_close()) break;
             if (ipc_dirty) {
                 loop.dirty = 1;
                 if (act != OS_STEP_RENDER) loop.immediate = 1;
             }
-            os_window_set_extra_wait_fd(os_ipc_wait_fd(&app->agent_ipc));
+            note_sync_agent_ipc(app, opts, &ipc_prev_enabled, &ipc_start_failed);
         }
         if (inp.exposed) {
             f32 ndpi = os_detect_dpi_scale();
@@ -490,7 +501,7 @@ static i32 note_run_app(const NoteCliOpts *opts) {
             b32 bg_ran = 0;
             if (!need_render) {
                 b32 bg_dirty = 0;
-                note_tick_background(app, now, ipc_req_buf, &bg_dirty);
+                note_tick_background(app, now, &bg_dirty);
                 bg_ran = 1;
                 if (os_window_should_close()) break;
                 need_render = bg_dirty;
@@ -519,7 +530,7 @@ static i32 note_run_app(const NoteCliOpts *opts) {
                     PROF_END();
                     if (!bg_ran) {
                         b32 post_dirty = 0;
-                        note_tick_background(app, now, ipc_req_buf, &post_dirty);
+                        note_tick_background(app, now, &post_dirty);
                         if (post_dirty) loop.dirty = 1;
                     }
                     if (app->config_save_state == CFG_SAVE_IMMEDIATE) {
@@ -530,7 +541,7 @@ static i32 note_run_app(const NoteCliOpts *opts) {
                 }
             }
         } else if (act == OS_STEP_TIMER_ONLY) {
-            note_tick_background(app, now, ipc_req_buf, &loop.dirty);
+            note_tick_background(app, now, &loop.dirty);
         }
     }
 
@@ -577,7 +588,6 @@ static i32 note_run_app(const NoteCliOpts *opts) {
     note_jobs_shutdown();
     os_font_shutdown();
     os_window_shutdown();
-    os_mem_free(ipc_req_buf);
     os_mem_free(app);
     os_scratch_release();
     if (bench_startup) note_write_bench(bench_path, t0, t_app, t_win, t_font, t_ren, t_pres, t_cl0, os_now_ns());

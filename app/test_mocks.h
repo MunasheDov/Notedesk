@@ -382,7 +382,10 @@ b32   os_stdio_write(const u8 *src, isize len) { return 1; }
 b32   os_ipc_listen(OS_IpcServer *srv, const char *endpoint) { return 0; }
 void  os_ipc_close(OS_IpcServer *srv) { if (srv) mem_zero(srv, sizeof(*srv)); }
 isize os_ipc_poll_req(OS_IpcServer *srv, u8 *out_buf, isize cap) { return 0; }
+b32   os_ipc_poll_req_view(OS_IpcServer *srv, const u8 **out_data, isize *out_len) { return 0; }
 b32   os_ipc_reply(OS_IpcServer *srv, const u8 *data, isize len) { return 0; }
+void  os_ipc_abort_client(OS_IpcServer *srv, const u8 *data, isize len) { }
+b32   os_ipc_is_alive(const OS_IpcServer *srv) { return 0; }
 i32   os_ipc_wait_fd(const OS_IpcServer *srv) {
     (void)srv;
     return IDX_NONE;

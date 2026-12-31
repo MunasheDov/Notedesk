@@ -340,8 +340,55 @@ static void test_drag_move_checkbox_codefont_and_agent(void) {
         CHECK(app2->agent_ipc_enabled == 0);
         Str usage = note_agent_usage_text();
         CHECK(str_find_nocase_from(usage, STR("--no-agent-ipc"), 0) >= 0);
+        CHECK(str_find_nocase_from(usage, STR("PUT_BYTES"), 0) >= 0);
         note_app_shutdown(app2);
         os_mem_free(app2);
+    }
+
+    /* 17j. Arbitrary length-prefixed @<N>\\n PUT literals, binary/END/quote/trailing-ws safety & PUT_BYTES */
+    {
+        mock_vfs_reset();
+        NoteApp *app = (NoteApp *)os_mem_calloc(1, sizeof(NoteApp));
+        char *resp_buf = (char *)os_mem_alloc(65536);
+        CHECK(app != 0 && resp_buf != 0);
+        note_app_init(app);
+
+        /* Payload with quotes, backslashes, semicolons, newlines, literal END, NUL byte & trailing spaces */
+        const u8 raw_payload[] = "a; \"END\"\n\\x\0y   ";
+        isize raw_len = (isize)(sizeof(raw_payload) - 1);
+        CHECK(raw_len == 16);
+
+        u8 req[256];
+        isize p = cstr_fmt((char *)req, (isize)sizeof(req), "PUT_TEXT @%lld\n", (i64)raw_len);
+        mem_copy(req + p, raw_payload, (usize)raw_len);
+        p += raw_len;
+        /* Partial stream before END (and partial literal containing END) must NOT be marked complete */
+        CHECK(!os_ipc_batch_complete(req, p - 4));
+        CHECK(!os_ipc_batch_complete(req, p));
+        isize tail = cstr_fmt((char *)(req + p), (isize)sizeof(req) - p, "; PUT_BYTES 0 1 @3\nZ!\n; END\n");
+        p += tail;
+        CHECK(os_ipc_batch_complete(req, p));
+
+        StrBuf out = sb_from_buf(resp_buf, 65536);
+        b32 quit = 0;
+        CHECK(note_agent_exec_batch(app, str_make(req, p), &out, &quit, 80.0));
+        NoteTab *t = note_app_active_tab(app);
+        CHECK(t != 0 && t->doc.total_bytes == raw_len - 1 + 3);
+        u8 verify[64];
+        i64 vlen = doc_read_bytes(&t->doc, 0, verify, 64);
+        CHECK(vlen == raw_len + 2);
+        CHECK(verify[0] == 'Z' && verify[1] == '!' && verify[2] == '\n' && verify[3] == ';');
+        CHECK(verify[13] == 0 && verify[15] == ' ' && verify[16] == ' ' && verify[17] == ' ');
+
+        /* Rapid toggle stress on agent_ipc_enabled (50 flips) */
+        for (i32 k = 0; k < 50; ++k) {
+            CHECK(note_cmd_exec(app, CMD_TOGGLE_AGENT_IPC, 81.0 + (f64)k * 0.01));
+            CHECK(app->agent_ipc_enabled == ((k & 1) ? 1 : 0));
+        }
+
+        note_app_shutdown(app);
+        os_mem_free(app);
+        os_mem_free(resp_buf);
     }
 
     CHECK(g_mock_open_maps == 0);

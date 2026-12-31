@@ -93,6 +93,36 @@ static void agent_set_sel(NoteApp *app, NoteTab *tab, i64 lo, i64 hi) {
     app->fast_paint.valid = 0;
 }
 
+static b32 agent_parse_lit(Str s, isize pos, isize *out_off, isize *out_len, b32 *out_trunc) {
+    if (out_off) *out_off = 0;
+    if (out_len) *out_len = 0;
+    if (out_trunc) *out_trunc = 0;
+    if (!s.data || pos < 0 || pos >= s.len || s.data[pos] != '@') return 0;
+    isize dp = pos + 1;
+    i64 lit_n = 0;
+    while (dp < s.len && ascii_is_digit(s.data[dp])) {
+        lit_n = lit_n * (i64)OS_IPC_DEC_BASE + (i64)(s.data[dp] - '0');
+        if (lit_n > (i64)NOTE_AGENT_STDIO_MAX) return 0;
+        dp++;
+    }
+    if (dp == pos + 1) return 0;
+    if (dp == s.len || (dp + 1 == s.len && s.data[dp] == '\r')) {
+        if (out_trunc) *out_trunc = 1;
+        return 1;
+    }
+    isize doff = IDX_NONE;
+    if (s.data[dp] == '\n') doff = dp + 1;
+    else if (s.data[dp] == '\r' && dp + 1 < s.len && s.data[dp + 1] == '\n') doff = dp + 2;
+    else return 0;
+    if ((i64)doff + lit_n > (i64)s.len) {
+        if (out_trunc) *out_trunc = 1;
+        return 1;
+    }
+    if (out_off) *out_off = doff;
+    if (out_len) *out_len = (isize)lit_n;
+    return 1;
+}
+
 static b32 agent_next_cmd_slice(Str stream, isize *io_pos, Str *out_cmd, b32 *out_in_q) {
     isize pos = *io_pos;
     if (out_in_q) *out_in_q = 0;
@@ -100,7 +130,10 @@ static b32 agent_next_cmd_slice(Str stream, isize *io_pos, Str *out_cmd, b32 *ou
         while (pos < stream.len && (stream.data[pos] == ';' || ascii_is_space(stream.data[pos]))) pos++;
         if (pos >= stream.len) break;
         isize start = pos;
+        isize min_end = start;
         b32 in_q = 0;
+        b32 at_tok = 1;
+        b32 trunc = 0;
         while (pos < stream.len) {
             u8 ch = stream.data[pos];
             if (in_q) {
@@ -109,17 +142,39 @@ static b32 agent_next_cmd_slice(Str stream, isize *io_pos, Str *out_cmd, b32 *ou
                     continue;
                 }
                 if (ch == '"') in_q = 0;
-            } else if (ch == '"') {
-                in_q = 1;
-            } else if (ch == ';' || ch == '\n' || ch == '\r') {
-                break;
+                pos++;
+                continue;
             }
+            if (ch == '"') {
+                in_q = 1;
+                at_tok = 0;
+                pos++;
+                continue;
+            }
+            if (ch == ';' || ch == '\n' || ch == '\r') break;
+            if (at_tok && ch == '@') {
+                isize doff = 0;
+                isize dlen = 0;
+                if (agent_parse_lit(stream, pos, &doff, &dlen, &trunc)) {
+                    if (trunc) {
+                        pos = stream.len;
+                        break;
+                    }
+                    pos = doff + dlen;
+                    min_end = pos;
+                    at_tok = 0;
+                    continue;
+                }
+            }
+            at_tok = ascii_is_space(ch);
             pos++;
         }
-        Str slice = str_trim(str_make(stream.data + start, pos - start));
+        isize end = pos;
+        while (end > min_end && ascii_is_space(stream.data[end - 1])) end--;
+        Str slice = str_make(stream.data + start, end - start);
         if (pos < stream.len && (stream.data[pos] == ';' || stream.data[pos] == '\n' || stream.data[pos] == '\r')) pos++;
         *io_pos = pos;
-        if (out_in_q) *out_in_q = in_q;
+        if (out_in_q) *out_in_q = (in_q || trunc) ? 1 : 0;
         if (slice.len <= 0) continue;
         *out_cmd = slice;
         return 1;
@@ -154,6 +209,19 @@ static b32 agent_tokenize_cmd(Arena *a, Str cmd, Str *out_args, i32 max_args, i3
             if (!closed) return 0;
             dst[dlen] = 0;
             out_args[argc++] = str_make(dst, dlen);
+        } else if (cmd.data[pos] == '@') {
+            isize doff = 0;
+            isize dlen = 0;
+            b32 trunc = 0;
+            if (agent_parse_lit(cmd, pos, &doff, &dlen, &trunc)) {
+                if (trunc) return 0;
+                out_args[argc++] = str_make(cmd.data + doff, dlen);
+                pos = doff + dlen;
+            } else {
+                isize start = pos;
+                while (pos < cmd.len && !ascii_is_space(cmd.data[pos])) pos++;
+                out_args[argc++] = str_make(cmd.data + start, pos - start);
+            }
         } else {
             isize start = pos;
             while (pos < cmd.len && !ascii_is_space(cmd.data[pos])) pos++;
@@ -705,7 +773,7 @@ static b32 note_agent_exec_batch_ex(NoteApp *app, Str batch, StrBuf *out, b32 *o
         Str *argv = arena_push(scratch.arena, Str, NOTE_AGENT_MAX_ARGS);
         i32 argc = 0;
         if (!agent_tokenize_cmd(scratch.arena, cmd_slice, argv, NOTE_AGENT_MAX_ARGS, &argc)) {
-            all_ok = agent_err(out, "PARSE", "unterminated quote");
+            all_ok = agent_err(out, "PARSE", "unterminated quote or literal");
             scratch_end(scratch);
             continue;
         }

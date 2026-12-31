@@ -6,14 +6,15 @@
  */
 
 enum {
-    WIN32_IPC_BUF_CAP  = 65536,
-    WIN32_IPC_END_LEN  = 3,
-    WIN32_IPC_END_PREV = 4,
+    WIN32_IPC_BUF_INIT = 65536,
+    WIN32_IPC_BUF_MAX  = 16 * 1024 * 1024,
+    WIN32_IPC_GROW_MIN = 16384,
 };
 
 typedef struct {
     HANDLE pipe;
     b32    connected;
+    b32    req_ready;
     u8    *rx_buf;
     isize  rx_len;
     isize  rx_cap;
@@ -47,7 +48,7 @@ b32 os_ipc_listen(OS_IpcServer *srv, const char *endpoint) {
 
     HANDLE p = CreateNamedPipeA(endpoint, PIPE_ACCESS_DUPLEX,
                                 PIPE_TYPE_BYTE | PIPE_READMODE_BYTE | PIPE_NOWAIT,
-                                1, WIN32_IPC_BUF_CAP, WIN32_IPC_BUF_CAP, 0, 0);
+                                1, WIN32_IPC_BUF_INIT, WIN32_IPC_BUF_INIT, 0, 0);
     if (!p || p == INVALID_HANDLE_VALUE) return 0;
 
     Win32IpcState *st = (Win32IpcState *)os_mem_calloc(1, sizeof(Win32IpcState));
@@ -55,14 +56,14 @@ b32 os_ipc_listen(OS_IpcServer *srv, const char *endpoint) {
         CloseHandle(p);
         return 0;
     }
-    st->rx_buf = (u8 *)os_mem_alloc((usize)WIN32_IPC_BUF_CAP);
+    st->rx_buf = (u8 *)os_mem_alloc((usize)WIN32_IPC_BUF_INIT);
     if (!st->rx_buf) {
         os_mem_free(st);
         CloseHandle(p);
         return 0;
     }
     st->pipe = p;
-    st->rx_cap = WIN32_IPC_BUF_CAP;
+    st->rx_cap = WIN32_IPC_BUF_INIT;
 
     srv->impl = st;
     cstr_copy_cstr(srv->endpoint, PATH_CAP, endpoint);
@@ -84,9 +85,43 @@ void os_ipc_close(OS_IpcServer *srv) {
     mem_zero(srv, sizeof(*srv));
 }
 
-isize os_ipc_poll_req(OS_IpcServer *srv, u8 *out_buf, isize cap) {
-    if (!srv || !srv->active || !srv->impl || !out_buf || cap <= 1) return 0;
+static b32 win32_ipc_ensure_space(Win32IpcState *st) {
+    if (st->rx_cap - st->rx_len >= (isize)WIN32_IPC_GROW_MIN) return 1;
+    if (st->rx_cap >= (isize)WIN32_IPC_BUF_MAX) return 0;
+    isize ncap = isize_min(st->rx_cap * 2, (isize)WIN32_IPC_BUF_MAX);
+    u8 *nb = (u8 *)os_mem_realloc(st->rx_buf, (usize)ncap);
+    if (!nb) return 0;
+    st->rx_buf = nb;
+    st->rx_cap = ncap;
+    return 1;
+}
+
+static void win32_ipc_reset_client(Win32IpcState *st) {
+    if (st->connected) {
+        DisconnectNamedPipe(st->pipe);
+        st->connected = 0;
+    }
+    st->rx_len = 0;
+    st->req_ready = 0;
+    if (st->rx_cap > (isize)WIN32_IPC_BUF_INIT) {
+        u8 *shrunk = (u8 *)os_mem_realloc(st->rx_buf, (usize)WIN32_IPC_BUF_INIT);
+        if (shrunk) {
+            st->rx_buf = shrunk;
+            st->rx_cap = WIN32_IPC_BUF_INIT;
+        }
+    }
+}
+
+b32 os_ipc_poll_req_view(OS_IpcServer *srv, const u8 **out_data, isize *out_len) {
+    if (out_data) *out_data = 0;
+    if (out_len) *out_len = 0;
+    if (!srv || !srv->active || !srv->impl) return 0;
     Win32IpcState *st = (Win32IpcState *)srv->impl;
+    if (st->req_ready) {
+        if (out_data) *out_data = st->rx_buf;
+        if (out_len) *out_len = st->rx_len;
+        return st->rx_len > 0;
+    }
     if (!st->connected) {
         BOOL ok = ConnectNamedPipe(st->pipe, 0);
         DWORD err = ok ? 0u : GetLastError();
@@ -101,42 +136,47 @@ isize os_ipc_poll_req(OS_IpcServer *srv, u8 *out_buf, isize cap) {
     if (!PeekNamedPipe(st->pipe, 0, 0, 0, &avail, 0)) {
         DWORD err = GetLastError();
         if (err == ERROR_BROKEN_PIPE) {
-            isize ret = isize_min(st->rx_len, cap - 1);
-            if (ret > 0) {
-                mem_copy(out_buf, st->rx_buf, (usize)ret);
-                out_buf[ret] = 0;
+            if (st->rx_len > 0) {
+                st->rx_buf[st->rx_len] = 0;
+                st->req_ready = 1;
+                if (out_data) *out_data = st->rx_buf;
+                if (out_len) *out_len = st->rx_len;
+                return 1;
             }
-            DisconnectNamedPipe(st->pipe);
-            st->connected = 0;
-            st->rx_len = 0;
-            return ret;
+            win32_ipc_reset_client(st);
         }
         return 0;
     }
-    while (avail > 0 && st->rx_len < st->rx_cap) {
-        DWORD want = (DWORD)isize_min((isize)avail, st->rx_cap - st->rx_len);
+    while (avail > 0) {
+        if (st->rx_len >= st->rx_cap - 1 && !win32_ipc_ensure_space(st)) break;
+        isize space = (st->rx_cap - 1) - st->rx_len;
+        if (space <= 0) break;
+        DWORD want = (DWORD)isize_min((isize)avail, space);
         DWORD got = 0;
         if (!ReadFile(st->pipe, st->rx_buf + st->rx_len, want, &got, 0) || got == 0) break;
         st->rx_len += (isize)got;
         avail -= got;
     }
-    if (st->rx_len >= (isize)WIN32_IPC_END_LEN) {
-        isize p = st->rx_len;
-        while (p > 0 && ascii_is_space(st->rx_buf[p - 1])) p--;
-        if (p >= (isize)WIN32_IPC_END_LEN &&
-            (st->rx_buf[p - WIN32_IPC_END_LEN] == 'E' || st->rx_buf[p - WIN32_IPC_END_LEN] == 'e') &&
-            (st->rx_buf[p - 2] == 'N' || st->rx_buf[p - 2] == 'n') &&
-            (st->rx_buf[p - 1] == 'D' || st->rx_buf[p - 1] == 'd') &&
-            (p == (isize)WIN32_IPC_END_LEN || st->rx_buf[p - WIN32_IPC_END_PREV] == ';' ||
-             ascii_is_space(st->rx_buf[p - WIN32_IPC_END_PREV]))) {
-            isize ret = isize_min(st->rx_len, cap - 1);
-            mem_copy(out_buf, st->rx_buf, (usize)ret);
-            out_buf[ret] = 0;
-            st->rx_len = 0;
-            return ret;
-        }
+    if (st->rx_len > 0 && (os_ipc_batch_complete(st->rx_buf, st->rx_len) ||
+                           st->rx_len >= (isize)WIN32_IPC_BUF_MAX - 1)) {
+        st->rx_buf[st->rx_len] = 0;
+        st->req_ready = 1;
+        if (out_data) *out_data = st->rx_buf;
+        if (out_len) *out_len = st->rx_len;
+        return 1;
     }
     return 0;
+}
+
+isize os_ipc_poll_req(OS_IpcServer *srv, u8 *out_buf, isize cap) {
+    if (!out_buf || cap <= 1) return 0;
+    const u8 *data = 0;
+    isize len = 0;
+    if (!os_ipc_poll_req_view(srv, &data, &len) || len <= 0) return 0;
+    isize ret = isize_min(len, cap - 1);
+    mem_copy(out_buf, data, (usize)ret);
+    out_buf[ret] = 0;
+    return ret;
 }
 
 b32 os_ipc_reply(OS_IpcServer *srv, const u8 *data, isize len) {
@@ -154,10 +194,24 @@ b32 os_ipc_reply(OS_IpcServer *srv, const u8 *data, isize len) {
         done += (isize)wrote;
     }
     FlushFileBuffers(st->pipe);
-    DisconnectNamedPipe(st->pipe);
-    st->connected = 0;
-    st->rx_len = 0;
+    win32_ipc_reset_client(st);
     return ok;
+}
+
+void os_ipc_abort_client(OS_IpcServer *srv, const u8 *data, isize len) {
+    if (!srv || !srv->active || !srv->impl) return;
+    Win32IpcState *st = (Win32IpcState *)srv->impl;
+    if (!st->connected) return;
+    if (data && len > 0) {
+        DWORD wrote = 0;
+        (void)WriteFile(st->pipe, data, (DWORD)len, &wrote, 0);
+        FlushFileBuffers(st->pipe);
+    }
+    win32_ipc_reset_client(st);
+}
+
+b32 os_ipc_is_alive(const OS_IpcServer *srv) {
+    return (srv && srv->active && srv->impl) ? 1 : 0;
 }
 
 i32 os_ipc_wait_fd(const OS_IpcServer *srv) {

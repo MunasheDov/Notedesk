@@ -371,8 +371,83 @@ typedef struct {
 b32   os_ipc_listen(OS_IpcServer *srv, const char *endpoint);
 void  os_ipc_close(OS_IpcServer *srv);
 isize os_ipc_poll_req(OS_IpcServer *srv, u8 *out_buf, isize cap);
+b32   os_ipc_poll_req_view(OS_IpcServer *srv, const u8 **out_data, isize *out_len);
 b32   os_ipc_reply(OS_IpcServer *srv, const u8 *data, isize len);
+void  os_ipc_abort_client(OS_IpcServer *srv, const u8 *data, isize len);
+b32   os_ipc_is_alive(const OS_IpcServer *srv);
 i32   os_ipc_wait_fd(const OS_IpcServer *srv);
+
+enum {
+    OS_IPC_LIT_MAX  = 16 * 1024 * 1024,
+    OS_IPC_END_LEN  = 3,
+    OS_IPC_DEC_BASE = 10,
+};
+
+static inline b32 os_ipc_batch_complete(const u8 *buf, isize len) {
+    if (!buf || len <= 0) return 0;
+    isize pos = 0;
+    while (pos < len) {
+        while (pos < len && (buf[pos] == ';' || ascii_is_space(buf[pos]))) pos++;
+        if (pos >= len) break;
+        isize start = pos;
+        b32 in_q = 0;
+        b32 at_tok = 1;
+        while (pos < len) {
+            u8 ch = buf[pos];
+            if (in_q) {
+                if (ch == '\\' && pos + 1 < len) {
+                    pos += 2;
+                    continue;
+                }
+                if (ch == '"') in_q = 0;
+                pos++;
+                continue;
+            }
+            if (ch == '"') {
+                in_q = 1;
+                at_tok = 0;
+                pos++;
+                continue;
+            }
+            if (ch == ';' || ch == '\n' || ch == '\r') break;
+            if (at_tok && ch == '@') {
+                isize dp = pos + 1;
+                i64 lit_n = 0;
+                b32 ok_n = 1;
+                while (dp < len && ascii_is_digit(buf[dp])) {
+                    lit_n = lit_n * (i64)OS_IPC_DEC_BASE + (i64)(buf[dp] - '0');
+                    if (lit_n > (i64)OS_IPC_LIT_MAX) ok_n = 0;
+                    dp++;
+                }
+                if (dp > pos + 1 && ok_n) {
+                    if (dp == len || (dp + 1 == len && buf[dp] == '\r')) return 0;
+                    isize doff = IDX_NONE;
+                    if (buf[dp] == '\n') doff = dp + 1;
+                    else if (buf[dp] == '\r' && dp + 1 < len && buf[dp + 1] == '\n') doff = dp + 2;
+                    if (doff >= 0) {
+                        if ((i64)doff + lit_n > (i64)len) return 0;
+                        pos = doff + (isize)lit_n;
+                        at_tok = 0;
+                        continue;
+                    }
+                }
+            }
+            at_tok = ascii_is_space(ch);
+            pos++;
+        }
+        if (in_q) return 0;
+        isize end = pos;
+        while (end > start && (buf[end - 1] == ' ' || buf[end - 1] == '\t')) end--;
+        if (end - start == (isize)OS_IPC_END_LEN &&
+            (buf[start] == 'E' || buf[start] == 'e') &&
+            (buf[start + 1] == 'N' || buf[start + 1] == 'n') &&
+            (buf[start + 2] == 'D' || buf[start + 2] == 'd')) {
+            return 1;
+        }
+        if (pos < len && (buf[pos] == ';' || buf[pos] == '\n' || buf[pos] == '\r')) pos++;
+    }
+    return 0;
+}
 
 /* ---- Windowing, Clipboard & Event Loop ---- */
 

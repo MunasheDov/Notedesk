@@ -7,14 +7,16 @@
 
 #include <sys/socket.h>
 #include <sys/un.h>
+#include <poll.h>
 
 enum {
-    LINUX_IPC_LISTEN_BACKLOG = 4,
-    LINUX_IPC_BUF_CAP        = 65536,
-    LINUX_IPC_SOCK_PERM      = 0600,
-    LINUX_IPC_SUN_MAX        = 104,
-    LINUX_IPC_END_LEN        = 3,
-    LINUX_IPC_END_PREV       = 4,
+    LINUX_IPC_LISTEN_BACKLOG  = 4,
+    LINUX_IPC_BUF_INIT        = 65536,
+    LINUX_IPC_BUF_MAX         = 16 * 1024 * 1024,
+    LINUX_IPC_GROW_MIN        = 16384,
+    LINUX_IPC_SOCK_PERM       = 0600,
+    LINUX_IPC_SUN_MAX         = 104,
+    LINUX_IPC_SEND_TIMEOUT_MS = 2000,
 };
 
 typedef struct {
@@ -24,6 +26,7 @@ typedef struct {
     u8   *rx_buf;
     isize rx_len;
     isize rx_cap;
+    b32   req_ready;
 } LinuxIpcState;
 
 isize os_stdio_read(u8 *dst, isize max_len) {
@@ -105,7 +108,7 @@ b32 os_ipc_listen(OS_IpcServer *srv, const char *endpoint) {
         (void)unlink(endpoint);
         return 0;
     }
-    st->rx_buf = (u8 *)os_mem_alloc((usize)LINUX_IPC_BUF_CAP);
+    st->rx_buf = (u8 *)os_mem_alloc((usize)LINUX_IPC_BUF_INIT);
     if (!st->rx_buf) {
         os_mem_free(st);
         close(fd);
@@ -114,7 +117,8 @@ b32 os_ipc_listen(OS_IpcServer *srv, const char *endpoint) {
     }
     st->listen_fd = fd;
     st->client_fd = -1;
-    st->rx_cap = LINUX_IPC_BUF_CAP;
+    st->rx_cap = LINUX_IPC_BUF_INIT;
+    st->req_ready = 0;
     cstr_copy_cstr(st->path, PATH_CAP, endpoint);
 
     srv->impl = st;
@@ -136,9 +140,43 @@ void os_ipc_close(OS_IpcServer *srv) {
     mem_zero(srv, sizeof(*srv));
 }
 
-isize os_ipc_poll_req(OS_IpcServer *srv, u8 *out_buf, isize cap) {
-    if (!srv || !srv->active || !srv->impl || !out_buf || cap <= 1) return 0;
+static b32 linux_ipc_ensure_space(LinuxIpcState *st) {
+    if (st->rx_cap - st->rx_len >= (isize)LINUX_IPC_GROW_MIN) return 1;
+    if (st->rx_cap >= (isize)LINUX_IPC_BUF_MAX) return 0;
+    isize ncap = isize_min(st->rx_cap * 2, (isize)LINUX_IPC_BUF_MAX);
+    u8 *nb = (u8 *)os_mem_realloc(st->rx_buf, (usize)ncap);
+    if (!nb) return 0;
+    st->rx_buf = nb;
+    st->rx_cap = ncap;
+    return 1;
+}
+
+static void linux_ipc_reset_client(LinuxIpcState *st) {
+    if (st->client_fd >= 0) {
+        close(st->client_fd);
+        st->client_fd = -1;
+    }
+    st->rx_len = 0;
+    st->req_ready = 0;
+    if (st->rx_cap > (isize)LINUX_IPC_BUF_INIT) {
+        u8 *shrunk = (u8 *)os_mem_realloc(st->rx_buf, (usize)LINUX_IPC_BUF_INIT);
+        if (shrunk) {
+            st->rx_buf = shrunk;
+            st->rx_cap = LINUX_IPC_BUF_INIT;
+        }
+    }
+}
+
+b32 os_ipc_poll_req_view(OS_IpcServer *srv, const u8 **out_data, isize *out_len) {
+    if (out_data) *out_data = 0;
+    if (out_len) *out_len = 0;
+    if (!srv || !srv->active || !srv->impl) return 0;
     LinuxIpcState *st = (LinuxIpcState *)srv->impl;
+    if (st->req_ready) {
+        if (out_data) *out_data = st->rx_buf;
+        if (out_len) *out_len = st->rx_len;
+        return st->rx_len > 0;
+    }
     if (st->client_fd < 0) {
         int cfd = accept(st->listen_fd, 0, 0);
         if (cfd < 0) return 0;
@@ -146,57 +184,51 @@ isize os_ipc_poll_req(OS_IpcServer *srv, u8 *out_buf, isize cap) {
         st->client_fd = cfd;
         st->rx_len = 0;
     }
-    while (st->rx_len < st->rx_cap) {
-        isize n = (isize)read(st->client_fd, st->rx_buf + st->rx_len, (usize)(st->rx_cap - st->rx_len));
+    for (;;) {
+        if (st->rx_len >= st->rx_cap - 1 && !linux_ipc_ensure_space(st)) break;
+        isize avail = (st->rx_cap - 1) - st->rx_len;
+        if (avail <= 0) break;
+        isize n = (isize)read(st->client_fd, st->rx_buf + st->rx_len, (usize)avail);
         if (n > 0) {
             st->rx_len += n;
             continue;
         }
         if (n == 0) {
-            isize ret = isize_min(st->rx_len, cap - 1);
-            if (ret > 0) {
-                mem_copy(out_buf, st->rx_buf, (usize)ret);
-                out_buf[ret] = 0;
+            if (st->rx_len > 0) {
+                st->rx_buf[st->rx_len] = 0;
+                st->req_ready = 1;
+                if (out_data) *out_data = st->rx_buf;
+                if (out_len) *out_len = st->rx_len;
+                return 1;
             }
-            st->rx_len = 0;
-            if (ret == 0) {
-                close(st->client_fd);
-                st->client_fd = -1;
-            }
-            return ret;
+            linux_ipc_reset_client(st);
+            return 0;
         }
         if (errno == EINTR) continue;
         if (errno == EAGAIN || errno == EWOULDBLOCK) break;
-        close(st->client_fd);
-        st->client_fd = -1;
-        st->rx_len = 0;
+        linux_ipc_reset_client(st);
         return 0;
     }
-    /* Return immediately if buffer ends with END marker or is full */
-    if (st->rx_len >= (isize)LINUX_IPC_END_LEN) {
-        isize p = st->rx_len;
-        while (p > 0 && ascii_is_space(st->rx_buf[p - 1])) p--;
-        if (p >= (isize)LINUX_IPC_END_LEN &&
-            (st->rx_buf[p - LINUX_IPC_END_LEN] == 'E' || st->rx_buf[p - LINUX_IPC_END_LEN] == 'e') &&
-            (st->rx_buf[p - 2] == 'N' || st->rx_buf[p - 2] == 'n') &&
-            (st->rx_buf[p - 1] == 'D' || st->rx_buf[p - 1] == 'd') &&
-            (p == (isize)LINUX_IPC_END_LEN || st->rx_buf[p - LINUX_IPC_END_PREV] == ';' ||
-             ascii_is_space(st->rx_buf[p - LINUX_IPC_END_PREV]))) {
-            isize ret = isize_min(st->rx_len, cap - 1);
-            mem_copy(out_buf, st->rx_buf, (usize)ret);
-            out_buf[ret] = 0;
-            st->rx_len = 0;
-            return ret;
-        }
-    }
-    if (st->rx_len >= st->rx_cap) {
-        isize ret = isize_min(st->rx_len, cap - 1);
-        mem_copy(out_buf, st->rx_buf, (usize)ret);
-        out_buf[ret] = 0;
-        st->rx_len = 0;
-        return ret;
+    if (st->rx_len > 0 && (os_ipc_batch_complete(st->rx_buf, st->rx_len) ||
+                           st->rx_len >= (isize)LINUX_IPC_BUF_MAX - 1)) {
+        st->rx_buf[st->rx_len] = 0;
+        st->req_ready = 1;
+        if (out_data) *out_data = st->rx_buf;
+        if (out_len) *out_len = st->rx_len;
+        return 1;
     }
     return 0;
+}
+
+isize os_ipc_poll_req(OS_IpcServer *srv, u8 *out_buf, isize cap) {
+    if (!out_buf || cap <= 1) return 0;
+    const u8 *data = 0;
+    isize len = 0;
+    if (!os_ipc_poll_req_view(srv, &data, &len) || len <= 0) return 0;
+    isize ret = isize_min(len, cap - 1);
+    mem_copy(out_buf, data, (usize)ret);
+    out_buf[ret] = 0;
+    return ret;
 }
 
 b32 os_ipc_reply(OS_IpcServer *srv, const u8 *data, isize len) {
@@ -209,6 +241,11 @@ b32 os_ipc_reply(OS_IpcServer *srv, const u8 *data, isize len) {
         isize n = (isize)send(st->client_fd, data + done, (usize)(len - done), MSG_NOSIGNAL);
         if (n < 0) {
             if (errno == EINTR) continue;
+            if (errno == EAGAIN || errno == EWOULDBLOCK) {
+                struct pollfd pfd = { .fd = st->client_fd, .events = POLLOUT, .revents = 0 };
+                int pr = poll(&pfd, 1, LINUX_IPC_SEND_TIMEOUT_MS);
+                if (pr > 0 && (pfd.revents & POLLOUT) != 0) continue;
+            }
             ok = 0;
             break;
         }
@@ -218,10 +255,26 @@ b32 os_ipc_reply(OS_IpcServer *srv, const u8 *data, isize len) {
         }
         done += n;
     }
-    close(st->client_fd);
-    st->client_fd = -1;
-    st->rx_len = 0;
+    linux_ipc_reset_client(st);
     return ok;
+}
+
+void os_ipc_abort_client(OS_IpcServer *srv, const u8 *data, isize len) {
+    if (!srv || !srv->active || !srv->impl) return;
+    LinuxIpcState *st = (LinuxIpcState *)srv->impl;
+    if (st->client_fd < 0) return;
+    if (data && len > 0) {
+        (void)send(st->client_fd, data, (usize)len, MSG_NOSIGNAL);
+    }
+    linux_ipc_reset_client(st);
+}
+
+b32 os_ipc_is_alive(const OS_IpcServer *srv) {
+    if (!srv || !srv->active || !srv->impl) return 0;
+    const LinuxIpcState *st = (const LinuxIpcState *)srv->impl;
+    if (st->listen_fd < 0 || !st->path[0]) return 0;
+    struct stat sb;
+    return (stat(st->path, &sb) == 0 && S_ISSOCK(sb.st_mode)) ? 1 : 0;
 }
 
 i32 os_ipc_wait_fd(const OS_IpcServer *srv) {
