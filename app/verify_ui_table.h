@@ -3,7 +3,8 @@
 /*
  * app/verify_ui_table.h — Headless UI Verifier Scenarios for CSV/TSV Table WYSIWYG,
  * Sorting, In-Cell Editing, Header Toggle, CTX_TABLE Menu, Wide TSV H-Scroll,
- * Rainbow Raw Text Mode, and Odin / TOML Syntax Views (Pure C11).
+ * Rainbow Raw Text Mode, Odin / TOML Views, Inline GFM Pipe Tables, Centered
+ * Markdown Images, and Ctrl+Click File Links (Pure C11).
  * Included by app/verify_ui_md.h.
  */
 
@@ -22,7 +23,32 @@ enum {
     VUI_TSV_COLS            = 12,
     VUI_TSV_DATA_ROWS       = 32,
     VUI_TSV_SCRATCH_CAP     = 16384,
+    VUI_ED_GUTTER_MIN_DIGS  = 4,
+    VUI_ED_GUTTER_PAD_X     = 10,
+    VUI_ED_TEXT_PAD_X       = 8,
+    VUI_ED_TEXT_PAD_Y       = 6,
+    VUI_ED_LINE_PAD_Y       = 4,
+    VUI_MD_H1_FONT_ADD      = 8,
+    VUI_MD_H1_RULE_EXTRA    = 4,
+    VUI_MD_TBL_HDR_EXTRA    = 8,
+    VUI_MD_TBL_ROW_EXTRA    = 6,
+    VUI_MD_TBL_SEP_H        = 2,
+    VUI_MD_TBL_CELL_PAD_X   = 8,
+    VUI_MD_TBL_SORT_IND_W   = 14,
+    VUI_MD_TBL_MIN_COL_W    = 44,
+    VUI_MD_TBL_COLS         = 4,
+    VUI_MD_IMG_MOCK_H       = 96,
+    VUI_MD_IMG_CARD_PAD     = 6,
+    VUI_MD_IMG_CAP_SUB      = 2,
+    VUI_MD_IMG_CAP_GAP      = 4,
+    VUI_MD_PNG_DIM          = 16,
+    VUI_NLK_ULINE_PROBE_W   = 24,
+    VUI_NLK_ULINE_PROBE_H   = 3,
+    VUI_NLK_ULINE_OFF_Y     = 3,
+    VUI_NLK_TARGET_LINE_IDX = 4,
 };
+
+static const f64 VUI_TIP_DWELL_ADV_SEC = 0.6;
 
 typedef struct {
     i32 gutter_w;
@@ -123,6 +149,7 @@ static NoteTab *vui_tbl_setup_tab(NoteApp *app, const char *path, const char *ti
     NoteTab *tab = note_app_active_tab(app);
     if (!tab) return 0;
     note_tab_free_table_state(tab);
+    note_tab_free_md_tbl_edit(tab);
     tab->is_scratch = 0;
     cstr_copy_cstr(tab->path, PATH_CAP, path);
     cstr_copy_cstr(tab->display_title, (isize)sizeof(tab->display_title), title);
@@ -343,6 +370,326 @@ static i32 vui_scen_tsv_wide_hscroll_and_raw_rainbow(VuiSession *s, const char *
     return viols;
 }
 
+static i32 vui_ed_gutter_w(const NoteApp *app, const NoteTab *tab) {
+    if (!app || !app->show_line_numbers || !tab) return 0;
+    i32 fpx = app->editor_font_size;
+    i32 digs = 1;
+    for (i64 v = doc_total_lines(&tab->doc); v >= 10; v /= 10) {
+        digs++;
+    }
+    if (digs < VUI_ED_GUTTER_MIN_DIGS) {
+        digs = VUI_ED_GUTTER_MIN_DIGS;
+    }
+    i32 dw = i32_max(VUI_TBL_MIN_DIGIT_W, os_text_width(OS_FONT_MONO, fpx, STR("0")));
+    return digs * dw + VUI_ED_GUTTER_PAD_X * 2;
+}
+
+static i32 vui_md_tbl_col_w(i32 fpx, Str hdr, const Str *vals, isize nvals, b32 numeric) {
+    i32 w = i32_max(VUI_MD_TBL_MIN_COL_W,
+                    os_text_width(OS_FONT_BOLD, fpx, hdr) + VUI_MD_TBL_CELL_PAD_X * 2 + VUI_MD_TBL_SORT_IND_W);
+    OS_FontStyle st = numeric ? OS_FONT_MONO : OS_FONT_REGULAR;
+    for (isize i = 0; i < nvals; ++i) {
+        i32 cw = os_text_width(st, fpx, vals[i]) + VUI_MD_TBL_CELL_PAD_X * 2;
+        if (cw > w) {
+            w = cw;
+        }
+    }
+    return w;
+}
+
+static b32 vui_write_encoded_png(const char *path) {
+    ArenaTemp tmp = scratch_begin(0, 0);
+    i32 dim = VUI_MD_PNG_DIM;
+    u32 *px = arena_push_raw(tmp.arena, u32, (usize)dim * (usize)dim);
+    for (i32 y = 0; y < dim; ++y) {
+        for (i32 x = 0; x < dim; ++x) {
+            u32 r = (u32)(x * dim);
+            u32 g = (u32)(y * dim);
+            px[y * dim + x] = 0xFF000000u | (r << 16) | (g << 8) | 0xA0u;
+        }
+    }
+    u8 *png = 0;
+    isize png_len = 0;
+    b32 ok = os_encode_png(px, dim, dim, &png, &png_len);
+    if (ok && png && png_len > 0) {
+        ok = os_fs_write_file_atomic(path, png, png_len);
+    }
+    if (png) {
+        os_mem_free(png);
+    }
+    scratch_end(tmp);
+    return ok;
+}
+
+static i32 vui_hover_expect_tip(VuiSession *s, const char *name, const char *tag,
+                                i32 x, i32 y, u32 mods, Str must_contain) {
+    i32 viols = 0;
+    NoteApp *app = s->app;
+    s->inp.mouse_x = x;
+    s->inp.mouse_y = y;
+    s->inp.mods = mods;
+    viols += vui_step_frame(s, name);
+    s->now_sec += VUI_TIP_DWELL_ADV_SEC;
+    viols += vui_step_frame(s, name);
+    Str tip = str_from_cstr(app->hover_tooltip.text);
+    if (!app->hover_tooltip.active || !app->hover_tooltip.visible_now ||
+        (must_contain.len > 0 && str_find_nocase_from(tip, must_contain, 0) < 0)) {
+        vui_printf(1, "ASSERT_FAIL %s (%s) tooltip active=%d vis=%d text='%.*s' want '%.*s'\n",
+                   name, tag, app->hover_tooltip.active, app->hover_tooltip.visible_now,
+                   (i32)tip.len, tip.cdata ? tip.cdata : "",
+                   (i32)must_contain.len, must_contain.cdata ? must_contain.cdata : "");
+        viols++;
+    }
+    return viols;
+}
+
+static i32 vui_scen_md_table_and_centered_image(VuiSession *s, const char *name) {
+    static const char kMdTblImgDoc[] =
+        "# Service Status Overview\n"
+        "| Service | Latency | Status | Region |\n"
+        "| :--- | ---: | :---: | :--- |\n"
+        "| Auth | 140 | OK | us-east |\n"
+        "| Billing | 12 | OK | eu-west |\n"
+        "| Search | 85 | WARN | ap-south |\n"
+        "| Gateway | 4 | OK | us-west |\n"
+        "\n"
+        "![Test Shot](shot.png)\n";
+
+    i32 viols = 0;
+    vui_ensure_fb(s, 1280, 720);
+    NoteApp *app = s->app;
+    os_fs_mkdir_p(app->config_dir);
+
+    ArenaTemp tmp = scratch_begin(0, 0);
+    char *img_path = arena_push_raw(tmp.arena, char, PATH_CAP);
+    char *doc_path = arena_push_raw(tmp.arena, char, PATH_CAP);
+    cstr_fmt(img_path, PATH_CAP, "%s/shot.png", app->config_dir);
+    cstr_fmt(doc_path, PATH_CAP, "%s/service_report.md", app->config_dir);
+
+    if (!vui_write_encoded_png(img_path)) {
+        vui_printf(1, "ASSERT_FAIL %s failed to encode/write temp PNG '%s'\n", name, img_path);
+        scratch_end(tmp);
+        return 1;
+    }
+
+    NoteTab *tab = vui_tbl_setup_tab(app, doc_path, "service_report.md",
+                                     SYN_LANG_MARKDOWN, 1, STR(kMdTblImgDoc));
+    if (!tab) {
+        (void)os_fs_remove(img_path);
+        scratch_end(tmp);
+        return 1;
+    }
+    doc_move_cursor(&tab->doc, tab->doc.total_bytes, 0);
+
+    /* 1. Render Heading + 4-col GFM Pipe Table + Centered Image in Dark & Light themes */
+    app->theme_id = THEME_DARK;
+    viols += vui_step_frame(s, name);
+    app->theme_id = THEME_LIGHT;
+    viols += vui_step_frame(s, name);
+    app->theme_id = THEME_DARK;
+    viols += vui_step_frame(s, name);
+
+    /* Compute exact row Y & column X centers matching note_md_wysiwyg.h / note_md_table.h */
+    Rect er = app->anchors.editor_rect;
+    i32 fpx = app->editor_font_size;
+    i32 lh = os_font_metrics(OS_FONT_MONO, fpx).line_height + VUI_ED_LINE_PAD_Y;
+    i32 gutter_w = vui_ed_gutter_w(app, tab);
+    i32 card_x = er.x + gutter_w + VUI_ED_TEXT_PAD_X;
+    i32 card_w = i32_max(1, er.w - gutter_w - VUI_ED_TEXT_PAD_X * 2);
+
+    i32 h1_h = os_font_metrics(OS_FONT_BOLD, fpx + VUI_MD_H1_FONT_ADD).line_height +
+               VUI_ED_LINE_PAD_Y + VUI_MD_H1_RULE_EXTRA;
+    i32 hdr_y = er.y + VUI_ED_TEXT_PAD_Y + h1_h;
+    i32 hdr_h = lh + VUI_MD_TBL_HDR_EXTRA;
+    i32 data_y0 = hdr_y + hdr_h + VUI_MD_TBL_SEP_H;
+    i32 data_h = lh + VUI_MD_TBL_ROW_EXTRA;
+
+    Str col0_vals[VUI_MD_TBL_COLS] = { STR("Auth"), STR("Billing"), STR("Search"), STR("Gateway") };
+    Str col1_vals[VUI_MD_TBL_COLS] = { STR("140"), STR("12"), STR("85"), STR("4") };
+    Str col2_vals[VUI_MD_TBL_COLS] = { STR("OK"), STR("OK"), STR("WARN"), STR("OK") };
+    i32 cw0 = vui_md_tbl_col_w(fpx, STR("Service"), col0_vals, VUI_MD_TBL_COLS, 0);
+    i32 cw1 = vui_md_tbl_col_w(fpx, STR("Latency"), col1_vals, VUI_MD_TBL_COLS, 1);
+    i32 cw2 = vui_md_tbl_col_w(fpx, STR("Status"), col2_vals, VUI_MD_TBL_COLS, 0);
+
+    /* 2. Click Latency header -> ascending numeric sort: 4, 12, 85, 140 */
+    i32 lat_x = card_x + cw0 + cw1 / 2;
+    i32 hdr_cy = hdr_y + hdr_h / 2;
+    viols += vui_tbl_click(s, name, lat_x, hdr_cy, OS_MBTN_LEFT);
+    viols += vui_tbl_expect_line(&tab->doc, 3, STR("| Gateway | 4 | OK | us-west |"), name, "md_sort_asc_r0");
+    viols += vui_tbl_expect_line(&tab->doc, 4, STR("| Billing | 12 | OK | eu-west |"), name, "md_sort_asc_r1");
+    viols += vui_tbl_expect_line(&tab->doc, 5, STR("| Search | 85 | WARN | ap-south |"), name, "md_sort_asc_r2");
+    viols += vui_tbl_expect_line(&tab->doc, 6, STR("| Auth | 140 | OK | us-east |"), name, "md_sort_asc_r3");
+
+    /* 3. Click Latency header again -> descending numeric sort: 140, 85, 12, 4 */
+    s->now_sec += VUI_TIP_DWELL_ADV_SEC;
+    viols += vui_tbl_click(s, name, lat_x, hdr_cy, OS_MBTN_LEFT);
+    viols += vui_tbl_expect_line(&tab->doc, 3, STR("| Auth | 140 | OK | us-east |"), name, "md_sort_desc_r0");
+    viols += vui_tbl_expect_line(&tab->doc, 4, STR("| Search | 85 | WARN | ap-south |"), name, "md_sort_desc_r1");
+    viols += vui_tbl_expect_line(&tab->doc, 5, STR("| Billing | 12 | OK | eu-west |"), name, "md_sort_desc_r2");
+    viols += vui_tbl_expect_line(&tab->doc, 6, STR("| Gateway | 4 | OK | us-west |"), name, "md_sort_desc_r3");
+
+    /* 4. Click data cell (line 4, col 2: "WARN"), F2 edit, type "_HIGH", Return to commit */
+    i32 status_x = card_x + cw0 + cw1 + cw2 / 2;
+    i32 row4_cy = data_y0 + data_h + data_h / 2;
+    s->now_sec += VUI_TIP_DWELL_ADV_SEC;
+    viols += vui_tbl_click(s, name, status_x, row4_cy, OS_MBTN_LEFT);
+    vui_send_key(s, OS_KEY_F2, 0);
+    viols += vui_step_frame(s, name);
+    viols += vui_tbl_send_text(s, name, STR("_HIGH"));
+    vui_send_key(s, OS_KEY_RETURN, 0);
+    viols += vui_step_frame(s, name);
+    viols += vui_tbl_expect_line(&tab->doc, 4, STR("| Search | 85 | WARN_HIGH | ap-south |"), name, "md_edit_commit");
+
+    /* 5. Hover centered image card past dwell time (and verify off-center left does NOT hit card) */
+    i32 cpx = i32_max(UI_FONT_PX_MIN, fpx - VUI_MD_IMG_CAP_SUB);
+    i32 cap_h = os_font_metrics(OS_FONT_REGULAR, cpx).line_height + VUI_MD_IMG_CAP_GAP;
+    i32 img_y = data_y0 + data_h * VUI_MD_TBL_COLS + lh;
+    i32 img_h = VUI_MD_IMG_MOCK_H + VUI_MD_IMG_CARD_PAD * 2 + cap_h;
+    i32 img_cy = img_y + img_h / 2;
+
+    s->inp.mouse_x = card_x + VUI_MD_IMG_CARD_PAD;
+    s->inp.mouse_y = img_cy;
+    viols += vui_step_frame(s, name);
+    if (app->hover_tooltip.active) {
+        vui_printf(1, "ASSERT_FAIL %s image card appears left-aligned instead of centered\n", name);
+        viols++;
+    }
+
+    viols += vui_hover_expect_tip(s, name, "img_hover_dark", card_x + card_w / 2, img_cy, 0u, STR("shot.png"));
+    app->theme_id = THEME_LIGHT;
+    viols += vui_step_frame(s, name);
+    if (!app->hover_tooltip.active) {
+        vui_printf(1, "ASSERT_FAIL %s image tooltip lost in Light theme\n", name);
+        viols++;
+    }
+
+    s->inp.mouse_x = -1;
+    s->inp.mouse_y = -1;
+    s->inp.mods = 0u;
+    viols += vui_step_frame(s, name);
+    (void)os_fs_remove(img_path);
+    scratch_end(tmp);
+    return viols;
+}
+
+static i32 vui_scen_file_links_hover_and_ctrl_click(VuiSession *s, const char *name) {
+    static const char kTargetC[] =
+        "/* Line 1 */\n"
+        "#include <stdint.h>\n"
+        "int fn_a(void) { return 1; }\n"
+        "int fn_b(void) { return 2; }\n"
+        "int target_line_five(void) { return 5; }\n"
+        "int fn_c(void) { return 6; }\n"
+        "int fn_d(void) { return 7; }\n"
+        "int fn_e(void) { return 8; }\n"
+        "int fn_f(void) { return 9; }\n"
+        "int fn_g(void) { return 10; }\n";
+
+    i32 viols = 0;
+    vui_ensure_fb(s, 1280, 720);
+    NoteApp *app = s->app;
+    os_fs_mkdir_p(app->config_dir);
+
+    ArenaTemp tmp = scratch_begin(0, 0);
+    char *target_path = arena_push_raw(tmp.arena, char, PATH_CAP);
+    char *host_path = arena_push_raw(tmp.arena, char, PATH_CAP);
+    cstr_fmt(target_path, PATH_CAP, "%s/link_target.c", app->config_dir);
+    cstr_fmt(host_path, PATH_CAP, "%s/link_host.md", app->config_dir);
+
+    Str target_s = STR(kTargetC);
+    Str host_s = str_fmt(tmp.arena,
+                         "See %s:5 for details.\n"
+                         "Also check [Open C](link_target.c) here.\n",
+                         target_path);
+
+    if (!os_fs_write_file_atomic(target_path, target_s.data, target_s.len) ||
+        !os_fs_write_file_atomic(host_path, host_s.data, host_s.len)) {
+        vui_printf(1, "ASSERT_FAIL %s failed to write temp link fixtures\n", name);
+        (void)os_fs_remove(host_path);
+        (void)os_fs_remove(target_path);
+        scratch_end(tmp);
+        return 1;
+    }
+
+    NoteTab *tab = vui_tbl_setup_tab(app, host_path, "link_host.md",
+                                     SYN_LANG_MARKDOWN, 0, host_s);
+    if (!tab) {
+        (void)os_fs_remove(host_path);
+        (void)os_fs_remove(target_path);
+        scratch_end(tmp);
+        return 1;
+    }
+    app->theme_id = THEME_DARK;
+    viols += vui_step_frame(s, name);
+
+    Rect er = app->anchors.editor_rect;
+    i32 fpx = app->editor_font_size;
+    i32 lh = os_font_metrics(OS_FONT_MONO, fpx).line_height + VUI_ED_LINE_PAD_Y;
+    i32 base_x = er.x + vui_ed_gutter_w(app, tab) + VUI_ED_TEXT_PAD_X;
+    i32 row0_y = er.y + VUI_ED_TEXT_PAD_Y;
+    i32 path_x = base_x + os_text_width(OS_FONT_MONO, fpx, STR("See /tmp/notedesk"));
+
+    /* 1. Hover bare file path in Raw Text mode with Ctrl held -> tooltip + 1px accent underline */
+    viols += vui_hover_expect_tip(s, name, "raw_bare_link", path_x, row0_y + lh / 2,
+                                  OS_MOD_CTRL, STR("link_target.c"));
+    Str tip_s = str_from_cstr(app->hover_tooltip.text);
+    if (str_find_nocase_from(tip_s, STR("10 lines"), 0) < 0 ||
+        str_find_nocase_from(tip_s, STR("line 5"), 0) < 0) {
+        vui_printf(1, "ASSERT_FAIL %s link tooltip missing line/count metadata: '%.*s'\n",
+                   name, (i32)tip_s.len, tip_s.cdata ? tip_s.cdata : "");
+        viols++;
+    }
+    u32 acc_px = color_pack_xrgb(note_app_theme(app)->accent_bg);
+    Rect uline_probe = rect_make(path_x, row0_y + lh - VUI_NLK_ULINE_OFF_Y,
+                                 VUI_NLK_ULINE_PROBE_W, VUI_NLK_ULINE_PROBE_H);
+    if (!vui_has_pixel_in_rect(s, uline_probe, acc_px)) {
+        vui_printf(1, "ASSERT_FAIL %s missing 1px Ctrl-hover accent underline on bare file path\n", name);
+        viols++;
+    }
+
+    /* 2. Ctrl+Click the bare path -> opens link_target.c in a new tab at line 5 */
+    i32 prev_tabs = app->tab_count;
+    s->inp.mods = OS_MOD_CTRL;
+    viols += vui_tbl_click(s, name, path_x, row0_y + lh / 2, OS_MBTN_LEFT);
+    s->inp.mods = 0u;
+    viols += vui_step_frame(s, name);
+
+    NoteTab *opened = note_app_active_tab(app);
+    i64 got_line = opened ? doc_line_from_offset(&opened->doc, opened->doc.cursor) : IDX_NONE;
+    if (app->tab_count != prev_tabs + 1 || !opened || !cstr_eq(opened->path, target_path) ||
+        got_line != VUI_NLK_TARGET_LINE_IDX) {
+        vui_printf(1, "ASSERT_FAIL %s Ctrl+Click did not open target at line 5 (tabs=%d->%d path='%s' line=%lld)\n",
+                   name, prev_tabs, app->tab_count, opened ? opened->path : "", got_line);
+        viols++;
+    } else {
+        viols += vui_tbl_expect_line(&opened->doc, VUI_NLK_TARGET_LINE_IDX,
+                                     STR("int target_line_five(void) { return 5; }"),
+                                     name, "opened_line5");
+    }
+
+    /* 3. Switch back to host tab in Markdown WYSIWYG mode and hover [Open C](link_target.c) */
+    app->active_tab = 0;
+    app->theme_id = THEME_LIGHT;
+    tab = note_app_active_tab(app);
+    if (tab) {
+        tab->md_wysiwyg = 1;
+        doc_move_cursor(&tab->doc, 0, 0);
+    }
+    viols += vui_step_frame(s, name);
+    i32 md_link_x = base_x + os_text_width(OS_FONT_REGULAR, fpx, STR("Also check Open"));
+    viols += vui_hover_expect_tip(s, name, "wy_md_link", md_link_x, row0_y + lh + lh / 2,
+                                  OS_MOD_CTRL, STR("link_target.c"));
+
+    s->inp.mouse_x = -1;
+    s->inp.mouse_y = -1;
+    s->inp.mods = 0u;
+    viols += vui_step_frame(s, name);
+    (void)os_fs_remove(host_path);
+    (void)os_fs_remove(target_path);
+    scratch_end(tmp);
+    return viols;
+}
+
 static i32 vui_scen_odin_and_toml_views(VuiSession *s, const char *name) {
     static const char kOdinDoc[] =
         "package notedesk_demo\n"
@@ -413,5 +760,9 @@ static i32 vui_scen_odin_and_toml_views(VuiSession *s, const char *name) {
     app->theme_id = THEME_LIGHT;
     viols += vui_step_frame(s, name);
 
+    viols += vui_run_md_sub(s, "md_table_and_centered_image", 1280, 720, 1.0f,
+                            vui_scen_md_table_and_centered_image);
+    viols += vui_run_md_sub(s, "file_links_hover_and_ctrl_click", 1280, 720, 1.0f,
+                            vui_scen_file_links_hover_and_ctrl_click);
     return viols;
 }

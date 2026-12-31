@@ -61,6 +61,45 @@ static void test_tbl_step_input(NoteApp *app, u32 *px, i32 w, i32 h,
     os_mem_free(inp);
 }
 
+static void test_tbl_step_mouse(NoteApp *app, u32 *px, i32 w, i32 h,
+                                i32 mx, i32 my, u32 mods, b32 click_left, f64 now_sec) {
+    SwCanvas cv;
+    canvas_init(&cv, px, w, h);
+    OS_Input *inp = (OS_Input *)os_mem_calloc(1, sizeof(OS_Input));
+    CHECK(inp != 0);
+    if (!inp) return;
+    inp->win_w = w;
+    inp->win_h = h;
+    inp->visible = 1;
+    inp->focused = 1;
+    inp->mouse_in_window = 1;
+    inp->mouse_x = mx;
+    inp->mouse_y = my;
+    inp->exposed = 1;
+    inp->refresh_hz = OS_HZ_DEFAULT;
+    inp->mods = mods;
+    if (click_left) {
+        inp->btn_pressed[OS_MBTN_LEFT] = 1;
+        inp->btn_down[OS_MBTN_LEFT] = 1;
+    }
+    app->fast_paint.valid = 0;
+    (void)note_app_update_and_render(app, inp, &cv, now_sec);
+    os_mem_free(inp);
+}
+
+static void test_tbl_editor_geom(const NoteApp *app, i32 *out_base_x, i32 *out_row0_y, i32 *out_card_w) {
+    const i32 sb_w = 16;
+    const i32 gutter_w = app->show_line_numbers ? 52 : 0;
+    const i32 pad_x = 8;
+    const i32 pad_y = 6;
+    i32 er_w = i32_max(1, app->anchors.editor_rect.w - sb_w);
+    i32 text_x = app->anchors.editor_rect.x + gutter_w;
+    i32 text_w = i32_max(1, er_w - gutter_w);
+    if (out_base_x) *out_base_x = text_x + pad_x;
+    if (out_row0_y) *out_row0_y = app->anchors.editor_rect.y + pad_y;
+    if (out_card_w) *out_card_w = i32_max(1, text_w - pad_x * 2);
+}
+
 /* ---- 1. Odin (SYN_LANG_ODIN) ---- */
 
 static void test_lang_odin(void) {
@@ -551,6 +590,269 @@ static void test_table_app_commands_and_keyboard(void) {
     os_mem_free(app2);
 }
 
+static void test_md_inline_image_hover_and_open(void) {
+    mock_vfs_reset();
+    g_mock_opened_path[0] = 0;
+
+    static const u8 kTinyPng[8] = { 0x89u, 'P', 'N', 'G', 0x0Du, 0x0Au, 0x1Au, 0x0Au };
+    Str md_doc = STR("# Notes\n![My Shot](shot.png)\n");
+    CHECK(mock_vfs_put("/work/shot.png", kTinyPng, (isize)sizeof(kTinyPng)));
+    CHECK(mock_vfs_put("/work/notes.md", md_doc.data, md_doc.len));
+
+    const i32 fb_w = 800;
+    const i32 fb_h = 600;
+    NoteApp *app = (NoteApp *)os_mem_calloc(1, sizeof(NoteApp));
+    u32 *fb_px = (u32 *)os_mem_calloc((usize)fb_w * (usize)fb_h, sizeof(u32));
+    CHECK(app != 0 && fb_px != 0);
+    note_app_init(app);
+    app->wide_margin = NOTE_MARGIN_OFF;
+    CHECK(note_app_open_path_ex(app, "/work/notes.md", 0, 1) >= 0);
+
+    NoteTab *t = note_app_active_tab(app);
+    CHECK(t != 0 && t->lang == SYN_LANG_MARKDOWN);
+    t->md_wysiwyg = 1;
+    doc_move_cursor(&t->doc, 0, 0);
+
+    /* Prime layout so anchors and image cache are populated */
+    test_tbl_step_input(app, fb_px, fb_w, fb_h, OS_KEY_NONE, 0, STR_EMPTY, 200.0);
+    i32 base_x = 0;
+    i32 row0_y = 0;
+    i32 card_w = 0;
+    test_tbl_editor_geom(app, &base_x, &row0_y, &card_w);
+
+    /* Line 0 (# Notes, active) = 22px; Line 1 (64x48 image + caption card) centered in card_w */
+    i32 img_cx = base_x + card_w / 2;
+    i32 img_cy = row0_y + 22 + 30;
+
+    /* Hover outside centered card stays inactive (verifies compact centered sizing) */
+    test_tbl_step_mouse(app, fb_px, fb_w, fb_h, base_x + 2, img_cy, 0, 0, 200.1);
+    CHECK(app->hover_tooltip.active == 0);
+
+    /* Hover centered image card -> tooltip includes filename, dimensions, and Ctrl+Click hint */
+    test_tbl_step_mouse(app, fb_px, fb_w, fb_h, img_cx, img_cy, 0, 0, 200.2);
+    CHECK(app->hover_tooltip.active == 1);
+    Str tip = str_from_cstr(app->hover_tooltip.text);
+    CHECK(str_find(tip, STR("shot.png")) >= 0);
+    CHECK(str_find(tip, STR("64x48")) >= 0);
+    CHECK(str_find(tip, STR("Ctrl+Click")) >= 0);
+
+    /* Ctrl+Click centered image card -> opens resolved image path externally via os_open_path */
+    test_tbl_step_mouse(app, fb_px, fb_w, fb_h, img_cx, img_cy, OS_MOD_CTRL, 1, 200.3);
+    CHECK(cstr_eq(g_mock_opened_path, "/work/shot.png"));
+
+    note_app_shutdown(app);
+    os_mem_free(fb_px);
+    os_mem_free(app);
+}
+
+static void test_file_links_hover_and_open(void) {
+    mock_vfs_reset();
+    g_mock_opened_path[0] = 0;
+    g_mock_opened_url[0] = 0;
+    g_mock_opened_folder[0] = 0;
+
+    Str target_c = STR(
+        "/* line 1 */\n"
+        "int a = 1;\n"
+        "int b = 2;\n"
+        "int c = 3;\n"
+        "int d = 4;\n"
+        "int e = 5;\n"
+        "int f = 6;\n"
+        "int g = 7;\n"
+        "int h = 8;\n"
+        "int main(void) { return a; }\n"
+    );
+    static const u8 kPdfBytes[] = { '%', 'P', 'D', 'F', '-', '1', '.', '4', '\n', 0x00u, 0x01u, 0x02u };
+    Str sub_txt = STR("inside folder\n");
+    Str doc_md = STR(
+        "# Links\n"
+        "/work/target.c:4\n"
+        "[Read PDF](report.pdf)\n"
+        "[Site](https://example.com/docs)\n"
+        "/work/sub\n"
+    );
+
+    CHECK(mock_vfs_put("/work/target.c", target_c.data, target_c.len));
+    CHECK(mock_vfs_put("/work/report.pdf", kPdfBytes, (isize)sizeof(kPdfBytes)));
+    CHECK(mock_vfs_put("/work/sub/item.txt", sub_txt.data, sub_txt.len));
+    CHECK(mock_vfs_put("/work/doc.md", doc_md.data, doc_md.len));
+
+    const i32 fb_w = 800;
+    const i32 fb_h = 600;
+    NoteApp *app = (NoteApp *)os_mem_calloc(1, sizeof(NoteApp));
+    u32 *fb_px = (u32 *)os_mem_calloc((usize)fb_w * (usize)fb_h, sizeof(u32));
+    CHECK(app != 0 && fb_px != 0);
+    note_app_init(app);
+    app->wide_margin = NOTE_MARGIN_OFF;
+
+    i32 doc_tab_idx = note_app_open_path_ex(app, "/work/doc.md", 0, 1);
+    CHECK(doc_tab_idx >= 0);
+    NoteTab *doc_tab = &app->tabs[doc_tab_idx];
+    doc_tab->md_wysiwyg = 0;
+
+    /* Prime frame in Raw Text mode */
+    test_tbl_step_input(app, fb_px, fb_w, fb_h, OS_KEY_NONE, 0, STR_EMPTY, 210.0);
+    i32 base_x = 0;
+    i32 row0_y = 0;
+    test_tbl_editor_geom(app, &base_x, &row0_y, 0);
+
+    const i32 lh = 22;
+    i32 y_line1 = row0_y + lh + 11;
+    i32 y_line2 = row0_y + lh * 2 + 11;
+    i32 y_line3 = row0_y + lh * 3 + 11;
+    i32 y_line4 = row0_y + lh * 4 + 11;
+
+    /* Raw Text mode: hover /work/target.c:4 -> tooltip shows filename, language & Ctrl+Click */
+    test_tbl_step_mouse(app, fb_px, fb_w, fb_h, base_x + 40, y_line1, 0, 0, 210.1);
+    CHECK(app->hover_tooltip.active == 1);
+    Str tip_c = str_from_cstr(app->hover_tooltip.text);
+    CHECK(str_find(tip_c, STR("target.c")) >= 0);
+    CHECK(str_find(tip_c, STR("C")) >= 0);
+    CHECK(str_find(tip_c, STR("Ctrl+Click")) >= 0);
+
+    /* Raw Text mode: Ctrl+Click /work/target.c:4 -> opens tab & jumps to line 4 (0-based 3) */
+    test_tbl_step_mouse(app, fb_px, fb_w, fb_h, base_x + 40, y_line1, OS_MOD_CTRL, 1, 210.2);
+    CHECK(app->tab_count == 2);
+    NoteTab *cur_tab = note_app_active_tab(app);
+    CHECK(cur_tab != 0 && cstr_eq(cur_tab->path, "/work/target.c"));
+    CHECK(doc_line_from_offset(&cur_tab->doc, cur_tab->doc.cursor) == 3);
+
+    /* Switch back to /work/doc.md in WYSIWYG mode */
+    app->active_tab = doc_tab_idx;
+    doc_tab = note_app_active_tab(app);
+    CHECK(doc_tab != 0 && cstr_eq(doc_tab->path, "/work/doc.md"));
+    doc_tab->md_wysiwyg = 1;
+    doc_move_cursor(&doc_tab->doc, 0, 0);
+    test_tbl_step_input(app, fb_px, fb_w, fb_h, OS_KEY_NONE, 0, STR_EMPTY, 210.3);
+
+    /* WYSIWYG: hover [Read PDF](report.pdf) -> tooltip mentions report.pdf & externally */
+    test_tbl_step_mouse(app, fb_px, fb_w, fb_h, base_x + 20, y_line2, 0, 0, 210.4);
+    CHECK(app->hover_tooltip.active == 1);
+    Str tip_pdf = str_from_cstr(app->hover_tooltip.text);
+    CHECK(str_find(tip_pdf, STR("report.pdf")) >= 0);
+    CHECK(str_find(tip_pdf, STR("externally")) >= 0);
+
+    /* WYSIWYG: Ctrl+Click [Read PDF](report.pdf) -> OS default app fallback, no new tab */
+    test_tbl_step_mouse(app, fb_px, fb_w, fb_h, base_x + 20, y_line2, OS_MOD_CTRL, 1, 210.5);
+    CHECK(cstr_eq(g_mock_opened_path, "/work/report.pdf"));
+    CHECK(app->tab_count == 2);
+
+    /* WYSIWYG: Ctrl+Click [Site](https://example.com/docs) -> os_open_url */
+    test_tbl_step_mouse(app, fb_px, fb_w, fb_h, base_x + 12, y_line3, OS_MOD_CTRL, 1, 210.6);
+    CHECK(cstr_eq(g_mock_opened_url, "https://example.com/docs"));
+
+    /* Raw Text mode: Ctrl+Click /work/sub -> os_open_folder */
+    doc_tab->md_wysiwyg = 0;
+    test_tbl_step_mouse(app, fb_px, fb_w, fb_h, base_x + 24, y_line4, OS_MOD_CTRL, 1, 210.7);
+    CHECK(cstr_eq(g_mock_opened_folder, "/work/sub"));
+
+    note_app_shutdown(app);
+    os_mem_free(fb_px);
+    os_mem_free(app);
+}
+
+static void test_md_inline_gfm_pipe_table(void) {
+    mock_vfs_reset();
+
+    Str tbl_orig = STR(
+        "# Report\n"
+        "\n"
+        "| Item | Qty | Note |\n"
+        "| :--- | ---: | :---: |\n"
+        "| Beta | 25 | ok |\n"
+        "| Alpha | 9 | first |\n"
+    );
+    CHECK(mock_vfs_put("/work/tbl.md", tbl_orig.data, tbl_orig.len));
+
+    const i32 fb_w = 800;
+    const i32 fb_h = 600;
+    NoteApp *app = (NoteApp *)os_mem_calloc(1, sizeof(NoteApp));
+    u32 *fb_px = (u32 *)os_mem_calloc((usize)fb_w * (usize)fb_h, sizeof(u32));
+    CHECK(app != 0 && fb_px != 0);
+    note_app_init(app);
+    app->wide_margin = NOTE_MARGIN_OFF;
+    CHECK(note_app_open_path_ex(app, "/work/tbl.md", 0, 1) >= 0);
+
+    NoteTab *t = note_app_active_tab(app);
+    CHECK(t != 0 && t->lang == SYN_LANG_MARKDOWN);
+    t->md_wysiwyg = 1;
+    doc_move_cursor(&t->doc, 0, 0);
+
+    /* Prime layout: line 0 (active, 22), line 1 (22), hdr (30), sep (2), row0 (28), row1 (28) */
+    test_tbl_step_input(app, fb_px, fb_w, fb_h, OS_KEY_NONE, 0, STR_EMPTY, 220.0);
+    i32 base_x = 0;
+    i32 row0_y = 0;
+    test_tbl_editor_geom(app, &base_x, &row0_y, 0);
+
+    /* Column widths at 8px/char + 16 pad + 14 sort: col0=62, col1=54, col2=62 */
+    i32 col1_cx = base_x + 62 + 27;
+    i32 col2_cx = base_x + 62 + 54 + 31;
+    i32 hdr_cy = row0_y + 22 + 22 + 15;
+    i32 data0_cy = row0_y + 22 + 22 + 30 + 2 + 14;
+
+    /* Click header cell Qty -> numeric ascending sort places Alpha | 9 above Beta | 25 */
+    test_tbl_step_mouse(app, fb_px, fb_w, fb_h, col1_cx, hdr_cy, 0, 1, 220.1);
+    CHECK(doc_equals(&t->doc,
+                     "# Report\n"
+                     "\n"
+                     "| Item | Qty | Note |\n"
+                     "| :--- | ---: | :---: |\n"
+                     "| Alpha | 9 | first |\n"
+                     "| Beta | 25 | ok |\n"));
+
+    /* Single undo restores original table row order */
+    CHECK(note_doc_undo(&t->doc));
+    CHECK(doc_equals(&t->doc,
+                     "# Report\n"
+                     "\n"
+                     "| Item | Qty | Note |\n"
+                     "| :--- | ---: | :---: |\n"
+                     "| Beta | 25 | ok |\n"
+                     "| Alpha | 9 | first |\n"));
+
+    /* Click data cell (Beta, Note) -> activates inline table cell editor state */
+    test_tbl_step_mouse(app, fb_px, fb_w, fb_h, col2_cx, data0_cy, 0, 1, 220.2);
+    CHECK(t->md_tbl_edit != 0);
+
+    /* F2 starts editing "ok", typing "!" appends, Return commits "| Beta | 25 | ok! |" & moves down */
+    test_tbl_step_input(app, fb_px, fb_w, fb_h, OS_KEY_F2, 0, STR_EMPTY, 220.3);
+    test_tbl_step_input(app, fb_px, fb_w, fb_h, OS_KEY_NONE, 0, STR("!"), 220.4);
+    test_tbl_step_input(app, fb_px, fb_w, fb_h, OS_KEY_RETURN, 0, STR_EMPTY, 220.5);
+    CHECK(doc_equals(&t->doc,
+                     "# Report\n"
+                     "\n"
+                     "| Item | Qty | Note |\n"
+                     "| :--- | ---: | :---: |\n"
+                     "| Beta | 25 | ok! |\n"
+                     "| Alpha | 9 | first |\n"));
+
+    /* Cursor is now on last cell of last row (Alpha, Note): Tab appends a new empty GFM row */
+    test_tbl_step_input(app, fb_px, fb_w, fb_h, OS_KEY_TAB, 0, STR_EMPTY, 220.6);
+    CHECK(doc_equals(&t->doc,
+                     "# Report\n"
+                     "\n"
+                     "| Item | Qty | Note |\n"
+                     "| :--- | ---: | :---: |\n"
+                     "| Beta | 25 | ok! |\n"
+                     "| Alpha | 9 | first |\n"
+                     "|  |  |  |\n"));
+
+    /* Single undo removes the auto-appended GFM row */
+    CHECK(note_doc_undo(&t->doc));
+    CHECK(doc_equals(&t->doc,
+                     "# Report\n"
+                     "\n"
+                     "| Item | Qty | Note |\n"
+                     "| :--- | ---: | :---: |\n"
+                     "| Beta | 25 | ok! |\n"
+                     "| Alpha | 9 | first |\n"));
+
+    note_app_shutdown(app);
+    os_mem_free(fb_px);
+    os_mem_free(app);
+}
+
 static void run_table_and_lang_tests(void) {
     test_lang_odin();
     test_lang_toml();
@@ -558,6 +860,9 @@ static void run_table_and_lang_tests(void) {
     test_table_engine_parse_format_layout();
     test_table_engine_mutations_sort_clip();
     test_table_app_commands_and_keyboard();
+    test_md_inline_image_hover_and_open();
+    test_file_links_hover_and_open();
+    test_md_inline_gfm_pipe_table();
     CHECK(g_mock_open_maps == 0);
     mock_vfs_reset();
 }

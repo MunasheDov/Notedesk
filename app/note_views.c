@@ -827,6 +827,9 @@ b32 note_app_update_and_render(NoteApp *app, const OS_Input *inp, SwCanvas *canv
         } else if (app->focus == FOCUS_EDITOR) {
             if (tab && syn_lang_is_table(tab->lang) && tab->md_wysiwyg && !tab->doc.is_binary) {
                 note_table_handle_keys(app, tab, inp, now_sec, &pre_redraw);
+            } else if (tab && tab->lang == SYN_LANG_MARKDOWN && tab->md_wysiwyg && !tab->doc.is_binary &&
+                       md_tbl_is_active(tab)) {
+                md_tbl_handle_keys(app, tab, inp, now_sec, &pre_redraw);
             } else {
                 note_handle_editor_keys(app, tab, inp, now_sec, &pre_redraw);
             }

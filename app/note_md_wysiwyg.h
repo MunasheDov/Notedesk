@@ -8,12 +8,14 @@
  */
 
 #include "app/note_md_img.h"
+#include "app/note_links.h"
 
 typedef u8 MdRowKind;
 enum {
     MD_ROW_RAW = 0, MD_ROW_PARAGRAPH = 1, MD_ROW_HEADING = 2, MD_ROW_HR = 3, MD_ROW_QUOTE = 4,
     MD_ROW_LIST = 5, MD_ROW_TASK_UNCHECKED = 6, MD_ROW_TASK_CHECKED = 7,
     MD_ROW_FENCE_OPEN = 8, MD_ROW_FENCE_BODY = 9, MD_ROW_FENCE_CLOSE = 10, MD_ROW_IMAGE = 11,
+    MD_ROW_TABLE_HDR = 12, MD_ROW_TABLE_SEP = 13, MD_ROW_TABLE_ROW = 14,
 };
 
 enum {
@@ -54,6 +56,7 @@ typedef struct {
 typedef struct {
     b32   hit;
     Str   url;
+    Rect  rect;
     b32   want_offset;
     b32   found_offset;
     i32   target_x_26_6;
@@ -83,6 +86,7 @@ static inline i32 md_fence_card_x(Rect text_r, i32 text_pad_x, i32 *out_w) {
     if (out_w) *out_w = i32_max(1, text_r.w - text_pad_x * 2);
     return text_r.x + text_pad_x;
 }
+#include "app/note_md_table.h"
 static inline i32 md_quote_lead_px(u8 level, f32 dpi) {
     i32 bw = ui_sc(dpi, (f32)MD_QUOTE_BAR_W, MD_PAD_XS);
     i32 bg = ui_sc(dpi, (f32)MD_PAD_SM, MD_PAD_XS);
@@ -304,6 +308,7 @@ static MdLineInfo md_classify_line(NoteApp *app, const NoteTab *tab, i64 line_id
         }
         return info;
     }
+    if (md_tbl_classify_line(tab, line_idx, line, is_active, lh, dpi, &info)) return info;
     if (is_active) return info;
     Str img_alt = STR_EMPTY, img_path = STR_EMPTY;
     if (md_parse_image_line(line, &img_alt, &img_path)) {
@@ -371,7 +376,9 @@ static MdLineInfo md_classify_line(NoteApp *app, const NoteTab *tab, i64 line_id
 }
 static i32 md_wrap_line_segs(Str line, const MdLineInfo *info, b32 word_wrap, i32 fpx, f32 dpi,
                              i32 eff_tab_w, i32 wrap_w, NoteWrapSeg *segs, i32 max_segs) {
-    b32 fixed = (info->kind == MD_ROW_FENCE_OPEN || info->kind == MD_ROW_FENCE_CLOSE || info->kind == MD_ROW_HR || info->kind == MD_ROW_IMAGE);
+    b32 fixed = (info->kind == MD_ROW_FENCE_OPEN || info->kind == MD_ROW_FENCE_CLOSE || info->kind == MD_ROW_HR ||
+                 info->kind == MD_ROW_IMAGE || info->kind == MD_ROW_TABLE_HDR || info->kind == MD_ROW_TABLE_SEP ||
+                 info->kind == MD_ROW_TABLE_ROW);
     if (!word_wrap || fixed) {
         segs[0].start = fixed ? 0 : info->marker_len;
         segs[0].end = (i32)line.len;
@@ -595,9 +602,11 @@ static i32 md_draw_inline_runs(SwCanvas *c, const ThemePalette *th, Str seg, i32
                 i32 lx0 = (pen_26_6 + OS_FONT_ADV_HALF) >> OS_FONT_ADV_SHIFT;
                 md_run_or_hit(c, base_style, px, &pen_26_6, &prev_cp, text_y, seg, pos + 1, pos + 1 + label.len, th ? th->accent_bg : base_col, base_deco | DECO_UNDERLINE, has_bg, bg_px, tab_w, base_26_6, out_link);
                 i32 lx1 = (pen_26_6 + OS_FONT_ADV_HALF) >> OS_FONT_ADV_SHIFT;
-                if (inp && out_link && !out_link->hit && lx1 > lx0 && ui_region_contains(rect_make(lx0, row_y, lx1 - lx0, row_h), inp->mouse_x, inp->mouse_y)) {
+                Rect lr = rect_make(lx0, row_y, lx1 - lx0, row_h);
+                if (inp && out_link && !out_link->hit && lx1 > lx0 && ui_region_contains(lr, inp->mouse_x, inp->mouse_y)) {
                     out_link->hit = 1;
                     out_link->url = url;
+                    out_link->rect = lr;
                 }
                 pos = next_p;
                 continue;
@@ -649,19 +658,6 @@ static b32 md_toggle_task_checkbox(NoteTab *tab, i64 check_off, b32 is_checked, 
     if (ok && tab->is_scratch && tab->scratch_dirty_since == 0.0) tab->scratch_dirty_since = now_sec;
     return ok;
 }
-static void md_open_link_url(NoteApp *app, Str url) {
-    if (url.len <= 0 || url.len >= MD_URL_BUF_CAP) {
-        note_app_set_status(app, "Blocked invalid link URL");
-        return;
-    }
-    ArenaTemp scratch = scratch_begin(0, 0);
-    char *buf = arena_push_raw(scratch.arena, char, MD_URL_BUF_CAP);
-    mem_copy(buf, url.data, (usize)url.len);
-    buf[url.len] = 0;
-    if (str_url_is_http(buf)) os_open_url(buf);
-    else note_app_set_status(app, "Only http:// and https:// links can be opened");
-    scratch_end(scratch);
-}
 static void md_row_inline_layout(const VisRowInfo *vr, Str lstr, Rect text_r, i32 base_x, i32 text_pad_x,
                                  i32 hscroll, i32 fpx, f32 dpi, i32 *out_x, OS_FontStyle *out_st, i32 *out_px) {
     *out_x = base_x;
@@ -682,7 +678,8 @@ static i64 md_hit_doc_offset(const VisRowInfo *vr, Str lstr, i32 mouse_x, const 
         return vr->line_doc_start + (i64)b;
     }
     if (vr->md_kind == MD_ROW_RAW || vr->md_kind == MD_ROW_HR || vr->md_kind == MD_ROW_IMAGE ||
-        vr->md_kind == MD_ROW_FENCE_OPEN || vr->md_kind == MD_ROW_FENCE_CLOSE) {
+        vr->md_kind == MD_ROW_FENCE_OPEN || vr->md_kind == MD_ROW_FENCE_CLOSE ||
+        vr->md_kind == MD_ROW_TABLE_HDR || vr->md_kind == MD_ROW_TABLE_SEP || vr->md_kind == MD_ROW_TABLE_ROW) {
         isize b = note_byte_from_x_px(lstr, vr->seg_start, vr->seg_end,
                                       mouse_x - hc->base_x, OS_FONT_MONO, hc->fpx, hc->eff_tab_w);
         return vr->line_doc_start + (i64)b;
@@ -710,40 +707,14 @@ static b32 md_handle_interactions(NoteUi *ui, NoteTab *tab, VisRowInfo *rows, co
     for (i32 ri = 0; ri < row_count; ++ri) {
         VisRowInfo *vr = &rows[ri];
         if (inp->mouse_y < vr->y || inp->mouse_y >= vr->y + vr->row_h) continue;
+        if (vr->md_kind == MD_ROW_TABLE_HDR || vr->md_kind == MD_ROW_TABLE_SEP || vr->md_kind == MD_ROW_TABLE_ROW) {
+            i32 cw = 0, cx = md_fence_card_x(text_r, text_pad_x, &cw);
+            return md_tbl_handle_mouse(ui, tab, vr, row_lines[ri], cx, cw, fpx, dpi, clicked);
+        }
+        if (clicked && md_tbl_is_active(tab)) md_tbl_commit_and_exit(app, tab, ui->now_sec);
         if (vr->md_kind == MD_ROW_IMAGE) {
-            Str img_alt = STR_EMPTY, img_raw = STR_EMPTY;
-            if (!md_parse_image_line(row_lines[ri], &img_alt, &img_raw)) return 0;
-            ArenaTemp scratch = scratch_begin(0, 0);
-            char *rpath = arena_push_raw(scratch.arena, char, PATH_CAP);
-            b32 ok_path = md_resolve_local_image_path(app, tab, img_raw, rpath, PATH_CAP) && os_fs_mtime_sec(rpath) != 0;
-            i32 cw = 0, cx = md_fence_card_x(text_r, text_pad_x, &cw), edge = ui_sc(dpi, (f32)MD_PAD_MD, MD_PAD_SM);
-            Rect img_hit = rect_make(cx + edge, vr->y + MD_PAD_XS, i32_max(1, cw - edge * 2), i32_max(1, vr->row_h - MD_PAD_SM));
-            i32 dbl_d = ui_sc(dpi, (f32)NE_DBLCLK_DIST, NE_DBLCLK_DIST);
-            b32 dbl = (tab->click_count > 0 && i32_abs(inp->mouse_x - tab->last_click_x) <= dbl_d &&
-                       i32_abs(inp->mouse_y - tab->last_click_y) <= dbl_d &&
-                       (ui->now_sec - tab->last_click_t) >= 0.0 && (ui->now_sec - tab->last_click_t) <= NE_DBLCLK_SEC);
-            b32 taken = 0;
-            if (ok_path && !dbl && ui_region_contains(img_hit, inp->mouse_x, inp->mouse_y)) {
-                if (ui->f.cursor) *ui->f.cursor = OS_CURSOR_HAND;
-                if (clicked) {
-                    note_app_close_popover(app, 1);
-                    app->focus = FOCUS_EDITOR;
-                    tab->selecting_text = 0;
-                    tab->selecting_dragged = 0;
-                    tab->drag_text_state = DRAG_TEXT_IDLE;
-                    tab->drag_img_pending = 1;
-                    tab->drag_img_start_x = inp->mouse_x;
-                    tab->drag_img_start_y = inp->mouse_y;
-                    cstr_copy_cstr(tab->drag_img_path, PATH_CAP, rpath);
-                    tab->last_click_t = ui->now_sec;
-                    tab->last_click_x = inp->mouse_x;
-                    tab->last_click_y = inp->mouse_y;
-                    tab->click_count = 1;
-                    taken = 1;
-                }
-            }
-            scratch_end(scratch);
-            return taken;
+            i32 cw = 0, cx = md_fence_card_x(text_r, text_pad_x, &cw);
+            return md_image_handle_hover_and_click(ui, tab, vr, row_lines[ri], cx, cw, fpx, dpi, clicked);
         }
         if (vr->md_kind == MD_ROW_FENCE_OPEN) {
             if (ui_region_contains(md_fence_copy_rect(text_r, text_pad_x, vr->y, vr->row_h, fpx, dpi), inp->mouse_x, inp->mouse_y)) {
@@ -789,7 +760,7 @@ static b32 md_handle_interactions(NoteUi *ui, NoteTab *tab, VisRowInfo *rows, co
                 }
             }
         }
-        if ((inp->mods & OS_MOD_CTRL) != 0u && vr->md_kind != MD_ROW_RAW && vr->md_kind != MD_ROW_HR &&
+        if (vr->md_kind != MD_ROW_RAW && vr->md_kind != MD_ROW_HR &&
             vr->md_kind != MD_ROW_FENCE_BODY && vr->md_kind != MD_ROW_FENCE_CLOSE && vr->md_kind != MD_ROW_IMAGE) {
             i32 tx = 0, use_px = fpx;
             OS_FontStyle st = OS_FONT_REGULAR;
@@ -799,16 +770,23 @@ static b32 md_handle_interactions(NoteUi *ui, NoteTab *tab, VisRowInfo *rows, co
             (void)md_draw_inline_runs(0, ui->th, str_slice(row_lines[ri], vr->seg_start, vr->seg_end),
                                       tx, cy, cy, ch, st, use_px, dpi, eff_tab_w, ui->th->text, DECO_NONE, 0, 0u, inp, &lh_hit);
             if (lh_hit.hit) {
-                if (ui->f.cursor) *ui->f.cursor = OS_CURSOR_HAND;
-                if (clicked) {
-                    md_open_link_url(app, lh_hit.url);
-                    *ui->f.needs_redraw = 1;
-                    return 1;
+                char *tbuf = arena_push_raw(&app->frame, char, NOTE_TIP_CAP);
+                if (note_links_format_tooltip(app, tab, lh_hit.url, tbuf, NOTE_TIP_CAP)) {
+                    note_links_set_hover_tip(ui, lh_hit.rect, str_from_cstr(tbuf), 1);
+                }
+                if ((inp->mods & OS_MOD_CTRL) != 0u) {
+                    if (ui->f.cursor) *ui->f.cursor = OS_CURSOR_HAND;
+                    if (clicked) {
+                        (void)note_links_open_target(app, tab, lh_hit.url);
+                        *ui->f.needs_redraw = 1;
+                        return 1;
+                    }
                 }
             }
         }
         break;
     }
+    if (clicked && md_tbl_is_active(tab)) md_tbl_commit_and_exit(app, tab, ui->now_sec);
     return 0;
 }
 
@@ -935,6 +913,9 @@ static i32 md_draw_row(NoteUi *ui, const NoteTab *tab, const VisRowInfo *vr, Str
     if (vr->md_kind == MD_ROW_IMAGE) {
         md_draw_image_row(ui, tab, vr, lstr, text_r, card_x, card_w, fpx, dpi, md_blend_color(th->bg, th->bar_bg, MD_BLEND_CARD_PCT));
         return card_x + card_w;
+    }
+    if (vr->md_kind == MD_ROW_TABLE_HDR || vr->md_kind == MD_ROW_TABLE_SEP || vr->md_kind == MD_ROW_TABLE_ROW) {
+        return md_tbl_draw_row(ui, tab, vr, lstr, text_r, card_x, card_w, fpx, dpi, hot);
     }
     if (vr->md_kind == MD_ROW_HR) {
         i32 thk = i32_max(1, (i32)(dpi + NE_STROKE_BIAS));

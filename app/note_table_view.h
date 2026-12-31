@@ -52,6 +52,7 @@ typedef struct {
 } NoteTblGeom;
 
 void note_tab_free_table_state(NoteTab *tab) {
+    note_tab_free_md_tbl_edit(tab);
     if (!tab || !tab->table) return;
     os_mem_free(tab->table);
     tab->table = 0;
