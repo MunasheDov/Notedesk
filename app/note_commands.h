@@ -81,6 +81,7 @@ enum {
     CMD_TOGGLE_WHITESPACE,
     CMD_TOGGLE_SYNTAX,
     CMD_TOGGLE_AUTO_INDENT,
+    CMD_TOGGLE_SMART_WRAP,
     CMD_TOGGLE_SMOOTH_SCROLL,
     CMD_FONT_SIZE_INC,
     CMD_FONT_SIZE_DEC,
@@ -281,6 +282,8 @@ static const NoteCmdDef kNoteCommands[] = {
     { CMD_TOGGLE_SYNTAX, "View", "Toggle Syntax Highlighting", "",
       OS_KEY_NONE, 0, CMD_F_PALETTE },
     { CMD_TOGGLE_AUTO_INDENT, "View", "Toggle Auto-Indent", "",
+      OS_KEY_NONE, 0, CMD_F_PALETTE },
+    { CMD_TOGGLE_SMART_WRAP, "View", "Toggle Selection Wrapping", "",
       OS_KEY_NONE, 0, CMD_F_PALETTE },
     { CMD_TOGGLE_SMOOTH_SCROLL, "View", "Toggle Smooth Scrolling", "",
       OS_KEY_NONE, 0, CMD_F_PALETTE },
@@ -771,6 +774,10 @@ b32 note_cmd_exec(NoteApp *app, NoteCmdId id, f64 now_sec) {
             app->auto_indent = !app->auto_indent;
             note_app_mark_config_dirty(app, 0, now_sec);
             return 1;
+        case CMD_TOGGLE_SMART_WRAP:
+            app->smart_wrap_selection = !app->smart_wrap_selection;
+            note_app_mark_config_dirty(app, 0, now_sec);
+            return 1;
         case CMD_TOGGLE_SMOOTH_SCROLL:
             app->scroll_smooth = !app->scroll_smooth;
             note_app_mark_config_dirty(app, 0, now_sec);
@@ -873,6 +880,8 @@ Str note_cmd_badge(const NoteApp *app, NoteCmdId id) {
             return app->syntax_highlight ? STR("ON") : STR("OFF");
         case CMD_TOGGLE_AUTO_INDENT:
             return app->auto_indent ? STR("ON") : STR("OFF");
+        case CMD_TOGGLE_SMART_WRAP:
+            return app->smart_wrap_selection ? STR("ON") : STR("OFF");
         case CMD_TOGGLE_SMOOTH_SCROLL:
             return app->scroll_smooth ? STR("ON") : STR("OFF");
         case CMD_TOGGLE_DISTRACTION_FREE:

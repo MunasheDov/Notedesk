@@ -229,7 +229,7 @@ static void note_handle_editor_keys(NoteApp *app, NoteTab *tab, const OS_Input *
 
     if (inp->text_len > 0) {
         Str typed = str_make(inp->text_utf8, inp->text_len);
-        if (md_handle_wrap_selection(tab, typed, now_sec)) {
+        if (note_handle_wrap_selection(app, tab, typed, now_sec)) {
             edited = 1;
         } else if (doc_insert_text_code(&tab->doc, typed,
                                         code_mode && app->auto_indent, eff_tw, now_sec)) {

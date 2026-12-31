@@ -430,6 +430,8 @@ static void note_ini_apply_setting(NoteApp *app, Str key, Str val, b32 load_win,
         app->syntax_highlight = (iv != 0);
     } else if (str_eq_nocase(key, STR("auto_indent")) && str_parse_i64(val, &iv)) {
         app->auto_indent = (iv != 0);
+    } else if (str_eq_nocase(key, STR("smart_wrap_selection")) && str_parse_i64(val, &iv)) {
+        app->smart_wrap_selection = (iv != 0);
     } else if (str_eq_nocase(key, STR("use_spaces")) && str_parse_i64(val, &iv)) {
         app->use_spaces = (iv != 0);
     } else if (str_eq_nocase(key, STR("tab_width")) && str_parse_i64(val, &iv)) {
@@ -616,14 +618,11 @@ b32 note_app_save_config(NoteApp *app) {
     OS_FontRenderMode rm = (app->font_render_mode < OS_FONT_RENDER_COUNT) ? app->font_render_mode : OS_FONT_RENDER_AUTO;
     sb_fmt(&sb, "font_render = %s\n", kNoteFontRenderKeys[rm]);
     sb_fmt(&sb, "zoom = %.3f\n", (f64)app->zoom);
-    sb_fmt(&sb, "show_line_numbers = %d\n", app->show_line_numbers ? 1 : 0);
-    sb_fmt(&sb, "word_wrap = %d\n", app->word_wrap ? 1 : 0);
-    sb_fmt(&sb, "show_whitespace = %d\n", app->show_whitespace ? 1 : 0);
-    sb_fmt(&sb, "syntax_highlight = %d\n", app->syntax_highlight ? 1 : 0);
-    sb_fmt(&sb, "auto_indent = %d\n", app->auto_indent ? 1 : 0);
-    sb_fmt(&sb, "use_spaces = %d\n", app->use_spaces ? 1 : 0);
-    sb_fmt(&sb, "tab_width = %d\n", app->tab_width);
-    sb_fmt(&sb, "scroll_smooth = %d\n", app->scroll_smooth ? 1 : 0);
+    sb_fmt(&sb, "show_line_numbers = %d\nword_wrap = %d\nshow_whitespace = %d\nsyntax_highlight = %d\n"
+                "auto_indent = %d\nsmart_wrap_selection = %d\nuse_spaces = %d\ntab_width = %d\nscroll_smooth = %d\n",
+           app->show_line_numbers ? 1 : 0, app->word_wrap ? 1 : 0, app->show_whitespace ? 1 : 0,
+           app->syntax_highlight ? 1 : 0, app->auto_indent ? 1 : 0, app->smart_wrap_selection ? 1 : 0,
+           app->use_spaces ? 1 : 0, app->tab_width, app->scroll_smooth ? 1 : 0);
     sb_fmt(&sb, "scroll_speed = %.3f\n", (f64)app->scroll_speed);
     sb_fmt(&sb, "restore_session = %d\n", app->restore_session ? 1 : 0);
     sb_fmt(&sb, "agent_ipc = %d\n", app->agent_ipc_enabled ? 1 : 0);
@@ -909,6 +908,7 @@ void note_app_init(NoteApp *app) {
     app->show_whitespace = 0;
     app->syntax_highlight = 1;
     app->auto_indent = 1;
+    app->smart_wrap_selection = 1;
     app->use_spaces = 1;
     app->tab_width = NOTE_TAB_WIDTH_DEF;
     app->scroll_smooth = 1;

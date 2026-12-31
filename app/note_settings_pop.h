@@ -18,7 +18,7 @@ enum {
     SPOP_FONT_MIN_CL    = 110,
     SPOP_MENU_ROW_MIN   = 16,
     SPOP_APPEAR_ROWS    = 7,
-    SPOP_EDITOR_CHKS    = 9,
+    SPOP_EDITOR_CHKS    = 10,
     SPOP_TAB_OPTS       = 3,
     SPOP_RESET_BTN_MIN  = 48,
     SPOP_BTN_TEXT_PAD   = 10,
@@ -660,6 +660,7 @@ static void note_draw_settings_editor_section(NoteUi *ui, ChromeAnchors *ca,
     }
     (void)note_settings_chk(ui, base_puf, body, set_chk_s, set_chk_h, f13, STR("Syntax highlighting"), &app->syntax_highlight);
     (void)note_settings_chk(ui, base_puf, body, set_chk_s, set_chk_h, f13, STR("Auto-indent"), &app->auto_indent);
+    (void)note_settings_chk(ui, base_puf, body, set_chk_s, set_chk_h, f13, STR("Wrap selection with quotes/brackets"), &app->smart_wrap_selection);
     (void)note_settings_chk(ui, base_puf, body, set_chk_s, set_chk_h, f13, STR("Indent with spaces"), &app->use_spaces);
     (void)note_settings_chk(ui, base_puf, body, set_chk_s, set_chk_h, f13, STR("Smooth scrolling"), &app->scroll_smooth);
     Rect rs_r = rect_get_top(rect_cut_top(body, set_chk_s), set_chk_h);

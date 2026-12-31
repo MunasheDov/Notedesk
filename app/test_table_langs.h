@@ -853,6 +853,118 @@ static void test_md_inline_gfm_pipe_table(void) {
     os_mem_free(app);
 }
 
+static void test_smart_wrap_selection(void) {
+    mock_vfs_reset();
+    NoteApp *app = (NoteApp *)os_mem_calloc(1, sizeof(NoteApp));
+    CHECK(app != 0);
+    const i32 fb_w = 800;
+    const i32 fb_h = 480;
+    u32 *fb_px = (u32 *)os_mem_calloc((usize)(fb_w * fb_h), sizeof(u32));
+    CHECK(fb_px != 0);
+    note_app_init(app);
+    CHECK(app->smart_wrap_selection == 1);
+
+    NoteTab *t = note_app_active_tab(app);
+    CHECK(t != 0);
+    t->lang = SYN_LANG_C;
+    t->lang_manual = 1;
+    app->focus = FOCUS_EDITOR;
+
+    /* Universal wrappers + stacking + inner selection preserved + single-step Undo */
+    doc_set_text_mem(&t->doc, STR("hello"));
+    t->doc.sel_anchor = 0;
+    t->doc.cursor = 5;
+    t->doc.has_sel = 1;
+    test_tbl_step_input(app, fb_px, fb_w, fb_h, OS_KEY_NONE, 0, STR("\""), 230.0);
+    CHECK(doc_equals(&t->doc, "\"hello\""));
+    CHECK(t->doc.has_sel && t->doc.sel_anchor == 1 && t->doc.cursor == 6);
+    test_tbl_step_input(app, fb_px, fb_w, fb_h, OS_KEY_NONE, 0, STR("("), 230.1);
+    CHECK(doc_equals(&t->doc, "\"(hello)\""));
+    CHECK(note_doc_undo(&t->doc));
+    CHECK(doc_equals(&t->doc, "\"hello\""));
+
+    /* Brackets [] {} and backtick `` work in non-Markdown; closing ) replaces normally */
+    doc_set_text_mem(&t->doc, STR("val"));
+    t->doc.sel_anchor = 0;
+    t->doc.cursor = 3;
+    t->doc.has_sel = 1;
+    test_tbl_step_input(app, fb_px, fb_w, fb_h, OS_KEY_NONE, 0, STR("["), 230.2);
+    CHECK(doc_equals(&t->doc, "[val]"));
+    test_tbl_step_input(app, fb_px, fb_w, fb_h, OS_KEY_NONE, 0, STR("{"), 230.3);
+    CHECK(doc_equals(&t->doc, "[{val}]"));
+    test_tbl_step_input(app, fb_px, fb_w, fb_h, OS_KEY_NONE, 0, STR("`"), 230.4);
+    CHECK(doc_equals(&t->doc, "[{`val`}]"));
+    test_tbl_step_input(app, fb_px, fb_w, fb_h, OS_KEY_NONE, 0, STR(")"), 230.5);
+    CHECK(doc_equals(&t->doc, "[{`)`}]"));
+
+    /* Anti-irritation guards: no selection never auto-closes, pure WS / single-char ' / multiline quotes replace */
+    doc_set_text_mem(&t->doc, STR("foo"));
+    doc_move_cursor(&t->doc, 3, 0);
+    test_tbl_step_input(app, fb_px, fb_w, fb_h, OS_KEY_NONE, 0, STR("("), 230.6);
+    CHECK(doc_equals(&t->doc, "foo("));
+
+    doc_set_text_mem(&t->doc, STR("   "));
+    t->doc.sel_anchor = 0;
+    t->doc.cursor = 3;
+    t->doc.has_sel = 1;
+    test_tbl_step_input(app, fb_px, fb_w, fb_h, OS_KEY_NONE, 0, STR("\""), 230.7);
+    CHECK(doc_equals(&t->doc, "\""));
+
+    doc_set_text_mem(&t->doc, STR("x"));
+    t->doc.sel_anchor = 0;
+    t->doc.cursor = 1;
+    t->doc.has_sel = 1;
+    test_tbl_step_input(app, fb_px, fb_w, fb_h, OS_KEY_NONE, 0, STR("'"), 230.8);
+    CHECK(doc_equals(&t->doc, "'"));
+
+    doc_set_text_mem(&t->doc, STR("word"));
+    t->doc.sel_anchor = 0;
+    t->doc.cursor = 4;
+    t->doc.has_sel = 1;
+    test_tbl_step_input(app, fb_px, fb_w, fb_h, OS_KEY_NONE, 0, STR("'"), 230.9);
+    CHECK(doc_equals(&t->doc, "'word'"));
+
+    doc_set_text_mem(&t->doc, STR("a\nb"));
+    t->doc.sel_anchor = 0;
+    t->doc.cursor = 3;
+    t->doc.has_sel = 1;
+    test_tbl_step_input(app, fb_px, fb_w, fb_h, OS_KEY_NONE, 0, STR("\""), 231.0);
+    CHECK(doc_equals(&t->doc, "\""));
+
+    doc_set_text_mem(&t->doc, STR("a\nb"));
+    t->doc.sel_anchor = 0;
+    t->doc.cursor = 3;
+    t->doc.has_sel = 1;
+    test_tbl_step_input(app, fb_px, fb_w, fb_h, OS_KEY_NONE, 0, STR("("), 231.1);
+    CHECK(doc_equals(&t->doc, "(a\nb)"));
+
+    /* Markdown ~ wrapper + Settings toggle + INI persistence */
+    t->lang = SYN_LANG_MARKDOWN;
+    doc_set_text_mem(&t->doc, STR("strike"));
+    t->doc.sel_anchor = 0;
+    t->doc.cursor = 6;
+    t->doc.has_sel = 1;
+    test_tbl_step_input(app, fb_px, fb_w, fb_h, OS_KEY_NONE, 0, STR("~"), 231.2);
+    CHECK(doc_equals(&t->doc, "~strike~"));
+
+    CHECK(note_cmd_exec(app, CMD_TOGGLE_SMART_WRAP, 231.3));
+    CHECK(app->smart_wrap_selection == 0);
+    CHECK(str_eq(note_cmd_badge(app, CMD_TOGGLE_SMART_WRAP), STR("OFF")));
+    test_tbl_step_input(app, fb_px, fb_w, fb_h, OS_KEY_NONE, 0, STR("("), 231.4);
+    CHECK(doc_equals(&t->doc, "~(~"));
+    CHECK(note_app_save_config(app));
+    note_app_shutdown(app);
+    os_mem_free(app);
+
+    NoteApp *app2 = (NoteApp *)os_mem_calloc(1, sizeof(NoteApp));
+    CHECK(app2 != 0);
+    note_app_init(app2);
+    CHECK(app2->smart_wrap_selection == 0);
+    note_app_shutdown(app2);
+    os_mem_free(app2);
+    os_mem_free(fb_px);
+}
+
 static void run_table_and_lang_tests(void) {
     test_lang_odin();
     test_lang_toml();
@@ -863,6 +975,7 @@ static void run_table_and_lang_tests(void) {
     test_md_inline_image_hover_and_open();
     test_file_links_hover_and_open();
     test_md_inline_gfm_pipe_table();
+    test_smart_wrap_selection();
     CHECK(g_mock_open_maps == 0);
     mock_vfs_reset();
 }

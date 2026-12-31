@@ -90,6 +90,7 @@ static const NoteCmdNameEntry kNoteCmdNames[] = {
     { CMD_TOGGLE_WHITESPACE,       "toggle_whitespace" },
     { CMD_TOGGLE_SYNTAX,           "toggle_syntax" },
     { CMD_TOGGLE_AUTO_INDENT,      "toggle_auto_indent" },
+    { CMD_TOGGLE_SMART_WRAP,       "toggle_smart_wrap" },
     { CMD_TOGGLE_SMOOTH_SCROLL,    "toggle_smooth_scroll" },
     { CMD_FONT_SIZE_INC,           "font_size_inc" },
     { CMD_FONT_SIZE_DEC,           "font_size_dec" },

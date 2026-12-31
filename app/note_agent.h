@@ -705,7 +705,8 @@ static i32 agent_cmd_app(AgentCtx *c, NoteTab *tab, b32 *out_quit) {
     struct { const char *k1; const char *k2; b32 *dst; } bools[] = {
         { "word_wrap", 0, &app->word_wrap }, { "line_numbers", "show_line_numbers", &app->show_line_numbers },
         { "whitespace", "show_whitespace", &app->show_whitespace }, { "syntax", "syntax_highlight", &app->syntax_highlight },
-        { "auto_indent", 0, &app->auto_indent }, { "use_spaces", 0, &app->use_spaces }, { "scroll_smooth", 0, &app->scroll_smooth },
+        { "auto_indent", 0, &app->auto_indent }, { "smart_wrap_selection", 0, &app->smart_wrap_selection },
+        { "use_spaces", 0, &app->use_spaces }, { "scroll_smooth", 0, &app->scroll_smooth },
     };
     b32 hit_bool = 0;
     for (isize i = 0; i < countof(bools); ++i) {

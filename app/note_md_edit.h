@@ -193,18 +193,36 @@ static b32 md_handle_down_escape_eof(NoteTab *tab, f64 now_sec) {
     return ok;
 }
 
-static b32 md_handle_wrap_selection(NoteTab *tab, Str typed, f64 now_sec) {
-    if (!tab || tab->lang != SYN_LANG_MARKDOWN || tab->doc.is_binary || !tab->doc.has_sel || typed.len != 1) {
+static b32 note_wrap_pair_for_char(SynLang lang, u8 ch, u8 *out_open, u8 *out_close) {
+    u8 open = ch;
+    u8 close = ch;
+    if (ch == '(') close = ')';
+    else if (ch == '[') close = ']';
+    else if (ch == '{') close = '}';
+    else if (ch == '"' || ch == '\'' || ch == '`') close = ch;
+    else if (lang == SYN_LANG_MARKDOWN && (ch == '*' || ch == '_' || ch == '~')) close = ch;
+    else return 0;
+    *out_open = open;
+    *out_close = close;
+    return 1;
+}
+
+static b32 note_handle_wrap_selection(const NoteApp *app, NoteTab *tab, Str typed, f64 now_sec) {
+    if (!app || !app->smart_wrap_selection || !tab || tab->doc.is_binary ||
+        !tab->doc.has_sel || typed.len != 1) {
         return 0;
     }
     u8 ch = typed.data[0];
-    if (ch != '`' && ch != '*' && ch != '_') return 0;
+    u8 open_ch = 0;
+    u8 close_ch = 0;
+    if (!note_wrap_pair_for_char(tab->lang, ch, &open_ch, &close_ch)) return 0;
 
     i64 lo = 0;
     i64 hi = 0;
     if (!doc_sel_range(&tab->doc, &lo, &hi) || hi <= lo) return 0;
     i64 sel_len = hi - lo;
     if (sel_len > (i64)MD_WRAP_MAX_BYTES) return 0;
+    if (ch == '\'' && sel_len == 1) return 0;
 
     u8 *sel_buf = (u8 *)os_mem_alloc((usize)sel_len);
     u8 *out_buf = (u8 *)os_mem_alloc((usize)(sel_len + MD_WRAP_EXTRA_CAP));
@@ -218,18 +236,21 @@ static b32 md_handle_wrap_selection(NoteTab *tab, Str typed, f64 now_sec) {
     b32 ok = 0;
     if (got > 0) {
         b32 has_nl = 0;
-        if (ch == '`') {
-            for (i64 i = 0; i < got; ++i) {
-                if (sel_buf[i] == '\n' || (tab->doc.eol == NOTE_EOL_CR && sel_buf[i] == '\r')) {
-                    has_nl = 1;
-                    break;
-                }
-            }
+        b32 has_non_ws = 0;
+        for (i64 i = 0; i < got; ++i) {
+            u8 b = sel_buf[i];
+            if (b == '\n' || (tab->doc.eol == NOTE_EOL_CR && b == '\r')) has_nl = 1;
+            if (b != ' ' && b != '\t' && b != '\r' && b != '\n') has_non_ws = 1;
+        }
+        if (!has_non_ws || (has_nl && (ch == '"' || ch == '\''))) {
+            os_mem_free(out_buf);
+            os_mem_free(sel_buf);
+            return 0;
         }
 
         isize pfx_len = 0;
         isize out_len = 0;
-        if (ch == '`' && has_nl) {
+        if (tab->lang == SYN_LANG_MARKDOWN && ch == '`' && has_nl) {
             Str eol = md_doc_eol_str(&tab->doc);
             for (i32 k = 0; k < MD_FENCE_MIN_LEN; ++k) out_buf[out_len++] = '`';
             mem_copy(out_buf + out_len, eol.data, (usize)eol.len);
@@ -247,11 +268,11 @@ static b32 md_handle_wrap_selection(NoteTab *tab, Str typed, f64 now_sec) {
             }
             for (i32 k = 0; k < MD_FENCE_MIN_LEN; ++k) out_buf[out_len++] = '`';
         } else {
-            out_buf[out_len++] = ch;
+            out_buf[out_len++] = open_ch;
             pfx_len = 1;
             mem_copy(out_buf + out_len, sel_buf, (usize)got);
             out_len += (isize)got;
-            out_buf[out_len++] = ch;
+            out_buf[out_len++] = close_ch;
         }
 
         ok = doc_insert_text(&tab->doc, str_make(out_buf, out_len), now_sec, 0);

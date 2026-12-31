@@ -463,6 +463,7 @@ typedef struct {
     b32             show_whitespace;
     b32             syntax_highlight;
     b32             auto_indent;
+    b32             smart_wrap_selection;
     b32             use_spaces;
     i32             tab_width;
     b32             scroll_smooth;
