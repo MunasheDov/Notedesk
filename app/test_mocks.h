@@ -301,6 +301,10 @@ void os_window_hide(void) {}
 void os_window_set_extra_wait_fd(i32 fd) {
     (void)fd;
 }
+void os_window_set_extra_wait_fd_ex(i32 fd, b32 want_write) {
+    (void)fd;
+    (void)want_write;
+}
 void os_window_prewarm(void) {}
 b32  os_window_fb_preserved(void) { return 0; }
 void os_window_present_rects(const OS_Rect *rects, isize count) {
@@ -389,6 +393,24 @@ b32   os_ipc_is_alive(const OS_IpcServer *srv) { return 0; }
 i32   os_ipc_wait_fd(const OS_IpcServer *srv) {
     (void)srv;
     return IDX_NONE;
+}
+b32   os_ipc_want_write(const OS_IpcServer *srv) {
+    (void)srv;
+    return 0;
+}
+b32   os_ipc_tick_tx(OS_IpcServer *srv, f64 now_sec) {
+    (void)srv;
+    (void)now_sec;
+    return 0;
+}
+b32   os_ipc_connect_send(const char *endpoint, const u8 *req, isize req_len,
+                          u8 **out_resp, isize *out_resp_len) {
+    (void)endpoint;
+    (void)req;
+    (void)req_len;
+    if (out_resp) *out_resp = 0;
+    if (out_resp_len) *out_resp_len = 0;
+    return 0;
 }
 Str   os_window_take_dropped_text(Arena *a) { return STR_EMPTY; }
 b32   os_window_begin_drag_text(Str utf8_text) { return utf8_text.len > 0 ? 1 : 0; }

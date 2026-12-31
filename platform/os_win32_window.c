@@ -17,18 +17,14 @@ __attribute__((used, optimize("no-tree-loop-distribute-patterns")))
 void *memcpy(void *dst, const void *src, usize n) {
     u8 *d = (u8 *)dst;
     const u8 *s = (const u8 *)src;
-    for (usize i = 0; i < n; ++i) {
-        d[i] = s[i];
-    }
+    for (usize i = 0; i < n; ++i) d[i] = s[i];
     return dst;
 }
 
 __attribute__((used, optimize("no-tree-loop-distribute-patterns")))
 void *memset(void *dst, int v, usize n) {
     u8 *d = (u8 *)dst;
-    for (usize i = 0; i < n; ++i) {
-        d[i] = (u8)v;
-    }
+    for (usize i = 0; i < n; ++i) d[i] = (u8)v;
     return dst;
 }
 
@@ -37,13 +33,9 @@ void *memmove(void *dst, const void *src, usize n) {
     u8 *d = (u8 *)dst;
     const u8 *s = (const u8 *)src;
     if (d < s) {
-        for (usize i = 0; i < n; ++i) {
-            d[i] = s[i];
-        }
+        for (usize i = 0; i < n; ++i) d[i] = s[i];
     } else if (d > s) {
-        for (usize i = n; i > 0; --i) {
-            d[i - 1] = s[i - 1];
-        }
+        for (usize i = n; i > 0; --i) d[i - 1] = s[i - 1];
     }
     return dst;
 }
@@ -921,8 +913,13 @@ void os_window_wait_event(i32 timeout_ms) {
     }
 }
 
-void os_window_set_extra_wait_fd(i32 fd) {
+void os_window_set_extra_wait_fd_ex(i32 fd, b32 want_write) {
     (void)fd;
+    (void)want_write;
+}
+
+void os_window_set_extra_wait_fd(i32 fd) {
+    os_window_set_extra_wait_fd_ex(fd, 0);
 }
 
 f32 os_window_refresh_hz(void) {

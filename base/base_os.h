@@ -376,6 +376,10 @@ b32   os_ipc_reply(OS_IpcServer *srv, const u8 *data, isize len);
 void  os_ipc_abort_client(OS_IpcServer *srv, const u8 *data, isize len);
 b32   os_ipc_is_alive(const OS_IpcServer *srv);
 i32   os_ipc_wait_fd(const OS_IpcServer *srv);
+b32   os_ipc_want_write(const OS_IpcServer *srv);
+b32   os_ipc_tick_tx(OS_IpcServer *srv, f64 now_sec);
+b32   os_ipc_connect_send(const char *endpoint, const u8 *req, isize req_len,
+                          u8 **out_resp, isize *out_resp_len);
 
 enum {
     OS_IPC_LIT_MAX  = 16 * 1024 * 1024,
@@ -480,6 +484,7 @@ void  os_window_poll(OS_Input *inp);
 /* timeout_ms: <0 = infinite 0-wakeup sleep, 0 = no wait, >0 = wait up to timeout_ms */
 void  os_window_wait_event(i32 timeout_ms);
 void  os_window_set_extra_wait_fd(i32 fd);
+void  os_window_set_extra_wait_fd_ex(i32 fd, b32 want_write);
 f32   os_window_refresh_hz(void);
 b32   os_window_wait_vsync(void);
 u32  *os_window_pixels(i32 *out_w, i32 *out_h);

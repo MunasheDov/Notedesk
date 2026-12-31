@@ -104,6 +104,7 @@ static struct {
 
     int                wake_pipe[2];
     int                extra_wait_fd;
+    b32                extra_wait_write;
     b32                running, focused, mouse_in_window, mapped, minimized, occluded, exposed;
     b32                maximized, fullscreen, custom_chrome;
     i32                cap_x, cap_y, cap_w, cap_h;
@@ -637,6 +638,7 @@ b32 os_window_init(i32 w, i32 h, const char *title) {
     g_win.refresh_hz = 0.0f;
     g_win.last_hz_query_t = 0.0;
     g_win.extra_wait_fd = -1;
+    g_win.extra_wait_write = 0;
     return 1;
 }
 
@@ -675,6 +677,7 @@ void os_window_shutdown(void) {
         g_win.wake_pipe[i] = -1;
     }
     g_win.extra_wait_fd = -1;
+    g_win.extra_wait_write = 0;
     x11_clipboard_free_owned();
     x11_incr_reset();
     x11_clipboard_clear_pending();

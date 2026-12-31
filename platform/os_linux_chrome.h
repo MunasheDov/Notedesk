@@ -27,8 +27,13 @@ enum {
     X11_WAIT_FD_CAP       = 3,
 };
 
-void os_window_set_extra_wait_fd(i32 fd) {
+void os_window_set_extra_wait_fd_ex(i32 fd, b32 want_write) {
     g_win.extra_wait_fd = (fd >= 0) ? (int)fd : -1;
+    g_win.extra_wait_write = (fd >= 0 && want_write) ? 1 : 0;
+}
+
+void os_window_set_extra_wait_fd(i32 fd) {
+    os_window_set_extra_wait_fd_ex(fd, 0);
 }
 
 static nfds_t x11_build_wait_fds(struct pollfd fds[X11_WAIT_FD_CAP]) {
@@ -45,7 +50,7 @@ static nfds_t x11_build_wait_fds(struct pollfd fds[X11_WAIT_FD_CAP]) {
     }
     if (g_win.extra_wait_fd >= 0) {
         fds[n].fd = g_win.extra_wait_fd;
-        fds[n].events = POLLIN;
+        fds[n].events = (short)(POLLIN | (g_win.extra_wait_write ? POLLOUT : 0));
         fds[n].revents = 0;
         n++;
     }

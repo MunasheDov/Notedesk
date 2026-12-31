@@ -91,6 +91,11 @@ void os_window_set_extra_wait_fd(i32 fd) {
     (void)fd;
 }
 
+void os_window_set_extra_wait_fd_ex(i32 fd, b32 want_write) {
+    (void)fd;
+    (void)want_write;
+}
+
 f32 os_window_refresh_hz(void) {
     return 60.0f;
 }
