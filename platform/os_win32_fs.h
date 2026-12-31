@@ -146,6 +146,31 @@ void os_fs_mmap_prefetch(const OS_FileMap *m, i64 offset, i64 len) {
     (void)sink;
 }
 
+b32 os_fs_stat(const char *path, i64 *out_size, i64 *out_mtime, b32 *out_is_dir) {
+    if (out_size) *out_size = 0;
+    if (out_mtime) *out_mtime = 0;
+    if (out_is_dir) *out_is_dir = 0;
+    if (!path || !path[0]) return 0;
+    ArenaTemp scratch = scratch_begin(0, 0);
+    wchar_t *wpath = arena_push(scratch.arena, wchar_t, WIN32_PATH_CAP);
+    win32_utf8_to_wide(path, cstr_len(path), wpath, WIN32_PATH_CAP);
+    WIN32_FILE_ATTRIBUTE_DATA fad = {0};
+    b32 ok = GetFileAttributesExW(wpath, GetFileExInfoStandard, &fad) ? 1 : 0;
+    scratch_end(scratch);
+    if (!ok) return 0;
+    b32 is_dir = (fad.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) != 0 ? 1 : 0;
+    if (out_is_dir) *out_is_dir = is_dir;
+    if (out_size) {
+        u64 fsz = ((u64)fad.nFileSizeHigh << 32) | (u64)fad.nFileSizeLow;
+        *out_size = is_dir ? 0 : (i64)fsz;
+    }
+    if (out_mtime) {
+        u64 ticks = ((u64)fad.ftLastWriteTime.dwHighDateTime << 32) | (u64)fad.ftLastWriteTime.dwLowDateTime;
+        *out_mtime = (i64)(ticks / WIN32_FILETIME_TICKS_S) - WIN32_FILETIME_EPOCH_S;
+    }
+    return 1;
+}
+
 b32 os_fs_writer_open(OS_FileWriter *w, const char *dst_path) {
     if (!w || !dst_path || !dst_path[0]) return 0;
     mem_zero(w, sizeof(*w));

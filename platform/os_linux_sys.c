@@ -519,10 +519,7 @@ void os_open_url(const char *url) {
     }
 }
 
-void os_open_folder(const char *dir_path) {
-    if (!dir_path || !dir_path[0]) return;
-    struct stat sb;
-    if (stat(dir_path, &sb) != 0 || !S_ISDIR(sb.st_mode)) return;
+static void linux_spawn_open_path(const char *path) {
     pid_t pid = fork();
     if (pid < 0) return;
     if (pid == 0) {
@@ -537,13 +534,38 @@ void os_open_folder(const char *dir_path) {
             if (dn > STDERR_FILENO) close(dn);
         }
         linux_close_extra_fds();
-        if (run_url_helper_sync("gio", "open", "--", dir_path)) _exit(0);
-        if (run_url_helper_sync("xdg-open", dir_path, 0, 0)) _exit(0);
+        if (run_url_helper_sync("gio", "open", "--", path)) _exit(0);
+        if (run_url_helper_sync("xdg-open", path, 0, 0)) _exit(0);
         _exit(LINUX_EXIT_EXEC_FAIL);
     }
     int st = 0;
     while (waitpid(pid, &st, 0) < 0 && errno == EINTR) {
     }
+}
+
+void os_open_folder(const char *dir_path) {
+    if (!dir_path || !dir_path[0]) return;
+    struct stat sb;
+    if (stat(dir_path, &sb) != 0 || !S_ISDIR(sb.st_mode)) return;
+    linux_spawn_open_path(dir_path);
+}
+
+void os_open_path(const char *path) {
+    if (!path || !path[0]) return;
+    struct stat sb;
+    if (stat(path, &sb) != 0) return;
+    linux_spawn_open_path(path);
+}
+
+b32 os_get_home_dir(char *out, isize cap) {
+    if (!out || cap <= 1) return 0;
+    const char *home = getenv("HOME");
+    if (!home || !home[0]) {
+        out[0] = 0;
+        return 0;
+    }
+    cstr_copy_cstr(out, cap, home);
+    return out[0] != 0;
 }
 
 /* ---- App Directories & Filesystem ---- */
@@ -710,6 +732,19 @@ i64 os_fs_mtime_sec(const char *path) {
         return (i64)st.st_mtime;
     }
     return 0;
+}
+
+b32 os_fs_stat(const char *path, i64 *out_size, i64 *out_mtime, b32 *out_is_dir) {
+    if (out_size) *out_size = 0;
+    if (out_mtime) *out_mtime = 0;
+    if (out_is_dir) *out_is_dir = 0;
+    if (!path || !path[0]) return 0;
+    struct stat st = {0};
+    if (stat(path, &st) != 0) return 0;
+    if (out_size) *out_size = S_ISREG(st.st_mode) ? (i64)st.st_size : 0;
+    if (out_mtime) *out_mtime = (i64)st.st_mtime;
+    if (out_is_dir) *out_is_dir = S_ISDIR(st.st_mode) ? 1 : 0;
+    return 1;
 }
 
 isize os_fs_list_dir(const char *dir, OS_DirEntry *out_entries, isize max_entries) {

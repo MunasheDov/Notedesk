@@ -448,4 +448,24 @@ void os_open_folder(const char *dir_path) {
     os_mem_free(wdir);
 }
 
+void os_open_path(const char *path) {
+    if (!path || !path[0]) return;
+    wchar_t *wpath = (wchar_t *)os_mem_alloc((usize)WIN32_PATH_CAP * sizeof(wchar_t));
+    if (!wpath) return;
+    win32_utf8_to_wide(path, cstr_len(path), wpath, WIN32_PATH_CAP);
+    DWORD attr = GetFileAttributesW(wpath);
+    if (attr != INVALID_FILE_ATTRIBUTES) {
+        ShellExecuteW(0, L"open", wpath, 0, 0, SW_SHOWNORMAL);
+    }
+    os_mem_free(wpath);
+}
+
+b32 os_get_home_dir(char *out, isize cap) {
+    if (!out || cap <= 1) return 0;
+    DWORD n = GetEnvironmentVariableA("USERPROFILE", out, (DWORD)cap);
+    if (n > 0 && (isize)n < cap) return 1;
+    out[0] = 0;
+    return 0;
+}
+
 #include "platform/os_win32_ipc.h"

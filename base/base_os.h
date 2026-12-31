@@ -322,6 +322,8 @@ f32   os_detect_scroll_multiplier(void);
 f32   os_detect_dpi_scale(void);
 void  os_open_url(const char *url);
 void  os_open_folder(const char *dir_path);
+void  os_open_path(const char *path);
+b32   os_get_home_dir(char *out, isize cap);
 b32   os_dialog_open_file(const char *title, const char *initial_dir,
                           char *out_path, isize out_cap);
 b32   os_dialog_save_file(const char *title, const char *initial_dir, const char *default_name,
@@ -359,6 +361,7 @@ void  os_fs_writer_abort(OS_FileWriter *w);
 b32   os_fs_remove(const char *path);
 b32   os_fs_touch(const char *path);
 i64   os_fs_mtime_sec(const char *path);
+b32   os_fs_stat(const char *path, i64 *out_size, i64 *out_mtime, b32 *out_is_dir);
 isize os_fs_list_dir(const char *dir, OS_DirEntry *out_entries, isize max_entries);
 isize os_get_cli_args(Arena *a, Str *out_args, isize max_args);
 isize os_stdio_read(u8 *dst, isize max_len);

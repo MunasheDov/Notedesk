@@ -237,6 +237,33 @@ i64 os_fs_mtime_sec(const char *path) {
     return f ? f->mtime_sec : 0;
 }
 
+b32 os_fs_stat(const char *path, i64 *out_size, i64 *out_mtime, b32 *out_is_dir) {
+    if (out_size) *out_size = 0;
+    if (out_mtime) *out_mtime = 0;
+    if (out_is_dir) *out_is_dir = 0;
+    if (!path || !path[0]) return 0;
+    MockVfsFile *f = mock_vfs_find(path);
+    if (f) {
+        if (out_size) *out_size = f->fake_size > 0 ? f->fake_size : (i64)f->len;
+        if (out_mtime) *out_mtime = f->mtime_sec;
+        return 1;
+    }
+    isize dlen = cstr_len(path);
+    while (dlen > 1 && (path[dlen - 1] == '/' || path[dlen - 1] == '\\')) dlen--;
+    for (isize i = 0; i < MOCK_VFS_MAX_FILES; ++i) {
+        const MockVfsFile *e = &g_mock_vfs[i];
+        if (!e->used) continue;
+        isize plen = cstr_len(e->path);
+        if (plen > dlen + 1 && mem_eq(e->path, path, (usize)dlen) &&
+            (e->path[dlen] == '/' || e->path[dlen] == '\\')) {
+            if (out_is_dir) *out_is_dir = 1;
+            if (out_mtime) *out_mtime = e->mtime_sec;
+            return 1;
+        }
+    }
+    return 0;
+}
+
 isize os_fs_list_dir(const char *dir, OS_DirEntry *out_entries, isize max_entries) {
     if (!dir || !dir[0] || !out_entries || max_entries <= 0) return 0;
     isize dlen = cstr_len(dir);
@@ -317,8 +344,24 @@ isize os_window_take_dropped_files(Arena *a, Str *out_paths, isize max_paths) {
     (void)max_paths;
     return 0;
 }
-void os_open_url(const char *url) { (void)url; }
-void os_open_folder(const char *dir_path) { (void)dir_path; }
+static char g_mock_opened_url[URL_CAP];
+static char g_mock_opened_path[PATH_CAP];
+static char g_mock_opened_folder[PATH_CAP];
+
+void os_open_url(const char *url) {
+    cstr_copy_cstr(g_mock_opened_url, (isize)sizeof(g_mock_opened_url), url ? url : "");
+}
+void os_open_folder(const char *dir_path) {
+    cstr_copy_cstr(g_mock_opened_folder, (isize)sizeof(g_mock_opened_folder), dir_path ? dir_path : "");
+}
+void os_open_path(const char *path) {
+    cstr_copy_cstr(g_mock_opened_path, (isize)sizeof(g_mock_opened_path), path ? path : "");
+}
+b32 os_get_home_dir(char *out, isize cap) {
+    if (!out || cap <= 1) return 0;
+    cstr_copy_cstr(out, cap, "/mock/home");
+    return 1;
+}
 void os_fast_exit(i32 code) { (void)code; }
 
 /* ---- Deterministic Fixed-Width Font Metrics (ASCII 8px, CJK 16px, line_height 18px) ---- */
