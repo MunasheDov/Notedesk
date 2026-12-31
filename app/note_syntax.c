@@ -95,364 +95,6 @@ static void syn_push_span(SynSpan *out, i32 *out_n, i32 max_spans, i32 s, i32 e,
     (*out_n)++;
 }
 
-/* ---- Fast O(N) Token-Driven Language Heuristic Detector ---- */
-
-static i32 syn_lookup_detect_word(const u8 *w, i32 wlen) {
-    if (wlen <= 0 || wlen > SYN_MAX_IDENT_LEN) return -1;
-    i32 lo = 0;
-    i32 hi = (i32)countof(kDetectWords);
-    for (i32 step = 0; step < SYN_MAX_KW_STEPS && lo < hi; ++step) {
-        i32 mid = lo + (hi - lo) / 2;
-        i32 cmp = syn_cmp_word(w, wlen, kDetectWords[mid].word, 1);
-        if (cmp == 0) {
-            u8 ru = kDetectWords[mid].req_upper;
-            if (ru == 1u && !(w[0] >= 'A' && w[0] <= 'Z')) return -1;
-            if (ru == 0u && (w[0] >= 'A' && w[0] <= 'Z')) return -1;
-            return mid;
-        }
-        if (cmp < 0) hi = mid;
-        else lo = mid + 1;
-    }
-    return -1;
-}
-
-static b32 syn_is_c_prim_word(const u8 *w, i32 wlen) {
-    static const char *const kCPrims[] = {
-        "char", "const", "double", "float", "int", "long", "short", "signed", "struct", "unsigned", "void",
-    };
-    SynWordList wl = { kCPrims, (i32)countof(kCPrims) };
-    return syn_wlist_contains(wl, w, wlen, 0);
-}
-
-static b32 syn_starts_lit(const u8 *d, i32 len, i32 pos, const char *lit, i32 lit_len, b32 nocase) {
-    if (pos + lit_len > len) return 0;
-    for (i32 k = 0; k < lit_len; ++k) {
-        u8 a = nocase ? ascii_lower(d[pos + k]) : d[pos + k];
-        if (a != (u8)lit[k]) return 0;
-    }
-    return 1;
-}
-
-#define SYN_AT(d, len, pos, lit)    syn_starts_lit((d), (len), (pos), (lit), (i32)(sizeof(lit) - 1), 0)
-#define SYN_AT_CI(d, len, pos, lit) syn_starts_lit((d), (len), (pos), (lit), (i32)(sizeof(lit) - 1), 1)
-
-static void syn_score_word_ctx(const u8 *d, i32 len, i32 w0, i32 w1, i32 scores[SYN_LANG_COUNT]) {
-    i32 wlen = w1 - w0;
-    i32 next = w1;
-    while (next < len && (d[next] == ' ' || d[next] == '\t')) next++;
-    u8 nc = (next < len) ? d[next] : 0u;
-
-    /* C/C++ type+qualifier/pointer idioms: "char const", "const char", "char *", "int main", "void *" */
-    if (syn_is_c_prim_word(d + w0, wlen)) {
-        if (nc == '*') {
-            scores[SYN_LANG_C] += SYN_W_HIGH;
-        } else if (next < len && syn_is_ident_start(d[next])) {
-            i32 n1 = next;
-            for (i32 s = 0; s < SYN_MAX_IDENT_LEN && n1 < len && (ascii_is_alnum(d[n1]) || d[n1] == '_'); ++s) n1++;
-            if (syn_is_c_prim_word(d + next, n1 - next)) {
-                scores[SYN_LANG_C] += SYN_W_HIGH;
-            } else if (syn_cmp_word(d + w0, wlen, "int", 0) == 0 && syn_cmp_word(d + next, n1 - next, "main", 0) == 0) {
-                scores[SYN_LANG_C] += SYN_W_STRONG;
-            } else if (syn_cmp_word(d + w0, wlen, "struct", 0) == 0) {
-                scores[SYN_LANG_C] += SYN_W_MED;
-            }
-        }
-    }
-
-    if (syn_cmp_word(d + w0, wlen, "std", 0) == 0 && SYN_AT(d, len, w1, "::")) {
-        scores[SYN_LANG_CPP] += SYN_W_DECISIVE;
-    } else if (syn_cmp_word(d + w0, wlen, "vector", 0) == 0 && nc == '<') {
-        scores[SYN_LANG_CPP] += SYN_W_STRONG;
-    } else if (syn_cmp_word(d + w0, wlen, "def", 0) == 0 && w1 < len && d[w1] == ' ') {
-        scores[SYN_LANG_PYTHON] += SYN_W_HIGH;
-    } else if (syn_cmp_word(d + w0, wlen, "print", 0) == 0 && nc == '(') {
-        scores[SYN_LANG_PYTHON] += SYN_W_MED;
-    } else if (syn_cmp_word(d + w0, wlen, "range", 0) == 0 && nc == '(') {
-        scores[SYN_LANG_PYTHON] += SYN_W_MED;
-    } else if (syn_cmp_word(d + w0, wlen, "self", 0) == 0 && w1 < len && d[w1] == '.') {
-        scores[SYN_LANG_PYTHON] += SYN_W_HIGH;
-    } else if (syn_cmp_word(d + w0, wlen, "fn", 0) == 0 && w1 < len && d[w1] == ' ') {
-        scores[SYN_LANG_RUST] += SYN_W_HIGH;
-    } else if (syn_cmp_word(d + w0, wlen, "let", 0) == 0 && SYN_AT(d, len, next, "mut ")) {
-        scores[SYN_LANG_RUST] += SYN_W_DECISIVE;
-    } else if (syn_cmp_word(d + w0, wlen, "pub", 0) == 0 && (SYN_AT(d, len, next, "fn ") || SYN_AT(d, len, next, "struct "))) {
-        scores[SYN_LANG_RUST] += SYN_W_STRONG;
-    } else if (syn_cmp_word(d + w0, wlen, "use", 0) == 0 && SYN_AT(d, len, next, "std::")) {
-        scores[SYN_LANG_RUST] += SYN_W_DECISIVE;
-    } else if (syn_cmp_word(d + w0, wlen, "println", 0) == 0 && nc == '!') {
-        scores[SYN_LANG_RUST] += SYN_W_DECISIVE;
-    } else if ((syn_cmp_word(d + w0, wlen, "Vec", 0) == 0 || syn_cmp_word(d + w0, wlen, "Option", 0) == 0 ||
-                syn_cmp_word(d + w0, wlen, "Result", 0) == 0) && nc == '<') {
-        scores[SYN_LANG_RUST] += SYN_W_STRONG;
-    } else if (syn_cmp_word(d + w0, wlen, "console", 0) == 0 && SYN_AT(d, len, w1, ".log")) {
-        scores[SYN_LANG_JS] += SYN_W_DECISIVE;
-    } else if (syn_cmp_word(d + w0, wlen, "document", 0) == 0 && w1 < len && d[w1] == '.') {
-        scores[SYN_LANG_JS] += SYN_W_STRONG;
-    } else if (syn_cmp_word(d + w0, wlen, "export", 0) == 0 && w1 < len && d[w1] == ' ') {
-        scores[SYN_LANG_JS] += SYN_W_MED;
-    } else if (syn_cmp_word(d + w0, wlen, "fmt", 0) == 0 && w1 < len && d[w1] == '.') {
-        scores[SYN_LANG_GO] += SYN_W_DECISIVE;
-    } else if (syn_cmp_word(d + w0, wlen, "System", 0) == 0 && SYN_AT(d, len, w1, ".out")) {
-        scores[SYN_LANG_JAVA] += SYN_W_DECISIVE;
-    } else if (syn_cmp_word(d + w0, wlen, "public", 0) == 0 && SYN_AT(d, len, next, "class ")) {
-        scores[SYN_LANG_JAVA] += SYN_W_STRONG;
-    } else if (syn_cmp_word(d + w0, wlen, "import", 0) == 0 && SYN_AT(d, len, next, "java.")) {
-        scores[SYN_LANG_JAVA] += SYN_W_DECISIVE;
-    } else if (syn_cmp_word(d + w0, wlen, "using", 0) == 0 && SYN_AT(d, len, next, "System")) {
-        scores[SYN_LANG_CSHARP] += SYN_W_DECISIVE;
-    } else if (syn_cmp_word(d + w0, wlen, "Console", 0) == 0 && SYN_AT(d, len, w1, ".Write")) {
-        scores[SYN_LANG_CSHARP] += SYN_W_DECISIVE;
-    } else if (syn_cmp_word(d + w0, wlen, "async", 0) == 0 && SYN_AT(d, len, next, "Task")) {
-        scores[SYN_LANG_CSHARP] += SYN_W_STRONG;
-    } else if (syn_cmp_word(d + w0, wlen, "local", 0) == 0 && w1 < len && d[w1] == ' ') {
-        scores[SYN_LANG_LUA] += SYN_W_MED;
-    } else if (syn_cmp_word(d + w0, wlen, "module", 0) == 0 && w1 < len && d[w1] == ' ') {
-        scores[SYN_LANG_HASKELL] += SYN_W_HIGH;
-    } else if (syn_cmp_word(d + w0, wlen, "section", 1) == 0 && SYN_AT(d, len, next, ".")) {
-        scores[SYN_LANG_ASM] += SYN_W_DECISIVE;
-    } else if (syn_cmp_word(d + w0, wlen, "if", 0) == 0 && nc == '[') {
-        scores[SYN_LANG_SHELL] += SYN_W_STRONG;
-    } else if (syn_cmp_word(d + w0, wlen, "create", 1) == 0 && SYN_AT_CI(d, len, next, "table")) {
-        scores[SYN_LANG_SQL] += SYN_W_DECISIVE;
-    } else if (syn_cmp_word(d + w0, wlen, "insert", 1) == 0 && SYN_AT_CI(d, len, next, "into")) {
-        scores[SYN_LANG_SQL] += SYN_W_DECISIVE;
-    } else if ((syn_cmp_word(d + w0, wlen, "order", 1) == 0 || syn_cmp_word(d + w0, wlen, "group", 1) == 0) &&
-               SYN_AT_CI(d, len, next, "by")) {
-        scores[SYN_LANG_SQL] += SYN_W_STRONG;
-    } else if (w1 < len && d[w1] == ':' &&
-               (syn_cmp_word(d + w0, wlen, "display", 0) == 0 || syn_cmp_word(d + w0, wlen, "background", 0) == 0 ||
-                syn_cmp_word(d + w0, wlen, "padding", 0) == 0 || syn_cmp_word(d + w0, wlen, "margin", 0) == 0 ||
-                syn_cmp_word(d + w0, wlen, "color", 0) == 0)) {
-        scores[SYN_LANG_CSS] += SYN_W_HIGH;
-    }
-}
-
-static void syn_score_punct(const u8 *d, i32 len, i32 i, i32 scores[SYN_LANG_COUNT]) {
-    u8 c = d[i];
-    if (c == '#') {
-        if (SYN_AT(d, len, i, "#include")) scores[SYN_LANG_C] += SYN_W_STRONG;
-        else if (SYN_AT(d, len, i, "#define") || SYN_AT(d, len, i, "#ifdef") || SYN_AT(d, len, i, "#ifndef")) scores[SYN_LANG_C] += SYN_W_HIGH;
-        else if (SYN_AT(d, len, i, "#pragma")) scores[SYN_LANG_C] += SYN_W_MED;
-        else if (SYN_AT(d, len, i, "#[derive")) scores[SYN_LANG_RUST] += SYN_W_DECISIVE;
-    } else if (c == '*') {
-        if (SYN_AT(d, len, i, "*const")) scores[SYN_LANG_C] += SYN_W_STRONG;
-    } else if (c == '<') {
-        if (SYN_AT_CI(d, len, i, "<!doctype") || SYN_AT_CI(d, len, i, "<html")) scores[SYN_LANG_HTML] += SYN_W_DECISIVE;
-        else if (SYN_AT_CI(d, len, i, "<div") || SYN_AT_CI(d, len, i, "<span") || SYN_AT_CI(d, len, i, "<script") || SYN_AT_CI(d, len, i, "</div>")) scores[SYN_LANG_HTML] += SYN_W_STRONG;
-        else if (SYN_AT(d, len, i, "<!--")) scores[SYN_LANG_HTML] += SYN_W_HIGH;
-        else if (SYN_AT(d, len, i, "<-")) scores[SYN_LANG_HASKELL] += SYN_W_MED;
-    } else if (c == '@') {
-        if (SYN_AT(d, len, i, "@media")) scores[SYN_LANG_CSS] += SYN_W_DECISIVE;
-        else if (SYN_AT(d, len, i, "@import(")) scores[SYN_LANG_ZIG] += SYN_W_DECISIVE;
-        else if (SYN_AT(d, len, i, "@Override")) scores[SYN_LANG_JAVA] += SYN_W_STRONG;
-    } else if (c == '(') {
-        if (SYN_AT(d, len, i, "(defun ") || SYN_AT(d, len, i, "(define ") || SYN_AT(d, len, i, "(lambda ") || SYN_AT(d, len, i, "(setq ")) {
-            scores[SYN_LANG_LISP] += SYN_W_DECISIVE;
-        } else if (SYN_AT(d, len, i, "(let ") || SYN_AT(d, len, i, "(cond ")) {
-            scores[SYN_LANG_LISP] += SYN_W_STRONG;
-        }
-    } else if (c == '=') {
-        if (SYN_AT(d, len, i, "===")) scores[SYN_LANG_JS] += SYN_W_STRONG;
-        else if (SYN_AT(d, len, i, "=>")) scores[SYN_LANG_JS] += SYN_W_MED;
-    } else if (c == '!') {
-        if (SYN_AT(d, len, i, "!==")) scores[SYN_LANG_JS] += SYN_W_STRONG;
-    } else if (c == ':') {
-        if (SYN_AT(d, len, i, ":=")) scores[SYN_LANG_GO] += SYN_W_MED;
-    } else if (c == '-') {
-        if (SYN_AT(d, len, i, "--[[")) scores[SYN_LANG_LUA] += SYN_W_DECISIVE;
-        else if (SYN_AT(d, len, i, "->")) scores[SYN_LANG_C] += SYN_W_LOW;
-    } else if (c == '~') {
-        if (SYN_AT(d, len, i, "~=")) scores[SYN_LANG_LUA] += SYN_W_HIGH;
-    } else if (c == '&') {
-        if (SYN_AT(d, len, i, "&str")) scores[SYN_LANG_RUST] += SYN_W_STRONG;
-    } else if (c == '$') {
-        if (SYN_AT(d, len, i, "$(")) scores[SYN_LANG_SHELL] += SYN_W_MED;
-        else if (SYN_AT(d, len, i, "${")) scores[SYN_LANG_SHELL] += SYN_W_LOW;
-    } else if (c == '.') {
-        if (SYN_AT_CI(d, len, i, ".globl")) scores[SYN_LANG_ASM] += SYN_W_DECISIVE;
-    }
-}
-
-#undef SYN_AT
-#undef SYN_AT_CI
-
-static SynLang syn_detect_shebang(const u8 *d, i32 len) {
-    if (len < SYN_DETECT_MIN_BYTES || d[0] != '#' || d[1] != '!') return SYN_LANG_PLAIN;
-    i32 eol = 2;
-    i32 lim = i32_min(len, SYN_SHEBANG_MAX_LINE);
-    for (; eol < lim && d[eol] != '\n'; ++eol) {}
-    Str line = str_make(d, eol);
-    if (str_contains_nocase(line, STR("python"))) return SYN_LANG_PYTHON;
-    if (str_contains_nocase(line, STR("bash")) || str_contains_nocase(line, STR("/sh")) ||
-        str_contains_nocase(line, STR("zsh")) || str_contains_nocase(line, STR("dash"))) {
-        return SYN_LANG_SHELL;
-    }
-    if (str_contains_nocase(line, STR("node")) || str_contains_nocase(line, STR("deno"))) return SYN_LANG_JS;
-    if (str_contains_nocase(line, STR("lua"))) return SYN_LANG_LUA;
-    return SYN_LANG_SHELL;
-}
-
-static b32 syn_looks_like_diff(const u8 *d, i32 len) {
-    Str head = str_make(d, i32_min(len, SYN_SHEBANG_MAX_LINE));
-    if (str_starts_with(head, STR("diff --git "))) return 1;
-    b32 has_minus = 0;
-    b32 has_plus = 0;
-    b32 has_hunk = 0;
-    i32 pos = 0;
-    for (i32 ln = 0; ln < SYN_DETECT_MAX_LINES && pos < len; ++ln) {
-        Str rem = str_make(d + pos, len - pos);
-        if (str_starts_with(rem, STR("--- "))) has_minus = 1;
-        else if (str_starts_with(rem, STR("+++ "))) has_plus = 1;
-        else if (str_starts_with(rem, STR("@@ -"))) has_hunk = 1;
-        while (pos < len && d[pos] != '\n') pos++;
-        if (pos < len) pos++;
-    }
-    return has_hunk && (has_minus || has_plus);
-}
-
-static b32 syn_looks_like_json(const u8 *d, i32 len) {
-    i32 i = 0;
-    while (i < len && ascii_is_space(d[i])) i++;
-    if (i >= len || (d[i] != '{' && d[i] != '[')) return 0;
-    i32 j = len - 1;
-    while (j > i && ascii_is_space(d[j])) j--;
-    if ((d[i] == '{' && d[j] != '}') || (d[i] == '[' && d[j] != ']')) return 0;
-    i32 key_colons = 0;
-    b32 in_str = 0;
-    for (i32 k = i; k <= j; ++k) {
-        u8 c = d[k];
-        if (in_str) {
-            if (c == '\\' && k + 1 <= j) {
-                k++;
-                continue;
-            }
-            if (c == '"') {
-                in_str = 0;
-                i32 p = k + 1;
-                while (p <= j && (d[p] == ' ' || d[p] == '\t')) p++;
-                if (p <= j && d[p] == ':') key_colons++;
-            }
-        } else {
-            if (c == '"') in_str = 1;
-            else if (c == ';' || c == '=') return 0;
-        }
-    }
-    return key_colons >= 1;
-}
-
-static b32 syn_looks_like_ini(const u8 *d, i32 len) {
-    i32 sections = 0;
-    i32 kv_lines = 0;
-    i32 pos = 0;
-    for (i32 ln = 0; ln < SYN_DETECT_MAX_LINES && pos < len; ++ln) {
-        i32 start = pos;
-        while (pos < len && d[pos] != '\n') pos++;
-        i32 end = pos;
-        if (pos < len) pos++;
-        while (start < end && (d[start] == ' ' || d[start] == '\t')) start++;
-        while (end > start && (d[end - 1] == ' ' || d[end - 1] == '\t' || d[end - 1] == '\r')) end--;
-        if (start >= end || d[start] == '#' || d[start] == ';') continue;
-        if (d[start] == '[' && d[end - 1] == ']' && end - start >= SYN_MIN_TRIPLE_LEN) {
-            sections++;
-        } else if (syn_is_ident_start(d[start])) {
-            i32 eq = start;
-            while (eq < end && (ascii_is_alnum(d[eq]) || d[eq] == '_' || d[eq] == '-' || d[eq] == '.')) eq++;
-            while (eq < end && (d[eq] == ' ' || d[eq] == '\t')) eq++;
-            if (eq < end && d[eq] == '=' && (eq + 1 >= end || d[eq + 1] != '=')) kv_lines++;
-        }
-    }
-    return sections >= 1 && kv_lines >= 1;
-}
-
-SynLang syn_detect_lang(Str src) {
-    if (!src.data || src.len < SYN_DETECT_MIN_BYTES) return SYN_LANG_PLAIN;
-    i32 len = (src.len > SYN_MAX_DETECT_BYTES) ? SYN_MAX_DETECT_BYTES : (i32)src.len;
-    const u8 *d = src.data;
-
-    SynLang sb = syn_detect_shebang(d, len);
-    if (sb != SYN_LANG_PLAIN) return sb;
-    if (syn_looks_like_diff(d, len)) return SYN_LANG_DIFF;
-    if (syn_looks_like_json(d, len)) return SYN_LANG_JSON;
-
-    i32 scores[SYN_LANG_COUNT];
-    mem_zero(scores, sizeof(scores));
-
-    u8 seen_word[countof(kDetectWords)];
-    mem_zero(seen_word, sizeof(seen_word));
-
-    b32 in_str = 0;
-    i32 i = 0;
-    /* Explicit outer bound (Power-of-Ten Rule 2) */
-    for (i32 iter = 0; iter < len && i < len; ++iter) {
-        i32 prev_i = i;
-        u8 c = d[i];
-        if (in_str) {
-            if (c == '\\' && i + 1 < len) {
-                i += 2;
-                continue;
-            }
-            if (c == '"' || c == '\n') in_str = 0;
-            i++;
-            continue;
-        }
-        if (c == '"') {
-            in_str = 1;
-            i++;
-            continue;
-        }
-        if (c == '/' && i + 1 < len && (d[i + 1] == '/' || d[i + 1] == '*')) {
-            scores[SYN_LANG_C] += SYN_W_TINY;
-            scores[SYN_LANG_CPP] += SYN_W_TINY;
-            scores[SYN_LANG_RUST] += SYN_W_TINY;
-            scores[SYN_LANG_JS] += SYN_W_TINY;
-            scores[SYN_LANG_GO] += SYN_W_TINY;
-            if (d[i + 1] == '/') {
-                i += 2;
-                for (i32 s = 0; s < len && i < len && d[i] != '\n'; ++s) i++;
-            } else {
-                i += 2;
-                for (i32 s = 0; s < len && i < len; ++s) {
-                    if (d[i] == '*' && i + 1 < len && d[i + 1] == '/') {
-                        i += 2;
-                        break;
-                    }
-                    i++;
-                }
-            }
-            continue;
-        }
-        if (syn_is_ident_start(c)) {
-            i32 w0 = i;
-            for (i32 s = 0; s < len && i < len && (ascii_is_alnum(d[i]) || d[i] == '_'); ++s) i++;
-            i32 wi = syn_lookup_detect_word(d + w0, i - w0);
-            if (wi >= 0 && !seen_word[wi]) {
-                scores[kDetectWords[wi].lang] += (i32)kDetectWords[wi].weight;
-                seen_word[wi] = 1;
-            }
-            syn_score_word_ctx(d, len, w0, i, scores);
-        } else {
-            syn_score_punct(d, len, i, scores);
-            i++;
-        }
-        if (i <= prev_i) i = prev_i + 1;
-    }
-
-    if (syn_looks_like_ini(d, len)) scores[SYN_LANG_INI] += SYN_W_STRONG;
-    if (scores[SYN_LANG_CPP] >= SYN_W_STRONG && scores[SYN_LANG_C] > 0) {
-        scores[SYN_LANG_CPP] += scores[SYN_LANG_C];
-    }
-
-    SynLang best = SYN_LANG_PLAIN;
-    i32 best_score = SYN_DETECT_MIN_SCORE - 1;
-    for (i32 li = 1; li < SYN_LANG_COUNT; ++li) {
-        if (scores[li] > best_score) {
-            best_score = scores[li];
-            best = (SynLang)li;
-        }
-    }
-    return best;
-}
-
 /* ---- Bounded Sub-Scanners (Power-of-Ten Rule 2: explicit step caps) ---- */
 
 static i32 syn_scan_to_eol(const u8 *d, i32 len, i32 start) {
@@ -952,3 +594,376 @@ SynSpan *syn_tokenize_arena(Arena *a, Str src, SynLang lang, i32 *out_count) {
 }
 
 #include "app/note_syntax_ext.h"
+
+static SynLang syn_detect_shebang(const u8 *d, i32 len) {
+    if (len < SYN_DETECT_MIN_BYTES || d[0] != '#' || d[1] != '!') return SYN_LANG_PLAIN;
+    i32 eol = 2;
+    i32 lim = i32_min(len, SYN_SHEBANG_MAX_LINE);
+    for (; eol < lim && d[eol] != '\n'; ++eol) {}
+    Str line = str_make(d, eol);
+    if (str_contains_nocase(line, STR("python"))) return SYN_LANG_PYTHON;
+    if (str_contains_nocase(line, STR("bash")) || str_contains_nocase(line, STR("/sh")) ||
+        str_contains_nocase(line, STR("zsh")) || str_contains_nocase(line, STR("dash"))) {
+        return SYN_LANG_SHELL;
+    }
+    if (str_contains_nocase(line, STR("node")) || str_contains_nocase(line, STR("deno"))) return SYN_LANG_JS;
+    if (str_contains_nocase(line, STR("lua"))) return SYN_LANG_LUA;
+    return SYN_LANG_SHELL;
+}
+
+static b32 syn_looks_like_diff(const u8 *d, i32 len) {
+    Str head = str_make(d, i32_min(len, SYN_SHEBANG_MAX_LINE));
+    if (str_starts_with(head, STR("diff --git "))) return 1;
+    b32 has_minus = 0;
+    b32 has_plus = 0;
+    b32 has_hunk = 0;
+    i32 pos = 0;
+    for (i32 ln = 0; ln < SYN_DETECT_MAX_LINES && pos < len; ++ln) {
+        Str rem = str_make(d + pos, len - pos);
+        if (str_starts_with(rem, STR("--- "))) has_minus = 1;
+        else if (str_starts_with(rem, STR("+++ "))) has_plus = 1;
+        else if (str_starts_with(rem, STR("@@ -"))) has_hunk = 1;
+        while (pos < len && d[pos] != '\n') pos++;
+        if (pos < len) pos++;
+    }
+    return has_hunk && (has_minus || has_plus);
+}
+
+static b32 syn_looks_like_json(const u8 *d, i32 len) {
+    i32 i = 0;
+    while (i < len && ascii_is_space(d[i])) i++;
+    if (i >= len || (d[i] != '{' && d[i] != '[')) return 0;
+    i32 j = len - 1;
+    while (j > i && ascii_is_space(d[j])) j--;
+    if ((d[i] == '{' && d[j] != '}') || (d[i] == '[' && d[j] != ']')) return 0;
+    i32 key_colons = 0;
+    b32 in_str = 0;
+    for (i32 k = i; k <= j; ++k) {
+        u8 c = d[k];
+        if (in_str) {
+            if (c == '\\' && k + 1 <= j) {
+                k++;
+                continue;
+            }
+            if (c == '"') {
+                in_str = 0;
+                i32 p = k + 1;
+                while (p <= j && (d[p] == ' ' || d[p] == '\t')) p++;
+                if (p <= j && d[p] == ':') key_colons++;
+            }
+        } else {
+            if (c == '"') in_str = 1;
+            else if (c == ';' || c == '=') return 0;
+        }
+    }
+    return key_colons >= 1;
+}
+
+static b32 syn_looks_like_ini(const u8 *d, i32 len) {
+    i32 sections = 0;
+    i32 kv_lines = 0;
+    i32 other_lines = 0;
+    i32 pos = 0;
+    for (i32 ln = 0; ln < SYN_DETECT_MAX_LINES && pos < len; ++ln) {
+        i32 start = pos;
+        while (pos < len && d[pos] != '\n') pos++;
+        i32 end = pos;
+        if (pos < len) pos++;
+        while (start < end && (d[start] == ' ' || d[start] == '\t')) start++;
+        while (end > start && (d[end - 1] == ' ' || d[end - 1] == '\t' || d[end - 1] == '\r')) end--;
+        if (start >= end || d[start] == '#' || d[start] == ';') continue;
+        if (d[start] == '[' && d[end - 1] == ']' && end - start >= SYN_MIN_TRIPLE_LEN) {
+            sections++;
+        } else if (syn_is_ident_start(d[start])) {
+            i32 eq = start;
+            while (eq < end && (ascii_is_alnum(d[eq]) || d[eq] == '_' || d[eq] == '-' || d[eq] == '.')) eq++;
+            while (eq < end && (d[eq] == ' ' || d[eq] == '\t')) eq++;
+            if (eq < end && d[eq] == '=' && (eq + 1 >= end || d[eq + 1] != '=') &&
+                d[end - 1] != ';' && d[end - 1] != '{') {
+                kv_lines++;
+            } else {
+                other_lines++;
+            }
+        } else {
+            other_lines++;
+        }
+    }
+    if (sections >= 1 && kv_lines >= 1) return 1;
+    return kv_lines >= SYN_DET_INI_MIN_KV_NOSEC && other_lines == 0;
+}
+
+static void syn_score_punct(const u8 *d, i32 len, i32 i,
+                            i32 scores[SYN_LANG_COUNT], u8 structural[SYN_LANG_COUNT], u32 *punct_seen) {
+    u8 c = d[i];
+    if (c == '#') {
+        if (SYN_AT(d, len, i, "#include") && !(*punct_seen & SYN_PB_C_INCLUDE)) {
+            *punct_seen |= SYN_PB_C_INCLUDE;
+            syn_add_struct(scores, structural, SYN_LANG_C, SYN_W_DECISIVE);
+        } else if ((SYN_AT(d, len, i, "#define ") || SYN_AT(d, len, i, "#ifdef ") ||
+                    SYN_AT(d, len, i, "#ifndef ") || SYN_AT(d, len, i, "#pragma ")) &&
+                   !(*punct_seen & SYN_PB_C_PREPROC)) {
+            *punct_seen |= SYN_PB_C_PREPROC;
+            syn_add_struct(scores, structural, SYN_LANG_C, SYN_W_HIGH);
+        } else if (SYN_AT(d, len, i, "#[derive")) {
+            syn_add_struct(scores, structural, SYN_LANG_RUST, SYN_W_DECISIVE);
+        }
+    } else if (c == '*' && SYN_AT(d, len, i, "*const")) {
+        syn_add_struct(scores, structural, SYN_LANG_C, SYN_W_STRONG);
+    } else if (c == '<') {
+        if (SYN_AT_CI(d, len, i, "<!doctype") || SYN_AT_CI(d, len, i, "<html") || SYN_AT_CI(d, len, i, "<?xml")) {
+            syn_add_struct(scores, structural, SYN_LANG_HTML, SYN_W_DECISIVE);
+        } else if (SYN_AT_CI(d, len, i, "<body") || SYN_AT_CI(d, len, i, "</body>") ||
+                   SYN_AT_CI(d, len, i, "</html>") || SYN_AT_CI(d, len, i, "<head") ||
+                   SYN_AT_CI(d, len, i, "<div") || SYN_AT_CI(d, len, i, "</div>") ||
+                   SYN_AT_CI(d, len, i, "<span") || SYN_AT_CI(d, len, i, "<script") ||
+                   SYN_AT_CI(d, len, i, "<table") || SYN_AT_CI(d, len, i, "<form")) {
+            syn_add_struct(scores, structural, SYN_LANG_HTML, SYN_W_STRONG);
+        } else if (SYN_AT(d, len, i, "<!--")) {
+            syn_add_struct(scores, structural, SYN_LANG_HTML, SYN_W_HIGH);
+        } else if (SYN_AT(d, len, i, "<-") && !(*punct_seen & SYN_PB_HS_ARROW)) {
+            *punct_seen |= SYN_PB_HS_ARROW;
+            scores[SYN_LANG_HASKELL] += SYN_W_MED;
+        }
+    } else if (c == '@') {
+        if (SYN_AT(d, len, i, "@media") || SYN_AT(d, len, i, "@keyframes")) {
+            syn_add_struct(scores, structural, SYN_LANG_CSS, SYN_W_DECISIVE);
+        } else if (SYN_AT(d, len, i, "@import(")) {
+            syn_add_struct(scores, structural, SYN_LANG_ZIG, SYN_W_DECISIVE + SYN_W_STRONG);
+        } else if (SYN_AT(d, len, i, "@Override")) {
+            syn_add_struct(scores, structural, SYN_LANG_JAVA, SYN_W_STRONG);
+        }
+    } else if (c == '(') {
+        if (SYN_AT(d, len, i, "(defun ") || SYN_AT(d, len, i, "(define ") ||
+            SYN_AT(d, len, i, "(lambda ") || SYN_AT(d, len, i, "(setq ")) {
+            syn_add_struct(scores, structural, SYN_LANG_LISP, SYN_W_DECISIVE);
+        } else if (SYN_AT(d, len, i, "(let ") || SYN_AT(d, len, i, "(cond ")) {
+            syn_add_struct(scores, structural, SYN_LANG_LISP, SYN_W_STRONG);
+        }
+    } else if (c == '=') {
+        if (SYN_AT(d, len, i, "===") && !(*punct_seen & SYN_PB_JS_STRICT_EQ)) {
+            *punct_seen |= SYN_PB_JS_STRICT_EQ;
+            syn_add_struct(scores, structural, SYN_LANG_JS, SYN_W_STRONG);
+        } else if (SYN_AT(d, len, i, "=>") && !(*punct_seen & SYN_PB_JS_ARROW)) {
+            i32 after = syn_skip_hws(d, len, i + 2);
+            i32 before = i - 1;
+            while (before >= 0 && (d[before] == ' ' || d[before] == '\t')) before--;
+            if ((before >= 0 && d[before] == ')') || (after < len && d[after] == '{')) {
+                *punct_seen |= SYN_PB_JS_ARROW;
+                syn_add_struct(scores, structural, SYN_LANG_JS, SYN_W_HIGH);
+            }
+        }
+    } else if (c == '!' && SYN_AT(d, len, i, "!==") && !(*punct_seen & SYN_PB_JS_STRICT_EQ)) {
+        *punct_seen |= SYN_PB_JS_STRICT_EQ;
+        syn_add_struct(scores, structural, SYN_LANG_JS, SYN_W_STRONG);
+    } else if (c == ':') {
+        if (SYN_AT(d, len, i, ":=") && !(*punct_seen & SYN_PB_GO_DECL)) {
+            *punct_seen |= SYN_PB_GO_DECL;
+            syn_add_struct(scores, structural, SYN_LANG_GO, SYN_W_HIGH);
+        } else {
+            i32 t0 = syn_skip_hws(d, len, i + 1);
+            if (t0 < len && syn_is_ident_start(d[t0])) {
+                i32 t1 = syn_scan_ident(d, len, t0);
+                i32 a = syn_skip_hws(d, len, t1);
+                if (syn_is_ts_prim_type(d + t0, t1 - t0) && a < len &&
+                    (d[a] == ';' || d[a] == ',' || d[a] == ')' || d[a] == '}' ||
+                     d[a] == '|' || d[a] == '&' || d[a] == '[' || d[a] == '=')) {
+                    syn_add_struct(scores, structural, SYN_LANG_JS, SYN_W_STRONG);
+                }
+            }
+        }
+    } else if (c == '-') {
+        if (SYN_AT(d, len, i, "--[[")) {
+            syn_add_struct(scores, structural, SYN_LANG_LUA, SYN_W_DECISIVE);
+        } else if (SYN_AT(d, len, i, "->") && !(*punct_seen & SYN_PB_C_ARROW) &&
+                   i > 0 && (ascii_is_alnum(d[i - 1]) || d[i - 1] == '_' || d[i - 1] == ')' || d[i - 1] == ']') &&
+                   i + 2 < len && syn_is_ident_start(d[i + 2])) {
+            *punct_seen |= SYN_PB_C_ARROW;
+            syn_add_struct(scores, structural, SYN_LANG_C, SYN_W_MED);
+        }
+    } else if (c == '~' && SYN_AT(d, len, i, "~=") && !(*punct_seen & SYN_PB_LUA_NEQ)) {
+        *punct_seen |= SYN_PB_LUA_NEQ;
+        syn_add_struct(scores, structural, SYN_LANG_LUA, SYN_W_HIGH);
+    } else if (c == '&' && SYN_AT(d, len, i, "&str") && !(*punct_seen & SYN_PB_RUST_STR)) {
+        *punct_seen |= SYN_PB_RUST_STR;
+        syn_add_struct(scores, structural, SYN_LANG_RUST, SYN_W_STRONG);
+    } else if (c == '$') {
+        if (SYN_AT(d, len, i, "$(") && !(*punct_seen & SYN_PB_SH_SUB)) {
+            *punct_seen |= SYN_PB_SH_SUB;
+            syn_add_struct(scores, structural, SYN_LANG_SHELL, SYN_W_MED);
+        } else if (SYN_AT(d, len, i, "${") && !(*punct_seen & SYN_PB_SH_VAR)) {
+            *punct_seen |= SYN_PB_SH_VAR;
+            scores[SYN_LANG_SHELL] += SYN_W_LOW;
+        }
+    } else if (c == '.' && (SYN_AT_CI(d, len, i, ".globl") || SYN_AT_CI(d, len, i, ".global"))) {
+        syn_add_struct(scores, structural, SYN_LANG_ASM, SYN_W_DECISIVE);
+    }
+}
+
+#undef SYN_AT
+#undef SYN_AT_CI
+
+SynLang syn_detect_lang(Str src) {
+    if (!src.data || src.len < SYN_DETECT_MIN_BYTES) return SYN_LANG_PLAIN;
+    i32 len = (src.len > SYN_MAX_DETECT_BYTES) ? SYN_MAX_DETECT_BYTES : (i32)src.len;
+    const u8 *d = src.data;
+
+    SynLang sb = syn_detect_shebang(d, len);
+    if (sb != SYN_LANG_PLAIN) return sb;
+    if (syn_looks_like_diff(d, len)) return SYN_LANG_DIFF;
+    if (syn_looks_like_json(d, len)) return SYN_LANG_JSON;
+
+    SynProseStats prose;
+    i32 md_score = 0;
+    syn_analyze_prose_and_md(d, len, &prose, &md_score);
+
+    i32 scores[SYN_LANG_COUNT];
+    u8 structural[SYN_LANG_COUNT];
+    u8 seen_word[countof(kDetectWords)];
+    mem_zero(scores, sizeof(scores));
+    mem_zero(structural, sizeof(structural));
+    mem_zero(seen_word, sizeof(seen_word));
+
+    u32 punct_seen = 0u;
+    b32 in_str = 0;
+    b32 in_fence = 0;
+    u8 fence_ch = 0;
+    i32 fence_len = 0;
+    b32 at_line_start = 1;
+    b32 at_stmt_start = 1;
+    i32 i = 0;
+
+    /* Explicit outer bound (Power-of-Ten Rule 2) */
+    for (i32 iter = 0; iter < len && i < len; ++iter) {
+        i32 prev_i = i;
+        u8 c = d[i];
+
+        if (at_line_start && !in_str) {
+            i32 le = syn_scan_to_eol(d, len, i);
+            i32 ce = (le > i && d[le - 1] == '\r') ? (le - 1) : le;
+            u8 fch = 0;
+            i32 flen = 0;
+            if (syn_is_md_fence_line(d, i, ce, &fch, &flen)) {
+                if (!in_fence) {
+                    in_fence = 1;
+                    fence_ch = fch;
+                    fence_len = flen;
+                } else if (fch == fence_ch && flen >= fence_len) {
+                    in_fence = 0;
+                }
+                i = (le < len) ? (le + 1) : len;
+                at_line_start = 1;
+                at_stmt_start = 1;
+                continue;
+            }
+            if (in_fence) {
+                i = (le < len) ? (le + 1) : len;
+                at_line_start = 1;
+                at_stmt_start = 1;
+                continue;
+            }
+        }
+
+        if (in_str) {
+            if (c == '\\' && i + 1 < len) {
+                i += 2;
+                continue;
+            }
+            if (c == '"') {
+                in_str = 0;
+            } else if (c == '\n') {
+                in_str = 0;
+                at_line_start = 1;
+                at_stmt_start = 1;
+            }
+            i++;
+            continue;
+        }
+        if (c == '\n') {
+            at_line_start = 1;
+            at_stmt_start = 1;
+            i++;
+            continue;
+        }
+        if (c == ' ' || c == '\t' || c == '\r') {
+            i++;
+            continue;
+        }
+        if (c == '"') {
+            in_str = 1;
+            at_line_start = 0;
+            at_stmt_start = 0;
+            i++;
+            continue;
+        }
+        if (c == '/' && i + 1 < len && ((d[i + 1] == '/' && (i == 0 || d[i - 1] != ':')) || d[i + 1] == '*')) {
+            b32 is_line_cmt = (d[i + 1] == '/');
+            u32 bit = is_line_cmt ? SYN_PB_CMT_SLASH : SYN_PB_CMT_BLOCK;
+            if (!(punct_seen & bit)) {
+                punct_seen |= bit;
+                scores[SYN_LANG_C] += SYN_W_TINY;
+                scores[SYN_LANG_CPP] += SYN_W_TINY;
+                scores[SYN_LANG_RUST] += SYN_W_TINY;
+                scores[SYN_LANG_JS] += SYN_W_TINY;
+                scores[SYN_LANG_GO] += SYN_W_TINY;
+            }
+            if (is_line_cmt) {
+                i = syn_scan_to_eol(d, len, i + 2);
+            } else {
+                i = syn_scan_block_comment(d, len, i + 2, '*', '/');
+            }
+            at_line_start = 0;
+            at_stmt_start = 0;
+            continue;
+        }
+
+        if (syn_is_ident_start(c)) {
+            i32 w0 = i;
+            for (i32 s = 0; s < len && i < len && (ascii_is_alnum(d[i]) || d[i] == '_'); ++s) i++;
+            i32 wlen = i - w0;
+            if (!prose.is_prose_heavy && !syn_is_ambiguous_detect_word(d + w0, wlen)) {
+                i32 wi = syn_lookup_detect_word(d + w0, wlen);
+                if (wi >= 0 && !seen_word[wi]) {
+                    scores[kDetectWords[wi].lang] += (i32)kDetectWords[wi].weight;
+                    seen_word[wi] = 1;
+                }
+            }
+            syn_score_word_ctx(d, len, w0, i, at_line_start, at_stmt_start, scores, structural);
+            at_line_start = 0;
+            at_stmt_start = 0;
+        } else {
+            syn_score_punct(d, len, i, scores, structural, &punct_seen);
+            at_line_start = 0;
+            at_stmt_start = (c == ';' || c == '(') ? 1 : 0;
+            i++;
+        }
+        if (i <= prev_i) i = prev_i + 1;
+    }
+
+    if (syn_looks_like_ini(d, len) || syn_looks_like_yaml(d, len)) {
+        scores[SYN_LANG_INI] += SYN_W_STRONG;
+        structural[SYN_LANG_INI] = 1;
+    }
+    if (scores[SYN_LANG_CPP] >= SYN_W_STRONG && scores[SYN_LANG_C] > 0) {
+        scores[SYN_LANG_CPP] += scores[SYN_LANG_C];
+        if (structural[SYN_LANG_C]) structural[SYN_LANG_CPP] = 1;
+    }
+    scores[SYN_LANG_MARKDOWN] = md_score;
+
+    SynLang best = SYN_LANG_PLAIN;
+    i32 best_score = SYN_DETECT_MIN_SCORE - 1;
+    for (i32 li = 1; li < SYN_LANG_COUNT; ++li) {
+        i32 sc = scores[li];
+        if (li != SYN_LANG_MARKDOWN) {
+            if (prose.is_prose_heavy) {
+                if (!structural[li] || sc < SYN_DET_PROSE_CODE_MIN) continue;
+            } else if (prose.is_prose_like) {
+                if (!structural[li] || sc < SYN_DET_PROSE_LIKE_MIN) continue;
+            }
+        }
+        if (sc > best_score) {
+            best_score = sc;
+            best = (SynLang)li;
+        }
+    }
+    return best;
+}
