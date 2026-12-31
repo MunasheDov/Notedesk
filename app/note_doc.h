@@ -181,6 +181,14 @@ b32  doc_transform_case(NoteDoc *d, NoteCaseMode mode, f64 now_sec);
 
 b32  doc_find_next(const NoteDoc *d, Str query, i64 from_off, b32 case_sensitive,
                    b32 backward, i64 *out_lo, i64 *out_hi);
+b32  doc_find_next_ex(const NoteDoc *d, Str query, i64 from_off, b32 case_sensitive,
+                      b32 whole_word, b32 backward, i64 *out_lo, i64 *out_hi);
 i32  doc_count_matches(const NoteDoc *d, Str query, b32 case_sensitive, i32 cap);
+i32  doc_count_matches_ex(const NoteDoc *d, Str query, b32 case_sensitive,
+                          b32 whole_word, i32 cap);
 b32  doc_replace_current(NoteDoc *d, Str query, Str replacement, b32 case_sensitive, f64 now_sec);
+b32  doc_replace_current_ex(NoteDoc *d, Str query, Str replacement, b32 case_sensitive,
+                            b32 whole_word, f64 now_sec);
 i32  doc_replace_all(NoteDoc *d, Str query, Str replacement, b32 case_sensitive, f64 now_sec);
+i32  doc_replace_all_ex(NoteDoc *d, Str query, Str replacement, b32 case_sensitive,
+                        b32 whole_word, f64 now_sec);

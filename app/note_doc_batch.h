@@ -788,7 +788,8 @@ b32 doc_sort_lines(NoteDoc *d, b32 descending, f64 now_sec) {
 
 /* ---- Single-Pass Streaming Replace All ---- */
 
-i32 doc_replace_all(NoteDoc *d, Str query, Str replacement, b32 case_sensitive, f64 now_sec) {
+i32 doc_replace_all_ex(NoteDoc *d, Str query, Str replacement, b32 case_sensitive,
+                       b32 whole_word, f64 now_sec) {
     if (!d || !query.data || query.len <= 0 || (i64)query.len > d->total_bytes) return 0;
     if (replacement.len < 0 || (replacement.len > 0 && !replacement.data)) return 0;
 
@@ -818,8 +819,7 @@ i32 doc_replace_all(NoteDoc *d, Str query, Str replacement, b32 case_sensitive, 
         i64 lim = got - qlen;
         i64 i = 0;
         while (i <= lim && !out.failed) {
-            u8 c = case_sensitive ? chunk[i] : ascii_lower(chunk[i]);
-            if (c == first && doc_buf_match_at(chunk + i, query.data, query.len, case_sensitive)) {
+            if (doc_find_match_ww(d, chunk, pos, i, query, first, case_sensitive, whole_word)) {
                 i64 moff = pos + i;
                 if (count == 0) {
                     (void)doc_gb_reserve(&out, i64_min(d->total_bytes, (i64)DOC_BATCH_MAX_BYTES));
@@ -852,4 +852,8 @@ i32 doc_replace_all(NoteDoc *d, Str query, Str replacement, b32 case_sensitive, 
                             last_after, last_after, 0, now_sec, 0.0);
     os_mem_free(out.data);
     return ok ? count : 0;
+}
+
+i32 doc_replace_all(NoteDoc *d, Str query, Str replacement, b32 case_sensitive, f64 now_sec) {
+    return doc_replace_all_ex(d, query, replacement, case_sensitive, 0, now_sec);
 }
