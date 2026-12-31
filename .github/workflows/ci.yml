@@ -1,0 +1,32 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  build-and-test:
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libx11-dev libxext-dev libfreetype-dev gcc-mingw-w64-x86-64
+
+      - name: Bootstrap nob
+        run: cc -std=c11 -O2 -I. -o nob nob.c
+
+      - name: Lint
+        run: ./nob lint
+
+      - name: Release tests
+        run: ./nob test
+
+      - name: Debug tests (ASan + UBSan)
+        run: ./nob debug test
+
+      - name: Kit boundary check (Linux + Win64)
+        run: ./nob kit-check win
