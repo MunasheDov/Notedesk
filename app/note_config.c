@@ -798,7 +798,10 @@ void note_app_toggle_distraction_free(NoteApp *app) {
         app->goto_open = 0;
         app->focus = FOCUS_EDITOR;
         if (!os_window_is_fullscreen()) os_window_toggle_fullscreen();
-        note_app_set_status(app, "Distraction-free mode (F11 to exit)");
+        char kb[NOTE_TITLE_CAP];
+        Str sc = note_cmd_shortcut_label(app, CMD_TOGGLE_DISTRACTION_FREE, kb, (isize)sizeof(kb));
+        if (sc.len > 0) note_app_set_status_fmt(app, "Distraction-free mode (%.*s to exit)", (i32)sc.len, sc.cdata);
+        else note_app_set_status(app, "Distraction-free mode");
     } else {
         if (os_window_is_fullscreen()) os_window_toggle_fullscreen();
         note_app_set_status(app, "Exited distraction-free mode");

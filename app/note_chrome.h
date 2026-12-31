@@ -299,7 +299,7 @@ static void draw_tab_bar(NoteUi *ui, ChromeAnchors *ca) {
         app->focus = FOCUS_EDITOR;
         *ui->f.needs_redraw = 1;
     }
-    if (plus_res.hovered) chrome_set_tooltip(ui, ca, new_tab_r, STR("New scratch tab (Ctrl+N)"), 1);
+    if (plus_res.hovered) chrome_set_tooltip(ui, ca, new_tab_r, note_cmd_fmt_tip(app, "New scratch tab", CMD_NEW_SCRATCH), 1);
 
     if (custom_chrome) {
         draw_window_controls(ui, win_ctrl_x0, tabs_h, win_btn_w, is_max || is_fs,
@@ -510,7 +510,7 @@ static void draw_tool_bar(NoteUi *ui, NoteTab *tab, ChromeAnchors *ca) {
         }
     }
 
-    if (chrome_tool_slot(ui, ca, &row, 1, f12, STR("Wrap"), STR("Toggle Intelligent Word Wrap (Alt+Z)"), 1, app->word_wrap, 0)) {
+    if (chrome_tool_slot(ui, ca, &row, 1, f12, STR("Wrap"), note_cmd_fmt_tip(app, "Toggle Intelligent Word Wrap", CMD_TOGGLE_WORD_WRAP), 1, app->word_wrap, 0)) {
         app->word_wrap = !app->word_wrap;
         if (tab) {
             tab->top_subrow = 0;
@@ -534,8 +534,7 @@ static void draw_tool_bar(NoteUi *ui, NoteTab *tab, ChromeAnchors *ca) {
     if (tab && syn_lang_has_wysiwyg(tab->lang)) {
         b32 is_tbl = syn_lang_is_table(tab->lang);
         if (chrome_tool_slot(ui, ca, &row, 1, f12, is_tbl ? STR("Table") : STR("WYSIWYG"),
-                             is_tbl ? STR("Toggle Table Grid (Ctrl+Shift+M)")
-                                    : STR("Toggle Obsidian-style Markdown WYSIWYG (Ctrl+Shift+M)"),
+                             note_cmd_fmt_tip(app, is_tbl ? "Toggle Table Grid" : "Toggle Obsidian-style Markdown WYSIWYG", CMD_TOGGLE_MD_WYSIWYG),
                              1, tab->md_wysiwyg, 0)) {
             note_app_toggle_md_wysiwyg(app);
             *ui->f.needs_redraw = 1;
@@ -549,12 +548,11 @@ static void draw_tool_bar(NoteUi *ui, NoteTab *tab, ChromeAnchors *ca) {
     }
 
     /* Left file group (flush to left edge, zero dead gap within group) */
-    if (chrome_tool_slot(ui, ca, &row, 0, f12, STR("New"), STR("New scratch file (Ctrl+N)"), 1, 0, 0)) {
+    if (chrome_tool_slot(ui, ca, &row, 0, f12, STR("New"), note_cmd_fmt_tip(app, "New scratch file", CMD_NEW_SCRATCH), 1, 0, 0)) {
         note_app_new_scratch_tab(app, 1);
         app->focus = FOCUS_EDITOR;
         *ui->f.needs_redraw = 1;
     }
-
     i32 open_w = chrome_btn_w(z, f12, STR("Open"));
     if (row.w >= open_w) {
         Rect r = rect_cut_left(&row, open_w);
@@ -566,14 +564,16 @@ static void draw_tool_bar(NoteUi *ui, NoteTab *tab, ChromeAnchors *ca) {
             (void)note_app_open_dialog_ex(app, 0);
             *ui->f.needs_redraw = 1;
         }
-        if (open_r.hovered) chrome_set_tooltip(ui, ca, r, STR("Open file (Ctrl+O) · Middle-click: new tab"), 1);
+        if (open_r.hovered) {
+            Str otip = note_cmd_fmt_tip(app, "Open file", CMD_OPEN_FILE);
+            chrome_set_tooltip(ui, ca, r, str_fmt(&app->frame, "%.*s \xC2\xB7 Middle-click: new tab", (i32)otip.len, otip.cdata), 1);
+        }
     }
-
-    if (chrome_tool_slot(ui, ca, &row, 0, f12, STR("Save"), STR("Save (Ctrl+S)"), tab != 0, 0, 0) && tab) {
+    if (chrome_tool_slot(ui, ca, &row, 0, f12, STR("Save"), note_cmd_fmt_tip(app, "Save", CMD_SAVE), tab != 0, 0, 0) && tab) {
         (void)note_app_save_tab(app, app->active_tab, 0);
         *ui->f.needs_redraw = 1;
     }
-    if (chrome_tool_slot(ui, ca, &row, 0, f12, STR("Save As"), STR("Save As via native picker (Ctrl+Shift+S)"), tab != 0, 0, 0) && tab) {
+    if (chrome_tool_slot(ui, ca, &row, 0, f12, STR("Save As"), note_cmd_fmt_tip(app, "Save As via native picker", CMD_SAVE_AS), tab != 0, 0, 0) && tab) {
         (void)note_app_save_tab(app, app->active_tab, 1);
         *ui->f.needs_redraw = 1;
     }
@@ -583,28 +583,26 @@ static void draw_tool_bar(NoteUi *ui, NoteTab *tab, ChromeAnchors *ca) {
         ca->clicked_chrome_toggle = 1;
         *ui->f.needs_redraw = 1;
     }
-
     /* Semantic group break between File and Edit controls */
     b32 can_undo = tab && note_doc_can_undo(&tab->doc);
     b32 can_redo = tab && note_doc_can_redo(&tab->doc);
     if (row.w >= chrome_btn_w(z, f12, STR("Undo")) + sep_w) {
         chrome_draw_group_sep(c, th, rect_cut_left(&row, sep_w));
-        if (chrome_tool_slot(ui, ca, &row, 0, f12, STR("Undo"), STR("Undo (Ctrl+Z)"), can_undo, 0, 0) &&
+        if (chrome_tool_slot(ui, ca, &row, 0, f12, STR("Undo"), note_cmd_fmt_tip(app, "Undo", CMD_UNDO), can_undo, 0, 0) &&
             tab && note_doc_undo(&tab->doc)) {
             note_app_ensure_cursor_visible(app, tab);
             note_app_refresh_tab_meta(app, tab);
             *ui->f.needs_redraw = 1;
         }
     }
-    if (chrome_tool_slot(ui, ca, &row, 0, f12, STR("Redo"),
-                         STR("Redo (Ctrl+Y / Ctrl+Shift+Z)"), can_redo, 0, 0) &&
+    if (chrome_tool_slot(ui, ca, &row, 0, f12, STR("Redo"), note_cmd_fmt_tip(app, "Redo", CMD_REDO), can_redo, 0, 0) &&
         tab && note_doc_redo(&tab->doc)) {
         note_app_ensure_cursor_visible(app, tab);
         note_app_refresh_tab_meta(app, tab);
         *ui->f.needs_redraw = 1;
     }
     if (chrome_tool_slot(ui, ca, &row, 0, f12, STR("Find"),
-                         STR("Find & Replace (Ctrl+F / Ctrl+H)"), 1, app->find_open, 0)) {
+                         note_cmd_fmt_tip2(app, "Find & Replace", CMD_FIND, CMD_FIND_REPLACE), 1, app->find_open, 0)) {
         if (app->find_open) {
             app->find_open = 0;
             app->replace_open = 0;
@@ -888,21 +886,21 @@ static void chrome_draw_overlay_controls(NoteUi *ui, ChromeAnchors *ca, Rect *ro
         (void)note_overlays_step(app, -1);
         *ui->f.needs_redraw = 1;
     }
-    if (pr.hovered) chrome_set_tooltip(ui, ca, ca->overlay_prev_btn, STR("Previous hint"), 0);
+    if (pr.hovered) chrome_set_tooltip(ui, ca, ca->overlay_prev_btn, note_cmd_fmt_tip(app, "Previous hint", CMD_OVERLAY_PREV), 0);
 
     UiBtnResult nr = ui_button(&ui->f, ca->overlay_next_btn, STR(">"), f11, 1, 0, 0, 1);
     if (nr.clicked) {
         (void)note_overlays_step(app, 1);
         *ui->f.needs_redraw = 1;
     }
-    if (nr.hovered) chrome_set_tooltip(ui, ca, ca->overlay_next_btn, STR("Next hint"), 0);
+    if (nr.hovered) chrome_set_tooltip(ui, ca, ca->overlay_next_btn, note_cmd_fmt_tip(app, "Next hint", CMD_OVERLAY_NEXT), 0);
 
     UiBtnResult cr = ui_icon_button(&ui->f, ca->overlay_clear_btn, DRAW_ICON_CLOSE, 1, 0, 0, 1);
     if (cr.clicked) {
         note_overlays_clear(app);
         *ui->f.needs_redraw = 1;
     }
-    if (cr.hovered) chrome_set_tooltip(ui, ca, ca->overlay_clear_btn, STR("Clear hints"), 0);
+    if (cr.hovered) chrome_set_tooltip(ui, ca, ca->overlay_clear_btn, note_cmd_fmt_tip(app, "Clear hints", CMD_OVERLAY_CLEAR), 0);
 }
 
 static void draw_status_bar(NoteUi *ui, NoteTab *tab, ChromeAnchors *ca) {

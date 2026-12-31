@@ -782,6 +782,21 @@ static void test_polish_deflate_delta_ed25519_and_help_menu(void) {
     CHECK(app->popover == POP_CHANGELOG);
     CHECK(note_cmd_exec(app, CMD_OPEN_HELP, 1.0));
     CHECK(app->popover == POP_HELP);
+
+    /* 6. Live keybind formatting in tooltips & status messages */
+    CHECK(str_eq(note_cmd_fmt_tip(app, "Save", CMD_SAVE), STR("Save (Ctrl+S)")));
+    CHECK(str_eq(note_cmd_fmt_tip2(app, "Find & Replace", CMD_FIND, CMD_FIND_REPLACE),
+                 STR("Find & Replace (Ctrl+F / Ctrl+H)")));
+    note_keybinds_set(app, CMD_SAVE, OS_KEY_S, OS_MOD_ALT, 0);
+    CHECK(str_eq(note_cmd_fmt_tip(app, "Save", CMD_SAVE), STR("Save (Alt+S)")));
+    note_keybinds_set(app, CMD_SAVE, OS_KEY_NONE, 0, 1);
+    CHECK(str_eq(note_cmd_fmt_tip(app, "Save", CMD_SAVE), STR("Save")));
+    note_keybinds_set(app, CMD_TOGGLE_DISTRACTION_FREE, OS_KEY_F2, OS_MOD_ALT, 0);
+    note_app_toggle_distraction_free(app);
+    CHECK(str_contains_nocase(str_from_cstr(app->status_msg), STR("Alt+F2")));
+    note_app_toggle_distraction_free(app);
+    note_keybinds_reset_all(app);
+
     note_app_shutdown(app);
     os_mem_free(app);
 

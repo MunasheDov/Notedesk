@@ -445,8 +445,9 @@ void note_menu_draw_bar(NoteUi *ui, NoteTab *tab, ChromeAnchors *ca, Rect row, i
             }
             if (wres.hovered && app->popover == POP_NONE) {
                 note_chrome_set_tooltip(ui, ca, wr,
-                                        is_tbl ? STR("Toggle Table Grid (Ctrl+Shift+M)")
-                                               : STR("Toggle Markdown WYSIWYG (Ctrl+Shift+M)"), 1);
+                                        note_cmd_fmt_tip(app, is_tbl ? "Toggle Table Grid"
+                                                                     : "Toggle Markdown WYSIWYG",
+                                                         CMD_TOGGLE_MD_WYSIWYG), 1);
             }
         }
         if (is_tbl && tab->md_wysiwyg) {

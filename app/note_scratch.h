@@ -592,7 +592,6 @@ b32 note_app_save_tab(NoteApp *app, i32 idx, b32 force_save_as) {
     NoteTab *t = &app->tabs[idx];
     ArenaTemp scratch = scratch_begin(0, 0);
     char *err = arena_push(scratch.arena, char, ERR_CAP);
-
     if (t->is_scratch && !force_save_as) {
         os_fs_mkdir_p(app->scratch_dir);
         if (!doc_save_file(&t->doc, t->path, err, ERR_CAP)) {
@@ -603,11 +602,13 @@ b32 note_app_save_tab(NoteApp *app, i32 idx, b32 force_save_as) {
         t->scratch_has_file = 1;
         t->scratch_dirty_since = 0.0;
         note_finish_tab_save(app, t, 1);
-        note_app_set_status(app, "Scratch saved (Ctrl+Shift+S to Save As)");
+        char kb[NOTE_TITLE_CAP];
+        Str sc = note_cmd_shortcut_label(app, CMD_SAVE_AS, kb, (isize)sizeof(kb));
+        if (sc.len > 0) note_app_set_status_fmt(app, "Scratch saved (%.*s to Save As)", (i32)sc.len, sc.cdata);
+        else note_app_set_status(app, "Scratch saved");
         scratch_end(scratch);
         return 1;
     }
-
     if (force_save_as || !t->path[0]) {
         const char *def_name = (!t->is_scratch && t->path[0]) ? note_path_basename(t->path) : "untitled.txt";
         if (note_jobs_save_dialog_async(idx, app->last_open_dir, def_name)) {
@@ -615,8 +616,7 @@ b32 note_app_save_tab(NoteApp *app, i32 idx, b32 force_save_as) {
             return 1;
         }
         char *out_path = arena_push(scratch.arena, char, PATH_CAP);
-        if (!os_dialog_save_file("Save File As", app->last_open_dir, def_name, out_path, PATH_CAP) ||
-            !out_path[0]) {
+        if (!os_dialog_save_file("Save File As", app->last_open_dir, def_name, out_path, PATH_CAP) || !out_path[0]) {
             scratch_end(scratch);
             return 0;
         }
@@ -624,7 +624,6 @@ b32 note_app_save_tab(NoteApp *app, i32 idx, b32 force_save_as) {
         scratch_end(scratch);
         return ok;
     }
-
     if (!doc_save_file(&t->doc, t->path, err, ERR_CAP)) {
         note_app_set_status_fmt(app, "Save failed: %s", err[0] ? err : "I/O error");
         scratch_end(scratch);

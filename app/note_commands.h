@@ -156,6 +156,26 @@ Str               note_cmd_shortcut_label(const NoteApp *app, NoteCmdId id, char
 b32               note_cmd_exec(NoteApp *app, NoteCmdId id, f64 now_sec);
 Str               note_cmd_badge(const NoteApp *app, NoteCmdId id);
 
+static inline Str note_cmd_fmt_tip(NoteApp *app, const char *base, NoteCmdId id) {
+    char kb[NOTE_TITLE_CAP];
+    Str sc = note_cmd_shortcut_label(app, id, kb, (isize)sizeof(kb));
+    if (sc.len <= 0) return str_from_cstr(base);
+    return str_fmt(&app->frame, "%s (%.*s)", base, (i32)sc.len, sc.cdata);
+}
+
+static inline Str note_cmd_fmt_tip2(NoteApp *app, const char *base, NoteCmdId id1, NoteCmdId id2) {
+    char kb1[NOTE_TITLE_CAP];
+    char kb2[NOTE_TITLE_CAP];
+    Str s1 = note_cmd_shortcut_label(app, id1, kb1, (isize)sizeof(kb1));
+    Str s2 = note_cmd_shortcut_label(app, id2, kb2, (isize)sizeof(kb2));
+    if (s1.len > 0 && s2.len > 0) {
+        return str_fmt(&app->frame, "%s (%.*s / %.*s)", base, (i32)s1.len, s1.cdata, (i32)s2.len, s2.cdata);
+    }
+    if (s1.len > 0) return str_fmt(&app->frame, "%s (%.*s)", base, (i32)s1.len, s1.cdata);
+    if (s2.len > 0) return str_fmt(&app->frame, "%s (%.*s)", base, (i32)s2.len, s2.cdata);
+    return str_from_cstr(base);
+}
+
 #ifdef NOTE_COMMANDS_IMPL
 
 enum {

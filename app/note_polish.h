@@ -110,7 +110,14 @@ void note_app_check_external_changes(NoteApp *app, f64 now_sec) {
                 }
             } else if (!t->disk_changed_warned) {
                 t->disk_changed_warned = 1;
-                note_app_set_status(app, "File changed on disk \xE2\x80\x94 press Ctrl+R to reload");
+                char kb[NOTE_TITLE_CAP];
+                Str sc = note_cmd_shortcut_label(app, CMD_RELOAD_FILE, kb, (isize)sizeof(kb));
+                if (sc.len > 0) {
+                    note_app_set_status_fmt(app, "File changed on disk \xE2\x80\x94 press %.*s to reload",
+                                            (i32)sc.len, sc.cdata);
+                } else {
+                    note_app_set_status(app, "File changed on disk \xE2\x80\x94 reload from File menu");
+                }
             }
         }
     }

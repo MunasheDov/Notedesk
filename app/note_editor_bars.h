@@ -34,14 +34,17 @@ static void editor_draw_empty_state(NoteUi *ui, Rect er, Rect vbar_r) {
     const OS_Input *inp = ui->f.inp;
     const ThemePalette *th = ui->th;
     f32 z = ui->f.scale;
-
     (void)note_vscrollbar_begin(c, inp, 0, vbar_r);
     draw_rect_fill(c, vbar_r, th->scroll_track);
     note_vscrollbar_end(c);
-
     (void)note_editor_canvas_begin(c, inp, 0, er);
     draw_rect_fill(c, er, th->bg);
-    Str hint = STR("No open tabs \xE2\x80\x94 Ctrl+N for new scratch, Ctrl+O to open file");
+    char k1[NOTE_TITLE_CAP], k2[NOTE_TITLE_CAP];
+    Str s1 = note_cmd_shortcut_label(ui->app, CMD_NEW_SCRATCH, k1, (isize)sizeof(k1));
+    Str s2 = note_cmd_shortcut_label(ui->app, CMD_OPEN_FILE, k2, (isize)sizeof(k2));
+    Str hint = (s1.len > 0 && s2.len > 0)
+                   ? str_fmt(&ui->app->frame, "No open tabs \xE2\x80\x94 %.*s for new scratch, %.*s to open file", (i32)s1.len, s1.cdata, (i32)s2.len, s2.cdata)
+                   : STR("No open tabs \xE2\x80\x94 use File menu or + to open a tab");
     i32 hpx = ui_font_px(z, ui->app->tw.font_ui_lg);
     OS_FontMetrics fm = os_font_metrics(OS_FONT_REGULAR, hpx);
     i32 tw = os_text_width(OS_FONT_REGULAR, hpx, hint);

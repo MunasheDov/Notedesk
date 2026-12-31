@@ -67,12 +67,27 @@ static const f32 CLPOP_W_DP        = 540.0f;
 static const f32 CLPOP_H_DP        = 440.0f;
 static const f32 CLPOP_KEY_STEP_DP = 48.0f;
 
-static const char *const kHelpQuickTips[HPOP_TIP_COUNT] = {
-    "Ctrl+P Command Palette \xC2\xB7 Alt+F/E/V/T/H or F10 opens menus",
-    "Ctrl+Click opens file paths & URLs \xC2\xB7 Drag files or images into the window",
-    "Ctrl+Shift+M toggles Markdown WYSIWYG or CSV/TSV Table Grid",
-    "Middle-click in Recent/Open opens a new tab \xC2\xB7 Scratches auto-save",
-};
+static Str note_help_tip_line(NoteApp *app, i32 idx) {
+    char kb[NOTE_TITLE_CAP];
+    if (idx == 0) {
+        Str sc = note_cmd_shortcut_label(app, CMD_OPEN_PALETTE, kb, (isize)sizeof(kb));
+        return sc.len > 0
+                   ? str_fmt(&app->frame, "%.*s Command Palette \xC2\xB7 Alt+F/E/V/T/H or F10 opens menus",
+                             (i32)sc.len, sc.cdata)
+                   : STR("Alt+F/E/V/T/H or F10 opens menus \xC2\xB7 View -> Command Palette");
+    }
+    if (idx == 1) {
+        return STR("Ctrl+Click opens file paths & URLs \xC2\xB7 Drag files or images into the window");
+    }
+    if (idx == 2) {
+        Str sc = note_cmd_shortcut_label(app, CMD_TOGGLE_MD_WYSIWYG, kb, (isize)sizeof(kb));
+        return sc.len > 0
+                   ? str_fmt(&app->frame, "%.*s toggles Markdown WYSIWYG or CSV/TSV Table Grid",
+                             (i32)sc.len, sc.cdata)
+                   : STR("Toggle Markdown WYSIWYG or CSV/TSV Table Grid from the View menu");
+    }
+    return STR("Middle-click in Recent/Open opens a new tab \xC2\xB7 Scratches auto-save");
+}
 
 static const char *const kIndentLabels[IND_OPT_COUNT] = {
     "Indent with Spaces",
@@ -452,7 +467,7 @@ static void note_draw_help_popover(NoteUi *ui, UiFrame *puf, Rect pop_rect) {
             Rect tr = rect_cut_top(&tips_r, tip_h);
             if (tr.h <= 0) break;
             Str tip_s = note_pop_ellipsize(&app->frame, OS_FONT_REGULAR, f11,
-                                           str_from_cstr(kHelpQuickTips[ti]), i32_max(1, tr.w));
+                                           note_help_tip_line(app, ti), i32_max(1, tr.w));
             draw_text(c, OS_FONT_REGULAR, f11, tr.x, tr.y + (tr.h - fm11.line_height) / 2,
                       tip_s, th->muted_text);
         }
