@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.1.3
+- Added Side-by-Side Split and Unified Inline Diff/Compare as first-class tabs (`Ctrl+Shift+D`, `F7`/`Shift+F7`, `--diff <fileA> <fileB>`, and `DIFF_*` agent commands), powered by a Patience + Myers engine with similarity-guided hunk pairing, intra-line word/character emphasis, syntax highlighting under diff tints, collapsible unchanged context folds, live auto-rediff, scrollbar overview minimap ticks, and undoable Left↔Right hunk merging (`»`/`«`).
+- Eliminated startup gray-frame flashes and restored ~11–15 ms time-to-usage on maximized windows by deferring window reveal until Frame 1 is painted (`_NET_WORKAREA` / Win32 work-area pre-sizing), deferring heavy XIM/XRandR/Fontconfig probes past the first visible frame, coalescing X11 `ConfigureNotify` bursts, and removing Frame-1 cursor probes.
+- Accelerated giant-file editing and syntax highlighting (SIMD SSE2 line/break scanning, chunked large piece inserts, async off-thread undo disk flushes, smart multi-line syntax checkpoints, and 64-bit LZ match extension), cutting `sqlite3.c` (9 MB / 257k lines) full indexing by ~36× and mid-file typing by ~14×.
+- Fixed Markdown WYSIWYG and CSV/TSV table overlay, inlay, find-highlight, and bullet-point alignment across headings, nested lists, task items, blockquotes, inline code pills, GFM tables, and fenced code blocks.
+- Upgraded annotations/inlays with optional `author=` name tags, progressive hover-reveal `×` dismiss, and right-click context menu actions (`Copy`, `Remove`, `Remove by Author`, `Clear All`).
+- Fixed dirty tab close ("Discard Changes" confirmation no longer self-dismisses on the click frame), added undo/redo-to-clean dirty detection (`saved_cursor` + content hash), redesigned Recent Files into a clean column-aligned table, and fixed maximized-window typing/rendering stalls on Win64 and Linux X11.
+- Added Windows console-subsystem CLI wrappers (`notedesk.com` and `notedesk-ctl.exe`) for seamless PowerShell/CMD `--ctl` piping, plus Agent protocol upgrades: tab/app `CHECKPOINT`/`RESTORE`, non-focus-stealing `WITH_TAB`/`tab=<idx>`, `SELECT_LINES`/`SELECT_POS`, `GET_IDLE` (`idle_ms`, `edit_idle_ms`), `gen=<N>` in `GET_STATE`/`GET_TABS`, consistent path quoting, and raw `'...'`/`r"..."` path literals.
+
 ## 0.1.2
 - Added ChanDesk-style middle-mouse autoscroll with hold-to-drag and click-to-lock modes, deadzone + linear/quadratic speed curve, click-cancel swallowing, `Esc` cancel, scroll cursors, and premultiplied anti-aliased anchor icon.
 - Deflate-compressed the embedded CJK fallback font (`DroidSansFallbackFull.ttf.z`), shrinking Linux and Win64 release binaries from ~4.8 MB to ~2.85 MB while preserving lazy zero-startup-cost decoding.
