@@ -79,6 +79,7 @@ struct NoteDoc {
     b32          dirty;
     u64          edit_gen;
     u64          saved_gen;
+    i64          min_dirty_off;
 
     i64          cursor;
     i64          sel_anchor;

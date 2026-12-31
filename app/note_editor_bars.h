@@ -13,6 +13,8 @@ enum {
     NE_DRAG_TEXT_THRESH_PX = 4,
     NE_SEL_DRAG_THRESH_PX  = 3,
     NE_DRAG_OUT_MAX_BYTES  = 4 * 1024 * 1024,
+    NE_MAX_SCROLL_MARGIN   = 4,
+    NE_MAX_SCROLL_DEL_LIM  = 16,
 };
 
 static const f32 NE_AUTOSCROLL_BASE_PX = 180.0f;
@@ -85,9 +87,8 @@ static void editor_clamp_scroll_pos(NoteTab *tab, i64 max_top_line, i32 max_top_
     if (tab->scroll_px_off < 0.0f) tab->scroll_px_off = 0.0f;
 }
 
-static b32 editor_sbar_drag_1d(const NoteUi *ui, b32 hot, i32 trk_pos, i32 trk_len,
-                               i32 thumb_len, i32 *thumb_pos, b32 *dragging, i32 *grab_off,
-                               i32 mouse_axis, f64 *out_frac) {
+static b32 editor_sbar_drag_1d(const NoteUi *ui, b32 hot, i32 trk_pos, i32 trk_len, i32 thumb_len,
+                               i32 *thumb_pos, b32 *dragging, i32 *grab_off, i32 mouse_axis, f64 *out_frac) {
     const OS_Input *inp = ui->f.inp;
     i32 travel = i32_max(1, trk_len - thumb_len);
     if (hot) {
@@ -217,8 +218,7 @@ static void editor_vbar_step(NoteUi *ui, NoteTab *tab, const EditorVbarCtx *vc, 
     note_vscrollbar_end(c);
 }
 
-static void editor_hbar_step(NoteUi *ui, NoteTab *tab, Rect sr, i32 content_w,
-                             i32 view_w, i32 text_pad_x, b32 is_draw) {
+static void editor_hbar_step(NoteUi *ui, NoteTab *tab, Rect sr, i32 content_w, i32 view_w, i32 text_pad_x, b32 is_draw) {
     SwCanvas *c = ui->f.c;
     const OS_Input *inp = ui->f.inp;
     f32 z = ui->f.scale;
@@ -271,9 +271,8 @@ static i32 editor_line_subrow_count(const NoteApp *app, const NoteTab *tab, i64 
     return i32_max(1, nseg);
 }
 
-static void editor_walk_back_subrows(const NoteApp *app, const NoteTab *tab,
-                                     i64 start_ln, i32 start_sub, i32 back_rows,
-                                     i32 fpx, i32 wrap_w, i32 tab_w, i64 *out_ln, i32 *out_sub) {
+static void editor_walk_back_subrows(const NoteApp *app, const NoteTab *tab, i64 start_ln, i32 start_sub,
+                                     i32 back_rows, i32 fpx, i32 wrap_w, i32 tab_w, i64 *out_ln, i32 *out_sub) {
     i64 ln = start_ln;
     i32 sub = i32_max(0, start_sub);
     i32 back = i32_max(0, back_rows);
@@ -296,9 +295,8 @@ static void editor_walk_back_subrows(const NoteApp *app, const NoteTab *tab,
     if (out_sub) *out_sub = sub;
 }
 
-static void editor_calc_max_scroll(const NoteApp *app, const NoteTab *tab, i64 total_lines,
-                                   i32 vis_rows, i32 fpx, i32 wrap_w, i32 tab_w,
-                                   i64 *out_max_line, i32 *out_max_sub) {
+static void editor_calc_max_scroll(const NoteApp *app, const NoteTab *tab, i64 total_lines, i32 vis_rows,
+                                   i32 fpx, i32 wrap_w, i32 tab_w, i64 *out_max_line, i32 *out_max_sub) {
     if (!app || !tab || total_lines <= 0) {
         if (out_max_line) *out_max_line = 0;
         if (out_max_sub) *out_max_sub = 0;
@@ -316,15 +314,30 @@ static void editor_calc_max_scroll(const NoteApp *app, const NoteTab *tab, i64 t
                              fpx, wrap_w, tab_w, out_max_line, out_max_sub);
 }
 
-static void editor_get_max_scroll(NoteApp *app, NoteTab *tab, i64 total_lines, i64 cur_ln,
-                                  i32 view_h, i32 vis_rows, i32 lh, i32 fpx, f32 dpi,
-                                  i32 wrap_w, i32 eff_tw, b32 md_wy,
-                                  i64 *out_max_line, i32 *out_max_sub) {
-    b32 hit = tab->max_scroll_valid && tab->max_scroll_gen == tab->doc.edit_gen &&
-              tab->max_scroll_cur_ln == cur_ln && tab->max_scroll_wrap_w == wrap_w &&
-              tab->max_scroll_view_h == view_h && tab->max_scroll_fpx == fpx &&
-              tab->max_scroll_tw == eff_tw && tab->max_scroll_dpi == dpi &&
-              tab->max_scroll_wrap == app->word_wrap && tab->max_scroll_wy == md_wy;
+static void editor_get_max_scroll(NoteApp *app, NoteTab *tab, i64 total_lines, i64 cur_ln, i32 view_h,
+                                  i32 vis_rows, i32 lh, i32 fpx, f32 dpi, i32 wrap_w, i32 eff_tw,
+                                  b32 md_wy, i64 *out_max_line, i32 *out_max_sub) {
+    b32 lay_ok = tab->max_scroll_valid && tab->max_scroll_wrap_w == wrap_w &&
+                 tab->max_scroll_view_h == view_h && tab->max_scroll_fpx == fpx &&
+                 tab->max_scroll_tw == eff_tw && tab->max_scroll_dpi == dpi &&
+                 tab->max_scroll_wrap == app->word_wrap && tab->max_scroll_wy == md_wy;
+    b32 hit = lay_ok && tab->max_scroll_gen == tab->doc.edit_gen &&
+              tab->max_scroll_total_lines == total_lines &&
+              (!md_wy || tab->max_scroll_cur_ln == cur_ln);
+    if (!hit && lay_ok && !md_wy && tab->doc.edit_gen > tab->max_scroll_gen) {
+        i64 prev_tot = tab->max_scroll_total_lines;
+        i64 delta = total_lines - prev_tot;
+        i64 guard = (i64)vis_rows + NE_MAX_SCROLL_MARGIN;
+        if (prev_tot > 0 && total_lines >= guard &&
+            cur_ln < total_lines - guard && cur_ln < prev_tot - guard &&
+            delta >= -NE_MAX_SCROLL_DEL_LIM) {
+            tab->cached_max_line = i64_max(0, tab->cached_max_line + delta);
+            tab->max_scroll_gen = tab->doc.edit_gen;
+            tab->max_scroll_total_lines = total_lines;
+            tab->max_scroll_cur_ln = cur_ln;
+            hit = 1;
+        }
+    }
     if (!hit) {
         i64 ml = 0;
         i32 ms = 0;
@@ -340,6 +353,7 @@ static void editor_get_max_scroll(NoteApp *app, NoteTab *tab, i64 total_lines, i
         tab->max_scroll_dpi = dpi;
         tab->max_scroll_wrap = app->word_wrap;
         tab->max_scroll_wy = md_wy;
+        tab->max_scroll_total_lines = total_lines;
         tab->cached_max_line = ml;
         tab->cached_max_sub = ms;
     }
@@ -567,23 +581,18 @@ static i32 editor_utf8_strict_len(const u8 *p, const u8 *end, u32 *out_cp) {
     return 0;
 }
 
-static b32 editor_highlight_find_on_row_ex(SwCanvas *c, const ThemePalette *th, Str line,
-                                           i32 seg_start, i32 seg_end, i64 line_doc_start,
-                                           Str query, b32 case_sens, b32 whole_word,
-                                           i64 sel_lo, i64 sel_hi, b32 has_sel, i32 base_x,
-                                           i32 row_y, i32 lh, i32 fpx, i32 tab_w) {
+static b32 editor_highlight_find_on_row_ex(SwCanvas *c, const ThemePalette *th, Str line, i32 seg_start,
+                                           i32 seg_end, i64 line_doc_start, Str query, b32 case_sens,
+                                           b32 whole_word, i64 sel_lo, i64 sel_hi, b32 has_sel,
+                                           i32 base_x, i32 row_y, i32 lh, i32 fpx, i32 tab_w) {
     if (query.len <= 0 || query.len > seg_end - seg_start) return 0;
     b32 hit = 0;
     i32 lim = seg_end - (i32)query.len;
     for (i32 p = seg_start; p <= lim; ) {
         b32 ok = 1;
         for (isize k = 0; k < query.len; ++k) {
-            u8 a = (u8)line.data[p + k];
-            u8 b = (u8)query.data[k];
-            if (!case_sens) {
-                a = ascii_lower(a);
-                b = ascii_lower(b);
-            }
+            u8 a = case_sens ? (u8)line.data[p + k] : ascii_lower((u8)line.data[p + k]);
+            u8 b = case_sens ? (u8)query.data[k] : ascii_lower((u8)query.data[k]);
             if (a != b) {
                 ok = 0;
                 break;
@@ -591,18 +600,15 @@ static b32 editor_highlight_find_on_row_ex(SwCanvas *c, const ThemePalette *th, 
         }
         if (ok && whole_word) {
             b32 left_ok = (p == 0) || !note_polish_is_word_byte((u8)line.data[p - 1]);
-            b32 right_ok = (p + (i32)query.len >= line.len) ||
-                           !note_polish_is_word_byte((u8)line.data[p + (i32)query.len]);
+            b32 right_ok = (p + (i32)query.len >= line.len) || !note_polish_is_word_byte((u8)line.data[p + (i32)query.len]);
             if (!left_ok || !right_ok) ok = 0;
         }
         if (ok) {
             i32 x0 = base_x + note_measure_span_px(line, seg_start, p, 0, OS_FONT_MONO, fpx, tab_w);
             i32 x1 = base_x + note_measure_span_px(line, seg_start, p + (i32)query.len, 0, OS_FONT_MONO, fpx, tab_w);
             i64 doc_lo = line_doc_start + p;
-            i64 doc_hi = doc_lo + query.len;
-            b32 is_cur = has_sel && doc_lo == sel_lo && doc_hi == sel_hi;
-            draw_rect_fill(c, rect_make(x0, row_y, i32_max(2, x1 - x0), lh),
-                           is_cur ? th->find_cur_bg : th->find_match_bg);
+            b32 is_cur = has_sel && doc_lo == sel_lo && (doc_lo + query.len) == sel_hi;
+            draw_rect_fill(c, rect_make(x0, row_y, i32_max(2, x1 - x0), lh), is_cur ? th->find_cur_bg : th->find_match_bg);
             hit = 1;
             p += (i32)query.len;
         } else {
@@ -612,14 +618,11 @@ static b32 editor_highlight_find_on_row_ex(SwCanvas *c, const ThemePalette *th, 
     return hit;
 }
 
-static b32 editor_highlight_find_on_row(SwCanvas *c, const ThemePalette *th, Str line,
-                                        i32 seg_start, i32 seg_end, i64 line_doc_start,
-                                        Str query, b32 case_sens, i64 sel_lo, i64 sel_hi,
-                                        b32 has_sel, i32 base_x, i32 row_y, i32 lh,
-                                        i32 fpx, i32 tab_w) {
-    return editor_highlight_find_on_row_ex(c, th, line, seg_start, seg_end, line_doc_start,
-                                           query, case_sens, 0, sel_lo, sel_hi, has_sel,
-                                           base_x, row_y, lh, fpx, tab_w);
+static b32 editor_highlight_find_on_row(SwCanvas *c, const ThemePalette *th, Str line, i32 seg_start, i32 seg_end,
+                                        i64 line_doc_start, Str query, b32 case_sens, i64 sel_lo, i64 sel_hi,
+                                        b32 has_sel, i32 base_x, i32 row_y, i32 lh, i32 fpx, i32 tab_w) {
+    return editor_highlight_find_on_row_ex(c, th, line, seg_start, seg_end, line_doc_start, query, case_sens,
+                                           0, sel_lo, sel_hi, has_sel, base_x, row_y, lh, fpx, tab_w);
 }
 
 static void editor_draw_ws_space(SwCanvas *c, i32 x, i32 y, i32 adv, i32 lh, f32 dpi, Color col) {
@@ -692,20 +695,16 @@ static void editor_apply_anchor_range(NoteTab *tab, i64 lo, i64 hi) {
     tab->doc.has_sel = (tab->doc.cursor != tab->doc.sel_anchor);
 }
 
-static void editor_drag_text_hover_cursor(const NoteUi *ui, const NoteTab *tab,
-                                          const VisRowInfo *rows, const Str *row_lines,
-                                          i32 row_count, b32 has_sel, i64 sel_lo, i64 sel_hi,
-                                          const EditorHitCtx *hc) {
-    if (!ui->f.cursor || !has_sel || tab->drag_text_state != DRAG_TEXT_IDLE ||
-        tab->selecting_text || row_count <= 0) return;
-    i64 hover_off = editor_hit_doc_offset(rows, row_lines, row_count, ui->f.inp->mouse_x,
-                                          ui->f.inp->mouse_y, hc, 0);
+static void editor_drag_text_hover_cursor(const NoteUi *ui, const NoteTab *tab, const VisRowInfo *rows,
+                                          const Str *row_lines, i32 row_count, b32 has_sel, i64 sel_lo,
+                                          i64 sel_hi, const EditorHitCtx *hc) {
+    if (!ui->f.cursor || !has_sel || tab->drag_text_state != DRAG_TEXT_IDLE || tab->selecting_text || row_count <= 0) return;
+    i64 hover_off = editor_hit_doc_offset(rows, row_lines, row_count, ui->f.inp->mouse_x, ui->f.inp->mouse_y, hc, 0);
     if (hover_off >= sel_lo && hover_off < sel_hi) *ui->f.cursor = OS_CURSOR_ARROW;
 }
 
-static b32 editor_drag_text_try_begin(NoteTab *tab, const OS_Input *inp, b32 has_sel,
-                                      b32 shift, b32 rapid_multi, i64 sel_lo, i64 sel_hi,
-                                      i64 hit_off) {
+static b32 editor_drag_text_try_begin(NoteTab *tab, const OS_Input *inp, b32 has_sel, b32 shift,
+                                      b32 rapid_multi, i64 sel_lo, i64 sel_hi, i64 hit_off) {
     if (!has_sel || shift || rapid_multi || hit_off < sel_lo || hit_off >= sel_hi) {
         tab->drag_text_state = DRAG_TEXT_IDLE;
         return 0;
@@ -829,9 +828,7 @@ static void editor_sel_drag_update(NoteUi *ui, NoteTab *tab, const VisRowInfo *r
     if (!tab->selecting_text || row_count <= 0) return;
     if (!tab->selecting_dragged) {
         if (i32_abs(inp->mouse_x - tab->sel_press_x) < NE_SEL_DRAG_THRESH_PX &&
-            i32_abs(inp->mouse_y - tab->sel_press_y) < NE_SEL_DRAG_THRESH_PX) {
-            return;
-        }
+            i32_abs(inp->mouse_y - tab->sel_press_y) < NE_SEL_DRAG_THRESH_PX) return;
         tab->selecting_dragged = 1;
     }
     tab->preferred_x_px = IDX_NONE;
@@ -841,8 +838,7 @@ static void editor_sel_drag_update(NoteUi *ui, NoteTab *tab, const VisRowInfo *r
         doc_line_bounds(&tab->doc, rows[hit_r].line_idx, &ls, &le, &lnext);
         editor_apply_anchor_range(tab, ls, lnext);
     } else {
-        i64 drag_off = editor_hit_doc_offset(rows, row_lines, row_count, inp->mouse_x,
-                                             inp->mouse_y, hc, 0);
+        i64 drag_off = editor_hit_doc_offset(rows, row_lines, row_count, inp->mouse_x, inp->mouse_y, hc, 0);
         if (tab->click_count == NE_CLICK_WORD) {
             i64 w0 = 0, w1 = 0;
             doc_expand_word_at(&tab->doc, drag_off, &w0, &w1);

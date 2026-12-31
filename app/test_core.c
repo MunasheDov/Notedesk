@@ -868,6 +868,7 @@ static void test_updater_core(void) {
 #include "app/test_agent_adv.h"
 #include "app/test_table_langs.h"
 #include "app/test_polish.h"
+#include "app/test_perf_agent.h"
 
 /* ---- Entrypoint ---- */
 
@@ -892,6 +893,7 @@ static i32 run_all_tests(void) {
     run_agent_adv_tests();
     run_table_and_lang_tests();
     run_polish_tests();
+    run_perf_and_agent_tests();
     os_scratch_release();
     test_log(0, "NoteDesk core tests: %d assertions, %d failed\n", g_tests_run, g_tests_failed);
     return g_tests_failed == 0 ? 0 : 1;

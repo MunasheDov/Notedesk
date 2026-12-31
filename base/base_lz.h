@@ -26,24 +26,40 @@ enum {
     LZ_NIBBLE_MAX    = 15,
     LZ_NIBBLE_SHIFT  = 4,
     LZ_LEN_EXT_MAX   = 255,
-    LZ_SHIFT_1       = 8,
-    LZ_SHIFT_2       = 16,
-    LZ_SHIFT_3       = 24,
-    LZ_BOUND_PAD     = 16,
-    LZ_STEP_SHIFT    = 6,
-    LZ_OFF_BYTES     = 2,
-    LZ_BACK_STEP     = 2,
-    LZ_BYTE_2        = 2,
-    LZ_BYTE_3        = 3,
+    LZ_SHIFT_1         = 8,
+    LZ_BOUND_PAD       = 16,
+    LZ_STEP_SHIFT      = 6,
+    LZ_OFF_BYTES       = 2,
+    LZ_BACK_STEP       = 2,
+    LZ_U64_BYTES       = 8,
+    LZ_BYTE_SHIFT_BITS = 3,
 };
 
 static const u32 LZ_HASH_PRIME = 2654435761u;
 
 static inline u32 lz_read_u32(const u8 *p) {
-    return (u32)p[0] |
-           ((u32)p[1] << (u32)LZ_SHIFT_1) |
-           ((u32)p[LZ_BYTE_2] << (u32)LZ_SHIFT_2) |
-           ((u32)p[LZ_BYTE_3] << (u32)LZ_SHIFT_3);
+    u32 v = 0;
+    mem_copy(&v, p, sizeof(v));
+    return v;
+}
+
+static inline u64 lz_read_u64(const u8 *p) {
+    u64 v = 0;
+    mem_copy(&v, p, sizeof(v));
+    return v;
+}
+
+static inline u32 lz_ctz64(u64 x) {
+#if defined(__GNUC__) || defined(__clang__)
+    return (u32)__builtin_ctzll(x);
+#else
+    u32 n = 0u;
+    while ((x & 1ull) == 0ull) {
+        x >>= 1u;
+        n++;
+    }
+    return n;
+#endif
 }
 
 static inline u32 lz_hash4(const u8 *p) {
@@ -155,6 +171,16 @@ static inline isize lz_compress(const u8 *src, isize src_len, u8 *dst, isize dst
             dst[op++] = (u8)((dist >> (u32)LZ_SHIFT_1) & (u32)BYTE_MASK);
 
             isize mlen = (isize)LZ_MIN_MATCH;
+#if !defined(__BYTE_ORDER__) || __BYTE_ORDER__ == __ORDER_LITTLE_ENDIAN__
+            while (ip + mlen + (isize)LZ_U64_BYTES <= match_limit) {
+                u64 diff = lz_read_u64(src + ref + mlen) ^ lz_read_u64(src + ip + mlen);
+                if (diff != 0ull) {
+                    mlen += (isize)(lz_ctz64(diff) >> (u32)LZ_BYTE_SHIFT_BITS);
+                    break;
+                }
+                mlen += (isize)LZ_U64_BYTES;
+            }
+#endif
             while (ip + mlen < match_limit && src[ref + mlen] == src[ip + mlen]) mlen++;
 
             isize ml_code = mlen - (isize)LZ_MIN_MATCH;
@@ -219,7 +245,11 @@ static inline isize lz_decompress(const u8 *src, isize src_len, u8 *dst, isize d
         if (mlen > dst_cap - op) return IDX_NONE;
 
         isize ref = op - offset;
-        for (isize i = 0; i < mlen; ++i) dst[op + i] = dst[ref + i];
+        if (offset >= mlen) {
+            mem_copy(dst + op, dst + ref, (usize)mlen);
+        } else {
+            for (isize i = 0; i < mlen; ++i) dst[op + i] = dst[ref + i];
+        }
         op += mlen;
     }
     return op;

@@ -333,6 +333,7 @@ typedef struct {
     f32     max_scroll_dpi;
     b32     max_scroll_wrap;
     b32     max_scroll_wy;
+    i64     max_scroll_total_lines;
     i64     cached_max_line;
     i32     cached_max_sub;
 
@@ -361,6 +362,7 @@ typedef struct {
     void           *diff_snaps;
     NoteTableState *table;
     void           *md_tbl_edit;
+    void           *syn_cache;
 } NoteTab;
 
 typedef u8 NoteAutoScrollMode;
@@ -664,6 +666,7 @@ typedef struct {
     NoteOverlay         *overlays;
     i32                  overlay_count;
     i32                  overlay_cur;
+    void                *agent_ckpts;
     OS_IpcServer         agent_ipc;
     b32                  agent_ipc_active;
     OS_Input             synth_inp;

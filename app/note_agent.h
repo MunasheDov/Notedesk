@@ -24,6 +24,8 @@ enum {
     NOTE_AGENT_IPC_REQ_CAP    = 65536,
     NOTE_AGENT_CMD_JOIN_CAP   = 256,
     NOTE_AGENT_ARG_THREE      = 3,
+    NOTE_AGENT_ARG_FOUR       = 4,
+    NOTE_AGENT_ARG_FIVE       = 5,
     NOTE_AGENT_UNHANDLED      = -1,
 };
 
@@ -39,6 +41,8 @@ typedef struct {
     i32            live_w;
     i32            live_h;
     AgentPatchBuf *patch;
+    i32            target_tab;
+    b32            tab_scoped;
 } AgentCtx;
 typedef struct {
     const char *name;
@@ -63,10 +67,6 @@ static void agent_sb_qkv(StrBuf *sb, const char *prefix, const char *cstr) {
     }
     sb_char(sb, '"');
 }
-static void agent_sb_line(StrBuf *sb, const char *prefix, const char *s) {
-    sb_cstr(sb, prefix);
-    for (const char *p = s ? s : ""; *p; ++p) sb_char(sb, (*p == '\r' || *p == '\n') ? ' ' : *p);
-}
 static i64 agent_emit_data(StrBuf *out, const NoteDoc *doc, i64 off, i64 len) {
     off = i64_clamp(0, off, doc->total_bytes);
     i64 avail = (out->cap > out->len + NOTE_AGENT_FRAME_RESERVE)
@@ -85,7 +85,7 @@ static i64 agent_emit_data(StrBuf *out, const NoteDoc *doc, i64 off, i64 len) {
 static void agent_mark_edited(NoteApp *app, NoteTab *tab, f64 now_sec) {
     if (tab->is_scratch && tab->scratch_dirty_since <= 0.0) tab->scratch_dirty_since = now_sec;
     note_app_refresh_tab_meta(app, tab);
-    note_app_sync_window_title(app);
+    if (tab == note_app_active_tab(app)) note_app_sync_window_title(app);
     app->fast_paint.valid = 0;
 }
 static void agent_set_sel(NoteApp *app, NoteTab *tab, i64 lo, i64 hi) {
@@ -133,22 +133,50 @@ static b32 agent_next_cmd_slice(Str stream, isize *io_pos, Str *out_cmd, b32 *ou
         if (pos >= stream.len) break;
         isize start = pos;
         isize min_end = start;
-        b32 in_q = 0;
+        i32 qmode = OS_IPC_Q_NONE;
         b32 at_tok = 1;
         b32 trunc = 0;
         while (pos < stream.len) {
             u8 ch = stream.data[pos];
-            if (in_q) {
+            if (qmode == OS_IPC_Q_DBL) {
                 if (ch == '\\' && pos + 1 < stream.len) {
                     pos += 2;
                     continue;
                 }
-                if (ch == '"') in_q = 0;
+                if (ch == '"') qmode = OS_IPC_Q_NONE;
+                pos++;
+                continue;
+            }
+            if (qmode == OS_IPC_Q_SINGLE) {
+                if (ch == '\'') {
+                    if (pos + 1 < stream.len && stream.data[pos + 1] == '\'') {
+                        pos += 2;
+                        continue;
+                    }
+                    qmode = OS_IPC_Q_NONE;
+                }
+                pos++;
+                continue;
+            }
+            if (qmode == OS_IPC_Q_RAW) {
+                if (ch == '"') qmode = OS_IPC_Q_NONE;
+                pos++;
+                continue;
+            }
+            if (at_tok && (ch == 'r' || ch == 'R') && pos + 1 < stream.len && stream.data[pos + 1] == '"') {
+                qmode = OS_IPC_Q_RAW;
+                at_tok = 0;
+                pos += 2;
+                continue;
+            }
+            if (at_tok && ch == '\'') {
+                qmode = OS_IPC_Q_SINGLE;
+                at_tok = 0;
                 pos++;
                 continue;
             }
             if (ch == '"') {
-                in_q = 1;
+                qmode = OS_IPC_Q_DBL;
                 at_tok = 0;
                 pos++;
                 continue;
@@ -176,7 +204,7 @@ static b32 agent_next_cmd_slice(Str stream, isize *io_pos, Str *out_cmd, b32 *ou
         Str slice = str_make(stream.data + start, end - start);
         if (pos < stream.len && (stream.data[pos] == ';' || stream.data[pos] == '\n' || stream.data[pos] == '\r')) pos++;
         *io_pos = pos;
-        if (out_in_q) *out_in_q = (in_q || trunc) ? 1 : 0;
+        if (out_in_q) *out_in_q = (qmode != OS_IPC_Q_NONE || trunc) ? 1 : 0;
         if (slice.len <= 0) continue;
         *out_cmd = slice;
         return 1;
@@ -211,6 +239,35 @@ static b32 agent_tokenize_cmd(Arena *a, Str cmd, Str *out_args, i32 max_args, i3
             if (!closed) return 0;
             dst[dlen] = 0;
             out_args[argc++] = str_make(dst, dlen);
+        } else if (cmd.data[pos] == '\'') {
+            pos++;
+            u8 *dst = arena_push_raw(a, u8, (cmd.len - pos) + 1);
+            isize dlen = 0;
+            b32 closed = 0;
+            while (pos < cmd.len) {
+                u8 ch = cmd.data[pos++];
+                if (ch == '\'') {
+                    if (pos < cmd.len && cmd.data[pos] == '\'') {
+                        dst[dlen++] = '\'';
+                        pos++;
+                        continue;
+                    }
+                    closed = 1;
+                    break;
+                }
+                dst[dlen++] = ch;
+            }
+            if (!closed) return 0;
+            dst[dlen] = 0;
+            out_args[argc++] = str_make(dst, dlen);
+        } else if ((cmd.data[pos] == 'r' || cmd.data[pos] == 'R') &&
+                   pos + 1 < cmd.len && cmd.data[pos + 1] == '"') {
+            pos += 2;
+            isize start = pos;
+            while (pos < cmd.len && cmd.data[pos] != '"') pos++;
+            if (pos >= cmd.len) return 0;
+            out_args[argc++] = str_make(cmd.data + start, pos - start);
+            pos++;
         } else if (cmd.data[pos] == '@') {
             isize doff = 0;
             isize dlen = 0;
@@ -343,8 +400,8 @@ static i32 agent_cmd_files(AgentCtx *c, NoteTab *tab) {
         if (!tab) return agent_err(c->out, tag, "no active tab");
         if (as && (c->argc < 2 || c->argv[1].len <= 0)) return agent_err(c->out, tag, "missing path");
         if (!as && !tab->is_scratch && !tab->path[0]) return agent_err(c->out, tag, "no file path; use SAVE_AS");
-        b32 ok = as ? note_app_finish_save_as(c->app, c->app->active_tab, str_to_cstr(c->a, c->argv[1]))
-                    : note_app_save_tab(c->app, c->app->active_tab, 0);
+        b32 ok = as ? note_app_finish_save_as(c->app, c->target_tab, str_to_cstr(c->a, c->argv[1]))
+                    : note_app_save_tab(c->app, c->target_tab, 0);
         if (!ok) return agent_err(c->out, tag, "failed");
         sb_fmt(c->out, "OK %s\n", tag);
         return 1;
@@ -353,7 +410,7 @@ static i32 agent_cmd_files(AgentCtx *c, NoteTab *tab) {
         b32 cl = agent_is(cmd, "CLOSE");
         b32 put_t = agent_is(cmd, "PUT_TAB");
         const char *tag = cl ? "CLOSE" : (put_t ? "PUT_TAB" : "TAB");
-        i64 idx = (i64)c->app->active_tab;
+        i64 idx = (i64)(c->tab_scoped ? c->target_tab : c->app->active_tab);
         if ((!cl && c->argc < 2) || (c->argc >= 2 && !str_parse_i64(c->argv[1], &idx)) ||
             idx < 0 || idx >= (i64)c->app->tab_count) {
             return agent_err(c->out, tag, "invalid tab index");
@@ -374,12 +431,12 @@ static i32 agent_cmd_files(AgentCtx *c, NoteTab *tab) {
             const NoteTab *t = &c->app->tabs[i];
             Str lbl = syn_lang_label(t->lang);
             sb_fmt(c->out,
-                   "TAB %d active=%d scratch=%d dirty=%d lines=%lld bytes=%lld cursor=%lld"
+                   "TAB %d active=%d scratch=%d dirty=%d gen=%llu lines=%lld bytes=%lld cursor=%lld"
                    " lang=%.*s lang_manual=%d wysiwyg=%d top_line=%lld",
                    i, (i == c->app->active_tab) ? 1 : 0, t->is_scratch ? 1 : 0, t->doc.dirty ? 1 : 0,
-                   (i64)doc_total_lines(&t->doc), (i64)t->doc.total_bytes, (i64)t->doc.cursor,
-                   (i32)lbl.len, lbl.cdata, t->lang_manual ? 1 : 0, t->md_wysiwyg ? 1 : 0,
-                   (i64)t->top_line);
+                   (u64)t->doc.edit_gen, (i64)doc_total_lines(&t->doc), (i64)t->doc.total_bytes,
+                   (i64)t->doc.cursor, (i32)lbl.len, lbl.cdata, t->lang_manual ? 1 : 0,
+                   t->md_wysiwyg ? 1 : 0, (i64)t->top_line);
             agent_sb_qkv(c->out, " title=", t->display_title);
             agent_sb_qkv(c->out, " path=", t->path);
             sb_char(c->out, '\n');
@@ -441,23 +498,24 @@ static i32 agent_cmd_read(AgentCtx *c, NoteTab *tab) {
         if (tab) (void)doc_sel_range(&tab->doc, &slo, &shi);
         Str lang = tab ? syn_lang_label(tab->lang) : STR("Plain Text");
         Str margin = note_margin_mode_label(app->wide_margin);
-        sb_fmt(c->out, "active_tab=%d\ntab_count=%d", app->active_tab, app->tab_count);
-        agent_sb_line(c->out, "\npath=", tab ? tab->path : "");
-        agent_sb_line(c->out, "\ntitle=", tab ? tab->display_title : "");
-        sb_fmt(c->out, "\ndirty=%d\nscratch=%d\nlines=%lld\nbytes=%lld\ncursor=%lld\nline=%lld\ncol=%lld\nsel_lo=%lld\nsel_hi=%lld\nlang=%.*s\nmd_wysiwyg=%d\ntheme=%s",
+        sb_fmt(c->out, "active_tab=%d\ntab=%d\ntab_count=%d", app->active_tab, c->target_tab, app->tab_count);
+        agent_sb_qkv(c->out, "\npath=", tab ? tab->path : "");
+        agent_sb_qkv(c->out, "\ntitle=", tab ? tab->display_title : "");
+        sb_fmt(c->out, "\ndirty=%d\nscratch=%d\ngen=%llu\nlines=%lld\nbytes=%lld\ncursor=%lld\nline=%lld\ncol=%lld\nsel_lo=%lld\nsel_hi=%lld\nlang=%.*s\nmd_wysiwyg=%d\ntheme=%s",
                (tab && tab->doc.dirty) ? 1 : 0, (tab && tab->is_scratch) ? 1 : 0,
+               (u64)(tab ? tab->doc.edit_gen : 0),
                (i64)(tab ? doc_total_lines(&tab->doc) : 0), (i64)(tab ? tab->doc.total_bytes : 0),
                (i64)cur, (i64)(tab ? doc_line_from_offset(&tab->doc, cur) + 1 : 0),
                (i64)(tab ? doc_col_from_offset(&tab->doc, cur) + 1 : 0), (i64)slo, (i64)shi,
                (i32)lang.len, lang.cdata, (tab && tab->md_wysiwyg) ? 1 : 0, note_app_theme(app)->id);
-        agent_sb_line(c->out, "\neditor_font=", app->editor_font);
-        agent_sb_line(c->out, "\ncode_font=", app->code_font);
+        agent_sb_qkv(c->out, "\neditor_font=", app->editor_font);
+        agent_sb_qkv(c->out, "\ncode_font=", app->code_font);
         sb_fmt(c->out, "\nfont_size=%d\nword_wrap=%d\nline_numbers=%d\nwhitespace=%d\nwide_margin=%.*s\nrestore_session=%d\nagent_ipc=%d\ndistraction_free=%d",
                app->editor_font_size, app->word_wrap ? 1 : 0, app->show_line_numbers ? 1 : 0,
                app->show_whitespace ? 1 : 0, (i32)margin.len, margin.cdata,
                app->restore_session ? 1 : 0, app->agent_ipc_enabled ? 1 : 0,
                app->distraction_free ? 1 : 0);
-        agent_sb_line(c->out, "\nstatus=", app->status_msg);
+        agent_sb_qkv(c->out, "\nstatus=", app->status_msg);
         sb_cstr(c->out, "\nOK GET_STATE\n");
         return 1;
     }
@@ -507,6 +565,21 @@ static i32 agent_cmd_read(AgentCtx *c, NoteTab *tab) {
     return NOTE_AGENT_UNHANDLED;
 }
 
+static i64 agent_resolve_line_col(const NoteDoc *doc, i64 line, i64 col, i64 *out_li) {
+    i64 total = doc_total_lines(doc);
+    i64 li = i64_clamp(0, line - 1, (total > 0) ? (total - 1) : 0);
+    i64 pos = 0;
+    i64 le = 0;
+    doc_line_bounds(doc, li, &pos, &le, 0);
+    for (i64 k = 1; k < col && pos < le; ++k) {
+        i64 nxt = doc_step_right(doc, pos);
+        if (nxt <= pos || nxt > le) break;
+        pos = nxt;
+    }
+    if (out_li) *out_li = li;
+    return pos;
+}
+
 static i32 agent_cmd_nav_edit(AgentCtx *c, NoteTab *tab) {
     Str cmd = c->argv[0];
     if (agent_is(cmd, "CURSOR")) {
@@ -522,15 +595,8 @@ static i32 agent_cmd_nav_edit(AgentCtx *c, NoteTab *tab) {
         i64 col = 1;
         if (!tab || c->argc < 2 || !str_parse_i64(c->argv[1], &line)) return agent_err(c->out, "GOTO", "invalid line");
         if (c->argc >= NOTE_AGENT_ARG_THREE && !str_parse_i64(c->argv[2], &col)) return agent_err(c->out, "GOTO", "invalid col");
-        i64 li = i64_clamp(0, line - 1, doc_total_lines(&tab->doc) - 1);
-        i64 pos = 0;
-        i64 le = 0;
-        doc_line_bounds(&tab->doc, li, &pos, &le, 0);
-        for (i64 k = 1; k < col && pos < le; ++k) {
-            i64 nxt = doc_step_right(&tab->doc, pos);
-            if (nxt <= pos || nxt > le) break;
-            pos = nxt;
-        }
+        i64 li = 0;
+        i64 pos = agent_resolve_line_col(&tab->doc, line, col, &li);
         doc_move_cursor(&tab->doc, pos, 0);
         c->app->fast_paint.valid = 0;
         sb_fmt(c->out, "OK GOTO line=%lld col=%lld cursor=%lld\n",
@@ -683,7 +749,15 @@ static i32 agent_cmd_app(AgentCtx *c, NoteTab *tab, b32 *out_quit) {
         }
         NoteCmdId cid = agent_find_cmd_id(str_make(jsb.buf, jsb.len));
         if (cid == CMD_NONE) return agent_err(c->out, "CMD", "unknown command");
+        i32 prev_tab = app->active_tab;
+        b32 swap_tab = (c->tab_scoped && c->target_tab >= 0 &&
+                        c->target_tab < app->tab_count && c->target_tab != prev_tab) ? 1 : 0;
+        if (swap_tab) app->active_tab = c->target_tab;
         b32 ok = note_cmd_exec(app, cid, c->now);
+        if (swap_tab && app->tab_count > 0) {
+            app->active_tab = i32_clamp(0, prev_tab, app->tab_count - 1);
+            note_app_sync_window_title(app);
+        }
         app->fast_paint.valid = 0;
         sb_fmt(c->out, ok ? "OK CMD id=%u\n" : "ERR CMD id=%u failed\n", (u32)cid);
         return ok ? 1 : 0;
@@ -762,6 +836,7 @@ static i32 agent_cmd_app(AgentCtx *c, NoteTab *tab, b32 *out_quit) {
 
 #include "app/note_agent_ext.h"
 #include "app/note_agent_adv.h"
+#include "app/note_agent_ckpt.h"
 
 /* ---- Public Entry Points (Batch Executor & Headless Stdio Loop) ---- */
 
@@ -787,15 +862,23 @@ static b32 note_agent_exec_batch_ex(NoteApp *app, Str batch, StrBuf *out, b32 *o
         }
         b32 quit_now = 0;
         if (argc > 0) {
+            i32 target_tab = app->active_tab;
+            b32 tab_scoped = 0;
+            if (!agent_extract_tab_scope(app, &argv, &argc, &target_tab, &tab_scoped, out)) {
+                all_ok = 0;
+                scratch_end(scratch);
+                continue;
+            }
             AgentCtx ctx = { app, scratch.arena, argv, argc, now_sec, out,
-                             live_px, live_w, live_h, &patch };
-            NoteTab *tab = note_app_active_tab(app);
+                             live_px, live_w, live_h, &patch, target_tab, tab_scoped };
+            NoteTab *tab = (target_tab >= 0 && target_tab < app->tab_count) ? &app->tabs[target_tab] : 0;
             i32 res = agent_cmd_files(&ctx, tab);
             if (res == NOTE_AGENT_UNHANDLED) res = agent_cmd_read(&ctx, tab);
             if (res == NOTE_AGENT_UNHANDLED) res = agent_cmd_nav_edit(&ctx, tab);
             if (res == NOTE_AGENT_UNHANDLED) res = agent_cmd_app(&ctx, tab, &quit_now);
             if (res == NOTE_AGENT_UNHANDLED) res = agent_cmd_ext(&ctx, tab);
             if (res == NOTE_AGENT_UNHANDLED) res = agent_cmd_adv(&ctx, tab);
+            if (res == NOTE_AGENT_UNHANDLED) res = agent_cmd_ckpt(&ctx, tab);
             if (res == NOTE_AGENT_UNHANDLED) {
                 sb_fmt(out, "ERR %.*s unknown command\n", (i32)argv[0].len, argv[0].cdata);
                 res = 0;

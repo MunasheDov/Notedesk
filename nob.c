@@ -35,33 +35,17 @@
 #endif
 
 static const char *const kAppCoreSrcs[] = {
-    "app/note_syntax.c",
-    "app/note_doc.c",
-    "app/note_undo.c",
-    "app/note_wrap.c",
-    "app/note_config.c",
-    "app/note_views.c",
-    "app/note_popovers.c",
+    "app/note_syntax.c", "app/note_doc.c", "app/note_undo.c", "app/note_wrap.c",
+    "app/note_config.c", "app/note_views.c", "app/note_popovers.c",
 };
-
-static const char *const kAppRuntimeSrcs[] = {
-    "app/note_jobs.c",
-    "app/note_main.c",
-};
-
+static const char *const kAppRuntimeSrcs[] = { "app/note_jobs.c", "app/note_main.c" };
 static const char *const kLinuxOsSrcs[] = {
-    "platform/os_linux_font.c",
-    "platform/os_linux_x11.c",
-    "platform/os_linux_net.c",
-    "platform/os_linux_sys.c",
-    "platform/os_linux_img.c",
+    "platform/os_linux_font.c", "platform/os_linux_x11.c", "platform/os_linux_net.c",
+    "platform/os_linux_sys.c", "platform/os_linux_img.c",
 };
-
 static const char *const kWinOsSrcs[] = {
-    "platform/os_win32_window.c",
-    "platform/os_win32_font.c",
-    "platform/os_win32_net.c",
-    "platform/os_win32_img.c",
+    "platform/os_win32_window.c", "platform/os_win32_font.c",
+    "platform/os_win32_net.c", "platform/os_win32_img.c",
 };
 
 typedef u32 TargetOS;
@@ -115,46 +99,21 @@ static const char *pick_windres(void) {
 }
 
 static void append_common_cc_flags(NobCmd *cmd, TargetOS os, BuildCfg cfg, b32 is_linux_os) {
-    nob_cmd_add(cmd,
-        "-std=c11",
-        "-Wall",
-        "-Wextra",
-        "-Wno-unused-parameter",
-        "-Wno-unused-function",
-        "-Wno-missing-field-initializers",
-        "-I."
-    );
-    if (os == TARGET_LINUX && is_linux_os) {
-        nob_cmd_add(cmd, "-I/usr/include/freetype2");
-    }
+    nob_cmd_add(cmd, "-std=c11", "-Wall", "-Wextra", "-Wno-unused-parameter",
+                "-Wno-unused-function", "-Wno-missing-field-initializers", "-I.");
+    if (os == TARGET_LINUX && is_linux_os) nob_cmd_add(cmd, "-I/usr/include/freetype2");
     if (os == TARGET_WIN32) {
-        nob_cmd_add(cmd,
-            "-DWIN32_LEAN_AND_MEAN", "-D_WIN32_WINNT=0x0601", "-DCOBJMACROS",
-            "-fno-stack-protector", "-Wstack-usage=4096"
-        );
+        nob_cmd_add(cmd, "-DWIN32_LEAN_AND_MEAN", "-D_WIN32_WINNT=0x0601", "-DCOBJMACROS",
+                    "-fno-stack-protector", "-Wstack-usage=4096");
     }
-    if (cfg == CFG_PROFILE) {
-        nob_cmd_add(cmd, "-DBASE_PROFILE=1");
-    }
+    if (cfg == CFG_PROFILE) nob_cmd_add(cmd, "-DBASE_PROFILE=1");
     if (cfg == CFG_DEBUG) {
         nob_cmd_add(cmd, "-O0", "-g");
-        if (os == TARGET_LINUX) {
-            nob_cmd_add(cmd, "-fsanitize=address,undefined", "-fno-omit-frame-pointer");
-        }
+        if (os == TARGET_LINUX) nob_cmd_add(cmd, "-fsanitize=address,undefined", "-fno-omit-frame-pointer");
     } else {
-        nob_cmd_add(cmd,
-            "-Os",
-            "-DNDEBUG",
-            "-flto=auto",
-            "-fno-asynchronous-unwind-tables",
-            "-fno-unwind-tables",
-            "-fno-stack-protector",
-            "-ffunction-sections",
-            "-fdata-sections"
-        );
-        if (os == TARGET_LINUX) {
-            nob_cmd_add(cmd, "-fvisibility=hidden");
-        }
+        nob_cmd_add(cmd, "-Os", "-DNDEBUG", "-flto=auto", "-fno-asynchronous-unwind-tables",
+                    "-fno-unwind-tables", "-fno-stack-protector", "-ffunction-sections", "-fdata-sections");
+        if (os == TARGET_LINUX) nob_cmd_add(cmd, "-fvisibility=hidden");
     }
 }
 
@@ -280,6 +239,32 @@ static b32 run_clint_tests(BuildCfg cfg) {
 #else
     return run_clint_common("tools/test_clint.c", (cfg == CFG_DEBUG) ? "bin/test_clint_asan" : "bin/test_clint", cfg, 1, 0);
 #endif
+}
+
+static b32 nob_copy_file(const char *src, const char *dst, b32 exec_perm);
+
+static b32 build_win_ctl_shims(const char *cc) {
+    const char *deps[] = { "tools/notedesk_ctl_win.c", "base/base.h", "base/base_str.h" };
+    if (nob_needs_rebuild("bin/notedesk.com", deps, countof(deps))) {
+        NobCmd cmd = {0};
+        nob_cmd_push(&cmd, cc);
+        nob_cmd_add(&cmd, "-std=c11", "-Os", "-Wall", "-Wextra", "-Wno-unused-parameter",
+                    "-Wno-unused-function", "-DWIN32_LEAN_AND_MEAN", "-D_WIN32_WINNT=0x0601",
+                    "-fno-stack-protector", "-Wstack-usage=4096", "-ffunction-sections",
+                    "-fdata-sections", "-I.", "-nostdlib", "-mconsole", "-Wl,-e,mainCRTStartup",
+                    "-Wl,--gc-sections", "-s", "tools/notedesk_ctl_win.c",
+                    "-lkernel32", "-lshell32", "-o", "bin/notedesk.com");
+        b32 ok = nob_run_sync(&cmd, "[CC] bin/notedesk.com");
+        nob_cmd_free(&cmd);
+        if (!ok) return 0;
+        i64 sz = nob_file_size("bin/notedesk.com");
+        if (sz > 0) nob_print("[OK] bin/notedesk.com (%.1f KB)\n", (f64)sz / 1024.0);
+    }
+    const char *cdeps[] = { "bin/notedesk.com" };
+    if (nob_needs_rebuild("bin/notedesk-ctl.exe", cdeps, countof(cdeps))) {
+        if (!nob_copy_file("bin/notedesk.com", "bin/notedesk-ctl.exe", 0)) return 0;
+    }
+    return 1;
 }
 
 static b32 link_binary(const char *cc, TargetOS os, BuildCfg cfg, const char *out_bin,
@@ -512,6 +497,7 @@ static b32 build_target(TargetOS os, BuildCfg cfg, b32 build_app, b32 build_test
         link_in[n_in++] = stamp_path;
         link_in[n_in++] = bin_stamp;
         if (!link_binary(cc, os, cfg, out_bin, link_in, n_in, 1)) return 0;
+        if (os == TARGET_WIN32 && !build_win_ctl_shims(cc)) return 0;
     }
 
     if (build_test) {
@@ -590,7 +576,11 @@ static b32 run_dist(i32 jobs) {
     if (!nob_copy_file("bin/notedesk", "dist/notedesk-linux/notedesk", 1) ||
         !nob_copy_file("bin/notedesk", "dist/notedesk", 1) ||
         !nob_copy_file("bin/notedesk.exe", "dist/notedesk-win64/notedesk.exe", 0) ||
-        !nob_copy_file("bin/notedesk.exe", "dist/notedesk.exe", 0)) {
+        !nob_copy_file("bin/notedesk.exe", "dist/notedesk.exe", 0) ||
+        !nob_copy_file("bin/notedesk.com", "dist/notedesk-win64/notedesk.com", 0) ||
+        !nob_copy_file("bin/notedesk.com", "dist/notedesk.com", 0) ||
+        !nob_copy_file("bin/notedesk-ctl.exe", "dist/notedesk-win64/notedesk-ctl.exe", 0) ||
+        !nob_copy_file("bin/notedesk-ctl.exe", "dist/notedesk-ctl.exe", 0)) {
         return 0;
     }
 

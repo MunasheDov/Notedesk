@@ -404,6 +404,10 @@ enum {
     OS_IPC_LIT_MAX  = 16 * 1024 * 1024,
     OS_IPC_END_LEN  = 3,
     OS_IPC_DEC_BASE = 10,
+    OS_IPC_Q_NONE   = 0,
+    OS_IPC_Q_DBL    = 1,
+    OS_IPC_Q_SINGLE = 2,
+    OS_IPC_Q_RAW    = 3,
 };
 
 static inline b32 os_ipc_batch_complete(const u8 *buf, isize len) {
@@ -413,21 +417,49 @@ static inline b32 os_ipc_batch_complete(const u8 *buf, isize len) {
         while (pos < len && (buf[pos] == ';' || ascii_is_space(buf[pos]))) pos++;
         if (pos >= len) break;
         isize start = pos;
-        b32 in_q = 0;
+        i32 qmode = OS_IPC_Q_NONE;
         b32 at_tok = 1;
         while (pos < len) {
             u8 ch = buf[pos];
-            if (in_q) {
+            if (qmode == OS_IPC_Q_DBL) {
                 if (ch == '\\' && pos + 1 < len) {
                     pos += 2;
                     continue;
                 }
-                if (ch == '"') in_q = 0;
+                if (ch == '"') qmode = OS_IPC_Q_NONE;
+                pos++;
+                continue;
+            }
+            if (qmode == OS_IPC_Q_SINGLE) {
+                if (ch == '\'') {
+                    if (pos + 1 < len && buf[pos + 1] == '\'') {
+                        pos += 2;
+                        continue;
+                    }
+                    qmode = OS_IPC_Q_NONE;
+                }
+                pos++;
+                continue;
+            }
+            if (qmode == OS_IPC_Q_RAW) {
+                if (ch == '"') qmode = OS_IPC_Q_NONE;
+                pos++;
+                continue;
+            }
+            if (at_tok && (ch == 'r' || ch == 'R') && pos + 1 < len && buf[pos + 1] == '"') {
+                qmode = OS_IPC_Q_RAW;
+                at_tok = 0;
+                pos += 2;
+                continue;
+            }
+            if (at_tok && ch == '\'') {
+                qmode = OS_IPC_Q_SINGLE;
+                at_tok = 0;
                 pos++;
                 continue;
             }
             if (ch == '"') {
-                in_q = 1;
+                qmode = OS_IPC_Q_DBL;
                 at_tok = 0;
                 pos++;
                 continue;
@@ -458,7 +490,7 @@ static inline b32 os_ipc_batch_complete(const u8 *buf, isize len) {
             at_tok = ascii_is_space(ch);
             pos++;
         }
-        if (in_q) return 0;
+        if (qmode != OS_IPC_Q_NONE) return 0;
         isize end = pos;
         while (end > start && (buf[end - 1] == ' ' || buf[end - 1] == '\t')) end--;
         if (end - start == (isize)OS_IPC_END_LEN &&

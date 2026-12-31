@@ -349,7 +349,7 @@ i32 note_app_new_scratch_tab(NoteApp *app, b32 switch_to) {
             t->path[0] = 0;
             break;
         }
-        isize plen = cstr_fmt(t->path, (isize)sizeof(t->path), "%s/scratch_%llu.txt",
+        isize plen = cstr_fmt(t->path, (isize)sizeof(t->path), "%s" NOTE_PATH_SEP "scratch_%llu.txt",
                               app->scratch_dir, (u64)t->scratch_id);
         if (plen <= 0 || plen >= (isize)sizeof(t->path)) {
             t->path[0] = 0;
@@ -700,7 +700,7 @@ void note_app_prune_orphan_scratches(NoteApp *app) {
             !str_ends_with(name, STR(".txt"))) {
             continue;
         }
-        isize plen = cstr_fmt(full_path, PATH_CAP, "%s/%s", app->scratch_dir, entries[i].name);
+        isize plen = cstr_fmt(full_path, PATH_CAP, "%s" NOTE_PATH_SEP "%s", app->scratch_dir, entries[i].name);
         if (plen <= 0 || plen >= PATH_CAP) continue;
         if (note_scratch_is_referenced(app, full_path)) {
             kept_count++;
@@ -728,7 +728,7 @@ void note_app_prune_orphan_scratches(NoteApp *app) {
         }
         for (isize i = 0; i < orphan_count && kept_count > (isize)NOTE_SCRATCH_KEEP_MAX; ++i) {
             const OS_DirEntry *e = &entries[orphan_idx[i]];
-            isize plen = cstr_fmt(full_path, PATH_CAP, "%s/%s", app->scratch_dir, e->name);
+            isize plen = cstr_fmt(full_path, PATH_CAP, "%s" NOTE_PATH_SEP "%s", app->scratch_dir, e->name);
             if (plen > 0 && plen < PATH_CAP) (void)os_fs_remove(full_path);
             kept_count--;
         }

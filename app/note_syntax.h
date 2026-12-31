@@ -70,6 +70,20 @@ enum {
     SYN_SPAN_PAD            = 3,
 };
 
+typedef u8 SynStateMode;
+enum {
+    SYN_ST_NONE      = 0,
+    SYN_ST_BLOCK_CMT = 1, /* C/C++/JS/Go/Rust/Java/C#/SQL/CSS/Odin/HTML/Lua/Haskell block comments */
+    SYN_ST_TRIPLE_DQ = 2, /* Python/TOML """ ... """ */
+    SYN_ST_TRIPLE_SQ = 3, /* Python/TOML ''' ... ''' */
+    SYN_ST_BACKTICK  = 4, /* Go/JS/Odin ` ... ` */
+};
+
+typedef struct {
+    SynStateMode mode;
+    u8           depth; /* nesting depth for Rust/Odin/Haskell block comments; 1 for non-nesting */
+} NoteSynState;
+
 typedef struct {
     i32        start;
     i32        end;
@@ -83,6 +97,7 @@ SynLang  syn_detect_lang(Str src);
 SynLang  syn_detect_lang_by_path(Str path, Str sample);
 Str      syn_line_comment_prefix(SynLang lang);
 i32      syn_tokenize(Str src, SynLang lang, SynSpan *out_spans, i32 max_spans);
+i32      syn_tokenize_ex(Str src, SynLang lang, NoteSynState init_state, SynSpan *out_spans, i32 max_spans);
 i32      syn_tokenize_markdown(Str src, b32 start_in_fence, SynLang start_fence_lang,
                                char start_fence_ch, i32 start_fence_len,
                                SynSpan *out_spans, i32 max_spans);

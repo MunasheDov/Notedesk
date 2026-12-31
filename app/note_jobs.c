@@ -8,6 +8,7 @@
 #include "app/note_jobs.h"
 #include "app/note_updater_guard.h"
 #include "base/base_patch.h"
+#include "app/note_jobs_undo.h"
 
 typedef u32 NoteJobKind;
 enum {
@@ -673,9 +674,7 @@ static void note_exec_list_fonts(void) {
 }
 
 static void note_exec_prune_undo(const NoteJob *job) {
-    if (job->cache_dir[0]) {
-        note_undo_prune_cache(job->cache_dir);
-    }
+    if (job->cache_dir[0]) note_undo_prune_cache(job->cache_dir);
 }
 
 static void note_jobs_worker_main(void *arg) {
@@ -762,6 +761,7 @@ void note_jobs_init(void) {
 }
 
 void note_jobs_shutdown(void) {
+    note_undo_save_shutdown();
     if (!g_jobs.running) {
         os_mem_free(g_jobs.fonts_buf);
         g_jobs.fonts_buf = 0;
@@ -913,10 +913,7 @@ static b32 note_jobs_launch_dialog_async(b32 is_save, i32 tab_idx,
     return 1;
 }
 
-b32 note_jobs_open_dialog_async(const char *initial_dir) {
-    return note_jobs_launch_dialog_async(0, IDX_NONE, initial_dir, 0);
-}
-
+b32 note_jobs_open_dialog_async(const char *initial_dir) { return note_jobs_launch_dialog_async(0, IDX_NONE, initial_dir, 0); }
 b32 note_jobs_save_dialog_async(i32 tab_idx, const char *initial_dir, const char *default_name) {
     return note_jobs_launch_dialog_async(1, tab_idx, initial_dir, default_name);
 }

@@ -8,7 +8,6 @@
  */
 
 enum {
-    NOTE_AGENT_ARG_FOUR      = 4,
     NOTE_AGENT_ARG_SIX       = 6,
     NOTE_AGENT_OVL_KINDS     = 4,
     NOTE_AGENT_VIS_FALLBACK  = 30,
@@ -285,7 +284,9 @@ static i32 agent_cmd_get_ext(AgentCtx *c, NoteTab *tab) {
         if (!tab) return agent_err(c->out, "GET_VISIBLE", "no active tab");
         i64 total = doc_total_lines(&tab->doc);
         i64 max_li = (total > 0) ? (total - 1) : 0;
-        b32 has_vis = (c->app->last_win_h > 0 || c->app->last_vis_start_line > 0 ||
+        b32 is_active = (!c->tab_scoped || c->target_tab == c->app->active_tab) ? 1 : 0;
+        b32 has_vis = is_active &&
+                      (c->app->last_win_h > 0 || c->app->last_vis_start_line > 0 ||
                        c->app->last_vis_end_line > 0) &&
                       (c->app->last_vis_end_line >= c->app->last_vis_start_line);
         i64 start_li = has_vis ? i64_clamp(0, c->app->last_vis_start_line, max_li)
@@ -309,22 +310,124 @@ static i32 agent_cmd_get_ext(AgentCtx *c, NoteTab *tab) {
         return 1;
     }
     if (agent_is(cmd, "GET_OVERLAYS")) {
+        i32 emitted = 0;
         for (i32 i = 0; i < c->app->overlay_count; ++i) {
             const NoteOverlay *o = &c->app->overlays[i];
+            if (c->tab_scoped) {
+                b32 match = (o->tab_idx == c->target_tab) ||
+                            (o->tab_idx < 0 && c->target_tab == c->app->active_tab);
+                if (!match) continue;
+            }
             sb_fmt(c->out, "OVERLAY %d active=%d tab=%d line=%lld col=%d..%d kind=%s",
                    i, (i == c->app->overlay_cur) ? 1 : 0, o->tab_idx,
                    (i64)(o->line + 1), o->col_start, o->col_end, agent_ovl_kind_name(o->kind));
             agent_sb_qkv(c->out, " label=", o->label);
             sb_char(c->out, '\n');
+            emitted++;
         }
-        sb_fmt(c->out, "OK GET_OVERLAYS count=%d cur=%d\n", c->app->overlay_count, c->app->overlay_cur);
+        sb_fmt(c->out, "OK GET_OVERLAYS count=%d cur=%d\n", emitted, c->app->overlay_cur);
         return 1;
     }
     return NOTE_AGENT_UNHANDLED;
 }
 
+static i32 agent_tab_opt_start(Str cmd) {
+    if (agent_is(cmd, "SPAN")) return NOTE_AGENT_ARG_FIVE;
+    if (agent_is(cmd, "PUT_BYTES") || agent_is(cmd, "SPAN_BYTES")) return NOTE_AGENT_ARG_FOUR;
+    if (agent_is(cmd, "PUT_LINE") || agent_is(cmd, "REPLACE") || agent_is(cmd, "REPLACE_ALL") ||
+        agent_is(cmd, "SET") || agent_is(cmd, "PUT_SETTING")) return NOTE_AGENT_ARG_THREE;
+    if (agent_is(cmd, "PUT_TEXT") || agent_is(cmd, "SET_TEXT") || agent_is(cmd, "INSERT") ||
+        agent_is(cmd, "APPEND") || agent_is(cmd, "INPUT_TEXT") || agent_is(cmd, "PUT_SELECTION") ||
+        agent_is(cmd, "FIND") || agent_is(cmd, "FIND_ALL") || agent_is(cmd, "OVERLAY_MARK_ALL") ||
+        agent_is(cmd, "OPEN") || agent_is(cmd, "OPEN_NEW") || agent_is(cmd, "PUT_OPEN") ||
+        agent_is(cmd, "PUT_OPEN_NEW") || agent_is(cmd, "SAVE_AS") || agent_is(cmd, "EMBED_IMAGE") ||
+        agent_is(cmd, "GET_FRAME") || agent_is(cmd, "CMD")) return 2;
+    return 1;
+}
+
+static b32 agent_extract_tab_scope(const NoteApp *app, Str **io_argv, i32 *io_argc,
+                                   i32 *out_tab, b32 *out_scoped, StrBuf *out) {
+    *out_tab = app->active_tab;
+    *out_scoped = 0;
+    Str *argv = *io_argv;
+    i32 argc = *io_argc;
+    if (argc > 0 && agent_is(argv[0], "WITH_TAB")) {
+        i64 tidx = 0;
+        if (argc < NOTE_AGENT_ARG_THREE) return agent_err(out, "WITH_TAB", "missing tab index or command");
+        if (!str_parse_i64(argv[1], &tidx) || tidx < 0 || tidx >= (i64)app->tab_count) {
+            return agent_err(out, "WITH_TAB", "invalid tab index");
+        }
+        argv += 2;
+        argc -= 2;
+        *out_tab = (i32)tidx;
+        *out_scoped = 1;
+    }
+    if (argc > 1) {
+        i32 start = agent_tab_opt_start(argv[0]);
+        for (i32 i = start; i < argc; ++i) {
+            Cut kv = str_cut(argv[i], '=');
+            if (!kv.ok || !agent_is(kv.head, "tab")) continue;
+            i64 tidx = 0;
+            if (!str_parse_i64(kv.tail, &tidx) || tidx < 0 || tidx >= (i64)app->tab_count) {
+                sb_fmt(out, "ERR %.*s invalid tab index\n", (i32)argv[0].len, argv[0].cdata);
+                return 0;
+            }
+            *out_tab = (i32)tidx;
+            *out_scoped = 1;
+            for (i32 j = i; j + 1 < argc; ++j) argv[j] = argv[j + 1];
+            argc--;
+            i--;
+        }
+    }
+    *io_argv = argv;
+    *io_argc = argc;
+    return 1;
+}
+
 static i32 agent_cmd_put_ext(AgentCtx *c, NoteTab *tab) {
     Str cmd = c->argv[0];
+    if (agent_is(cmd, "SELECT_LINES")) {
+        i64 sline = 1;
+        i64 eline = 1;
+        if (!tab || c->argc < NOTE_AGENT_ARG_THREE ||
+            !str_parse_i64(c->argv[1], &sline) || !str_parse_i64(c->argv[2], &eline)) {
+            return agent_err(c->out, "SELECT_LINES", "invalid range");
+        }
+        i64 max_ln = i64_max(1, doc_total_lines(&tab->doc));
+        sline = i64_clamp(1, sline, max_ln);
+        eline = i64_clamp(1, eline, max_ln);
+        if (sline > eline) {
+            i64 tmp = sline;
+            sline = eline;
+            eline = tmp;
+        }
+        i64 lo = 0;
+        i64 hi = 0;
+        doc_line_bounds(&tab->doc, sline - 1, &lo, 0, 0);
+        doc_line_bounds(&tab->doc, eline - 1, 0, &hi, 0);
+        agent_set_sel(c->app, tab, lo, hi);
+        sb_fmt(c->out, "OK SELECT_LINES start=%lld end=%lld lo=%lld hi=%lld\n",
+               (i64)sline, (i64)eline, (i64)lo, (i64)hi);
+        return 1;
+    }
+    if (agent_is(cmd, "SELECT_POS")) {
+        i64 l0 = 1;
+        i64 c0 = 1;
+        i64 l1 = 1;
+        i64 c1 = 1;
+        if (!tab || c->argc < NOTE_AGENT_ARG_FIVE ||
+            !str_parse_i64(c->argv[1], &l0) || !str_parse_i64(c->argv[2], &c0) ||
+            !str_parse_i64(c->argv[NOTE_AGENT_ARG_THREE], &l1) ||
+            !str_parse_i64(c->argv[NOTE_AGENT_ARG_FOUR], &c1)) {
+            return agent_err(c->out, "SELECT_POS", "invalid arguments");
+        }
+        i64 off0 = agent_resolve_line_col(&tab->doc, l0, c0, 0);
+        i64 off1 = agent_resolve_line_col(&tab->doc, l1, c1, 0);
+        agent_set_sel(c->app, tab, off0, off1);
+        sb_fmt(c->out, "OK SELECT_POS lo=%lld hi=%lld\n",
+               (i64)i64_min(off0, off1), (i64)i64_max(off0, off1));
+        return 1;
+    }
     if (agent_is(cmd, "PUT_CURSOR")) {
         i64 off = 0;
         if (!tab || c->argc < 2 || !str_parse_i64(c->argv[1], &off)) {
@@ -419,14 +522,34 @@ static i32 agent_cmd_put_ext(AgentCtx *c, NoteTab *tab) {
     return NOTE_AGENT_UNHANDLED;
 }
 
+static void agent_ovl_clear_tab(NoteApp *app, i32 target_tab) {
+    if (!app || !app->overlays || app->overlay_count <= 0) return;
+    i32 dst = 0;
+    i32 new_cur = IDX_NONE;
+    for (i32 i = 0; i < app->overlay_count; ++i) {
+        const NoteOverlay *o = &app->overlays[i];
+        b32 match = (o->tab_idx == target_tab) ||
+                    (o->tab_idx < 0 && target_tab == app->active_tab);
+        if (match) continue;
+        if (i == app->overlay_cur) new_cur = dst;
+        if (dst != i) app->overlays[dst] = app->overlays[i];
+        dst++;
+    }
+    app->overlay_count = dst;
+    app->overlay_cur = new_cur;
+    app->fast_paint.valid = 0;
+}
+
 static i32 agent_cmd_overlays(AgentCtx *c, NoteTab *tab) {
     static const AgentEnumMap kOvlKinds[] = {
         { "info", OVL_INFO }, { "warn", OVL_WARN }, { "warning", OVL_WARN },
         { "err", OVL_ERR }, { "error", OVL_ERR }, { "hint", OVL_HINT },
     };
     Str cmd = c->argv[0];
+    b32 bg_tab = (c->tab_scoped && c->target_tab != c->app->active_tab) ? 1 : 0;
     if (agent_is(cmd, "OVERLAY_CLEAR")) {
-        note_overlays_clear(c->app);
+        if (c->tab_scoped) agent_ovl_clear_tab(c->app, c->target_tab);
+        else note_overlays_clear(c->app);
         c->app->fast_paint.valid = 0;
         sb_cstr(c->out, "OK OVERLAY_CLEAR\n");
         return 1;
@@ -457,7 +580,7 @@ static i32 agent_cmd_overlays(AgentCtx *c, NoteTab *tab) {
         i64 total = doc_total_lines(&tab->doc);
         NoteOverlay *o = &c->app->overlays[c->app->overlay_count];
         mem_zero(o, sizeof(*o));
-        o->tab_idx = c->app->active_tab;
+        o->tab_idx = c->target_tab;
         o->line = i64_clamp(0, line - 1, (total > 0) ? (total - 1) : 0);
         o->col_start = i32_max(0, (i32)c0);
         o->col_end = i32_max(o->col_start, (i32)c1);
@@ -465,7 +588,7 @@ static i32 agent_cmd_overlays(AgentCtx *c, NoteTab *tab) {
         if (lbl.len > 0) cstr_copy(o->label, NOTE_OVL_LABEL_CAP, lbl);
         note_overlays_sync_offsets(c->app, o);
         i32 idx = c->app->overlay_count++;
-        if (c->app->overlay_cur < 0) (void)note_overlays_goto(c->app, 0);
+        if (c->app->overlay_cur < 0 && !bg_tab) (void)note_overlays_goto(c->app, idx);
         c->app->fast_paint.valid = 0;
         sb_fmt(c->out, "OK OVERLAY_ADD idx=%d count=%d\n", idx, c->app->overlay_count);
         return 1;
@@ -492,23 +615,25 @@ static i32 agent_cmd_overlays(AgentCtx *c, NoteTab *tab) {
                 lbl = c->argv[i];
             }
         }
-        note_overlays_clear(c->app);
+        if (c->tab_scoped) agent_ovl_clear_tab(c->app, c->target_tab);
+        else note_overlays_clear(c->app);
         if (!agent_ensure_overlays(c->app)) {
             return agent_err(c->out, "OVERLAY_MARK_ALL", "out of memory");
         }
+        i32 base_idx = c->app->overlay_count;
         i64 pos = 0;
         i32 cnt = 0;
         i64 lo = 0;
         i64 hi = 0;
-        while (cnt < NOTE_MAX_OVERLAYS && pos <= tab->doc.total_bytes &&
+        while (base_idx + cnt < NOTE_MAX_OVERLAYS && pos <= tab->doc.total_bytes &&
                doc_find_next(&tab->doc, c->argv[1], pos, cs, 0, &lo, &hi) && lo >= pos) {
             i64 li = doc_line_from_offset(&tab->doc, lo);
             i64 ls = 0;
             i64 le = 0;
             doc_line_bounds(&tab->doc, li, &ls, &le, 0);
-            NoteOverlay *o = &c->app->overlays[cnt++];
+            NoteOverlay *o = &c->app->overlays[base_idx + cnt++];
             mem_zero(o, sizeof(*o));
-            o->tab_idx = c->app->active_tab;
+            o->tab_idx = c->target_tab;
             o->line = li;
             o->col_start = (i32)i64_max(0, lo - ls);
             o->col_end = (i32)i64_max((i64)o->col_start, i64_min(hi, le) - ls);
@@ -517,7 +642,7 @@ static i32 agent_cmd_overlays(AgentCtx *c, NoteTab *tab) {
             pos = (hi > lo) ? hi : (lo + 1);
         }
         for (i32 i = 0; i < cnt; ++i) {
-            NoteOverlay *o = &c->app->overlays[i];
+            NoteOverlay *o = &c->app->overlays[base_idx + i];
             if (lbl.len > 0) {
                 (void)cstr_fmt(o->label, NOTE_OVL_LABEL_CAP, "%.*s (%d/%d)",
                                (i32)lbl.len, lbl.cdata, i + 1, cnt);
@@ -525,8 +650,8 @@ static i32 agent_cmd_overlays(AgentCtx *c, NoteTab *tab) {
                 (void)cstr_fmt(o->label, NOTE_OVL_LABEL_CAP, "Match %d/%d", i + 1, cnt);
             }
         }
-        c->app->overlay_count = cnt;
-        if (cnt > 0) (void)note_overlays_goto(c->app, 0);
+        c->app->overlay_count = base_idx + cnt;
+        if (cnt > 0 && !bg_tab) (void)note_overlays_goto(c->app, base_idx);
         c->app->fast_paint.valid = 0;
         sb_fmt(c->out, "OK OVERLAY_MARK_ALL count=%d\n", cnt);
         return 1;
@@ -582,8 +707,11 @@ static inline Str note_agent_usage_text(void) {
         "AGENT PROTOCOL FRAMING:\n"
         "  - Commands are separated by ';' or newline ('\\n'). Use 'HELP [topic]' for details.\n"
         "  - Quoted strings \"...\" support escapes: \\n, \\r, \\t, \\\", \\\\ (';' and END are literal).\n"
+        "  - Raw strings '...' ('' -> ') and r\"...\" disable backslash escaping (ideal for\n"
+        "    Windows paths like 'C:\\Users\\me\\notes.md' or r\"C:\\dir\\file.txt\" without \\n/\\t).\n"
         "  - Arbitrary raw/binary input literals: @<bytes>\\n<exact raw bytes> (works in any arg,\n"
         "    zero escaping, binary/NUL/newline/quote/END safe, up to 16 MB; --ctl accepts @-).\n"
+        "  - Target any tab without stealing focus: prefix 'WITH_TAB <idx> <cmd...>' or pass 'tab=<idx>'.\n"
         "  - Terminate each request batch with 'END'; every response ends with 'END\\n'.\n"
         "  - Lossless payload read-outs use: DATA_BEGIN <bytes>\\n<payload>\\nDATA_END\\n\n"
         "  - Status lines start with 'OK <CMD> ...' or 'ERR <CMD> <reason>'.\n"
@@ -591,7 +719,7 @@ static inline Str note_agent_usage_text(void) {
         "FILES & TABS:\n"
         "  NEW | OPEN <path> | OPEN_NEW <path> | PUT_OPEN <path> | PUT_OPEN_NEW <path>\n"
         "  SAVE | SAVE_AS <path> | CLOSE [idx] | TAB <idx> | PUT_TAB <idx>\n"
-        "  PUT_TAB_ORDER <from> <to> | TABS | GET_TABS | RECENT\n"
+        "  PUT_TAB_ORDER <from> <to> | TABS | GET_TABS | RECENT | WITH_TAB <idx> <cmd...>\n"
         "\n"
         "INSPECTION (GET_* & READ):\n"
         "  GET_STATE | GET_CURSOR | GET_LINE [line_1based] | GET_LINES <start> <end> [numbered=1]\n"
@@ -602,13 +730,17 @@ static inline Str note_agent_usage_text(void) {
         "\n"
         "NAVIGATION, EDITING, PATCH & DIFF:\n"
         "  CURSOR <off> | PUT_CURSOR <off> | GOTO <line> [col] | PUT_SCROLL <line> [scroll_x]\n"
-        "  SELECT <lo> <hi> | SELECT_ALL | SELECT_LINE\n"
+        "  SELECT <lo> <hi> | SELECT_ALL | SELECT_LINE | SELECT_LINES <s1> <e1> | SELECT_POS <l0> <c0> <l1> <c1>\n"
         "  INSERT <text> | APPEND <text> | SET_TEXT <text> | PUT_TEXT <text>\n"
         "  PUT_LINE <line_1based> <text> | PUT_SELECTION <text> | PUT_BYTES <off> <del_len> <text>\n"
         "  DELETE <off> <len> | DELETE_SEL | UNDO | REDO | MARK | GET_DIFF [since_gen]\n"
         "  PATCH_BEGIN | SPAN <line> <col0> <col1> <payload> | SPAN_BYTES <o0> <o1> <payload> | PATCH_END\n"
         "  FIND <q> [case=0|1] [prev=0|1] | REPLACE <q> <r> [case=0|1] | REPLACE_ALL <q> <r> [case=0|1]\n"
         "  TOGGLE_CHECKBOX [line_1based] | EMBED_IMAGE <path>\n"
+        "\n"
+        "SAVEPOINTS / CHECKPOINTS:\n"
+        "  CHECKPOINT [tab|app] [name] | CHECKPOINT_APP [name] | RESTORE [name|id]\n"
+        "  RESTORE_APP [name|id] | CHECKPOINTS | GET_CHECKPOINTS | CHECKPOINT_DROP <name|id|all>\n"
         "\n"
         "SYNTHETIC INPUT & LIVE OVERLAYS:\n"
         "  INPUT_CLICK <x> <y> [left|middle|right] | INPUT_MOVE <x> <y> | INPUT_SCROLL <dx> <dy>\n"

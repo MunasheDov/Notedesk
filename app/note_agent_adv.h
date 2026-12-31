@@ -9,7 +9,6 @@
  */
 
 enum {
-    NOTE_AGENT_ARG_FIVE   = 5,
     NOTE_DIFF_RING_CAP    = 8,
     NOTE_DIFF_MAX_BYTES   = 2 * 1024 * 1024,
     NOTE_DIFF_LCS_CELLS   = 65536,
@@ -95,7 +94,8 @@ static const AgentHelpEntry kAgentHelp[] = {
     { "files", "CLOSE", "CLOSE [idx]", "Close tab by index or active tab", "CLOSE 0", "OK CLOSE tab=<idx>" },
     { "files", "TAB", "TAB <idx>", "Switch active tab (alias: PUT_TAB)", "TAB 1", "OK TAB <idx>" },
     { "files", "PUT_TAB_ORDER", "PUT_TAB_ORDER <from> <to>", "Reorder tab from index to target index", "PUT_TAB_ORDER 2 0", "OK PUT_TAB_ORDER from=<a> to=<b> active=<c>" },
-    { "files", "TABS", "TABS", "List all open tabs (alias: GET_TABS)", "TABS", "TAB ... lines + OK TABS count=<N>" },
+    { "files", "TABS", "TABS", "List all open tabs with gen (alias: GET_TABS)", "TABS", "TAB ... lines + OK TABS count=<N>" },
+    { "files", "WITH_TAB", "WITH_TAB <idx> <cmd> [args...]", "Execute any command on tab <idx> without switching active tab (or pass tab=<idx>)", "WITH_TAB 1 GET_STATE", "command output for tab <idx>" },
     { "files", "RECENT", "RECENT", "List recent files and scratches", "RECENT", "RECENT ... lines + OK RECENT count=<N>" },
     /* read */
     { "read", "GET_STATE", "GET_STATE", "Inspect active tab, cursor, theme, settings, status", "GET_STATE", "key=val lines + OK GET_STATE" },
@@ -119,6 +119,8 @@ static const AgentHelpEntry kAgentHelp[] = {
     { "edit", "SELECT", "SELECT <lo> <hi>", "Select byte range [lo, hi]", "SELECT 0 10", "OK SELECT lo=<lo> hi=<hi>" },
     { "edit", "SELECT_ALL", "SELECT_ALL", "Select entire document", "SELECT_ALL", "OK SELECT_ALL lo=0 hi=<N>" },
     { "edit", "SELECT_LINE", "SELECT_LINE", "Select current line", "SELECT_LINE", "OK SELECT_LINE lo=<lo> hi=<hi>" },
+    { "edit", "SELECT_LINES", "SELECT_LINES <start_line> <end_line>", "Select 1-based inclusive line range (before final newline)", "SELECT_LINES 23 26", "OK SELECT_LINES start=<S> end=<E> lo=<lo> hi=<hi>" },
+    { "edit", "SELECT_POS", "SELECT_POS <l0> <c0> <l1> <c1>", "Select between 1-based line/UTF-8 col positions", "SELECT_POS 1 1 2 5", "OK SELECT_POS lo=<lo> hi=<hi>" },
     { "edit", "INSERT", "INSERT <text>", "Insert text at cursor (replaces selection)", "INSERT \"hello\"", "OK INSERT bytes=<N> cursor=<C>" },
     { "edit", "APPEND", "APPEND <text>", "Append text to end of document", "APPEND \"\\nmore\"", "OK APPEND bytes=<N> cursor=<C>" },
     { "edit", "PUT_TEXT", "PUT_TEXT <text>", "Replace entire document text (alias: SET_TEXT)", "PUT_TEXT @5\\nhello", "OK PUT_TEXT bytes=<N> cursor=<C>" },
@@ -154,8 +156,15 @@ static const AgentHelpEntry kAgentHelp[] = {
     { "input", "INPUT_KEY", "INPUT_KEY <key> [mods]", "Inject key event (mods: ctrl, shift, alt)", "INPUT_KEY S ctrl", "OK INPUT_KEY key=<k> mods=<m>" },
     { "input", "INPUT_TEXT", "INPUT_TEXT <payload>", "Inject UTF-8 text input into focused widget", "INPUT_TEXT \"hello\"", "OK INPUT_TEXT bytes=<N>" },
     /* diff */
-    { "diff", "MARK", "MARK", "Save document checkpoint (up to 8 per tab, max 2 MiB)", "MARK", "OK MARK gen=<G> lines=<L> bytes=<B>" },
-    { "diff", "GET_DIFF", "GET_DIFF [since_gen]", "Diff current document against checkpoint", "GET_DIFF", "OK DIFF from_gen=<g0> to_gen=<g1> changes=<K> + hunks" },
+    { "diff", "MARK", "MARK", "Save document diff mark (up to 8 per tab, max 2 MiB)", "MARK", "OK MARK gen=<G> lines=<L> bytes=<B>" },
+    { "diff", "GET_DIFF", "GET_DIFF [since_gen]", "Diff current document against mark (or instant 0 if gen matches)", "GET_DIFF", "OK DIFF from_gen=<g0> to_gen=<g1> changes=<K> + hunks" },
+    /* checkpoint */
+    { "checkpoint", "CHECKPOINT", "CHECKPOINT [tab|app] [name]", "Save tab-level (or app) savepoint with doc, cursor, scroll & overlays", "CHECKPOINT before_edit", "OK CHECKPOINT id=<id> scope=tab tab=<i> gen=<G> bytes=<B> name=\"<n>\"" },
+    { "checkpoint", "CHECKPOINT_APP", "CHECKPOINT_APP [name]", "Save whole-app savepoint (all tabs, overlays, view settings)", "CHECKPOINT_APP workspace", "OK CHECKPOINT_APP id=<id> scope=app tabs=<N> active=<A> bytes=<B> name=\"<n>\"" },
+    { "checkpoint", "RESTORE", "RESTORE [name|id]", "Restore tab savepoint (undoable) or app savepoint if matched", "RESTORE before_edit", "OK RESTORE id=<id> scope=tab tab=<i> bytes=<B>" },
+    { "checkpoint", "RESTORE_APP", "RESTORE_APP [name|id]", "Restore whole-app savepoint (tabs, docs, overlays, view settings)", "RESTORE_APP workspace", "OK RESTORE_APP id=<id> tabs=<N> active=<A>" },
+    { "checkpoint", "CHECKPOINTS", "CHECKPOINTS", "List saved tab and app checkpoints (alias: GET_CHECKPOINTS)", "CHECKPOINTS", "CKPT lines + OK CHECKPOINTS count=<N>" },
+    { "checkpoint", "CHECKPOINT_DROP", "CHECKPOINT_DROP <name|id|all>", "Delete matching checkpoint or all (alias: DROP_CHECKPOINT)", "CHECKPOINT_DROP all", "OK CHECKPOINT_DROP dropped=<N> remaining=<R>" },
     /* settings */
     { "settings", "SET", "SET <key> <val>", "Change setting (alias: PUT_SETTING)", "SET theme light", "OK SET <key>" },
     { "settings", "CMD", "CMD <id|label>", "Execute built-in command by id or label", "CMD \"Toggle Word Wrap\"", "OK CMD id=<id>" },
@@ -172,19 +181,23 @@ static const char *agent_help_resolve_alias(Str q) {
     if (agent_is(q, "SET_TEXT")) return "PUT_TEXT";
     if (agent_is(q, "PUT_SETTING")) return "SET";
     if (agent_is(q, "ADD_OVERLAY")) return "OVERLAY_ADD";
+    if (agent_is(q, "GET_CHECKPOINTS")) return "CHECKPOINTS";
+    if (agent_is(q, "DROP_CHECKPOINT")) return "CHECKPOINT_DROP";
     return 0;
 }
 
 static i32 agent_cmd_help(AgentCtx *c) {
     static const char *const kCats[] = {
-        "files", "read", "edit", "overlays", "input", "diff", "settings"
+        "files", "read", "edit", "overlays", "input", "diff", "checkpoint", "settings"
     };
     if (c->argc < 2) {
         sb_cstr(c->out,
                 "NoteDesk Agent Protocol — Progressive Help\n"
-                "Categories: files, read, edit, overlays, input, diff, settings\n"
+                "Categories: files, read, edit, overlays, input, diff, checkpoint, settings\n"
                 "Tip: HELP <category> for commands, HELP <command> for details.\n"
                 "Framing: ';' or '\\n' separated, END-terminated; raw binary literal: @<N>\\n<N bytes>.\n"
+                "Raw strings: use '...' ('' -> ') or r\"...\" (or @<N>) for Windows paths to avoid \\n/\\t escapes.\n"
+                "Tab scoping: prefix 'WITH_TAB <idx> <cmd...>' or pass 'tab=<idx>' without stealing focus.\n"
                 "OK HELP\n");
         return 1;
     }
@@ -579,16 +592,23 @@ static i32 agent_cmd_diff_lines(AgentCtx *c, NoteTab *tab) {
     }
     if (agent_is(cmd, "GET_DIFF")) {
         if (!tab) return agent_err(c->out, "GET_DIFF", "no active tab");
+        i64 want_gen = IDX_NONE;
+        if (c->argc >= 2) {
+            if (!str_parse_i64(c->argv[1], &want_gen) || want_gen < 0) {
+                return agent_err(c->out, "GET_DIFF", "invalid generation");
+            }
+            if ((u64)want_gen == tab->doc.edit_gen) {
+                sb_fmt(c->out, "OK DIFF from_gen=%llu to_gen=%llu changes=0\n",
+                       (u64)want_gen, (u64)tab->doc.edit_gen);
+                return 1;
+            }
+        }
         NoteDiffRing *ring = (NoteDiffRing *)tab->diff_snaps;
         if (!ring || ring->count <= 0) {
             return agent_err(c->out, "GET_DIFF", "no checkpoint; call MARK first");
         }
         const NoteDiffSnap *snap = 0;
-        if (c->argc >= 2) {
-            i64 want_gen = 0;
-            if (!str_parse_i64(c->argv[1], &want_gen) || want_gen < 0) {
-                return agent_err(c->out, "GET_DIFF", "invalid generation");
-            }
+        if (want_gen >= 0) {
             for (i32 k = 0; k < ring->count; ++k) {
                 i32 idx = (ring->head - 1 - k + NOTE_DIFF_RING_CAP * NOTE_DIFF_GROW) % NOTE_DIFF_RING_CAP;
                 if (ring->snaps[idx].gen == (u64)want_gen) {
@@ -751,14 +771,14 @@ static i32 agent_cmd_patch(AgentCtx *c, NoteTab *tab) {
         if (!p || p->active) return agent_err(c->out, "PATCH_BEGIN", "patch already active");
         agent_patch_free(p);
         p->active = 1;
-        p->tab_idx = c->app->active_tab;
+        p->tab_idx = c->target_tab;
         p->start_gen = tab->doc.edit_gen;
         sb_cstr(c->out, "OK PATCH_BEGIN\n");
         return 1;
     }
     if (agent_is(cmd, "SPAN")) {
         if (!p || !p->active) return agent_err(c->out, "SPAN", "no active patch; call PATCH_BEGIN first");
-        if (!tab || c->app->active_tab != p->tab_idx) {
+        if (!tab || c->target_tab != p->tab_idx) {
             p->failed = 1;
             return agent_err(c->out, "SPAN", "active tab changed during patch");
         }
@@ -794,7 +814,7 @@ static i32 agent_cmd_patch(AgentCtx *c, NoteTab *tab) {
     }
     if (agent_is(cmd, "SPAN_BYTES")) {
         if (!p || !p->active) return agent_err(c->out, "SPAN_BYTES", "no active patch; call PATCH_BEGIN first");
-        if (!tab || c->app->active_tab != p->tab_idx) {
+        if (!tab || c->target_tab != p->tab_idx) {
             p->failed = 1;
             return agent_err(c->out, "SPAN_BYTES", "active tab changed during patch");
         }
@@ -818,7 +838,7 @@ static i32 agent_cmd_patch(AgentCtx *c, NoteTab *tab) {
             agent_patch_free(p);
             return agent_err(c->out, "PATCH_END", "aborted due to invalid span");
         }
-        if (!tab || c->app->active_tab != p->tab_idx || tab->doc.edit_gen != p->start_gen) {
+        if (!tab || c->target_tab != p->tab_idx || tab->doc.edit_gen != p->start_gen) {
             agent_patch_free(p);
             return agent_err(c->out, "PATCH_END", "document changed during patch");
         }

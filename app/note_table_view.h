@@ -13,34 +13,15 @@
 #include "app/note_table.h"
 
 enum {
-    NTBL_MIN_COL_W_DP     = 48,
-    NTBL_MAX_COL_W_DP     = 600,
-    NTBL_DEF_COL_W_DP     = 120,
-    NTBL_GUTTER_W_DP      = 46,
-    NTBL_GUTTER_MIN_W     = 34,
-    NTBL_GUTTER_PAD_X_DP  = 8,
-    NTBL_GUTTER_PAD_MIN   = 4,
-    NTBL_GUTTER_MIN_DIGS  = 3,
-    NTBL_HDR_EXTRA_DP     = 4,
-    NTBL_HDR_EXTRA_MIN    = 2,
-    NTBL_CELL_PAD_X_DP    = 8,
-    NTBL_CELL_PAD_MIN     = 4,
-    NTBL_RESIZE_HIT_PX    = 4,
-    NTBL_SORT_IND_W_DP    = 14,
-    NTBL_SORT_IND_MIN     = 10,
-    NTBL_SORT_TRI_SZ      = 4,
-    NTBL_BORDER_SEL_W     = 2,
-    NTBL_ZEBRA_ALPHA      = 14,
-    NTBL_SEL_ALPHA        = 56,
-    NTBL_HDR_HL_ALPHA     = 26,
-    NTBL_GUT_SEL_ALPHA    = 36,
-    NTBL_MIN_PAGE_ROWS    = 4,
-    NTBL_WHEEL_ROWS       = 3,
-    NTBL_HSCROLL_STEP_MIN = 24,
-    NTBL_EDIT_PAD_X_DP    = 6,
-    NTBL_EDIT_PAD_MIN     = 3,
-    NTBL_AUTO_FIT_SAMPLE  = 256,
-    NTBL_DBLCLK_DIV_ROW   = -2,
+    NTBL_MIN_COL_W_DP     = 48,   NTBL_MAX_COL_W_DP     = 600,  NTBL_DEF_COL_W_DP     = 120,
+    NTBL_GUTTER_W_DP      = 46,   NTBL_GUTTER_MIN_W     = 34,   NTBL_GUTTER_PAD_X_DP  = 8,
+    NTBL_GUTTER_PAD_MIN   = 4,    NTBL_GUTTER_MIN_DIGS  = 3,    NTBL_HDR_EXTRA_DP     = 4,
+    NTBL_HDR_EXTRA_MIN    = 2,    NTBL_CELL_PAD_X_DP    = 8,    NTBL_CELL_PAD_MIN     = 4,
+    NTBL_RESIZE_HIT_PX    = 4,    NTBL_SORT_IND_W_DP    = 14,   NTBL_SORT_IND_MIN     = 10,
+    NTBL_BORDER_SEL_W     = 2,    NTBL_ZEBRA_ALPHA      = 14,   NTBL_SEL_ALPHA        = 56,
+    NTBL_HDR_HL_ALPHA     = 26,   NTBL_GUT_SEL_ALPHA    = 36,   NTBL_MIN_PAGE_ROWS    = 4,
+    NTBL_WHEEL_ROWS       = 3,    NTBL_HSCROLL_STEP_MIN = 24,   NTBL_EDIT_PAD_X_DP    = 6,
+    NTBL_EDIT_PAD_MIN     = 3,    NTBL_AUTO_FIT_SAMPLE  = 256,  NTBL_DBLCLK_DIV_ROW   = -2,
 };
 
 typedef struct {
@@ -73,11 +54,9 @@ NoteTableState *note_tab_ensure_table_state(NoteTab *tab) {
     }
     return tab->table;
 }
-static i32 note_tbl_read_parse(const NoteDoc *doc, i64 row, u8 delim,
-                               u8 *lbuf, NoteTblCell *cells, u8 *tbuf) {
-    i64 lr = doc_read_line(doc, row, lbuf, NOTE_LINE_READ_CAP, 0, 0);
-    return note_tbl_parse_row(str_make(lbuf, (isize)lr), delim,
-                              cells, NOTE_TBL_MAX_COLS, tbuf, NOTE_TBL_CELL_TEXT_CAP, 0);
+static inline i32 note_tbl_read_parse(const NoteDoc *doc, i64 row, u8 delim,
+                                      u8 *lbuf, NoteTblCell *cells, u8 *tbuf) {
+    return md_hl_csv_read_parse(doc, row, delim, lbuf, cells, tbuf, 0);
 }
 static void note_tbl_sync_doc_cursor(NoteTab *tab, i64 row) {
     tab->doc.cursor = doc_offset_from_line(&tab->doc, row);
@@ -262,20 +241,7 @@ static void note_tbl_autofit_col(const NoteDoc *doc, u8 delim, NoteTableState *t
     scratch_end(scratch);
 }
 static Str note_tbl_ellipsize(Arena *a, OS_FontStyle style, i32 fpx, Str s, i32 max_w) {
-    if (s.len <= 0 || max_w <= 0) return STR_EMPTY;
-    if (os_text_width(style, fpx, s) <= max_w) return s;
-    Str ell = STR("\xE2\x80\xA6");
-    i32 ell_w = os_text_width(style, fpx, ell);
-    if (ell_w >= max_w) return STR_EMPTY;
-    isize keep = 0;
-    for (isize i = 0; i < s.len;) {
-        isize nxt = i + 1;
-        while (nxt < s.len && (s.data[nxt] & UTF8_CONT_MASK) == UTF8_CONT_TAG) nxt++;
-        if (os_text_width(style, fpx, str_slice(s, 0, nxt)) + ell_w > max_w) break;
-        keep = nxt;
-        i = nxt;
-    }
-    return (keep <= 0) ? ell : str_fmt(a, "%.*s\xE2\x80\xA6", (i32)keep, s.cdata);
+    return md_tbl_fit_cell(a, style, fpx, s, max_w);
 }
 static void note_tbl_shift_cols(NoteTableState *ts, i32 at_col, b32 is_ins) {
     if (at_col < 0 || at_col >= NOTE_TBL_MAX_COLS) return;
@@ -562,11 +528,7 @@ static void note_tbl_draw_sbar(NoteUi *ui, Rect sr, b32 horiz, i32 corner_h,
     note_vscrollbar_end(c);
 }
 static void note_tbl_draw_sort_arrow(SwCanvas *c, i32 cx, i32 cy, b32 desc, Color col) {
-    i32 y0 = cy - NTBL_SORT_TRI_SZ / 2;
-    for (i32 r = 0; r < NTBL_SORT_TRI_SZ; ++r) {
-        i32 span = desc ? (NTBL_SORT_TRI_SZ - 1 - r) : r;
-        draw_rect_fill(c, rect_make(cx - span, y0 + r, 1 + span * 2, 1), col);
-    }
+    md_tbl_draw_sort_tri(c, cx, cy, desc, col);
 }
 static isize note_tbl_edit_pos_from_x(const TextBox *tb, i32 fpx, i32 rel_x) {
     if (rel_x <= 0 || tb->len <= 0) return 0;
@@ -892,9 +854,17 @@ static void note_table_draw_viewport(NoteUi *ui, NoteTab *tab, Rect ed_r) {
     draw_rect_fill(c, rect_get_right(g.corner_r, 1), th->gutter_border);
     draw_rect_fill(c, rect_get_bottom(g.corner_r, 1), th->gutter_border);
 
+    Str find_q = app->find_open ? textbox_str(&app->find_box) : STR_EMPTY;
+    OvlHoverTip ovl_tip = {0};
+    i32 band_w = i32_min(g.body_r.w, i32_max(0, g.total_cols_w - ts->scroll_x));
+
     draw_rect_fill(c, g.hdr_r, th->bar_bg);
-    i32 hdr_ncells = ts->has_header ? note_tbl_read_parse(&tab->doc, 0, delim, lbuf, cells, tbuf) : 0;
+    Str hdr_line = STR_EMPTY;
+    i32 hdr_ncells = ts->has_header ? md_hl_csv_read_parse(&tab->doc, 0, delim, lbuf, cells, tbuf, &hdr_line) : 0;
     canvas_push_clip(c, g.hdr_r);
+    if (ts->has_header && band_w > 0) {
+        md_hl_csv_row_tint(app, c, th, 0, rect_make(g.hdr_r.x, g.hdr_r.y, band_w, g.hdr_r.h), dpi);
+    }
     i32 hx = g.hdr_r.x - ts->scroll_x;
     for (i32 col = 0; col < ts->col_count && col < NOTE_TBL_MAX_COLS; ++col) {
         i32 col_w = ts->col_widths[col];
@@ -914,6 +884,11 @@ static void note_table_draw_viewport(NoteUi *ui, NoteTab *tab, Rect ed_r) {
                           : note_tbl_col_alpha_label(col, alpha_buf, (isize)sizeof(alpha_buf));
             Str fit = note_tbl_ellipsize(&app->frame, OS_FONT_BOLD, g.fpx, lbl,
                                          i32_max(0, hr.w - g.cell_pad_x * 2 - (col == ts->sort_col ? sort_w : 0)));
+            if (ts->has_header) {
+                md_hl_csv_cell_hl(app, c, th, 0, hdr_line, cells, hdr_ncells, ts->col_count, col,
+                                  lbl, fit, OS_FONT_BOLD, g.fpx, hr.x + g.cell_pad_x, hr, g.hdr_r,
+                                  find_q, ts->cur_row == 0 && ts->cur_col == col);
+            }
             if (fit.len > 0) {
                 canvas_push_clip(c, hr);
                 draw_text(c, OS_FONT_BOLD, g.fpx, hr.x + g.cell_pad_x,
@@ -931,6 +906,7 @@ static void note_table_draw_viewport(NoteUi *ui, NoteTab *tab, Rect ed_r) {
         draw_rect_fill(c, rect_make(hr.x + hr.w - 1, hr.y, (col == hover_div) ? 2 : 1, hr.h),
                        (col == hover_div) ? th->accent_bg : th->bar_border);
     }
+    if (ts->has_header) md_hl_csv_row_badges(ui, 0, g.hdr_r.y, g.hdr_r.h, g.hdr_r, g.fpx, dpi, hot, &ovl_tip);
     draw_rect_fill(c, rect_get_bottom(g.hdr_r, 1), th->gutter_border);
     canvas_pop_clip(c);
 
@@ -954,12 +930,13 @@ static void note_table_draw_viewport(NoteUi *ui, NoteTab *tab, Rect ed_r) {
         draw_rect_fill(c, rect_get_right(gr, 1), th->gutter_border);
         canvas_pop_clip(c);
 
-        i32 nc = note_tbl_read_parse(&tab->doc, row_idx, delim, lbuf, cells, tbuf);
+        Str row_line = STR_EMPTY;
+        i32 nc = md_hl_csv_read_parse(&tab->doc, row_idx, delim, lbuf, cells, tbuf, &row_line);
         canvas_push_clip(c, g.body_r);
-        i32 band_w = i32_min(g.body_r.w, i32_max(0, g.total_cols_w - ts->scroll_x));
         if (((ts->scroll_row + vi) & 1) != 0 && band_w > 0) {
             draw_rect_fill(c, rect_make(g.body_r.x, ry, band_w, g.row_h), zebra_col);
         }
+        if (band_w > 0) md_hl_csv_row_tint(app, c, th, row_idx, rect_make(g.body_r.x, ry, band_w, g.row_h), dpi);
         i32 cx = g.body_r.x - ts->scroll_x;
         for (i32 col = 0; col < ts->col_count && col < NOTE_TBL_MAX_COLS; ++col) {
             i32 col_w = ts->col_widths[col];
@@ -973,24 +950,28 @@ static void note_table_draw_viewport(NoteUi *ui, NoteTab *tab, Rect ed_r) {
             if (ts->editing && ts->edit_row == row_idx && ts->edit_col == col) {
                 note_tbl_draw_cell_editor(app, c, th, ui->f.inp, &ts->edit_box, cr, g.fpx, dpi);
             } else {
-                if (col < nc && cells[col].text_len > 0) {
-                    Str cs = str_make(tbuf + cells[col].text_off, cells[col].text_len);
-                    b32 is_num = note_tbl_str_is_numeric(cs, 0);
-                    Str fit = note_tbl_ellipsize(&app->frame, OS_FONT_MONO, g.fpx, cs,
-                                                 i32_max(0, cr.w - g.cell_pad_x * 2));
-                    if (fit.len > 0) {
-                        i32 tx = is_num ? (cr.x + cr.w - g.cell_pad_x - os_text_width(OS_FONT_MONO, g.fpx, fit))
-                                        : (cr.x + g.cell_pad_x);
-                        canvas_push_clip(c, cr);
-                        draw_text(c, OS_FONT_MONO, g.fpx, tx, cr.y + (cr.h - fm_mono.line_height) / 2, fit, th->text);
-                        canvas_pop_clip(c);
-                    }
+                Str cs = (col < nc && cells[col].text_len > 0)
+                             ? str_make(tbuf + cells[col].text_off, cells[col].text_len) : STR_EMPTY;
+                b32 is_num = (cs.len > 0) && note_tbl_str_is_numeric(cs, 0);
+                Str fit = (cs.len > 0) ? note_tbl_ellipsize(&app->frame, OS_FONT_MONO, g.fpx, cs,
+                                                            i32_max(0, cr.w - g.cell_pad_x * 2)) : STR_EMPTY;
+                i32 tx = (fit.len > 0 && is_num) ? (cr.x + cr.w - g.cell_pad_x - os_text_width(OS_FONT_MONO, g.fpx, fit))
+                                                 : (cr.x + g.cell_pad_x);
+                md_hl_csv_cell_hl(app, c, th, row_idx, row_line, cells, nc, ts->col_count, col, cs, fit,
+                                  OS_FONT_MONO, g.fpx, tx, cr, g.body_r, find_q,
+                                  row_idx == ts->cur_row && col == ts->cur_col);
+                if (fit.len > 0) {
+                    canvas_push_clip(c, cr);
+                    draw_text(c, OS_FONT_MONO, g.fpx, tx, cr.y + (cr.h - fm_mono.line_height) / 2, fit, th->text);
+                    canvas_pop_clip(c);
                 }
                 if (row_idx == ts->cur_row && col == ts->cur_col) draw_rect_outline(c, cr, th->accent_bg, NTBL_BORDER_SEL_W);
             }
         }
+        md_hl_csv_row_badges(ui, row_idx, ry, g.row_h, g.body_r, g.fpx, dpi, hot, &ovl_tip);
         canvas_pop_clip(c);
     }
+    if (ovl_tip.active) ovl_draw_hover_card(ui, g.grid_r, &ovl_tip, g.fpx, dpi);
     app->last_vis_start_line = first_doc;
     app->last_vis_end_line = last_drawn;
     app->fast_paint.valid = 0;

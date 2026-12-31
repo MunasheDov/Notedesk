@@ -139,7 +139,9 @@ static void test_drag_move_checkbox_codefont_and_agent(void) {
         CHECK(str_find_nocase_from(r1, STR("- [x] buy; milk END"), 0) >= 0);
         CHECK(str_find_nocase_from(r1, STR("line !three"), 0) >= 0);
         CHECK(str_find_nocase_from(r1, STR("md_wysiwyg=1"), 0) >= 0);
-        CHECK(str_find_nocase_from(r1, STR("code_font=JetBrains Mono"), 0) >= 0);
+        CHECK(str_find_nocase_from(r1, STR("code_font=\"JetBrains Mono\""), 0) >= 0);
+        CHECK(str_find_nocase_from(r1, STR("path=\"/agent/plan.md\""), 0) >= 0);
+        CHECK(str_find_nocase_from(r1, STR("gen="), 0) >= 0);
         CHECK(str_ends_with(r1, STR("END\n")));
 
         /* Second batch: FIND_ALL, REPLACE_ALL, UNDO, READ_BYTES, LIST_COMMANDS, QUIT */

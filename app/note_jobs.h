@@ -39,3 +39,6 @@ b32  note_jobs_poll_dialog(b32 *out_is_save, i32 *out_tab_idx, b32 *out_accepted
 void note_jobs_list_fonts_async(void);
 b32  note_jobs_poll_fonts(OS_FontFamily *out_families, isize cap, isize *out_count);
 void note_jobs_prune_undo_async(const char *cache_dir);
+b32  note_jobs_save_undo_async(const NoteDoc *d, const char *path);
+b32  note_jobs_undo_save_busy(void);
+void note_jobs_wait_undo_save(void);

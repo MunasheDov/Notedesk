@@ -4,6 +4,9 @@
  */
 
 #include "app/note_syntax_tables.h"
+#define NOTE_SYN_TOKENIZE_HELPERS
+#include "app/note_syn_state.h"
+#undef NOTE_SYN_TOKENIZE_HELPERS
 
 enum {
     SYN_MIN_TRIPLE_LEN      = 3,
@@ -318,7 +321,9 @@ static b32 syn_try_comment(const u8 *d, i32 len, SynFlags flags, i32 *io_i, SynS
         return 1;
     }
     if ((flags & SYNF_CMT_BLOCK) && c == '/' && i + 1 < len && d[i + 1] == '*') {
-        i32 e = syn_scan_block_comment(d, len, i + 2, '*', '/');
+        i32 e = (flags & SYNF_RUST_LIFETIME)
+                    ? syn_scan_nested_block(d, len, i + 2, '/', '*', '*', '/', 1)
+                    : syn_scan_block_comment(d, len, i + 2, '*', '/');
         syn_push_span(out, out_n, max_spans, i, e, SYN_COMMENT, len);
         *io_i = e;
         return 1;
@@ -343,7 +348,7 @@ static b32 syn_try_comment(const u8 *d, i32 len, SynFlags flags, i32 *io_i, SynS
         return 1;
     }
     if ((flags & SYNF_CMT_HS_BLOCK) && c == '{' && i + 1 < len && d[i + 1] == '-') {
-        i32 e = syn_scan_block_comment(d, len, i + 2, '-', '}');
+        i32 e = syn_scan_nested_block(d, len, i + 2, '{', '-', '-', '}', 1);
         syn_push_span(out, out_n, max_spans, i, e, SYN_COMMENT, len);
         *io_i = e;
         return 1;
@@ -489,32 +494,36 @@ static i32 syn_tokenize_odin(const u8 *d, i32 len, SynSpan *out, i32 max_spans);
 static i32 syn_tokenize_toml(const u8 *d, i32 len, SynSpan *out, i32 max_spans);
 static i32 syn_tokenize_delim_table(const u8 *d, i32 len, u8 delim, SynSpan *out, i32 max_spans);
 
-i32 syn_tokenize(Str src, SynLang lang, SynSpan *out_spans, i32 max_spans) {
+i32 syn_tokenize_ex(Str src, SynLang lang, NoteSynState init_state, SynSpan *out_spans, i32 max_spans) {
     if (!src.data || src.len <= 0 || !out_spans || max_spans <= 0) return 0;
     if (lang == SYN_LANG_PLAIN || lang >= SYN_LANG_COUNT) return 0;
-
     i32 len = (src.len > SYN_MAX_INPUT_BYTES) ? SYN_MAX_INPUT_BYTES : (i32)src.len;
     i32 cap = i32_min(max_spans, SYN_MAX_SPANS);
     const u8 *d = src.data;
-
-    if (lang == SYN_LANG_MARKDOWN) {
-        return syn_tokenize_markdown(src, 0, SYN_LANG_PLAIN, 0, 0, out_spans, cap);
-    }
+    if (lang == SYN_LANG_MARKDOWN) return syn_tokenize_markdown(src, 0, SYN_LANG_PLAIN, 0, 0, out_spans, cap);
     if (lang == SYN_LANG_DIFF) return syn_tokenize_diff(d, len, out_spans, cap);
-    if (lang == SYN_LANG_HTML) return syn_tokenize_html(d, len, out_spans, cap);
     if (lang == SYN_LANG_INI)  return syn_tokenize_ini(d, len, out_spans, cap);
-    if (lang == SYN_LANG_ODIN) return syn_tokenize_odin(d, len, out_spans, cap);
-    if (lang == SYN_LANG_TOML) return syn_tokenize_toml(d, len, out_spans, cap);
     if (lang == SYN_LANG_CSV)  return syn_tokenize_delim_table(d, len, ',', out_spans, cap);
     if (lang == SYN_LANG_TSV)  return syn_tokenize_delim_table(d, len, '\t', out_spans, cap);
-
+    i32 out_n = 0;
+    i32 i = 0;
+    if (init_state.mode != SYN_ST_NONE) {
+        SynTokKind ik = SYN_COMMENT;
+        i = syn_scan_init_state(d, len, lang, init_state, &ik);
+        syn_push_span(out_spans, &out_n, cap, 0, i, ik, len);
+        if (i >= len || out_n >= cap) return out_n;
+    }
+    if (lang == SYN_LANG_HTML || lang == SYN_LANG_ODIN || lang == SYN_LANG_TOML) {
+        i32 rem_n = (lang == SYN_LANG_HTML) ? syn_tokenize_html(d + i, len - i, out_spans + out_n, cap - out_n)
+                  : (lang == SYN_LANG_ODIN) ? syn_tokenize_odin(d + i, len - i, out_spans + out_n, cap - out_n)
+                                            : syn_tokenize_toml(d + i, len - i, out_spans + out_n, cap - out_n);
+        syn_shift_spans(out_spans + out_n, rem_n, i);
+        return out_n + rem_n;
+    }
     const SynLangSpec *spec = &kSynLangSpecs[lang];
     SynFlags flags = spec->flags;
     b32 nocase = (flags & SYNF_NOCASE_KW) != 0u;
-
-    i32 out_n = 0;
-    i32 i = 0;
-    b32 at_line_start = 1;
+    b32 at_line_start = (i == 0) ? 1 : 0;
 
     for (i32 iter = 0; iter < len && i < len && out_n < cap; ++iter) {
         i32 prev_i = i;
@@ -581,13 +590,15 @@ i32 syn_tokenize(Str src, SynLang lang, SynSpan *out_spans, i32 max_spans) {
     return out_n;
 }
 
+i32 syn_tokenize(Str src, SynLang lang, SynSpan *out_spans, i32 max_spans) {
+    return syn_tokenize_ex(src, lang, (NoteSynState){ SYN_ST_NONE, 0u }, out_spans, max_spans);
+}
+
 SynSpan *syn_tokenize_arena(Arena *a, Str src, SynLang lang, i32 *out_count) {
     if (out_count) *out_count = 0;
     if (!a || !src.data || src.len <= 0 || lang == SYN_LANG_PLAIN || lang >= SYN_LANG_COUNT) return 0;
-
     i32 cap = i32_min(SYN_MAX_SPANS, (i32)isize_min(src.len, (isize)SYN_MAX_INPUT_BYTES));
     if (cap <= 0) return 0;
-
     ArenaTemp scratch = scratch_begin(&a, 1);
     SynSpan *tmp = arena_push_raw(scratch.arena, SynSpan, cap);
     i32 n = syn_tokenize(src, lang, tmp, cap);

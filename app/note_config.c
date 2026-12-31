@@ -8,6 +8,11 @@
 
 #define NOTE_HEX(h)          { (u8)(((h) >> 16) & 0xFFu), (u8)(((h) >> 8) & 0xFFu), (u8)((h) & 0xFFu), 255 }
 #define NOTE_RGBA(r, g, b, a) { (u8)(r), (u8)(g), (u8)(b), (u8)(a) }
+#ifdef _WIN32
+#define NOTE_PATH_SEP "\\"
+#else
+#define NOTE_PATH_SEP "/"
+#endif
 
 static const ThemePalette kNoteThemes[THEME_COUNT] = {
     {
@@ -317,7 +322,7 @@ static b32 note_make_config_path(const NoteApp *app, char *out, isize cap) {
     if (!out || cap <= 0) return 0;
     out[0] = 0;
     if (app && app->config_dir[0]) {
-        isize n = cstr_fmt(out, cap, "%s/config.ini", app->config_dir);
+        isize n = cstr_fmt(out, cap, "%s" NOTE_PATH_SEP "config.ini", app->config_dir);
         if (n <= 0 || n >= cap) {
             out[0] = 0;
             return 0;
@@ -827,15 +832,12 @@ static void note_apply_font_field(NoteApp *app, char *dst, isize dst_cap, const 
 void note_app_apply_editor_font_live(NoteApp *app, const char *family) {
     note_apply_font_field(app, app ? app->editor_font : 0, OS_FONT_NAME_CAP, family, 0, 0);
 }
-
 void note_app_set_editor_font(NoteApp *app, const char *family) {
     note_apply_font_field(app, app ? app->editor_font : 0, OS_FONT_NAME_CAP, family, 0, 1);
 }
-
 void note_app_apply_code_font_live(NoteApp *app, const char *family) {
     note_apply_font_field(app, app ? app->code_font : 0, OS_FONT_NAME_CAP, family, 1, 0);
 }
-
 void note_app_set_code_font(NoteApp *app, const char *family) {
     note_apply_font_field(app, app ? app->code_font : 0, OS_FONT_NAME_CAP, family, 1, 1);
 }
@@ -889,11 +891,8 @@ void note_app_ensure_font_families(NoteApp *app) {
 }
 
 /* ---- Tabs, Scratch Files & Recent Files ---- */
-
 #include "app/note_scratch.h"
-
 /* ---- App Lifecycle ---- */
-
 void note_app_init(NoteApp *app) {
     if (!app) return;
     mem_zero(app, sizeof(*app));
@@ -945,7 +944,7 @@ void note_app_init(NoteApp *app) {
     os_get_app_dir(OS_DIR_CACHE, "notedesk", app->cache_dir, (isize)sizeof(app->cache_dir));
     if (app->config_dir[0]) {
         isize slen = cstr_fmt(app->scratch_dir, (isize)sizeof(app->scratch_dir),
-                              "%s/scratches", app->config_dir);
+                              "%s" NOTE_PATH_SEP "scratches", app->config_dir);
         if (slen <= 0 || slen >= (isize)sizeof(app->scratch_dir)) app->scratch_dir[0] = 0;
     } else {
         cstr_copy_cstr(app->scratch_dir, (isize)sizeof(app->scratch_dir), "scratches");
@@ -977,11 +976,13 @@ void note_app_shutdown(NoteApp *app) {
         app->config_save_state = CFG_SAVE_CLEAN;
     }
     note_md_img_cache_free(app);
+    note_app_free_agent_ckpts(app);
     note_keybinds_free(app);
     if (app->tabs) {
         for (i32 i = 0; i < app->tab_count; ++i) {
             note_tab_free_diff_snaps(&app->tabs[i]);
             note_tab_free_table_state(&app->tabs[i]);
+            note_tab_free_syn_cache(&app->tabs[i]);
             doc_free(&app->tabs[i].doc);
         }
     }

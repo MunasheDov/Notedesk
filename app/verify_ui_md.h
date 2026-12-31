@@ -603,6 +603,81 @@ static i32 vui_scen_drag_text_and_keep_in_view(VuiSession *s, const char *name) 
 
 #include "app/verify_ui_table.h"
 
+static i32 vui_scen_wysiwyg_and_csv_highlights(VuiSession *s, const char *name) {
+    i32 viols = 0;
+    NoteApp *app = s->app;
+    NoteTab *tab = note_app_active_tab(app);
+    tab->lang = SYN_LANG_MARKDOWN;
+    tab->md_wysiwyg = 1;
+    app->word_wrap = 1;
+    app->syntax_highlight = 1;
+    doc_set_text_mem(&tab->doc, STR(
+        "# Heading **Bold**\n\n"
+        "- Bullet **bold** and `code`\n"
+        "  - Nested level 1\n"
+        "    - Nested level 2\n"
+        "> Quote **bold** and `inline`\n\n"
+        "| Name | Value | Notes |\n"
+        "| --- | ---: | :---: |\n"
+        "| Alpha | 12345 | Check me |\n\n"
+        "```c\nint main(void) { return 0; }\n```\n"));
+    doc_move_cursor(&tab->doc, 19, 0);
+    if (!app->overlays) app->overlays = arena_push(&app->perm, NoteOverlay, NOTE_MAX_OVERLAYS);
+    app->overlay_count = 0;
+    static const struct { i64 ln; i32 c0; i32 c1; NoteOverlayKind k; const char *lbl; } kMdOv[] = {
+        { 0, 10, 18, OVL_HINT, "Heading" },
+        { 2, 9, 17, OVL_WARN, "Bullet bold" },
+        { 2, 22, 28, OVL_INFO, "Bullet code" },
+        { 5, 8, 16, OVL_HINT, "Quote" },
+        { 7, 9, 14, OVL_INFO, "Tbl hdr" },
+        { 9, 10, 15, OVL_ERR, "Tbl num" },
+        { 12, 4, 8, OVL_INFO, "Code fn" },
+    };
+    for (isize i = 0; i < countof(kMdOv); ++i) {
+        NoteOverlay *o = &app->overlays[app->overlay_count++];
+        mem_zero(o, sizeof(*o));
+        o->tab_idx = app->active_tab;
+        o->line = kMdOv[i].ln;
+        o->col_start = kMdOv[i].c0;
+        o->col_end = kMdOv[i].c1;
+        o->kind = kMdOv[i].k;
+        cstr_copy_cstr(o->label, NOTE_OVL_LABEL_CAP, kMdOv[i].lbl);
+        note_overlays_sync_offsets(app, o);
+    }
+    app->overlay_cur = 0;
+    app->find_open = 1;
+    textbox_set(&app->find_box, STR("bold"));
+    viols += vui_step_frame(s, name);
+
+    /* Switch to CSV WYSIWYG with header, numeric, quoted & whole-row overlays + Find */
+    tab->lang = SYN_LANG_CSV;
+    tab->md_wysiwyg = 1;
+    doc_set_text_mem(&tab->doc, STR("Name,Score,Notes\nAlpha,12345,First\nBeta,999,\"Quoted, cell\"\nGamma,42,Done\n"));
+    app->overlay_count = 0;
+    static const struct { i64 ln; i32 c0; i32 c1; NoteOverlayKind k; const char *lbl; } kCsvOv[] = {
+        { 0, 5, 10, OVL_INFO, "Hdr" },
+        { 1, 6, 11, OVL_WARN, "Num" },
+        { 2, 10, 22, OVL_ERR, "Quoted" },
+        { 3, 0, 0, OVL_HINT, "Row" },
+    };
+    for (isize i = 0; i < countof(kCsvOv); ++i) {
+        NoteOverlay *o = &app->overlays[app->overlay_count++];
+        mem_zero(o, sizeof(*o));
+        o->tab_idx = app->active_tab;
+        o->line = kCsvOv[i].ln;
+        o->col_start = kCsvOv[i].c0;
+        o->col_end = kCsvOv[i].c1;
+        o->kind = kCsvOv[i].k;
+        cstr_copy_cstr(o->label, NOTE_OVL_LABEL_CAP, kCsvOv[i].lbl);
+        note_overlays_sync_offsets(app, o);
+    }
+    textbox_set(&app->find_box, STR("Quoted"));
+    viols += vui_step_frame(s, name);
+    app->find_open = 0;
+    note_overlays_clear(app);
+    return viols;
+}
+
 static i32 vui_scen_md_wrap_click_hscroll_and_overlays(VuiSession *s, const char *name) {
     i32 orig_w = s->w;
     i32 orig_h = s->h;
@@ -764,6 +839,8 @@ static i32 vui_scen_md_wrap_click_hscroll_and_overlays(VuiSession *s, const char
                                 vui_scen_tsv_wide_hscroll_and_raw_rainbow);
         viols += vui_run_md_sub(s, "odin_and_toml_views", 1280, 720, 1.0f,
                                 vui_scen_odin_and_toml_views);
+        viols += vui_run_md_sub(s, "wysiwyg_and_csv_highlights", 1280, 720, 1.0f,
+                                vui_scen_wysiwyg_and_csv_highlights);
         vui_ensure_fb(s, orig_w, orig_h);
     }
     return viols;

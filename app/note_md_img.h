@@ -507,7 +507,12 @@ static void md_draw_image_row(NoteUi *ui, const NoteTab *tab, const VisRowInfo *
                     (ui->f.inp->mods & OS_MOD_CTRL) != 0u &&
                     ui_region_contains(card_r, ui->f.inp->mouse_x, ui->f.inp->mouse_y));
     draw_rect_fill(c, card_r, card_bg);
-    draw_rect_outline(c, card_r, (ctrl_hot || selected) ? th->accent_bg : th->bar_border, selected ? 2 : 1);
+    b32 ovl_cur = 0;
+    Color ovl_col = th->bar_border;
+    b32 ovl_hit = ovl_draw_line_tint_rect(ui->app, c, th, vr->line_idx, card_r, dpi, &ovl_cur, &ovl_col);
+    Color bd_col = (ctrl_hot || selected) ? th->accent_bg
+                 : (ovl_hit ? (ovl_cur ? ovl_col : ovl_with_alpha(ovl_col, OVL_EDGE_ALPHA)) : th->bar_border);
+    draw_rect_outline(c, card_r, bd_col, (selected || ovl_cur) ? 2 : 1);
     canvas_push_clip(c, rect_intersect(text_r, rect_pad(card_r, 1)));
     if (ok) {
         draw_image_scaled(c, img->pixels, img->w, img->h, img_r);

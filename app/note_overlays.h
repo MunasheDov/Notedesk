@@ -89,6 +89,48 @@ static inline Color ovl_with_alpha(Color col, u8 alpha) {
     return rgba(col.r, col.g, col.b, alpha);
 }
 
+static inline void ovl_draw_span_box(SwCanvas *c, i32 x0, i32 x1, i32 y, i32 h,
+                                     Color base_c, b32 is_cur) {
+    if (!c || h <= 0) return;
+    Color fill_c = ovl_with_alpha(base_c, is_cur ? OVL_FILL_CUR_ALPHA : OVL_FILL_ALPHA);
+    Color edge_c = ovl_with_alpha(base_c, is_cur ? RGBA_MAX : OVL_EDGE_ALPHA);
+    i32 rw = i32_max(2, x1 - x0);
+    i32 uh = is_cur ? OVL_UNDER_H : 1;
+    draw_rect_fill(c, rect_make(x0, y, rw, h), fill_c);
+    draw_rect_fill(c, rect_make(x0, y + i32_max(0, h - uh), rw, uh), edge_c);
+}
+
+static inline void ovl_draw_row_tint(SwCanvas *c, Rect r, i32 bar_w,
+                                     Color base_c, b32 is_cur) {
+    if (!c || r.w <= 0 || r.h <= 0) return;
+    Color fill_c = ovl_with_alpha(base_c, is_cur ? OVL_FILL_CUR_ALPHA : OVL_FILL_ALPHA);
+    Color edge_c = ovl_with_alpha(base_c, is_cur ? RGBA_MAX : OVL_EDGE_ALPHA);
+    draw_rect_fill(c, r, fill_c);
+    if (bar_w > 0) {
+        draw_rect_fill(c, rect_make(r.x, r.y, i32_min(bar_w, r.w), r.h), edge_c);
+    }
+}
+
+static b32 ovl_draw_line_tint_rect(const NoteApp *app, SwCanvas *c, const ThemePalette *th,
+                                   i64 line_idx, Rect r, f32 dpi, b32 *out_any_cur, Color *out_top_col) {
+    if (out_any_cur) *out_any_cur = 0;
+    if (!app || !app->overlays || app->overlay_count <= 0) return 0;
+    b32 drew = 0;
+    i32 bar_w = ui_sc(dpi, (f32)OVL_BAR_W, OVL_BAR_W_MIN);
+    for (i32 oi = 0; oi < app->overlay_count; ++oi) {
+        const NoteOverlay *ov = &app->overlays[oi];
+        if (ov->tab_idx >= 0 && ov->tab_idx != app->active_tab) continue;
+        if (ov->line != line_idx) continue;
+        b32 is_cur = (oi == app->overlay_cur) ? 1 : 0;
+        Color base_c = ovl_kind_color(th, ov->kind);
+        ovl_draw_row_tint(c, r, bar_w, base_c, is_cur);
+        if ((!drew || is_cur) && out_top_col) *out_top_col = base_c;
+        if (is_cur && out_any_cur) *out_any_cur = 1;
+        drew = 1;
+    }
+    return drew;
+}
+
 void note_overlays_clear(NoteApp *app) {
     if (!app) return;
     app->overlay_count = 0;
@@ -381,10 +423,10 @@ static i32 ovl_wrap_label(Arena *a, i32 px, Str s, i32 max_w,
     return count;
 }
 
-static b32 editor_draw_row_overlay_bg(const NoteApp *app, SwCanvas *c, const ThemePalette *th,
-                                      Str lstr, i64 line_idx, i32 seg_start, i32 seg_end,
-                                      i32 row_y, i32 row_h, Rect text_r, i32 base_x,
-                                      i32 fpx, f32 dpi, i32 eff_tab_w) {
+static b32 editor_draw_row_overlay_bg_style(const NoteApp *app, SwCanvas *c, const ThemePalette *th,
+                                            Str lstr, i64 line_idx, i32 seg_start, i32 seg_end,
+                                            i32 row_y, i32 row_h, Rect text_r, i32 base_x,
+                                            OS_FontStyle font_style, i32 fpx, f32 dpi, i32 eff_tab_w) {
     if (!app || !app->overlays || app->overlay_count <= 0) return 0;
     b32 drew = 0;
     i32 bar_w = ui_sc(dpi, (f32)OVL_BAR_W, OVL_BAR_W_MIN);
@@ -395,28 +437,31 @@ static b32 editor_draw_row_overlay_bg(const NoteApp *app, SwCanvas *c, const The
 
         b32 is_cur = (oi == app->overlay_cur) ? 1 : 0;
         Color base_c = ovl_kind_color(th, ov->kind);
-        Color fill_c = ovl_with_alpha(base_c, is_cur ? OVL_FILL_CUR_ALPHA : OVL_FILL_ALPHA);
-        Color edge_c = ovl_with_alpha(base_c, is_cur ? RGBA_MAX : OVL_EDGE_ALPHA);
 
         if (ov->col_end > ov->col_start) {
             if (ov->col_start >= seg_end || ov->col_end <= seg_start) continue;
             i32 c0 = i32_clamp(seg_start, ov->col_start, seg_end);
             i32 c1 = i32_clamp(seg_start, ov->col_end, seg_end);
             if (c1 <= c0) continue;
-            i32 x0 = base_x + note_measure_span_px(lstr, seg_start, c0, 0, OS_FONT_MONO, fpx, eff_tab_w);
-            i32 x1 = base_x + note_measure_span_px(lstr, seg_start, c1, 0, OS_FONT_MONO, fpx, eff_tab_w);
-            i32 rw = i32_max(2, x1 - x0);
-            draw_rect_fill(c, rect_make(x0, row_y, rw, row_h), fill_c);
-            i32 uh = is_cur ? OVL_UNDER_H : 1;
-            draw_rect_fill(c, rect_make(x0, row_y + i32_max(0, row_h - uh), rw, uh), edge_c);
+            i32 x0 = base_x + note_measure_span_px(lstr, seg_start, c0, 0, font_style, fpx, eff_tab_w);
+            i32 x1 = base_x + note_measure_span_px(lstr, seg_start, c1, 0, font_style, fpx, eff_tab_w);
+            ovl_draw_span_box(c, x0, x1, row_y, row_h, base_c, is_cur);
             drew = 1;
         } else {
-            draw_rect_fill(c, rect_make(text_r.x, row_y, text_r.w, row_h), fill_c);
-            draw_rect_fill(c, rect_make(text_r.x, row_y, bar_w, row_h), edge_c);
+            ovl_draw_row_tint(c, rect_make(text_r.x, row_y, text_r.w, row_h), bar_w, base_c, is_cur);
             drew = 1;
         }
     }
     return drew;
+}
+
+static b32 editor_draw_row_overlay_bg(const NoteApp *app, SwCanvas *c, const ThemePalette *th,
+                                      Str lstr, i64 line_idx, i32 seg_start, i32 seg_end,
+                                      i32 row_y, i32 row_h, Rect text_r, i32 base_x,
+                                      i32 fpx, f32 dpi, i32 eff_tab_w) {
+    return editor_draw_row_overlay_bg_style(app, c, th, lstr, line_idx, seg_start, seg_end,
+                                            row_y, row_h, text_r, base_x,
+                                            OS_FONT_MONO, fpx, dpi, eff_tab_w);
 }
 
 static void ovl_collect_margin_items(const NoteApp *app, i64 line_idx, i32 content_y, i32 content_h,
@@ -549,6 +594,37 @@ static void ovl_draw_tufte_margin(NoteUi *ui, Rect right_m, const OvlMarginItem 
     }
 }
 
+static b32 ovl_draw_compact_badge(NoteUi *ui, i32 oi, const NoteOverlay *ov,
+                                  i32 py, i32 ph, i32 ppx, i32 line_h, i32 pad_x, i32 next_gap,
+                                  Rect clip_r, i32 *io_badge_r, b32 hot, OvlHoverTip *out_tip) {
+    SwCanvas *c = ui->f.c;
+    const ThemePalette *th = ui->th;
+    b32 is_cur = (oi == ui->app->overlay_cur) ? 1 : 0;
+    Color base_c = ovl_kind_color(th, ov->kind);
+    Color bg_c = ovl_with_alpha(base_c, is_cur ? OVL_PILL_CUR_ALPHA : OVL_PILL_ALPHA);
+    Color bd_c = ovl_with_alpha(base_c, is_cur ? RGBA_MAX : OVL_EDGE_ALPHA);
+    Str btxt = ovl_kind_badge(ov->kind);
+    i32 btw = os_text_width(OS_FONT_BOLD, ppx, btxt);
+    i32 bw = i32_max(ph, btw + pad_x * 2);
+    if (*io_badge_r - bw < clip_r.x + pad_x) return 0;
+    Rect br = rect_make(*io_badge_r - bw, py, bw, ph);
+    *io_badge_r = br.x - next_gap;
+
+    draw_rect_fill(c, br, th->bar_bg);
+    draw_rect_fill(c, br, bg_c);
+    draw_rect_outline(c, br, bd_c, 1);
+    canvas_push_clip(c, rect_intersect(clip_r, br));
+    draw_text(c, OS_FONT_BOLD, ppx, br.x + (br.w - btw) / 2, br.y + (br.h - line_h) / 2, btxt, th->text);
+    canvas_pop_clip(c);
+
+    if (hot && out_tip && ui_region_contains(br, ui->f.inp->mouse_x, ui->f.inp->mouse_y)) {
+        out_tip->active = 1;
+        out_tip->ov_idx = oi;
+        out_tip->anchor = br;
+    }
+    return 1;
+}
+
 static void editor_draw_row_overlays(NoteUi *ui, i64 line_idx, i32 content_y, i32 content_h,
                                      b32 is_last_subrow, Rect text_r, i32 end_x,
                                      i32 fpx, f32 dpi, b32 hot, OvlHoverTip *out_tip) {
@@ -610,24 +686,9 @@ static void editor_draw_row_overlays(NoteUi *ui, i64 line_idx, i32 content_y, i3
         }
 
         /* Compact right-edge indicator badge with opaque card bg + full label on hover */
-        Str btxt = ovl_kind_badge(ov->kind);
-        i32 btw = os_text_width(OS_FONT_BOLD, ppx, btxt);
-        i32 bw = i32_max(ph, btw + pad_x * 2);
-        if (badge_r_edge - bw < text_r.x + pad_x) break;
-        Rect br = rect_make(badge_r_edge - bw, py, bw, ph);
-        badge_r_edge = br.x - next_gap;
-
-        draw_rect_fill(c, br, th->bar_bg);
-        draw_rect_fill(c, br, bg_c);
-        draw_rect_outline(c, br, bd_c, 1);
-        canvas_push_clip(c, rect_intersect(text_r, br));
-        draw_text(c, OS_FONT_BOLD, ppx, br.x + (br.w - btw) / 2, br.y + (br.h - pfm.line_height) / 2, btxt, th->text);
-        canvas_pop_clip(c);
-
-        if (hot && out_tip && ui_region_contains(br, inp->mouse_x, inp->mouse_y)) {
-            out_tip->active = 1;
-            out_tip->ov_idx = oi;
-            out_tip->anchor = br;
+        if (!ovl_draw_compact_badge(ui, oi, ov, py, ph, ppx, pfm.line_height, pad_x, next_gap,
+                                    text_r, &badge_r_edge, hot, out_tip)) {
+            break;
         }
     }
 }

@@ -447,6 +447,8 @@ static i32 editor_collect_vis_rows(NoteApp *app, const NoteTab *tab, const Edito
     return row_count;
 }
 
+#include "app/note_syn_state.h"
+
 static void draw_editor_viewport(NoteUi *ui, NoteTab *tab, Rect er) {
     PROF_BEGIN("note_editor_viewport");
     NoteApp *app = ui->app;
@@ -802,12 +804,11 @@ static void draw_editor_viewport(NoteUi *ui, NoteTab *tab, Rect er) {
         PROF_BEGIN("note_editor_syn");
         spans = arena_push_raw(&app->frame, SynSpan, NE_SYN_SPAN_CAP);
         if (tab->lang == SYN_LANG_MARKDOWN) {
-            span_count = syn_tokenize_markdown(str_make(syn_buf, syn_len),
-                                               md_fs.in_fence, md_fs.lang,
-                                               md_fs.ch, md_fs.len,
-                                               spans, NE_SYN_SPAN_CAP);
+            span_count = syn_tokenize_markdown(str_make(syn_buf, syn_len), md_fs.in_fence, md_fs.lang,
+                                               md_fs.ch, md_fs.len, spans, NE_SYN_SPAN_CAP);
         } else {
-            span_count = syn_tokenize(str_make(syn_buf, syn_len), tab->lang, spans, NE_SYN_SPAN_CAP);
+            NoteSynState init_st = note_syn_state_at_line(app, tab, tab->top_line);
+            span_count = syn_tokenize_ex(str_make(syn_buf, syn_len), tab->lang, init_st, spans, NE_SYN_SPAN_CAP);
         }
         PROF_END();
     }
@@ -872,14 +873,8 @@ static void draw_editor_viewport(NoteUi *ui, NoteTab *tab, Rect er) {
         if (md_wy && vr->md_kind != MD_ROW_RAW) {
             i32 content_y = vr->y + vr->md_pad_top;
             i32 content_h = i32_max(1, vr->row_h - vr->md_pad_top - vr->md_pad_bot);
-            b32 is_fence = (vr->md_kind == MD_ROW_FENCE_OPEN || vr->md_kind == MD_ROW_FENCE_BODY ||
-                            vr->md_kind == MD_ROW_FENCE_CLOSE);
-            b32 ovl_bg = !is_fence &&
-                         editor_draw_row_overlay_bg(app, c, th, lstr, vr->line_idx, vr->seg_start,
-                                                    vr->seg_end, content_y, content_h, text_r,
-                                                    base_x, fpx, dpi, eff_tab_w);
             i32 md_end_x = md_draw_row(ui, tab, vr, lstr, text_r, base_x, text_pad_x, lh, fpx,
-                                       ovl_bg, dpi, eff_tab_w, hot, spans, span_count, find_q,
+                                       dpi, eff_tab_w, hot, spans, span_count, find_q,
                                        sel_lo, sel_hi, has_sel, bg_norm_px);
             if (tufte_mode) {
                 ovl_collect_margin_items(app, vr->line_idx, content_y, content_h,
@@ -969,20 +964,13 @@ static void draw_editor_viewport(NoteUi *ui, NoteTab *tab, Rect er) {
     }
     PROF_END();
 
-    if (tufte_mode && m_count > 0) {
-        ovl_draw_tufte_margin(ui, right_m, m_items, m_count, fpx, dpi, hot, &ovl_tip);
-    }
-    if (ovl_tip.active) {
-        ovl_draw_hover_card(ui, er, &ovl_tip, fpx, dpi);
-    }
-
+    if (tufte_mode && m_count > 0) ovl_draw_tufte_margin(ui, right_m, m_items, m_count, fpx, dpi, hot, &ovl_tip);
+    if (ovl_tip.active) ovl_draw_hover_card(ui, er, &ovl_tip, fpx, dpi);
     note_fast_paint_capture(app, tab, inp, c, text_r, base_x, wrap_w, lh, fpx, text_dy,
                             eff_tab_w, cur_line, has_sel, fp_cur_y, fp_cur_nseg,
                             fp_cur_syn_off, fp_cur_str, spans, span_count);
-
     note_draw_autoscroll_anchor(ui, er);
     note_editor_canvas_end(c);
-
     vb_ctx.total_lines = doc_total_lines(&tab->doc);
     vb_ctx.cur_line = cur_line;
     editor_get_max_scroll(app, tab, vb_ctx.total_lines, cur_line, i32_max(lh, er.h - text_pad_y),
@@ -993,5 +981,6 @@ static void draw_editor_viewport(NoteUi *ui, NoteTab *tab, Rect er) {
         i32 draw_hcw = (tab->max_vis_line_px > 0) ? (tab->max_vis_line_px + text_pad_x) : 0;
         editor_hbar_step(ui, tab, hbar_r, draw_hcw, wrap_w, text_pad_x, 1);
     }
+    tab->doc.min_dirty_off = I64_MAX;
     PROF_END();
 }

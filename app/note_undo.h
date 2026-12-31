@@ -39,6 +39,14 @@ void         note_undo_record(NoteDoc *d, NoteUndoKind kind, i64 offset,
                               i64 cur_before, i64 anc_before, b32 has_sel_before,
                               i64 cur_after,  i64 anc_after,  b32 has_sel_after,
                               f64 now_sec, f64 coalesce_window_sec);
+b32          note_undo_stage_del_from_doc(NoteDoc *d, i64 offset, i64 del_len, i64 ins_len,
+                                          i64 *out_del_off);
+void         note_undo_commit_staged(NoteDoc *d, NoteUndoKind kind, i64 offset,
+                                     i64 staged_del_off, i64 del_len,
+                                     const u8 *ins_bytes, i64 ins_len,
+                                     i64 cur_before, i64 anc_before, b32 has_sel_before,
+                                     i64 cur_after,  i64 anc_after,  b32 has_sel_after,
+                                     f64 now_sec);
 
 b32          note_doc_can_undo(const NoteDoc *d);
 b32          note_doc_can_redo(const NoteDoc *d);
@@ -47,8 +55,21 @@ i32          note_doc_redo_depth(const NoteDoc *d);
 b32          note_doc_undo(NoteDoc *d);
 b32          note_doc_redo(NoteDoc *d);
 
+typedef struct {
+    u8  *raw_buf;
+    i64  raw_len;
+    i64  doc_total_bytes;
+    u64  doc_sig;
+    i32  count;
+    i32  cursor;
+    i64  blob_len;
+} NoteUndoSnapshot;
+
 void         note_undo_make_cache_path(const char *cache_dir, const char *file_path,
                                        u64 session_id, char *out, isize cap);
+b32          note_undo_pack_snapshot(const NoteDoc *d, NoteUndoSnapshot *out);
+b32          note_undo_write_snapshot(NoteUndoSnapshot *snap, const char *cache_path);
+void         note_undo_free_snapshot(NoteUndoSnapshot *snap);
 b32          note_undo_save_disk(const NoteDoc *d, const char *cache_path);
 b32          note_undo_load_disk(NoteDoc *d, const char *cache_path);
 void         note_undo_prune_cache(const char *cache_dir);

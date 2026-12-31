@@ -79,12 +79,11 @@ static inline b32 doc_is_break_at(const u8 *buf, i64 len, i64 k, b32 next_is_lf)
     return 0;
 }
 
+#include "app/note_doc_simd.h"
+
 static i64 doc_count_breaks_buf(const u8 *buf, i64 len, b32 next_is_lf) {
-    i64 cnt = 0;
-    for (i64 i = 0; i < len; ++i) {
-        if (doc_is_break_at(buf, len, i, next_is_lf)) cnt++;
-    }
-    return cnt;
+    if (!buf || len <= 0) return 0;
+    return doc_count_breaks_simd(buf, len, next_is_lf);
 }
 
 static void doc_ensure_piece_indexed(NoteDoc *d, i32 idx) {
@@ -331,6 +330,7 @@ static void doc_reset_buffers(NoteDoc *d, b32 clear_undo) {
     d->dirty = 0;
     d->edit_gen = 0;
     d->saved_gen = 0;
+    d->min_dirty_off = I64_MAX;
     d->cursor = 0;
     d->sel_anchor = 0;
     d->has_sel = 0;
@@ -351,6 +351,7 @@ void doc_init(NoteDoc *d) {
     mem_zero(d, sizeof(*d));
     d->eol = NOTE_EOL_LF;
     d->fully_indexed = 1;
+    d->min_dirty_off = I64_MAX;
     d->preferred_x = IDX_NONE;
     doc_invalidate_cache(d);
     d->undo = note_undo_create();
@@ -548,30 +549,22 @@ i64 doc_offset_from_line(const NoteDoc *d, i64 line_idx) {
             if (line_idx > d->cache_exact_line) {
                 i64 need = line_idx - d->cache_exact_line;
                 i64 seen = 0;
-                for (i64 k = local; k < p->len; ++k) {
-                    if (doc_is_break_at(ptr, p->len, k, next_is_lf)) {
-                        seen++;
-                        if (seen == need) {
-                            i64 res = p_off + k + 1;
-                            doc_update_exact_cache(d, pi, p_off, line_idx, res);
-                            return res;
-                        }
-                    }
+                i64 k = doc_scan_fwd_lines_simd(ptr, p->len, local, need, next_is_lf, &seen);
+                if (k >= 0) {
+                    i64 res = p_off + k + 1;
+                    doc_update_exact_cache(d, pi, p_off, line_idx, res);
+                    return res;
                 }
                 start_i = pi + 1;
                 doc_off = p_off + p->len;
                 rem = need - seen;
             } else if (local > 0 && (d->cache_exact_line - line_idx) < line_idx) {
                 i64 back = d->cache_exact_line - line_idx;
-                for (i64 k = local - 2; k >= 0; --k) {
-                    if (doc_is_break_at(ptr, p->len, k, next_is_lf)) {
-                        back--;
-                        if (back == 0) {
-                            i64 res = p_off + k + 1;
-                            doc_update_exact_cache(d, pi, p_off, line_idx, res);
-                            return res;
-                        }
-                    }
+                i64 k = doc_scan_bwd_lines_simd(ptr, p->len, local - 2, back, next_is_lf, &back);
+                if (k >= 0) {
+                    i64 res = p_off + k + 1;
+                    doc_update_exact_cache(d, pi, p_off, line_idx, res);
+                    return res;
                 }
                 if (back == 1 && p_off == 0) {
                     doc_update_exact_cache(d, 0, 0, 0, 0);
@@ -612,16 +605,11 @@ i64 doc_offset_from_line(const NoteDoc *d, i64 line_idx) {
         const NotePiece *p = &d->pieces[i];
         const u8 *ptr = doc_piece_ptr(d, p);
         b32 next_is_lf = (i + 1 < d->piece_count && doc_piece_first_byte(d, i + 1) == '\n');
-        i64 seen = 0;
-        for (i64 k = 0; k < p->len; ++k) {
-            if (doc_is_break_at(ptr, p->len, k, next_is_lf)) {
-                seen++;
-                if (seen == rem) {
-                    i64 res = doc_off + k + 1;
-                    doc_update_exact_cache(d, i, doc_off, line_idx, res);
-                    return res;
-                }
-            }
+        i64 k = doc_scan_fwd_lines_simd(ptr, p->len, 0, rem, next_is_lf, 0);
+        if (k >= 0) {
+            i64 res = doc_off + k + 1;
+            doc_update_exact_cache(d, i, doc_off, line_idx, res);
+            return res;
         }
         doc_off += p->len;
     }
@@ -642,12 +630,11 @@ i64 doc_line_from_offset(const NoteDoc *d, i64 offset) {
         if (p->lf_known && offset > d->cache_exact_off && offset < p_off + p->len) {
             const u8 *ptr = doc_piece_ptr(d, p);
             b32 next_is_lf = (pi + 1 < d->piece_count && doc_piece_first_byte(d, pi + 1) == '\n');
-            i64 line = d->cache_exact_line;
+            i64 local_beg = d->cache_exact_off - p_off;
             i64 local_end = offset - p_off;
-            for (i64 k = d->cache_exact_off - p_off; k < local_end; ++k) {
-                if (doc_is_break_at(ptr, p->len, k, next_is_lf)) line++;
-            }
-            return line;
+            b32 slice_next_lf = (local_end < p->len) ? (ptr[local_end] == '\n') : next_is_lf;
+            return d->cache_exact_line +
+                   doc_count_breaks_buf(ptr + local_beg, local_end - local_beg, slice_next_lf);
         }
     }
 
@@ -675,10 +662,8 @@ i64 doc_line_from_offset(const NoteDoc *d, i64 offset) {
         const u8 *ptr = doc_piece_ptr(d, p);
         i64 local = offset - doc_off;
         b32 next_is_lf = (i + 1 < d->piece_count && doc_piece_first_byte(d, i + 1) == '\n');
-        for (i64 k = 0; k < local; ++k) {
-            if (doc_is_break_at(ptr, p->len, k, next_is_lf)) line++;
-        }
-        return line;
+        b32 slice_next_lf = (local < p->len) ? (ptr[local] == '\n') : next_is_lf;
+        return line + doc_count_breaks_buf(ptr, local, slice_next_lf);
     }
     return line;
 }
@@ -758,6 +743,23 @@ void doc_line_bounds(const NoteDoc *d, i64 line_idx, i64 *out_start,
 
 /* ---- Raw Piece-Table Mutations ---- */
 
+static i64 doc_fill_add_chunks(NoteDoc *d, i32 dst_idx, i64 add_off, i64 len, b32 after_is_lf) {
+    const u8 *src = d->add_buf + add_off;
+    i64 added_lf = 0;
+    i64 pos = 0;
+    i32 ci = 0;
+    while (pos < len) {
+        i64 clen = i64_min((i64)NOTE_PIECE_CHUNK_BYTES, len - pos);
+        b32 c_next_lf = (pos + clen < len) ? (src[pos + clen] == '\n') : after_is_lf;
+        i64 clf = doc_count_breaks_buf(src + pos, clen, c_next_lf);
+        d->pieces[dst_idx + ci] = doc_make_piece(add_off + pos, clen, clf, NOTE_SRC_ADD, 1);
+        added_lf += clf;
+        pos += clen;
+        ci++;
+    }
+    return added_lf;
+}
+
 b32 doc_raw_insert(NoteDoc *d, i64 offset, const u8 *bytes, i64 len) {
     if (!d || len < 0) return 0;
     if (len == 0) return 1;
@@ -768,8 +770,12 @@ b32 doc_raw_insert(NoteDoc *d, i64 offset, const u8 *bytes, i64 len) {
     i32 pi = doc_find_piece_for_offset(d, offset, &p_off);
     i64 local = offset - p_off;
 
+    i64 chunks64 = (len - 1) / (i64)NOTE_PIECE_CHUNK_BYTES + 1;
+    if (chunks64 > (i64)I32_MAX - DOC_SPLIT_PIECES_ADD) return 0;
+    i32 chunks = (i32)chunks64;
+
     b32 can_merge = 0;
-    if (local == 0 && pi > 0) {
+    if (local == 0 && pi > 0 && len <= NOTE_PIECE_CHUNK_BYTES) {
         const NotePiece *prev = &d->pieces[pi - 1];
         if (prev->src == NOTE_SRC_ADD && prev->lf_known &&
             prev->off + prev->len == d->add_len &&
@@ -778,7 +784,7 @@ b32 doc_raw_insert(NoteDoc *d, i64 offset, const u8 *bytes, i64 len) {
         }
     }
     if (!can_merge) {
-        i32 add_p = (local == 0) ? 1 : DOC_SPLIT_PIECES_ADD;
+        i32 add_p = (local == 0) ? chunks : (chunks + 1);
         if (d->piece_count > I32_MAX - add_p) return 0;
         if (!doc_pieces_reserve(d, d->piece_count + add_p)) return 0;
     }
@@ -804,6 +810,7 @@ b32 doc_raw_insert(NoteDoc *d, i64 offset, const u8 *bytes, i64 len) {
         d->known_lf_count += added_lf;
         d->indexed_bytes += len;
         d->total_bytes += len;
+        d->min_dirty_off = i64_min(d->min_dirty_off, offset);
         doc_invalidate_cache(d);
         if (d->on_edit && !d->suppress_edit_cb) d->on_edit(d->on_edit_ctx, d, offset, 0, len);
         return 1;
@@ -811,16 +818,16 @@ b32 doc_raw_insert(NoteDoc *d, i64 offset, const u8 *bytes, i64 len) {
 
     if (local == 0) {
         b32 next_lf = (pi < d->piece_count && doc_piece_first_byte(d, pi) == '\n');
-        i64 added_lf = doc_count_breaks_buf(bytes, len, next_lf);
         if (pi < d->piece_count) {
-            mem_move(&d->pieces[pi + 1], &d->pieces[pi],
+            mem_move(&d->pieces[pi + chunks], &d->pieces[pi],
                      (usize)(d->piece_count - pi) * sizeof(NotePiece));
         }
-        d->pieces[pi] = doc_make_piece(add_off, len, added_lf, NOTE_SRC_ADD, 1);
-        d->piece_count++;
+        i64 added_lf = doc_fill_add_chunks(d, pi, add_off, len, next_lf);
+        d->piece_count += chunks;
         d->known_lf_count += added_lf;
         d->indexed_bytes += len;
         d->total_bytes += len;
+        d->min_dirty_off = i64_min(d->min_dirty_off, offset);
         doc_piece_trailing_cr_adjust(d, pi - 1, next_lf);
         doc_invalidate_cache(d);
         if (d->on_edit && !d->suppress_edit_cb) d->on_edit(d->on_edit_ctx, d, offset, 0, len);
@@ -834,23 +841,22 @@ b32 doc_raw_insert(NoteDoc *d, i64 offset, const u8 *bytes, i64 len) {
     d->known_lf_count -= orig.lf_count;
 
     NotePiece left = doc_make_piece(orig.off, local,
-        doc_count_breaks_buf(op, local, bytes[0] == '\n'), orig.src, 1);
-    NotePiece mid = doc_make_piece(add_off, len,
-        doc_count_breaks_buf(bytes, len, op[local] == '\n'), NOTE_SRC_ADD, 1);
+        doc_count_breaks_buf(op, local, d->add_buf[add_off] == '\n'), orig.src, 1);
     NotePiece right = doc_make_piece(orig.off + local, orig.len - local,
         doc_count_breaks_buf(op + local, orig.len - local, orig_next_lf), orig.src, 1);
 
     if (pi + 1 < d->piece_count) {
-        mem_move(&d->pieces[pi + DOC_SPLIT_PIECES_ADD + 1], &d->pieces[pi + 1],
+        mem_move(&d->pieces[pi + chunks + DOC_SPLIT_PIECES_ADD], &d->pieces[pi + 1],
                  (usize)(d->piece_count - (pi + 1)) * sizeof(NotePiece));
     }
     d->pieces[pi] = left;
-    d->pieces[pi + 1] = mid;
-    d->pieces[pi + DOC_SPLIT_PIECES_ADD] = right;
-    d->piece_count += DOC_SPLIT_PIECES_ADD;
-    d->known_lf_count += left.lf_count + mid.lf_count + right.lf_count;
+    i64 mid_lf = doc_fill_add_chunks(d, pi + 1, add_off, len, op[local] == '\n');
+    d->pieces[pi + chunks + 1] = right;
+    d->piece_count += chunks + 1;
+    d->known_lf_count += left.lf_count + mid_lf + right.lf_count;
     d->indexed_bytes += len;
     d->total_bytes += len;
+    d->min_dirty_off = i64_min(d->min_dirty_off, offset);
     doc_invalidate_cache(d);
     if (d->on_edit && !d->suppress_edit_cb) d->on_edit(d->on_edit_ctx, d, offset, 0, len);
     return 1;
@@ -920,6 +926,7 @@ b32 doc_raw_delete(NoteDoc *d, i64 offset, i64 len) {
 
     if (!has_left && p0 > 0) doc_piece_trailing_cr_adjust(d, p0 - 1, prev_old_lf);
     if (d->indexed_bytes >= d->total_bytes) d->fully_indexed = 1;
+    d->min_dirty_off = i64_min(d->min_dirty_off, offset);
     doc_invalidate_cache(d);
     if (d->on_edit && !d->suppress_edit_cb) d->on_edit(d->on_edit_ctx, d, offset, len, 0);
     return 1;

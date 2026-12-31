@@ -109,6 +109,26 @@ static b32 md_tbl_strip_outer_pipes(Str line, Str *out_inner) {
     *out_inner = s;
     return 1;
 }
+static i32 md_tbl_parse_pipe_row_spans(Str line, MdTblCellSpan *out, i32 max_cells) {
+    Str s = STR_EMPTY;
+    if (!md_tbl_strip_outer_pipes(line, &s)) return 0;
+    isize base_off = (s.data && line.data) ? (isize)(s.data - line.data) : 0;
+    i32 count = 0;
+    isize seg0 = 0;
+    for (isize i = 0; i <= s.len; ++i) {
+        if (i < s.len && !(s.data[i] == '|' && !md_tbl_is_escaped(s, i))) continue;
+        if (out && count < max_cells) {
+            Str trimmed = md_tbl_trim_ws(str_slice(s, seg0, i));
+            i32 rs = (trimmed.len > 0 && trimmed.data && line.data)
+                         ? (i32)(trimmed.data - line.data) : (i32)(base_off + seg0);
+            out[count] = (MdTblCellSpan){ trimmed, rs, rs + (i32)trimmed.len };
+        }
+        count++;
+        seg0 = i + 1;
+        if (count >= MD_TBL_MAX_COLS) break;
+    }
+    return count;
+}
 static i32 md_tbl_parse_pipe_row(Str line, Str *out_cells, i32 max_cells) {
     Str s = STR_EMPTY;
     if (!md_tbl_strip_outer_pipes(line, &s)) return 0;
@@ -578,7 +598,8 @@ static i32 md_tbl_aligned_x(Rect cr, i32 pad_x, i32 right_extra, i32 tw, MdTblAl
 }
 
 static i32 md_tbl_draw_row(NoteUi *ui, const NoteTab *tab, const VisRowInfo *vr, Str lstr,
-                           Rect text_r, i32 card_x, i32 card_w, i32 fpx, f32 dpi, b32 hot) {
+                           Rect text_r, i32 card_x, i32 card_w, i32 fpx, f32 dpi, b32 hot,
+                           Str find_q, i64 sel_lo, i64 sel_hi, b32 has_sel) {
     NoteApp *app = ui->app;
     SwCanvas *c = ui->f.c;
     const ThemePalette *th = ui->th;
@@ -591,7 +612,9 @@ static i32 md_tbl_draw_row(NoteUi *ui, const NoteTab *tab, const VisRowInfo *vr,
     i32 col_w[MD_TBL_MAX_COLS];
     i32 tbl_w = md_tbl_compute_col_widths(&tab->doc, start_ln, end_ln, ncols, card_w, fpx, dpi, col_w);
     if (vr->md_kind == MD_ROW_TABLE_SEP) {
-        draw_rect_fill(c, rect_make(card_x, vr->y, tbl_w, vr->row_h), th->bar_border);
+        Rect sep_r = rect_make(card_x, vr->y, tbl_w, vr->row_h);
+        draw_rect_fill(c, sep_r, th->bar_border);
+        (void)ovl_draw_line_tint_rect(app, c, th, vr->line_idx, sep_r, dpi, 0, 0);
         return card_x + tbl_w;
     }
 
@@ -608,8 +631,8 @@ static i32 md_tbl_draw_row(NoteUi *ui, const NoteTab *tab, const VisRowInfo *vr,
                        rgba(th->text.r, th->text.g, th->text.b, MD_TBL_ZEBRA_ALPHA));
     }
 
-    Str *cells = arena_push_raw(&app->frame, Str, MD_TBL_MAX_COLS);
-    i32 nc = md_tbl_parse_pipe_row(lstr, cells, ncols);
+    MdTblCellSpan *spans = arena_push_raw(&app->frame, MdTblCellSpan, MD_TBL_MAX_COLS);
+    i32 nc = md_tbl_parse_pipe_row_spans(lstr, spans, ncols);
     i32 fh_bold = os_font_metrics(OS_FONT_BOLD, fpx).line_height;
     i32 fh_reg = os_font_metrics(OS_FONT_REGULAR, fpx).line_height;
     i32 fh_mono = os_font_metrics(OS_FONT_MONO, fpx).line_height;
@@ -633,23 +656,22 @@ static i32 md_tbl_draw_row(NoteUi *ui, const NoteTab *tab, const VisRowInfo *vr,
             md_tbl_draw_cell_editor(app, c, th, ui->f.inp, &ed->edit_box, cr, text_r, fpx, dpi);
             continue;
         }
-        Str txt = (col < nc) ? md_tbl_unescape_clean(&app->frame, cells[col]) : STR_EMPTY;
-        if (txt.len > 0) {
-            b32 is_num = !is_hdr && note_tbl_str_is_numeric(txt, 0);
-            OS_FontStyle st = is_hdr ? OS_FONT_BOLD : (is_num ? OS_FONT_MONO : OS_FONT_REGULAR);
-            i32 fh = is_hdr ? fh_bold : (is_num ? fh_mono : fh_reg);
-            i32 rextra = is_sorted ? sort_w : 0;
-            Str fit = md_tbl_fit_cell(&app->frame, st, fpx, txt, i32_max(0, cr.w - pad_x * 2 - rextra));
-            if (fit.len > 0) {
-                MdTblAlign al = (!is_hdr && aligns[col] == MD_TBL_ALIGN_DEF && is_num) ? MD_TBL_ALIGN_RIGHT : aligns[col];
-                i32 tx = md_tbl_aligned_x(cr, pad_x, rextra, os_text_width(st, fpx, fit), al);
-                Rect clip_r = rect_intersect(text_r, rect_pad(cr, 1));
-                if (clip_r.w > 0 && clip_r.h > 0) {
-                    canvas_push_clip(c, clip_r);
-                    draw_text(c, st, fpx, tx, cr.y + (cr.h - fh) / 2, fit, th->text);
-                    canvas_pop_clip(c);
-                }
-            }
+        Str txt = (col < nc) ? md_tbl_unescape_clean(&app->frame, spans[col].raw) : STR_EMPTY;
+        b32 is_num = !is_hdr && txt.len > 0 && note_tbl_str_is_numeric(txt, 0);
+        OS_FontStyle st = is_hdr ? OS_FONT_BOLD : (is_num ? OS_FONT_MONO : OS_FONT_REGULAR);
+        i32 fh = is_hdr ? fh_bold : (is_num ? fh_mono : fh_reg);
+        i32 rextra = is_sorted ? sort_w : 0;
+        Str fit = (txt.len > 0) ? md_tbl_fit_cell(&app->frame, st, fpx, txt, i32_max(0, cr.w - pad_x * 2 - rextra))
+                                : STR_EMPTY;
+        MdTblAlign al = (!is_hdr && aligns[col] == MD_TBL_ALIGN_DEF && is_num) ? MD_TBL_ALIGN_RIGHT : aligns[col];
+        i32 tx = md_tbl_aligned_x(cr, pad_x, rextra, (fit.len > 0) ? os_text_width(st, fpx, fit) : 0, al);
+        Rect clip_r = rect_intersect(text_r, rect_pad(cr, 1));
+        md_hl_md_tbl_cell(app, c, th, vr, spans, nc, ncols, col, txt, fit, st, fpx, dpi,
+                          tx, cr, clip_r, find_q, sel_lo, sel_hi, has_sel);
+        if (fit.len > 0 && clip_r.w > 0 && clip_r.h > 0) {
+            canvas_push_clip(c, clip_r);
+            draw_text(c, st, fpx, tx, cr.y + (cr.h - fh) / 2, fit, th->text);
+            canvas_pop_clip(c);
         }
         if (is_sorted && cr.w > sort_w + pad_x) {
             md_tbl_draw_sort_tri(c, cr.x + cr.w - sort_w / 2 - pad_x / 2, cr.y + cr.h / 2, ed->sort_desc, th->accent_bg);

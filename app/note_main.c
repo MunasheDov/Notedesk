@@ -60,6 +60,10 @@ enum {
     NOTE_CTL_GROW         = 2,
     NOTE_CTL_HDR_CAP      = 32,
     NOTE_CTL_ERR_CAP      = 1280,
+    NOTE_Q_NONE           = 0,
+    NOTE_Q_DBL            = 1,
+    NOTE_Q_SGL            = 2,
+    NOTE_Q_RAW            = 3,
 };
 
 typedef struct {
@@ -81,6 +85,7 @@ typedef struct {
 
 static const f64 NOTE_INDEX_POLL_SEC       = 0.008;
 static const f64 NOTE_AGENT_IPC_POLL_SEC   = 0.05;
+static const f64 NOTE_UNDO_RETRY_SEC       = 0.10;
 static const f64 NOTE_UNDO_PRUNE_DELAY_SEC = 2.0;
 static const f64 NOTE_TIP_DELAY_SEC        = 0.35;
 static const f64 NOTE_TAB_TIP_DELAY_SEC    = 0.45;
@@ -120,32 +125,25 @@ static f64 note_recent_hover_due_sec(const NoteApp *app) {
 static f64 note_next_timer_deadline(const NoteApp *app, b32 focused, f64 now) {
     f64 next_t = 0.0;
     if (app->config_save_state == CFG_SAVE_IMMEDIATE) return now;
-    if (app->config_save_state == CFG_SAVE_DEBOUNCED && app->config_save_at > 0.0) {
-        note_min_deadline(&next_t, app->config_save_at);
-    }
+    if (app->config_save_state == CFG_SAVE_DEBOUNCED && app->config_save_at > 0.0) note_min_deadline(&next_t, app->config_save_at);
     if (app->next_config_poll_t > 0.0) note_min_deadline(&next_t, app->next_config_poll_t);
     if (!app->undo_pruned && app->undo_prune_at_sec > 0.0) note_min_deadline(&next_t, app->undo_prune_at_sec);
     if (app->update_auto_check && !app->update_auto_checked && app->update_auto_check_at > 0.0) {
         note_min_deadline(&next_t, app->update_auto_check_at);
     }
     if (app->status_msg[0] && app->status_until_sec > 0.0) note_min_deadline(&next_t, app->status_until_sec);
-    if (app->hover_tooltip.active && !app->hover_tooltip.visible_now &&
-        app->hover_tooltip.hover_since_sec > 0.0) {
+    if (app->hover_tooltip.active && !app->hover_tooltip.visible_now && app->hover_tooltip.hover_since_sec > 0.0) {
         note_min_deadline(&next_t, app->hover_tooltip.hover_since_sec + NOTE_TIP_DELAY_SEC);
     }
     note_min_deadline(&next_t, note_tab_hover_due_sec(app));
     note_min_deadline(&next_t, note_recent_hover_due_sec(app));
     if (app->font_preview_due_sec > 0.0) note_min_deadline(&next_t, app->font_preview_due_sec);
-    if (app->agent_ipc_active && os_ipc_wait_fd(&app->agent_ipc) < 0) {
-        note_min_deadline(&next_t, now + NOTE_AGENT_IPC_POLL_SEC);
-    }
-
+    if (app->agent_ipc_active && os_ipc_wait_fd(&app->agent_ipc) < 0) note_min_deadline(&next_t, now + NOTE_AGENT_IPC_POLL_SEC);
     if (focused && app->focus == FOCUS_EDITOR && app->tw.caret_blink_sec > 0.0) {
         f64 p = app->tw.caret_blink_sec;
         f64 el = (now >= app->caret_blink_epoch) ? (now - app->caret_blink_epoch) : 0.0;
         note_min_deadline(&next_t, app->caret_blink_epoch + (f64)((i64)(el / p) + 1) * p);
     }
-
     for (i32 i = 0; i < app->tab_count; ++i) {
         const NoteTab *t = &app->tabs[i];
         if (!t->doc.fully_indexed) note_min_deadline(&next_t, now + NOTE_INDEX_POLL_SEC);
@@ -153,7 +151,9 @@ static f64 note_next_timer_deadline(const NoteApp *app, b32 focused, f64 now) {
             note_min_deadline(&next_t, (t->scratch_dirty_since > 0.0 ? t->scratch_dirty_since : now) + app->tw.scratch_save_sec);
         }
         if (t->doc.undo_dirty) {
-            note_min_deadline(&next_t, (t->doc.undo_dirty_since > 0.0 ? t->doc.undo_dirty_since : now) + app->tw.undo_flush_sec);
+            f64 due = (t->doc.undo_dirty_since > 0.0 ? t->doc.undo_dirty_since : now) + app->tw.undo_flush_sec;
+            if (due <= now && note_jobs_undo_save_busy()) due = now + NOTE_UNDO_RETRY_SEC;
+            note_min_deadline(&next_t, due);
         }
     }
     return next_t;
@@ -225,6 +225,30 @@ static void note_poll_agent_ipc(NoteApp *app, f64 now, b32 *out_dirty) {
     if (quit) os_window_request_quit();
 }
 
+static void note_tick_flush_periodic(NoteApp *app, f64 now) {
+    u32 deferred = 0u;
+    for (i32 i = 0; app->tabs && i < app->tab_count; ++i) {
+        NoteTab *t = &app->tabs[i];
+        if (!t->doc.undo_dirty) continue;
+        if (t->doc.undo_dirty_since <= 0.0) t->doc.undo_dirty_since = now;
+        if (now - t->doc.undo_dirty_since < app->tw.undo_flush_sec) continue;
+        b32 by_path = (!t->is_scratch || t->scratch_has_file) && t->path[0];
+        note_undo_make_cache_path(app->cache_dir, by_path ? t->path : 0, by_path ? 0 : t->scratch_id,
+                                  t->undo_cache_path, (isize)sizeof(t->undo_cache_path));
+        if (!t->undo_cache_path[0] || note_jobs_save_undo_async(&t->doc, t->undo_cache_path)) {
+            t->doc.undo_dirty = 0;
+            t->doc.undo_dirty_since = 0.0;
+        } else {
+            t->doc.undo_dirty = 0;
+            deferred |= (1u << (u32)i);
+        }
+    }
+    note_app_flush_scratches_and_undo(app, now, 0);
+    for (i32 i = 0; deferred && app->tabs && i < app->tab_count; ++i) {
+        if (deferred & (1u << (u32)i)) app->tabs[i].doc.undo_dirty = 1;
+    }
+}
+
 static void note_tick_background(NoteApp *app, f64 now, b32 *out_dirty) {
     PROF_BEGIN("note_bg_tick");
     app->last_time_sec = now;
@@ -262,7 +286,7 @@ static void note_tick_background(NoteApp *app, f64 now, b32 *out_dirty) {
         }
     }
 
-    note_app_flush_scratches_and_undo(app, now, 0);
+    note_tick_flush_periodic(app, now);
     if (!app->undo_pruned && app->undo_prune_at_sec > 0.0 && now >= app->undo_prune_at_sec) {
         app->undo_pruned = 1;
         app->undo_prune_at_sec = 0.0;
@@ -497,20 +521,30 @@ static i32 note_run_ctl(const NoteCliOpts *opts) {
         u8 *stdin_buf = 0;
         isize stdin_len = 0;
         b32 stdin_read = 0;
-        b32 in_q = 0;
+        u8 qm = NOTE_Q_NONE;
         isize seg = 0;
         for (isize i = 0; i < jlen && build_ok; ++i) {
             u8 ch = joined[i];
-            if (in_q) {
+            if (qm == NOTE_Q_DBL) {
                 if (ch == '\\' && i + 1 < jlen) {
                     i++;
                     continue;
                 }
-                if (ch == '"') in_q = 0;
+                if (ch == '"') qm = NOTE_Q_NONE;
                 continue;
             }
-            if (ch == '"') {
-                in_q = 1;
+            if (qm == NOTE_Q_SGL || qm == NOTE_Q_RAW) {
+                if ((qm == NOTE_Q_SGL && ch == '\'') || (qm == NOTE_Q_RAW && ch == '"')) qm = NOTE_Q_NONE;
+                continue;
+            }
+            if ((ch == 'r' || ch == 'R') && i + 1 < jlen && joined[i + 1] == '"' &&
+                (i == 0 || ascii_is_space(joined[i - 1]) || joined[i - 1] == ';')) {
+                qm = NOTE_Q_RAW;
+                i++;
+                continue;
+            }
+            if (ch == '"' || ch == '\'') {
+                qm = (ch == '"') ? NOTE_Q_DBL : NOTE_Q_SGL;
                 continue;
             }
             if (ch == '@' && i + 1 < jlen && joined[i + 1] == '-') {
@@ -521,66 +555,51 @@ static i32 note_run_ctl(const NoteCliOpts *opts) {
                         build_ok = note_ctl_read_stdin(&stdin_buf, &stdin_len);
                         stdin_read = 1;
                     }
-                    if (build_ok) {
-                        build_ok = note_ctl_append(&req, &req_len, &req_cap, joined + seg, i - seg);
-                    }
+                    if (build_ok) build_ok = note_ctl_append(&req, &req_len, &req_cap, joined + seg, i - seg);
                     if (build_ok) {
                         char hdr[NOTE_CTL_HDR_CAP];
                         isize hlen = cstr_fmt(hdr, (isize)sizeof(hdr), "@%lld\n", (i64)stdin_len);
                         build_ok = note_ctl_append(&req, &req_len, &req_cap, (const u8 *)hdr, hlen);
                     }
-                    if (build_ok && stdin_len > 0) {
-                        build_ok = note_ctl_append(&req, &req_len, &req_cap, stdin_buf, stdin_len);
-                    }
+                    if (build_ok && stdin_len > 0) build_ok = note_ctl_append(&req, &req_len, &req_cap, stdin_buf, stdin_len);
                     seg = i + 2;
                     i++;
                 }
             }
         }
-        if (build_ok && seg < jlen) {
-            build_ok = note_ctl_append(&req, &req_len, &req_cap, joined + seg, jlen - seg);
-        }
+        if (build_ok && seg < jlen) build_ok = note_ctl_append(&req, &req_len, &req_cap, joined + seg, jlen - seg);
         os_mem_free(stdin_buf);
         os_mem_free(joined);
     }
 
+    i32 rc = 1;
+    u8 *resp = 0;
+    isize resp_len = 0;
     if (!build_ok || !req || req_len <= 0) {
         Str err = STR("ERR CTL empty or oversized command\n");
         (void)os_stdio_write(err.data, err.len);
-        os_mem_free(req);
-        scratch_end(scr);
-        os_scratch_release();
-        return 1;
+        goto ctl_done;
     }
-
     if (!os_ipc_batch_complete(req, req_len)) {
         Str end_s = STR("; END\n");
         if (!note_ctl_append(&req, &req_len, &req_cap, end_s.data, end_s.len)) {
             Str err = STR("ERR CTL request too large\n");
             (void)os_stdio_write(err.data, err.len);
-            os_mem_free(req);
-            scratch_end(scr);
-            os_scratch_release();
-            return 1;
+            goto ctl_done;
         }
     }
-
-    u8 *resp = 0;
-    isize resp_len = 0;
     b32 ok = os_ipc_connect_send(ep, req, req_len, &resp, &resp_len);
-    os_mem_free(req);
     if (!ok) {
         char *ebuf = arena_push(scr.arena, char, NOTE_CTL_ERR_CAP);
-        isize elen = cstr_fmt(ebuf, NOTE_CTL_ERR_CAP,
-                              "ERR cannot connect to NoteDesk agent IPC at %s\n", ep);
+        isize elen = cstr_fmt(ebuf, NOTE_CTL_ERR_CAP, "ERR cannot connect to NoteDesk agent IPC at %s\n", ep);
         if (elen > 0) (void)os_stdio_write((const u8 *)ebuf, elen);
-        os_mem_free(resp);
-        scratch_end(scr);
-        os_scratch_release();
-        return 1;
+        goto ctl_done;
     }
     if (resp && resp_len > 0) (void)os_stdio_write(resp, resp_len);
-    i32 rc = note_ctl_resp_has_err(resp, resp_len) ? 1 : 0;
+    rc = note_ctl_resp_has_err(resp, resp_len) ? 1 : 0;
+
+ctl_done:
+    os_mem_free(req);
     os_mem_free(resp);
     scratch_end(scr);
     os_scratch_release();
@@ -636,6 +655,7 @@ static i32 note_run_app(const NoteCliOpts *opts) {
         os_font_set_render_mode(app->font_render_mode);
         note_open_cli_files(app);
         i32 rc = note_agent_run_stdio(app);
+        note_jobs_wait_undo_save();
         note_app_flush_scratches_and_undo(app, os_now_sec(), 1);
         if (app->config_save_state != CFG_SAVE_CLEAN) {
             note_app_save_config(app);
@@ -833,11 +853,8 @@ static i32 note_run_app(const NoteCliOpts *opts) {
                         app->immediate_redraw = 0;
                     }
                     PROF_BEGIN("note_present");
-                    if (app->present_rect_count > 0) {
-                        os_window_present_rects(app->present_rects, app->present_rect_count);
-                    } else {
-                        os_window_present();
-                    }
+                    if (app->present_rect_count > 0) os_window_present_rects(app->present_rects, app->present_rect_count);
+                    else os_window_present();
                     PROF_END();
                     if (!bg_ran) {
                         b32 post_dirty = 0;
@@ -861,6 +878,7 @@ static i32 note_run_app(const NoteCliOpts *opts) {
     OS_WindowPlacement final_wp = {0};
     b32 got_wp = os_window_get_placement(&final_wp);
     os_window_hide();
+    note_jobs_wait_undo_save();
     note_app_flush_scratches_and_undo(app, os_now_sec(), 1);
     b32 wp_changed = got_wp && (final_wp.x != app->loaded_win.x || final_wp.y != app->loaded_win.y ||
                                 final_wp.w != app->loaded_win.w || final_wp.h != app->loaded_win.h ||
@@ -881,14 +899,11 @@ static i32 note_run_app(const NoteCliOpts *opts) {
     char bench_path[PATH_CAP];
     bench_path[0] = 0;
     if (bench_startup) {
-        if (bench_out && bench_out[0]) {
-            cstr_copy_cstr(bench_path, PATH_CAP, bench_out);
-        } else if (app->cache_dir[0]) {
+        if (bench_out && bench_out[0]) cstr_copy_cstr(bench_path, PATH_CAP, bench_out);
+        else if (app->cache_dir[0]) {
             isize blen = cstr_fmt(bench_path, PATH_CAP, "%s/bench_startup.txt", app->cache_dir);
             if (blen <= 0 || blen >= PATH_CAP) bench_path[0] = 0;
-        } else {
-            cstr_copy_cstr(bench_path, PATH_CAP, "bench_startup.txt");
-        }
+        } else cstr_copy_cstr(bench_path, PATH_CAP, "bench_startup.txt");
         if (!bench_out && app->cache_dir[0]) os_fs_mkdir_p(app->cache_dir);
     }
 
@@ -917,47 +932,31 @@ static void note_parse_cli_args(NoteCliOpts *opts, const char *const *argv, isiz
         const char *arg = argv[i];
         if (!arg || !arg[0]) continue;
         if (opts->ctl_mode) {
-            if (cstr_eq(arg, "--endpoint") && i + 1 < argc) {
-                opts->ctl_ep = argv[++i];
-            } else if (cstr_starts_with(arg, "--endpoint=")) {
-                opts->ctl_ep = arg + NOTE_EP_PREFIX_LEN;
-            } else if (ctl_buf && opts->ctl_argc < ctl_cap) {
-                ctl_buf[opts->ctl_argc++] = arg;
-            }
+            if (cstr_eq(arg, "--endpoint") && i + 1 < argc) opts->ctl_ep = argv[++i];
+            else if (cstr_starts_with(arg, "--endpoint=")) opts->ctl_ep = arg + NOTE_EP_PREFIX_LEN;
+            else if (ctl_buf && opts->ctl_argc < ctl_cap) ctl_buf[opts->ctl_argc++] = arg;
             continue;
         }
-        if (cstr_eq(arg, "--ctl")) {
-            opts->ctl_mode = 1;
-        } else if (cstr_starts_with(arg, "--ctl=")) {
+        if (cstr_eq(arg, "--ctl")) opts->ctl_mode = 1;
+        else if (cstr_starts_with(arg, "--ctl=")) {
             opts->ctl_mode = 1;
             opts->ctl_ep = arg + NOTE_CTL_PREFIX_LEN;
-        } else if (cstr_eq(arg, "--endpoint") && i + 1 < argc) {
-            opts->ctl_ep = argv[++i];
-        } else if (cstr_starts_with(arg, "--endpoint=")) {
-            opts->ctl_ep = arg + NOTE_EP_PREFIX_LEN;
-        } else if (cstr_eq(arg, "-h") || cstr_eq(arg, "--help") || cstr_eq(arg, "--usage")) {
-            opts->show_help = 1;
-        } else if (cstr_eq(arg, "--register")) {
-            opts->reg_open_with = 1;
-        } else if (cstr_eq(arg, "--unregister")) {
-            opts->unreg_open_with = 1;
-        } else if (cstr_eq(arg, "--bench-startup")) {
-            opts->bench_startup = 1;
-        } else if (cstr_starts_with(arg, "--bench-startup=")) {
+        } else if (cstr_eq(arg, "--endpoint") && i + 1 < argc) opts->ctl_ep = argv[++i];
+        else if (cstr_starts_with(arg, "--endpoint=")) opts->ctl_ep = arg + NOTE_EP_PREFIX_LEN;
+        else if (cstr_eq(arg, "-h") || cstr_eq(arg, "--help") || cstr_eq(arg, "--usage")) opts->show_help = 1;
+        else if (cstr_eq(arg, "--register")) opts->reg_open_with = 1;
+        else if (cstr_eq(arg, "--unregister")) opts->unreg_open_with = 1;
+        else if (cstr_eq(arg, "--bench-startup")) opts->bench_startup = 1;
+        else if (cstr_starts_with(arg, "--bench-startup=")) {
             opts->bench_startup = 1;
             opts->bench_out = arg + NOTE_BENCH_PREFIX_LEN;
-        } else if (cstr_starts_with(arg, "--prof=")) {
-            opts->prof_out = arg + NOTE_PROF_PREFIX_LEN;
-        } else if (cstr_eq(arg, "--agent")) {
-            opts->agent_stdio = 1;
-        } else if (cstr_eq(arg, "--agent-ipc")) {
-            opts->agent_ipc = 1;
-        } else if (cstr_starts_with(arg, "--agent-ipc=")) {
+        } else if (cstr_starts_with(arg, "--prof=")) opts->prof_out = arg + NOTE_PROF_PREFIX_LEN;
+        else if (cstr_eq(arg, "--agent")) opts->agent_stdio = 1;
+        else if (cstr_eq(arg, "--agent-ipc")) opts->agent_ipc = 1;
+        else if (cstr_starts_with(arg, "--agent-ipc=")) {
             opts->agent_ipc = 1;
             opts->agent_ipc_ep = arg + NOTE_IPC_PREFIX_LEN;
-        } else if (cstr_eq(arg, "--no-agent-ipc")) {
-            opts->no_agent_ipc = 1;
-        }
+        } else if (cstr_eq(arg, "--no-agent-ipc")) opts->no_agent_ipc = 1;
     }
 }
 

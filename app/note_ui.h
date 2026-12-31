@@ -116,6 +116,15 @@ b32  note_app_save_frame_png_rect(NoteApp *app, const u32 *live_px, i32 live_w, 
                                   i32 *out_w, i32 *out_h, isize *out_bytes);
 void note_tab_free_diff_snaps(NoteTab *tab);
 void note_tab_free_table_state(NoteTab *tab);
+void note_tab_free_syn_cache(NoteTab *tab);
+typedef struct { void (*destroy)(void *self); } NoteOpaqueObj;
+static inline void note_app_free_agent_ckpts(NoteApp *app) {
+    if (!app || !app->agent_ckpts) return;
+    NoteOpaqueObj *op = (NoteOpaqueObj *)app->agent_ckpts;
+    app->agent_ckpts = 0;
+    if (op->destroy) op->destroy(op);
+    else os_mem_free(op);
+}
 NoteTableState *note_tab_ensure_table_state(NoteTab *tab);
 b32  note_table_exec_cmd(NoteApp *app, u32 cmd_id, f64 now_sec);
 void note_keybinds_set(NoteApp *app, u32 cmd_id, OS_Key key, u32 mods, b32 unbound);

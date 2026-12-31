@@ -47,8 +47,11 @@ static b32 doc_apply_edit(NoteDoc *d, NoteUndoKind kind, i64 offset, i64 del_len
     offset = i64_clamp(0, offset, d->total_bytes);
     del_len = i64_clamp(0, del_len, d->total_bytes - offset);
 
-    if (d->piece_count > I32_MAX - DOC_APPLY_PIECES_RESERVE) return 0;
-    if (!doc_pieces_reserve(d, d->piece_count + DOC_APPLY_PIECES_RESERVE)) return 0;
+    i64 ins_chunks = (ins_len > 0) ? ((ins_len - 1) / (i64)NOTE_PIECE_CHUNK_BYTES + 1) : 0;
+    if (ins_chunks > (i64)I32_MAX - DOC_APPLY_PIECES_RESERVE) return 0;
+    i32 piece_need = (i32)ins_chunks + DOC_APPLY_PIECES_RESERVE;
+    if (d->piece_count > I32_MAX - piece_need) return 0;
+    if (!doc_pieces_reserve(d, d->piece_count + piece_need)) return 0;
     if (ins_len > 0 && !doc_add_reserve(d, ins_len)) return 0;
 
     i64 cur_before = d->cursor;
@@ -60,16 +63,23 @@ static b32 doc_apply_edit(NoteDoc *d, NoteUndoKind kind, i64 offset, i64 del_len
 
     ArenaTemp scratch = scratch_begin(0, 0);
     u8 *del_buf = 0;
-    b32 heap_del = 0;
+    b32 staged_del = 0;
+    i64 staged_off = 0;
     if (can_undo && del_len > 0) {
-        heap_del = (del_len > DOC_SCRATCH_EDIT_LIMIT);
-        del_buf = heap_del ? (u8 *)os_mem_alloc((usize)del_len)
-                           : arena_push_raw(scratch.arena, u8, (isize)del_len);
-        if (!del_buf) {
-            scratch_end(scratch);
-            return 0;
+        if (del_len > DOC_SCRATCH_EDIT_LIMIT) {
+            if (note_undo_stage_del_from_doc(d, offset, del_len, ins_len, &staged_off)) {
+                staged_del = 1;
+            } else {
+                can_undo = 0;
+            }
+        } else {
+            del_buf = arena_push_raw(scratch.arena, u8, (isize)del_len);
+            if (!del_buf) {
+                scratch_end(scratch);
+                return 0;
+            }
+            doc_read_bytes(d, offset, del_buf, del_len);
         }
-        doc_read_bytes(d, offset, del_buf, del_len);
     }
 
     b32 ok = 1;
@@ -80,7 +90,11 @@ static b32 doc_apply_edit(NoteDoc *d, NoteUndoKind kind, i64 offset, i64 del_len
         doc_restore_sel(d, cur_after, anc_after, has_sel_after);
         d->preferred_x = IDX_NONE;
         doc_mark_edited(d);
-        if (can_undo) {
+        if (staged_del) {
+            note_undo_commit_staged(d, kind, offset, staged_off, del_len, ins_bytes, ins_len,
+                                    cur_before, anc_before, sel_before,
+                                    d->cursor, d->sel_anchor, d->has_sel, now_sec);
+        } else if (can_undo) {
             note_undo_record(d, kind, offset, del_buf, del_len, ins_bytes, ins_len,
                              cur_before, anc_before, sel_before,
                              d->cursor, d->sel_anchor, d->has_sel,
@@ -91,7 +105,6 @@ static b32 doc_apply_edit(NoteDoc *d, NoteUndoKind kind, i64 offset, i64 del_len
         }
     }
 
-    if (heap_del) os_mem_free(del_buf);
     scratch_end(scratch);
     return ok;
 }
