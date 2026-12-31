@@ -133,6 +133,11 @@ jobs:
             dist/notedesk-ctl.exe
             dist/notedesk
           )
+          for extra in bin/notedesk-guest bin/notedesk-guest.exe bin/notedesk-sqlite.so bin/notedesk-sqlite.dll; do
+            if [ -s "$extra" ]; then
+              assets+=("$extra")
+            fi
+          done
           if [ -s dist/notedesk-linux.ndpatch ]; then
             assets+=(dist/notedesk-linux.ndpatch)
           fi
