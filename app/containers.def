@@ -1,0 +1,6 @@
+# NoteDesk Typesafe C11 Container Registry
+# Edit this file and run ./nob gen to regenerate gen/containers.h.
+
+include "base/base_str.h"
+
+slice   StrSlice   str_slice_arr   Str
