@@ -327,6 +327,8 @@ void note_json_tree_toggle(NoteApp *app);
 void note_tab_free_json_tree(NoteTab *tab);
 
 void note_split_toggle(NoteApp *app, b32 same_file);
+void note_split_set_secondary_tab(NoteApp *app, i32 tab_idx);
+void note_split_apply_sync_scroll(NoteApp *app);
 void note_split_switch_focus(NoteApp *app);
 void note_split_close(NoteApp *app);
 

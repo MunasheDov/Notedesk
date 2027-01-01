@@ -922,15 +922,7 @@ static void test_updater_core(void) {
 #include "app/test_w26_ux.h"
 #include "app/test_w27_ux.h"
 #include "app/test_w28_audit.h"
-#include "app/test_w29_handles.h"
-#include "app/test_w30_safety.h"
-#include "app/test_w30_chrome.h"
-#include "app/test_w30_status.h"
-#include "app/test_w30_find.h"
-#include "app/test_w31_mc.h"
-#include "app/test_w31_enc.h"
-#include "app/test_w31_ergo.h"
-#include "app/test_w31_nav.h"
+#include "app/test_waves_ext.h"
 
 /* ---- Entrypoint ---- */
 
@@ -969,15 +961,7 @@ static i32 run_all_tests(void) {
     run_w26_ux_tests();
     run_w27_ux_tests();
     run_w28_audit_tests();
-    run_w29_handle_tests();
-    run_w30_safety_tests();
-    run_w30_chrome_tests();
-    run_w30_status_tests();
-    run_w30_find_tests();
-    run_w31_mc_tests();
-    run_w31_enc_tests();
-    run_w31_ergo_tests();
-    run_w31_nav_tests();
+    run_wave_ext_tests();
     os_scratch_release();
     test_log(0, "NoteDesk core tests: %d assertions, %d failed\n", g_tests_run, g_tests_failed);
     return g_tests_failed == 0 ? 0 : 1;

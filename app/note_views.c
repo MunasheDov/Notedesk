@@ -281,6 +281,15 @@ static b32 note_handle_global_shortcuts(NoteApp *app, NoteTab *tab, const OS_Inp
             (cid == CMD_COPY || cid == CMD_SELECT_ALL)) {
             continue;
         }
+        if (app->popover == POP_NONE) {
+            if (app->focus == FOCUS_CONSOLE && cid == CMD_FIND) continue;
+            if (app->focus == FOCUS_EDITOR && tab) {
+                if (tab->is_diff && (cid == CMD_FIND || cid == CMD_COPY)) continue;
+                if (tab->hex_mode && (cid == CMD_FIND || cid == CMD_GOTO_LINE || cid == CMD_COPY)) continue;
+                if (tab->view_id == VIEW_JSON_TREE && (cid == CMD_FIND || cid == CMD_COPY)) continue;
+                if (tab->view_id == VIEW_SQLITE && cid == CMD_FIND) continue;
+            }
+        }
         if (cid != CMD_NONE) {
             if (note_cmd_exec_ex(app, cid, now_sec, inp->keys[i].is_repeat)) *out_redraw = 1;
             consumed = 1;

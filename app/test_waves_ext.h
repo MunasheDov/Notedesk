@@ -1,0 +1,31 @@
+#pragma once
+
+/* app/test_waves_ext.h — Aggregated test suites for Wave 29+ (keeps test_core.c < 1000 LOC). */
+
+#include "app/test_w29_handles.h"
+#include "app/test_w30_safety.h"
+#include "app/test_w30_chrome.h"
+#include "app/test_w30_status.h"
+#include "app/test_w30_find.h"
+#include "app/test_w31_mc.h"
+#include "app/test_w31_enc.h"
+#include "app/test_w31_ergo.h"
+#include "app/test_w31_nav.h"
+#include "app/test_w32_sidebar.h"
+#include "app/test_w32_split.h"
+#include "app/test_w32_modes_find.h"
+
+static void run_wave_ext_tests(void) {
+    run_w29_handle_tests();
+    run_w30_safety_tests();
+    run_w30_chrome_tests();
+    run_w30_status_tests();
+    run_w30_find_tests();
+    run_w31_mc_tests();
+    run_w31_enc_tests();
+    run_w31_ergo_tests();
+    run_w31_nav_tests();
+    run_w32_sidebar_tests();
+    run_w32_split_tests();
+    run_w32_modes_find_tests();
+}
