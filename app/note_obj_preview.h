@@ -238,7 +238,8 @@ static b32 note_3d_handle_input(Note3dCamState *cam, const OS_Input *inp, Rect b
     }
 
     if (in_body && f32_abs(inp->scroll_y) > OS_SCROLL_EPS) {
-        f32 scale_step = 1.0f - inp->scroll_y * N3D_ZOOM_WHEEL_K;
+        /* OS convention on Win32 & Linux: scroll_y < 0 = wheel up (zoom in / smaller dist). */
+        f32 scale_step = 1.0f + inp->scroll_y * N3D_ZOOM_WHEEL_K;
         cam->dist = f32_clamp(N3D_DIST_MIN, cam->dist * f32_max(VIS_ROUND_HALF, scale_step), N3D_DIST_MAX);
         changed = 1;
     }

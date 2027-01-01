@@ -480,7 +480,7 @@ static void nbv_draw_overview(NoteUi *ui, NoteBinViewState *bv, const NoteBinMet
     i32 badge_n = nbv_build_sec_badges(info, badges);
 
     i32 sb_w = ui_sc(ui->f.scale, app->tw.sbar_w, NBV_SB_MIN_W);
-    i32 col_w = i32_min(i32_max(1, body_r.w - sb_w - m->pad * 2), ui_sc(ui->f.scale, (f32)NBV_MAX_CONTENT_W, NBV_FILTER_MAX_W));
+    i32 col_w = i32_max(1, body_r.w - sb_w - m->pad * 2);
     i32 badge_rows = nbv_badge_rows_needed(badges, badge_n, m->f_xs, m->pad, m->gap, col_w);
     i32 lib_prev = i32_min(info->lib_count, NBV_PREVIEW_MAX);
     i32 sec_prev = i32_min(info->section_count, NBV_PREVIEW_MAX);
@@ -495,7 +495,7 @@ static void nbv_draw_overview(NoteUi *ui, NoteBinViewState *bv, const NoteBinMet
     ScrollState *sc = &bv->scroll[NBIN_TAB_OVERVIEW];
     Rect view_r = nbv_step_scroll_pane(ui, sc, body_r, (f32)total_h, m->row_h);
     i32 cx = view_r.x + m->pad;
-    i32 cw = i32_min(i32_max(1, view_r.w - m->pad * 2), col_w);
+    i32 cw = i32_max(1, view_r.w - m->pad * 2);
     i32 y = view_r.y + m->pad - (i32)(sc->cur_y + NBV_HALF_ROUND);
 
     canvas_push_clip(c, view_r);
@@ -830,8 +830,19 @@ void note_bin_draw_viewport(NoteUi *ui, NoteTab *tab, Rect pane_r) {
     if (rem.h > tabs_h + m.row_h) nbv_draw_tabs_bar(ui, bv, &m, rect_cut_top(&rem, tabs_h));
 
     if (rem.w > 0 && rem.h > 0) {
-        if (bv->active_tab == NBIN_TAB_OVERVIEW) nbv_draw_overview(ui, bv, &m, rem);
-        else nbv_draw_list_tab(ui, bv, &m, rem);
+        Rect content_r = rem;
+        i32 margin_x = note_app_wide_margin_px(ui->app, rem.w, 0, m.pad);
+        if (margin_x > 0 && rem.w > margin_x * 2 + NBV_FILTER_MIN_W) {
+            Rect left_m = rect_make(rem.x, rem.y, margin_x, rem.h);
+            Rect right_m = rect_make(rem.x + rem.w - margin_x, rem.y, margin_x, rem.h);
+            draw_rect_fill(c, left_m, ui->th->gutter_bg);
+            draw_rect_fill(c, right_m, ui->th->gutter_bg);
+            draw_rect_fill(c, rect_get_right(left_m, 1), ui->th->gutter_border);
+            draw_rect_fill(c, rect_get_left(right_m, 1), ui->th->gutter_border);
+            content_r = rect_make(rem.x + margin_x, rem.y, i32_max(1, rem.w - margin_x * 2), rem.h);
+        }
+        if (bv->active_tab == NBIN_TAB_OVERVIEW) nbv_draw_overview(ui, bv, &m, content_r);
+        else nbv_draw_list_tab(ui, bv, &m, content_r);
     }
 
     ui->app->fast_paint.valid = 0;

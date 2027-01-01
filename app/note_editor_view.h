@@ -111,24 +111,7 @@ static f32 editor_physical_ppi(const NoteApp *app) {
 static i32 editor_margin_px(const NoteApp *app, const NoteTab *tab, i32 avail_w, i32 fpx, i32 gutter_w) {
     (void)fpx;
     if (tab && tab->word_mode && tab->word_page_layout) return note_word_page_margin_px(app, tab, avail_w, gutter_w);
-    if (!app || app->wide_margin == NOTE_MARGIN_OFF) return 0;
-
-    f32 target_in = NE_MARGIN_IN_AUTO;
-    if (app->wide_margin == NOTE_MARGIN_COMPACT) target_in = NE_MARGIN_IN_COMPACT;
-    else if (app->wide_margin == NOTE_MARGIN_BALANCED) target_in = NE_MARGIN_IN_BALANCED;
-    else if (app->wide_margin == NOTE_MARGIN_WIDE) target_in = NE_MARGIN_IN_WIDE;
-
-    f32 ppi = editor_physical_ppi(app);
-    i32 pad = editor_text_pad_x(app);
-    i32 target_w = (i32)(target_in * ppi + NE_HALF_ROUND) + gutter_w + pad * 2;
-
-    if (app->wide_margin == NOTE_MARGIN_AUTO) {
-        i32 slack = (i32)(NE_MARGIN_AUTO_SLACK_IN * ppi + NE_HALF_ROUND);
-        if (avail_w <= target_w + slack) return 0;
-        return (avail_w - target_w) / 2;
-    }
-    if (avail_w <= target_w) return 0;
-    return (avail_w - target_w) / 2;
+    return note_app_wide_margin_px(app, avail_w, gutter_w, editor_text_pad_x(app));
 }
 
 typedef struct {

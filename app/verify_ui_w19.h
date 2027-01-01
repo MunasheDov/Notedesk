@@ -373,6 +373,12 @@ static i32 vui_scen_w19_3d_viewer_modes(VuiSession *s, const char *name) {
         viols += vui_w19_pick_3d_dropdown(s, name, STR("Blender"), STR("Maya"));
         viols += vui_w19_pick_3d_dropdown(s, name, STR("Maya"), STR("CAD"));
 
+        /* Camera View dropdown: View: Iso -> Front -> Side -> Top -> Iso */
+        viols += vui_w19_pick_3d_dropdown(s, name, STR("View: Iso"), STR("Front"));
+        viols += vui_w19_pick_3d_dropdown(s, name, STR("View: Front"), STR("Side"));
+        viols += vui_w19_pick_3d_dropdown(s, name, STR("View: Side"), STR("Top"));
+        viols += vui_w19_pick_3d_dropdown(s, name, STR("View: Top"), STR("Iso"));
+
         /* Spin, Grid, and Reset */
         viols += vui_click_widget(s, name, STR("Spin"));
         viols += vui_step_frame(s, name);

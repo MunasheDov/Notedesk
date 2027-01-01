@@ -30,6 +30,40 @@ void  note_app_toggle_theme(NoteApp *app);
 void  note_app_apply_margin_live(NoteApp *app, NoteMarginMode mode);
 void  note_app_set_margin(NoteApp *app, NoteMarginMode mode);
 Str   note_margin_mode_label(NoteMarginMode mode);
+
+enum {
+    NOTE_MARGIN_PPI_MIN = 48,
+    NOTE_MARGIN_PPI_MAX = 600,
+};
+
+static inline i32 note_app_wide_margin_px(const NoteApp *app, i32 avail_w, i32 gutter_w, i32 pad_x) {
+    static const f32 kDefPpi = 96.0f;
+    static const f32 kHalf = 0.5f;
+    static const f32 kInAuto = 10.0f;
+    static const f32 kInCompact = 7.5f;
+    static const f32 kInBalanced = 9.5f;
+    static const f32 kInWide = 12.0f;
+    static const f32 kAutoSlackIn = 1.25f;
+
+    if (!app || app->wide_margin == NOTE_MARGIN_OFF) return 0;
+    f32 target_in = kInAuto;
+    if (app->wide_margin == NOTE_MARGIN_COMPACT) target_in = kInCompact;
+    else if (app->wide_margin == NOTE_MARGIN_BALANCED) target_in = kInBalanced;
+    else if (app->wide_margin == NOTE_MARGIN_WIDE) target_in = kInWide;
+
+    OS_ScreenFontInfo si = os_font_screen_info();
+    f32 dpi = (app->dpi_scale > 0.0f) ? app->dpi_scale : 1.0f;
+    f32 ppi = (si.ppi >= NOTE_MARGIN_PPI_MIN && si.ppi <= NOTE_MARGIN_PPI_MAX) ? (f32)si.ppi : (kDefPpi * dpi);
+    i32 target_w = (i32)(target_in * ppi + kHalf) + gutter_w + pad_x * 2;
+
+    if (app->wide_margin == NOTE_MARGIN_AUTO) {
+        i32 slack = (i32)(kAutoSlackIn * ppi + kHalf);
+        if (avail_w <= target_w + slack) return 0;
+        return (avail_w - target_w) / 2;
+    }
+    if (avail_w <= target_w) return 0;
+    return (avail_w - target_w) / 2;
+}
 void  note_app_toggle_distraction_free(NoteApp *app);
 void  note_app_apply_editor_font_live(NoteApp *app, const char *family);
 void  note_app_set_editor_font(NoteApp *app, const char *family);
