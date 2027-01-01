@@ -678,6 +678,15 @@ static inline b32 base_regex_find(const BaseRegex *re, Str text, isize from_off,
     return 1;
 }
 
+static inline isize re_expand_cap(Str text, const BaseRegexSpan *caps, i32 cap_count,
+                                  i32 idx, b32 has_out, StrBuf *sb) {
+    if (!caps || idx < 0 || idx >= cap_count) return 0;
+    if (caps[idx].start < 0 || caps[idx].end < caps[idx].start || caps[idx].end > text.len) return 0;
+    Str cap_s = str_slice(text, caps[idx].start, caps[idx].end);
+    if (has_out) sb_str(sb, cap_s);
+    return cap_s.len;
+}
+
 static inline isize base_regex_expand_replace(Str repl, Str text, const BaseRegexSpan *caps,
                                               i32 cap_count, char *out, isize out_cap) {
     b32 has_out = (out != 0 && out_cap > 0);
@@ -693,20 +702,20 @@ static inline isize base_regex_expand_replace(Str repl, Str text, const BaseRege
                 i++;
                 continue;
             }
-            if (nx >= '0' && nx <= '9') {
-                i32 idx = (i32)(nx - '0');
-                if (caps && idx < cap_count && caps[idx].start >= 0 &&
-                    caps[idx].end >= caps[idx].start && caps[idx].end <= text.len) {
-                    Str cap_s = str_slice(text, caps[idx].start, caps[idx].end);
-                    if (has_out) sb_str(&sb, cap_s);
-                    total += cap_s.len;
-                }
+            if (nx == '&' || (nx >= '0' && nx <= '9')) {
+                i32 idx = (nx == '&') ? 0 : (i32)(nx - '0');
+                total += re_expand_cap(text, caps, cap_count, idx, has_out, &sb);
                 i++;
                 continue;
             }
         }
         if (ch == '\\' && i + 1 < repl.len) {
             u8 nx = repl.data[i + 1];
+            if (nx >= '1' && nx <= '9') {
+                total += re_expand_cap(text, caps, cap_count, (i32)(nx - '0'), has_out, &sb);
+                i++;
+                continue;
+            }
             if (nx == 'n' || nx == 't' || nx == 'r' || nx == '\\') {
                 char rep = (nx == 'n') ? '\n' : ((nx == 't') ? '\t' : ((nx == 'r') ? '\r' : '\\'));
                 if (has_out) sb_char(&sb, rep);

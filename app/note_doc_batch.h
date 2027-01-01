@@ -786,12 +786,66 @@ b32 doc_sort_lines(NoteDoc *d, b32 descending, f64 now_sec) {
     return doc_batch_commit(d, &b, 1, b.r_start, b.r_start, 0, now_sec);
 }
 
-/* ---- Single-Pass Streaming Replace All ---- */
+/* ---- Preserve Case & Scoped Single-Pass Find/Replace ---- */
 
-i32 doc_replace_all_ex(NoteDoc *d, Str query, Str replacement, b32 case_sensitive,
-                       b32 whole_word, f64 now_sec) {
-    if (!d || !query.data || query.len <= 0 || (i64)query.len > d->total_bytes) return 0;
-    if (replacement.len < 0 || (replacement.len > 0 && !replacement.data)) return 0;
+static void doc_preserve_case_buf(Str matched, const u8 *src, i64 len, u8 *dst) {
+    if (len <= 0) return;
+    i32 alpha_n = 0, word_n = 0;
+    b32 all_up = 1, all_lo = 1, title_ok = 1, in_word = 0;
+    for (isize i = 0; i < matched.len; ++i) {
+        u8 c = matched.data[i];
+        if (ascii_is_alpha(c)) {
+            b32 is_up = (c >= 'A' && c <= 'Z') ? 1 : 0;
+            alpha_n++;
+            if (is_up) all_lo = 0;
+            else all_up = 0;
+            if (!in_word) {
+                word_n++;
+                if (!is_up) title_ok = 0;
+                in_word = 1;
+            } else if (is_up) title_ok = 0;
+        } else if (!ascii_is_digit(c)) in_word = 0;
+    }
+    if (alpha_n > 0 && all_lo) {
+        for (i64 i = 0; i < len; ++i) dst[i] = ascii_lower(src[i]);
+    } else if (alpha_n > 1 && all_up) {
+        for (i64 i = 0; i < len; ++i) dst[i] = ascii_upper(src[i]);
+    } else if (alpha_n > 0 && title_ok) {
+        b32 cap_next = 1, multi_w = (word_n > 1) ? 1 : 0;
+        for (i64 i = 0; i < len; ++i) {
+            u8 c = src[i];
+            if (ascii_is_alpha(c)) {
+                dst[i] = cap_next ? ascii_upper(c) : ascii_lower(c);
+                cap_next = 0;
+            } else {
+                dst[i] = c;
+                if (multi_w && !ascii_is_digit(c)) cap_next = 1;
+            }
+        }
+    } else {
+        mem_copy(dst, src, (usize)len);
+    }
+}
+
+static b32 doc_gb_append_repl_case(DocGrowBuf *gb, Str matched, const u8 *repl, i64 rlen,
+                                   b32 preserve_case) {
+    if (rlen <= 0) return !gb->failed;
+    if (!preserve_case || matched.len <= 0) return doc_gb_append(gb, repl, rlen);
+    if (!doc_gb_reserve(gb, rlen)) return 0;
+    doc_preserve_case_buf(matched, repl, rlen, gb->data + gb->len);
+    gb->len += rlen;
+    return 1;
+}
+
+b32 doc_find_next_range_ex(const NoteDoc *d, Str query, i64 from_off, b32 case_sensitive,
+                           b32 whole_word, b32 backward, i64 range_lo, i64 range_hi,
+                           i64 *out_lo, i64 *out_hi) {
+    if (!d || !query.data || query.len <= 0) return 0;
+    i64 r_lo = i64_clamp(0, range_lo, d->total_bytes);
+    i64 r_hi = (range_hi < 0) ? d->total_bytes : i64_clamp(r_lo, range_hi, d->total_bytes);
+    i64 qlen = (i64)query.len;
+    if (qlen > r_hi - r_lo) return 0;
+    from_off = i64_clamp(r_lo, from_off, r_hi);
 
     ArenaTemp scratch = scratch_begin(0, 0);
     i64 chunk_cap = 0;
@@ -801,19 +855,62 @@ i32 doc_replace_all_ex(NoteDoc *d, Str query, Str replacement, b32 case_sensitiv
         scratch_end(scratch);
         return 0;
     }
+    i64 found_pos = 0;
+    b32 found = 0;
+    if (!backward) {
+        found = doc_find_range_ex(d, query, from_off, r_hi, case_sensitive, whole_word, 0,
+                                  chunk, chunk_cap, &found_pos);
+        if (!found && from_off > r_lo) {
+            i64 wrap_end = i64_min(r_hi, from_off + qlen - 1);
+            found = doc_find_range_ex(d, query, r_lo, wrap_end, case_sensitive, whole_word, 0,
+                                      chunk, chunk_cap, &found_pos);
+        }
+    } else {
+        i64 max_hi = r_hi - qlen + 1;
+        found = doc_find_range_ex(d, query, r_lo, i64_min(from_off, max_hi), case_sensitive,
+                                  whole_word, 1, chunk, chunk_cap, &found_pos);
+        if (!found && from_off < max_hi) {
+            found = doc_find_range_ex(d, query, from_off, max_hi, case_sensitive,
+                                      whole_word, 1, chunk, chunk_cap, &found_pos);
+        }
+    }
+    if (heap_chunk) os_mem_free(chunk);
+    scratch_end(scratch);
+    if (!found) return 0;
+    if (out_lo) *out_lo = found_pos;
+    if (out_hi) *out_hi = found_pos + qlen;
+    return 1;
+}
 
+i32 doc_replace_all_range_ex(NoteDoc *d, Str query, Str replacement, b32 case_sensitive,
+                             b32 whole_word, b32 preserve_case, i64 range_lo, i64 range_hi,
+                             f64 now_sec) {
+    if (!d || !query.data || query.len <= 0) return 0;
+    if (replacement.len < 0 || (replacement.len > 0 && !replacement.data)) return 0;
+    i64 r_lo = i64_clamp(0, range_lo, d->total_bytes);
+    i64 r_hi = (range_hi < 0) ? d->total_bytes : i64_clamp(r_lo, range_hi, d->total_bytes);
     i64 qlen = (i64)query.len;
+    if (qlen > r_hi - r_lo) return 0;
+
+    ArenaTemp scratch = scratch_begin(0, 0);
+    i64 chunk_cap = 0;
+    b32 heap_chunk = 0;
+    u8 *chunk = doc_find_chunk_alloc(scratch.arena, query.len, &chunk_cap, &heap_chunk);
+    if (!chunk) {
+        scratch_end(scratch);
+        return 0;
+    }
     i64 rlen = (i64)replacement.len;
     i64 overlap = qlen - 1;
     u8 first = case_sensitive ? query.data[0] : ascii_lower(query.data[0]);
-    i64 pos = 0;
-    i64 emitted = 0;
+    i64 pos = r_lo;
+    i64 emitted = r_lo;
     i64 last_after = 0;
     i32 count = 0;
     DocGrowBuf out = { 0, 0, 0, (i64)DOC_BATCH_MAX_BYTES, 0 };
 
-    while (pos + qlen <= d->total_bytes && !out.failed) {
-        i64 to_read = i64_min(chunk_cap, d->total_bytes - pos);
+    while (pos + qlen <= r_hi && !out.failed) {
+        i64 to_read = i64_min(chunk_cap, r_hi - pos);
         i64 got = doc_read_bytes(d, pos, chunk, to_read);
         if (got < qlen) break;
         i64 lim = got - qlen;
@@ -822,11 +919,12 @@ i32 doc_replace_all_ex(NoteDoc *d, Str query, Str replacement, b32 case_sensitiv
             if (doc_find_match_ww(d, chunk, pos, i, query, first, case_sensitive, whole_word)) {
                 i64 moff = pos + i;
                 if (count == 0) {
-                    (void)doc_gb_reserve(&out, i64_min(d->total_bytes, (i64)DOC_BATCH_MAX_BYTES));
+                    (void)doc_gb_reserve(&out, i64_min(r_hi - r_lo, (i64)DOC_BATCH_MAX_BYTES));
                     if (out.failed) break;
                 }
                 if (!doc_gb_append_doc(&out, d, emitted, moff - emitted)) break;
-                if (!doc_gb_append(&out, replacement.data, rlen)) break;
+                if (!doc_gb_append_repl_case(&out, str_make(chunk + i, query.len),
+                                             replacement.data, rlen, preserve_case)) break;
                 last_after = out.len;
                 emitted = moff + qlen;
                 if (count < I32_MAX) count++;
@@ -835,23 +933,25 @@ i32 doc_replace_all_ex(NoteDoc *d, Str query, Str replacement, b32 case_sensitiv
                 i++;
             }
         }
-        if (pos + got >= d->total_bytes) break;
+        if (pos + got >= r_hi) break;
         pos = i64_max(pos + i, pos + got - overlap);
     }
-
     if (heap_chunk) os_mem_free(chunk);
     scratch_end(scratch);
-
-    if (count <= 0 || out.failed ||
-        !doc_gb_append_doc(&out, d, emitted, d->total_bytes - emitted)) {
+    if (count <= 0 || out.failed || !doc_gb_append_doc(&out, d, emitted, r_hi - emitted)) {
         os_mem_free(out.data);
         return 0;
     }
-
-    b32 ok = doc_apply_edit(d, UNDO_OP_OTHER, 0, d->total_bytes, out.data, out.len,
-                            last_after, last_after, 0, now_sec, 0.0);
+    b32 ok = doc_apply_edit(d, UNDO_OP_OTHER, r_lo, r_hi - r_lo, out.data, out.len,
+                            r_lo + last_after, r_lo + last_after, 0, now_sec, 0.0);
     os_mem_free(out.data);
     return ok ? count : 0;
+}
+
+i32 doc_replace_all_ex(NoteDoc *d, Str query, Str replacement, b32 case_sensitive,
+                       b32 whole_word, f64 now_sec) {
+    return doc_replace_all_range_ex(d, query, replacement, case_sensitive, whole_word, 0,
+                                    0, IDX_NONE, now_sec);
 }
 
 i32 doc_replace_all(NoteDoc *d, Str query, Str replacement, b32 case_sensitive, f64 now_sec) {

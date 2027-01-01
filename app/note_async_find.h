@@ -55,14 +55,15 @@ typedef struct {
 } NafJob;
 
 typedef struct {
-    u64 gen;
-    u64 tab_uid;
-    u64 edit_gen;
-    u64 query_hash;
-    i32 match_count;
-    b32 capped;
-    b32 bad_regex;
-    i64 first_match_off;
+    u64  gen;
+    u64  tab_uid;
+    u64  edit_gen;
+    u64  query_hash;
+    i32  match_count;
+    b32  capped;
+    b32  bad_regex;
+    i64  first_match_off;
+    char regex_err[ERR_CAP];
 } NafResult;
 
 typedef struct {
@@ -114,6 +115,13 @@ static b32 naf_whole_word_ok(const u8 *data, i64 len, i64 lo, i64 hi, Str query)
     if (naf_is_word_byte(query.data[query.len - 1]) && hi < len && naf_is_word_byte(data[hi])) {
         return 0;
     }
+    return 1;
+}
+
+static b32 naf_regex_word_ok(const u8 *data, i64 len, i64 lo, i64 hi) {
+    if (hi <= lo) return 1;
+    if (naf_is_word_byte(data[lo]) && lo > 0 && naf_is_word_byte(data[lo - 1])) return 0;
+    if (naf_is_word_byte(data[hi - 1]) && hi < len && naf_is_word_byte(data[hi])) return 0;
     return 1;
 }
 
@@ -196,7 +204,7 @@ static b32 naf_scan_literal(NoteAsyncFind *af, const NafJob *job, NafResult *out
 static b32 naf_scan_regex(NoteAsyncFind *af, const NafJob *job, NafResult *out) {
     Str pat = str_make(job->query, job->query_len);
     BaseRegex re;
-    if (!base_regex_compile(&re, pat, !job->case_sens, 0, 0)) {
+    if (!base_regex_compile(&re, pat, !job->case_sens, out->regex_err, (isize)sizeof(out->regex_err))) {
         out->match_count = 0;
         out->capped = 0;
         out->bad_regex = 1;
@@ -233,10 +241,17 @@ static b32 naf_scan_regex(NoteAsyncFind *af, const NafJob *job, NafResult *out) 
         for (isize lp = 0; lp <= line.len && count < cap;) {
             if (!base_regex_find(&re, line, lp, 1, at_end, caps, 0)) break;
             i64 m_off = lstart + (i64)caps[0].start;
-            count++;
-            if (first_any < 0) first_any = m_off;
-            if (first_ge < 0 && m_off >= job->cursor) first_ge = m_off;
-            lp = (caps[0].end > caps[0].start) ? caps[0].end : (caps[0].start + 1);
+            i64 m_end = lstart + (i64)caps[0].end;
+            if (!job->whole_word || naf_regex_word_ok(data, len, m_off, m_end)) {
+                count++;
+                if (first_any < 0) first_any = m_off;
+                if (first_ge < 0 && m_off >= job->cursor) first_ge = m_off;
+                lp = (caps[0].end > caps[0].start) ? caps[0].end : (caps[0].start + 1);
+            } else {
+                if (caps[0].start >= line.len) break;
+                lp = caps[0].start + 1;
+                while (lp < line.len && (line.data[lp] & UTF8_CONT_MASK) == UTF8_CONT_TAG) lp++;
+            }
         }
 
         if (lend >= len) break;
@@ -248,6 +263,7 @@ static b32 naf_scan_regex(NoteAsyncFind *af, const NafJob *job, NafResult *out) 
     out->match_count = count;
     out->capped = (count >= cap || (job->truncated && count > 0)) ? 1 : 0;
     out->bad_regex = 0;
+    out->regex_err[0] = 0;
     out->first_match_off = (first_ge >= 0) ? first_ge : first_any;
     return 1;
 }
@@ -411,6 +427,11 @@ static void naf_apply_result(NoteApp *app, NoteAsyncFind *af, const NafResult *r
     app->find_query_hash = res->query_hash;
     app->find_count_capped = res->capped;
     app->find_regex_err = res->bad_regex;
+    NoteAppV3State *v3 = note_app_v3_ensure(app);
+    if (v3) {
+        if (res->bad_regex) cstr_copy_cstr(v3->find_regex_err_msg, ERR_CAP, res->regex_err);
+        else v3->find_regex_err_msg[0] = 0;
+    }
     if (af) af->last_first_match_off = res->first_match_off;
 }
 
@@ -433,6 +454,8 @@ void note_async_find_request(NoteApp *app, NoteTab *tab, Str query,
         app->find_match_count = 0;
         app->find_count_capped = 0;
         app->find_regex_err = 0;
+        NoteAppV3State *v3 = note_app_v3_ensure(app);
+        if (v3) v3->find_regex_err_msg[0] = 0;
         return;
     }
 

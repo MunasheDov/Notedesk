@@ -780,6 +780,10 @@ static void draw_editor_viewport(NoteUi *ui, NoteTab *tab, Rect er) {
     }
 
     Str find_q = app->find_open ? textbox_str(&app->find_box) : STR_EMPTY;
+    BaseRegex find_re;
+    mem_zero(&find_re, sizeof(find_re));
+    b32 find_re_ok = (find_q.len > 0 && app->find_regex)
+        ? base_regex_compile(&find_re, find_q, !app->find_case_sensitive, 0, 0) : 0;
     app->has_bracket_match = note_tab_matching_bracket(tab, &app->bracket_a_off, &app->bracket_b_off);
 
     i32 caret_w = ui_sc(dpi, (f32)NE_CARET_W_MIN, NE_CARET_W_MIN);
@@ -872,12 +876,15 @@ static void draw_editor_viewport(NoteUi *ui, NoteTab *tab, Rect er) {
 
             /* Find match highlights */
             if (find_q.len > 0) {
-                if (editor_highlight_find_on_row_ex(c, th, lstr, vr->seg_start, vr->seg_end,
-                                                    vr->line_doc_start, find_q, app->find_case_sensitive,
-                                                    app->find_whole_word, sel_lo, sel_hi, has_sel,
-                                                    base_x, vr->y, lh, fpx, eff_tab_w)) {
-                    row_hl = 1;
-                }
+                b32 hl_hit = app->find_regex
+                    ? (find_re_ok && editor_highlight_find_regex_on_row(
+                          c, th, lstr, vr->seg_start, vr->seg_end, vr->line_doc_start, &find_re,
+                          app->find_whole_word, sel_lo, sel_hi, has_sel, base_x, vr->y, lh, fpx, eff_tab_w))
+                    : editor_highlight_find_on_row_ex(
+                          c, th, lstr, vr->seg_start, vr->seg_end, vr->line_doc_start, find_q,
+                          app->find_case_sensitive, app->find_whole_word, sel_lo, sel_hi, has_sel,
+                          base_x, vr->y, lh, fpx, eff_tab_w);
+                if (hl_hit) row_hl = 1;
             }
 
             /* Primary & multi-cursor selection highlights */
@@ -926,6 +933,7 @@ static void draw_editor_viewport(NoteUi *ui, NoteTab *tab, Rect er) {
         editor_draw_drop_caret(c, th, tab, vr, lstr, base_x, fpx, eff_tab_w, caret_w);
         canvas_pop_clip(c);
     }
+    if (find_re_ok) base_regex_free(&find_re);
     PROF_END();
 
     if (overlay_h_is_valid(ovl_tip.rclick_ov)) {

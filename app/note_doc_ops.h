@@ -521,29 +521,6 @@ b32 doc_transform_case(NoteDoc *d, NoteCaseMode mode, f64 now_sec) {
     return ok;
 }
 
-b32 doc_replace_current_ex(NoteDoc *d, Str query, Str replacement, b32 case_sensitive,
-                           b32 whole_word, f64 now_sec) {
-    if (!d || !query.data || query.len <= 0) return 0;
-    i64 lo = 0, hi = 0;
-    b32 matched = 0;
-    if (doc_sel_range(d, &lo, &hi) && (hi - lo) == (i64)query.len) {
-        ArenaTemp scratch = scratch_begin(0, 0);
-        u8 *sel = arena_push_raw(scratch.arena, u8, query.len);
-        doc_read_bytes(d, lo, sel, (i64)query.len);
-        matched = doc_buf_match_at(sel, query.data, query.len, case_sensitive) &&
-                  (!whole_word || doc_find_whole_word_ok(d, lo, hi, query));
-        scratch_end(scratch);
-    }
-    if (!matched && !doc_find_next_ex(d, query, d->cursor, case_sensitive, whole_word, 0, &lo, &hi)) return 0;
-    i64 after = lo + (i64)replacement.len;
-    return doc_apply_edit(d, UNDO_OP_OTHER, lo, hi - lo, replacement.data, (i64)replacement.len,
-                          after, after, 0, now_sec, 0.0);
-}
-
-b32 doc_replace_current(NoteDoc *d, Str query, Str replacement, b32 case_sensitive, f64 now_sec) {
-    return doc_replace_current_ex(d, query, replacement, case_sensitive, 0, now_sec);
-}
-
 b32 doc_move_range(NoteDoc *d, i64 src_lo, i64 src_hi, i64 dst_off, b32 copy_only, f64 now_sec) {
     if (!d) return 0;
     src_lo = i64_clamp(0, src_lo, d->total_bytes);
@@ -667,56 +644,151 @@ b32 doc_toggle_markdown_checkbox(NoteDoc *d, i64 line_idx, f64 now_sec) {
 #include "app/note_doc_batch.h"
 #include "base/base_regex.h"
 
+static void doc_clamp_scope(const NoteDoc *d, i64 range_lo, i64 range_hi, i64 *out_lo, i64 *out_hi) {
+    *out_lo = i64_clamp(0, range_lo, d->total_bytes);
+    *out_hi = (range_hi < 0) ? d->total_bytes : i64_clamp(*out_lo, range_hi, d->total_bytes);
+}
+
+b32 doc_replace_current_range_ex(NoteDoc *d, Str query, Str replacement, b32 case_sensitive,
+                                 b32 whole_word, b32 preserve_case, i64 range_lo, i64 range_hi,
+                                 f64 now_sec) {
+    if (!d || !query.data || query.len <= 0) return 0;
+    i64 r_lo = 0, r_hi = 0, lo = 0, hi = 0;
+    doc_clamp_scope(d, range_lo, range_hi, &r_lo, &r_hi);
+    b32 matched = 0;
+    ArenaTemp scratch = scratch_begin(0, 0);
+    u8 *sel = arena_push_raw(scratch.arena, u8, query.len);
+    if (sel && doc_sel_range(d, &lo, &hi) && lo >= r_lo && hi <= r_hi && (hi - lo) == (i64)query.len) {
+        doc_read_bytes(d, lo, sel, (i64)query.len);
+        matched = doc_buf_match_at(sel, query.data, query.len, case_sensitive) &&
+                  (!whole_word || doc_find_whole_word_ok(d, lo, hi, query));
+    }
+    if (!matched) {
+        if (!doc_find_next_range_ex(d, query, d->cursor, case_sensitive, whole_word, 0, r_lo, r_hi, &lo, &hi)) {
+            scratch_end(scratch);
+            return 0;
+        }
+        if (sel && preserve_case) doc_read_bytes(d, lo, sel, (i64)query.len);
+    }
+    const u8 *ins_ptr = replacement.data;
+    u8 *heap_rep = 0;
+    if (preserve_case && sel && replacement.len > 0) {
+        u8 *rb = (replacement.len <= DOC_SCRATCH_EDIT_LIMIT)
+                     ? arena_push_raw(scratch.arena, u8, replacement.len)
+                     : (heap_rep = (u8 *)os_mem_alloc((usize)replacement.len));
+        if (rb) {
+            doc_preserve_case_buf(str_make(sel, query.len), replacement.data, (i64)replacement.len, rb);
+            ins_ptr = rb;
+        }
+    }
+    i64 after = lo + (i64)replacement.len;
+    b32 ok = doc_apply_edit(d, UNDO_OP_OTHER, lo, hi - lo, ins_ptr, (i64)replacement.len,
+                            after, after, 0, now_sec, 0.0);
+    if (heap_rep) os_mem_free(heap_rep);
+    scratch_end(scratch);
+    return ok;
+}
+
+b32 doc_replace_current_ex(NoteDoc *d, Str query, Str replacement, b32 case_sensitive, b32 whole_word, f64 now_sec) {
+    return doc_replace_current_range_ex(d, query, replacement, case_sensitive, whole_word, 0, 0, IDX_NONE, now_sec);
+}
+b32 doc_replace_current(NoteDoc *d, Str query, Str replacement, b32 case_sensitive, f64 now_sec) {
+    return doc_replace_current_ex(d, query, replacement, case_sensitive, 0, now_sec);
+}
+
 /* ---- Streaming Line-by-Line Regex Find & Replace (PikeVM NFA) ---- */
 
 static b32 doc_regex_compile(const NoteDoc *d, BaseRegex *re, Str pattern,
-                             b32 case_sensitive, b32 *out_bad) {
+                             b32 case_sensitive, b32 *out_bad, char *err_out, isize err_cap) {
     if (out_bad) *out_bad = 0;
+    if (err_out && err_cap > 0) err_out[0] = 0;
     if (!d || !pattern.data || pattern.len <= 0) return 0;
-    if (!base_regex_compile(re, pattern, !case_sensitive, 0, 0)) {
+    if (!base_regex_compile(re, pattern, !case_sensitive, err_out, err_cap)) {
         if (out_bad) *out_bad = 1;
         return 0;
     }
     return 1;
 }
 
-static b32 doc_regex_line_last(const BaseRegex *re, Str line, isize pos, isize limit,
-                               b32 at_end, BaseRegexSpan *out_span) {
+static b32 doc_regex_word_ok(const NoteDoc *d, Str line, i64 lstart, i64 lfull, isize m0, isize m1) {
+    if (m1 <= m0) return 1;
+    if (doc_find_is_word_byte(line.data[m0]) && m0 > 0 && doc_find_is_word_byte(line.data[m0 - 1])) return 0;
+    if (doc_find_is_word_byte(line.data[m1 - 1])) {
+        if (m1 < line.len && doc_find_is_word_byte(line.data[m1])) return 0;
+        if (m1 == line.len && (i64)m1 < lfull && doc_find_is_word_byte(doc_byte_at(d, lstart + m1))) return 0;
+    }
+    return 1;
+}
+
+static isize doc_regex_step_fail(Str line, isize m0) {
+    if (m0 >= line.len) return line.len + 1;
+    isize p = m0 + 1;
+    while (p < line.len && (line.data[p] & UTF8_CONT_MASK) == UTF8_CONT_TAG) p++;
+    return p;
+}
+
+static b32 doc_regex_find_line_fwd(const NoteDoc *d, const BaseRegex *re, Str line,
+                                   i64 lstart, i64 lfull, isize pos, isize end_lim,
+                                   b32 whole_word, BaseRegexSpan *caps, i32 *out_cnt) {
+    while (pos <= line.len && pos <= end_lim) {
+        if (!base_regex_find(re, line, pos, 1, (i64)line.len == lfull, caps, out_cnt)) return 0;
+        if (caps[0].start > end_lim) return 0;
+        if (caps[0].end <= end_lim &&
+            (!whole_word || doc_regex_word_ok(d, line, lstart, lfull, caps[0].start, caps[0].end))) return 1;
+        pos = doc_regex_step_fail(line, caps[0].start);
+    }
+    return 0;
+}
+
+static b32 doc_regex_line_last(const NoteDoc *d, const BaseRegex *re, Str line,
+                               i64 lstart, i64 lfull, isize pos, isize start_lim,
+                               isize end_lim, b32 whole_word, BaseRegexSpan *out_span) {
     b32 found = 0;
     BaseRegexSpan caps[BASE_REGEX_MAX_CAPS];
-    while (pos <= line.len && pos < limit) {
-        if (!base_regex_find(re, line, pos, 1, at_end, caps, 0) || caps[0].start >= limit) break;
+    while (pos <= line.len && pos < start_lim && pos <= end_lim) {
+        if (!doc_regex_find_line_fwd(d, re, line, lstart, lfull, pos, end_lim, whole_word, caps, 0)) break;
+        if (caps[0].start >= start_lim) break;
         *out_span = caps[0];
         found = 1;
-        pos = (caps[0].end > caps[0].start) ? caps[0].end : (caps[0].start + 1);
+        pos = (caps[0].end > caps[0].start) ? caps[0].end : doc_regex_step_fail(line, caps[0].start);
     }
     return found;
 }
 
 static b32 doc_regex_find_re(const NoteDoc *d, const BaseRegex *re, i64 from_off,
-                             b32 backward, u8 *lbuf, i64 *out_lo, i64 *out_hi) {
-    from_off = i64_clamp(0, from_off, d->total_bytes);
-    i64 total = doc_total_lines(d), start_ln = doc_line_from_offset(d, from_off);
+                             b32 whole_word, b32 backward, i64 range_lo, i64 range_hi,
+                             u8 *lbuf, i64 *out_lo, i64 *out_hi) {
+    i64 r_lo = 0, r_hi = 0;
+    doc_clamp_scope(d, range_lo, range_hi, &r_lo, &r_hi);
+    if (r_hi <= r_lo && r_hi < d->total_bytes) return 0;
+    from_off = i64_clamp(r_lo, from_off, r_hi);
+    i64 first_ln = doc_line_from_offset(d, r_lo), last_ln = doc_line_from_offset(d, r_hi);
+    i64 start_ln = doc_line_from_offset(d, from_off);
     BaseRegexSpan caps[BASE_REGEX_MAX_CAPS];
     for (i32 pass = 0; pass < 2; ++pass) {
-        if (!backward && pass == 1 && from_off <= 0) break;
-        i64 ln = !backward ? (pass == 0 ? start_ln : 0) : (pass == 0 ? start_ln : total - 1);
-        i64 end_ln = !backward ? (pass == 0 ? total : start_ln + 1) : (pass == 0 ? -1 : start_ln - 1);
+        if (!backward && pass == 1 && from_off <= r_lo) break;
+        i64 ln = !backward ? (pass == 0 ? start_ln : first_ln) : (pass == 0 ? start_ln : last_ln);
+        i64 end_ln = !backward ? (pass == 0 ? last_ln + 1 : start_ln + 1)
+                               : (pass == 0 ? first_ln - 1 : start_ln - 1);
         for (; ln != end_ln; ln += (backward ? -1 : 1)) {
             i64 lstart = 0, lfull = 0;
             i64 lread = doc_read_line(d, ln, lbuf, NOTE_LINE_READ_CAP, &lstart, &lfull);
+            if (ln == last_ln && r_hi == lstart && r_hi > r_lo) continue;
+            isize r_s = (isize)i64_clamp(0, r_lo - lstart, lread + 1);
+            isize r_e = (isize)i64_clamp(0, r_hi - lstart, lread);
+            if (r_s > r_e) continue;
             Str line = str_make(lbuf, (isize)lread);
             b32 hit = 0;
             if (!backward) {
-                if (pass == 0 && ln == start_ln && from_off > lstart + lread) continue;
-                isize s_off = (pass == 0 && ln == start_ln) ? (isize)i64_max(0, from_off - lstart) : 0;
-                hit = base_regex_find(re, line, s_off, 1, lread == lfull, caps, 0) &&
+                if (pass == 0 && ln == start_ln && from_off > lstart + r_e) continue;
+                isize s_off = (pass == 0 && ln == start_ln) ? (isize)i64_clamp(r_s, from_off - lstart, r_e + 1) : r_s;
+                hit = doc_regex_find_line_fwd(d, re, line, lstart, lfull, s_off, r_e, whole_word, caps, 0) &&
                       !(pass == 1 && ln == start_ln && lstart + caps[0].start >= from_off);
             } else {
-                if (pass == 1 && ln == start_ln && from_off > lstart + lread) continue;
-                isize s_off = (pass == 1 && ln == start_ln) ? (isize)i64_max(0, from_off - lstart) : 0;
-                isize lim = (pass == 0 && ln == start_ln) ? (isize)i64_clamp(0, from_off - lstart, lread + 1) : (line.len + 1);
-                hit = doc_regex_line_last(re, line, s_off, lim, lread == lfull, &caps[0]);
+                if (pass == 1 && ln == start_ln && from_off > lstart + r_e) continue;
+                isize s_off = (pass == 1 && ln == start_ln) ? (isize)i64_clamp(r_s, from_off - lstart, r_e + 1) : r_s;
+                isize s_lim = (pass == 0 && ln == start_ln) ? (isize)i64_clamp(0, from_off - lstart, r_e + 1) : (r_e + 1);
+                hit = doc_regex_line_last(d, re, line, lstart, lfull, s_off, s_lim, r_e, whole_word, &caps[0]);
             }
             if (hit) {
                 *out_lo = lstart + caps[0].start;
@@ -729,35 +801,46 @@ static b32 doc_regex_find_re(const NoteDoc *d, const BaseRegex *re, i64 from_off
 }
 
 static b32 doc_regex_match_line(const NoteDoc *d, const BaseRegex *re, i64 lo, i64 hi,
-                                b32 exact, u8 *lbuf, i64 *out_lread,
+                                b32 whole_word, b32 exact, u8 *lbuf, i64 *out_lread,
                                 BaseRegexSpan *caps, i32 *out_cnt) {
     i64 lstart = 0, lfull = 0;
     i64 lread = doc_read_line(d, doc_line_from_offset(d, lo), lbuf, NOTE_LINE_READ_CAP, &lstart, &lfull);
     *out_lread = lread;
-    return (lo >= lstart && hi <= lstart + lread &&
-            base_regex_find(re, str_make(lbuf, (isize)lread), (isize)(lo - lstart),
-                            1, lread == lfull, caps, out_cnt) &&
-            (!exact || (caps[0].start == (isize)(lo - lstart) && caps[0].end == (isize)(hi - lstart))));
+    Str line = str_make(lbuf, (isize)lread);
+    if (lo < lstart || hi > lstart + lread) return 0;
+    if (!base_regex_find(re, line, (isize)(lo - lstart), 1, lread == lfull, caps, out_cnt)) return 0;
+    if (exact && (caps[0].start != (isize)(lo - lstart) || caps[0].end != (isize)(hi - lstart))) return 0;
+    return (!whole_word || doc_regex_word_ok(d, line, lstart, lfull, caps[0].start, caps[0].end)) ? 1 : 0;
 }
 
 static b32 doc_regex_expand_gb(DocGrowBuf *gb, Str repl, Str text,
-                               const BaseRegexSpan *caps, i32 cnt) {
+                               const BaseRegexSpan *caps, i32 cnt, b32 preserve_case) {
     isize need = base_regex_expand_replace(repl, text, caps, cnt, 0, 0);
     if (need <= 0) return 1;
     if (!doc_gb_reserve(gb, (i64)need + 1)) return 0;
-    gb->len += (i64)base_regex_expand_replace(repl, text, caps, cnt,
-                                              (char *)(gb->data + gb->len), need + 1);
+    i64 base_len = gb->len;
+    isize got = base_regex_expand_replace(repl, text, caps, cnt,
+                                          (char *)(gb->data + base_len), need + 1);
+    if (preserve_case && got > 0 && caps && cnt > 0 && caps[0].start >= 0 &&
+        caps[0].end > caps[0].start && caps[0].end <= text.len) {
+        doc_preserve_case_buf(str_slice(text, caps[0].start, caps[0].end),
+                              gb->data + base_len, (i64)got, gb->data + base_len);
+    }
+    gb->len = base_len + (i64)got;
     return 1;
 }
 
-b32 doc_find_next_regex(const NoteDoc *d, Str pattern, i64 from_off, b32 case_sensitive,
-                        b32 backward, i64 *out_lo, i64 *out_hi, b32 *out_bad_regex) {
+b32 doc_find_next_regex_ex(const NoteDoc *d, Str pattern, i64 from_off, b32 case_sensitive,
+                           b32 whole_word, b32 backward, i64 range_lo, i64 range_hi,
+                           i64 *out_lo, i64 *out_hi, b32 *out_bad_regex,
+                           char *err_out, isize err_cap) {
     BaseRegex re;
-    if (!doc_regex_compile(d, &re, pattern, case_sensitive, out_bad_regex)) return 0;
+    if (!doc_regex_compile(d, &re, pattern, case_sensitive, out_bad_regex, err_out, err_cap)) return 0;
     ArenaTemp scr = scratch_begin(0, 0);
     u8 *lbuf = arena_push_raw(scr.arena, u8, NOTE_LINE_READ_CAP);
     i64 lo = 0, hi = 0;
-    b32 found = lbuf ? doc_regex_find_re(d, &re, from_off, backward, lbuf, &lo, &hi) : 0;
+    b32 found = lbuf ? doc_regex_find_re(d, &re, from_off, whole_word, backward, range_lo, range_hi,
+                                         lbuf, &lo, &hi) : 0;
     base_regex_free(&re);
     scratch_end(scr);
     if (!found) return 0;
@@ -765,51 +848,72 @@ b32 doc_find_next_regex(const NoteDoc *d, Str pattern, i64 from_off, b32 case_se
     if (out_hi) *out_hi = hi;
     return 1;
 }
+b32 doc_find_next_regex(const NoteDoc *d, Str pattern, i64 from_off, b32 case_sensitive,
+                        b32 backward, i64 *out_lo, i64 *out_hi, b32 *out_bad_regex) {
+    return doc_find_next_regex_ex(d, pattern, from_off, case_sensitive, 0, backward, 0, IDX_NONE,
+                                  out_lo, out_hi, out_bad_regex, 0, 0);
+}
 
-i32 doc_count_matches_regex(const NoteDoc *d, Str pattern, b32 case_sensitive,
-                            i32 cap, b32 *out_bad_regex) {
+i32 doc_count_matches_regex_ex(const NoteDoc *d, Str pattern, b32 case_sensitive,
+                               b32 whole_word, i64 range_lo, i64 range_hi, i32 cap,
+                               b32 *out_bad_regex, char *err_out, isize err_cap) {
     BaseRegex re;
-    if (!doc_regex_compile(d, &re, pattern, case_sensitive, out_bad_regex)) return 0;
+    if (!doc_regex_compile(d, &re, pattern, case_sensitive, out_bad_regex, err_out, err_cap)) return 0;
     if (cap <= 0) cap = NOTE_MAX_FIND_COUNT;
+    i64 r_lo = 0, r_hi = 0;
+    doc_clamp_scope(d, range_lo, range_hi, &r_lo, &r_hi);
+    if (r_hi <= r_lo && r_hi < d->total_bytes) {
+        base_regex_free(&re);
+        return 0;
+    }
     ArenaTemp scr = scratch_begin(0, 0);
     u8 *lbuf = arena_push_raw(scr.arena, u8, NOTE_LINE_READ_CAP);
     BaseRegexSpan caps[BASE_REGEX_MAX_CAPS];
-    i64 total = doc_total_lines(d), scanned = 0;
+    i64 first_ln = doc_line_from_offset(d, r_lo), last_ln = doc_line_from_offset(d, r_hi), scanned = 0;
     i32 count = 0;
-    for (i64 ln = 0; lbuf && ln < total && count < cap && scanned < DOC_FIND_COUNT_MAX_BYTES; ++ln) {
-        i64 lfull = 0;
-        i64 lread = doc_read_line(d, ln, lbuf, NOTE_LINE_READ_CAP, 0, &lfull);
+    for (i64 ln = first_ln; lbuf && ln <= last_ln && count < cap && scanned < DOC_FIND_COUNT_MAX_BYTES; ++ln) {
+        i64 lstart = 0, lfull = 0;
+        i64 lread = doc_read_line(d, ln, lbuf, NOTE_LINE_READ_CAP, &lstart, &lfull);
         scanned += lfull + 1;
+        if (ln == last_ln && r_hi == lstart && r_hi > r_lo) break;
+        isize r_s = (isize)i64_clamp(0, r_lo - lstart, lread + 1);
+        isize r_e = (isize)i64_clamp(0, r_hi - lstart, lread);
         Str line = str_make(lbuf, (isize)lread);
-        for (isize pos = 0; pos <= line.len && count < cap;) {
-            if (!base_regex_find(&re, line, pos, 1, lread == lfull, caps, 0)) break;
+        for (isize pos = r_s; pos <= r_e && count < cap;) {
+            if (!doc_regex_find_line_fwd(d, &re, line, lstart, lfull, pos, r_e, whole_word, caps, 0)) break;
             count++;
-            pos = (caps[0].end > caps[0].start) ? caps[0].end : (caps[0].start + 1);
+            pos = (caps[0].end > caps[0].start) ? caps[0].end : doc_regex_step_fail(line, caps[0].start);
         }
     }
     base_regex_free(&re);
     scratch_end(scr);
     return count;
 }
+i32 doc_count_matches_regex(const NoteDoc *d, Str pattern, b32 case_sensitive, i32 cap, b32 *out_bad_regex) {
+    return doc_count_matches_regex_ex(d, pattern, case_sensitive, 0, 0, IDX_NONE, cap, out_bad_regex, 0, 0);
+}
 
-b32 doc_replace_current_regex(NoteDoc *d, Str pattern, Str replacement,
-                              b32 case_sensitive, f64 now_sec, b32 *out_bad_regex) {
+b32 doc_replace_current_regex_ex(NoteDoc *d, Str pattern, Str replacement,
+                                 b32 case_sensitive, b32 whole_word, b32 preserve_case,
+                                 i64 range_lo, i64 range_hi, f64 now_sec,
+                                 b32 *out_bad_regex, char *err_out, isize err_cap) {
     BaseRegex re;
-    if (!doc_regex_compile(d, &re, pattern, case_sensitive, out_bad_regex)) return 0;
+    if (!doc_regex_compile(d, &re, pattern, case_sensitive, out_bad_regex, err_out, err_cap)) return 0;
+    i64 r_lo = 0, r_hi = 0, lo = 0, hi = 0, lread = 0;
+    doc_clamp_scope(d, range_lo, range_hi, &r_lo, &r_hi);
     ArenaTemp scr = scratch_begin(0, 0);
     u8 *lbuf = arena_push_raw(scr.arena, u8, NOTE_LINE_READ_CAP);
     BaseRegexSpan caps[BASE_REGEX_MAX_CAPS];
     i32 cnt = 0;
-    i64 lo = 0, hi = 0, lread = 0;
-    b32 matched = (lbuf && doc_sel_range(d, &lo, &hi) &&
-                   doc_regex_match_line(d, &re, lo, hi, 1, lbuf, &lread, caps, &cnt));
-    if (!matched && lbuf && doc_regex_find_re(d, &re, d->cursor, 0, lbuf, &lo, &hi)) {
-        matched = doc_regex_match_line(d, &re, lo, hi, 0, lbuf, &lread, caps, &cnt);
+    b32 matched = (lbuf && doc_sel_range(d, &lo, &hi) && lo >= r_lo && hi <= r_hi &&
+                   doc_regex_match_line(d, &re, lo, hi, whole_word, 1, lbuf, &lread, caps, &cnt));
+    if (!matched && lbuf && doc_regex_find_re(d, &re, d->cursor, whole_word, 0, r_lo, r_hi, lbuf, &lo, &hi)) {
+        matched = doc_regex_match_line(d, &re, lo, hi, whole_word, 0, lbuf, &lread, caps, &cnt);
     }
     b32 ok = 0;
     if (matched) {
         DocGrowBuf gb = { 0, 0, 0, (i64)DOC_BATCH_MAX_BYTES, 0 };
-        if (doc_regex_expand_gb(&gb, replacement, str_make(lbuf, (isize)lread), caps, cnt)) {
+        if (doc_regex_expand_gb(&gb, replacement, str_make(lbuf, (isize)lread), caps, cnt, preserve_case)) {
             ok = doc_apply_edit(d, UNDO_OP_OTHER, lo, hi - lo, gb.data, gb.len,
                                 lo + gb.len, lo + gb.len, 0, now_sec, 0.0);
         }
@@ -819,12 +923,21 @@ b32 doc_replace_current_regex(NoteDoc *d, Str pattern, Str replacement,
     scratch_end(scr);
     return ok;
 }
+b32 doc_replace_current_regex(NoteDoc *d, Str pattern, Str replacement,
+                              b32 case_sensitive, f64 now_sec, b32 *out_bad_regex) {
+    return doc_replace_current_regex_ex(d, pattern, replacement, case_sensitive, 0, 0,
+                                        0, IDX_NONE, now_sec, out_bad_regex, 0, 0);
+}
 
-i32 doc_replace_all_regex(NoteDoc *d, Str pattern, Str replacement,
-                          b32 case_sensitive, f64 now_sec, b32 *out_bad_regex) {
+i32 doc_replace_all_regex_ex(NoteDoc *d, Str pattern, Str replacement,
+                             b32 case_sensitive, b32 whole_word, b32 preserve_case,
+                             i64 range_lo, i64 range_hi, f64 now_sec,
+                             b32 *out_bad_regex, char *err_out, isize err_cap) {
     BaseRegex re;
-    if (!doc_regex_compile(d, &re, pattern, case_sensitive, out_bad_regex)) return 0;
-    if (d->total_bytes > DOC_BATCH_MAX_BYTES ||
+    if (!doc_regex_compile(d, &re, pattern, case_sensitive, out_bad_regex, err_out, err_cap)) return 0;
+    i64 r_lo = 0, r_hi = 0;
+    doc_clamp_scope(d, range_lo, range_hi, &r_lo, &r_hi);
+    if ((r_hi - r_lo) > DOC_BATCH_MAX_BYTES || (r_hi <= r_lo && r_hi < d->total_bytes) ||
         replacement.len < 0 || (replacement.len > 0 && !replacement.data)) {
         base_regex_free(&re);
         return 0;
@@ -833,30 +946,39 @@ i32 doc_replace_all_regex(NoteDoc *d, Str pattern, Str replacement,
     u8 *lbuf = arena_push_raw(scr.arena, u8, NOTE_LINE_READ_CAP);
     BaseRegexSpan caps[BASE_REGEX_MAX_CAPS];
     DocGrowBuf out = { 0, 0, 0, (i64)DOC_BATCH_MAX_BYTES, 0 };
-    i64 total = doc_total_lines(d), emitted = 0, last_after = 0;
+    i64 first_ln = doc_line_from_offset(d, r_lo), last_ln = doc_line_from_offset(d, r_hi);
+    i64 emitted = r_lo, last_after = 0;
     i32 count = 0;
-    for (i64 ln = 0; lbuf && ln < total && !out.failed; ++ln) {
+    for (i64 ln = first_ln; lbuf && ln <= last_ln && !out.failed; ++ln) {
         i64 lstart = 0, lfull = 0;
         i64 lread = doc_read_line(d, ln, lbuf, NOTE_LINE_READ_CAP, &lstart, &lfull);
+        if (ln == last_ln && r_hi == lstart && r_hi > r_lo) break;
+        isize r_s = (isize)i64_clamp(0, r_lo - lstart, lread + 1);
+        isize r_e = (isize)i64_clamp(0, r_hi - lstart, lread);
         Str line = str_make(lbuf, (isize)lread);
-        for (isize pos = 0; pos <= line.len && !out.failed;) {
+        for (isize pos = r_s; pos <= r_e && !out.failed;) {
             i32 cnt = 0;
-            if (!base_regex_find(&re, line, pos, 1, lread == lfull, caps, &cnt)) break;
+            if (!doc_regex_find_line_fwd(d, &re, line, lstart, lfull, pos, r_e, whole_word, caps, &cnt)) break;
             i64 mlo = lstart + caps[0].start, mhi = lstart + caps[0].end;
-            if (count == 0 && !doc_gb_reserve(&out, i64_min(d->total_bytes, (i64)DOC_BATCH_MAX_BYTES))) break;
+            if (count == 0 && !doc_gb_reserve(&out, i64_min(r_hi - r_lo, (i64)DOC_BATCH_MAX_BYTES))) break;
             if (!doc_gb_append_doc(&out, d, emitted, mlo - emitted) ||
-                !doc_regex_expand_gb(&out, replacement, line, caps, cnt)) break;
+                !doc_regex_expand_gb(&out, replacement, line, caps, cnt, preserve_case)) break;
             last_after = out.len;
             emitted = mhi;
             if (count < I32_MAX) count++;
-            pos = (caps[0].end > caps[0].start) ? caps[0].end : (caps[0].start + 1);
+            pos = (caps[0].end > caps[0].start) ? caps[0].end : doc_regex_step_fail(line, caps[0].start);
         }
     }
-    b32 ok = (count > 0 && !out.failed && doc_gb_append_doc(&out, d, emitted, d->total_bytes - emitted))
-        ? doc_apply_edit(d, UNDO_OP_OTHER, 0, d->total_bytes, out.data, out.len,
-                         last_after, last_after, 0, now_sec, 0.0) : 0;
+    b32 ok = (count > 0 && !out.failed && doc_gb_append_doc(&out, d, emitted, r_hi - emitted))
+        ? doc_apply_edit(d, UNDO_OP_OTHER, r_lo, r_hi - r_lo, out.data, out.len,
+                         r_lo + last_after, r_lo + last_after, 0, now_sec, 0.0) : 0;
     os_mem_free(out.data);
     base_regex_free(&re);
     scratch_end(scr);
     return ok ? count : 0;
+}
+i32 doc_replace_all_regex(NoteDoc *d, Str pattern, Str replacement,
+                          b32 case_sensitive, f64 now_sec, b32 *out_bad_regex) {
+    return doc_replace_all_regex_ex(d, pattern, replacement, case_sensitive, 0, 0,
+                                    0, IDX_NONE, now_sec, out_bad_regex, 0, 0);
 }
