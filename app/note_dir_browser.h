@@ -3,9 +3,10 @@
 /*
  * app/note_dir_browser.h — Toggleable Left Directory Browser Sidebar (Pure C11).
  *
- * Reuses widgets/w_tree.h (WTreeState, WTreeModel, w_tree_draw) with lazy directory
- * loading via os_fs_list_dir, alphabetical dir-first sorting, node cap (2048),
- * left-click open in current tab, middle-click open in new tab, and Up/Refresh/Close header.
+ * Reuses widgets/w_tree.h (WTreeState, WTreeModel, w_tree_draw, w_tree_handle_keys)
+ * with lazy directory loading via os_fs_list_dir, noise-dir filtering, quick filter,
+ * inline file/folder CRUD & right-click menu (app/note_dir_ops.h), workspace-root
+ * preservation, and Reveal Active File.
  * Zero libc/POSIX headers, Win64 -Wstack-usage=4096 safe, 0 verify-ui violations.
  */
 
@@ -32,16 +33,37 @@ enum {
     NDB_GB_BYTES       = 1024 * 1024 * 1024,
     NDB_SHELL_GAP_MULT = 3,
     NDB_SIZE_DEC_DIV   = 10,
+    NDB_APP_FOCUS_ID   = 0x100,
+    NDB_KEEP_NONE      = 0,
+    NDB_KEEP_MATCH     = 1,
+    NDB_KEEP_ANCESTOR  = 2,
+};
+
+typedef u32 NdbPromptMode;
+enum {
+    NDB_PROMPT_NONE       = 0,
+    NDB_PROMPT_NEW_FILE   = 1,
+    NDB_PROMPT_NEW_FOLDER = 2,
+    NDB_PROMPT_RENAME     = 3,
+    NDB_PROMPT_DELETE     = 4,
+};
+
+typedef u32 NdbFocusKind;
+enum {
+    NDB_FOCUS_NONE   = 0,
+    NDB_FOCUS_TREE   = 1,
+    NDB_FOCUS_FILTER = 2,
+    NDB_FOCUS_PROMPT = 3,
 };
 
 static const f32 NDB_MIN_MAIN_W_DP    = 640.0f;
 static const f32 NDB_SIDEBAR_W_DP     = 224.0f;
 static const f32 NDB_SIDEBAR_MIN_W_DP = 140.0f;
 static const f32 NDB_SIDEBAR_MAX_W_DP = 520.0f;
-static const f32 NDB_HDR_H_DP         = 28.0f;
-static const f32 NDB_BTN_W_DP      = 24.0f;
-static const f32 NDB_PAD_X_DP      = 8.0f;
-static const f32 NDB_TREE_FONT_DP  = 12.0f;
+static const f32 NDB_HDR_H_DP         = 26.0f;
+static const f32 NDB_BTN_W_DP         = 22.0f;
+static const f32 NDB_PAD_X_DP         = 8.0f;
+static const f32 NDB_TREE_FONT_DP     = 12.0f;
 
 typedef struct {
     NdbNodeH parent;
@@ -59,22 +81,35 @@ typedef struct {
 } NoteDirNode;
 
 typedef struct {
-    char         root_dir[PATH_CAP];
-    char         last_tab_dir[PATH_CAP];
-    b32          loaded;
-    b32          vis_dirty;
-    b32          truncated;
-    b32          toggled_in_frame;
-    b32          activated_in_frame;
-    NdbNodeH     first_root_child;
-    NdbNodeH     last_root_child;
-    NoteDirNode *nodes;
-    i32          node_count;
-    i32          node_cap;
-    NdbNodeH    *vis_rows;
-    i32          vis_count;
-    i32          vis_cap;
-    WTreeState   tree;
+    char          root_dir[PATH_CAP]; /* MUST stay at offset 0 (read by quick_open & proj_search) */
+    char          last_tab_dir[PATH_CAP];
+    b32           loaded;
+    b32           vis_dirty;
+    b32           truncated;
+    b32           toggled_in_frame;
+    b32           activated_in_frame;
+    b32           show_hidden;
+    NdbFocusKind  focus_kind;
+    NdbPromptMode prompt_mode;
+    char          prompt_dir[PATH_CAP];
+    char          prompt_target[PATH_CAP];
+    char          prompt_name[OS_DIR_NAME_CAP];
+    TextBox       filter_box;
+    TextBox       prompt_box;
+    b32           ctx_open;
+    i32           ctx_x;
+    i32           ctx_y;
+    i32           ctx_row;
+    NdbNodeH      ctx_node;
+    NdbNodeH      first_root_child;
+    NdbNodeH      last_root_child;
+    NoteDirNode  *nodes;
+    i32           node_count;
+    i32           node_cap;
+    NdbNodeH     *vis_rows;
+    i32           vis_count;
+    i32           vis_cap;
+    WTreeState    tree;
 } NoteDirBrowser;
 
 typedef struct {
@@ -86,13 +121,10 @@ typedef struct {
 
 /* ---- Path Helpers ---- */
 
-static inline b32 ndb_is_sep(char ch) {
-    return (ch == '/' || ch == '\\') ? 1 : 0;
-}
+static inline b32 ndb_is_sep(char ch) { return (ch == '/' || ch == '\\') ? 1 : 0; }
 
 static inline char ndb_dir_sep(const char *path) {
-    if (path && cstr_find_char(path, '\\') && !cstr_find_char(path, '/')) return '\\';
-    return '/';
+    return (path && cstr_find_char(path, '\\') && !cstr_find_char(path, '/')) ? '\\' : '/';
 }
 
 static isize ndb_trimmed_len(const char *path) {
@@ -105,16 +137,11 @@ static isize ndb_trimmed_len(const char *path) {
 }
 
 static isize ndb_last_sep_before(const char *path, isize n) {
-    for (isize i = n - 1; i >= 0; --i) {
-        if (ndb_is_sep(path[i])) return i;
-    }
+    for (isize i = n - 1; i >= 0; --i) if (ndb_is_sep(path[i])) return i;
     return IDX_NONE;
 }
 
-static void ndb_normalize_dir(char *path) {
-    if (!path) return;
-    path[ndb_trimmed_len(path)] = 0;
-}
+static void ndb_normalize_dir(char *path) { if (path) path[ndb_trimmed_len(path)] = 0; }
 
 static b32 ndb_parent_dir(const char *path, char *out, isize out_cap) {
     if (!path || !path[0] || !out || out_cap <= 1) return 0;
@@ -136,9 +163,18 @@ static b32 ndb_parent_dir(const char *path, char *out, isize out_cap) {
     return 1;
 }
 
+static b32 ndb_join_path(const char *dir, const char *name, char *out, isize out_cap) {
+    if (!dir || !dir[0] || !name || !name[0] || !out || out_cap <= 1) return 0;
+    StrBuf sb = sb_from_buf(out, out_cap);
+    sb_cstr(&sb, dir);
+    if (sb.len > 0 && !ndb_is_sep(out[sb.len - 1])) sb_char(&sb, ndb_dir_sep(dir));
+    sb_cstr(&sb, name);
+    return (sb.len > 0 && sb.len < out_cap) ? 1 : 0;
+}
+
 static b32 ndb_path_under_root(const char *path, const char *root) {
     if (!path || !path[0] || !root || !root[0]) return 0;
-    isize rlen = cstr_len(root);
+    isize rlen = ndb_trimmed_len(root);
     isize plen = cstr_len(path);
     if (plen < rlen) return 0;
     if (cstr_ncmp(path, root, rlen) != 0) return 0;
@@ -155,17 +191,20 @@ static Str ndb_dir_display_name(const NoteApp *app, const char *dir) {
     return str_make(dir, n);
 }
 
+static const char *ndb_active_file_path(const NoteApp *app) {
+    if (!app || !app->tabs || app->active_tab < 0 || app->active_tab >= app->tab_count) return 0;
+    const NoteTab *tab = &app->tabs[app->active_tab];
+    if (tab->is_scratch || tab->is_diff || tab->is_virtual_doc || !tab->path[0]) return 0;
+    return tab->path;
+}
+
 static b32 ndb_extract_tab_dir(const NoteApp *app, char *out, isize out_cap) {
     if (!app || !out || out_cap <= 1) return 0;
     out[0] = 0;
-    if (app->tabs && app->active_tab >= 0 && app->active_tab < app->tab_count) {
-        const NoteTab *tab = &app->tabs[app->active_tab];
-        if (!tab->is_scratch && !tab->is_diff && !tab->is_virtual_doc && tab->path[0]) {
-            if (ndb_parent_dir(tab->path, out, out_cap)) {
-                ndb_normalize_dir(out);
-                return 1;
-            }
-        }
+    const char *fpath = ndb_active_file_path(app);
+    if (fpath && ndb_parent_dir(fpath, out, out_cap)) {
+        ndb_normalize_dir(out);
+        return 1;
     }
     return 0;
 }
@@ -185,7 +224,21 @@ static void ndb_resolve_default_root(const NoteApp *app, char *out, isize out_ca
     cstr_copy_cstr(out, out_cap, ".");
 }
 
-/* ---- Sorting & Tree Building ---- */
+/* ---- Noise Filtering, Sorting & Tree Building ---- */
+
+static b32 ndb_is_noise_entry(const char *name, b32 is_dir) {
+    if (!name || !name[0]) return 0;
+    if (name[0] == '.') return 1;
+    if (!is_dir) return 0;
+    Str s = str_from_cstr(name);
+    return (str_eq(s, STR("node_modules")) || str_eq(s, STR("build")) ||
+            str_eq(s, STR("dist")) || str_eq(s, STR("__pycache__"))) ? 1 : 0;
+}
+
+static b32 ndb_name_matches_filter(const char *name, Str query) {
+    if (query.len <= 0) return 1;
+    return (name && name[0] && str_find_nocase_from(str_from_cstr(name), query, 0) >= 0) ? 1 : 0;
+}
 
 static i32 ndb_cmp_entry(const OS_DirEntry *a, const OS_DirEntry *b) {
     if (a->is_dir != b->is_dir) return a->is_dir ? -1 : 1;
@@ -288,10 +341,12 @@ static void ndb_load_children_dir(NoteDirBrowser *db, NdbNodeH parent_h, const c
     ArenaTemp sc = scratch_begin(0, 0);
     OS_DirEntry *ents = arena_push_raw(sc.arena, OS_DirEntry, NDB_DIR_SCAN_CAP);
     isize raw_n = os_fs_list_dir(dir_path, ents, NDB_DIR_SCAN_CAP);
+    if (raw_n >= (isize)NDB_DIR_SCAN_CAP) db->truncated = 1;
     isize kept = 0;
     for (isize i = 0; i < raw_n; ++i) {
         Str nm = str_from_cstr(ents[i].name);
         if (nm.len <= 0 || str_eq(nm, STR(".")) || str_eq(nm, STR(".."))) continue;
+        if (!db->show_hidden && ndb_is_noise_entry(ents[i].name, ents[i].is_dir)) continue;
         if (kept != i) ents[kept] = ents[i];
         kept++;
     }
@@ -311,6 +366,7 @@ static void ndb_reload_root(NoteDirBrowser *db) {
     db->truncated = 0;
     db->vis_dirty = 1;
     db->loaded = 1;
+    db->ctx_open = 0;
     db->tree.scroll_row = 0;
     db->tree.sel_row = IDX_NONE;
     db->tree.last_click_row = IDX_NONE;
@@ -330,11 +386,41 @@ static void ndb_ensure_vis(NoteDirBrowser *db) {
         db->vis_rows = nv;
         db->vis_cap = db->node_count;
     }
+
+    Str query = textbox_str(&db->filter_box);
+    b32 filtering = (query.len > 0) ? 1 : 0;
+    ArenaTemp sc = filtering ? scratch_begin(0, 0) : (ArenaTemp){0};
+    u8 *keep = 0;
+    if (filtering) {
+        keep = arena_push(sc.arena, u8, db->node_count + 1);
+        for (i32 i = 1; i <= db->node_count; ++i) {
+            if (ndb_name_matches_filter(db->nodes[i].name, query)) {
+                keep[i] = (u8)NDB_KEEP_MATCH;
+            }
+        }
+        for (i32 i = 1; i <= db->node_count; ++i) {
+            if (keep[i] != (u8)NDB_KEEP_MATCH) continue;
+            NdbNodeH p = db->nodes[i].parent;
+            while (BASE_HANDLE_VALID_IN(p, db->node_count)) {
+                if (keep[p.v] != (u8)NDB_KEEP_NONE) break;
+                keep[p.v] = (u8)NDB_KEEP_ANCESTOR;
+                p = db->nodes[p.v].parent;
+            }
+        }
+    }
+
     NdbNodeH cur = db->first_root_child;
     while (BASE_HANDLE_VALID_IN(cur, db->node_count) && db->vis_count < db->node_count) {
-        db->vis_rows[db->vis_count++] = cur;
         const NoteDirNode *nd = &db->nodes[cur.v];
-        if (nd->is_dir && nd->expanded && ndb_node_h_is_valid(nd->first_child)) {
+        if (!filtering || keep[cur.v] != (u8)NDB_KEEP_NONE) {
+            db->vis_rows[db->vis_count++] = cur;
+        }
+        b32 descend = 0;
+        if (nd->is_dir && ndb_node_h_is_valid(nd->first_child)) {
+            if (!filtering) descend = nd->expanded ? 1 : 0;
+            else if (keep[cur.v] != (u8)NDB_KEEP_NONE) descend = 1;
+        }
+        if (descend) {
             cur = nd->first_child;
             continue;
         }
@@ -346,6 +432,7 @@ static void ndb_ensure_vis(NoteDirBrowser *db) {
             cur = db->nodes[cur.v].parent;
         }
     }
+    if (filtering) scratch_end(sc);
 }
 
 static b32 ndb_toggle_node(NoteDirBrowser *db, NdbNodeH node_h) {
@@ -365,12 +452,110 @@ static b32 ndb_toggle_node(NoteDirBrowser *db, NdbNodeH node_h) {
             ndb_load_children_dir(db, node_h, sub_path, child_depth);
         }
         scratch_end(sc);
-        /* Re-fetch pointer after possible realloc inside ndb_add_node */
         nd = &db->nodes[node_h.v];
         nd->children_loaded = 1u;
     }
     nd->expanded = 1u;
     db->vis_dirty = 1;
+    return 1;
+}
+
+static NdbNodeH ndb_find_child_by_name(const NoteDirBrowser *db, NdbNodeH parent_h, Str name) {
+    NdbNodeH cur = ndb_node_h_is_nil(parent_h)
+                       ? db->first_root_child
+                       : (BASE_HANDLE_VALID_IN(parent_h, db->node_count) ? db->nodes[parent_h.v].first_child
+                                                                          : ndb_node_h_nil());
+    while (BASE_HANDLE_VALID_IN(cur, db->node_count)) {
+        if (str_eq(str_from_cstr(db->nodes[cur.v].name), name)) return cur;
+        cur = db->nodes[cur.v].next_sibling;
+    }
+    return ndb_node_h_nil();
+}
+
+static i32 ndb_find_vis_row(NoteDirBrowser *db, NdbNodeH node_h) {
+    ndb_ensure_vis(db);
+    for (i32 r = 0; r < db->vis_count; ++r) {
+        if (ndb_node_h_eq(db->vis_rows[r], node_h)) return r;
+    }
+    return IDX_NONE;
+}
+
+static b32 ndb_reveal_path(NoteDirBrowser *db, const char *target_path, b32 clear_filter_if_hidden) {
+    if (!db || !target_path || !target_path[0] || !db->root_dir[0]) return 0;
+    if (!ndb_path_under_root(target_path, db->root_dir)) return 0;
+
+    isize rlen = ndb_trimmed_len(db->root_dir);
+    const char *p = target_path + rlen;
+    while (*p && ndb_is_sep(*p)) p++;
+    if (!*p) return 0;
+
+    ArenaTemp sc = scratch_begin(0, 0);
+    char *cur_path = arena_push_raw(sc.arena, char, PATH_CAP);
+    char *comp_c = arena_push_raw(sc.arena, char, OS_DIR_NAME_CAP);
+    cstr_copy_cstr(cur_path, PATH_CAP, db->root_dir);
+    ndb_normalize_dir(cur_path);
+
+    NdbNodeH parent = ndb_node_h_nil();
+    NdbNodeH target_node = ndb_node_h_nil();
+    u16 depth = 0u;
+    while (*p && depth < (u16)NDB_MAX_DEPTH) {
+        const char *seg_start = p;
+        while (*p && !ndb_is_sep(*p)) p++;
+        isize seg_len = (isize)(p - seg_start);
+        while (*p && ndb_is_sep(*p)) p++;
+        b32 has_more = (*p != 0) ? 1 : 0;
+        if (seg_len <= 0 || seg_len >= (isize)OS_DIR_NAME_CAP) break;
+
+        Str comp = str_make(seg_start, seg_len);
+        cstr_copy(comp_c, OS_DIR_NAME_CAP, comp);
+        char *next_path = arena_push_raw(sc.arena, char, PATH_CAP);
+        if (!ndb_join_path(cur_path, comp_c, next_path, PATH_CAP)) break;
+        cstr_copy_cstr(cur_path, PATH_CAP, next_path);
+
+        NdbNodeH found = ndb_find_child_by_name(db, parent, comp);
+        if (ndb_node_h_is_nil(found)) {
+            i64 fsz = 0;
+            i64 fmt = 0;
+            b32 fis_dir = 0;
+            if (!os_fs_stat(cur_path, &fsz, &fmt, &fis_dir)) break;
+            OS_DirEntry e;
+            mem_zero(&e, sizeof(e));
+            cstr_copy_cstr(e.name, OS_DIR_NAME_CAP, comp_c);
+            e.is_dir = (has_more || fis_dir) ? 1 : 0;
+            e.size = fsz;
+            e.mtime_sec = fmt;
+            found = ndb_add_node(db, parent, depth, &e);
+            if (ndb_node_h_is_nil(found)) break;
+            db->vis_dirty = 1;
+        }
+        if (has_more) {
+            if (!db->nodes[found.v].is_dir) break;
+            if (!db->nodes[found.v].expanded) {
+                (void)ndb_toggle_node(db, found);
+            }
+            parent = found;
+            depth++;
+        } else {
+            target_node = found;
+            break;
+        }
+    }
+    scratch_end(sc);
+
+    if (!BASE_HANDLE_VALID_IN(target_node, db->node_count)) return 0;
+    i32 row = ndb_find_vis_row(db, target_node);
+    if (row < 0 && clear_filter_if_hidden && db->filter_box.len > 0) {
+        textbox_clear(&db->filter_box);
+        db->vis_dirty = 1;
+        row = ndb_find_vis_row(db, target_node);
+    }
+    if (row < 0) return 0;
+
+    db->tree.sel_row = row;
+    i32 vr = i32_max(1, db->tree.last_vis_rows);
+    if (row < db->tree.scroll_row) db->tree.scroll_row = row;
+    else if (row >= db->tree.scroll_row + vr) db->tree.scroll_row = row - vr + 1;
+    db->tree.scroll_row = i32_clamp(0, db->tree.scroll_row, i32_max(0, db->vis_count - vr));
     return 1;
 }
 
@@ -382,6 +567,7 @@ static void ndb_open_node(NoteApp *app, NoteDirBrowser *db, NdbNodeH node_h, b32
     if (ndb_build_node_path(db, node_h, full_path, PATH_CAP)) {
         i32 tidx = note_app_open_path_ex(app, full_path, 0, replace_current);
         if (tidx >= 0) {
+            db->focus_kind = NDB_FOCUS_NONE;
             app->focus = FOCUS_EDITOR;
             char *tdir = arena_push_raw(sc.arena, char, PATH_CAP);
             if (ndb_parent_dir(full_path, tdir, PATH_CAP)) {
@@ -491,7 +677,7 @@ static void ndb_model_on_activate(void *ctx, i32 row) {
     ndb_open_node(mc->app, mc->db, mc->db->vis_rows[row], 1);
 }
 
-/* ---- Public Lifecycle & Rendering API ---- */
+/* ---- State Initialization & CRUD Extension Include ---- */
 
 static NoteDirBrowser *ndb_ensure_state(NoteApp *app) {
     if (!app) return 0;
@@ -502,6 +688,8 @@ static NoteDirBrowser *ndb_ensure_state(NoteApp *app) {
         mem_zero(db, sizeof(*db));
         db->first_root_child = ndb_node_h_nil();
         db->last_root_child = ndb_node_h_nil();
+        db->ctx_node = ndb_node_h_nil();
+        db->ctx_row = IDX_NONE;
         w_tree_state_init(&db->tree);
         db->tree.font_px = NDB_TREE_FONT_DP;
         app->dir_browser = db;
@@ -509,9 +697,15 @@ static NoteDirBrowser *ndb_ensure_state(NoteApp *app) {
     return db;
 }
 
+b32 note_dir_browser_reveal_active(NoteApp *app);
+#include "app/note_dir_ops.h"
+
+/* ---- Public Lifecycle & Rendering API ---- */
+
 void note_dir_browser_free(NoteApp *app) {
     if (!app || !app->dir_browser) return;
     NoteDirBrowser *db = (NoteDirBrowser *)app->dir_browser;
+    ndb_release_focus(app, db);
     os_mem_free(db->nodes);
     os_mem_free(db->vis_rows);
     os_mem_free(db);
@@ -522,14 +716,22 @@ void note_dir_browser_sync_root(NoteApp *app) {
     if (!app) return;
     NoteDirBrowser *db = ndb_ensure_state(app);
     if (!db) return;
+
+    const char *active_path = ndb_active_file_path(app);
     ArenaTemp sc = scratch_begin(0, 0);
     char *want = arena_push_raw(sc.arena, char, PATH_CAP);
     ndb_resolve_default_root(app, want, PATH_CAP);
-    if (!db->loaded || !cstr_eq(db->root_dir, want)) {
+
+    if (db->loaded && db->root_dir[0] && active_path && ndb_path_under_root(active_path, db->root_dir)) {
+        cstr_copy_cstr(db->last_tab_dir, PATH_CAP, want);
+        (void)ndb_reveal_path(db, active_path, 0);
+    } else if (!db->loaded || !cstr_eq(db->root_dir, want)) {
         cstr_copy_cstr(db->root_dir, PATH_CAP, want);
         ndb_reload_root(db);
+        cstr_copy_cstr(db->last_tab_dir, PATH_CAP, want);
+    } else {
+        cstr_copy_cstr(db->last_tab_dir, PATH_CAP, want);
     }
-    cstr_copy_cstr(db->last_tab_dir, PATH_CAP, want);
     scratch_end(sc);
 }
 
@@ -583,6 +785,8 @@ static void note_dir_browser_draw(NoteUi *ui, Rect r) {
 
     NoteDirBrowser *db = ndb_ensure_state(app);
     if (!db) return;
+    if (app->popover != POP_NONE) db->ctx_open = 0;
+
     if (!db->loaded || !db->root_dir[0]) {
         note_dir_browser_sync_root(app);
     } else {
@@ -590,14 +794,35 @@ static void note_dir_browser_draw(NoteUi *ui, Rect r) {
         char *tdir = arena_push_raw(sc.arena, char, PATH_CAP);
         if (ndb_extract_tab_dir(app, tdir, PATH_CAP) && !cstr_eq(tdir, db->last_tab_dir)) {
             cstr_copy_cstr(db->last_tab_dir, PATH_CAP, tdir);
-            const NoteTab *act = note_app_active_tab(app);
-            if (!act || !ndb_path_under_root(act->path, db->root_dir)) {
+            const char *act_path = ndb_active_file_path(app);
+            if (act_path && ndb_path_under_root(act_path, db->root_dir)) {
+                (void)ndb_reveal_path(db, act_path, 0);
+            } else {
                 cstr_copy_cstr(db->root_dir, PATH_CAP, tdir);
                 ndb_reload_root(db);
             }
         }
         scratch_end(sc);
     }
+
+    if (ui->f.allow_input &&
+        (inp->btn_pressed[OS_MBTN_LEFT] || inp->btn_pressed[OS_MBTN_RIGHT]) &&
+        !ui_region_contains(r, inp->mouse_x, inp->mouse_y)) {
+        db->ctx_open = 0;
+        ndb_release_focus(app, db);
+    }
+
+    const char *active_path = ndb_active_file_path(app);
+    NdbModelCtx mctx = { .app = app, .db = db, .th = th, .active_path = active_path };
+    WTreeModel model = {
+        .ctx = &mctx, .row_count = ndb_model_row_count, .row_info = ndb_model_row_info,
+        .on_toggle = ndb_model_on_toggle, .parent_row = ndb_model_parent_row,
+        .on_select = 0, .on_activate = ndb_model_on_activate,
+    };
+    if (ui->f.allow_input) ndb_handle_keyboard(app, db, &model, inp, ui->f.needs_redraw);
+
+    NoteUi base_ui = *ui;
+    if (db->ctx_open) base_ui.f.allow_input = 0;
 
     note_surface_begin(c, NOTE_WT_DOCK_PANEL, STR("dir_browser"), r, UI_WF_ALLOW_TEXT_CLIP);
     draw_rect_fill(c, r, th->bar_bg);
@@ -609,24 +834,25 @@ static void note_dir_browser_draw(NoteUi *ui, Rect r) {
     draw_rect_fill(c, rect_cut_top(&body, 1), th->bar_border);
 
     i32 btn_w = i32_max(hdr.h, ui_sc(z, NDB_BTN_W_DP, NDB_BTN_W_MIN));
-    if (ndb_hdr_icon_btn(ui, &hdr, btn_w, DRAW_ICON_CLOSE, 1, note_tr(app, STR("Close Folder Sidebar")))) {
+    if (ndb_hdr_icon_btn(&base_ui, &hdr, btn_w, DRAW_ICON_CLOSE, 1, note_tr(app, STR("Close Folder Sidebar")))) {
+        ndb_cancel_prompt(app, db, 0);
+        db->ctx_open = 0;
         app->show_dir_browser = 0;
         note_app_mark_config_dirty(app, 0, ui->now_sec);
     }
-    if (ndb_hdr_icon_btn(ui, &hdr, btn_w, DRAW_ICON_REFRESH, 1, note_tr(app, STR("Refresh Folder")))) {
+    if (ndb_hdr_icon_btn(&base_ui, &hdr, btn_w, DRAW_ICON_REFRESH, 1, note_tr(app, STR("Refresh Folder")))) {
         ndb_reload_root(db);
     }
 
     ArenaTemp psc = scratch_begin(0, 0);
     char *up_dir = arena_push_raw(psc.arena, char, PATH_CAP);
     b32 can_up = ndb_parent_dir(db->root_dir, up_dir, PATH_CAP);
-    if (ndb_hdr_icon_btn(ui, &hdr, btn_w, DRAW_ICON_ARROW_UP, can_up, note_tr(app, STR("Parent Folder (..)")))) {
+    if (ndb_hdr_icon_btn(&base_ui, &hdr, btn_w, DRAW_ICON_ARROW_UP, can_up, note_tr(app, STR("Parent Folder (..)")))) {
         cstr_copy_cstr(db->root_dir, PATH_CAP, up_dir);
         ndb_reload_root(db);
     }
     scratch_end(psc);
 
-    /* Ellipsized folder title in header */
     i32 pad_x = ui_sc(z, NDB_PAD_X_DP, NDB_PAD_X_MIN);
     i32 f12 = ui_font_px(z, app->tw.font_ui_sm);
     OS_FontMetrics fm12 = os_font_metrics(OS_FONT_BOLD, f12);
@@ -641,7 +867,7 @@ static void note_dir_browser_draw(NoteUi *ui, Rect r) {
             draw_text(c, OS_FONT_BOLD, f12, title_r.x, ty, tname, th->text);
             canvas_pop_clip(c);
         }
-        if (ui->f.allow_input && db->root_dir[0] &&
+        if (base_ui.f.allow_input && db->root_dir[0] &&
             ui_region_contains(hdr, inp->mouse_x, inp->mouse_y)) {
             note_set_hover_tooltip(app, str_from_cstr(db->root_dir),
                                    hdr.x + hdr.w / 2, hdr.y + hdr.h, 1, ui->now_sec);
@@ -649,8 +875,14 @@ static void note_dir_browser_draw(NoteUi *ui, Rect r) {
         }
     }
 
+    ndb_draw_action_strip(&base_ui, db, &body);
+    ndb_draw_filter_bar(&base_ui, db, &body);
+    ndb_draw_prompt_bar(&base_ui, db, &body);
+    ndb_draw_truncation_banner(&base_ui, db, &body);
+
     if (body.h <= 2 || body.w <= 2) {
         note_surface_end(c);
+        ndb_draw_ctx_overlay(ui, db, r);
         return;
     }
 
@@ -662,11 +894,22 @@ static void note_dir_browser_draw(NoteUi *ui, Rect r) {
     i32 sb_w = ui_sc(z, WTREE_SBAR_W_DP, WTREE_SBAR_MIN_W);
     Rect tree_body = rect_make(body.x, body.y, i32_max(0, body.w - sb_w), body.h);
 
-    b32 body_hot = ui->f.allow_input && ui_region_contains(tree_body, inp->mouse_x, inp->mouse_y);
+    /* Forward mouse wheel over upper sidebar chrome into tree scroll without double-scrolling */
+    if (base_ui.f.allow_input && ui_wheel_has_y(inp) &&
+        ui_region_contains(r, inp->mouse_x, inp->mouse_y) &&
+        !ui_region_contains(body, inp->mouse_x, inp->mouse_y)) {
+        i32 vr = i32_max(1, tree_body.h / lh);
+        i32 max_sr = i32_max(0, db->vis_count - vr);
+        if (ui_wheel_scroll_i32(&db->tree.scroll_row, max_sr, inp->scroll_y, (f32)WTREE_WHEEL_ROWS, 1.0f)) {
+            if (ui->f.needs_redraw) *ui->f.needs_redraw = 1;
+        }
+    }
+
+    b32 body_hot = base_ui.f.allow_input && ui_region_contains(tree_body, inp->mouse_x, inp->mouse_y);
     i32 pre_row = IDX_NONE;
     NdbNodeH pre_node = ndb_node_h_nil();
     if (body_hot && db->vis_count > 0 &&
-        (inp->btn_pressed[OS_MBTN_LEFT] || inp->btn_pressed[OS_MBTN_MIDDLE])) {
+        (inp->btn_pressed[OS_MBTN_LEFT] || inp->btn_pressed[OS_MBTN_MIDDLE] || inp->btn_pressed[OS_MBTN_RIGHT])) {
         i32 hr = db->tree.scroll_row + (inp->mouse_y - tree_body.y) / lh;
         if (hr >= 0 && hr < db->vis_count) {
             pre_row = hr;
@@ -674,34 +917,26 @@ static void note_dir_browser_draw(NoteUi *ui, Rect r) {
         }
     }
 
-    const NoteTab *act = note_app_active_tab(app);
-    NdbModelCtx mctx = {
-        .app = app,
-        .db = db,
-        .th = th,
-        .active_path = (act && !act->is_scratch && !act->is_diff) ? act->path : 0,
-    };
-    WTreeModel model = {
-        .ctx = &mctx,
-        .row_count = ndb_model_row_count,
-        .row_info = ndb_model_row_info,
-        .on_toggle = ndb_model_on_toggle,
-        .parent_row = ndb_model_parent_row,
-        .on_select = 0,
-        .on_activate = ndb_model_on_activate,
-    };
-
-    UiStyle tree_st = *ui->f.style;
+    UiStyle tree_st = *base_ui.f.style;
     tree_st.input_bg = th->bar_bg;
     db->toggled_in_frame = 0;
     db->activated_in_frame = 0;
-    (void)w_tree_handle_keys;
-    w_tree_draw(&ui->f, &tree_st, &model, &db->tree, body, &app->frame);
+    w_tree_draw(&base_ui.f, &tree_st, &model, &db->tree, body, &app->frame);
 
-    /* Single left-click toggles folders or opens files in current tab; middle-click opens in new tab */
     if (BASE_HANDLE_VALID_IN(pre_node, db->node_count)) {
-        if (inp->btn_pressed[OS_MBTN_LEFT]) {
+        if (inp->btn_pressed[OS_MBTN_RIGHT]) {
+            db->tree.sel_row = pre_row;
+            db->prompt_mode = NDB_PROMPT_NONE;
+            db->ctx_open = 1;
+            db->ctx_x = inp->mouse_x;
+            db->ctx_y = inp->mouse_y;
+            db->ctx_row = pre_row;
+            db->ctx_node = pre_node;
+            ndb_claim_focus(app, db, NDB_FOCUS_TREE);
+            if (ui->f.needs_redraw) *ui->f.needs_redraw = 1;
+        } else if (inp->btn_pressed[OS_MBTN_LEFT]) {
             if (db->nodes[pre_node.v].is_dir) {
+                ndb_claim_focus(app, db, NDB_FOCUS_TREE);
                 if (!db->toggled_in_frame && ndb_toggle_node(db, pre_node)) {
                     ndb_ensure_vis(db);
                     i32 vis_r = i32_max(1, db->tree.last_vis_rows);
@@ -721,7 +956,7 @@ static void note_dir_browser_draw(NoteUi *ui, Rect r) {
     }
 
     if (db->vis_count == 0) {
-        Str empty_msg = note_tr(app, STR("(Empty folder)"));
+        Str empty_msg = note_tr(app, (db->filter_box.len > 0) ? STR("(No matching files)") : STR("(Empty folder)"));
         OS_FontMetrics efm = os_font_metrics(OS_FONT_REGULAR, f12);
         i32 ew = os_text_width(OS_FONT_REGULAR, f12, empty_msg);
         i32 ex = tree_body.x + i32_max(pad_x, (tree_body.w - ew) / 2);
@@ -734,4 +969,5 @@ static void note_dir_browser_draw(NoteUi *ui, Rect r) {
     }
 
     note_surface_end(c);
+    ndb_draw_ctx_overlay(ui, db, r);
 }
