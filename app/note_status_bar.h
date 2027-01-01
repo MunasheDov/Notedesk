@@ -19,6 +19,35 @@ static void chrome_status_pop_pill(NoteUi *ui, ChromeAnchors *ca, Rect *row, i32
     }
 }
 
+enum { NC_STAT_SEP_ALPHA = 140, NC_STAT_SEP_PAD = 4 };
+
+static void chrome_draw_status_sep(SwCanvas *c, const ThemePalette *th, Rect *row, i32 gap_s) {
+    if (row->w <= NC_STAT_MIN_LEFT_W + gap_s) return;
+    (void)rect_cut_right(row, gap_s / 2);
+    Rect sr = rect_cut_right(row, 1);
+    i32 sy = sr.y + NC_STAT_SEP_PAD;
+    i32 sh = i32_max(1, sr.h - NC_STAT_SEP_PAD * 2);
+    draw_rect_fill(c, rect_make(sr.x, sy, 1, sh), rgba(th->bar_border.r, th->bar_border.g, th->bar_border.b, NC_STAT_SEP_ALPHA));
+    (void)rect_cut_right(row, gap_s / 2);
+}
+
+static b32 chrome_draw_status_action_pill(NoteUi *ui, ChromeAnchors *ca, Rect *row, i32 gap_s,
+                                          i32 f11, i32 lh11, Str lbl, Color col, Str tip) {
+    i32 pw = os_text_width(OS_FONT_BOLD, f11, lbl) + NC_STAT_PILL_PAD;
+    if (row->w <= pw + NC_STAT_MIN_LEFT_W) return 0;
+    (void)rect_cut_right(row, gap_s);
+    Rect pr = rect_cut_right(row, pw);
+    b32 hov = ui->f.allow_input && ui_region_contains(pr, ui->f.inp->mouse_x, ui->f.inp->mouse_y);
+    draw_rect_fill(ui->f.c, pr, rgba(col.r, col.g, col.b, hov ? (NC_BADGE_BG_A * 2) : NC_BADGE_BG_A));
+    draw_rect_outline(ui->f.c, pr, col, 1);
+    draw_text(ui->f.c, OS_FONT_BOLD, f11, pr.x + NC_STAT_PILL_PAD / 2, pr.y + (pr.h - lh11) / 2, lbl, col);
+    if (hov) {
+        if (tip.len > 0) chrome_set_tooltip(ui, ca, pr, tip, 0);
+        if (ui->f.inp->btn_pressed[OS_MBTN_LEFT]) return 1;
+    }
+    return 0;
+}
+
 static void chrome_draw_status_pill(SwCanvas *c, Rect *row, i32 gap_s, i32 f11, i32 lh11, Str lbl, Color col) {
     i32 pw = os_text_width(OS_FONT_BOLD, f11, lbl) + NC_STAT_PILL_PAD;
     if (row->w <= pw + NC_STAT_MIN_LEFT_W) return;
@@ -169,17 +198,22 @@ static void draw_status_bar(NoteUi *ui, NoteTab *tab, ChromeAnchors *ca) {
 
     if (tab && !tab->is_diff) {
         note_tab_sync_view_id(tab);
+        chrome_draw_status_sep(c, th, &row, gap_s);
         Str enc_lbl = tab->doc.is_binary ? note_tr(app, STR("Binary")) : (tab->doc.has_bom ? STR("UTF-8 BOM") : STR("UTF-8"));
         note_draw_status_muted(c, th, &row, gap_s, f11, fm11.line_height, NC_STAT_PILL_PAD, NC_STAT_MIN_LEFT_W, enc_lbl);
+        chrome_draw_status_sep(c, th, &row, gap_s);
         Str lang_lbl = (tab->lang == SYN_LANG_PLAIN) ? note_tr(app, syn_lang_label(tab->lang)) : syn_lang_label(tab->lang);
         Str lang_tip = tab->lang_manual ? note_tr_fmt1(app, I18N_KEY_TIP_LANG_MANUAL, lang_lbl)
                                         : note_tr(app, STR("Select Syntax Language"));
         chrome_status_pop_pill(ui, ca, &row, gap_s, f11, lang_lbl, POP_LANG, lang_tip, tab->lang_manual, &ca->lang_btn);
+        chrome_draw_status_sep(c, th, &row, gap_s);
         Str ind_lbl = note_tr_fmt1(app, note_tab_effective_use_spaces(app, tab) ? I18N_KEY_STATUS_SPACES : I18N_KEY_STATUS_TABS,
                                    str_fmt(&app->frame, "%d", note_tab_effective_tab_width(app, tab)));
         chrome_status_pop_pill(ui, ca, &row, gap_s, f11, ind_lbl, POP_INDENT, note_tr(app, STR("Indentation Settings")), 0, &ca->indent_btn);
+        chrome_draw_status_sep(c, th, &row, gap_s);
         chrome_status_pop_pill(ui, ca, &row, gap_s, f11, doc_eol_label(tab->doc.eol), POP_EOL, note_tr(app, STR("Convert line endings (LF / CRLF / CR)")), 0, &ca->eol_btn);
 
+        chrome_draw_status_sep(c, th, &row, gap_s);
         Str pos_lbl = chrome_status_pos(app, tab);
         i32 pw = os_text_width(OS_FONT_BOLD, f11, pos_lbl) + NC_STAT_PILL_PAD;
         if (row.w > pw + NC_STAT_MIN_LEFT_W) {
@@ -190,7 +224,11 @@ static void draw_status_bar(NoteUi *ui, NoteTab *tab, ChromeAnchors *ca) {
                 note_app_open_goto(app);
                 *ui->f.needs_redraw = 1;
             }
-            if (pres.hovered) chrome_set_tooltip(ui, ca, pr, chrome_doc_stats_tip(app, tab), 0);
+            if (pres.hovered) {
+                Str dtip = chrome_doc_stats_tip(app, tab);
+                Str full_tip = str_fmt(&app->frame, "%.*s \xC2\xB7 Click or Ctrl+G to Go to Line", (i32)dtip.len, dtip.cdata);
+                chrome_set_tooltip(ui, ca, pr, full_tip, 0);
+            }
         }
         if ((app->show_word_count || tab->word_mode) && !tab->doc.is_binary) {
             Str wc_lbl = chrome_cached_word_count_lbl(app, tab);
@@ -213,15 +251,41 @@ static void draw_status_bar(NoteUi *ui, NoteTab *tab, ChromeAnchors *ca) {
             if (cn && cn[0]) chrome_draw_status_pill(c, &row, gap_s, f11, fm11.line_height, str_from_cstr(cn), th->accent_bg);
         }
         if (tab->missing_file) {
-            chrome_draw_status_pill(c, &row, gap_s, f11, fm11.line_height,
-                                    note_tr(app, STR("Missing")), chrome_warn_amber(th));
+            if (chrome_draw_status_action_pill(ui, ca, &row, gap_s, f11, fm11.line_height,
+                                               note_tr(app, STR("Missing")), chrome_warn_amber(th),
+                                               STR("File missing on disk \xC2\xB7 Click to retry reload"))) {
+                (void)note_app_reload_active_tab(app);
+                *ui->f.needs_redraw = 1;
+            }
         }
         if (tab->word_mode) chrome_draw_status_pill(c, &row, gap_s, f11, fm11.line_height, note_tr_ctx(app, STR("status"), STR("Word")), th->accent_bg);
         i32 mc_n = note_mc_count(tab);
-        if (mc_n > 1) chrome_draw_status_pill(c, &row, gap_s, f11, fm11.line_height, note_tr_plural(app, I18N_KEY_N_CURSOR_ONE, I18N_KEY_N_CURSOR_FEW, I18N_KEY_N_CURSOR_MANY, mc_n), th->accent_bg);
+        if (mc_n > 1) {
+            if (chrome_draw_status_action_pill(ui, ca, &row, gap_s, f11, fm11.line_height,
+                                               note_tr_plural(app, I18N_KEY_N_CURSOR_ONE, I18N_KEY_N_CURSOR_FEW, I18N_KEY_N_CURSOR_MANY, mc_n),
+                                               th->accent_bg, STR("Click to collapse to single cursor"))) {
+                note_mc_clear(tab);
+                note_app_set_status(app, "Collapsed to single cursor");
+                *ui->f.needs_redraw = 1;
+            }
+        }
     }
-    if (app->split_active) chrome_draw_status_pill(c, &row, gap_s, f11, fm11.line_height, note_tr(app, STR("Split")), th->accent_bg);
-    if (app->macro_recording) chrome_draw_status_pill(c, &row, gap_s, f11, fm11.line_height, note_tr(app, STR("REC")), th->danger_fg);
+    if (app->split_active) {
+        if (chrome_draw_status_action_pill(ui, ca, &row, gap_s, f11, fm11.line_height,
+                                           note_tr(app, STR("Split")), th->accent_bg,
+                                           STR("Click to toggle split view"))) {
+            (void)note_cmd_exec(app, CMD_SPLIT_TOGGLE, ui->now_sec);
+            *ui->f.needs_redraw = 1;
+        }
+    }
+    if (app->macro_recording) {
+        if (chrome_draw_status_action_pill(ui, ca, &row, gap_s, f11, fm11.line_height,
+                                           note_tr(app, STR("REC")), th->danger_fg,
+                                           STR("Macro recording \xC2\xB7 Click to stop"))) {
+            note_macro_toggle_record(app);
+            *ui->f.needs_redraw = 1;
+        }
+    }
     chrome_draw_overlay_controls(ui, ca, &row, gap_s, f11, fm11.line_height);
 
     Str left_s = note_format_status_left(app, tab, ui->now_sec);

@@ -32,10 +32,12 @@ enum {
     POP_CONF_DANGER_HOV  = 38,  POP_CONF_DANGER_ACT  = 64,
 
     IND_OPT_SPACES       = 0,   IND_OPT_TABS         = 1,   IND_OPT_W2           = 2,
-    IND_OPT_W4           = 3,   IND_OPT_W8           = 4,   IND_OPT_COUNT        = 5,
-    IND_OPT_DIV_AFTER    = 1,   IND_W_2              = 2,   IND_W_4              = 4,
-    IND_W_8              = 8,   IND_WIDTH_COUNT      = 3,   CPOP_DIV_H           = 5,
-    CPOP_DIV_PAD         = 2,   CPOP_IND_MIN_W       = 150, CPOP_CHECK_MIN       = 8,
+    IND_OPT_W4           = 3,   IND_OPT_W8           = 4,   IND_OPT_CONV_SPACES  = 5,
+    IND_OPT_CONV_TABS    = 6,   IND_OPT_COUNT        = 7,
+    IND_OPT_DIV_AFTER    = 1,   IND_OPT_DIV2_AFTER   = 4,   IND_W_2              = 2,
+    IND_W_4              = 4,   IND_W_8              = 8,   IND_WIDTH_COUNT      = 3,
+    CPOP_DIV_H           = 5,   CPOP_DIV_PAD         = 2,   CPOP_IND_MIN_W       = 150,
+    CPOP_CHECK_MIN       = 8,
 };
 
 static const f32 POP_PAD_DP          = 4.0f;
@@ -64,6 +66,7 @@ static const f32 POP_EOL_W_DP        = 176.0f;
 static const f32 POP_EOL_ROW_DP      = 23.0f;
 
 static const f32 POP_CONF_W_DP       = 440.0f;
+static const f32 POP_CONF_MULTI_W_DP = 560.0f;
 static const f32 POP_CONF_PAD_DP     = 16.0f;
 static const f32 POP_CONF_BTN_H_DP   = 26.0f;
 static const f32 POP_CONF_BTN_PAD_DP = 14.0f;
@@ -78,6 +81,8 @@ static const char *const kIndentLabels[IND_OPT_COUNT] = {
     "Width: 2",
     "Width: 4",
     "Width: 8",
+    "Convert Indentation to Spaces",
+    "Convert Indentation to Tabs",
 };
 
 static const char *const kNoteEolMenuLabels[NOTE_EOL_COUNT] = {
@@ -293,7 +298,14 @@ void note_app_toggle_popover(NoteApp *app, NotePopoverKind kind) {
     else if (kind == POP_RECENT) {
         note_app_prune_missing_recent(app);
         mem_zero(&app->recent_pop_scroll, sizeof(app->recent_pop_scroll));
-    } else if (kind == POP_LANG || kind == POP_COMPARE) mem_zero(&app->lang_pop_scroll, sizeof(app->lang_pop_scroll));
+    } else if (kind == POP_LANG || kind == POP_COMPARE) {
+        mem_zero(&app->lang_pop_scroll, sizeof(app->lang_pop_scroll));
+        if (kind == POP_LANG) {
+            NoteAppV3State *v3 = note_app_v3_ensure(app);
+            if (v3) textbox_clear(&v3->lang_filter_box);
+            app->focus = FOCUS_LANG_SEARCH;
+        }
+    }
     else if (kind == POP_UPDATER) {
         mem_zero(&app->updater_pop_scroll, sizeof(app->updater_pop_scroll));
         const char *ref = app->update_url[0] ? app->update_url : NOTE_DEFAULT_UPDATE_URL;
@@ -382,7 +394,7 @@ void note_handle_popover_text_input(NoteApp *app, const OS_Input *inp, b32 *out_
     if (!app || !inp || app->focus == FOCUS_SEARCH_PANEL) return;
     if (app->focus == FOCUS_FONT_SEARCH &&
         (app->popover != POP_SETTINGS || !note_settings_is_font_sub(app->settings_sub_open))) app->focus = FOCUS_EDITOR;
-    if (app->focus == FOCUS_LANG_SEARCH &&
+    if (app->focus == FOCUS_LANG_SEARCH && app->popover != POP_LANG &&
         (app->popover != POP_SETTINGS || app->settings_sub_open != SETTINGS_SUB_LANG)) app->focus = FOCUS_EDITOR;
     if ((app->focus == FOCUS_UPDATER_URL || app->focus == FOCUS_UPDATER_FALLBACK) &&
         app->popover != POP_UPDATER) app->focus = FOCUS_EDITOR;
@@ -395,7 +407,17 @@ void note_handle_popover_text_input(NoteApp *app, const OS_Input *inp, b32 *out_
     if (app->focus == FOCUS_FONT_SEARCH) {
         note_settings_handle_font_search_input(app, inp, out_needs_redraw);
     } else if (app->focus == FOCUS_LANG_SEARCH) {
-        (void)note_i18n_handle_lang_input(app, inp, app->last_time_sec, out_needs_redraw);
+        if (app->popover == POP_LANG) {
+            NoteAppV3State *v3 = note_app_v3_ensure(app);
+            b32 submit = 0;
+            if (v3 && textbox_handle_input(&v3->lang_filter_box, inp, &app->frame, &submit)) {
+                mem_zero(&app->lang_pop_scroll, sizeof(app->lang_pop_scroll));
+                app->pop_kbd_idx = 0;
+                if (out_needs_redraw) *out_needs_redraw = 1;
+            }
+        } else {
+            (void)note_i18n_handle_lang_input(app, inp, app->last_time_sec, out_needs_redraw);
+        }
     } else if (app->focus == FOCUS_PALETTE) {
         note_palette_handle_text_input(app, inp, out_needs_redraw);
     } else if (app->focus == FOCUS_KEYBIND_SEARCH) {
@@ -421,6 +443,9 @@ void note_handle_popover_text_input(NoteApp *app, const OS_Input *inp, b32 *out_
     }
 }
 /* ---- Language Picker Popover ---- */
+static b32 note_lang_filter_match(Str label, Str query);
+static b32 note_doc_convert_indent(NoteApp *app, NoteTab *tab, b32 to_spaces, f64 now_sec);
+
 static void note_exec_lang_action(NoteApp *app, i32 row_idx) {
     NoteTab *tab = note_app_active_tab(app);
     if (!app || !tab || row_idx < 0 || row_idx > SYN_LANG_COUNT) return;
@@ -444,14 +469,37 @@ static void note_draw_lang_popover(NoteUi *ui, UiFrame *puf, Rect pop_rect, b32 
     NoteApp *app = ui->app;
     SwCanvas *c = ui->f.c;
     f32 z = ui->f.scale;
+    NoteAppV3State *v3 = note_app_v3_ensure(app);
 
     i32 f12 = ui_font_px(z, app->tw.font_ui_sm);
     i32 pad = ui_sc(z, POP_PAD_DP, POP_PAD_MIN);
+    i32 gap = ui_sc(z, POP_LIST_GAP_DP, POP_SEARCH_GAP_MIN);
+    i32 srch_h = ui_sc(z, POP_SEARCH_H_DP, POP_SEARCH_MIN_H);
     i32 row_h = ui_sc(z, POP_ROW_H_DP, POP_ROW_MIN_SZ);
     i32 sb_w = ui_sc(z, POP_SB_W_DP, POP_SB_MIN_W);
 
     Rect inner = rect_pad(pop_rect, pad);
-    i32 total_rows = 1 + SYN_LANG_COUNT;
+    Rect srch_r = rect_cut_top(&inner, srch_h);
+    (void)rect_cut_top(&inner, gap);
+    Str query = STR_EMPTY;
+    if (v3) {
+        if (ui_textbox(puf, srch_r, &v3->lang_filter_box, STR("Filter languages..."),
+                       (app->focus == FOCUS_LANG_SEARCH))) {
+            app->focus = FOCUS_LANG_SEARCH;
+            *ui->f.needs_redraw = 1;
+        }
+        query = textbox_str(&v3->lang_filter_box);
+    }
+
+    i32 match_idx[1 + SYN_LANG_COUNT];
+    i32 total_rows = 0;
+    for (i32 i = 0; i <= SYN_LANG_COUNT; ++i) {
+        Str lbl = (i == 0) ? note_tr(app, STR("Auto-detect")) : syn_lang_label((SynLang)(i - 1));
+        if (note_lang_filter_match(lbl, query)) {
+            match_idx[total_rows++] = i;
+        }
+    }
+
     f32 tot_h = (f32)(total_rows * row_h);
     Rect list_sb = {0};
     b32 need_sb = 0;
@@ -466,13 +514,14 @@ static void note_draw_lang_popover(NoteUi *ui, UiFrame *puf, Rect pop_rect, b32 
 
     canvas_push_clip(c, list_r);
     Rect row_rem = rect_make(list_r.x, list_r.y - (i32)app->lang_pop_scroll.cur_y, list_r.w, (i32)tot_h);
-    for (i32 i = 0; i < total_rows; ++i) {
+    for (i32 m = 0; m < total_rows; ++m) {
+        i32 i = match_idx[m];
         Rect rr = rect_cut_top(&row_rem, row_h);
         if (rr.y + rr.h < list_r.y || rr.y > list_r.y + list_r.h) continue;
         Str lbl = (i == 0) ? note_tr(app, STR("Auto-detect")) : syn_lang_label((SynLang)(i - 1));
         b32 is_cur = tab && ((i == 0) ? !tab->lang_manual
                                       : (tab->lang_manual && tab->lang == (SynLang)(i - 1)));
-        b32 is_sel = (app->pop_kbd_idx >= 0) ? (i == app->pop_kbd_idx) : is_cur;
+        b32 is_sel = (app->pop_kbd_idx >= 0) ? (m == app->pop_kbd_idx) : is_cur;
         if (ui_list_row(&list_f, rr, lbl, STR_EMPTY, f12, is_sel, pop_allow_click).clicked) {
             clicked_row = i;
         }
@@ -520,26 +569,39 @@ static void note_exec_indent_action(NoteApp *app, i32 idx, f64 now_sec) {
     NoteTab *tab = note_app_active_tab(app);
     static const i32 kIndWidths[IND_WIDTH_COUNT] = { IND_W_2, IND_W_4, IND_W_8 };
 
+    if (idx == IND_OPT_CONV_SPACES || idx == IND_OPT_CONV_TABS) {
+        b32 to_sp = (idx == IND_OPT_CONV_SPACES) ? 1 : 0;
+        if (tab) {
+            (void)note_doc_convert_indent(app, tab, to_sp, now_sec);
+            tab->tab_use_spaces = to_sp;
+            tab->indent_detected = 1;
+            tab->indent_manual = 1;
+            note_app_save_file_pref(app, tab, FPREF_INDENT);
+        }
+        note_app_close_popover(app, 0);
+        return;
+    }
     if (idx == IND_OPT_SPACES) {
-        app->use_spaces = 1;
         if (tab) tab->tab_use_spaces = 1;
+        else app->use_spaces = 1;
         note_app_set_status(app, "Indentation: Spaces");
     } else if (idx == IND_OPT_TABS) {
-        app->use_spaces = 0;
         if (tab) tab->tab_use_spaces = 0;
+        else app->use_spaces = 0;
         note_app_set_status(app, "Indentation: Tabs");
     } else {
         i32 w = kIndWidths[idx - IND_OPT_W2];
-        app->tab_width = w;
         if (tab) tab->tab_indent_width = w;
+        else app->tab_width = w;
         note_app_set_status_fmt(app, "Tab width: %d", w);
     }
     if (tab) {
         tab->indent_detected = 1;
         tab->indent_manual = 1;
         note_app_save_file_pref(app, tab, FPREF_INDENT);
+    } else {
+        note_app_mark_config_dirty(app, 1, now_sec);
     }
-    note_app_mark_config_dirty(app, 1, now_sec);
     note_app_close_popover(app, 0);
 }
 static Rect note_indent_calc_rect(const NoteApp *app, const ChromeAnchors *ca,
@@ -553,7 +615,7 @@ static Rect note_indent_calc_rect(const NoteApp *app, const ChromeAnchors *ca,
     i32 pw = note_pop_menu_width(tr_ind, IND_OPT_COUNT, f12, pad, z,
                                  ui_sc(z, CPOP_IND_W_DP, CPOP_IND_MIN_W),
                                  avail_w, CPOP_IND_MIN_W);
-    i32 ph = IND_OPT_COUNT * row_h + CPOP_DIV_H + pad * 2;
+    i32 ph = IND_OPT_COUNT * row_h + CPOP_DIV_H * 2 + pad * 2;
     return note_pop_anchor_above(ca->indent_btn, pw, ph, win_w, win_h, ca->status_h);
 }
 
@@ -581,7 +643,7 @@ static void note_draw_indent_popover(NoteUi *ui, UiFrame *puf, Rect pop_rect, b3
                    : (i == IND_OPT_TABS)   ? !eff_sp
                    : (i == IND_OPT_W2)     ? (eff_tw == IND_W_2)
                    : (i == IND_OPT_W4)     ? (eff_tw == IND_W_4)
-                                           : (eff_tw == IND_W_8);
+                   : (i == IND_OPT_W8)     ? (eff_tw == IND_W_8) : 0;
         b32 is_sel = (app->pop_kbd_idx >= 0) ? (i == app->pop_kbd_idx) : is_cur;
         UiBtnResult rres = ui_list_row(puf, rr, note_tr_cstr(app, kIndentLabels[i]), STR_EMPTY,
                                        f12, is_sel, pop_allow_click);
@@ -596,7 +658,7 @@ static void note_draw_indent_popover(NoteUi *ui, UiFrame *puf, Rect pop_rect, b3
             *ui->f.needs_redraw = 1;
             break;
         }
-        if (i == IND_OPT_DIV_AFTER) note_pop_draw_divider(c, th, &inner);
+        if (i == IND_OPT_DIV_AFTER || i == IND_OPT_DIV2_AFTER) note_pop_draw_divider(c, th, &inner);
     }
     canvas_pop_clip(c);
 }
@@ -622,6 +684,7 @@ b32 note_handle_popover_keys(NoteApp *app, const OS_Input *inp, f64 now_sec, b32
     if (app && app->popover == POP_EXPORT) return note_export_pop_handle_keys(app, inp, now_sec, out_redraw);
     if (app && app->popover == POP_FIRST_RUN) return note_setup_handle_keys(app, inp, now_sec, out_redraw);
     if (app && app->popover == POP_SESSIONS) return note_sessions_handle_keys(app, inp, out_redraw);
+    if (app && app->popover == POP_CONFIRM_CLOSE) return note_confirm_pop_handle_keys(app, inp, out_redraw);
     if (app && app->popover == POP_MARGIN) return note_margin_pop_handle_keys(app, inp, now_sec, out_redraw);
     if (app && app->popover == POP_NAV_HIST) return note_nav_hist_pop_handle_keys(app, inp, out_redraw);
     if (note_about_handle_keys(app, inp, out_redraw)) return 1;
@@ -656,7 +719,9 @@ static Rect note_calc_popover_rect(const NoteApp *app, const ChromeAnchors *ca,
         case POP_RECENT:
             return note_recent_calc_rect(app, ca, win_w, win_h, z);
         case POP_LANG: {
-            i32 want_h = (1 + SYN_LANG_COUNT) * row_h + pad * 2;
+            i32 srch_h = ui_sc(z, POP_SEARCH_H_DP, POP_SEARCH_MIN_H);
+            i32 gap = ui_sc(z, POP_LIST_GAP_DP, POP_SEARCH_GAP_MIN);
+            i32 want_h = srch_h + gap + (1 + SYN_LANG_COUNT) * row_h + pad * 2;
             i32 max_h = note_pop_fit_dim(z, POP_LANG_H_DP, POP_LANG_MIN_H,
                                          win_h - ca->status_h - POP_EDGE_PAD);
             i32 pw = note_pop_fit_dim(z, POP_LANG_W_DP, POP_LANG_MIN_W, avail_w);
@@ -681,7 +746,10 @@ static Rect note_calc_popover_rect(const NoteApp *app, const ChromeAnchors *ca,
             i32 btn_h = ui_sc(z, POP_CONF_BTN_H_DP, POP_CONF_BTN_MIN_H);
             i32 gap = ui_sc(z, POP_CONF_GAP_DP, POP_CONF_GAP_MIN);
             i32 msg_gap = ui_sc(z, POP_CONF_MSG_GAP_DP, POP_CONF_MSG_GAP_MIN);
-            i32 pw = note_pop_fit_dim(z, POP_CONF_W_DP, POP_CONF_MIN_W, avail_w);
+            i32 dirty_n = 0;
+            i32 cmode = note_confirm_mode(app, &dirty_n);
+            f32 w_dp = (cmode == POP_CONF_MODE_MULTI) ? POP_CONF_MULTI_W_DP : POP_CONF_W_DP;
+            i32 pw = note_pop_fit_dim(z, w_dp, POP_CONF_MIN_W, avail_w);
             i32 ph = i32_max(POP_CONF_MIN_H,
                              2 + hdr_h + 1 + cpad * 2 + lh14 + gap + lh12 + msg_gap + btn_h);
             ph = i32_min(ph, i32_max(POP_CONF_MIN_H, win_h - POP_EDGE_PAD));

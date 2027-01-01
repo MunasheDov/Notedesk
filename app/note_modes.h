@@ -70,6 +70,7 @@ enum {
     NMODE_POP_EDGE_PAD   = 12,
     NMODE_POP_CHK_MIN    = 10,
     NMODE_PILL_GAP_MIN   = 4,
+    NMODE_PILL_CHEV_MIN  = 8,
     NMODE_PILL_STRIPE_H  = 2,
     NMODE_MOD_MASK       = OS_MOD_SHIFT | OS_MOD_CTRL | OS_MOD_ALT,
 };
@@ -79,6 +80,7 @@ static const f32 NMODE_POP_ROW_H_DP = 40.0f;
 static const f32 NMODE_POP_PAD_DP   = 5.0f;
 static const f32 NMODE_POP_CHK_DP   = 11.0f;
 static const f32 NMODE_PILL_GAP_DP  = 4.0f;
+static const f32 NMODE_PILL_CHEV_DP = 10.0f;
 
 typedef struct {
     const char *pill;
@@ -362,7 +364,8 @@ static void note_chrome_draw_mode_pill(NoteUi *ui, NoteTab *tab, ChromeAnchors *
 
     note_doc_mode_sync(tab);
     Str lbl = note_tr_cstr(app, note_doc_mode_label(tab->doc_mode));
-    i32 pw = chrome_btn_w(ui->f.scale, f12, lbl);
+    i32 chev_sz = ui_sc(ui->f.scale, NMODE_PILL_CHEV_DP, NMODE_PILL_CHEV_MIN);
+    i32 pw = chrome_btn_w(ui->f.scale, f12, lbl) + chev_sz + NMODE_PILL_GAP_MIN;
     i32 gap = ui_sc(ui->f.scale, NMODE_PILL_GAP_DP, NMODE_PILL_GAP_MIN);
     if (row->w < pw + gap + min_rem_w) return;
 
@@ -371,7 +374,15 @@ static void note_chrome_draw_mode_pill(NoteUi *ui, NoteTab *tab, ChromeAnchors *
     app->mode_pill_btn = pill_r;
 
     b32 active = (app->popover == POP_MODE) ? 1 : 0;
-    UiBtnResult res = ui_button(&ui->f, pill_r, lbl, f12, 1, active, 0, 1);
+    UiBtnResult res = ui_button(&ui->f, pill_r, STR_EMPTY, f12, 1, active, 0, 1);
+    OS_FontMetrics fm12 = os_font_metrics(OS_FONT_BOLD, f12);
+    Color fg = (active && !res.hovered) ? ui->th->accent_fg : ui->th->text;
+    i32 tx = pill_r.x + NMODE_POP_TEXT_PAD;
+    i32 ty = pill_r.y + (pill_r.h - fm12.line_height) / 2;
+    draw_text(ui->f.c, OS_FONT_BOLD, f12, tx, ty, lbl, fg);
+    Rect chev_r = rect_make(pill_r.x + pill_r.w - chev_sz - NMODE_PILL_GAP_MIN,
+                            pill_r.y + (pill_r.h - chev_sz) / 2, chev_sz, chev_sz);
+    draw_icon_aa(ui->f.c, chev_r, DRAW_ICON_CHEVRON_DOWN, fg);
     if (active && pill_r.w > 2) {
         draw_rect_fill(ui->f.c, rect_get_bottom(pill_r, NMODE_PILL_STRIPE_H), ui->th->accent_bg);
     }
