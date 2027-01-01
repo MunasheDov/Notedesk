@@ -12,6 +12,7 @@
 
 #include "base/base_draw.h"
 #include "base/base_xml.h"
+#include "app/note_handles.h"
 
 enum {
     SVG_MAX_SHAPES      = 2048,  SVG_MAX_PATH_SEGS  = 32768, SVG_MAX_TEXTS       = 1024,
@@ -598,31 +599,36 @@ typedef struct {
     b32    fill_cur_col;
     b32    stroke_cur_col;
     b32    hidden;
-    i32    fill_rule;
-    i32    fill_grad;
-    i32    stroke_grad;
-    f32    stroke_w;
-    f32    opacity;
-    f32    fill_op;
-    f32    stroke_op;
-    f32    font_size;
-    i32    text_anchor;
-    u8     text_baseline;
-    u8     font_flags;
+    i32      fill_rule;
+    SvgGradH fill_grad;
+    SvgGradH stroke_grad;
+    f32      stroke_w;
+    f32      opacity;
+    f32      fill_op;
+    f32      stroke_op;
+    f32      font_size;
+    i32      text_anchor;
+    u8       text_baseline;
+    u8       font_flags;
 } SvgStyle;
 
+enum {
+    SVG_SHAPE_F_HAS_FILL   = 1u << 0,
+    SVG_SHAPE_F_HAS_STROKE = 1u << 1,
+    SVG_SHAPE_F_EVENODD    = 1u << 2,
+};
+
 typedef struct {
-    i32   seg_start;
-    i32   seg_count;
-    Color fill;
-    Color stroke;
-    b32   has_fill;
-    b32   has_stroke;
-    i32   fill_grad;
-    u8    fill_rule;
-    f32   stroke_w;
-    f32   bx0, by0, bx1, by1;
+    u16      seg_start;
+    u16      seg_count;
+    Color    fill;
+    Color    stroke;
+    SvgGradH fill_grad;
+    u8       flags;
+    f32      stroke_w;
+    f32      bx0, by0, bx1, by1;
 } SvgShape;
+BASE_STATIC_ASSERT(sizeof(SvgShape) <= 36, "SvgShape compact");
 
 typedef struct {
     f32   x, y, font_size;

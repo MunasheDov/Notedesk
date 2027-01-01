@@ -60,11 +60,10 @@ static void svg_parse_defs_pass(SvgParser *p, Str src) {
     xml_reader_init(&xr, src.data, src.len);
     XmlTok tok;
     b32 has_pending = 0;
-    i32 def_stack[SVG_DEF_STACK_CAP];
-    for (i32 i = 0; i < SVG_DEF_STACK_CAP; ++i) def_stack[i] = IDX_NONE;
+    SvgDefH def_stack[SVG_DEF_STACK_CAP] = {0};
     i32 xml_depth = 0;
     i32 in_style = 0;
-    i32 cur_grad = IDX_NONE;
+    SvgGradH cur_grad = svg_grad_h_nil();
 
     while (has_pending || xml_next(&xr, &tok)) {
         has_pending = 0;
@@ -73,13 +72,13 @@ static void svg_parse_defs_pass(SvgParser *p, Str src) {
             if (str_eq_nocase(tok.name, STR("style")) && in_style > 0) in_style--;
             if (str_eq_nocase(tok.name, STR("linearGradient")) ||
                 str_eq_nocase(tok.name, STR("radialGradient"))) {
-                cur_grad = IDX_NONE;
+                cur_grad = svg_grad_h_nil();
             }
             if (xml_depth > 0) {
                 xml_depth--;
-                if (xml_depth < SVG_DEF_STACK_CAP && def_stack[xml_depth] >= 0) {
-                    p->defs[def_stack[xml_depth]].end_off = xr.pos;
-                    def_stack[xml_depth] = IDX_NONE;
+                if (xml_depth < SVG_DEF_STACK_CAP && svg_def_h_is_valid(def_stack[xml_depth])) {
+                    p->defs[def_stack[xml_depth].v].end_off = xr.pos;
+                    def_stack[xml_depth] = svg_def_h_nil();
                 }
             }
             continue;
@@ -160,15 +159,15 @@ static void svg_parse_defs_pass(SvgParser *p, Str src) {
                 else if (str_eq_nocase(tok.name, STR("cx"))) g_cx = tok.value;
                 else if (str_eq_nocase(tok.name, STR("cy"))) g_cy = tok.value;
                 else if (str_eq_nocase(tok.name, STR("r"))) g_r = tok.value;
-            } else if (is_stop && cur_grad >= 0) {
+            } else if (is_stop && svg_grad_h_is_valid(cur_grad)) {
                 svg_apply_stop_attr(tok.name, tok.value, &s_off, &s_col, &s_op);
             }
         }
 
         if (is_style && is_open) in_style++;
         if ((is_lg || is_rg) && p->grad_count < SVG_MAX_GRADS && attr_id.len > 0) {
-            i32 gi = p->grad_count++;
-            SvgGradient *g = &p->grads[gi];
+            SvgGradH gh = svg_grad_h_make((u8)(++p->grad_count));
+            SvgGradient *g = &p->grads[gh.v];
             mem_zero(g, sizeof(*g));
             cstr_copy(g->id, SVG_ID_CAP, attr_id);
             g->kind = is_rg ? SVG_GRAD_RADIAL : SVG_GRAD_LINEAR;
@@ -189,14 +188,14 @@ static void svg_parse_defs_pass(SvgParser *p, Str src) {
                                  : ((g_units == SVG_GRAD_USER_SPACE) ? (rh * VIS_ROUND_HALF) : VIS_ROUND_HALF);
             g->r = g_r.len > 0 ? svg_parse_len_ex(g_r, VIS_ROUND_HALF, f32_min(rw, rh), 0) : rr;
             if (attr_href.len > 1 && attr_href.data[0] == '#') {
-                i32 bi = svg_find_grad(p, str_slice(attr_href, 1, attr_href.len));
-                if (bi >= 0 && p->grads[bi].stop_count > 0) {
-                    g->stop_count = p->grads[bi].stop_count;
-                    mem_copy(g->stops, p->grads[bi].stops, (usize)g->stop_count * sizeof(SvgGradStop));
+                SvgGradH bh = svg_find_grad(p, str_slice(attr_href, 1, attr_href.len));
+                if (svg_grad_h_is_valid(bh) && p->grads[bh.v].stop_count > 0) {
+                    g->stop_count = p->grads[bh.v].stop_count;
+                    mem_copy(g->stops, p->grads[bh.v].stops, (usize)g->stop_count * sizeof(SvgGradStop));
                 }
             }
-            if (is_open) cur_grad = gi;
-        } else if (is_stop && cur_grad >= 0) {
+            if (is_open) cur_grad = gh;
+        } else if (is_stop && svg_grad_h_is_valid(cur_grad)) {
             if (attr_style.len > 0) {
                 isize sp = 0;
                 for (i32 n = 0; sp < attr_style.len && n < SVG_MAX_STYLE_PROPS; ++n) {
@@ -208,16 +207,16 @@ static void svg_parse_defs_pass(SvgParser *p, Str src) {
                     if (kv.ok) svg_apply_stop_attr(str_trim(kv.head), str_trim(kv.tail), &s_off, &s_col, &s_op);
                 }
             }
-            svg_add_grad_stop(&p->grads[cur_grad], s_off, s_col, s_op);
+            svg_add_grad_stop(&p->grads[cur_grad.v], s_off, s_col, s_op);
         }
 
-        i32 rec_def = IDX_NONE;
+        SvgDefH rec_def = svg_def_h_nil();
         if (attr_id.len > 0 && !is_svg && !is_lg && !is_rg && !is_stop && !is_style &&
             !str_eq_nocase(tag, STR("defs")) && !str_eq_nocase(tag, STR("clipPath")) &&
             !str_eq_nocase(tag, STR("mask")) && !str_eq_nocase(tag, STR("filter")) &&
             p->def_count < SVG_MAX_DEFS) {
-            rec_def = p->def_count++;
-            SvgDefSlice *df = &p->defs[rec_def];
+            rec_def = svg_def_h_make((u8)(++p->def_count));
+            SvgDefSlice *df = &p->defs[rec_def.v];
             cstr_copy(df->id, SVG_ID_CAP, attr_id);
             df->start_off = tag_start;
             df->end_off = is_open ? 0 : svg_find_tag_gt(xr.src, xr.len, tag_start + 1);
@@ -245,7 +244,7 @@ static b32 svg_is_skip_tag(Str name, i32 use_depth) {
 
 static const SvgDefSlice *svg_find_def(const SvgParser *p, Str id) {
     if (!p || id.len <= 0) return 0;
-    for (i32 i = 0; i < p->def_count; ++i) {
+    for (i32 i = 1; i <= p->def_count; ++i) {
         if (str_eq(id, str_from_cstr(p->defs[i].id))) return &p->defs[i];
     }
     return 0;
@@ -486,15 +485,17 @@ static NoteSvgDoc *note_svg_doc_parse(Str src) {
     p->shapes = arena_push_raw(scratch.arena, SvgShape, SVG_MAX_SHAPES);
     p->segs = arena_push_raw(scratch.arena, SvgSeg, SVG_MAX_PATH_SEGS);
     p->texts = arena_push_raw(scratch.arena, SvgTextItem, SVG_MAX_TEXTS);
-    p->grads = arena_push_raw(scratch.arena, SvgGradient, SVG_MAX_GRADS);
+    p->grads = arena_push_raw(scratch.arena, SvgGradient, SVG_MAX_GRADS + 1);
+    mem_zero(&p->grads[0], sizeof(SvgGradient));
     p->rules = arena_push_raw(scratch.arena, SvgCssRule, SVG_MAX_CSS_RULES);
-    p->defs = arena_push_raw(scratch.arena, SvgDefSlice, SVG_MAX_DEFS);
+    p->defs = arena_push_raw(scratch.arena, SvgDefSlice, SVG_MAX_DEFS + 1);
+    mem_zero(&p->defs[0], sizeof(SvgDefSlice));
 
     if (bounded.len > 0) {
         svg_parse_defs_pass(p, bounded);
         SvgStyle root = {
             .mat = svg_mat_ident(), .fill = rgba(0, 0, 0, RGBA_MAX), .color = rgba(0, 0, 0, RGBA_MAX),
-            .has_fill = 1, .fill_rule = SVG_FILL_NONZERO, .fill_grad = IDX_NONE, .stroke_grad = IDX_NONE,
+            .has_fill = 1, .fill_rule = SVG_FILL_NONZERO,
             .stroke_w = 1.0f, .opacity = 1.0f, .fill_op = 1.0f, .stroke_op = 1.0f,
             .font_size = (f32)SVG_FONT_DEF_PX,
         };
@@ -533,7 +534,7 @@ static NoteSvgDoc *note_svg_doc_parse(Str src) {
     if (!p->has_doc_bg && p->first_is_root_rect && p->shape_count > 0) {
         const SvgShape *r0 = &p->shapes[0];
         f32 tol = f32_max(vb_w, vb_h) * SVG_BG_RECT_TOL + 1.0f;
-        if (r0->has_fill && r0->fill_grad == IDX_NONE && r0->fill.a >= SVG_OPAQUE_BG_MIN &&
+        if ((r0->flags & SVG_SHAPE_F_HAS_FILL) && svg_grad_h_is_nil(r0->fill_grad) && r0->fill.a >= SVG_OPAQUE_BG_MIN &&
             r0->bx0 <= vb_x + tol && r0->by0 <= vb_y + tol &&
             r0->bx1 >= vb_x + vb_w - tol && r0->by1 >= vb_y + vb_h - tol) {
             p->has_doc_bg = 1;
@@ -564,8 +565,8 @@ static NoteSvgDoc *note_svg_doc_parse(Str src) {
         mem_copy(doc->segs, p->segs, (usize)doc->seg_count * sizeof(SvgSeg));
     }
     if (doc->grad_count > 0) {
-        doc->grads = arena_push_raw(&doc->arena, SvgGradient, doc->grad_count);
-        mem_copy(doc->grads, p->grads, (usize)doc->grad_count * sizeof(SvgGradient));
+        doc->grads = arena_push_raw(&doc->arena, SvgGradient, doc->grad_count + 1);
+        mem_copy(doc->grads, p->grads, (usize)(doc->grad_count + 1) * sizeof(SvgGradient));
     }
     if (doc->text_count > 0) {
         doc->texts = arena_push_raw(&doc->arena, SvgTextItem, doc->text_count);
@@ -669,7 +670,7 @@ static void svg_fill_shape_aa(SwCanvas *c, const SvgShape *sh, const SvgSeg *seg
                     dir_buf[j] = d;
                 }
             }
-            if (sh->fill_rule == SVG_FILL_EVENODD) {
+            if (sh->flags & SVG_SHAPE_F_EVENODD) {
                 for (i32 k = 0; k + 1 < nx; k += 2) {
                     svg_cov_accum_span(cov_row, cx0, cx1, xs_buf[k], xs_buf[k + 1], &rmin, &rmax);
                 }
@@ -880,12 +881,12 @@ static void note_svg_doc_render(const NoteSvgDoc *doc, SwCanvas *dst,
     for (i32 i = 0; i < doc->shape_count; ++i) {
         const SvgShape *sh = &doc->shapes[i];
         const SvgSeg *segs = doc->segs + sh->seg_start;
-        if (sh->has_fill && sh->fill.a > 0) {
-            const SvgGradient *grad = (sh->fill_grad >= 0 && sh->fill_grad < doc->grad_count)
-                                          ? &doc->grads[sh->fill_grad] : 0;
+        if ((sh->flags & SVG_SHAPE_F_HAS_FILL) && sh->fill.a > 0) {
+            const SvgGradient *grad = BASE_HANDLE_VALID_IN(sh->fill_grad, doc->grad_count)
+                                          ? &doc->grads[sh->fill_grad.v] : 0;
             svg_fill_shape_aa(dst, sh, segs, grad, scale, off_x, off_y, xs_buf, dir_buf, cov_row);
         }
-        if (sh->has_stroke && sh->stroke.a > 0) {
+        if ((sh->flags & SVG_SHAPE_F_HAS_STROKE) && sh->stroke.a > 0) {
             f32 sw = f32_clamp(VIS_STROKE_MIN_PX, sh->stroke_w * scale, VIS_STROKE_MAX_PX);
             for (i32 j = 0; j < sh->seg_count; ++j) {
                 if (segs[j].kind == SVG_SEG_CLOSE_FILL) continue;

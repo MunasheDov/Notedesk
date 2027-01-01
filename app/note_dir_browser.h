@@ -11,10 +11,11 @@
 
 #include "app/note_ui.h"
 #include "app/note_i18n.h"
+#include "app/note_handles.h"
 #include "widgets/w_tree.h"
 
 enum {
-    NDB_MAX_NODES      = 2048,
+    NDB_MAX_NODES      = 2047,
     NDB_INIT_NODE_CAP  = 128,
     NDB_DIR_SCAN_CAP   = 512,
     NDB_MAX_DEPTH      = 64,
@@ -43,18 +44,18 @@ static const f32 NDB_PAD_X_DP      = 8.0f;
 static const f32 NDB_TREE_FONT_DP  = 12.0f;
 
 typedef struct {
-    i32  parent;
-    i32  first_child;
-    i32  last_child;
-    i32  next_sibling;
-    u16  depth;
-    u8   is_dir;
-    u8   expanded;
-    u8   children_loaded;
-    u8   is_hidden;
-    u8   _pad[NDB_NODE_PAD];
-    i64  size;
-    char name[OS_DIR_NAME_CAP];
+    NdbNodeH parent;
+    NdbNodeH first_child;
+    NdbNodeH last_child;
+    NdbNodeH next_sibling;
+    u16      depth;
+    u8       is_dir;
+    u8       expanded;
+    u8       children_loaded;
+    u8       is_hidden;
+    u8       _pad[NDB_NODE_PAD];
+    i64      size;
+    char     name[OS_DIR_NAME_CAP];
 } NoteDirNode;
 
 typedef struct {
@@ -65,12 +66,12 @@ typedef struct {
     b32          truncated;
     b32          toggled_in_frame;
     b32          activated_in_frame;
-    i32          first_root_child;
-    i32          last_root_child;
+    NdbNodeH     first_root_child;
+    NdbNodeH     last_root_child;
     NoteDirNode *nodes;
     i32          node_count;
     i32          node_cap;
-    i32         *vis_rows;
+    NdbNodeH    *vis_rows;
     i32          vis_count;
     i32          vis_cap;
     WTreeState   tree;
@@ -222,52 +223,53 @@ static void ndb_sort_entries(OS_DirEntry *ents, isize count) {
     }
 }
 
-static i32 ndb_add_node(NoteDirBrowser *db, i32 parent, u16 depth, const OS_DirEntry *e) {
+static NdbNodeH ndb_add_node(NoteDirBrowser *db, NdbNodeH parent, u16 depth, const OS_DirEntry *e) {
     if (db->node_count >= NDB_MAX_NODES) {
         db->truncated = 1;
-        return IDX_NONE;
+        return ndb_node_h_nil();
     }
-    if (db->node_count >= db->node_cap) {
-        i32 ncap = i32_min(NDB_MAX_NODES, (db->node_cap > 0) ? (db->node_cap * 2) : NDB_INIT_NODE_CAP);
+    i32 need_slots = db->node_count + 2;
+    if (need_slots > db->node_cap) {
+        i32 old_cap = db->node_cap;
+        i32 ncap = i32_min(NDB_MAX_NODES + 1, (old_cap > 0) ? (old_cap * 2) : NDB_INIT_NODE_CAP);
+        if (ncap < need_slots) ncap = need_slots;
         NoteDirNode *nn = (NoteDirNode *)os_mem_realloc(db->nodes, (usize)ncap * sizeof(NoteDirNode));
-        if (!nn) return IDX_NONE;
+        if (!nn) return ndb_node_h_nil();
+        if (old_cap == 0) mem_zero(&nn[0], sizeof(NoteDirNode));
         db->nodes = nn;
         db->node_cap = ncap;
     }
-    i32 idx = db->node_count++;
-    NoteDirNode *nd = &db->nodes[idx];
+    NdbNodeH h = ndb_node_h_make((u16)(++db->node_count));
+    NoteDirNode *nd = &db->nodes[h.v];
     mem_zero(nd, sizeof(*nd));
     nd->parent = parent;
-    nd->first_child = IDX_NONE;
-    nd->last_child = IDX_NONE;
-    nd->next_sibling = IDX_NONE;
     nd->depth = depth;
     nd->is_dir = e->is_dir ? 1u : 0u;
     nd->is_hidden = (e->name[0] == '.') ? 1u : 0u;
     nd->size = e->size;
     cstr_copy_cstr(nd->name, OS_DIR_NAME_CAP, e->name);
 
-    if (parent < 0) {
-        if (db->first_root_child < 0) db->first_root_child = idx;
-        else db->nodes[db->last_root_child].next_sibling = idx;
-        db->last_root_child = idx;
-    } else if (parent < idx) {
-        NoteDirNode *p = &db->nodes[parent];
-        if (p->first_child < 0) p->first_child = idx;
-        else db->nodes[p->last_child].next_sibling = idx;
-        p->last_child = idx;
+    if (ndb_node_h_is_nil(parent)) {
+        if (ndb_node_h_is_nil(db->first_root_child)) db->first_root_child = h;
+        else db->nodes[db->last_root_child.v].next_sibling = h;
+        db->last_root_child = h;
+    } else if (parent.v < h.v) {
+        NoteDirNode *p = &db->nodes[parent.v];
+        if (ndb_node_h_is_nil(p->first_child)) p->first_child = h;
+        else db->nodes[p->last_child.v].next_sibling = h;
+        p->last_child = h;
     }
-    return idx;
+    return h;
 }
 
-static b32 ndb_build_node_path(const NoteDirBrowser *db, i32 node_idx, char *out, isize out_cap) {
-    if (!db || !out || out_cap <= 1 || node_idx < 0 || node_idx >= db->node_count) return 0;
-    i32 chain[NDB_MAX_DEPTH];
+static b32 ndb_build_node_path(const NoteDirBrowser *db, NdbNodeH node_h, char *out, isize out_cap) {
+    if (!db || !out || out_cap <= 1 || !BASE_HANDLE_VALID_IN(node_h, db->node_count)) return 0;
+    NdbNodeH chain[NDB_MAX_DEPTH];
     i32 len = 0;
-    i32 cur = node_idx;
-    while (cur >= 0 && cur < db->node_count && len < NDB_MAX_DEPTH) {
+    NdbNodeH cur = node_h;
+    while (BASE_HANDLE_VALID_IN(cur, db->node_count) && len < NDB_MAX_DEPTH) {
         chain[len++] = cur;
-        cur = db->nodes[cur].parent;
+        cur = db->nodes[cur.v].parent;
     }
     if (len <= 0) return 0;
 
@@ -276,12 +278,12 @@ static b32 ndb_build_node_path(const NoteDirBrowser *db, i32 node_idx, char *out
     char sep = ndb_dir_sep(db->root_dir);
     for (i32 i = len - 1; i >= 0; --i) {
         if (sb.len > 0 && !ndb_is_sep(out[sb.len - 1])) sb_char(&sb, sep);
-        sb_cstr(&sb, db->nodes[chain[i]].name);
+        sb_cstr(&sb, db->nodes[chain[i].v].name);
     }
     return (sb.len > 0 && sb.len < out_cap) ? 1 : 0;
 }
 
-static void ndb_load_children_dir(NoteDirBrowser *db, i32 parent_idx, const char *dir_path, u16 depth) {
+static void ndb_load_children_dir(NoteDirBrowser *db, NdbNodeH parent_h, const char *dir_path, u16 depth) {
     if (!db || !dir_path || !dir_path[0]) return;
     ArenaTemp sc = scratch_begin(0, 0);
     OS_DirEntry *ents = arena_push_raw(sc.arena, OS_DirEntry, NDB_DIR_SCAN_CAP);
@@ -295,7 +297,7 @@ static void ndb_load_children_dir(NoteDirBrowser *db, i32 parent_idx, const char
     }
     if (kept > 1) ndb_sort_entries(ents, kept);
     for (isize i = 0; i < kept; ++i) {
-        if (ndb_add_node(db, parent_idx, depth, &ents[i]) < 0) break;
+        if (ndb_node_h_is_nil(ndb_add_node(db, parent_h, depth, &ents[i]))) break;
     }
     scratch_end(sc);
 }
@@ -304,8 +306,8 @@ static void ndb_reload_root(NoteDirBrowser *db) {
     if (!db) return;
     db->node_count = 0;
     db->vis_count = 0;
-    db->first_root_child = IDX_NONE;
-    db->last_root_child = IDX_NONE;
+    db->first_root_child = ndb_node_h_nil();
+    db->last_root_child = ndb_node_h_nil();
     db->truncated = 0;
     db->vis_dirty = 1;
     db->loaded = 1;
@@ -313,7 +315,7 @@ static void ndb_reload_root(NoteDirBrowser *db) {
     db->tree.sel_row = IDX_NONE;
     db->tree.last_click_row = IDX_NONE;
     if (db->root_dir[0]) {
-        ndb_load_children_dir(db, IDX_NONE, db->root_dir, 0u);
+        ndb_load_children_dir(db, ndb_node_h_nil(), db->root_dir, 0u);
     }
 }
 
@@ -321,34 +323,34 @@ static void ndb_ensure_vis(NoteDirBrowser *db) {
     if (!db || !db->vis_dirty) return;
     db->vis_dirty = 0;
     db->vis_count = 0;
-    if (db->first_root_child < 0 || db->node_count <= 0) return;
+    if (ndb_node_h_is_nil(db->first_root_child) || db->node_count <= 0) return;
     if (db->vis_cap < db->node_count) {
-        i32 *nv = (i32 *)os_mem_realloc(db->vis_rows, (usize)db->node_count * sizeof(i32));
+        NdbNodeH *nv = (NdbNodeH *)os_mem_realloc(db->vis_rows, (usize)db->node_count * sizeof(NdbNodeH));
         if (!nv) return;
         db->vis_rows = nv;
         db->vis_cap = db->node_count;
     }
-    i32 cur = db->first_root_child;
-    while (cur >= 0 && cur < db->node_count && db->vis_count < db->node_count) {
+    NdbNodeH cur = db->first_root_child;
+    while (BASE_HANDLE_VALID_IN(cur, db->node_count) && db->vis_count < db->node_count) {
         db->vis_rows[db->vis_count++] = cur;
-        const NoteDirNode *nd = &db->nodes[cur];
-        if (nd->is_dir && nd->expanded && nd->first_child >= 0) {
+        const NoteDirNode *nd = &db->nodes[cur.v];
+        if (nd->is_dir && nd->expanded && ndb_node_h_is_valid(nd->first_child)) {
             cur = nd->first_child;
             continue;
         }
-        while (cur >= 0 && cur < db->node_count) {
-            if (db->nodes[cur].next_sibling >= 0) {
-                cur = db->nodes[cur].next_sibling;
+        while (BASE_HANDLE_VALID_IN(cur, db->node_count)) {
+            if (ndb_node_h_is_valid(db->nodes[cur.v].next_sibling)) {
+                cur = db->nodes[cur.v].next_sibling;
                 break;
             }
-            cur = db->nodes[cur].parent;
+            cur = db->nodes[cur.v].parent;
         }
     }
 }
 
-static b32 ndb_toggle_node(NoteDirBrowser *db, i32 node_idx) {
-    if (!db || node_idx < 0 || node_idx >= db->node_count) return 0;
-    NoteDirNode *nd = &db->nodes[node_idx];
+static b32 ndb_toggle_node(NoteDirBrowser *db, NdbNodeH node_h) {
+    if (!db || !BASE_HANDLE_VALID_IN(node_h, db->node_count)) return 0;
+    NoteDirNode *nd = &db->nodes[node_h.v];
     if (!nd->is_dir) return 0;
     if (nd->expanded) {
         nd->expanded = 0u;
@@ -358,13 +360,13 @@ static b32 ndb_toggle_node(NoteDirBrowser *db, i32 node_idx) {
     if (!nd->children_loaded && nd->depth + 1u < (u16)NDB_MAX_DEPTH) {
         ArenaTemp sc = scratch_begin(0, 0);
         char *sub_path = arena_push_raw(sc.arena, char, PATH_CAP);
-        if (ndb_build_node_path(db, node_idx, sub_path, PATH_CAP)) {
+        if (ndb_build_node_path(db, node_h, sub_path, PATH_CAP)) {
             u16 child_depth = (u16)(nd->depth + 1u);
-            ndb_load_children_dir(db, node_idx, sub_path, child_depth);
+            ndb_load_children_dir(db, node_h, sub_path, child_depth);
         }
         scratch_end(sc);
         /* Re-fetch pointer after possible realloc inside ndb_add_node */
-        nd = &db->nodes[node_idx];
+        nd = &db->nodes[node_h.v];
         nd->children_loaded = 1u;
     }
     nd->expanded = 1u;
@@ -372,12 +374,12 @@ static b32 ndb_toggle_node(NoteDirBrowser *db, i32 node_idx) {
     return 1;
 }
 
-static void ndb_open_node(NoteApp *app, NoteDirBrowser *db, i32 node_idx, b32 replace_current) {
-    if (!app || !db || node_idx < 0 || node_idx >= db->node_count) return;
-    if (db->nodes[node_idx].is_dir) return;
+static void ndb_open_node(NoteApp *app, NoteDirBrowser *db, NdbNodeH node_h, b32 replace_current) {
+    if (!app || !db || !BASE_HANDLE_VALID_IN(node_h, db->node_count)) return;
+    if (db->nodes[node_h.v].is_dir) return;
     ArenaTemp sc = scratch_begin(0, 0);
     char *full_path = arena_push_raw(sc.arena, char, PATH_CAP);
-    if (ndb_build_node_path(db, node_idx, full_path, PATH_CAP)) {
+    if (ndb_build_node_path(db, node_h, full_path, PATH_CAP)) {
         i32 tidx = note_app_open_path_ex(app, full_path, 0, replace_current);
         if (tidx >= 0) {
             app->focus = FOCUS_EDITOR;
@@ -424,9 +426,9 @@ static b32 ndb_model_row_info(void *ctx, i32 row, Arena *a, WTreeRow *out) {
     if (!mc || !mc->db || !out) return 0;
     ndb_ensure_vis(mc->db);
     if (row < 0 || row >= mc->db->vis_count) return 0;
-    i32 nidx = mc->db->vis_rows[row];
-    if (nidx < 0 || nidx >= mc->db->node_count) return 0;
-    const NoteDirNode *nd = &mc->db->nodes[nidx];
+    NdbNodeH nh = mc->db->vis_rows[row];
+    if (!BASE_HANDLE_VALID_IN(nh, mc->db->node_count)) return 0;
+    const NoteDirNode *nd = &mc->db->nodes[nh.v];
     const ThemePalette *th = mc->th;
 
     out->depth = (i32)nd->depth;
@@ -435,7 +437,7 @@ static b32 ndb_model_row_info(void *ctx, i32 row, Arena *a, WTreeRow *out) {
     if (nd->is_dir) {
         out->key = str_fmt(a, "%s/", nd->name);
         out->key_color = nd->is_hidden ? th->muted_text : th->syn[SYN_FUNC];
-        if (nd->children_loaded && nd->first_child < 0) {
+        if (nd->children_loaded && ndb_node_h_is_nil(nd->first_child)) {
             out->badge = note_tr(mc->app, STR("(empty)"));
             out->badge_color = th->muted_text;
         }
@@ -444,7 +446,7 @@ static b32 ndb_model_row_info(void *ctx, i32 row, Arena *a, WTreeRow *out) {
         b32 is_active = 0;
         if (mc->active_path && mc->active_path[0]) {
             char *pbuf = arena_push_raw(a, char, PATH_CAP);
-            if (ndb_build_node_path(mc->db, nidx, pbuf, PATH_CAP) &&
+            if (ndb_build_node_path(mc->db, nh, pbuf, PATH_CAP) &&
                 cstr_eq(pbuf, mc->active_path)) {
                 is_active = 1;
             }
@@ -471,11 +473,11 @@ static i32 ndb_model_parent_row(void *ctx, i32 row) {
     if (!mc || !mc->db) return IDX_NONE;
     ndb_ensure_vis(mc->db);
     if (row < 0 || row >= mc->db->vis_count) return IDX_NONE;
-    i32 nidx = mc->db->vis_rows[row];
-    i32 pidx = (nidx >= 0 && nidx < mc->db->node_count) ? mc->db->nodes[nidx].parent : IDX_NONE;
-    if (pidx < 0) return IDX_NONE;
+    NdbNodeH nh = mc->db->vis_rows[row];
+    NdbNodeH ph = BASE_HANDLE_VALID_IN(nh, mc->db->node_count) ? mc->db->nodes[nh.v].parent : ndb_node_h_nil();
+    if (ndb_node_h_is_nil(ph)) return IDX_NONE;
     for (i32 r = row - 1; r >= 0; --r) {
-        if (mc->db->vis_rows[r] == pidx) return r;
+        if (ndb_node_h_eq(mc->db->vis_rows[r], ph)) return r;
     }
     return IDX_NONE;
 }
@@ -498,8 +500,8 @@ static NoteDirBrowser *ndb_ensure_state(NoteApp *app) {
         db = (NoteDirBrowser *)os_mem_alloc(sizeof(NoteDirBrowser));
         if (!db) return 0;
         mem_zero(db, sizeof(*db));
-        db->first_root_child = IDX_NONE;
-        db->last_root_child = IDX_NONE;
+        db->first_root_child = ndb_node_h_nil();
+        db->last_root_child = ndb_node_h_nil();
         w_tree_state_init(&db->tree);
         db->tree.font_px = NDB_TREE_FONT_DP;
         app->dir_browser = db;
@@ -662,7 +664,7 @@ static void note_dir_browser_draw(NoteUi *ui, Rect r) {
 
     b32 body_hot = ui->f.allow_input && ui_region_contains(tree_body, inp->mouse_x, inp->mouse_y);
     i32 pre_row = IDX_NONE;
-    i32 pre_node = IDX_NONE;
+    NdbNodeH pre_node = ndb_node_h_nil();
     if (body_hot && db->vis_count > 0 &&
         (inp->btn_pressed[OS_MBTN_LEFT] || inp->btn_pressed[OS_MBTN_MIDDLE])) {
         i32 hr = db->tree.scroll_row + (inp->mouse_y - tree_body.y) / lh;
@@ -697,9 +699,9 @@ static void note_dir_browser_draw(NoteUi *ui, Rect r) {
     w_tree_draw(&ui->f, &tree_st, &model, &db->tree, body, &app->frame);
 
     /* Single left-click toggles folders or opens files in current tab; middle-click opens in new tab */
-    if (pre_node >= 0 && pre_node < db->node_count) {
+    if (BASE_HANDLE_VALID_IN(pre_node, db->node_count)) {
         if (inp->btn_pressed[OS_MBTN_LEFT]) {
-            if (db->nodes[pre_node].is_dir) {
+            if (db->nodes[pre_node.v].is_dir) {
                 if (!db->toggled_in_frame && ndb_toggle_node(db, pre_node)) {
                     ndb_ensure_vis(db);
                     i32 vis_r = i32_max(1, db->tree.last_vis_rows);
@@ -711,7 +713,7 @@ static void note_dir_browser_draw(NoteUi *ui, Rect r) {
                 ndb_open_node(app, db, pre_node, 1);
                 if (ui->f.needs_redraw) *ui->f.needs_redraw = 1;
             }
-        } else if (inp->btn_pressed[OS_MBTN_MIDDLE] && !db->nodes[pre_node].is_dir) {
+        } else if (inp->btn_pressed[OS_MBTN_MIDDLE] && !db->nodes[pre_node.v].is_dir) {
             db->tree.sel_row = pre_row;
             ndb_open_node(app, db, pre_node, 0);
             if (ui->f.needs_redraw) *ui->f.needs_redraw = 1;

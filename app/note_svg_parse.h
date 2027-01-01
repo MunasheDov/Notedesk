@@ -215,12 +215,12 @@ static void svg_apply_transform(SvgStyle *st, Str xform) {
     }
 }
 
-static i32 svg_find_grad(const SvgParser *p, Str id) {
-    if (!p || id.len <= 0) return IDX_NONE;
-    for (i32 i = 0; i < p->grad_count; ++i) {
-        if (str_eq(id, str_from_cstr(p->grads[i].id))) return i;
+static SvgGradH svg_find_grad(const SvgParser *p, Str id) {
+    if (!p || id.len <= 0) return svg_grad_h_nil();
+    for (i32 i = 1; i <= p->grad_count; ++i) {
+        if (str_eq(id, str_from_cstr(p->grads[i].id))) return svg_grad_h_make((u8)i);
     }
-    return IDX_NONE;
+    return svg_grad_h_nil();
 }
 
 static Str svg_strip_important(Str v) {
@@ -234,17 +234,17 @@ static void svg_apply_paint(const SvgParser *p, SvgStyle *st, b32 is_fill, Str v
     Str url_id = STR_EMPTY;
     Str fb = STR_EMPTY;
     if (vis_parse_url_id(val, &url_id, &fb)) {
-        i32 gi = svg_find_grad(p, url_id);
-        if (gi >= 0) {
-            Color mid = svg_eval_grad_t(&p->grads[gi], VIS_ROUND_HALF);
+        SvgGradH gh = svg_find_grad(p, url_id);
+        if (svg_grad_h_is_valid(gh)) {
+            Color mid = svg_eval_grad_t(&p->grads[gh.v], VIS_ROUND_HALF);
             if (is_fill) {
                 st->has_fill = 1;
-                st->fill_grad = gi;
+                st->fill_grad = gh;
                 st->fill_cur_col = 0;
                 st->fill = mid;
             } else {
                 st->has_stroke = 1;
-                st->stroke_grad = gi;
+                st->stroke_grad = gh;
                 st->stroke_cur_col = 0;
                 st->stroke = mid;
             }
@@ -255,12 +255,12 @@ static void svg_apply_paint(const SvgParser *p, SvgStyle *st, b32 is_fill, Str v
     if (str_eq_nocase(val, STR("currentColor"))) {
         if (is_fill) {
             st->has_fill = 1;
-            st->fill_grad = IDX_NONE;
+            st->fill_grad = svg_grad_h_nil();
             st->fill_cur_col = 1;
             st->fill = st->color;
         } else {
             st->has_stroke = 1;
-            st->stroke_grad = IDX_NONE;
+            st->stroke_grad = svg_grad_h_nil();
             st->stroke_cur_col = 1;
             st->stroke = st->color;
         }
@@ -271,12 +271,12 @@ static void svg_apply_paint(const SvgParser *p, SvgStyle *st, b32 is_fill, Str v
     if (vis_parse_css_color(val, &col, &is_none)) {
         if (is_fill) {
             st->has_fill = !is_none;
-            st->fill_grad = IDX_NONE;
+            st->fill_grad = svg_grad_h_nil();
             st->fill_cur_col = 0;
             st->fill = col;
         } else {
             st->has_stroke = !is_none;
-            st->stroke_grad = IDX_NONE;
+            st->stroke_grad = svg_grad_h_nil();
             st->stroke_cur_col = 0;
             st->stroke = col;
         }
@@ -496,17 +496,19 @@ static void svg_finish_shape(SvgParser *p, const SvgStyle *st, i32 seg_start, b3
     SvgShape *sh = &p->shapes[p->shape_count];
     if (p->shape_count == 0 && is_root_rect) p->first_is_root_rect = 1;
     p->shape_count++;
-    sh->seg_start = seg_start;
-    sh->seg_count = cnt;
-    sh->has_fill = (allow_fill && st->has_fill) ? 1 : 0;
-    sh->has_stroke = (st->has_stroke && st->stroke_w > 0.0f) ? 1 : 0;
-    sh->fill_grad = (sh->has_fill && st->fill_grad >= 0) ? st->fill_grad : IDX_NONE;
-    sh->fill_rule = (u8)st->fill_rule;
+    sh->seg_start = (u16)seg_start;
+    sh->seg_count = (u16)cnt;
+    b32 has_fill = (allow_fill && st->has_fill) ? 1 : 0;
+    b32 has_stroke = (st->has_stroke && st->stroke_w > 0.0f) ? 1 : 0;
+    sh->flags = (u8)((has_fill ? SVG_SHAPE_F_HAS_FILL : 0u) |
+                     (has_stroke ? SVG_SHAPE_F_HAS_STROKE : 0u) |
+                     ((st->fill_rule == SVG_FILL_EVENODD) ? SVG_SHAPE_F_EVENODD : 0u));
+    sh->fill_grad = has_fill ? st->fill_grad : svg_grad_h_nil();
     f32 fa = f32_clamp(0.0f, st->opacity * st->fill_op, 1.0f);
     f32 sa = f32_clamp(0.0f, st->opacity * st->stroke_op, 1.0f);
     Color fc = st->fill_cur_col ? st->color : st->fill;
     Color sc = st->stroke_cur_col ? st->color : st->stroke;
-    u8 fill_a = (sh->fill_grad >= 0)
+    u8 fill_a = svg_grad_h_is_valid(sh->fill_grad)
                     ? (u8)(fa * VIS_RGBA_MAX_F + VIS_ROUND_HALF)
                     : (u8)((f32)fc.a * fa + VIS_ROUND_HALF);
     sh->fill = rgba(fc.r, fc.g, fc.b, fill_a);

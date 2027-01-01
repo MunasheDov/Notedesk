@@ -11,6 +11,7 @@
  */
 
 #include "base/base_ui.h"
+#include "app/note_handles.h"
 #include "app/note_svg_preview.h"
 
 enum {
@@ -55,7 +56,15 @@ static const f32 DOT_QUARTER         = 0.25f;
 static const f32 DOT_INF_K           = 1000000.0f;
 
 typedef u8 DotShape;
-enum { DOT_SHAPE_ELLIPSE = 0, DOT_SHAPE_BOX = 1, DOT_SHAPE_CIRCLE = 2, DOT_SHAPE_DIAMOND = 3, DOT_SHAPE_PLAINTEXT = 4 };
+enum {
+    DOT_SHAPE_NONE = 0, DOT_SHAPE_ELLIPSE = 1, DOT_SHAPE_BOX = 2,
+    DOT_SHAPE_CIRCLE = 3, DOT_SHAPE_DIAMOND = 4, DOT_SHAPE_PLAINTEXT = 5,
+};
+
+enum {
+    DOT_EDGE_F_DIRECTED = 1u << 0,
+    DOT_EDGE_F_HAS_COL  = 1u << 1,
+};
 
 typedef u8 DotRankDir;
 enum { DOT_DIR_TB = 0, DOT_DIR_LR = 1, DOT_DIR_BT = 2, DOT_DIR_RL = 3 };
@@ -71,21 +80,22 @@ typedef struct {
     DotShape shape;
     Color    fill, border, fontcolor;
     b32      has_fill, has_border, has_fontcolor;
-    i32      rank, order;
+    u8       rank, order;
     f32      bary, w, h, cx, cy;
 } DotNode;
 
 typedef struct {
-    i32   src, dst;
-    char  label[DOT_EDGE_LBL_CAP];
-    Color col;
-    b32   has_col, directed;
+    DotNodeH src, dst;
+    u8       flags;
+    char     label[DOT_EDGE_LBL_CAP];
+    Color    col;
 } DotEdge;
+BASE_STATIC_ASSERT(sizeof(DotEdge) <= 56, "DotEdge compact");
 
 typedef struct {
     DotShape shape;
     Color    fill, border, fontcolor;
-    b32      has_fill, has_border, has_fontcolor, has_shape;
+    b32      has_fill, has_border, has_fontcolor;
 } DotAttrStyle;
 
 typedef struct {
@@ -229,34 +239,34 @@ static b32 dot_next_tok(DotLexer *lx, DotTok *out) {
 
 /* ---- Graph Construction & Parsing ---- */
 
-static i32 dot_find_or_add_node(DotGraph *g, Str id) {
-    if (id.len <= 0) return IDX_NONE;
+static DotNodeH dot_find_or_add_node(DotGraph *g, Str id) {
+    if (id.len <= 0) return dot_node_h_nil();
     char clean[DOT_ID_CAP];
     cstr_copy(clean, DOT_ID_CAP, id);
-    for (i32 i = 0; i < g->node_count; ++i) {
-        if (cstr_eq(g->nodes[i].id, clean)) return i;
+    for (i32 i = 1; i <= g->node_count; ++i) {
+        if (cstr_eq(g->nodes[i].id, clean)) return dot_node_h_make((u8)i);
     }
     if (g->node_count >= DOT_MAX_NODES) {
         g->was_capped = 1;
-        return IDX_NONE;
+        return dot_node_h_nil();
     }
-    i32 idx = g->node_count++;
-    DotNode *nd = &g->nodes[idx];
+    DotNodeH h = dot_node_h_make((u8)(++g->node_count));
+    DotNode *nd = &g->nodes[h.v];
     mem_zero(nd, sizeof(*nd));
     cstr_copy_cstr(nd->id, DOT_ID_CAP, clean);
     cstr_copy_cstr(nd->label, DOT_LABEL_CAP, clean);
-    nd->shape = g->def_node.has_shape ? g->def_node.shape : DOT_SHAPE_ELLIPSE;
+    nd->shape = (g->def_node.shape != DOT_SHAPE_NONE) ? g->def_node.shape : DOT_SHAPE_ELLIPSE;
     nd->has_fill = g->def_node.has_fill;
     nd->fill = g->def_node.fill;
     nd->has_border = g->def_node.has_border;
     nd->border = g->def_node.border;
     nd->has_fontcolor = g->def_node.has_fontcolor;
     nd->fontcolor = g->def_node.fontcolor;
-    return idx;
+    return h;
 }
 
-static i32 dot_add_edge(DotGraph *g, i32 src, i32 dst, b32 directed) {
-    if (src < 0 || dst < 0) return IDX_NONE;
+static i32 dot_add_edge(DotGraph *g, DotNodeH src, DotNodeH dst, b32 directed) {
+    if (dot_node_h_is_nil(src) || dot_node_h_is_nil(dst)) return IDX_NONE;
     if (g->edge_count >= DOT_MAX_EDGES) {
         g->was_capped = 1;
         return IDX_NONE;
@@ -266,8 +276,8 @@ static i32 dot_add_edge(DotGraph *g, i32 src, i32 dst, b32 directed) {
     mem_zero(e, sizeof(*e));
     e->src = src;
     e->dst = dst;
-    e->directed = directed ? 1 : 0;
-    e->has_col = g->has_def_edge_col;
+    e->flags = (u8)((directed ? DOT_EDGE_F_DIRECTED : 0u) |
+                    (g->has_def_edge_col ? DOT_EDGE_F_HAS_COL : 0u));
     e->col = g->def_edge_col;
     return idx;
 }
@@ -331,10 +341,7 @@ static void dot_parse_attr_list(DotLexer *lx, DotGraph *g, DotAttrStyle *opt_st,
         } else if (str_eq_nocase(ks, STR("shape"))) {
             DotShape sh = dot_parse_shape(vs);
             if (opt_nd) opt_nd->shape = sh;
-            if (opt_st) {
-                opt_st->shape = sh;
-                opt_st->has_shape = 1;
-            }
+            if (opt_st) opt_st->shape = sh;
         } else if (vis_parse_css_color(vs, &col, &is_none) && !is_none) {
             if (str_eq_nocase(ks, STR("fillcolor"))) {
                 dot_set_color_slot(col, opt_nd ? &opt_nd->fill : 0, opt_nd ? &opt_nd->has_fill : 0,
@@ -344,7 +351,7 @@ static void dot_parse_attr_list(DotLexer *lx, DotGraph *g, DotAttrStyle *opt_st,
                                    opt_st ? &opt_st->border : 0, opt_st ? &opt_st->has_border : 0);
                 for (i32 i = 0; i < edge_cnt; ++i) {
                     opt_edges[i].col = col;
-                    opt_edges[i].has_col = 1;
+                    opt_edges[i].flags |= DOT_EDGE_F_HAS_COL;
                 }
             } else if (str_eq_nocase(ks, STR("fontcolor"))) {
                 dot_set_color_slot(col, opt_nd ? &opt_nd->fontcolor : 0, opt_nd ? &opt_nd->has_fontcolor : 0,
@@ -429,10 +436,10 @@ static void dot_parse_document(DotGraph *g, Str src) {
             continue;
         }
 
-        i32 first = dot_find_or_add_node(g, ts);
+        DotNodeH first = dot_find_or_add_node(g, ts);
         if (nx.kind == DTOK_ARROW || nx.kind == DTOK_DASH) {
             i32 e_start = g->edge_count;
-            i32 prev = first;
+            DotNodeH prev = first;
             for (;;) {
                 b32 dir = (nx.kind == DTOK_ARROW) ? 1 : g->is_directed;
                 if (nx.kind == DTOK_ARROW) g->is_directed = 1;
@@ -443,7 +450,7 @@ static void dot_parse_document(DotGraph *g, Str src) {
                     while (dot_next_tok(&lx, &item) && item.kind != DTOK_RBRACE) {
                         if (item.kind == DTOK_ID) {
                             dot_skip_port(&lx);
-                            i32 dst = dot_find_or_add_node(g, str_make(item.text, item.len));
+                            DotNodeH dst = dot_find_or_add_node(g, str_make(item.text, item.len));
                             (void)dot_add_edge(g, prev, dst, dir);
                         }
                     }
@@ -451,7 +458,7 @@ static void dot_parse_document(DotGraph *g, Str src) {
                 }
                 if (rhs.kind != DTOK_ID) break;
                 dot_skip_port(&lx);
-                i32 cur = dot_find_or_add_node(g, str_make(rhs.text, rhs.len));
+                DotNodeH cur = dot_find_or_add_node(g, str_make(rhs.text, rhs.len));
                 (void)dot_add_edge(g, prev, cur, dir);
                 prev = cur;
                 DotLexer s2 = lx;
@@ -467,7 +474,7 @@ static void dot_parse_document(DotGraph *g, Str src) {
                 dot_parse_attr_list(&lx, g, 0, 0, ec > 0 ? &g->edges[e_start] : 0, ec);
             } else lx = s3;
         } else if (nx.kind == DTOK_LBRACK) {
-            dot_parse_attr_list(&lx, g, 0, (first >= 0) ? &g->nodes[first] : 0, 0, 0);
+            dot_parse_attr_list(&lx, g, 0, dot_node_h_is_valid(first) ? &g->nodes[first.v] : 0, 0, 0);
         } else {
             lx = saved;
         }
@@ -476,81 +483,87 @@ static void dot_parse_document(DotGraph *g, Str src) {
 
 /* ---- Deterministic Cycle-Safe Sugiyama Layered Layout ---- */
 
-static void dot_bary_sort_rank(DotGraph *g, i32 *list, i32 cnt, i32 r, b32 forward) {
+static void dot_bary_sort_rank(DotGraph *g, DotNodeH *list, i32 cnt, i32 r, b32 forward) {
     for (i32 i = 0; i < cnt; ++i) {
-        i32 u = list[i];
+        DotNodeH u = list[i];
         f32 sum = 0.0f;
         i32 deg = 0;
         for (i32 e = 0; e < g->edge_count; ++e) {
-            i32 nb = IDX_NONE;
-            if (forward && g->edges[e].dst == u && g->nodes[g->edges[e].src].rank < r) nb = g->edges[e].src;
-            else if (!forward && g->edges[e].src == u && g->nodes[g->edges[e].dst].rank > r) nb = g->edges[e].dst;
-            if (nb >= 0) {
-                sum += (f32)g->nodes[nb].order;
+            DotNodeH nb = dot_node_h_nil();
+            if (forward && dot_node_h_eq(g->edges[e].dst, u) && (i32)g->nodes[g->edges[e].src.v].rank < r) {
+                nb = g->edges[e].src;
+            } else if (!forward && dot_node_h_eq(g->edges[e].src, u) && (i32)g->nodes[g->edges[e].dst.v].rank > r) {
+                nb = g->edges[e].dst;
+            }
+            if (dot_node_h_is_valid(nb)) {
+                sum += (f32)g->nodes[nb.v].order;
                 deg++;
             }
         }
-        g->nodes[u].bary = (deg > 0) ? (sum / (f32)deg) : (f32)g->nodes[u].order;
+        g->nodes[u.v].bary = (deg > 0) ? (sum / (f32)deg) : (f32)g->nodes[u.v].order;
     }
     for (i32 i = 1; i < cnt; ++i) {
-        i32 key = list[i];
+        DotNodeH key = list[i];
         i32 j = i - 1;
-        while (j >= 0 && (g->nodes[list[j]].bary > g->nodes[key].bary ||
-                          (g->nodes[list[j]].bary == g->nodes[key].bary && list[j] > key))) {
+        while (j >= 0 && (g->nodes[list[j].v].bary > g->nodes[key.v].bary ||
+                          (g->nodes[list[j].v].bary == g->nodes[key.v].bary && list[j].v > key.v))) {
             list[j + 1] = list[j];
             j--;
         }
         list[j + 1] = key;
     }
-    for (i32 i = 0; i < cnt; ++i) g->nodes[list[i]].order = i;
+    for (i32 i = 0; i < cnt; ++i) g->nodes[list[i].v].order = (u8)i;
 }
 
 static i32 dot_layout_graph(DotGraph *g, Arena *scratch) {
     i32 n = g->node_count;
     if (n <= 0) return 0;
 
-    i32 *indeg = arena_push(scratch, i32, n);
-    i32 *topo = arena_push(scratch, i32, n);
-    i32 *topo_pos = arena_push(scratch, i32, n);
-    b32 *done = arena_push(scratch, b32, n);
+    i32 *indeg = arena_push(scratch, i32, n + 1);
+    DotNodeH *topo = arena_push(scratch, DotNodeH, n);
+    i32 *topo_pos = arena_push(scratch, i32, n + 1);
+    b32 *done = arena_push(scratch, b32, n + 1);
     for (i32 i = 0; i < g->edge_count; ++i) {
-        if (g->edges[i].src != g->edges[i].dst) indeg[g->edges[i].dst]++;
+        if (!dot_node_h_eq(g->edges[i].src, g->edges[i].dst)) indeg[g->edges[i].dst.v]++;
     }
 
     i32 tcnt = 0;
     while (tcnt < n) {
-        i32 pick = IDX_NONE;
-        for (i32 i = 0; i < n; ++i) {
+        DotNodeH pick = dot_node_h_nil();
+        for (i32 i = 1; i <= n; ++i) {
             if (!done[i] && indeg[i] <= 0) {
-                pick = i;
+                pick = dot_node_h_make((u8)i);
                 break;
             }
         }
-        if (pick == IDX_NONE) {
-            for (i32 i = 0; i < n; ++i) {
+        if (dot_node_h_is_nil(pick)) {
+            for (i32 i = 1; i <= n; ++i) {
                 if (!done[i]) {
-                    pick = i;
+                    pick = dot_node_h_make((u8)i);
                     break;
                 }
             }
         }
-        done[pick] = 1;
-        topo_pos[pick] = tcnt;
+        done[pick.v] = 1;
+        topo_pos[pick.v] = tcnt;
         topo[tcnt++] = pick;
         for (i32 e = 0; e < g->edge_count; ++e) {
-            if (g->edges[e].src == pick && g->edges[e].dst != pick) indeg[g->edges[e].dst]--;
+            if (dot_node_h_eq(g->edges[e].src, pick) && !dot_node_h_eq(g->edges[e].dst, pick)) {
+                indeg[g->edges[e].dst.v]--;
+            }
         }
     }
 
     i32 max_rank = 0;
     for (i32 ti = 0; ti < n; ++ti) {
-        i32 u = topo[ti];
+        DotNodeH u = topo[ti];
         for (i32 e = 0; e < g->edge_count; ++e) {
-            if (g->edges[e].src == u && topo_pos[g->edges[e].dst] > topo_pos[u]) {
-                i32 v = g->edges[e].dst;
-                if (g->nodes[v].rank < g->nodes[u].rank + 1) {
-                    g->nodes[v].rank = g->nodes[u].rank + 1;
-                    if (g->nodes[v].rank > max_rank) max_rank = g->nodes[v].rank;
+            if (dot_node_h_eq(g->edges[e].src, u) && topo_pos[g->edges[e].dst.v] > topo_pos[u.v]) {
+                DotNodeH v = g->edges[e].dst;
+                i32 nr = (i32)g->nodes[u.v].rank + 1;
+                if ((i32)g->nodes[v.v].rank < nr) {
+                    g->nodes[v.v].rank = (u8)nr;
+                    if (nr > max_rank) max_rank = nr;
                 }
             }
         }
@@ -558,11 +571,11 @@ static i32 dot_layout_graph(DotGraph *g, Arena *scratch) {
 
     i32 rank_count = max_rank + 1;
     i32 *rcount = arena_push(scratch, i32, rank_count);
-    i32 *rlists = arena_push(scratch, i32, rank_count * n);
-    for (i32 i = 0; i < n; ++i) {
-        i32 r = g->nodes[i].rank;
-        g->nodes[i].order = rcount[r];
-        rlists[r * n + rcount[r]++] = i;
+    DotNodeH *rlists = arena_push(scratch, DotNodeH, rank_count * n);
+    for (i32 i = 1; i <= n; ++i) {
+        i32 r = (i32)g->nodes[i].rank;
+        g->nodes[i].order = (u8)rcount[r];
+        rlists[r * n + rcount[r]++] = dot_node_h_make((u8)i);
     }
 
     for (i32 pass = 0; pass < DOT_BARY_PASSES; ++pass) {
@@ -570,7 +583,7 @@ static i32 dot_layout_graph(DotGraph *g, Arena *scratch) {
         for (i32 r = rank_count - 2; r >= 0; --r) dot_bary_sort_rank(g, rlists + r * n, rcount[r], r, 0);
     }
 
-    for (i32 i = 0; i < n; ++i) {
+    for (i32 i = 1; i <= n; ++i) {
         DotNode *nd = &g->nodes[i];
         i32 tw = os_text_width(OS_FONT_REGULAR, DOT_NODE_FONT_PX, str_from_cstr(nd->label));
         if (nd->shape == DOT_SHAPE_BOX) {
@@ -598,17 +611,17 @@ static i32 dot_layout_graph(DotGraph *g, Arena *scratch) {
     for (i32 ri = 0; ri < rank_count; ++ri) {
         i32 r = rev ? (rank_count - 1 - ri) : ri;
         i32 cnt = rcount[r];
-        i32 *list = rlists + r * n;
+        DotNodeH *list = rlists + r * n;
         f32 max_p = 0.0f;
         f32 span = 0.0f;
         for (i32 i = 0; i < cnt; ++i) {
-            DotNode *nd = &g->nodes[list[i]];
+            DotNode *nd = &g->nodes[list[i].v];
             max_p = f32_max(max_p, horiz ? nd->w : nd->h);
             span += (horiz ? nd->h : nd->w) + ((i > 0) ? (f32)DOT_NODE_GAP : 0.0f);
         }
         f32 sec = -span * VIS_ROUND_HALF;
         for (i32 i = 0; i < cnt; ++i) {
-            DotNode *nd = &g->nodes[list[i]];
+            DotNode *nd = &g->nodes[list[i].v];
             nd->cx = horiz ? (primary + max_p * VIS_ROUND_HALF) : (sec + nd->w * VIS_ROUND_HALF);
             nd->cy = horiz ? (sec + nd->h * VIS_ROUND_HALF) : (primary + max_p * VIS_ROUND_HALF);
             sec += (horiz ? nd->h : nd->w) + (f32)DOT_NODE_GAP;
@@ -712,17 +725,17 @@ static void note_dot_render(Str src, SwCanvas *dst, b32 dark_theme, NoteDotStats
 
     ArenaTemp scratch = scratch_begin(0, 0);
     DotGraph *g = arena_new(scratch.arena, DotGraph);
-    g->nodes = arena_push(scratch.arena, DotNode, DOT_MAX_NODES);
+    g->nodes = arena_push(scratch.arena, DotNode, DOT_MAX_NODES + 1);
     g->edges = arena_push(scratch.arena, DotEdge, DOT_MAX_EDGES);
     dot_parse_document(g, src);
     i32 rank_count = dot_layout_graph(g, scratch.arena);
 
     if (g->node_count > 0) {
-        f32 min_x = g->nodes[0].cx - g->nodes[0].w * VIS_ROUND_HALF;
-        f32 max_x = g->nodes[0].cx + g->nodes[0].w * VIS_ROUND_HALF;
-        f32 min_y = g->nodes[0].cy - g->nodes[0].h * VIS_ROUND_HALF;
-        f32 max_y = g->nodes[0].cy + g->nodes[0].h * VIS_ROUND_HALF;
-        for (i32 i = 1; i < g->node_count; ++i) {
+        f32 min_x = g->nodes[1].cx - g->nodes[1].w * VIS_ROUND_HALF;
+        f32 max_x = g->nodes[1].cx + g->nodes[1].w * VIS_ROUND_HALF;
+        f32 min_y = g->nodes[1].cy - g->nodes[1].h * VIS_ROUND_HALF;
+        f32 max_y = g->nodes[1].cy + g->nodes[1].h * VIS_ROUND_HALF;
+        for (i32 i = 2; i <= g->node_count; ++i) {
             min_x = f32_min(min_x, g->nodes[i].cx - g->nodes[i].w * VIS_ROUND_HALF);
             max_x = f32_max(max_x, g->nodes[i].cx + g->nodes[i].w * VIS_ROUND_HALF);
             min_y = f32_min(min_y, g->nodes[i].cy - g->nodes[i].h * VIS_ROUND_HALF);
@@ -745,9 +758,9 @@ static void note_dot_render(Str src, SwCanvas *dst, b32 dark_theme, NoteDotStats
 
         for (i32 i = 0; i < g->edge_count; ++i) {
             const DotEdge *e = &g->edges[i];
-            const DotNode *sn = &g->nodes[e->src];
-            const DotNode *dn = &g->nodes[e->dst];
-            Color ecol = e->has_col ? e->col : def_edge;
+            const DotNode *sn = &g->nodes[e->src.v];
+            const DotNode *dn = &g->nodes[e->dst.v];
+            Color ecol = (e->flags & DOT_EDGE_F_HAS_COL) ? e->col : def_edge;
             f32 sx = 0.0f;
             f32 sy = 0.0f;
             f32 ex = 0.0f;
@@ -755,7 +768,7 @@ static void note_dot_render(Str src, SwCanvas *dst, b32 dark_theme, NoteDotStats
             f32 mx = 0.0f;
             f32 my = 0.0f;
 
-            if (e->src == e->dst) {
+            if (dot_node_h_eq(e->src, e->dst)) {
                 sx = (sn->cx + sn->w * VIS_ROUND_HALF) * scale + ox;
                 sy = (sn->cy - sn->h * DOT_QUARTER) * scale + oy;
                 ex = sx;
@@ -765,7 +778,7 @@ static void note_dot_render(Str src, SwCanvas *dst, b32 dark_theme, NoteDotStats
             } else {
                 b32 has_rev = 0;
                 for (i32 j = 0; j < g->edge_count; ++j) {
-                    if (g->edges[j].src == e->dst && g->edges[j].dst == e->src) {
+                    if (dot_node_h_eq(g->edges[j].src, e->dst) && dot_node_h_eq(g->edges[j].dst, e->src)) {
                         has_rev = 1;
                         break;
                     }
@@ -780,7 +793,7 @@ static void note_dot_render(Str src, SwCanvas *dst, b32 dark_theme, NoteDotStats
                 f32 dy = ey - sy;
                 f32 len = f32_max(1.0f, draw_f32_sqrt(dx * dx + dy * dy));
                 f32 bend = has_rev ? (DOT_CURVE_BIDIR_OFF * scale)
-                                   : ((i32_abs(dn->rank - sn->rank) > 1) ? (DOT_CURVE_SKIP_OFF * scale) : 0.0f);
+                                   : ((i32_abs((i32)dn->rank - (i32)sn->rank) > 1) ? (DOT_CURVE_SKIP_OFF * scale) : 0.0f);
                 mx = (sx + ex) * VIS_ROUND_HALF - (dy / len) * bend;
                 my = (sy + ey) * VIS_ROUND_HALF + (dx / len) * bend;
             }
@@ -800,7 +813,7 @@ static void note_dot_render(Str src, SwCanvas *dst, b32 dark_theme, NoteDotStats
                 px = nx;
                 py = ny;
             }
-            if (e->directed) dot_draw_arrow(dst, prev_x, prev_y, ex, ey, scale, ecol);
+            if (e->flags & DOT_EDGE_F_DIRECTED) dot_draw_arrow(dst, prev_x, prev_y, ex, ey, scale, ecol);
             if (e->label[0]) {
                 Str el = str_from_cstr(e->label);
                 OS_FontMetrics efm = os_font_metrics(OS_FONT_REGULAR, efpx);
@@ -822,7 +835,7 @@ static void note_dot_render(Str src, SwCanvas *dst, b32 dark_theme, NoteDotStats
         OS_FontMetrics nfm = os_font_metrics(OS_FONT_REGULAR, nfpx);
         char *ebuf = arena_push_raw(scratch.arena, char, DOT_LABEL_CAP);
 
-        for (i32 i = 0; i < g->node_count; ++i) {
+        for (i32 i = 1; i <= g->node_count; ++i) {
             const DotNode *nd = &g->nodes[i];
             Color nfill = nd->has_fill ? nd->fill : def_fill;
             Color nbdr = nd->has_border ? nd->border : def_bdr;
