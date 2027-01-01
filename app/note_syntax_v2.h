@@ -48,6 +48,8 @@ static const SynExtEntry kSynV2ExtTable[] = {
     { "log", SYN_LANG_LOG },
     { "dot", SYN_LANG_DOT }, { "gv", SYN_LANG_DOT },
     { "obj", SYN_LANG_OBJ }, { "mtl", SYN_LANG_OBJ },
+    { "stl", SYN_LANG_OBJ }, { "ply", SYN_LANG_OBJ },
+    { "glb", SYN_LANG_OBJ }, { "gltf", SYN_LANG_JSON },
 };
 
 static const SynExtEntry kSynV2FileNames[] = {
@@ -105,9 +107,12 @@ static const char *const kTyDot[] = {
 
 static const char *const kKwObj[] = {
     "Ka", "Kd", "Ke", "Ks", "Ni", "Ns", "Tf", "Tr",
-    "bump", "d", "decal", "disp", "f", "g", "illum", "l",
-    "map_Bump", "map_Ka", "map_Kd", "map_Ke", "map_Ks", "map_bump", "map_d",
-    "mtllib", "newmtl", "norm", "o", "p", "s", "usemtl", "v", "vn", "vp", "vt",
+    "bump", "comment", "d", "decal", "disp", "element", "end_header",
+    "endfacet", "endloop", "endsolid", "f", "facet", "format", "g",
+    "illum", "l", "loop", "map_Bump", "map_Ka", "map_Kd", "map_Ke",
+    "map_Ks", "map_bump", "map_d", "mtllib", "newmtl", "norm", "normal",
+    "o", "outer", "p", "ply", "property", "s", "solid", "usemtl", "v",
+    "vertex", "vn", "vp", "vt",
 };
 
 static const char *const kObjStrDirs[] = {

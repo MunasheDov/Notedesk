@@ -192,9 +192,9 @@ static void note_views_ext_draw_single_pane(NoteUi *ui, Rect pane_r) {
         ui->app->fast_paint.valid = 0;
         return;
     }
-    if (tab && tab->view_id == VIEW_VISUAL_PREVIEW && !tab->is_diff && !tab->doc.is_binary) {
+    if (tab && tab->view_id == VIEW_VISUAL_PREVIEW && !tab->is_diff) {
         i32 min_split_w = ui_sc(ui->f.scale, NVE_VIS_SPLIT_MIN_DP, NVE_VIS_SPLIT_MIN_W);
-        if (pane_r.w < min_split_w) {
+        if (tab->doc.is_binary || pane_r.w < min_split_w) {
             note_vis_preview_draw_pane(ui, tab, pane_r);
         } else {
             Rect rem = pane_r;

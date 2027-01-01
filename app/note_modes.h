@@ -14,8 +14,29 @@ Rect note_mode_pop_calc_rect(const NoteApp *app, const ChromeAnchors *ca, i32 wi
 void note_mode_pop_draw(NoteUi *ui, UiFrame *puf, Rect pop_rect, b32 pop_allow_click);
 b32  note_mode_pop_handle_keys(NoteApp *app, const OS_Input *inp, b32 *out_redraw);
 
+static inline b32 note_path_is_3d_model(const char *path) {
+    if (!path || !path[0]) return 0;
+    Str p = str_from_cstr(path);
+    return (str_ends_with_nocase(p, STR(".obj")) ||
+            str_ends_with_nocase(p, STR(".glb")) ||
+            str_ends_with_nocase(p, STR(".gltf")) ||
+            str_ends_with_nocase(p, STR(".stl")) ||
+            str_ends_with_nocase(p, STR(".ply"))) ? 1 : 0;
+}
+
+static inline b32 note_path_is_auto_3d_preview(const char *path) {
+    if (!path || !path[0]) return 0;
+    Str p = str_from_cstr(path);
+    return (str_ends_with_nocase(p, STR(".glb")) ||
+            str_ends_with_nocase(p, STR(".gltf")) ||
+            str_ends_with_nocase(p, STR(".stl")) ||
+            str_ends_with_nocase(p, STR(".ply"))) ? 1 : 0;
+}
+
 static inline b32 note_tab_supports_visual_preview(const NoteTab *tab) {
-    if (!tab || tab->is_diff || tab->doc.is_binary) return 0;
+    if (!tab || tab->is_diff) return 0;
+    if (note_path_is_3d_model(tab->path)) return 1;
+    if (tab->doc.is_binary) return 0;
     if (tab->view_id == VIEW_VISUAL_PREVIEW) return 1;
     if (tab->lang == SYN_LANG_DOT || tab->lang == SYN_LANG_OBJ) return 1;
     if (!tab->path[0]) return 0;
@@ -23,7 +44,6 @@ static inline b32 note_tab_supports_visual_preview(const NoteTab *tab) {
     return (str_ends_with_nocase(p, STR(".svg")) ||
             str_ends_with_nocase(p, STR(".dot")) ||
             str_ends_with_nocase(p, STR(".gv")) ||
-            str_ends_with_nocase(p, STR(".obj")) ||
             str_ends_with_nocase(p, STR(".mtl"))) ? 1 : 0;
 }
 
@@ -130,7 +150,10 @@ static b32 nmode_path_is_code(const char *path) {
             str_ends_with_nocase(p, STR(".dot")) ||
             str_ends_with_nocase(p, STR(".gv")) ||
             str_ends_with_nocase(p, STR(".obj")) ||
-            str_ends_with_nocase(p, STR(".mtl"))) ? 1 : 0;
+            str_ends_with_nocase(p, STR(".mtl")) ||
+            str_ends_with_nocase(p, STR(".gltf")) ||
+            str_ends_with_nocase(p, STR(".stl")) ||
+            str_ends_with_nocase(p, STR(".ply"))) ? 1 : 0;
 }
 
 static b32 nmode_path_is_log(const char *path) {
@@ -269,6 +292,16 @@ void note_tab_apply_smart_defaults(NoteApp *app, NoteTab *tab) {
             else tab->view_id = VIEW_BIN_INFO;
         }
         tab->doc_mode = NOTE_MODE_BINARY;
+        return;
+    }
+
+    if (!has_view_pref && note_path_is_auto_3d_preview(tab->path)) {
+        if (note_tab_can_view(tab, VIEW_VISUAL_PREVIEW)) {
+            (void)note_tab_set_view(app, tab, VIEW_VISUAL_PREVIEW);
+        } else {
+            tab->view_id = VIEW_VISUAL_PREVIEW;
+        }
+        note_doc_mode_sync(tab);
         return;
     }
 

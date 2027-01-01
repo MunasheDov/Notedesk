@@ -410,7 +410,9 @@ static const char *nvd_reject_reason(const NoteTab *tab, NoteViewId next_id) {
     if (next_id == VIEW_HTML_WYSIWYG) return "HTML WYSIWYG requires an HTML file";
     if (next_id == VIEW_SQLITE) return "SQLite view requires a non-diff tab";
     if (next_id == VIEW_BIN_INFO) return "Binary Inspector requires a binary file";
-    if (next_id == VIEW_VISUAL_PREVIEW) return "Visual Preview requires an SVG, DOT, OBJ, or MTL file";
+    if (next_id == VIEW_VISUAL_PREVIEW) {
+        return "Visual Preview requires an SVG, DOT, OBJ, MTL, GLB, GLTF, STL, or PLY file";
+    }
     if (next_id == VIEW_DIFF) return "Diff view requires an active comparison tab";
     return "View mode unavailable for current tab";
 }
