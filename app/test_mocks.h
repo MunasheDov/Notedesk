@@ -55,7 +55,9 @@ b32  os_print_document(const char *title, const char *file_path, const char *pdf
     return 1;
 }
 void os_attach_parent_console(void) {}
+static u32 g_mock_alive_pid = 0u;
 u32  os_get_pid(void) { return 4242u; }
+b32  os_pid_alive(u32 pid) { return (pid == 4242u || (g_mock_alive_pid != 0u && pid == g_mock_alive_pid)) ? 1 : 0; }
 b32  os_spawn_detached(const char *exe_path, const char *const *argv, isize argc) {
     (void)exe_path;
     (void)argv;
@@ -618,11 +620,13 @@ b32   os_ipc_tick_tx(OS_IpcServer *srv, f64 now_sec) {
     (void)now_sec;
     return 0;
 }
+static i32 g_mock_ipc_connect_calls = 0;
 b32   os_ipc_connect_send(const char *endpoint, const u8 *req, isize req_len,
                           u8 **out_resp, isize *out_resp_len) {
     (void)endpoint;
     (void)req;
     (void)req_len;
+    g_mock_ipc_connect_calls++;
     if (out_resp) *out_resp = 0;
     if (out_resp_len) *out_resp_len = 0;
     return 0;

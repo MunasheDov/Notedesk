@@ -356,7 +356,7 @@ void os_instance_release(OS_InstanceLock *lock) {
 
 enum {
     WIN32_SELF_OLD_TRIES    = 16,
-    WIN32_SELF_COPY_TRIES   = 5,
+    WIN32_SELF_COPY_TRIES   = 20,
     WIN32_SELF_COPY_WAIT_MS = 40,
     WIN32_SELF_OLD_MARGIN   = 32,
 };
@@ -673,8 +673,27 @@ void os_attach_parent_console(void) {
     }
 }
 
+#ifndef PROCESS_QUERY_LIMITED_INFORMATION
+#define PROCESS_QUERY_LIMITED_INFORMATION 0x1000u
+#endif
+
 u32 os_get_pid(void) {
     return (u32)GetCurrentProcessId();
+}
+
+b32 os_pid_alive(u32 pid) {
+    if (pid == 0u) return 0;
+    if (pid == (u32)GetCurrentProcessId()) return 1;
+    HANDLE h = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, (DWORD)pid);
+    if (!h) h = OpenProcess(SYNCHRONIZE, FALSE, (DWORD)pid);
+    if (!h) return (GetLastError() == ERROR_ACCESS_DENIED) ? 1 : 0;
+    DWORD code = 0;
+    b32 alive = (GetExitCodeProcess(h, &code) && code == STILL_ACTIVE) ? 1 : 0;
+    if (!alive && GetLastError() == ERROR_ACCESS_DENIED) {
+        alive = (WaitForSingleObject(h, 0) == WAIT_TIMEOUT) ? 1 : 0;
+    }
+    CloseHandle(h);
+    return alive;
 }
 
 static void win32_fs_cmd_push(wchar_t *buf, isize *pos, isize cap, wchar_t ch) {

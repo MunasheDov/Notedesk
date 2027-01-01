@@ -1,5 +1,7 @@
 #pragma once
 
+#include "app/note_instances.h"
+
 /*
  * app/test_w24.h — High-ROI Regression Unit Tests for Waves 24–25 (Pure C11).
  *
@@ -867,6 +869,59 @@ static void test_w24_unified_scroll_contract(void) {
     scratch_end(sc_a);
 }
 
+static void test_w24_update_restart_safety(void) {
+    mock_vfs_reset();
+    NoteApp *app = w15_app_new();
+    app->no_config = 0;
+    cstr_copy_cstr(app->cache_dir, PATH_CAP, "/mock/cache");
+
+    /* 1. Dead PID inst_*.ini must be pruned immediately without any IPC connect attempt */
+    static const char kDeadInst[] = "pid=7777\nipc=\\\\.\\pipe\\notedesk_agent\nprimary=1\n";
+    (void)os_fs_write_file_atomic("/mock/cache/instances/inst_7777.ini",
+                                  (const u8 *)kDeadInst, (isize)sizeof(kDeadInst) - 1);
+    g_mock_alive_pid = 0u;
+    g_mock_ipc_connect_calls = 0;
+    CHECK(note_instances_prepare_update_restart(app, 0, 0, 0) == 0);
+    CHECK(g_mock_ipc_connect_calls == 0);
+    CHECK(!os_fs_stat("/mock/cache/instances/inst_7777.ini", 0, 0, 0));
+
+    /* 2. Even if another PID is alive, never connect to our own active IPC endpoint (no self-deadlock) */
+    static const char kSelfEpInst[] = "pid=9999\nipc=\\\\.\\pipe\\notedesk_agent\nprimary=1\n";
+    (void)os_fs_write_file_atomic("/mock/cache/instances/inst_9999.ini",
+                                  (const u8 *)kSelfEpInst, (isize)sizeof(kSelfEpInst) - 1);
+    app->agent_ipc_active = 1;
+    cstr_copy_cstr(app->agent_ipc.endpoint, PATH_CAP, "\\\\.\\pipe\\notedesk_agent");
+    g_mock_alive_pid = 9999u;
+    g_mock_ipc_connect_calls = 0;
+    CHECK(note_instances_prepare_update_restart(app, 0, 0, 0) == 0);
+    CHECK(g_mock_ipc_connect_calls == 0);
+    g_mock_alive_pid = 0u;
+
+    /* 3. Session binary cache preserves VIEW_VISUAL_PREVIEW for .obj tabs across restart */
+    static const char kObj[] = "v 0 0 0\nv 1 0 0\nv 0 1 0\nf 1 2 3\n";
+    (void)os_fs_write_file_atomic("/mock/cube.obj", (const u8 *)kObj, (isize)sizeof(kObj) - 1);
+    i32 oi = note_app_open_path_ex(app, "/mock/cube.obj", 0, 0);
+    CHECK(oi >= 0 && app->tabs[oi].view_id == VIEW_VISUAL_PREVIEW);
+    CHECK(note_bincache_save_session(app));
+    w15_app_free(app);
+
+    NoteApp *app2 = w15_app_new();
+    app2->no_config = 0;
+    cstr_copy_cstr(app2->cache_dir, PATH_CAP, "/mock/cache");
+    CHECK(note_bincache_load_session(app2));
+    b32 found_obj_vis = 0;
+    for (i32 i = 0; i < app2->tab_count; ++i) {
+        if (cstr_eq(app2->tabs[i].path, "/mock/cube.obj") &&
+            app2->tabs[i].view_id == VIEW_VISUAL_PREVIEW) {
+            found_obj_vis = 1;
+        }
+    }
+    CHECK(found_obj_vis);
+    w15_app_free(app2);
+    CHECK(g_mock_open_maps == 0);
+    mock_vfs_reset();
+}
+
 static void run_w24_tests(void) {
     test_w24_crash_recovery();
     test_w24_async_find();
@@ -878,4 +933,5 @@ static void run_w24_tests(void) {
     test_w24_obj_many_numbers();
     test_w24_codec_probe_preview_safe();
     test_w24_unified_scroll_contract();
+    test_w24_update_restart_safety();
 }

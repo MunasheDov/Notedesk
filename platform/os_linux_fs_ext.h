@@ -543,6 +543,13 @@ u32 os_get_pid(void) {
     return (u32)getpid();
 }
 
+b32 os_pid_alive(u32 pid) {
+    if (pid == 0u) return 0;
+    if (pid == (u32)getpid()) return 1;
+    if (kill((pid_t)pid, 0) == 0) return 1;
+    return (errno == EPERM) ? 1 : 0;
+}
+
 b32 os_spawn_detached(const char *exe_path, const char *const *argv, isize argc) {
 #if defined(OS_HEADLESS_NO_DESKTOP) && OS_HEADLESS_NO_DESKTOP
     (void)exe_path;

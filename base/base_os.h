@@ -379,6 +379,7 @@ b32   os_unregister_open_with(const char *app_name, const char *const *exts, isi
 b32   os_print_document(const char *title, const char *file_path, const char *pdf_path);
 void  os_attach_parent_console(void);
 u32   os_get_pid(void);
+b32   os_pid_alive(u32 pid);
 b32   os_spawn_detached(const char *exe_path, const char *const *argv, isize argc);
 b32   os_detect_ui_locale(char *out_code, isize out_cap);
 b32   os_a11y_is_active(void);

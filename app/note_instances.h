@@ -111,23 +111,10 @@ static inline b32 note_instances_has_relaunch(const char *cache_dir) {
 }
 
 static inline b32 note_instances_pid_alive(u32 pid, const char *ipc_ep, i64 mtime_sec) {
-    if (pid == 0u) return 0;
-    if (pid == os_get_pid()) return 1;
-#ifndef _WIN32
     (void)ipc_ep;
     (void)mtime_sec;
-    char pbuf[NOTE_INST_PROC_BUF_CAP];
-    isize n = cstr_fmt(pbuf, (isize)sizeof(pbuf), "/proc/%u", pid);
-    b32 is_dir = 0;
-    return (n > 0 && os_fs_stat(pbuf, 0, 0, &is_dir) && is_dir) ? 1 : 0;
-#else
-    (void)ipc_ep;
-    i64 now = os_unix_time_sec();
-    if (mtime_sec > 0 && now > mtime_sec && (now - mtime_sec) > (i64)NOTE_INST_STALE_AGE_SEC) {
-        return 0;
-    }
-    return 1;
-#endif
+    if (pid == 0u) return 0;
+    return os_pid_alive(pid);
 }
 
 static inline void note_instances_parse_ini(Str raw, const char *ini_path, NoteInstRecord *out) {
@@ -321,8 +308,12 @@ static inline i32 note_instances_prepare_update_restart(NoteApp *app, char *out_
     for (isize i = 0; i < n && sib_count < NOTE_INST_MAX_SIBLINGS; ++i) {
         if (!note_instances_read_entry(dir, &ents[i], self_pid, fpath, rec)) continue;
 
+        /* Never connect to our own active IPC endpoint (prevents self-deadlock on Windows/Linux). */
+        b32 is_self_ep = (app->agent_ipc_active && app->agent_ipc.endpoint[0] && rec->ipc_ep[0] &&
+                          str_eq_nocase(str_from_cstr(rec->ipc_ep),
+                                        str_from_cstr(app->agent_ipc.endpoint))) ? 1 : 0;
         b32 acked = 0;
-        if (rec->ipc_ep[0]) {
+        if (rec->ipc_ep[0] && !is_self_ep) {
             Str req = STR("SAVE_AND_QUIT_FOR_UPDATE\nEND\n");
             u8 *resp = 0;
             isize resp_len = 0;

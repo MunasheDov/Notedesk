@@ -720,8 +720,8 @@ static i32 note_run_app(const NoteCliOpts *opts) {
                 loop.dirty = 1;
             }
             if (!bench_startup && app->update_auto_check && !app->update_auto_checked) app->update_auto_check_at = t_def + NOTE_UPD_AUTO_DELAY_SEC;
-            note_sync_agent_ipc(app, opts, &ipc_prev_enabled, &ipc_start_failed);
             if (!bench_startup) {
+                note_instances_prune_stale(app->cache_dir);
                 const char *rm = opts ? opts->relaunch_manifest : 0;
                 if (just_updated && !note_instances_has_relaunch(app->cache_dir) && (!rm || !rm[0])) {
                     (void)note_instances_prepare_update_restart(app, 0, 0, 0);
@@ -729,6 +729,9 @@ static i32 note_run_app(const NoteCliOpts *opts) {
                 if (just_updated || (rm && rm[0]) || note_instances_has_relaunch(app->cache_dir)) {
                     (void)note_instances_relaunch_siblings(app, 0, rm);
                 }
+            }
+            note_sync_agent_ipc(app, opts, &ipc_prev_enabled, &ipc_start_failed);
+            if (!bench_startup) {
                 note_instances_register(app, app->agent_ipc_active ? app->agent_ipc.endpoint : 0);
             }
         } else if (app->deferred_init_done && !app->deferred_probe_done &&

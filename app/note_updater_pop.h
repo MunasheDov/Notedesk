@@ -6,6 +6,7 @@
  */
 
 #include "app/note_updater_guard.h"
+#include "app/note_instances.h"
 #include "gen/changelog_data.h"
 
 enum {
@@ -412,18 +413,28 @@ static void note_draw_updater_popover(NoteUi *ui, UiFrame *puf, ChromeAnchors *c
         Str rs_lbl = note_pop_ellipsize(&app->frame, OS_FONT_REGULAR, pf.f12, STR("Restart & Update"),
                                         act_row.w - POP_ROW_PAD_MIN * 2);
         if (ui_button(puf, act_row, rs_lbl, pf.f12, 1, 0, 1, 0).clicked) {
+            note_jobs_wait_undo_save();
             note_app_flush_scratches_and_undo(app, ui->now_sec, 1);
+            note_jobs_flush_io();
             note_app_save_config(app);
+            for (i32 ti = 0; app->tabs && ti < app->tab_count; ++ti) {
+                note_tab_free_vis_preview(&app->tabs[ti]);
+            }
+            (void)note_instances_prepare_update_restart(app, 0, 0, 0);
+            note_instances_unregister(app);
             b32 was_primary = !app->is_secondary_instance;
             note_upd_arm_backup_ex(app->cache_dir, app->updater.available_version,
                                    NOTE_VERSION_STR, was_primary);
+            os_window_hide();
             if (app->agent_ipc_active) {
                 os_window_set_extra_wait_fd_ex(IDX_NONE, 0);
+                os_window_set_extra_wait_handle(0);
                 os_ipc_close(&app->agent_ipc);
                 app->agent_ipc_active = 0;
             }
             os_instance_release(&app->instance_lock);
             if (!os_self_replace_and_restart(app->updater.staged_path)) {
+                os_window_show();
                 note_upd_clear_pending(app->cache_dir);
                 if (app->cache_dir[0]) {
                     ArenaTemp lscr = scratch_begin(0, 0);
@@ -432,6 +443,7 @@ static void note_draw_updater_popover(NoteUi *ui, UiFrame *puf, ChromeAnchors *c
                     if (ln > 0 && ln < PATH_CAP) (void)os_instance_acquire(lpath, &app->instance_lock);
                     scratch_end(lscr);
                 }
+                note_instances_register(app, 0);
                 app->updater.stage = UPD_STAGE_ERROR;
                 cstr_copy_cstr(app->updater.error, (isize)sizeof(app->updater.error),
                                "Could not replace executable (check permissions or close other instances)");

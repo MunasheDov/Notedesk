@@ -298,8 +298,10 @@ i32 note_bincache_open_restored_tab(NoteApp *app, const char *path, b32 is_scrat
     }
     if (restore_modes) t->hex_mode = hex_mode ? 1 : 0;
     note_tab_sync_view_id(t);
-    if (restore_modes && view_id == (u32)VIEW_JSON_TREE && !t->doc.is_binary && t->lang == SYN_LANG_JSON) {
-        t->view_id = VIEW_JSON_TREE;
+    if (restore_modes && view_id < (u32)VIEW_COUNT &&
+        (view_id == (u32)VIEW_JSON_TREE || view_id == (u32)VIEW_VISUAL_PREVIEW ||
+         view_id == (u32)VIEW_SQLITE || view_id == (u32)VIEW_BIN_INFO)) {
+        (void)note_tab_set_view(0, t, (NoteViewId)view_id);
     }
     scratch_end(scratch);
     return idx;
