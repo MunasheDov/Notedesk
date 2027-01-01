@@ -209,7 +209,7 @@ static i32 vui_scen_w19_i18n_japanese_live(VuiSession *s, const char *name) {
 /* ---- 2. w19_i18n_de_ru_layout ---- */
 
 static i32 vui_scen_w19_i18n_de_ru_layout(VuiSession *s, const char *name) {
-    static const char *const kLangs[] = { "de", "ru" };
+    static const char *const kLangs[] = { "ja", "zh", "ko", "de", "ru" };
     i32 viols = 0;
     NoteApp *app = s->app;
 
@@ -239,6 +239,16 @@ static i32 vui_scen_w19_i18n_de_ru_layout(VuiSession *s, const char *name) {
         viols += vui_w15_step_light_dark(s, name);
         note_app_close_popover(app, 0);
         viols += vui_step_frame(s, name);
+    }
+
+    /* Verify Cyrillic glyphs did not drop out after saturating atlas with ja+zh+ko */
+    for (u32 cp = 0x0410u; cp <= 0x044Fu; ++cp) {
+        OS_Glyph g = os_font_glyph_subpx(OS_FONT_REGULAR, 12, cp, (i32)(cp & 3u));
+        if (!g.alpha || g.w <= 0) {
+            vui_printf(1, "ASSERT_FAIL %s Cyrillic glyph U+%04X dropped after CJK atlas fill\n", name, cp);
+            viols++;
+            break;
+        }
     }
 
     note_i18n_load_pref(app, STR("en"));
@@ -403,7 +413,7 @@ static i32 vui_scen_w19_3d_viewer_modes(VuiSession *s, const char *name) {
         }
     }
 
-    /* 3. Open text .obj in VIEW_VISUAL_PREVIEW */
+    /* 3. Open text .obj in VIEW_VISUAL_PREVIEW & test draggable split bar + double-click reset */
     NoteTab *otab = vui_tbl_setup_tab(app, "/tmp/notedesk_vui_demo/w19_tetra.obj",
                                       "w19_tetra.obj", SYN_LANG_OBJ, 0, STR(kObj));
     if (!otab || !note_tab_set_view(app, otab, VIEW_VISUAL_PREVIEW)) {
@@ -411,11 +421,61 @@ static i32 vui_scen_w19_3d_viewer_modes(VuiSession *s, const char *name) {
         viols++;
     } else {
         viols += vui_step_frame(s, name);
-        if (!vui_has_widget_node(s, NOTE_WT_VIS_PREVIEW, STR("vis_preview"))) {
-            vui_printf(1, "ASSERT_FAIL %s .obj 3D preview missing\n", name);
+        Rect vp_r = {0};
+        Rect div_r = {0};
+        if (!vui_w15_find_node(s, NOTE_WT_VIS_PREVIEW, STR("vis_preview"), 0, &vp_r) ||
+            !vui_w15_find_node(s, NOTE_WT_SPLIT_BAR, STR("vis_preview_split"), 0, &div_r)) {
+            vui_printf(1, "ASSERT_FAIL %s .obj 3D preview or split bar missing\n", name);
             viols++;
+        } else {
+            i32 orig_vp_w = vp_r.w;
+            i32 dy = div_r.y + div_r.h / 2;
+            s->inp.mouse_x = div_r.x + div_r.w / 2;
+            s->inp.mouse_y = dy;
+            s->inp.btn_pressed[OS_MBTN_LEFT] = 1;
+            s->inp.btn_down[OS_MBTN_LEFT] = 1;
+            viols += vui_step_frame(s, name);
+            s->inp.mouse_x = div_r.x + div_r.w / 2 + 120;
+            viols += vui_step_frame(s, name);
+            s->inp.btn_down[OS_MBTN_LEFT] = 0;
+            viols += vui_step_frame(s, name);
+            Rect vp_r2 = {0};
+            Rect div_r2 = {0};
+            if (!vui_w15_find_node(s, NOTE_WT_VIS_PREVIEW, STR("vis_preview"), 0, &vp_r2) ||
+                vp_r2.w > orig_vp_w - 80) {
+                vui_printf(1, "ASSERT_FAIL %s vis_preview_split drag failed (orig=%d after=%d)\n",
+                           name, orig_vp_w, vp_r2.w);
+                viols++;
+            }
+            if (vui_w15_find_node(s, NOTE_WT_SPLIT_BAR, STR("vis_preview_split"), 0, &div_r2)) {
+                s->now_sec += 0.6;
+                i32 rx = div_r2.x + div_r2.w / 2;
+                viols += vui_click(s, name, rx, dy, OS_MBTN_LEFT);
+                s->now_sec += 0.12;
+                viols += vui_click(s, name, rx, dy, OS_MBTN_LEFT);
+                Rect vp_rst = {0};
+                if (!vui_w15_find_node(s, NOTE_WT_VIS_PREVIEW, STR("vis_preview"), 0, &vp_rst) ||
+                    i32_abs(vp_rst.w - orig_vp_w) > 4) {
+                    vui_printf(1, "ASSERT_FAIL %s vis_preview_split double-click reset failed (orig=%d rst=%d)\n",
+                               name, orig_vp_w, vp_rst.w);
+                    viols++;
+                }
+            }
         }
     }
+
+    /* 4. Click File -> Recent Files... with codec files in recent[] (regression for probe_meta UAF) */
+    note_app_toggle_popover(app, POP_MENU_FILE);
+    viols += vui_step_frame(s, name);
+    viols += vui_click_widget(s, name, STR("Recent Files\xE2\x80\xA6"));
+    viols += vui_step_frame(s, name);
+    if (app->popover != POP_RECENT) {
+        vui_printf(1, "ASSERT_FAIL %s File->Recent Files did not open POP_RECENT (pop=%d)\n",
+                   name, (i32)app->popover);
+        viols++;
+    }
+    note_app_close_popover(app, 0);
+    viols += vui_step_frame(s, name);
 
     if (si >= 0 && si < app->tab_count) note_app_close_tab(app, si, 1);
     if (gi >= 0 && gi < app->tab_count) note_app_close_tab(app, gi, 1);

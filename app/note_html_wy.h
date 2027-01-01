@@ -34,13 +34,14 @@ static const NhwInlineSpec kNhwInlines[] = {
     { "u", 2, "<u>", "</u>" }, { "s", 3, "~~", "~~" }, { "del", 3, "~~", "~~" },
     { "strike", 3, "~~", "~~" }, { "mark", 4, "==", "==" },
 };
-enum { NHW_PEND_NONE = 0, NHW_PEND_A = 1, NHW_PEND_IMG = 2 };
+enum { NHW_PEND_NONE = 0, NHW_PEND_A = 1, NHW_PEND_IMG = 2, NHW_PEND_PRE = 3, NHW_PEND_CODE = 4 };
 typedef struct {
     Arena *scratch;
     XmlBuf out, link_buf, cell_buf;
     i32    skip_depth, pre_depth, code_depth, quote_depth, list_depth, tbl_cols, fmt_depth[NHW_FMT_SLOTS], list_num[NHW_MAX_LIST_D];
     u8     list_ord[NHW_MAX_LIST_D], pend_tag;
-    b32    at_line_start, pending_space, in_link, in_table, in_cell, tbl_hdr_done, capped, oom;
+    b32    at_line_start, pending_space, in_link, in_table, in_cell, tbl_hdr_done, capped, oom, pre_lang_set;
+    isize  pre_fence_nl_pos;
     Str    link_href, attr_href, attr_src, attr_alt;
 } NhwCtx;
 static Str nhw_unescape(Arena *a, Str raw) {
@@ -235,6 +236,48 @@ static void nhw_flush_pend(NhwCtx *c) {
     c->attr_href = c->attr_src = c->attr_alt = STR_EMPTY;
 }
 
+static b32 nhw_insert_fence_tag(NhwCtx *c, Str tag) {
+    if (!c || c->pre_lang_set || c->pre_fence_nl_pos <= 0 || c->pre_fence_nl_pos >= c->out.len ||
+        tag.len <= 0 || c->out.data[c->pre_fence_nl_pos] != '\n') return 0;
+    if (c->out.len + tag.len > NHW_MAX_OUT_BYTES) return 0;
+    isize old_len = c->out.len;
+    if (!xml_buf_append_raw(&c->out, tag)) {
+        c->oom = 1;
+        return 0;
+    }
+    isize tail = old_len - c->pre_fence_nl_pos;
+    mem_move(c->out.data + c->pre_fence_nl_pos + tag.len, c->out.data + c->pre_fence_nl_pos, (usize)tail);
+    mem_copy(c->out.data + c->pre_fence_nl_pos, tag.data, (usize)tag.len);
+    c->pre_fence_nl_pos += tag.len;
+    c->pre_lang_set = 1;
+    return 1;
+}
+
+static void nhw_try_class_lang(NhwCtx *c, Str cls) {
+    if (!c || c->pre_depth <= 0 || c->pre_lang_set || cls.len <= 0) return;
+    static const char *const kPfxs[] = { "language-", "lang-", "brush:" };
+    isize i = 0;
+    while (i < cls.len) {
+        while (i < cls.len && ascii_is_space(cls.data[i])) i++;
+        isize s = i;
+        while (i < cls.len && !ascii_is_space(cls.data[i])) i++;
+        if (i <= s) break;
+        Str tok = str_slice(cls, s, i);
+        for (isize pi = 0; pi < countof(kPfxs); ++pi) {
+            Str pfx = str_from_cstr(kPfxs[pi]);
+            if (str_starts_with_nocase(tok, pfx)) {
+                tok = str_slice(tok, pfx.len, tok.len);
+                break;
+            }
+        }
+        SynLang lg = syn_lang_from_tag(tok);
+        if (lg != SYN_LANG_PLAIN && lg != SYN_LANG_MARKDOWN) {
+            (void)nhw_insert_fence_tag(c, tok);
+            return;
+        }
+    }
+}
+
 static void nhw_on_open(NhwCtx *c, XmlReader *r, Str name, b32 sc) {
     static const char *const kRaw[] = { "script", "style", "noscript" };
     static const char *const kVoid[] = { "br", "hr", "img", "meta", "link", "input", "area", "base", "col", "source", "wbr" };
@@ -284,9 +327,13 @@ static void nhw_on_open(NhwCtx *c, XmlReader *r, Str name, b32 sc) {
             return;
         }
     }
-    if (str_eq_nocase(name, STR("code")) && c->code_depth++ == 0 && c->pre_depth == 0) {
-        nhw_flush_sp(c);
-        nhw_inline(c, STR("`"));
+    if (str_eq_nocase(name, STR("code"))) {
+        if (c->code_depth++ == 0 && c->pre_depth == 0) {
+            nhw_flush_sp(c);
+            nhw_inline(c, STR("`"));
+        } else if (c->pre_depth > 0 && !c->pre_lang_set) {
+            c->pend_tag = NHW_PEND_CODE;
+        }
     } else if (str_eq_nocase(name, STR("a"))) c->pend_tag = NHW_PEND_A;
     else if (str_eq_nocase(name, STR("table"))) {
         nhw_nl(c, 1);
@@ -321,7 +368,11 @@ static void nhw_on_open(NhwCtx *c, XmlReader *r, Str name, b32 sc) {
         c->quote_depth++;
     } else if (str_eq_nocase(name, STR("pre")) && c->pre_depth++ == 0 && !c->in_cell) {
         nhw_nl(c, 1);
-        nhw_out(c, STR("```\n"));
+        nhw_out(c, STR("```"));
+        c->pre_fence_nl_pos = c->out.len;
+        c->pre_lang_set = 0;
+        nhw_out_ch(c, '\n');
+        c->pend_tag = NHW_PEND_PRE;
         c->at_line_start = 1;
     } else if (nhw_is_block(name) && !c->in_cell) nhw_nl(c, 1);
 }
@@ -367,6 +418,16 @@ static void nhw_on_close(NhwCtx *c, Str name) {
         if (c->quote_depth > 0) c->quote_depth--;
         nhw_nl(c, 1);
     } else if (str_eq_nocase(name, STR("pre")) && c->pre_depth > 0 && --c->pre_depth == 0 && !c->in_cell) {
+        if (!c->pre_lang_set && c->pre_fence_nl_pos > 0 && c->pre_fence_nl_pos + 1 < c->out.len) {
+            Str body = str_make(c->out.data + c->pre_fence_nl_pos + 1, c->out.len - (c->pre_fence_nl_pos + 1));
+            SynLang det = syn_detect_lang(body);
+            if (det != SYN_LANG_PLAIN && det != SYN_LANG_MARKDOWN) {
+                Str nm = syn_lang_label(det);
+                if (nm.len > 0) (void)nhw_insert_fence_tag(c, nm);
+            }
+        }
+        c->pre_fence_nl_pos = 0;
+        c->pre_lang_set = 0;
         nhw_nl(c, 0);
         nhw_out(c, STR("```\n\n"));
         c->at_line_start = 1;
@@ -402,6 +463,10 @@ b32 note_html_to_markdown(Arena *a, Str html, Str *out_md) {
             if (ctx.pend_tag == NHW_PEND_A && str_eq_nocase(tok.name, STR("href"))) ctx.attr_href = nhw_unescape(ctx.scratch, tok.value);
             else if (ctx.pend_tag == NHW_PEND_IMG && str_eq_nocase(tok.name, STR("src"))) ctx.attr_src = nhw_unescape(ctx.scratch, tok.value);
             else if (ctx.pend_tag == NHW_PEND_IMG && str_eq_nocase(tok.name, STR("alt"))) ctx.attr_alt = nhw_unescape(ctx.scratch, tok.value);
+            else if ((ctx.pend_tag == NHW_PEND_PRE || ctx.pend_tag == NHW_PEND_CODE) &&
+                     str_eq_nocase(tok.name, STR("class"))) {
+                nhw_try_class_lang(&ctx, nhw_unescape(ctx.scratch, tok.value));
+            }
         } else if ((tok.kind == XML_TEXT || tok.kind == XML_CDATA) && ctx.skip_depth == 0) {
             nhw_text(&ctx, (tok.kind == XML_TEXT) ? nhw_unescape(ctx.scratch, tok.value) : tok.value);
         }

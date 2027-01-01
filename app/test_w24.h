@@ -749,6 +749,124 @@ static void test_w24_proj_search(void) {
     mock_vfs_reset();
 }
 
+static void test_w24_sidebar_width_config(void) {
+    mock_vfs_reset();
+    NoteApp *app = w15_app_new();
+    app->no_config = 0;
+    NoteAppV3State *v3 = note_app_v3_ensure(app);
+    CHECK(v3 != 0);
+    if (v3) {
+        v3->dir_browser_resize.width_dp = 336.0f;
+        v3->outline_resize.width_dp = 264.0f;
+        v3->vis_preview_split.ratio = 0.62f;
+    }
+    CHECK(note_app_save_config(app));
+    w15_app_free(app);
+
+    NoteApp *app2 = w15_app_new();
+    app2->no_config = 0;
+    note_app_load_config(app2);
+    const NoteAppV3State *v3_2 = note_app_v3_get(app2);
+    CHECK(v3_2 != 0);
+    if (v3_2) {
+        CHECK(f32_abs(v3_2->dir_browser_resize.width_dp - 336.0f) < 0.2f);
+        CHECK(f32_abs(v3_2->outline_resize.width_dp - 264.0f) < 0.2f);
+        CHECK(f32_abs(v3_2->vis_preview_split.ratio - 0.62f) < 0.01f);
+    }
+    /* Clamping check for out-of-range manual INI edits */
+    CHECK(note_v3_ini_apply_kv(app2, STR("dir_browser_width"), STR("9999")));
+    CHECK(note_v3_ini_apply_kv(app2, STR("outline_width"), STR("12")));
+    CHECK(note_v3_ini_apply_kv(app2, STR("vis_split_ratio"), STR("0.99")));
+    v3_2 = note_app_v3_get(app2);
+    if (v3_2) {
+        CHECK(f32_abs(v3_2->dir_browser_resize.width_dp - (f32)NOTE_SIDEBAR_W_MAX) < 0.2f);
+        CHECK(f32_abs(v3_2->outline_resize.width_dp - (f32)NOTE_SIDEBAR_W_MIN) < 0.2f);
+        CHECK(f32_abs(v3_2->vis_preview_split.ratio - NOTE_VIS_SPLIT_MAX_R) < 0.01f);
+    }
+    w15_app_free(app2);
+    CHECK(g_mock_open_maps == 0);
+    mock_vfs_reset();
+}
+
+static void test_w24_obj_many_numbers(void) {
+    ArenaTemp sc = scratch_begin(0, 0);
+    SynSpan *spans = arena_push(sc.arena, SynSpan, 128);
+
+    Str face_line = STR("f 1/1/1 2/2/2 3/3/3 4/4/4 5/5/5 6/6/6\n");
+    i32 n1 = syn_tokenize_ex(face_line, SYN_LANG_OBJ, (NoteSynState){0}, spans, 128);
+    i32 num_cnt1 = 0;
+    for (i32 i = 0; i < n1; ++i) {
+        if (spans[i].kind == SYN_NUMBER) num_cnt1++;
+    }
+    CHECK(num_cnt1 == 18);
+
+    Str vert_line = STR("v 1.0 2.0 3.0 4.0 5.0 6.0 7.0 8.0 9.0 10.0 11.0 12.0 13.0 14.0\n");
+    i32 n2 = syn_tokenize_ex(vert_line, SYN_LANG_OBJ, (NoteSynState){0}, spans, 128);
+    i32 num_cnt2 = 0;
+    for (i32 i = 0; i < n2; ++i) {
+        if (spans[i].kind == SYN_NUMBER) num_cnt2++;
+    }
+    CHECK(num_cnt2 == 14);
+    scratch_end(sc);
+}
+
+static void test_w24_codec_probe_preview_safe(void) {
+    mock_vfs_reset();
+    static const char kRtf[] = "{\\rtf1\\ansi Hello from RTF preview!\\par Second line.\\par}";
+    (void)os_fs_write_file_atomic("/mock/recent_test.rtf", (const u8 *)kRtf, (isize)sizeof(kRtf) - 1);
+    i64 lines = 0;
+    b32 approx = 0;
+    b32 is_bin = 0;
+    char prev[NOTE_PREVIEW_BUF_CAP];
+    mem_zero(prev, sizeof(prev));
+    CHECK(note_codec_probe_preview("/mock/recent_test.rtf", &lines, &approx, &is_bin, prev, (isize)sizeof(prev)));
+    CHECK(!is_bin && lines >= 1);
+    CHECK(str_contains_nocase(str_from_cstr(prev), STR("Hello")));
+    CHECK(g_mock_open_maps == 0);
+    mock_vfs_reset();
+}
+
+static void test_w24_unified_scroll_contract(void) {
+    /* Unified base/base_scroll.h contract: scroll_y > 0 = down (+), scroll_y < 0 = up (-) */
+    CHECK(ui_wheel_step_rows(1.0f, 3.0f, 1.0f) == 3);
+    CHECK(ui_wheel_step_rows(-1.0f, 3.0f, 1.0f) == -3);
+    CHECK(ui_wheel_step_rows(0.1f, 3.0f, 1.0f) == 1);
+    CHECK(ui_wheel_step_rows(-0.1f, 3.0f, 1.0f) == -1);
+    CHECK(ui_wheel_step_rows(0.0f, 3.0f, 1.0f) == 0);
+
+    OS_Input inp = {0};
+    inp.scroll_y = 2.0f;
+    i64 row = 0;
+    CHECK(ui_wheel_scroll_i64(&row, 100, &inp, 3.0f, 1.0f) && row == 6);
+    inp.scroll_y = -1.0f;
+    CHECK(ui_wheel_scroll_i64(&row, 100, &inp, 3.0f, 1.0f) && row == 3);
+    CHECK(ui_wheel_zoom_step(&inp) == 1);
+    inp.scroll_y = 1.0f;
+    CHECK(ui_wheel_zoom_step(&inp) == -1);
+
+    ScrollState sc = {0};
+    Rect box = rect_make(0, 0, 200, 200);
+    inp.mouse_x = 50;
+    inp.mouse_y = 50;
+    inp.scroll_y = 1.0f;
+    b32 anim = 0;
+    b32 redraw = 0;
+    CHECK(ui_scroll_wheel_step(&sc, &inp, box, 500.0f, 96.0f, 1.0f, 0.016f, 0, 1, &anim, &redraw));
+    CHECK(redraw == 1 && f32_abs(sc.cur_y - 96.0f) < 0.5f && f32_abs(sc.target_y - 96.0f) < 0.5f);
+    inp.scroll_y = -2.0f;
+    CHECK(ui_scroll_wheel_step(&sc, &inp, box, 500.0f, 96.0f, 1.0f, 0.016f, 0, 1, &anim, &redraw));
+    CHECK(sc.cur_y == 0.0f && sc.target_y == 0.0f && sc.vel_y == 0.0f);
+
+    /* HTML <pre><code class="cpp hljs "> must preserve C++ fence tag for syntax highlighting */
+    ArenaTemp sc_a = scratch_begin(0, 0);
+    Str md_out = STR_EMPTY;
+    CHECK(note_html_to_markdown(sc_a.arena,
+                                STR("<pre><code class=\"cpp hljs \">float Clamp(float v);</code></pre>"),
+                                &md_out));
+    CHECK(str_contains_nocase(md_out, STR("```cpp\n")));
+    scratch_end(sc_a);
+}
+
 static void run_w24_tests(void) {
     test_w24_crash_recovery();
     test_w24_async_find();
@@ -756,4 +874,8 @@ static void run_w24_tests(void) {
     test_w24_code_folding();
     test_w24_spell_check();
     test_w24_proj_search();
+    test_w24_sidebar_width_config();
+    test_w24_obj_many_numbers();
+    test_w24_codec_probe_preview_safe();
+    test_w24_unified_scroll_contract();
 }

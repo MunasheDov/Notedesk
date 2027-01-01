@@ -175,7 +175,8 @@ typedef struct {
     i32          cp_count, cp_cap;
     u64          edit_gen;
     const u8    *doc_orig_ptr;
-    i64          doc_total_bytes, synced_lines, last_line;
+    i64          doc_total_bytes, synced_lines, last_line, det_open_line;
+    SynLang      det_lang;
     MdFenceState synced_state, last_state;
 } MdFenceCache;
 
@@ -190,7 +191,8 @@ static void md_fence_cache_reset(MdFenceCache *fc, const NoteDoc *doc) {
     fc->doc_orig_ptr = doc->orig_map.data;
     fc->doc_total_bytes = doc->total_bytes;
     fc->synced_lines = 0;
-    fc->last_line = IDX_NONE;
+    fc->last_line = fc->det_open_line = IDX_NONE;
+    fc->det_lang = SYN_LANG_PLAIN;
     md_fence_state_reset(&fc->synced_state);
     md_fence_state_reset(&fc->last_state);
 }
@@ -208,14 +210,12 @@ static void md_fence_cache_set_cp(MdFenceCache *fc, i32 idx, u8 val) {
     if (idx >= fc->cp_count) fc->cp_count = idx + 1;
 }
 static void md_fence_cache_sync(MdFenceCache *fc, const NoteDoc *doc) {
-    if (fc->doc_orig_ptr != doc->orig_map.data || doc->edit_gen < fc->edit_gen) {
+    if (fc->doc_orig_ptr != doc->orig_map.data || doc->edit_gen < fc->edit_gen ||
+        (fc->edit_gen == doc->edit_gen && fc->doc_total_bytes != doc->total_bytes)) {
         md_fence_cache_reset(fc, doc);
         return;
     }
-    if (fc->edit_gen == doc->edit_gen) {
-        if (fc->doc_total_bytes != doc->total_bytes) md_fence_cache_reset(fc, doc);
-        return;
-    }
+    if (fc->edit_gen == doc->edit_gen) return;
     fc->edit_gen = doc->edit_gen;
     fc->doc_total_bytes = doc->total_bytes;
     i64 dirty = doc->min_dirty_off;
@@ -227,6 +227,7 @@ static void md_fence_cache_sync(MdFenceCache *fc, const NoteDoc *doc) {
         return;
     }
     if (fc->last_line >= dirty_ln) fc->last_line = IDX_NONE;
+    if (fc->det_open_line >= dirty_ln) fc->det_open_line = IDX_NONE;
     fc->cp_count = keep + 1;
     i64 keep_ln = (i64)keep * (i64)MD_FENCE_CP_STRIDE;
     if (fc->synced_lines > keep_ln) {
@@ -234,11 +235,17 @@ static void md_fence_cache_sync(MdFenceCache *fc, const NoteDoc *doc) {
         md_fence_state_reset(&fc->synced_state);
     }
 }
-static void md_fence_finalize_lang(const NoteDoc *doc, MdFenceState *st) {
-    if (st->in_fence && st->lang == SYN_LANG_PLAIN && st->auto_detected && st->open_line >= 0) {
+static void md_fence_finalize_lang(const NoteDoc *doc, MdFenceCache *fc, MdFenceState *st) {
+    if (!st->in_fence || st->lang != SYN_LANG_PLAIN || !st->auto_detected || st->open_line < 0) return;
+    if (fc && fc->det_open_line == st->open_line) st->lang = fc->det_lang;
+    else {
         st->lang = md_detect_fence_lang(doc, st->open_line, st->ch, st->len);
-        st->auto_detected = (st->lang != SYN_LANG_PLAIN) ? 1 : 0;
+        if (fc) {
+            fc->det_open_line = st->open_line;
+            fc->det_lang = st->lang;
+        }
     }
+    st->auto_detected = (st->lang != SYN_LANG_PLAIN) ? 1 : 0;
 }
 static void md_scan_fence_state_before(const NoteDoc *doc, i64 top_line, MdFenceState *out) {
     if (!out) return;
@@ -284,7 +291,7 @@ static void md_scan_fence_state_before(const NoteDoc *doc, i64 top_line, MdFence
         for (i64 li = start_ln; li < top_line; ++li) (void)md_fence_step(&st, str_make(lbuf, (isize)doc_read_line(doc, li, lbuf, NOTE_LINE_READ_CAP, 0, 0)), li);
     }
     scratch_end(scratch);
-    md_fence_finalize_lang(doc, &st);
+    md_fence_finalize_lang(doc, fc, &st);
     if (fc) {
         fc->last_line = top_line;
         fc->last_state = st;
@@ -296,13 +303,11 @@ static void md_scan_fence_state_before(const NoteDoc *doc, i64 top_line, MdFence
 #ifdef NOTE_MD_IMG_IMPL
 void note_tab_free_md_caches(NoteTab *tab) {
     if (!tab) return;
-    if (tab->md_tbl_cache) {
-        os_mem_free(tab->md_tbl_cache);
-        tab->md_tbl_cache = 0;
-    }
-    if (tab->md_fence_cache) {
-        MdFenceCache *fc = (MdFenceCache *)tab->md_fence_cache;
-        if (fc->cps) os_mem_free(fc->cps);
+    os_mem_free(tab->md_tbl_cache);
+    tab->md_tbl_cache = 0;
+    MdFenceCache *fc = (MdFenceCache *)tab->md_fence_cache;
+    if (fc) {
+        os_mem_free(fc->cps);
         os_mem_free(fc);
         tab->md_fence_cache = 0;
     }

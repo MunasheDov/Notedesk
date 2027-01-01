@@ -326,6 +326,11 @@ static i32 vui_scen_w16_minimap_and_dir_browser(VuiSession *s, const char *name)
     (void)os_fs_write_file_atomic(p_main, (const u8 *)sb.buf, sb.len);
     (void)os_fs_write_file_atomic(p_hdr, (const u8 *)"#pragma once\nint util_add(int a, int b);\n", 41);
     (void)os_fs_write_file_atomic(p_sub, (const u8 *)"int helper_id(void) { return 7; }\n", 34);
+    char *p_ex = arena_push(sc.arena, char, PATH_CAP);
+    for (i32 fi = 0; fi < 45; ++fi) {
+        cstr_fmt(p_ex, PATH_CAP, "%s/item_%02d.txt", root, fi);
+        (void)os_fs_write_file_atomic(p_ex, (const u8 *)"x\n", 2);
+    }
 
     i32 ti = note_app_open_path_ex(app, p_main, 0, 0);
     app->show_minimap = 1;
@@ -335,14 +340,123 @@ static i32 vui_scen_w16_minimap_and_dir_browser(VuiSession *s, const char *name)
     viols += vui_step_frame(s, name);
 
     Rect db_r = {0};
+    Rect div_r = {0};
     Rect mm_r = {0};
     if (!vui_w15_find_node(s, NOTE_WT_DOCK_PANEL, STR("dir_browser"), 0, &db_r)) {
         vui_printf(1, "ASSERT_FAIL %s dir_browser sidebar missing\n", name);
         viols++;
     }
+    if (!vui_w15_find_node(s, NOTE_WT_SPLIT_BAR, STR("dir_browser_resize"), 0, &div_r)) {
+        vui_printf(1, "ASSERT_FAIL %s dir_browser_resize divider missing\n", name);
+        viols++;
+    }
     if (!vui_w15_find_node(s, NOTE_WT_MINIMAP, STR("minimap"), 0, &mm_r)) {
         vui_printf(1, "ASSERT_FAIL %s minimap missing\n", name);
         viols++;
+    }
+
+    /* Drag folder sidebar resize divider wider, narrower, then double-click to reset */
+    if (db_r.w > 0 && div_r.w > 0) {
+        i32 orig_w = db_r.w;
+        i32 dy = div_r.y + div_r.h / 2;
+        s->inp.mouse_x = div_r.x + div_r.w / 2;
+        s->inp.mouse_y = dy;
+        s->inp.btn_pressed[OS_MBTN_LEFT] = 1;
+        s->inp.btn_down[OS_MBTN_LEFT] = 1;
+        viols += vui_step_frame(s, name);
+        s->inp.mouse_x = div_r.x + div_r.w / 2 + 100;
+        viols += vui_step_frame(s, name);
+        s->inp.btn_down[OS_MBTN_LEFT] = 0;
+        viols += vui_step_frame(s, name);
+
+        Rect db_wide = {0};
+        Rect div_wide = {0};
+        if (!vui_w15_find_node(s, NOTE_WT_DOCK_PANEL, STR("dir_browser"), 0, &db_wide) ||
+            db_wide.w < orig_w + 80) {
+            vui_printf(1, "ASSERT_FAIL %s dir_browser drag widen failed (orig=%d wide=%d)\n",
+                       name, orig_w, db_wide.w);
+            viols++;
+        }
+        if (vui_w15_find_node(s, NOTE_WT_SPLIT_BAR, STR("dir_browser_resize"), 0, &div_wide)) {
+            s->now_sec += 0.6;
+            s->inp.mouse_x = div_wide.x + div_wide.w / 2;
+            s->inp.mouse_y = dy;
+            s->inp.btn_pressed[OS_MBTN_LEFT] = 1;
+            s->inp.btn_down[OS_MBTN_LEFT] = 1;
+            viols += vui_step_frame(s, name);
+            s->inp.mouse_x = 12;
+            viols += vui_step_frame(s, name);
+            s->inp.btn_down[OS_MBTN_LEFT] = 0;
+            viols += vui_step_frame(s, name);
+
+            Rect db_narrow = {0};
+            Rect div_narrow = {0};
+            if (!vui_w15_find_node(s, NOTE_WT_DOCK_PANEL, STR("dir_browser"), 0, &db_narrow) ||
+                db_narrow.w < 138 || db_narrow.w >= orig_w) {
+                vui_printf(1, "ASSERT_FAIL %s dir_browser drag narrow clamp failed (orig=%d narrow=%d)\n",
+                           name, orig_w, db_narrow.w);
+                viols++;
+            }
+            if (vui_w15_find_node(s, NOTE_WT_SPLIT_BAR, STR("dir_browser_resize"), 0, &div_narrow)) {
+                s->now_sec += 0.6;
+                i32 rx = div_narrow.x + div_narrow.w / 2;
+                viols += vui_click(s, name, rx, dy, OS_MBTN_LEFT);
+                s->now_sec += 0.12;
+                viols += vui_click(s, name, rx, dy, OS_MBTN_LEFT);
+                Rect db_rst = {0};
+                if (!vui_w15_find_node(s, NOTE_WT_DOCK_PANEL, STR("dir_browser"), 0, &db_rst) ||
+                    i32_abs(db_rst.w - orig_w) > 2) {
+                    vui_printf(1, "ASSERT_FAIL %s dir_browser double-click reset failed (orig=%d rst=%d)\n",
+                               name, orig_w, db_rst.w);
+                    viols++;
+                }
+                db_r = db_rst;
+            }
+        }
+    }
+
+    /* Verify folder sidebar wheel scroll sign: scroll_y < 0 at top does not scroll, scroll_y > 0 scrolls down */
+    if (db_r.w > 20 && db_r.h > 80) {
+        s->inp.mouse_x = db_r.x + 24;
+        s->inp.mouse_y = db_r.y + 44;
+        viols += vui_step_frame(s, name);
+        u64 h_top = 0u;
+        for (i32 y = db_r.y; y < db_r.y + db_r.h && y < s->h; ++y) {
+            h_top ^= hash64_bytes(s->fb + (isize)y * (isize)s->w + db_r.x, (isize)db_r.w * (isize)sizeof(u32));
+        }
+
+        s->inp.scroll_y = -2.0f;
+        viols += vui_step_frame(s, name);
+        u64 h_up = 0u;
+        for (i32 y = db_r.y; y < db_r.y + db_r.h && y < s->h; ++y) {
+            h_up ^= hash64_bytes(s->fb + (isize)y * (isize)s->w + db_r.x, (isize)db_r.w * (isize)sizeof(u32));
+        }
+        if (h_up != h_top) {
+            vui_printf(1, "ASSERT_FAIL %s dir_browser wheel UP at top unexpectedly scrolled (inverted)\n", name);
+            viols++;
+        }
+
+        s->inp.scroll_y = 3.0f;
+        viols += vui_step_frame(s, name);
+        u64 h_down = 0u;
+        for (i32 y = db_r.y; y < db_r.y + db_r.h && y < s->h; ++y) {
+            h_down ^= hash64_bytes(s->fb + (isize)y * (isize)s->w + db_r.x, (isize)db_r.w * (isize)sizeof(u32));
+        }
+        if (h_down == h_top) {
+            vui_printf(1, "ASSERT_FAIL %s dir_browser wheel DOWN did not scroll\n", name);
+            viols++;
+        }
+
+        s->inp.scroll_y = -3.0f;
+        viols += vui_step_frame(s, name);
+        u64 h_back = 0u;
+        for (i32 y = db_r.y; y < db_r.y + db_r.h && y < s->h; ++y) {
+            h_back ^= hash64_bytes(s->fb + (isize)y * (isize)s->w + db_r.x, (isize)db_r.w * (isize)sizeof(u32));
+        }
+        if (h_back != h_top) {
+            vui_printf(1, "ASSERT_FAIL %s dir_browser wheel UP did not return to top\n", name);
+            viols++;
+        }
     }
 
     /* Click-scrub near bottom of minimap and verify top_line advances */
@@ -370,6 +484,10 @@ static i32 vui_scen_w16_minimap_and_dir_browser(VuiSession *s, const char *name)
     app->show_minimap = 0;
     app->show_dir_browser = 0;
     if (ti >= 0 && ti < app->tab_count) note_app_close_tab(app, ti, 1);
+    for (i32 fi = 0; fi < 45; ++fi) {
+        cstr_fmt(p_ex, PATH_CAP, "%s/item_%02d.txt", root, fi);
+        (void)os_fs_remove(p_ex);
+    }
     (void)os_fs_remove(p_sub);
     (void)os_fs_remove(p_hdr);
     (void)os_fs_remove(p_main);

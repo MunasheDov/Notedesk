@@ -878,7 +878,8 @@ static i32 syn_tokenize_obj(const u8 *d, i32 len, SynSpan *out, i32 max_spans) {
             if (cmt < le) syn_push_span(out, &out_n, max_spans, cmt, le, SYN_COMMENT, len);
             continue;
         }
-        for (i32 li = 0; li < le - p && p < le && out_n < max_spans; ++li) {
+        i32 rem_cap = le - p;
+        for (i32 li = 0; li < rem_cap && p < le && out_n < max_spans; ++li) {
             i32 prev = p;
             u8 c = d[p];
             if (c == ' ' || c == '\t') {
