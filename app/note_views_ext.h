@@ -466,20 +466,6 @@ static void note_v3_draw_row_decor(NoteApp *app, const NoteTab *tab, SwCanvas *c
     }
 }
 
-static void note_v3_box_sel_begin(NoteApp *app, NoteTab *tab, i64 hit_off) {
-    NoteTabV3Ext *ext = note_tab_v3_ensure(tab);
-    if (!ext) return;
-    i64 sln = doc_line_from_offset(&tab->doc, hit_off);
-    i32 scol = (i32)doc_col_from_offset(&tab->doc, hit_off);
-    ext->mc.box_dragging = 1;
-    ext->mc.box_start_line = sln;
-    ext->mc.box_start_col = scol;
-    note_mc_set_box_sel(app, tab, sln, scol, sln, scol);
-    tab->selecting_text = 0;
-    tab->selecting_dragged = 0;
-    tab->drag_text_state = DRAG_TEXT_IDLE;
-}
-
 static void note_v3_editor_lclick(NoteUi *ui, NoteTab *tab, f32 dpi,
                                   b32 has_sel, i64 sel_lo, i64 sel_hi,
                                   i64 hit_off, i64 hit_line) {
@@ -502,7 +488,7 @@ static void note_v3_editor_lclick(NoteUi *ui, NoteTab *tab, f32 dpi,
     b32 alt = (inp->mods & OS_MOD_ALT) != 0;
     b32 shift = (inp->mods & OS_MOD_SHIFT) != 0;
     if (alt) {
-        note_v3_box_sel_begin(app, tab, hit_off);
+        note_mc_alt_press(app, tab, inp, hit_off);
         return;
     }
     note_mc_clear(tab);
@@ -541,67 +527,16 @@ static void note_v3_editor_lclick(NoteUi *ui, NoteTab *tab, f32 dpi,
 
 static void note_v3_box_sel_drag(NoteApp *app, NoteTab *tab, const OS_Input *inp,
                                  i64 drag_off, b32 has_rows) {
-    NoteTabV3Ext *ext = (NoteTabV3Ext *)tab->v3_ext;
-    if (!ext || !ext->mc.box_dragging) return;
-    if (!inp->btn_down[OS_MBTN_LEFT] || app->focus != FOCUS_EDITOR) {
-        ext->mc.box_dragging = 0;
-        return;
-    }
-    if (!has_rows) return;
-    i64 cln = doc_line_from_offset(&tab->doc, drag_off);
-    i32 ccol = (i32)doc_col_from_offset(&tab->doc, drag_off);
-    note_mc_set_box_sel(app, tab, ext->mc.box_start_line, ext->mc.box_start_col, cln, ccol);
+    note_mc_alt_drag(app, tab, inp, drag_off, has_rows);
 }
 
 static b32 note_v3_mc_handle_key(NoteApp *app, NoteTab *tab, OS_Key k, u32 m,
                                  f64 now_sec, b32 *io_edited, b32 *io_moved) {
     if (note_mc_count(tab) <= 1) return 0;
-    b32 ctrl  = (m & OS_MOD_CTRL) != 0;
-    b32 shift = (m & OS_MOD_SHIFT) != 0;
-    b32 alt   = (m & OS_MOD_ALT) != 0;
-    if (k == OS_KEY_ESCAPE) {
-        note_mc_clear(tab);
-        doc_clear_sel(&tab->doc);
-        tab->preferred_x_px = IDX_NONE;
-        app->fast_paint.valid = 0;
-        *io_moved = 1;
-        return 1;
-    }
-    if (ctrl && k == OS_KEY_C) {
-        note_mc_copy(app, tab);
-        return 1;
-    }
-    if (ctrl && k == OS_KEY_V) {
-        Str clip = os_clipboard_get(&app->frame);
-        if (clip.len > 0 && note_mc_insert_text(app, tab, clip, now_sec)) *io_edited = 1;
-        return 1;
-    }
-    if (k == OS_KEY_RETURN && !alt) {
-        if (note_mc_insert_text(app, tab, STR("\n"), now_sec)) *io_edited = 1;
-        return 1;
-    }
-    if (k == OS_KEY_BACKSPACE) {
-        if (note_mc_backspace(app, tab, now_sec)) *io_edited = 1;
-        return 1;
-    }
-    if (k == OS_KEY_DELETE) {
-        if (note_mc_delete(app, tab, now_sec)) *io_edited = 1;
-        return 1;
-    }
-    if (!ctrl && !alt) {
-        i32 mk = IDX_NONE;
-        if (k == OS_KEY_LEFT) mk = NOTE_MC_MOVE_LEFT;
-        else if (k == OS_KEY_RIGHT) mk = NOTE_MC_MOVE_RIGHT;
-        else if (k == OS_KEY_HOME) mk = NOTE_MC_MOVE_HOME;
-        else if (k == OS_KEY_END) mk = NOTE_MC_MOVE_END;
-        if (mk >= 0) {
-            note_mc_move(tab, mk, shift);
-            tab->preferred_x_px = IDX_NONE;
-            *io_moved = 1;
-            return 1;
-        }
-    }
-    return 0;
+    i32 lh = i32_max(1, editor_line_height(app));
+    i32 page_lines = i32_max(NOTE_MC_PAGE_MIN_LINES,
+                             (app->anchors.editor_rect.h - editor_text_pad_y(app)) / lh - 1);
+    return note_mc_handle_key_ext(app, tab, k, m, page_lines, now_sec, io_edited, io_moved);
 }
 
 static b32 note_views_ext_escape_dock(NoteApp *app, OS_Key k, b32 *out_redraw) {

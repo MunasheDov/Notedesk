@@ -13,14 +13,22 @@
 #include "app/note_v3_ext.h"
 
 enum {
-    NOTE_MC_TOTAL_MAX    = NOTE_MC_MAX_CURSORS + 1,
-    NOTE_MC_OCC_MAX_LEN  = 256,
-    NOTE_MC_SEARCH_EXTRA = 2,
-    NOTE_MC_MOVE_LEFT    = 0,
-    NOTE_MC_MOVE_RIGHT   = 1,
-    NOTE_MC_MOVE_HOME    = 2,
-    NOTE_MC_MOVE_END     = 3,
-    NOTE_MC_COPY_MAX_LEN = 16 * 1024 * 1024,
+    NOTE_MC_TOTAL_MAX        = NOTE_MC_MAX_CURSORS + 1,
+    NOTE_MC_OCC_MAX_LEN      = 256,
+    NOTE_MC_SEARCH_EXTRA     = 2,
+    NOTE_MC_MOVE_LEFT        = 0,
+    NOTE_MC_MOVE_RIGHT       = 1,
+    NOTE_MC_MOVE_HOME        = 2,
+    NOTE_MC_MOVE_END         = 3,
+    NOTE_MC_MOVE_WORD_LEFT   = 4,
+    NOTE_MC_MOVE_WORD_RIGHT  = 5,
+    NOTE_MC_MOVE_DOC_HOME    = 6,
+    NOTE_MC_MOVE_DOC_END     = 7,
+    NOTE_MC_COPY_MAX_LEN     = 16 * 1024 * 1024,
+    NOTE_MC_BOX_DRAG_PX      = 4,
+    NOTE_MC_PAGE_MIN_LINES   = 5,
+    NOTE_MC_MAX_PREFIX_LEN   = 256,
+    NOTE_MC_LINE_BATCH_MAX   = 16 * 1024 * 1024,
 };
 
 typedef struct {
@@ -29,6 +37,44 @@ typedef struct {
     b32 has_sel;
     b32 is_primary;
 } NoteMcSlot;
+
+typedef struct {
+    i64 first;
+    i64 last;
+} NoteMcLineSpan;
+
+typedef struct {
+    u64           tab_uid;
+    u64           edit_gen;
+    i64           doc_bytes;
+    NoteSubCursor added_stack[NOTE_MC_MAX_CURSORS];
+    i32           added_count;
+    b32           ww_active;
+    i64           ww_prim_lo;
+    i64           ww_prim_hi;
+    u64           ww_qhash;
+    b32           pref_cols_valid;
+    i32           pref_cols_count;
+    i64           pref_cols[NOTE_MC_TOTAL_MAX];
+    u64           alt_tab_uid;
+    i32           alt_press_x;
+    i32           alt_press_y;
+    b32           alt_box_active;
+} NoteMcMeta;
+
+static NoteMcMeta g_note_mc_meta;
+
+/* Public Wave 2A multi-cursor helpers (prototypes for Gather 2 wiring) */
+b32 note_mc_select_all_occurrences(NoteApp *app, NoteTab *tab);
+b32 note_mc_add_line_ends(NoteApp *app, NoteTab *tab);
+b32 note_mc_skip_last_occurrence(NoteApp *app, NoteTab *tab);
+b32 note_mc_undo_last_cursor(NoteApp *app, NoteTab *tab);
+
+static inline Str note_mc_eol_str(NoteEol eol) {
+    if (eol == NOTE_EOL_CRLF) return STR("\r\n");
+    if (eol == NOTE_EOL_CR) return STR("\r");
+    return STR("\n");
+}
 
 static inline i64 note_mc_slot_lo(NoteMcSlot s) {
     return s.has_sel ? i64_min(s.cur, s.anc) : s.cur;
@@ -41,24 +87,100 @@ static inline i64 note_mc_slot_hi(NoteMcSlot s) {
 static inline void note_mc_slot_clamp(NoteMcSlot *s, i64 max_bytes) {
     s->cur = i64_clamp(0, s->cur, max_bytes);
     s->anc = s->has_sel ? i64_clamp(0, s->anc, max_bytes) : s->cur;
-    if (s->cur == s->anc) {
-        s->has_sel = 0;
-    }
+    if (s->cur == s->anc) s->has_sel = 0;
 }
 
 static inline b32 note_mc_is_word_byte(u8 c) {
     return (ascii_is_alnum(c) || c == '_' || c >= UTF8_ASCII_LIMIT) ? 1 : 0;
 }
 
+static inline u64 note_mc_hash_str(Str s) {
+    u64 h = FNV1A_64_OFFSET;
+    for (isize i = 0; i < s.len; ++i) {
+        h ^= (u64)s.data[i];
+        h *= FNV1A_64_PRIME;
+    }
+    return h;
+}
+
+static void note_mc_meta_reset(const NoteTab *tab) {
+    g_note_mc_meta.tab_uid = tab ? tab->tab_uid : 0;
+    g_note_mc_meta.edit_gen = tab ? tab->doc.edit_gen : 0;
+    g_note_mc_meta.doc_bytes = tab ? tab->doc.total_bytes : 0;
+    g_note_mc_meta.added_count = 0;
+    g_note_mc_meta.ww_active = 0;
+    g_note_mc_meta.ww_prim_lo = 0;
+    g_note_mc_meta.ww_prim_hi = 0;
+    g_note_mc_meta.ww_qhash = 0;
+    g_note_mc_meta.pref_cols_valid = 0;
+    g_note_mc_meta.pref_cols_count = 0;
+}
+
+static b32 note_mc_meta_matches(const NoteTab *tab) {
+    if (!tab) return 0;
+    return (g_note_mc_meta.tab_uid == tab->tab_uid &&
+            g_note_mc_meta.edit_gen == tab->doc.edit_gen &&
+            g_note_mc_meta.doc_bytes == tab->doc.total_bytes) ? 1 : 0;
+}
+
+static void note_mc_meta_sync(const NoteTab *tab) {
+    if (!note_mc_meta_matches(tab)) note_mc_meta_reset(tab);
+}
+
+static void note_mc_meta_push_added(const NoteTab *tab, NoteSubCursor sc) {
+    if (!tab) return;
+    note_mc_meta_sync(tab);
+    if (g_note_mc_meta.added_count >= NOTE_MC_MAX_CURSORS) {
+        for (i32 i = 1; i < NOTE_MC_MAX_CURSORS; ++i) {
+            g_note_mc_meta.added_stack[i - 1] = g_note_mc_meta.added_stack[i];
+        }
+        g_note_mc_meta.added_count = NOTE_MC_MAX_CURSORS - 1;
+    }
+    g_note_mc_meta.added_stack[g_note_mc_meta.added_count++] = sc;
+}
+
+static void note_mc_meta_set_ww(const NoteTab *tab, i64 lo, i64 hi, Str query) {
+    if (!tab) return;
+    note_mc_meta_reset(tab);
+    g_note_mc_meta.ww_active = 1;
+    g_note_mc_meta.ww_prim_lo = lo;
+    g_note_mc_meta.ww_prim_hi = hi;
+    g_note_mc_meta.ww_qhash = note_mc_hash_str(query);
+}
+
+static b32 note_mc_meta_is_whole_word(const NoteTab *tab, i64 plo, i64 phi, Str query) {
+    if (!note_mc_meta_matches(tab) || !g_note_mc_meta.ww_active) return 0;
+    if (g_note_mc_meta.ww_prim_lo != plo || g_note_mc_meta.ww_prim_hi != phi ||
+        g_note_mc_meta.ww_qhash != note_mc_hash_str(query)) {
+        g_note_mc_meta.ww_active = 0;
+        return 0;
+    }
+    return 1;
+}
+
+static i32 note_mc_meta_pop_matching_idx(const NoteTab *tab, const NoteTabV3Ext *ext) {
+    if (!tab || !ext || ext->mc.count <= 0) return IDX_NONE;
+    if (!note_mc_meta_matches(tab)) return ext->mc.count - 1;
+    while (g_note_mc_meta.added_count > 0) {
+        NoteSubCursor top = g_note_mc_meta.added_stack[--g_note_mc_meta.added_count];
+        i64 tlo = top.has_sel ? i64_min(top.cur, top.anc) : top.cur;
+        i64 thi = top.has_sel ? i64_max(top.cur, top.anc) : top.cur;
+        for (i32 i = ext->mc.count - 1; i >= 0; --i) {
+            NoteSubCursor sc = ext->mc.curs[i];
+            i64 slo = sc.has_sel ? i64_min(sc.cur, sc.anc) : sc.cur;
+            i64 shi = sc.has_sel ? i64_max(sc.cur, sc.anc) : sc.cur;
+            if (slo == tlo && shi == thi && sc.has_sel == top.has_sel) return i;
+        }
+    }
+    return ext->mc.count - 1;
+}
+
 static i32 note_mc_collect(const NoteTab *tab, NoteMcSlot *out, i32 cap) {
     if (!tab || !out || cap <= 0) return 0;
     i64 max_b = tab->doc.total_bytes;
     i32 n = 0;
-    NoteMcSlot prim = {0};
-    prim.cur = tab->doc.cursor;
-    prim.anc = tab->doc.has_sel ? tab->doc.sel_anchor : tab->doc.cursor;
-    prim.has_sel = tab->doc.has_sel ? 1 : 0;
-    prim.is_primary = 1;
+    NoteMcSlot prim = { tab->doc.cursor, tab->doc.has_sel ? tab->doc.sel_anchor : tab->doc.cursor,
+                        tab->doc.has_sel ? 1 : 0, 1 };
     note_mc_slot_clamp(&prim, max_b);
     out[n++] = prim;
 
@@ -66,11 +188,8 @@ static i32 note_mc_collect(const NoteTab *tab, NoteMcSlot *out, i32 cap) {
     if (ext && ext->mc.count > 0 && ext->mc.mc_edit_gen == tab->doc.edit_gen) {
         i32 cnt = i32_clamp(0, ext->mc.count, NOTE_MC_MAX_CURSORS);
         for (i32 i = 0; i < cnt && n < cap; ++i) {
-            NoteMcSlot sc = {0};
-            sc.cur = ext->mc.curs[i].cur;
-            sc.anc = ext->mc.curs[i].has_sel ? ext->mc.curs[i].anc : ext->mc.curs[i].cur;
-            sc.has_sel = ext->mc.curs[i].has_sel ? 1 : 0;
-            sc.is_primary = 0;
+            NoteSubCursor raw = ext->mc.curs[i];
+            NoteMcSlot sc = { raw.cur, raw.has_sel ? raw.anc : raw.cur, raw.has_sel ? 1 : 0, 0 };
             note_mc_slot_clamp(&sc, max_b);
             out[n++] = sc;
         }
@@ -113,10 +232,7 @@ static void note_mc_write_back(NoteTab *tab, const NoteMcSlot *slots, i32 n) {
     tab->doc.preferred_x = IDX_NONE;
 
     if (n <= 1) {
-        if (tab->v3_ext) {
-            NoteTabV3Ext *ext = (NoteTabV3Ext *)tab->v3_ext;
-            ext->mc.count = 0;
-        }
+        if (tab->v3_ext) ((NoteTabV3Ext *)tab->v3_ext)->mc.count = 0;
         return;
     }
 
@@ -125,10 +241,8 @@ static void note_mc_write_back(NoteTab *tab, const NoteMcSlot *slots, i32 n) {
     i32 out_cnt = 0;
     for (i32 i = 0; i < n && out_cnt < NOTE_MC_MAX_CURSORS; ++i) {
         if (i == prim_idx) continue;
-        NoteSubCursor sc = {0};
-        sc.cur = slots[i].cur;
-        sc.anc = slots[i].has_sel ? slots[i].anc : slots[i].cur;
-        sc.has_sel = slots[i].has_sel ? 1 : 0;
+        NoteSubCursor sc = { slots[i].cur, slots[i].has_sel ? slots[i].anc : slots[i].cur,
+                             slots[i].has_sel ? 1 : 0 };
         ext->mc.curs[out_cnt++] = sc;
     }
     ext->mc.count = out_cnt;
@@ -141,7 +255,6 @@ static i64 note_mc_offset_at_line_col(const NoteDoc *d, i64 line, i64 target_col
     if (total <= 0) return 0;
     line = i64_clamp(0, line, total - 1);
     if (target_col < 0) target_col = 0;
-
     i64 ls = 0;
     i64 le = 0;
     doc_line_bounds(d, line, &ls, &le, 0);
@@ -161,15 +274,9 @@ static b32 note_mc_slots_overlap(NoteMcSlot a, NoteMcSlot b) {
     i64 ahi = note_mc_slot_hi(a);
     i64 blo = note_mc_slot_lo(b);
     i64 bhi = note_mc_slot_hi(b);
-    if (a.has_sel && b.has_sel) {
-        return (blo < ahi && alo < bhi) ? 1 : 0;
-    }
-    if (a.has_sel && !b.has_sel) {
-        return (blo >= alo && blo <= ahi) ? 1 : 0;
-    }
-    if (!a.has_sel && b.has_sel) {
-        return (alo >= blo && alo <= bhi) ? 1 : 0;
-    }
+    if (a.has_sel && b.has_sel) return (blo < ahi && alo < bhi) ? 1 : 0;
+    if (a.has_sel && !b.has_sel) return (blo >= alo && blo <= ahi) ? 1 : 0;
+    if (!a.has_sel && b.has_sel) return (alo >= blo && alo <= bhi) ? 1 : 0;
     return (alo == blo) ? 1 : 0;
 }
 
@@ -187,7 +294,6 @@ static NoteMcSlot note_mc_merge_pair(NoteMcSlot a, NoteMcSlot b) {
     } else {
         m.anc = lo;
         m.cur = lo;
-        m.has_sel = 0;
     }
     return m;
 }
@@ -199,15 +305,11 @@ static void note_mc_normalize(NoteTab *tab) {
     tab->doc.sel_anchor = tab->doc.has_sel
         ? i64_clamp(0, tab->doc.sel_anchor, max_b)
         : tab->doc.cursor;
-    if (tab->doc.cursor == tab->doc.sel_anchor) {
-        tab->doc.has_sel = 0;
-    }
+    if (tab->doc.cursor == tab->doc.sel_anchor) tab->doc.has_sel = 0;
 
     const NoteTabV3Ext *ext_ro = note_tab_v3_get(tab);
     if (!ext_ro || ext_ro->mc.count <= 0 || ext_ro->mc.mc_edit_gen != tab->doc.edit_gen) {
-        if (tab->v3_ext) {
-            ((NoteTabV3Ext *)tab->v3_ext)->mc.count = 0;
-        }
+        if (tab->v3_ext) ((NoteTabV3Ext *)tab->v3_ext)->mc.count = 0;
         return;
     }
 
@@ -228,21 +330,99 @@ static void note_mc_normalize(NoteTab *tab) {
     scratch_end(scratch);
 }
 
+static i32 note_mc_collect_sorted(NoteTab *tab, NoteMcSlot *slots) {
+    note_mc_normalize(tab);
+    i32 total = note_mc_collect(tab, slots, NOTE_MC_TOTAL_MAX);
+    note_mc_sort_asc(slots, total);
+    return total;
+}
+
+static void note_mc_commit_slots(NoteTab *tab, const NoteMcSlot *slots, i32 total) {
+    note_mc_write_back(tab, slots, total);
+    g_note_mc_meta.pref_cols_valid = 0;
+    note_mc_normalize(tab);
+}
+
+static i32 note_mc_collect_line_spans(const NoteDoc *d, const NoteMcSlot *slots, i32 total,
+                                      NoteMcLineSpan *out, i32 cap, b32 merge_adjacent) {
+    if (!d || !slots || !out || total <= 0 || cap <= 0) return 0;
+    i32 n = 0;
+    for (i32 i = 0; i < total && n < cap; ++i) {
+        i64 lo = note_mc_slot_lo(slots[i]);
+        i64 hi = note_mc_slot_hi(slots[i]);
+        i64 first = doc_line_from_offset(d, lo);
+        i64 last = doc_line_from_offset(d, hi);
+        if (slots[i].has_sel && hi > lo && last > first && hi == doc_offset_from_line(d, last)) {
+            last--;
+        }
+        if (n > 0) {
+            i64 prev_lim = merge_adjacent ? (out[n - 1].last + 1) : out[n - 1].last;
+            if (first <= prev_lim) {
+                if (last > out[n - 1].last) out[n - 1].last = last;
+                continue;
+            }
+        }
+        out[n].first = first;
+        out[n].last = last;
+        n++;
+    }
+    return n;
+}
+
+static b32 note_mc_auto_expand_word(NoteTab *tab, i64 *out_lo, i64 *out_hi) {
+    NoteDoc *d = &tab->doc;
+    i64 pos = i64_clamp(0, d->cursor, d->total_bytes);
+    if ((pos >= d->total_bytes || !note_mc_is_word_byte(doc_byte_at(d, pos))) && pos > 0) {
+        i64 prev = doc_step_left(d, pos);
+        if (prev < pos && note_mc_is_word_byte(doc_byte_at(d, prev))) pos = prev;
+    }
+    i64 wlo = 0;
+    i64 whi = 0;
+    doc_expand_word_at(d, pos, &wlo, &whi);
+    if (whi <= wlo) return 0;
+    d->sel_anchor = wlo;
+    d->cursor = whi;
+    d->has_sel = 1;
+    d->preferred_x = IDX_NONE;
+    if (whi - wlo <= NOTE_MC_OCC_MAX_LEN) {
+        ArenaTemp scratch = scratch_begin(0, 0);
+        u8 *qbuf = arena_push_raw(scratch.arena, u8, NOTE_MC_OCC_MAX_LEN);
+        i64 got = doc_read_bytes(d, wlo, qbuf, whi - wlo);
+        if (got == whi - wlo) note_mc_meta_set_ww(tab, wlo, whi, str_make(qbuf, (isize)got));
+        scratch_end(scratch);
+    }
+    if (out_lo) *out_lo = wlo;
+    if (out_hi) *out_hi = whi;
+    return 1;
+}
+
+static b32 note_mc_range_occupied(const NoteMcSlot *slots, i32 n, i64 flo, i64 fhi) {
+    for (i32 i = 0; i < n; ++i) {
+        i64 elo = note_mc_slot_lo(slots[i]);
+        i64 ehi = note_mc_slot_hi(slots[i]);
+        if ((flo < ehi && fhi > elo) || (flo == elo && fhi == ehi)) return 1;
+    }
+    return 0;
+}
+
 /* ---- Public Multi-Cursor API (declared in app/note_ui.h) ---- */
 
 void note_mc_clear(NoteTab *tab) {
-    if (!tab || !tab->v3_ext) return;
-    NoteTabV3Ext *ext = (NoteTabV3Ext *)tab->v3_ext;
-    ext->mc.count = 0;
-    ext->mc.box_dragging = 0;
+    if (!tab) return;
+    if (tab->v3_ext) {
+        NoteTabV3Ext *ext = (NoteTabV3Ext *)tab->v3_ext;
+        ext->mc.count = 0;
+        ext->mc.box_dragging = 0;
+    }
+    if (g_note_mc_meta.tab_uid == tab->tab_uid) note_mc_meta_reset(tab);
+    if (g_note_mc_meta.alt_tab_uid == tab->tab_uid) g_note_mc_meta.alt_box_active = 0;
 }
 
 i32 note_mc_count(const NoteTab *tab) {
     if (!tab) return 0;
     const NoteTabV3Ext *ext = note_tab_v3_get(tab);
     if (!ext || ext->mc.count <= 0 || ext->mc.mc_edit_gen != tab->doc.edit_gen) return 1;
-    i32 sec = i32_clamp(0, ext->mc.count, NOTE_MC_MAX_CURSORS);
-    return 1 + sec;
+    return 1 + i32_clamp(0, ext->mc.count, NOTE_MC_MAX_CURSORS);
 }
 
 b32 note_mc_add_next_occurrence(NoteApp *app, NoteTab *tab) {
@@ -253,33 +433,14 @@ b32 note_mc_add_next_occurrence(NoteApp *app, NoteTab *tab) {
 
     i64 plo = 0;
     i64 phi = 0;
-    if (!doc_sel_range(d, &plo, &phi)) {
-        i64 pos = i64_clamp(0, d->cursor, d->total_bytes);
-        if ((pos >= d->total_bytes || !note_mc_is_word_byte(doc_byte_at(d, pos))) && pos > 0) {
-            i64 prev = doc_step_left(d, pos);
-            if (prev < pos && note_mc_is_word_byte(doc_byte_at(d, prev))) {
-                pos = prev;
-            }
-        }
-        i64 wlo = 0;
-        i64 whi = 0;
-        doc_expand_word_at(d, pos, &wlo, &whi);
-        if (whi <= wlo) return 0;
-        d->sel_anchor = wlo;
-        d->cursor = whi;
-        d->has_sel = 1;
-        d->preferred_x = IDX_NONE;
-        return 1;
-    }
+    if (!doc_sel_range(d, &plo, &phi)) return note_mc_auto_expand_word(tab, 0, 0);
 
     i64 qlen = phi - plo;
     if (qlen <= 0 || qlen > NOTE_MC_OCC_MAX_LEN) return 0;
 
     NoteTabV3Ext *ext = note_tab_v3_ensure(tab);
     if (!ext) return 0;
-    if (ext->mc.count > 0 && ext->mc.mc_edit_gen != d->edit_gen) {
-        ext->mc.count = 0;
-    }
+    if (ext->mc.count > 0 && ext->mc.mc_edit_gen != d->edit_gen) ext->mc.count = 0;
     if (ext->mc.count >= NOTE_MC_MAX_CURSORS) return 0;
 
     ArenaTemp scratch = scratch_begin(0, 0);
@@ -291,6 +452,7 @@ b32 note_mc_add_next_occurrence(NoteApp *app, NoteTab *tab) {
         return 0;
     }
     Str query = str_make(qbuf, (isize)got);
+    b32 whole_word = note_mc_meta_is_whole_word(tab, plo, phi, query);
     i32 n = note_mc_collect(tab, slots, NOTE_MC_TOTAL_MAX);
 
     i64 search_from = phi;
@@ -306,25 +468,13 @@ b32 note_mc_add_next_occurrence(NoteApp *app, NoteTab *tab) {
     for (i32 tries = 0; tries < max_tries; ++tries) {
         i64 flo = 0;
         i64 fhi = 0;
-        if (!doc_find_next_ex(d, query, search_from, 1, 0, 0, &flo, &fhi)) break;
+        if (!doc_find_next_ex(d, query, search_from, 1, whole_word, 0, &flo, &fhi)) break;
         if (first_seen >= 0 && flo == first_seen) break;
         if (first_seen < 0) first_seen = flo;
-
-        b32 occupied = 0;
-        for (i32 i = 0; i < n; ++i) {
-            i64 elo = note_mc_slot_lo(slots[i]);
-            i64 ehi = note_mc_slot_hi(slots[i]);
-            if ((flo < ehi && fhi > elo) || (flo == elo && fhi == ehi)) {
-                occupied = 1;
-                break;
-            }
-        }
-        if (!occupied) {
-            NoteSubCursor sc = {0};
-            sc.anc = flo;
-            sc.cur = fhi;
-            sc.has_sel = 1;
+        if (!note_mc_range_occupied(slots, n, flo, fhi)) {
+            NoteSubCursor sc = { fhi, flo, 1 };
             ext->mc.curs[ext->mc.count++] = sc;
+            note_mc_meta_push_added(tab, sc);
             added = 1;
             break;
         }
@@ -334,9 +484,201 @@ b32 note_mc_add_next_occurrence(NoteApp *app, NoteTab *tab) {
     scratch_end(scratch);
     if (added) {
         ext->mc.mc_edit_gen = d->edit_gen;
+        g_note_mc_meta.pref_cols_valid = 0;
         note_mc_normalize(tab);
     }
     return added;
+}
+
+b32 note_mc_select_all_occurrences(NoteApp *app, NoteTab *tab) {
+    (void)app;
+    if (!tab || tab->is_diff) return 0;
+    NoteDoc *d = &tab->doc;
+    if (d->total_bytes <= 0) return 0;
+
+    b32 expanded = 0;
+    i64 plo = 0;
+    i64 phi = 0;
+    if (!doc_sel_range(d, &plo, &phi)) {
+        if (!note_mc_auto_expand_word(tab, &plo, &phi)) return 0;
+        expanded = 1;
+    }
+    i64 qlen = phi - plo;
+    if (qlen <= 0 || qlen > NOTE_MC_OCC_MAX_LEN) return expanded;
+
+    NoteTabV3Ext *ext = note_tab_v3_ensure(tab);
+    if (!ext) return expanded;
+
+    ArenaTemp scratch = scratch_begin(0, 0);
+    u8 *qbuf = arena_push_raw(scratch.arena, u8, NOTE_MC_OCC_MAX_LEN);
+    i64 got = doc_read_bytes(d, plo, qbuf, qlen);
+    if (got != qlen) {
+        scratch_end(scratch);
+        return expanded;
+    }
+    Str query = str_make(qbuf, (isize)got);
+    b32 whole_word = expanded ? 1 : note_mc_meta_is_whole_word(tab, plo, phi, query);
+
+    ext->mc.count = 0;
+    g_note_mc_meta.added_count = 0;
+    g_note_mc_meta.pref_cols_valid = 0;
+
+    i64 pos = 0;
+    i32 added = 0;
+    while (pos < d->total_bytes && ext->mc.count < NOTE_MC_MAX_CURSORS) {
+        i64 flo = 0;
+        i64 fhi = 0;
+        if (!doc_find_next_ex(d, query, pos, 1, whole_word, 0, &flo, &fhi)) break;
+        if (flo < pos) break;
+        if (!(flo < phi && fhi > plo)) {
+            NoteSubCursor sc = { fhi, flo, 1 };
+            ext->mc.curs[ext->mc.count++] = sc;
+            note_mc_meta_push_added(tab, sc);
+            added++;
+        }
+        if (fhi <= pos) break;
+        pos = fhi;
+    }
+
+    scratch_end(scratch);
+    if (added > 0) {
+        ext->mc.mc_edit_gen = d->edit_gen;
+        note_mc_normalize(tab);
+        return 1;
+    }
+    return expanded;
+}
+
+b32 note_mc_add_line_ends(NoteApp *app, NoteTab *tab) {
+    (void)app;
+    if (!tab || tab->is_diff) return 0;
+    NoteDoc *d = &tab->doc;
+    if (note_mc_count(tab) <= 1 && !doc_sel_range(d, 0, 0)) return 0;
+
+    ArenaTemp scratch = scratch_begin(0, 0);
+    NoteMcSlot *slots = arena_push_raw(scratch.arena, NoteMcSlot, NOTE_MC_TOTAL_MAX);
+    NoteMcLineSpan *spans = arena_push_raw(scratch.arena, NoteMcLineSpan, NOTE_MC_TOTAL_MAX);
+    NoteMcSlot *out_slots = arena_push_raw(scratch.arena, NoteMcSlot, NOTE_MC_TOTAL_MAX);
+
+    i32 n = note_mc_collect_sorted(tab, slots);
+    i32 scnt = note_mc_collect_line_spans(d, slots, n, spans, NOTE_MC_TOTAL_MAX, 1);
+
+    i32 out_n = 0;
+    for (i32 si = 0; si < scnt && out_n < NOTE_MC_TOTAL_MAX; ++si) {
+        for (i64 ln = spans[si].first; ln <= spans[si].last && out_n < NOTE_MC_TOTAL_MAX; ++ln) {
+            i64 le = 0;
+            doc_line_bounds(d, ln, 0, &le, 0);
+            out_slots[out_n++] = (NoteMcSlot){ le, le, 0, 0 };
+        }
+    }
+    if (out_n <= 0) {
+        scratch_end(scratch);
+        return 0;
+    }
+    out_slots[out_n - 1].is_primary = 1;
+    note_mc_meta_reset(tab);
+    note_mc_write_back(tab, out_slots, out_n);
+    for (i32 i = 0; i < out_n - 1; ++i) {
+        note_mc_meta_push_added(tab, (NoteSubCursor){ out_slots[i].cur, out_slots[i].anc, 0 });
+    }
+    scratch_end(scratch);
+    note_mc_normalize(tab);
+    return 1;
+}
+
+b32 note_mc_undo_last_cursor(NoteApp *app, NoteTab *tab) {
+    (void)app;
+    if (!tab || tab->is_diff || note_mc_count(tab) <= 1) return 0;
+    NoteTabV3Ext *ext = (NoteTabV3Ext *)tab->v3_ext;
+    if (!ext || ext->mc.count <= 0) return 0;
+
+    i32 rem = note_mc_meta_pop_matching_idx(tab, ext);
+    if (rem < 0 || rem >= ext->mc.count) return 0;
+    for (i32 i = rem + 1; i < ext->mc.count; ++i) ext->mc.curs[i - 1] = ext->mc.curs[i];
+    ext->mc.count--;
+    g_note_mc_meta.pref_cols_valid = 0;
+    return 1;
+}
+
+b32 note_mc_skip_last_occurrence(NoteApp *app, NoteTab *tab) {
+    (void)app;
+    if (!tab || tab->is_diff) return 0;
+    NoteDoc *d = &tab->doc;
+    i64 plo = 0;
+    i64 phi = 0;
+    if (!doc_sel_range(d, &plo, &phi)) return 0;
+    i64 qlen = phi - plo;
+    if (qlen <= 0 || qlen > NOTE_MC_OCC_MAX_LEN) return 0;
+
+    ArenaTemp scratch = scratch_begin(0, 0);
+    u8 *qbuf = arena_push_raw(scratch.arena, u8, NOTE_MC_OCC_MAX_LEN);
+    NoteMcSlot *slots = arena_push_raw(scratch.arena, NoteMcSlot, NOTE_MC_TOTAL_MAX);
+    i64 got = doc_read_bytes(d, plo, qbuf, qlen);
+    if (got != qlen) {
+        scratch_end(scratch);
+        return 0;
+    }
+    Str query = str_make(qbuf, (isize)got);
+    b32 whole_word = note_mc_meta_is_whole_word(tab, plo, phi, query);
+
+    if (note_mc_count(tab) <= 1) {
+        i64 search_from = (phi < d->total_bytes) ? phi : 0;
+        i64 flo = 0;
+        i64 fhi = 0;
+        b32 found = doc_find_next_ex(d, query, search_from, 1, whole_word, 0, &flo, &fhi);
+        scratch_end(scratch);
+        if (found && (flo != plo || fhi != phi)) {
+            d->sel_anchor = flo;
+            d->cursor = fhi;
+            d->has_sel = 1;
+            d->preferred_x = IDX_NONE;
+            if (whole_word) {
+                g_note_mc_meta.ww_prim_lo = flo;
+                g_note_mc_meta.ww_prim_hi = fhi;
+            }
+            return 1;
+        }
+        return 0;
+    }
+
+    NoteTabV3Ext *ext = (NoteTabV3Ext *)tab->v3_ext;
+    i32 rem = note_mc_meta_pop_matching_idx(tab, ext);
+    if (rem < 0 || rem >= ext->mc.count) {
+        scratch_end(scratch);
+        return 0;
+    }
+    NoteSubCursor skipped = ext->mc.curs[rem];
+    i64 skip_lo = skipped.has_sel ? i64_min(skipped.cur, skipped.anc) : skipped.cur;
+    i64 skip_hi = skipped.has_sel ? i64_max(skipped.cur, skipped.anc) : skipped.cur;
+    for (i32 i = rem + 1; i < ext->mc.count; ++i) ext->mc.curs[i - 1] = ext->mc.curs[i];
+    ext->mc.count--;
+
+    i32 n = note_mc_collect(tab, slots, NOTE_MC_TOTAL_MAX);
+    i64 search_from = (skip_hi < d->total_bytes) ? skip_hi : 0;
+    i64 first_seen = IDX_NONE;
+    i32 max_tries = n + NOTE_MC_SEARCH_EXTRA + 1;
+    for (i32 tries = 0; tries < max_tries; ++tries) {
+        i64 flo = 0;
+        i64 fhi = 0;
+        if (!doc_find_next_ex(d, query, search_from, 1, whole_word, 0, &flo, &fhi)) break;
+        if (first_seen >= 0 && flo == first_seen) break;
+        if (first_seen < 0) first_seen = flo;
+        if ((flo != skip_lo || fhi != skip_hi) &&
+            !note_mc_range_occupied(slots, n, flo, fhi) &&
+            ext->mc.count < NOTE_MC_MAX_CURSORS) {
+            NoteSubCursor sc = { fhi, flo, 1 };
+            ext->mc.curs[ext->mc.count++] = sc;
+            note_mc_meta_push_added(tab, sc);
+            ext->mc.mc_edit_gen = d->edit_gen;
+            break;
+        }
+        search_from = (fhi < d->total_bytes) ? fhi : 0;
+    }
+
+    scratch_end(scratch);
+    g_note_mc_meta.pref_cols_valid = 0;
+    note_mc_normalize(tab);
+    return 1;
 }
 
 b32 note_mc_add_vertical(NoteApp *app, NoteTab *tab, i32 dir) {
@@ -348,9 +690,7 @@ b32 note_mc_add_vertical(NoteApp *app, NoteTab *tab, i32 dir) {
 
     NoteTabV3Ext *ext = note_tab_v3_ensure(tab);
     if (!ext) return 0;
-    if (ext->mc.count > 0 && ext->mc.mc_edit_gen != d->edit_gen) {
-        ext->mc.count = 0;
-    }
+    if (ext->mc.count > 0 && ext->mc.mc_edit_gen != d->edit_gen) ext->mc.count = 0;
     if (ext->mc.count >= NOTE_MC_MAX_CURSORS) return 0;
 
     i64 best_line = doc_line_from_offset(d, d->cursor);
@@ -373,12 +713,11 @@ b32 note_mc_add_vertical(NoteApp *app, NoteTab *tab, i32 dir) {
         if (!ext->mc.curs[i].has_sel && ext->mc.curs[i].cur == target_off) return 0;
     }
 
-    NoteSubCursor sc = {0};
-    sc.cur = target_off;
-    sc.anc = target_off;
-    sc.has_sel = 0;
+    NoteSubCursor sc = { target_off, target_off, 0 };
     ext->mc.curs[ext->mc.count++] = sc;
     ext->mc.mc_edit_gen = d->edit_gen;
+    note_mc_meta_push_added(tab, sc);
+    g_note_mc_meta.pref_cols_valid = 0;
     note_mc_normalize(tab);
     return 1;
 }
@@ -405,13 +744,12 @@ void note_mc_set_box_sel(NoteApp *app, NoteTab *tab, i64 ln0, i32 col0, i64 ln1,
     d->cursor = rev ? plo : phi;
     d->has_sel = (d->cursor != d->sel_anchor) ? 1 : 0;
     d->preferred_x = IDX_NONE;
+    note_mc_meta_reset(tab);
 
     i64 line_lo = i64_min(ln0, ln1);
     i64 line_hi = i64_max(ln0, ln1);
     if (line_lo == line_hi) {
-        if (tab->v3_ext) {
-            ((NoteTabV3Ext *)tab->v3_ext)->mc.count = 0;
-        }
+        if (tab->v3_ext) ((NoteTabV3Ext *)tab->v3_ext)->mc.count = 0;
         return;
     }
 
@@ -423,276 +761,101 @@ void note_mc_set_box_sel(NoteApp *app, NoteTab *tab, i64 ln0, i32 col0, i64 ln1,
         if (ext->mc.count >= NOTE_MC_MAX_CURSORS) break;
         i64 olo = note_mc_offset_at_line_col(d, ln, (i64)col_lo);
         i64 ohi = note_mc_offset_at_line_col(d, ln, (i64)col_hi);
-        NoteSubCursor sc = {0};
-        sc.anc = rev ? ohi : olo;
-        sc.cur = rev ? olo : ohi;
-        sc.has_sel = (sc.cur != sc.anc) ? 1 : 0;
+        NoteSubCursor sc = { rev ? olo : ohi, rev ? ohi : olo, (olo != ohi) ? 1 : 0 };
         ext->mc.curs[ext->mc.count++] = sc;
+        note_mc_meta_push_added(tab, sc);
     }
     ext->mc.mc_edit_gen = d->edit_gen;
     note_mc_normalize(tab);
 }
 
-/* ---- Multi-Cursor Edit & Navigation Helpers (called by app/note_views.c) ---- */
+/* ---- Alt+Click Cursor Toggle & Alt+Drag Box Selection ---- */
 
-static b32 note_mc_split_smart_lines(Str text, i32 expected, Str *out_parts) {
-    if (expected <= 1 || !text.data || text.len <= 0) return 0;
-    i32 count = 0;
-    isize start = 0;
-    b32 any_nonempty = 0;
-    for (isize i = 0; i <= text.len; ++i) {
-        if (i == text.len || text.data[i] == '\n') {
-            if (count >= expected) return 0;
-            isize end = i;
-            if (end > start && text.data[end - 1] == '\r') {
-                end--;
-            }
-            Str part = str_make(text.data + start, end - start);
-            if (part.len > 0) any_nonempty = 1;
-            out_parts[count++] = part;
-            start = i + 1;
-        }
-    }
-    return (count == expected && any_nonempty) ? 1 : 0;
-}
-
-static void note_mc_finish_edits(NoteTab *tab, NoteMcSlot *slots,
-                                 const i64 *local_pos, const i64 *deltas, i32 total) {
-    i64 shift = 0;
-    for (i32 i = 0; i < total; ++i) {
-        i64 pos = local_pos[i] + shift;
-        slots[i].cur = pos;
-        slots[i].anc = pos;
-        slots[i].has_sel = 0;
-        shift += deltas[i];
-    }
-    note_mc_write_back(tab, slots, total);
-}
-
-static b32 note_mc_insert_text(NoteApp *app, NoteTab *tab, Str text, f64 now_sec) {
-    (void)app;
+static b32 note_mc_toggle_cursor_at(NoteTab *tab, i64 off) {
     if (!tab || tab->is_diff) return 0;
-    if (note_mc_count(tab) <= 1) {
-        return doc_insert_text(&tab->doc, text, now_sec, 1);
-    }
-
-    note_mc_normalize(tab);
     NoteDoc *d = &tab->doc;
-    ArenaTemp scratch = scratch_begin(0, 0);
-    NoteMcSlot *slots = arena_push_raw(scratch.arena, NoteMcSlot, NOTE_MC_TOTAL_MAX);
-    i64 *local_pos = arena_push_raw(scratch.arena, i64, NOTE_MC_TOTAL_MAX);
-    i64 *deltas = arena_push_raw(scratch.arena, i64, NOTE_MC_TOTAL_MAX);
-    Str *parts = arena_push_raw(scratch.arena, Str, NOTE_MC_TOTAL_MAX);
+    off = i64_clamp(0, off, d->total_bytes);
 
-    i32 total = note_mc_collect(tab, slots, NOTE_MC_TOTAL_MAX);
-    note_mc_sort_asc(slots, total);
-    b32 smart = note_mc_split_smart_lines(text, total, parts);
+    NoteTabV3Ext *ext = note_tab_v3_ensure(tab);
+    if (!ext) return 0;
+    if (ext->mc.count > 0 && ext->mc.mc_edit_gen != d->edit_gen) ext->mc.count = 0;
 
-    b32 any_edit = 0;
-    note_undo_begin_group(d);
-    for (i32 i = total - 1; i >= 0; --i) {
-        Str piece = smart ? parts[i] : text;
-        i64 lo = note_mc_slot_lo(slots[i]);
-        i64 hi = note_mc_slot_hi(slots[i]);
-        i64 before_b = d->total_bytes;
-        d->sel_anchor = lo;
-        d->cursor = hi;
-        d->has_sel = (hi > lo) ? 1 : 0;
-        if (piece.len > 0 || d->has_sel) {
-            if (doc_insert_text(d, piece, now_sec, 0)) {
-                any_edit = 1;
-            }
+    for (i32 i = 0; i < ext->mc.count; ++i) {
+        NoteSubCursor sc = ext->mc.curs[i];
+        i64 slo = sc.has_sel ? i64_min(sc.cur, sc.anc) : sc.cur;
+        i64 shi = sc.has_sel ? i64_max(sc.cur, sc.anc) : sc.cur;
+        if (sc.has_sel ? (off >= slo && off <= shi) : (off == sc.cur)) {
+            for (i32 j = i + 1; j < ext->mc.count; ++j) ext->mc.curs[j - 1] = ext->mc.curs[j];
+            ext->mc.count--;
+            g_note_mc_meta.pref_cols_valid = 0;
+            return 1;
         }
-        local_pos[i] = d->cursor;
-        deltas[i] = d->total_bytes - before_b;
     }
-    note_undo_end_group(d);
 
-    note_mc_finish_edits(tab, slots, local_pos, deltas, total);
-    scratch_end(scratch);
+    i64 plo = 0;
+    i64 phi = 0;
+    b32 p_sel = doc_sel_range(d, &plo, &phi);
+    if (p_sel ? (off >= plo && off <= phi) : (off == d->cursor)) {
+        if (ext->mc.count > 0) {
+            NoteSubCursor prom = ext->mc.curs[--ext->mc.count];
+            d->cursor = prom.cur;
+            d->sel_anchor = prom.has_sel ? prom.anc : prom.cur;
+            d->has_sel = prom.has_sel ? 1 : 0;
+            d->preferred_x = IDX_NONE;
+            g_note_mc_meta.pref_cols_valid = 0;
+            return 1;
+        }
+        return 0;
+    }
+
+    if (ext->mc.count >= NOTE_MC_MAX_CURSORS) return 0;
+    NoteSubCursor sc = { off, off, 0 };
+    ext->mc.curs[ext->mc.count++] = sc;
+    ext->mc.mc_edit_gen = d->edit_gen;
+    note_mc_meta_push_added(tab, sc);
+    g_note_mc_meta.pref_cols_valid = 0;
     note_mc_normalize(tab);
-    return any_edit;
+    return 1;
 }
 
-static b32 note_mc_delete_common(NoteTab *tab, b32 is_backspace, f64 now_sec) {
-    if (!tab || tab->is_diff) return 0;
-    if (note_mc_count(tab) <= 1) {
-        return is_backspace
-            ? doc_backspace(&tab->doc, 0, 0, now_sec)
-            : doc_delete(&tab->doc, 0, now_sec);
-    }
-
-    note_mc_normalize(tab);
-    NoteDoc *d = &tab->doc;
-    ArenaTemp scratch = scratch_begin(0, 0);
-    NoteMcSlot *slots = arena_push_raw(scratch.arena, NoteMcSlot, NOTE_MC_TOTAL_MAX);
-    i64 *local_pos = arena_push_raw(scratch.arena, i64, NOTE_MC_TOTAL_MAX);
-    i64 *deltas = arena_push_raw(scratch.arena, i64, NOTE_MC_TOTAL_MAX);
-
-    i32 total = note_mc_collect(tab, slots, NOTE_MC_TOTAL_MAX);
-    note_mc_sort_asc(slots, total);
-
-    b32 any_edit = 0;
-    note_undo_begin_group(d);
-    for (i32 i = total - 1; i >= 0; --i) {
-        i64 lo = note_mc_slot_lo(slots[i]);
-        i64 hi = note_mc_slot_hi(slots[i]);
-        i64 before_b = d->total_bytes;
-        i64 del_lo = lo;
-        i64 del_hi = hi;
-
-        if (hi <= lo) {
-            if (is_backspace) {
-                i64 target = doc_step_left(d, lo);
-                if (i > 0) {
-                    i64 prev_hi = note_mc_slot_hi(slots[i - 1]);
-                    if (target < prev_hi) target = prev_hi;
-                }
-                del_lo = target;
-            } else {
-                i64 target = doc_step_right(d, lo);
-                if (i + 1 < total) {
-                    i64 next_lo = note_mc_slot_lo(slots[i + 1]);
-                    if (target > next_lo) target = next_lo;
-                }
-                del_hi = target;
-            }
-        }
-
-        if (del_hi > del_lo) {
-            d->sel_anchor = del_lo;
-            d->cursor = del_hi;
-            d->has_sel = 1;
-            b32 ok = is_backspace
-                ? doc_backspace(d, 0, 0, now_sec)
-                : doc_delete(d, 0, now_sec);
-            if (ok) any_edit = 1;
-        } else {
-            d->cursor = lo;
-            d->sel_anchor = lo;
-            d->has_sel = 0;
-        }
-
-        local_pos[i] = d->cursor;
-        deltas[i] = d->total_bytes - before_b;
-    }
-    note_undo_end_group(d);
-
-    note_mc_finish_edits(tab, slots, local_pos, deltas, total);
-    scratch_end(scratch);
-    note_mc_normalize(tab);
-    return any_edit;
-}
-
-static b32 note_mc_backspace(NoteApp *app, NoteTab *tab, f64 now_sec) {
+static void note_mc_alt_press(NoteApp *app, NoteTab *tab, const OS_Input *inp, i64 hit_off) {
     (void)app;
-    return note_mc_delete_common(tab, 1, now_sec);
+    if (!tab || tab->is_diff || !inp) return;
+    NoteTabV3Ext *ext = note_tab_v3_ensure(tab);
+    if (!ext) return;
+    ext->mc.box_dragging = 1;
+    ext->mc.box_start_line = doc_line_from_offset(&tab->doc, hit_off);
+    ext->mc.box_start_col = (i32)doc_col_from_offset(&tab->doc, hit_off);
+    g_note_mc_meta.alt_tab_uid = tab->tab_uid;
+    g_note_mc_meta.alt_press_x = inp->mouse_x;
+    g_note_mc_meta.alt_press_y = inp->mouse_y;
+    g_note_mc_meta.alt_box_active = 0;
+    (void)note_mc_toggle_cursor_at(tab, hit_off);
+    tab->selecting_text = 0;
+    tab->selecting_dragged = 0;
+    tab->drag_text_state = DRAG_TEXT_IDLE;
 }
 
-static b32 note_mc_delete(NoteApp *app, NoteTab *tab, f64 now_sec) {
-    (void)app;
-    return note_mc_delete_common(tab, 0, now_sec);
-}
-
-static void note_mc_move_slot(const NoteDoc *d, NoteMcSlot *s, i32 move_kind, b32 extend) {
-    i64 lo = note_mc_slot_lo(*s);
-    i64 hi = note_mc_slot_hi(*s);
-    i64 target = s->cur;
-    if (move_kind == NOTE_MC_MOVE_LEFT) {
-        target = (!extend && s->has_sel) ? lo : doc_step_left(d, s->cur);
-    } else if (move_kind == NOTE_MC_MOVE_RIGHT) {
-        target = (!extend && s->has_sel) ? hi : doc_step_right(d, s->cur);
-    } else if (move_kind == NOTE_MC_MOVE_HOME) {
-        i64 ls = 0;
-        i64 le = 0;
-        doc_line_bounds(d, doc_line_from_offset(d, s->cur), &ls, &le, 0);
-        i64 ind = ls;
-        i64 lim = i64_min(le, ls + (i64)NOTE_LINE_READ_CAP);
-        while (ind < lim) {
-            u8 c = doc_byte_at(d, ind);
-            if (c != ' ' && c != '\t') break;
-            ind++;
-        }
-        target = (s->cur != ind && ind < le) ? ind : ls;
-    } else if (move_kind == NOTE_MC_MOVE_END) {
-        i64 le = 0;
-        doc_line_bounds(d, doc_line_from_offset(d, s->cur), 0, &le, 0);
-        target = le;
-    }
-
-    target = i64_clamp(0, target, d->total_bytes);
-    if (extend) {
-        if (!s->has_sel) {
-            s->anc = s->cur;
-            s->has_sel = 1;
-        }
-        s->cur = target;
-        if (s->cur == s->anc) s->has_sel = 0;
-    } else {
-        s->cur = target;
-        s->anc = target;
-        s->has_sel = 0;
-    }
-}
-
-static void note_mc_move(NoteTab *tab, i32 move_kind, b32 extend) {
-    if (!tab || tab->is_diff) return;
-    NoteDoc *d = &tab->doc;
-    ArenaTemp scratch = scratch_begin(0, 0);
-    NoteMcSlot *slots = arena_push_raw(scratch.arena, NoteMcSlot, NOTE_MC_TOTAL_MAX);
-    i32 total = note_mc_collect(tab, slots, NOTE_MC_TOTAL_MAX);
-    for (i32 i = 0; i < total; ++i) {
-        note_mc_move_slot(d, &slots[i], move_kind, extend);
-    }
-    note_mc_write_back(tab, slots, total);
-    scratch_end(scratch);
-    note_mc_normalize(tab);
-}
-
-static void note_mc_copy(NoteApp *app, NoteTab *tab) {
-    (void)app;
-    if (!tab || tab->is_diff) return;
-    NoteDoc *d = &tab->doc;
-    ArenaTemp scratch = scratch_begin(0, 0);
-    NoteMcSlot *slots = arena_push_raw(scratch.arena, NoteMcSlot, NOTE_MC_TOTAL_MAX);
-    i32 total = note_mc_collect(tab, slots, NOTE_MC_TOTAL_MAX);
-    note_mc_sort_asc(slots, total);
-
-    b32 any_sel = 0;
-    i64 out_cap = 0;
-    for (i32 i = 0; i < total; ++i) {
-        i64 span = note_mc_slot_hi(slots[i]) - note_mc_slot_lo(slots[i]);
-        if (span > 0) any_sel = 1;
-        if (out_cap > (i64)NOTE_MC_COPY_MAX_LEN - span - 1) {
-            scratch_end(scratch);
-            return;
-        }
-        out_cap += span + ((i > 0) ? 1 : 0);
-    }
-    if (!any_sel || out_cap <= 0) {
-        scratch_end(scratch);
+static void note_mc_alt_drag(NoteApp *app, NoteTab *tab, const OS_Input *inp,
+                             i64 drag_off, b32 has_rows) {
+    if (!app || !tab || !inp) return;
+    NoteTabV3Ext *ext = (NoteTabV3Ext *)tab->v3_ext;
+    if (!ext || !ext->mc.box_dragging) return;
+    if (!inp->btn_down[OS_MBTN_LEFT] || app->focus != FOCUS_EDITOR) {
+        ext->mc.box_dragging = 0;
+        if (g_note_mc_meta.alt_tab_uid == tab->tab_uid) g_note_mc_meta.alt_box_active = 0;
         return;
     }
-
-    u8 *buf = (u8 *)os_mem_alloc((usize)(out_cap + 1));
-    if (!buf) {
-        scratch_end(scratch);
-        return;
+    if (!has_rows) return;
+    if (g_note_mc_meta.alt_tab_uid == tab->tab_uid && !g_note_mc_meta.alt_box_active) {
+        i32 dx = i32_abs(inp->mouse_x - g_note_mc_meta.alt_press_x);
+        i32 dy = i32_abs(inp->mouse_y - g_note_mc_meta.alt_press_y);
+        if (dx <= NOTE_MC_BOX_DRAG_PX && dy <= NOTE_MC_BOX_DRAG_PX) return;
+        g_note_mc_meta.alt_box_active = 1;
     }
-
-    i64 pos = 0;
-    for (i32 i = 0; i < total; ++i) {
-        if (i > 0) buf[pos++] = '\n';
-        i64 lo = note_mc_slot_lo(slots[i]);
-        i64 hi = note_mc_slot_hi(slots[i]);
-        i64 span = hi - lo;
-        if (span > 0) {
-            i64 got = doc_read_bytes(d, lo, buf + pos, span);
-            pos += got;
-        }
-    }
-    buf[pos] = 0;
-    os_clipboard_set(str_make(buf, (isize)pos));
-    os_mem_free(buf);
-    scratch_end(scratch);
+    i64 cln = doc_line_from_offset(&tab->doc, drag_off);
+    i32 ccol = (i32)doc_col_from_offset(&tab->doc, drag_off);
+    note_mc_set_box_sel(app, tab, ext->mc.box_start_line, ext->mc.box_start_col, cln, ccol);
 }
+
+#include "app/note_multicursor_ext.h"
