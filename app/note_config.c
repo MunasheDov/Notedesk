@@ -292,11 +292,36 @@ static i64 note_ini_parse_pos_i64(Str s) {
 #include "app/note_data_menus.h"
 #include "app/note_data_themes.h"
 
+typedef struct {
+    const char *k;
+    b32        *p;
+} NoteIniBool;
+
 static void note_ini_apply_setting(NoteApp *app, Str key, Str val, b32 load_win,
                                    u32 *win_pos_mask, const NoteTweaks *tw,
                                    char *dst_font, char *dst_code_font) {
     i64 iv = 0;
     f32 fv = 0.0f;
+    if (str_parse_i64(val, &iv)) {
+        NoteIniBool bools[] = {
+            { "show_line_numbers", &app->show_line_numbers }, { "code_line_numbers", &app->code_line_numbers },
+            { "default_wysiwyg", &app->default_wysiwyg }, { "show_minimap", &app->show_minimap },
+            { "show_dir_browser", &app->show_dir_browser }, { "format_on_save", &app->format_on_save },
+            { "first_run_done", &app->first_run_done }, { "word_wrap", &app->word_wrap },
+            { "show_whitespace", &app->show_whitespace }, { "syntax_highlight", &app->syntax_highlight },
+            { "auto_indent", &app->auto_indent }, { "smart_wrap_selection", &app->smart_wrap_selection },
+            { "use_spaces", &app->use_spaces }, { "scroll_smooth", &app->scroll_smooth },
+            { "classic_menus", &app->classic_menus }, { "restore_session", &app->restore_session },
+            { "agent_ipc", &app->agent_ipc_enabled }, { "show_word_count", &app->show_word_count },
+            { "update_auto_check", &app->update_auto_check },
+        };
+        for (isize bi = 0; bi < (isize)countof(bools); ++bi) {
+            if (str_eq_nocase(key, str_from_cstr(bools[bi].k))) {
+                *bools[bi].p = (iv != 0);
+                return;
+            }
+        }
+    }
     if (str_eq_nocase(key, STR("theme"))) {
         note_data_apply_config_theme(app, val);
     } else if (str_eq_nocase(key, STR("wide_margin"))) {
@@ -323,38 +348,14 @@ static void note_ini_apply_setting(NoteApp *app, Str key, Str val, b32 load_win,
         }
     } else if (str_eq_nocase(key, STR("zoom")) && str_parse_f32(val, &fv)) {
         app->zoom = f32_clamp(tw->zoom_min, fv, tw->zoom_max);
-    } else if (str_eq_nocase(key, STR("show_line_numbers")) && str_parse_i64(val, &iv)) {
-        app->show_line_numbers = (iv != 0);
-    } else if (str_eq_nocase(key, STR("word_wrap")) && str_parse_i64(val, &iv)) {
-        app->word_wrap = (iv != 0);
-    } else if (str_eq_nocase(key, STR("show_whitespace")) && str_parse_i64(val, &iv)) {
-        app->show_whitespace = (iv != 0);
-    } else if (str_eq_nocase(key, STR("syntax_highlight")) && str_parse_i64(val, &iv)) {
-        app->syntax_highlight = (iv != 0);
-    } else if (str_eq_nocase(key, STR("auto_indent")) && str_parse_i64(val, &iv)) {
-        app->auto_indent = (iv != 0);
-    } else if (str_eq_nocase(key, STR("smart_wrap_selection")) && str_parse_i64(val, &iv)) {
-        app->smart_wrap_selection = (iv != 0);
-    } else if (str_eq_nocase(key, STR("use_spaces")) && str_parse_i64(val, &iv)) {
-        app->use_spaces = (iv != 0);
     } else if (str_eq_nocase(key, STR("tab_width")) && str_parse_i64(val, &iv)) {
         app->tab_width = i32_clamp(NOTE_TAB_MIN, (i32)iv, NOTE_TAB_MAX);
-    } else if (str_eq_nocase(key, STR("scroll_smooth")) && str_parse_i64(val, &iv)) {
-        app->scroll_smooth = (iv != 0);
     } else if (str_eq_nocase(key, STR("scroll_speed")) && str_parse_f32(val, &fv)) {
         app->scroll_speed = f32_clamp(tw->scroll_speed_min, fv, tw->scroll_speed_max);
         if (win_pos_mask) *win_pos_mask |= (u32)NOTE_CFG_SCROLL_SPD;
     } else if (str_eq_nocase(key, STR("scroll_override")) && str_parse_i64(val, &iv)) {
         app->scroll_override = (iv != 0);
         if (win_pos_mask) *win_pos_mask |= (u32)NOTE_CFG_SCROLL_OVR;
-    } else if (str_eq_nocase(key, STR("classic_menus")) && str_parse_i64(val, &iv)) {
-        app->classic_menus = (iv != 0);
-    } else if (str_eq_nocase(key, STR("restore_session")) && str_parse_i64(val, &iv)) {
-        app->restore_session = (iv != 0);
-    } else if (str_eq_nocase(key, STR("agent_ipc")) && str_parse_i64(val, &iv)) {
-        app->agent_ipc_enabled = (iv != 0);
-    } else if (str_eq_nocase(key, STR("show_word_count")) && str_parse_i64(val, &iv)) {
-        app->show_word_count = (iv != 0);
     } else if (str_eq_nocase(key, STR("last_open_dir"))) {
         cstr_copy(app->last_open_dir, (isize)sizeof(app->last_open_dir), str_trim(val));
     } else if (str_eq_nocase(key, STR("update_url"))) {
@@ -369,8 +370,6 @@ static void note_ini_apply_setting(NoteApp *app, Str key, Str val, b32 load_win,
         textbox_set(&app->updater_fallback_box, v);
     } else if (str_eq_nocase(key, STR("update_pubkey"))) {
         cstr_copy(app->update_pubkey, (isize)sizeof(app->update_pubkey), str_trim(val));
-    } else if (str_eq_nocase(key, STR("update_auto_check")) && str_parse_i64(val, &iv)) {
-        app->update_auto_check = (iv != 0);
     } else if (load_win && str_eq_nocase(key, STR("win_w")) && str_parse_i64(val, &iv)) {
         app->saved_win.w = i32_clamp(NOTE_WIN_MIN_W, (i32)iv, NOTE_WIN_MAX_W);
     } else if (load_win && str_eq_nocase(key, STR("win_h")) && str_parse_i64(val, &iv)) {
@@ -532,9 +531,12 @@ b32 note_app_save_config(NoteApp *app) {
     OS_FontRenderMode rm = (app->font_render_mode < OS_FONT_RENDER_COUNT) ? app->font_render_mode : OS_FONT_RENDER_AUTO;
     sb_fmt(&sb, "editor_font_size = %d\nfont_render = %s\nzoom = %.3f\n",
            app->editor_font_size, kNoteFontRenderKeys[rm], (f64)app->zoom);
-    sb_fmt(&sb, "show_line_numbers = %d\nword_wrap = %d\nshow_whitespace = %d\nsyntax_highlight = %d\n"
-                "auto_indent = %d\nsmart_wrap_selection = %d\nuse_spaces = %d\ntab_width = %d\nscroll_smooth = %d\n",
-           app->show_line_numbers ? 1 : 0, app->word_wrap ? 1 : 0, app->show_whitespace ? 1 : 0,
+    sb_fmt(&sb, "show_line_numbers = %d\ncode_line_numbers = %d\ndefault_wysiwyg = %d\nshow_minimap = %d\n"
+                "show_dir_browser = %d\nformat_on_save = %d\nfirst_run_done = %d\nword_wrap = %d\nshow_whitespace = %d\n"
+                "syntax_highlight = %d\nauto_indent = %d\nsmart_wrap_selection = %d\nuse_spaces = %d\ntab_width = %d\nscroll_smooth = %d\n",
+           app->show_line_numbers ? 1 : 0, app->code_line_numbers ? 1 : 0, app->default_wysiwyg ? 1 : 0,
+           app->show_minimap ? 1 : 0, app->show_dir_browser ? 1 : 0, app->format_on_save ? 1 : 0,
+           app->first_run_done ? 1 : 0, app->word_wrap ? 1 : 0, app->show_whitespace ? 1 : 0,
            app->syntax_highlight ? 1 : 0, app->auto_indent ? 1 : 0, app->smart_wrap_selection ? 1 : 0,
            app->use_spaces ? 1 : 0, app->tab_width, app->scroll_smooth ? 1 : 0);
     sb_fmt(&sb, "scroll_speed = %.3f\nscroll_override = %d\nclassic_menus = %d\nrestore_session = %d\n"
@@ -828,11 +830,18 @@ void note_app_close_tab(NoteApp *app, i32 idx, b32 force_discard) {
     if (!app || !app->tabs || idx < 0 || idx >= app->tab_count) return;
     NoteTab *t = &app->tabs[idx];
     b32 will_close = (t->is_diff || t->is_scratch || !t->doc.dirty || force_discard) ? 1 : 0;
+    b32 closing_last = (will_close && app->tab_count == 1) ? 1 : 0;
     if (will_close) {
         note_tab_hist_free(t);
         note_tab_free_sqlite(t);
     }
+    if (closing_last) app->confirm_quit_after = 1;
     note_app_close_tab_inner(app, idx, force_discard);
+    if (closing_last && app->tab_count <= 0) {
+        app->active_tab = IDX_NONE;
+        note_app_mark_config_dirty(app, 0, app->last_time_sec);
+        note_app_sync_window_title(app);
+    }
 }
 /* ---- App Lifecycle ---- */
 void note_app_init_opts(NoteApp *app, b32 secondary_instance, b32 no_config) {
@@ -852,6 +861,8 @@ void note_app_init_opts(NoteApp *app, b32 secondary_instance, b32 no_config) {
     app->zoom = 1.0f;
     app->dpi_scale = 1.0f;
     app->show_line_numbers = 1;
+    app->code_line_numbers = 1;
+    app->default_wysiwyg = 1;
     app->word_wrap = 1;
     app->syntax_highlight = 1;
     app->auto_indent = 1;
@@ -956,11 +967,14 @@ void note_app_shutdown(NoteApp *app) {
     note_macro_free(app);
     note_plugins_free(app);
     note_tasks_free(app);
+    note_dir_browser_free(app);
     note_data_layer_free(app);
     if (app->tabs) {
         for (i32 i = 0; i < app->tab_count; ++i) {
             note_tab_hist_free(&app->tabs[i]);
             note_tab_free_sqlite(&app->tabs[i]);
+            note_tab_free_bin_view(&app->tabs[i]);
+            note_tab_free_vis_preview(&app->tabs[i]);
             note_tab_free_diff_view(&app->tabs[i]);
             note_tab_free_diff_snaps(&app->tabs[i]);
             note_tab_free_table_state(&app->tabs[i]);

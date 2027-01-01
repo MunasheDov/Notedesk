@@ -1,25 +1,31 @@
 # Document Modes
 
-Back to [Documentation Index](help://index)
+Back to [Help Index](help://index)
 
-NoteDesk adapts its chrome, views, and menus to the active tab's **Document Mode** using progressive disclosure. Simple scratch notes stay uncluttered, while specialized tools appear automatically when you need them.
+NoteDesk adjusts its toolbar, view, and menus to match the file you are working on. Simple notes stay clean and quiet; extra tools appear when a file needs them.
 
-## Available Modes
+## Modes
 
-| Mode | Typical Files | Default View & Capabilities |
+| Mode | Typical Files | What You Get |
 | --- | --- | --- |
-| **Plain** | `.txt`, `.log`, Scratch tabs | Fast raw text editor with minimal chrome |
-| **Code** | `.c`, `.h`, `.py`, `.rs`, `.go`, `.js`, `.json`, `.toml`, `.ini`, etc. | Syntax highlighting, auto-indent, line comments, JSON Tree View, Hex View |
-| **Document** | `.rtf`, `.docx`, `.odt`, `.doc`, `.epub` | Word Processing Mode, Page Layout, ruler, Reveal Codes, Document Outline, rich exports |
-| **Markdown** | `.md`, `.markdown`, `help://` docs | Hybrid Markdown WYSIWYG, inline tables, checkboxes, images, internal `#heading` anchors |
-| **HTML** | `.html`, `.htm`, `.xhtml` | Raw HTML highlighting or live HTML WYSIWYG preview |
-| **Spreadsheet** | `.csv`, `.tsv`, `.xlsx`, `.ods` | Interactive Table Grid, sticky header row, column sorting, formatting, multi-sheet tabs |
-| **Database** | `.sqlite`, `.db`, `.sqlite3` | Structured SQLite table browser and inspection view |
+| **Plain** | `.txt`, `.log`, scratch notes | Clean text editor with minimal clutter |
+| **Code** | `.c`, `.h`, `.py`, `.rs`, `.go`, `.js`, `.json`, `.toml`, `.ini`, and more | Syntax colors, auto-indent, line comments, JSON tree view, and hex view |
+| **Document** | `.rtf`, `.docx`, `.odt`, `.doc`, `.epub` | Formatted writing view, page layout, ruler, outline, and rich export |
+| **Markdown** | `.md`, `.markdown`, help pages | Formatted preview with tables, checklists, images, and heading links |
+| **HTML** | `.html`, `.htm`, `.xhtml` | Colored source view or live formatted preview |
+| **Spreadsheet** | `.csv`, `.tsv`, `.xlsx`, `.ods` | Table grid with frozen headers, column sorting, formatting, and sheet tabs |
+| **Database** | `.sqlite`, `.db`, `.sqlite3` | Table browser, schema view, and SQL console with live expression previews |
 
 ## Switching Modes
 
-- **Automatic Detection**: Opening a file or changing its syntax language automatically derives the matching Document Mode.
-- **Manual Override**: Click the **Mode pill** in the status bar or run **Select Document Mode…** from `View` or the Command Palette (`Ctrl+P`).
-- **Progressive Menus**: Mode-specific items (such as `Export PDF/DOCX/ODT`, `HTML WYSIWYG`, `Page Layout`, and `Toggle Line Comment`) automatically scope to relevant modes while `Edit > Settings…` and Command Palette (`Ctrl+P`) remain accessible everywhere.
+- **Automatic**: Opening a file or picking a language sets the matching mode for you.
+- **Manual**: Click the **Mode** label in the bottom bar, or open **Select Document Mode…** from `View` or the Command Palette (`Ctrl+P`).
+- **Focused menus**: Format-specific actions (such as exporting PDF/DOCX/ODT or toggling page layout) appear only when relevant. Settings and the Command Palette (`Ctrl+P`) are always available.
+
+## Related Settings
+
+- [Open formatted files in preview](settings:Editor#default_wysiwyg)
+- [Auto line numbers for code](settings:Editor#code_line_numbers)
+- [Classic menu bar](settings:Editor#classic_menus)
 
 See also: [Supported Formats](help://formats) | [Keyboard Shortcuts](help://shortcuts)

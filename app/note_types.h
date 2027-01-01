@@ -139,6 +139,9 @@ enum {
     POP_PLUGINS       = 22,
     POP_THEME_STUDIO  = 23,
     POP_MODE          = 24,
+    POP_ABOUT         = 25,
+    POP_EXPORT        = 26,
+    POP_FIRST_RUN     = 27,
 };
 
 typedef u32 NoteContextKind;
@@ -164,21 +167,26 @@ enum {
     CODEC_ID_HTML     = 8,
     CODEC_ID_PDF      = 9,
     CODEC_ID_SQLITE   = 10,
+    CODEC_ID_MOBI     = 11,
+    CODEC_ID_DJVU     = 12,
+    CODEC_ID_BIN      = 13,
     CODEC_ID_MAX      = 16,
 };
 
 typedef u8 NoteViewId;
 enum {
-    VIEW_RAW          = 0,
-    VIEW_MD_HYBRID    = 1,
-    VIEW_WORD         = 2,
-    VIEW_TABLE        = 3,
-    VIEW_HEX          = 4,
-    VIEW_DIFF         = 5,
-    VIEW_JSON_TREE    = 6,
-    VIEW_HTML_WYSIWYG = 7,
-    VIEW_SQLITE       = 8,
-    VIEW_COUNT        = 9,
+    VIEW_RAW            = 0,
+    VIEW_MD_HYBRID      = 1,
+    VIEW_WORD           = 2,
+    VIEW_TABLE          = 3,
+    VIEW_HEX            = 4,
+    VIEW_DIFF           = 5,
+    VIEW_JSON_TREE      = 6,
+    VIEW_HTML_WYSIWYG   = 7,
+    VIEW_SQLITE         = 8,
+    VIEW_BIN_INFO       = 9,
+    VIEW_VISUAL_PREVIEW = 10,
+    VIEW_COUNT          = 11,
 };
 
 typedef u8 NoteDocMode;
@@ -190,7 +198,8 @@ enum {
     NOTE_MODE_HTML        = 4,
     NOTE_MODE_SPREADSHEET = 5,
     NOTE_MODE_DATABASE    = 6,
-    NOTE_MODE_COUNT       = 7,
+    NOTE_MODE_BINARY      = 7,
+    NOTE_MODE_COUNT       = 8,
 };
 
 typedef u8 NoteColFmt;
@@ -508,6 +517,8 @@ typedef struct {
     void           *syn_cache;
     void           *json_tree;
     void           *sqlite_view;
+    void           *bin_view;
+    void           *vis_preview;
     i32             custom_lang_id;
     NoteDocMode     doc_mode;
     b32             doc_mode_manual;
@@ -626,6 +637,12 @@ typedef struct {
     i32             editor_font_size;
     NoteMarginMode  wide_margin;
     b32             show_line_numbers;
+    b32             code_line_numbers;
+    b32             default_wysiwyg;
+    b32             show_minimap;
+    b32             show_dir_browser;
+    b32             format_on_save;
+    b32             first_run_done;
     b32             word_wrap;
     b32             show_whitespace;
     b32             syntax_highlight;
@@ -693,6 +710,12 @@ typedef struct {
     f32             zoom;
     f32             dpi_scale;
     b32             show_line_numbers;
+    b32             code_line_numbers;
+    b32             default_wysiwyg;
+    b32             show_minimap;
+    b32             show_dir_browser;
+    b32             format_on_save;
+    b32             first_run_done;
     b32             word_wrap;
     b32             show_whitespace;
     b32             syntax_highlight;
@@ -840,7 +863,11 @@ typedef struct {
     TextBox         goto_box;
     i32             find_match_count;
     u64             find_count_gen;
+    u64             find_count_tab_uid;
     u64             find_query_hash;
+    b32             find_count_capped;
+    b32             find_wrap_locked;
+    i32             find_wrap_lock_dir;
 
     /* Popover & Focus */
     NoteFocusKind   focus;
@@ -877,6 +904,9 @@ typedef struct {
     void                *addr_bar;
     void                *plumber;
     void                *task_mgr;
+    void                *dir_browser;
+    b32                  settings_show_diag;
+    char                 settings_jump_key[NOTE_TITLE_CAP];
     Rect                 mode_pill_btn;
     Rect                 nav_back_btn;
     Rect                 nav_fwd_btn;

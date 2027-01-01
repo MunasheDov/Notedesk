@@ -1,26 +1,28 @@
-# Plan 9 & Acme-Inspired Features
+# Address Bar, Clickable Links, and Shell Pipes
 
-Back to [Documentation Index](help://index)
+Back to [Help Index](help://index)
 
-NoteDesk brings classic Plan 9 / Acme text-centric workflows into a modern native editor: every path, reference, URI, and shell filter is directly actionable from text.
+Inspired by classic text-first editors, NoteDesk lets you open paths, jump to headings, follow links, and filter text with command-line tools right from your document.
 
-## Hybrid Address Bar & Tab History
+## Address Bar and History
 
-- Press **`Ctrl+L`** (or click the Address Bar) to edit the current file path or URI directly.
-- Enter any local path, `path:line:col`, `help://<topic>`, or `|<shell command>` and press `Enter`.
-- Navigate backward and forward per tab with **`Alt+Left`** and **`Alt+Right`** (or mouse Back / Forward buttons). History persists across files and `help://` pages.
+- Press **`Ctrl+L`** (or click the address bar) to edit the current file path or address directly.
+- Type a file path, `path:line:col`, a `help://` topic, a `settings:` link, or `|command`, then press `Enter`.
+- Move backward and forward in a tab with **`Alt+Left`** and **`Alt+Right`** (or mouse Back and Forward buttons).
 
-## Plumber Routing
+## Clickable Links and References
 
-- Clicking (or `Ctrl+Click` / middle-clicking) structured text routes through NoteDesk's built-in **Plumber**:
-  - **`file:line:col`** and relative file paths open directly in NoteDesk at the exact line and column.
-  - **`#heading-slug`** jumps to the matching Markdown, Org, AsciiDoc, or LaTeX heading.
-  - **`help://<topic>`** opens built-in MSDN-style documentation tabs.
-  - **Web URLs & unsupported binaries** open safely in your OS default application.
+Hold `Ctrl` and click (or middle-click) text in any file to open it:
 
-## Shell Pipe (`|command`)
+- **`file:line:col`** and relative file paths open directly in NoteDesk at that exact line and column.
+- **`#heading-name`** jumps to the matching heading in Markdown, Org, AsciiDoc, or LaTeX files.
+- **`help://topic`** opens built-in help pages, and **`settings:`** links jump straight to Settings.
+- **Web links and other file types** open in your system's default app.
 
-- Select any region of text (or leave no selection to operate on the entire document), then choose **`Tools > Pipe Selection…`** or focus the Address Bar (`Ctrl+L`) and type `|<command>` (for example `|sort -u` or `|jq .`).
-- NoteDesk pipes the selected bytes into the command's standard input and replaces the range with its standard output as a single undoable edit (`Ctrl+Z` reverts cleanly).
+## Filtering Text Through a Command (`|command`)
+
+- Select the text you want to transform (or leave nothing selected to transform the whole file).
+- Choose **`Tools > Pipe Selection…`**, or press `Ctrl+L` and type `|command` (for example `|sort -u` or `|jq .`).
+- NoteDesk sends the text to the command and replaces it with the output in one undo step, so `Ctrl+Z` restores your original text cleanly.
 
 See also: [Keyboard Shortcuts](help://shortcuts) | [Document Modes](help://modes)

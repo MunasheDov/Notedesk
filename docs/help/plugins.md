@@ -1,28 +1,34 @@
-# Plugins, Live Data Layers & Agent IPC
+# Customization, Plugins, and Automation
 
-Back to [Documentation Index](help://index)
+Back to [Help Index](help://index)
 
-NoteDesk is extensible at three layers without recompiling the binary: live-reloading configuration data, sandboxed plugins, and local Agent IPC.
+You can tailor NoteDesk to your workflow through plain settings files, safe add-on plugins, and optional local automation.
 
-## Hybrid Plugin Runtime
+## Live Settings Files
 
-- **Fuel-Metered WebAssembly (`.wasm`)**: Portable plugins run inside a bounded, fuel-metered WASM sandbox so runaway scripts cannot freeze the editor.
-- **Isolated Guest C-FFI**: Native guest plugins communicate across an isolated boundary with structured error capture and automatic quarantine on faults.
-- **Menu & Command Binding**: Plugins can expose custom menu entries via `menus.ini` and execute transformations against the active buffer.
+Every file in your NoteDesk settings folder reloads as soon as you save it:
 
-## Live-Reloading Data Layers
+- **`config.ini`**: Your preferences and custom keyboard shortcuts (see [Settings Reference](help://settings)).
+- **`themes/*.ini`**: Custom color schemes, also editable live in **Theme Studio** (`View > Theme Studio…`).
+- **`langs/*.ini`**: Custom keywords, comments, and heading rules for extra languages.
+- **`menus.ini`**: Hide menu entries you do not use or add your own commands and plugin actions.
+- **`tweaks.ini`**: Fine-tune spacing, UI text sizes, and timing.
 
-All files in your NoteDesk config directory reload automatically when saved:
+## Plugins
 
-- **`config.ini`**: Core preferences and `[keybindings]` overrides (see [Settings Reference](help://settings)).
-- **`themes/*.ini`**: Custom color palettes edited live in **Theme Studio** (`View > Theme Studio…`).
-- **`langs/*.ini`**: Custom keyword, comment, and heading rules for additional languages.
-- **`menus.ini`**: Hide built-in menu entries or append custom command and plugin items.
-- **`tweaks.ini`**: Fine-tune layout spacing, font sizes, and animation timing.
+- **Safe Plugins**: Add-on plugins run with strict limits so a buggy or slow plugin cannot hang the editor. If a plugin fails repeatedly, NoteDesk disables it and records the error.
+- **Custom Actions**: Plugins can add entries to menus through `menus.ini` and transform text in the current tab.
+- **Troubleshooting**: Open [Settings Diagnostics](settings:diagnostics) anytime to check your settings folder and review plugin or task errors.
 
-## Local Agent IPC (`agent.sock` & `--ctl`)
+## External Automation
 
-- When **Agent interface (IPC)** is enabled in Settings, external tools and AI agents can inspect open tabs, read/write text ranges, create author-tagged margin annotations, and manage checkpoints via `notedesk --ctl`.
-- Step through agent margin hints with `Alt+]` / `Alt+[` or clear them with `Alt+Escape`.
+- When [External automation](settings:Editor#agent_ipc) is turned on in Settings, local tools and coding assistants can inspect open tabs, edit text, leave margin notes, and manage checkpoints through `notedesk --ctl`.
+- Step through margin notes with `Alt+]` and `Alt+[`, or clear them with `Alt+Escape`.
 
-See also: [Settings Reference](help://settings) | [Plan 9 Features](help://plan9)
+## Related Settings
+
+- [Theme](settings:Appearance#theme)
+- [External automation](settings:Editor#agent_ipc)
+- [Diagnostics](settings:diagnostics)
+
+See also: [Settings Reference](help://settings) | [Address Bar & Shell Tools](help://plan9)

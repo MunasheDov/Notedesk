@@ -12,6 +12,7 @@
 
 enum {
     NHELP_SCHEME_LEN    = 7,
+    NHELP_SETTINGS_LEN  = 9,
     NHELP_HEAD_MAX_LVL  = 6,
     NHELP_MD_MAX_INDENT = 3,
     NHELP_FENCE_MIN_LEN = 3,
@@ -132,13 +133,53 @@ static void note_help_reset_tab_caches(NoteTab *tab) {
     note_sheet_book_free(&tab->sheets);
 }
 
+static b32 note_help_open_settings_uri(NoteApp *app, Str uri) {
+    Str s = str_trim(uri);
+    if (!app || !str_starts_with_nocase(s, STR("settings:"))) return 0;
+    Str body = str_trim(str_slice(s, NHELP_SETTINGS_LEN, s.len));
+    while (body.len > 0 && body.data[0] == '/') body = str_slice(body, 1, body.len);
+
+    Str sec = body;
+    Str key = STR_EMPTY;
+    Cut frag = str_cut(body, '#');
+    if (frag.ok) {
+        sec = str_trim(frag.head);
+        key = str_trim(frag.tail);
+    }
+
+    if (app->popover != POP_SETTINGS) note_app_toggle_popover(app, POP_SETTINGS);
+    if (str_eq_nocase(sec, STR("diagnostics")) || str_eq_nocase(key, STR("diagnostics"))) {
+        app->settings_show_diag = 1;
+        app->settings_jump_key[0] = 0;
+        note_app_set_status(app, "Opened Settings diagnostics");
+    } else {
+        app->settings_show_diag = 0;
+        if (key.len > 0) {
+            cstr_copy(app->settings_jump_key, (isize)sizeof(app->settings_jump_key), key);
+        } else if (sec.len > 0 &&
+                   !str_eq_nocase(sec, STR("Appearance")) && !str_eq_nocase(sec, STR("Editor")) &&
+                   !str_eq_nocase(sec, STR("View")) && !str_eq_nocase(sec, STR("Updates"))) {
+            cstr_copy(app->settings_jump_key, (isize)sizeof(app->settings_jump_key), sec);
+        } else {
+            app->settings_jump_key[0] = 0;
+        }
+        note_app_set_status(app, "Opened Settings");
+    }
+    app->fast_paint.valid = 0;
+    app->immediate_redraw = 1;
+    return 1;
+}
+
 b32 note_help_is_uri(Str s) {
-    return str_starts_with_nocase(str_trim(s), STR("help://")) ? 1 : 0;
+    Str t = str_trim(s);
+    return (str_starts_with_nocase(t, STR("help://")) ||
+            str_starts_with_nocase(t, STR("settings:"))) ? 1 : 0;
 }
 
 b32 note_help_open_uri(NoteApp *app, Str uri, b32 new_tab) {
     if (!app) return 0;
     Str s = str_trim(uri);
+    if (str_starts_with_nocase(s, STR("settings:"))) return note_help_open_settings_uri(app, s);
     if (str_starts_with_nocase(s, STR("help://"))) {
         s = str_slice(s, NHELP_SCHEME_LEN, s.len);
     }

@@ -378,3 +378,19 @@ b32         note_tasks_external_pipe(NoteApp *app, Str shell_cmd, Str in_data,
 
 void        note_tab_free_sqlite(NoteTab *tab);
 void        note_codec_sqlite_register(void);
+
+/* ---- Wave 16: Formatting, Print, Default Apps, Dir Browser, Minimap & Smart Defaults ---- */
+
+b32         note_format_document(NoteApp *app, NoteTab *tab, f64 now_sec, b32 quiet);
+void        note_dir_browser_free(NoteApp *app);
+void        note_dir_browser_sync_root(NoteApp *app);
+void        note_print_active_tab(NoteApp *app, f64 now_sec);
+b32         note_default_apps_register(NoteApp *app, b32 add_context_menu);
+void        note_tab_apply_smart_defaults(NoteApp *app, NoteTab *tab);
+
+/* ---- Wave 17: Formats, Visual Previews, Log Table & Binary Inspector ---- */
+
+void        note_tab_free_bin_view(NoteTab *tab);
+void        note_tab_free_vis_preview(NoteTab *tab);
+b32         note_log_to_csv(Arena *a, Str log_text, Str *out_csv);
+void        note_codecs_v3_register(void);

@@ -2,27 +2,32 @@
 # Edit this file and run ./nob gen to regenerate gen/settings_meta.h.
 # Columns: id | section | key | widget | default | min | max | label | help
 
-SET_THEME               | Appearance | theme                | THEME    | 0:dark         | 0    | 0    | Theme                               | Active color palette (built-in or custom .ini theme)
-SET_EDITOR_FONT         | Appearance | editor_font          | FONT     | JetBrains Mono | 0    | 0    | Editor Font                         | Monospace or prose font family for editor text
-SET_CODE_FONT           | Appearance | code_font            | FONT     | JetBrains Mono | 0    | 0    | Code Font                           | Monospace font family for code blocks and source files
-SET_EDITOR_FONT_SIZE    | Appearance | editor_font_size     | INT      | 15             | 9    | 40   | Font size                           | Editor font size in pixels
-SET_FONT_RENDER         | Appearance | font_render          | DROPDOWN | 0:auto         | 0    | 3    | Rendering                           | Subpixel RGB/BGR or grayscale font rasterization mode
-SET_ZOOM                | Appearance | zoom                 | SLIDER   | 1.0            | 0.5  | 2.5  | UI Zoom                             | Interface scale multiplier
-SET_WIDE_MARGIN         | Appearance | wide_margin          | DROPDOWN | 1:auto         | 0    | 4    | Wide Margin                         | Maximum centered text measure width
+SET_THEME               | Appearance | theme                | THEME    | 0:dark         | 0    | 0    | Theme                               | Color theme for the window and editor
+SET_EDITOR_FONT         | Appearance | editor_font          | FONT     | JetBrains Mono | 0    | 0    | Editor Font                         | Font used for writing and reading text
+SET_CODE_FONT           | Appearance | code_font            | FONT     | JetBrains Mono | 0    | 0    | Code Font                           | Fixed-width font used for code files and code blocks
+SET_EDITOR_FONT_SIZE    | Appearance | editor_font_size     | INT      | 15             | 9    | 40   | Font size                           | Text size in the editor
+SET_FONT_RENDER         | Appearance | font_render          | DROPDOWN | 0:auto         | 0    | 3    | Font smoothing                      | How text edges are smoothed on your screen
+SET_ZOOM                | Appearance | zoom                 | SLIDER   | 1.0            | 0.5  | 2.5  | Interface zoom                      | Overall size of menus, tabs, and controls
+SET_WIDE_MARGIN         | Appearance | wide_margin          | DROPDOWN | 1:auto         | 0    | 4    | Page width                          | Keep text centered to a comfortable reading width on wide screens
 
-SET_SHOW_LINE_NUMBERS   | Editor     | show_line_numbers    | TOGGLE   | 1              | 0    | 1    | Line numbers                        | Display line numbers in the left gutter
-SET_WORD_WRAP           | Editor     | word_wrap            | TOGGLE   | 1              | 0    | 1    | Word wrap                           | Wrap long lines at the viewport or margin edge
-SET_SHOW_WHITESPACE     | Editor     | show_whitespace      | TOGGLE   | 0              | 0    | 1    | Show whitespace                     | Render subtle markers for spaces and tabs
-SET_SYNTAX_HIGHLIGHT    | Editor     | syntax_highlight     | TOGGLE   | 1              | 0    | 1    | Syntax highlighting                 | Colorize code and markup tokens
-SET_AUTO_INDENT         | Editor     | auto_indent          | TOGGLE   | 1              | 0    | 1    | Auto-indent                         | Preserve indentation when pressing Enter
-SET_SMART_WRAP_SEL      | Editor     | smart_wrap_selection | TOGGLE   | 1              | 0    | 1    | Wrap selection with quotes/brackets | Surround selected text when typing quotes or brackets
-SET_USE_SPACES          | Editor     | use_spaces           | TOGGLE   | 1              | 0    | 1    | Indent with spaces                  | Insert spaces instead of hard tab characters
-SET_SCROLL_SMOOTH       | Editor     | scroll_smooth        | TOGGLE   | 1              | 0    | 1    | Smooth scrolling                    | Interpolate wheel and scrollbar motion
-SET_CLASSIC_MENUS       | Editor     | classic_menus        | TOGGLE   | 1              | 0    | 1    | Classic File / Edit menus           | Show classic File / Edit / View / Tools / Help menu bar
-SET_RESTORE_SESSION     | Editor     | restore_session      | TOGGLE   | 1              | 0    | 1    | Restore open tabs on startup        | Reopen files and scratch tabs from previous session
-SET_AGENT_IPC           | Editor     | agent_ipc            | TOGGLE   | 1              | 0    | 1    | Agent interface (IPC)               | Allow external AI agents to read, edit, and annotate NoteDesk via local IPC socket (agent.sock)
-SET_TAB_WIDTH           | Editor     | tab_width            | INT      | 4              | 2    | 8    | Tab width                           | Number of columns per tab stop (2, 4, or 8)
-SET_SCROLL_SPEED        | Editor     | scroll_speed         | SLIDER   | 1.0            | 0.25 | 5.0  | Scroll speed                        | Mouse wheel scroll speed multiplier
+SET_SHOW_LINE_NUMBERS   | Editor     | show_line_numbers    | TOGGLE   | 1              | 0    | 1    | Line numbers                        | Show line numbers along the left edge
+SET_CODE_LINE_NUMBERS   | Editor     | code_line_numbers    | TOGGLE   | 1              | 0    | 1    | Auto line numbers for code          | Turn on line numbers automatically when opening code files
+SET_DEFAULT_WYSIWYG     | Editor     | default_wysiwyg      | TOGGLE   | 1              | 0    | 1    | Open formatted files in preview     | Open Markdown, Word, HTML, and e-books in formatted view by default
+SET_WORD_WRAP           | Editor     | word_wrap            | TOGGLE   | 1              | 0    | 1    | Word wrap                           | Wrap long lines to fit the window
+SET_SHOW_WHITESPACE     | Editor     | show_whitespace      | TOGGLE   | 0              | 0    | 1    | Show spaces and tabs                | Draw faint marks for spaces and tab stops
+SET_SYNTAX_HIGHLIGHT    | Editor     | syntax_highlight     | TOGGLE   | 1              | 0    | 1    | Highlight syntax                    | Color keywords, strings, and comments in code and markup
+SET_AUTO_INDENT         | Editor     | auto_indent          | TOGGLE   | 1              | 0    | 1    | Auto-indent                         | Keep the current indentation on new lines
+SET_SMART_WRAP_SEL      | Editor     | smart_wrap_selection | TOGGLE   | 1              | 0    | 1    | Wrap selection with quotes          | Surround selected text when typing quotes, brackets, or backticks
+SET_USE_SPACES          | Editor     | use_spaces           | TOGGLE   | 1              | 0    | 1    | Indent with spaces                  | Insert spaces instead of tab characters
+SET_FORMAT_ON_SAVE      | Editor     | format_on_save       | TOGGLE   | 0              | 0    | 1    | Format on save                      | Automatically tidy supported files when saving
+SET_SCROLL_SMOOTH       | Editor     | scroll_smooth        | TOGGLE   | 1              | 0    | 1    | Smooth scrolling                    | Glide smoothly when scrolling with the wheel
+SET_CLASSIC_MENUS       | Editor     | classic_menus        | TOGGLE   | 1              | 0    | 1    | Classic menu bar                    | Show the File, Edit, View, Tools, and Help menus
+SET_RESTORE_SESSION     | Editor     | restore_session      | TOGGLE   | 1              | 0    | 1    | Restore open tabs on startup        | Reopen your tabs from the last session
+SET_AGENT_IPC           | Editor     | agent_ipc            | TOGGLE   | 1              | 0    | 1    | External automation                 | Allow local tools and assistants to read and edit open documents
+SET_TAB_WIDTH           | Editor     | tab_width            | INT      | 4              | 2    | 8    | Tab width                           | Number of spaces per tab stop
+SET_SCROLL_SPEED        | Editor     | scroll_speed         | SLIDER   | 1.0            | 0.25 | 5.0  | Scroll speed                        | How far each wheel step scrolls
 
-SET_SHOW_WORD_COUNT     | View       | show_word_count      | TOGGLE   | 0              | 0    | 1    | Word count                          | Show live word and character count in the status bar
-SET_UPDATE_AUTO_CHECK   | Updates    | update_auto_check    | TOGGLE   | 1              | 0    | 1    | Auto-check updates                  | Periodically check for NoteDesk updates in the background
+SET_SHOW_MINIMAP        | View       | show_minimap         | TOGGLE   | 0              | 0    | 1    | Minimap                             | Show a scaled overview of the file along the right edge
+SET_SHOW_DIR_BROWSER    | View       | show_dir_browser     | TOGGLE   | 0              | 0    | 1    | Folder sidebar                      | Browse files in the current folder on the left
+SET_SHOW_WORD_COUNT     | View       | show_word_count      | TOGGLE   | 0              | 0    | 1    | Word count                          | Show word and character totals in the bottom bar
+SET_UPDATE_AUTO_CHECK   | Updates    | update_auto_check    | TOGGLE   | 1              | 0    | 1    | Check for updates automatically     | Check for new NoteDesk releases in the background

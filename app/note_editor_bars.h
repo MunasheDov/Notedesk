@@ -12,9 +12,11 @@ enum {
     NE_DRAG_OUT_MAX_BYTES = 4 * 1024 * 1024, NE_MAX_SCROLL_MARGIN = 4, NE_MAX_SCROLL_DEL_LIM = 16,
 };
 
-static const f32 NE_AUTOSCROLL_BASE_PX = 180.0f;
-static const f32 NE_AUTOSCROLL_GAIN    = 6.0f;
-static const f32 NE_AUTOSCROLL_MAX_PX  = 2400.0f;
+static const f32 NE_AUTOSCROLL_BASE_PX = 220.0f;
+static const f32 NE_AUTOSCROLL_LIN     = 18.0f;
+static const f32 NE_AUTOSCROLL_QUAD    = 0.45f;
+static const f32 NE_AUTOSCROLL_MAX_PX  = 14000.0f;
+static const f32 NE_AUTOSCROLL_MIN_DPI = 0.5f;
 static const f32 NE_SCROLL_TAIL_PX     = 0.5f;
 static const f32 NE_SCROLL_TAIL_VEL    = 20.0f;
 
@@ -24,8 +26,10 @@ static inline Color editor_sbar_thumb_color(const ThemePalette *th, b32 dragging
 }
 
 static inline f32 editor_autoscroll_speed(f32 over, f32 dpi) {
-    return f32_min(NE_AUTOSCROLL_MAX_PX * dpi,
-                   NE_AUTOSCROLL_BASE_PX * dpi + over * NE_AUTOSCROLL_GAIN);
+    f32 eff_dpi = f32_max(NE_AUTOSCROLL_MIN_DPI, dpi);
+    f32 d = f32_max(0.0f, over / eff_dpi);
+    f32 spd = (NE_AUTOSCROLL_BASE_PX + d * NE_AUTOSCROLL_LIN + d * d * NE_AUTOSCROLL_QUAD) * eff_dpi;
+    return f32_min(NE_AUTOSCROLL_MAX_PX * eff_dpi, spd);
 }
 
 static void editor_draw_empty_state(NoteUi *ui, Rect er, Rect vbar_r) {

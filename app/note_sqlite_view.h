@@ -10,7 +10,7 @@ enum {
     NSQL_SCHEMA_F_TYPE = 1, NSQL_SCHEMA_F_NAME = 2, NSQL_SCHEMA_F_TBL = 3, NSQL_SCHEMA_F_ROWS = 4, NSQL_SCHEMA_F_RO = 5,
     NSQL_SCHEMA_F_COLS = 7, NSQL_SCHEMA_F_DDL = 8, NSQL_SCHEMA_FIELDS_N = 9, NSQL_META_F_COLS = 1, NSQL_META_F_ROWS = 2,
     NSQL_META_F_CHANGES = 3, NSQL_META_F_ELAPSED = 4, NSQL_META_REQ_N = 5, NSQL_META_FIELDS_N = 6, NSQL_BAR_MIN_H = 24,
-    NSQL_SIDE_MIN_W = 150, NSQL_SIDE_AUTO_MIN_W = 520, NSQL_SIDE_MAX_DIV = 3, NSQL_TBL_MAX_DIV = 4, NSQL_SQL_MIN_H = 92,
+    NSQL_SIDE_MIN_W = 150, NSQL_SIDE_AUTO_MIN_W = 520, NSQL_SIDE_MAX_DIV = 3, NSQL_TBL_MAX_DIV = 4, NSQL_SQL_MIN_H = 112,
     NSQL_SQL_MIN_PANE_H = 220, NSQL_ROW_MIN_H = 20, NSQL_HDR_MIN_H = 24, NSQL_FILTER_MIN_W = 90, NSQL_FILTER_MAX_W = 200,
     NSQL_PAD_MIN = 4, NSQL_GAP_MIN = 3, NSQL_BTN_PAD_MIN = 10, NSQL_SB_MIN_W = 8, NSQL_WHEEL_ROWS = 3,
     NSQL_ERR_BANNER_MIN_H = 20, NSQL_ERR_BG_A = 34, NSQL_PENDING_BG_A = 40, NSQL_MS_DIV = 100, NSQL_CAND_PATH_COUNT = 5,
@@ -18,7 +18,7 @@ enum {
     NSQL_FOCUS_GRID = 0, NSQL_FOCUS_FILTER = 1, NSQL_FOCUS_SQL = 2,
     NSQL_OP_UPDATE = 0, NSQL_OP_INSERT = 1, NSQL_OP_DELETE = 2,
 };
-static const f32 NSQL_BAR_H_DP = 28.0f, NSQL_SIDE_W_DP = 200.0f, NSQL_SIDE_AUTO_W_DP = 560.0f, NSQL_SQL_H_DP = 128.0f;
+static const f32 NSQL_BAR_H_DP = 28.0f, NSQL_SIDE_W_DP = 200.0f, NSQL_SIDE_AUTO_W_DP = 560.0f, NSQL_SQL_H_DP = 148.0f;
 static const f32 NSQL_ROW_H_DP = 24.0f, NSQL_HDR_H_DP = 26.0f, NSQL_PAD_DP = 6.0f, NSQL_GAP_DP = 4.0f;
 static const f32 NSQL_BTN_PAD_DP = 14.0f, NSQL_FILTER_W_DP = 148.0f, NSQL_ERR_BANNER_H_DP = 22.0f;
 typedef struct { u8 op; i64 row_idx, rowid; i32 col_idx; b32 is_null; char *sql, *new_val; } NoteSqlitePending;
@@ -39,7 +39,10 @@ typedef struct {
     TextBox filter_box, sql_box;
     u64 filter_hash;
     u8 sub_focus;
+    void *eval_state;
 } NoteSqliteState;
+static void nsql_eval_free(void *ptr);
+static void nsql_eval_push_history(NoteSqliteState *sv, Str sql);
 typedef struct { NoteApp *app; NoteSqliteState *sv; } NoteSqliteGridCtx;
 typedef struct { b32 is_hdr; i32 obj_idx; const char *hdr_label; } NoteSqliteSideRow;
 typedef struct { i32 f11, f12, pad, gap, hdr_h; } NoteSqliteMetrics;
@@ -55,6 +58,7 @@ static void nsql_clear_pending(NoteSqliteState *sv) {
 static void nsql_state_free(NoteSqliteState *sv) {
     if (!sv) return;
     nsql_clear_pending(sv);
+    nsql_eval_free(sv->eval_state);
     os_mem_free(sv->pending);
     os_mem_free(sv->objs);
     if (sv->row_arena_init) arena_destroy(&sv->row_arena);
@@ -382,7 +386,7 @@ static b32 nsql_load_table(NoteApp *app, NoteSqliteState *sv) {
             sv->res.col_count = i32_clamp(0, sv->res.col_count, WGRID_MAX_COLS);
             sv->has_hidden_rowid = (sv->res.rowids != 0) ? 1 : 0;
             sv->err_msg[0] = 0;
-            cstr_fmt(sv->info_msg, NSQL_INFO_CAP, "%lld %s (B-tree RO)", sv->res.row_count, (sv->res.row_count == 1) ? "row" : "rows");
+            cstr_fmt(sv->info_msg, NSQL_INFO_CAP, "%lld %s (Read-Only)", sv->res.row_count, (sv->res.row_count == 1) ? "row" : "rows");
             return 1;
         }
         break;
@@ -392,9 +396,10 @@ static b32 nsql_load_table(NoteApp *app, NoteSqliteState *sv) {
 static void nsql_run_sql(NoteApp *app, NoteSqliteState *sv) {
     Str sql = (app && sv) ? str_trim(textbox_str(&sv->sql_box)) : STR_EMPTY;
     if (sql.len <= 0) return;
+    nsql_eval_push_history(sv, sql);
     sv->err_msg[0] = 0;
     if (!sv->live_plugin || !nsql_exec_query_plugin(app, sv, sql, 0, 0, sv->err_msg, NSQL_ERR_CAP)) {
-        if (!sv->err_msg[0]) cstr_copy_cstr(sv->err_msg, NSQL_ERR_CAP, sv->live_plugin ? "SQL execution failed" : "SQL console requires notedesk-sqlite plugin (Read-Only B-Tree fallback)");
+        if (!sv->err_msg[0]) cstr_copy_cstr(sv->err_msg, NSQL_ERR_CAP, sv->live_plugin ? "SQL query failed" : "Full SQL queries require the SQLite plugin (Read-Only)");
         return;
     }
     sv->show_ddl = 0;
@@ -830,7 +835,7 @@ static void nsql_draw_ddl_view(NoteUi *ui, NoteSqliteState *sv, Rect main_r) {
     draw_rect_fill(c, main_r, ui->th->bg);
     Rect rem = main_r, hrow = nsql_cut_hdr_row(c, ui->th, &rem, m.hdr_h, m.pad);
     const char *ddl_c = (sv->sel_obj >= 0 && sv->sel_obj < sv->obj_count) ? sv->objs[sv->sel_obj].ddl : "";
-    Str ddl_s = ddl_c[0] ? str_from_cstr(ddl_c) : STR("-- No DDL available for selected object");
+    Str ddl_s = ddl_c[0] ? str_from_cstr(ddl_c) : STR("-- No schema definition available");
     if (nsql_bar_btn(ui, &hrow, m.gap, m.f11, STR("Copy DDL"), ddl_c[0] != 0, 0, 0)) {
         os_clipboard_set(ddl_s);
         note_app_set_status(ui->app, "Copied DDL to clipboard");
@@ -848,34 +853,10 @@ static void nsql_draw_ddl_view(NoteUi *ui, NoteSqliteState *sv, Rect main_r) {
     canvas_pop_clip(c);
     note_surface_end(c);
 }
+#include "app/note_sqlite_eval.h"
+
 static void nsql_draw_sql_console(NoteUi *ui, NoteSqliteState *sv, Rect sql_r) {
-    SwCanvas *c = ui->f.c;
-    NoteSqliteMetrics m = nsql_metrics(ui);
-    note_surface_begin(c, NOTE_WT_DOCK_PANEL, STR("sqlite_sql"), sql_r, UI_WF_NONE);
-    draw_rect_fill(c, sql_r, ui->th->bar_bg);
-    draw_rect_fill(c, rect_get_top(sql_r, 1), ui->th->bar_border);
-    Rect rem = rect_make(sql_r.x, sql_r.y + 1, sql_r.w, i32_max(1, sql_r.h - 1)), hrow = nsql_cut_hdr_row(c, ui->th, &rem, m.hdr_h, m.pad);
-    i32 tw = os_text_width(OS_FONT_BOLD, m.f12, STR("SQL Console")) + m.pad;
-    if (hrow.w > tw) nsql_draw_ell_text(c, rect_cut_left(&hrow, tw), 0, OS_FONT_BOLD, m.f12, STR("SQL Console"), ui->th->text);
-    if (nsql_bar_btn(ui, &hrow, m.gap, m.f11, STR("Run"), 1, 1, 1)) nsql_run_sql(ui->app, sv);
-    if (nsql_bar_btn(ui, &hrow, m.gap, m.f11, STR("Clear"), sv->sql_box.len > 0, 0, 0)) {
-        textbox_clear(&sv->sql_box);
-        sv->err_msg[0] = 0;
-    }
-    if (hrow.w >= hrow.h && ui_icon_button(&ui->f, rect_cut_right(&hrow, hrow.h), DRAW_ICON_CLOSE, 1, 0, 0, 1).clicked) {
-        sv->show_sql = 0;
-        if (sv->sub_focus == NSQL_FOCUS_SQL) sv->sub_focus = NSQL_FOCUS_GRID;
-        *ui->f.needs_redraw = 1;
-    }
-    if (sv->info_msg[0] && hrow.w > m.pad * 2) nsql_draw_ell_text(c, hrow, m.pad, OS_FONT_REGULAR, m.f11, str_from_cstr(sv->info_msg), ui->th->muted_text);
-    if (sv->err_msg[0] && rem.h > NSQL_ERR_BANNER_MIN_H * 2) {
-        Rect er = rect_cut_bottom(&rem, i32_min(ui_sc(ui->f.scale, NSQL_ERR_BANNER_H_DP, NSQL_ERR_BANNER_MIN_H), rem.h / 2));
-        draw_rect_fill(c, er, rgba(ui->th->danger_fg.r, ui->th->danger_fg.g, ui->th->danger_fg.b, NSQL_ERR_BG_A));
-        nsql_draw_ell_text(c, er, m.pad, OS_FONT_REGULAR, m.f11, str_from_cstr(sv->err_msg), ui->th->danger_fg);
-    }
-    Rect tb_r = rect_pad(rem, m.pad);
-    if (tb_r.w > m.pad * 2 && tb_r.h > m.pad) nsql_draw_focus_tb(ui, sv, tb_r, &sv->sql_box, STR("SELECT * FROM ... (Ctrl+Enter to run)"), NSQL_FOCUS_SQL);
-    note_surface_end(c);
+    nsql_draw_sql_console_polished(ui, sv, sql_r);
 }
 static void note_sqlite_draw_viewport(NoteUi *ui, NoteTab *tab, Rect pane_r) {
     NoteSqliteState *sv = (ui && ui->app && tab && pane_r.w > 0 && pane_r.h > 0) ? nsql_ensure_state(ui->app, tab) : 0;
@@ -916,9 +897,18 @@ static b32 note_sqlite_handle_input(NoteApp *app, NoteTab *tab, const OS_Input *
             if (out_redraw) *out_redraw = 1;
             return 1;
         }
+        if (is_sql && (k == OS_KEY_UP || k == OS_KEY_DOWN) &&
+            nsql_eval_step_history(sv, (k == OS_KEY_UP) ? -1 : 1, app->last_time_sec)) {
+            if (out_redraw) *out_redraw = 1;
+            return 1;
+        }
     }
     if (is_tb) {
         b32 submit = 0, ch = textbox_handle_input(is_sql ? &sv->sql_box : &sv->filter_box, inp, &app->frame, &submit);
+        if (is_sql && ch) {
+            sv->err_msg[0] = 0;
+            nsql_eval_mark_dirty(sv, app->last_time_sec);
+        }
         if (is_sql && submit) nsql_run_sql(app, sv);
         else if (!is_sql && (ch || submit) && (submit || hash64_str(str_trim(textbox_str(&sv->filter_box))) != sv->filter_hash)) (void)nsql_load_table(app, sv);
         if ((ch || submit) && out_redraw) *out_redraw = 1;

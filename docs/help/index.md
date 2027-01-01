@@ -1,19 +1,24 @@
-# NoteDesk Documentation
+# NoteDesk Help
 
-Welcome to **NoteDesk**, a fast, native, zero-dependency text editor, document processor, spreadsheet viewer, and programmer's workbench.
+Welcome to **NoteDesk**, a fast editor for plain text, documents, tables, code, and databases.
 
-## Contents
+## Topics
 
-- [Keyboard Shortcuts](help://shortcuts) — Complete auto-generated command and default keybinding reference
-- [Settings Reference](help://settings) — All `config.ini` options, widget controls, and default values
-- [Document Modes](help://modes) — Plain, Code, Document, Markdown, HTML, Spreadsheet, and Database modes
-- [Supported Formats](help://formats) — Native codecs, rich viewers, and PDF / RTF / HTML / DOCX / ODT exporters
-- [Plugins & FFI](help://plugins) — Fuel-metered WASM plugins, isolated C-FFI guests, live themes, and Agent IPC
-- [Plan 9 Features](help://plan9) — Plumber routing, middle-click actions, hybrid address bar, and shell pipes
+- [Keyboard Shortcuts](help://shortcuts) — Every command and its default key
+- [Settings Reference](help://settings) — All preferences and their defaults
+- [Document Modes](help://modes) — Plain text, code, documents, Markdown, HTML, tables, and databases
+- [Supported Formats](help://formats) — File types you can open, edit, and export
+- [Customization & Plugins](help://plugins) — Themes, custom languages, plugins, and automation
+- [Address Bar & Shell Tools](help://plan9) — Clickable links, tab history, and piping text through commands
 
-## Navigating Documentation
+## Quick Links
 
-- **Follow Links**: Click any `help://` link (or `Ctrl+Click` in raw mode) to navigate directly inside this tab.
-- **Back / Forward**: Press `Alt+Left` and `Alt+Right` (or use the toolbar Back / Forward buttons) to move through tab history.
-- **Address Bar**: Press `Ctrl+L` to focus the hybrid address bar and jump to any `help://<topic>`, local file path, or `|command` pipe.
-- **Quick Reference**: Press `F1` for the floating shortcut card, or `Shift+F1` anytime to return to `help://index`.
+- [Open Settings](settings:) — Change themes, fonts, and editor behavior
+- [Check Diagnostics](settings:diagnostics) — Review your config path, theme, and any plugin or task warnings
+
+## Getting Around Help
+
+- **Open a link**: Click any `help://` or `settings:` link to jump straight to that topic or setting.
+- **Go back or forward**: Press `Alt+Left` and `Alt+Right` (or click Back and Forward in the toolbar) to move through your tab history.
+- **Jump from the address bar**: Press `Ctrl+L` to type a `help://` topic, a `settings:` link, a file path, or a `|command` filter.
+- **Quick shortcut card**: Press `F1` anytime for a short list of keys, or `Shift+F1` to return to this page.

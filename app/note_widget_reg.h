@@ -27,6 +27,8 @@ enum {
     NOTE_WT_SPLIT_BAR     = UI_WT_APP_BASE + 13,
     NOTE_WT_SHEET_BAR     = UI_WT_APP_BASE + 14,
     NOTE_WT_JSON_TREE     = UI_WT_APP_BASE + 15,
+    NOTE_WT_MINIMAP       = UI_WT_APP_BASE + 16,
+    NOTE_WT_VIS_PREVIEW   = UI_WT_APP_BASE + 17,
 };
 
 #if defined(BASE_UI_VERIFY) && BASE_UI_VERIFY
@@ -50,6 +52,8 @@ static inline void note_ui_verify_register_app(UiVerify *v) {
     ui_verify_register_type(v, NOTE_WT_SPLIT_BAR,     "split_bar",     UI_WK_INTERACTIVE);
     ui_verify_register_type(v, NOTE_WT_SHEET_BAR,     "sheet_bar",     UI_WK_SURFACE);
     ui_verify_register_type(v, NOTE_WT_JSON_TREE,     "json_tree",     UI_WK_INTERACTIVE);
+    ui_verify_register_type(v, NOTE_WT_MINIMAP,       "minimap",       UI_WK_INTERACTIVE);
+    ui_verify_register_type(v, NOTE_WT_VIS_PREVIEW,   "vis_preview",   UI_WK_INTERACTIVE);
 }
 
 #define NOTE_REG_BEGIN(c, wt, kind, lbl, r, fl, cf, cl) \
