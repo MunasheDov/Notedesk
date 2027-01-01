@@ -1,821 +1,128 @@
 #pragma once
 
 /*
- * app/note_svg_preview.h — Pure-C11 Bounded SVG Vector Rasterizer & Shared Visual Math/Color Helpers.
+ * app/note_svg_preview.h — Pure-C11 Bounded SVG Document Parser & Cached Vector Renderer.
  *
- * Parses <svg>, <g>, <rect>, <circle>, <ellipse>, <line>, <polyline>, <polygon>, <path>, <text>
- * with affine transforms, CSS colors, inline styles, 8-step Bezier flattening, even-odd scanline
- * polygon fill, fast O(length) anti-aliased strokes, and hard complexity caps.
- * Zero libc/POSIX headers, Win64 -Wstack-usage=4096 safe.
+ * Parses <svg>, <g>, <defs>, <symbol>, <use>, <style>, <linearGradient>, <radialGradient>,
+ * <stop>, <rect>, <circle>, <ellipse>, <line>, <polyline>, <polygon>, <path> (with W3C F.6.5
+ * elliptical arcs + compact flags), and <text>. Supports CSS rules (.class, tag, #id),
+ * affine transforms (including skewX/skewY), CSS length units, currentColor, display/visibility,
+ * nonzero/evenodd 4x-AA scanline fills, hairline AA strokes, cached NoteSvgDoc, pan/zoom/fit,
+ * and background modes. Zero libc/POSIX headers, Win64 -Wstack-usage=4096 safe.
  */
 
-#include "base/base_draw.h"
-#include "base/base_xml.h"
+#include "app/note_svg_parse.h"
 
-enum {
-    SVG_MAX_SHAPES      = 2048,  SVG_MAX_PATH_SEGS  = 32768, SVG_MAX_TEXTS       = 256,
-    SVG_MAX_INPUT       = 2 * 1024 * 1024,                   SVG_MAX_DEPTH       = 16,
-    SVG_BEZIER_STEPS    = 8,     SVG_CIRCLE_SEGS    = 36,    SVG_ROUND_CORNER_N  = 5,
-    SVG_SCAN_X_CAP      = 512,   SVG_CHECK_CELL     = 12,    SVG_FIT_PAD_PX      = 16,
-    SVG_DEF_W           = 300,   SVG_DEF_H          = 150,   SVG_HEX_SHORT_RGB   = 3,
-    SVG_HEX_SHORT_RGBA  = 4,     SVG_HEX_FULL_RGB   = 6,     SVG_HEX_FULL_RGBA   = 8,
-    SVG_HEX_MAX_NIB     = 15,    SVG_NIBBLE_MUL     = 17,    SVG_NIBBLE_SHIFT    = 4,
-    SVG_RGB_ARGS_MAX    = 4,     SVG_MAT_ARGS_MAX   = 6,     SVG_ARC_ARGS_N      = 7,
-    SVG_TEXT_ANCH_START = 0,     SVG_TEXT_ANCH_MID  = 1,     SVG_TEXT_ANCH_END   = 2,
-    SVG_SEG_NORMAL      = 0,     SVG_SEG_CLOSE_BOTH = 1,     SVG_SEG_CLOSE_FILL  = 2,
-    SVG_FONT_MIN_PX     = 8,     SVG_FONT_MAX_PX    = 44,    SVG_FONT_DEF_PX     = 14,
-    SVG_POW_MAX_EXP     = 256,   SVG_CHECK_LIGHT_A  = 236,   SVG_CHECK_LIGHT_B   = 222,
-    SVG_CHECK_DARK_A    = 44,    SVG_CHECK_DARK_B   = 36,    SVG_MAT_E_IDX       = 4,
-    SVG_MAT_F_IDX       = 5,     SVG_MAX_STYLE_PROPS = 64,
-};
+/* ---- Pass 1: Definitions Scanner (<style>, Gradients, id="..." XML Slices) ---- */
 
-static const f32 VIS_PI = 3.14159265f, VIS_TWO_PI = 6.28318531f, VIS_HALF_PI = 1.57079633f, VIS_INV_TWO_PI = 0.15915494f;
-static const f32 VIS_DEG_TO_RAD = 0.01745329f, VIS_EPS = 0.0001f, VIS_PCT_SCALE = 2.55f, VIS_PCT_DIV = 100.0f;
-static const f32 VIS_SIN_C3 = -0.16666667f, VIS_SIN_C5 = 0.00833333f, VIS_SIN_C7 = -0.00019841f;
-static const f32 VIS_COS_C2 = -0.5f, VIS_COS_C4 = 0.04166667f, VIS_COS_C6 = -0.00138889f;
-static const f32 VIS_LINE_THIN_MAX = 1.35f, VIS_LINE_AA_PAD = 1.5f, VIS_STROKE_MAX_PX = 32.0f, VIS_COORD_MAX = 16384.0f;
-static const f32 VIS_TWO = 2.0f, VIS_CUBIC_THREE = 3.0f, VIS_ROUND_HALF = 0.5f, VIS_RGBA_MAX_F = 255.0f;
-
-static inline f32 vis_clamp_coord(f32 v) { return (v == v) ? f32_clamp(-VIS_COORD_MAX, v, VIS_COORD_MAX) : 0.0f; }
-
-/* ---- Shared Pure-C11 Math Helpers (Zero libm) ---- */
-
-static inline void vis_sincos(f32 rad, f32 *out_s, f32 *out_c) {
-    f32 k = f32_floor((rad + VIS_PI) * VIS_INV_TWO_PI);
-    f32 x = rad - k * VIS_TWO_PI;
-    f32 sign_c = 1.0f;
-    if (x > VIS_HALF_PI) {
-        x = VIS_PI - x;
-        sign_c = -1.0f;
-    } else if (x < -VIS_HALF_PI) {
-        x = -VIS_PI - x;
-        sign_c = -1.0f;
-    }
-    f32 x2 = x * x;
-    f32 s = x * (1.0f + x2 * (VIS_SIN_C3 + x2 * (VIS_SIN_C5 + x2 * VIS_SIN_C7)));
-    f32 c = sign_c * (1.0f + x2 * (VIS_COS_C2 + x2 * (VIS_COS_C4 + x2 * VIS_COS_C6)));
-    if (out_s) *out_s = s;
-    if (out_c) *out_c = c;
-}
-
-static inline f32 vis_f32_pow_int(f32 base, i32 exp) {
-    if (exp <= 0) return 1.0f;
-    if (exp > SVG_POW_MAX_EXP) exp = SVG_POW_MAX_EXP;
-    f32 res = 1.0f;
-    f32 b = base;
-    for (i32 e = exp; e > 0; e >>= 1) {
-        if (e & 1) res *= b;
-        b *= b;
-    }
-    return res;
-}
-
-/* ---- Shared Fast Canvas Primitives (O(length) Lines, Checkerboard, Even-Odd Fill) ---- */
-
-static inline void vis_plot_aa(SwCanvas *c, i32 x, i32 y, Color col, f32 cov) {
-    if (x < c->clip.x || x >= c->clip.x + c->clip.w) return;
-    if (y < c->clip.y || y >= c->clip.y + c->clip.h) return;
-    if (cov <= 0.0f || col.a == 0) return;
-    draw_blend_aa_px(&c->pixels[(usize)y * (usize)c->w + (usize)x], col, cov);
-}
-
-static inline void vis_draw_line_fast(SwCanvas *c, f32 x0, f32 y0, f32 x1, f32 y1,
-                                      f32 thickness, Color col) {
-    if (!c || !c->pixels || col.a == 0 || !(thickness > 0.0f) ||
-        x0 != x0 || y0 != y0 || x1 != x1 || y1 != y1) return;
-    x0 = vis_clamp_coord(x0);
-    y0 = vis_clamp_coord(y0);
-    x1 = vis_clamp_coord(x1);
-    y1 = vis_clamp_coord(y1);
-    b32 steep = (f32_abs(y1 - y0) > f32_abs(x1 - x0)) ? 1 : 0;
-    f32 u0 = steep ? y0 : x0, v0 = steep ? x0 : y0, u1 = steep ? y1 : x1, v1 = steep ? x1 : y1;
-    if (u0 > u1) {
-        f32 tu = u0, tv = v0;
-        u0 = u1;
-        v0 = v1;
-        u1 = tu;
-        v1 = tv;
-    }
-    f32 du = u1 - u0, dv = v1 - v0;
-    if (du < VIS_EPS && f32_abs(dv) < VIS_EPS) {
-        vis_plot_aa(c, (i32)f32_floor(x0 + VIS_ROUND_HALF), (i32)f32_floor(y0 + VIS_ROUND_HALF), col, 1.0f);
-        return;
-    }
-    i32 u_min = steep ? c->clip.y : c->clip.x;
-    i32 u_max = steep ? (c->clip.y + c->clip.h - 1) : (c->clip.x + c->clip.w - 1);
-    i32 v_min = steep ? c->clip.x : c->clip.y;
-    i32 v_max = steep ? (c->clip.x + c->clip.w - 1) : (c->clip.y + c->clip.h - 1);
-    f32 slope = dv / f32_max(VIS_EPS, du);
-    if (thickness <= VIS_LINE_THIN_MAX) {
-        f32 cov_s = f32_min(1.0f, thickness);
-        i32 iu0 = i32_max(u_min, (i32)f32_floor(u0)), iu1 = i32_min(u_max, (i32)f32_ceil(u1));
-        for (i32 iu = iu0; iu <= iu1; ++iu) {
-            f32 fv = v0 + ((f32)iu - u0) * slope;
-            i32 iv = (i32)f32_floor(fv);
-            f32 frac = fv - (f32)iv;
-            vis_plot_aa(c, steep ? iv : iu, steep ? iu : iv, col, (1.0f - frac) * cov_s);
-            vis_plot_aa(c, steep ? (iv + 1) : iu, steep ? iu : (iv + 1), col, frac * cov_s);
-        }
-        return;
-    }
-    f32 half_t = f32_min(thickness, VIS_STROKE_MAX_PX) * VIS_ROUND_HALF;
-    f32 len2 = f32_max(VIS_EPS, du * du + dv * dv);
-    i32 iband = (i32)f32_ceil((half_t + VIS_LINE_AA_PAD) * (draw_f32_sqrt(len2) / f32_max(VIS_EPS, du))) + 1;
-    i32 iu0 = i32_max(u_min, (i32)f32_floor(u0 - half_t - VIS_LINE_AA_PAD));
-    i32 iu1 = i32_min(u_max, (i32)f32_ceil(u1 + half_t + VIS_LINE_AA_PAD));
-    for (i32 iu = iu0; iu <= iu1; ++iu) {
-        f32 pu = (f32)iu + VIS_ROUND_HALF, cv = v0 + (pu - u0) * slope;
-        i32 iv0 = i32_max(v_min, (i32)f32_floor(cv) - iband);
-        i32 iv1 = i32_min(v_max, (i32)f32_ceil(cv) + iband);
-        for (i32 iv = iv0; iv <= iv1; ++iv) {
-            f32 pv = (f32)iv + VIS_ROUND_HALF;
-            f32 h = f32_clamp(0.0f, ((pu - u0) * du + (pv - v0) * dv) / len2, 1.0f);
-            f32 ru = (pu - u0) - du * h, rv = (pv - v0) - dv * h;
-            f32 cov = f32_clamp(0.0f, VIS_ROUND_HALF - (draw_f32_sqrt(ru * ru + rv * rv) - half_t), 1.0f);
-            if (cov > 0.0f) vis_plot_aa(c, steep ? iv : iu, steep ? iu : iv, col, cov);
+static isize svg_find_tag_gt(const u8 *src, isize len, isize start_pos) {
+    u8 q = 0u;
+    for (isize i = start_pos; i < len; ++i) {
+        u8 c = src[i];
+        if (q) {
+            if (c == q) q = 0u;
+        } else if (c == '"' || c == '\'') {
+            q = c;
+        } else if (c == '>') {
+            return i + 1;
         }
     }
+    return len;
 }
 
-static inline void vis_draw_checkerboard(SwCanvas *c, Rect r, i32 cell, Color c0, Color c1) {
-    if (!c || !c->pixels || r.w <= 0 || r.h <= 0 || cell <= 0) return;
-    Rect cr = rect_intersect(r, c->clip);
-    if (cr.w <= 0 || cr.h <= 0) return;
-    u32 p0 = color_pack_xrgb(c0);
-    u32 p1 = color_pack_xrgb(c1);
-    for (i32 y = cr.y; y < cr.y + cr.h; ++y) {
-        i32 cy = (y - r.y) / cell;
-        u32 *row = c->pixels + (usize)y * (usize)c->w;
-        for (i32 x = cr.x; x < cr.x + cr.w; ++x) {
-            row[x] = ((((x - r.x) / cell) + cy) & 1) ? p1 : p0;
-        }
-    }
-}
-
-/* ---- CSS Color Parser (#RGB, #RRGGBB, rgb(), rgba(), none, 42 named colors) ---- */
-
-typedef struct {
-    const char *name;
-    u32         hex;
-} VisNamedColor;
-
-static const VisNamedColor kVisNamedColors[] = {
-    { "black", 0x000000u }, { "white", 0xFFFFFFu }, { "red", 0xFF0000u }, { "green", 0x008000u },
-    { "blue", 0x0000FFu }, { "yellow", 0xFFFF00u }, { "cyan", 0x00FFFFu }, { "aqua", 0x00FFFFu },
-    { "magenta", 0xFF00FFu }, { "fuchsia", 0xFF00FFu }, { "gray", 0x808080u }, { "grey", 0x808080u },
-    { "silver", 0xC0C0C0u }, { "darkgray", 0xA9A9A9u }, { "lightgray", 0xD3D3D3u }, { "maroon", 0x800000u },
-    { "olive", 0x808000u }, { "lime", 0x00FF00u }, { "teal", 0x008080u }, { "navy", 0x000080u },
-    { "purple", 0x800080u }, { "orange", 0xFFA500u }, { "pink", 0xFFC0CBu }, { "brown", 0xA52A2Au },
-    { "gold", 0xFFD700u }, { "coral", 0xFF7F50u }, { "crimson", 0xDC143Cu }, { "indigo", 0x4B0082u },
-    { "violet", 0xEE82EEu }, { "turquoise", 0x40E0D0u }, { "skyblue", 0x87CEEBu }, { "steelblue", 0x4682B4u },
-    { "slategray", 0x708090u }, { "darkblue", 0x00008Bu }, { "darkgreen", 0x006400u }, { "darkred", 0x8B0000u },
-    { "salmon", 0xFA8072u }, { "tomato", 0xFF6347u }, { "khaki", 0xF0E68Cu }, { "beige", 0xF5F5DCu },
-    { "lightblue", 0xADD8E6u }, { "lightgreen", 0x90EE90u },
-};
-
-static inline b32 vis_parse_num_token(Str s, isize *io_pos, f32 *out_val) {
-    isize p = *io_pos;
-    while (p < s.len && (ascii_is_space(s.data[p]) || s.data[p] == ',')) p++;
-    if (p >= s.len) return 0;
-    isize start = p;
-    if (s.data[p] == '+' || s.data[p] == '-') p++;
-    b32 any_dig = 0;
-    while (p < s.len && ascii_is_digit(s.data[p])) {
-        any_dig = 1;
-        p++;
-    }
-    if (p < s.len && s.data[p] == '.') {
-        p++;
-        while (p < s.len && ascii_is_digit(s.data[p])) {
-            any_dig = 1;
-            p++;
-        }
-    }
-    if (!any_dig) return 0;
-    if (p < s.len && (s.data[p] == 'e' || s.data[p] == 'E')) {
-        isize ep = p + 1;
-        if (ep < s.len && (s.data[ep] == '+' || s.data[ep] == '-')) ep++;
-        if (ep < s.len && ascii_is_digit(s.data[ep])) {
-            while (ep < s.len && ascii_is_digit(s.data[ep])) ep++;
-            p = ep;
-        }
-    }
-    f32 v = 0.0f;
-    if (!str_parse_f32(str_slice(s, start, p), &v)) return 0;
-    *io_pos = p;
-    if (out_val) *out_val = v;
-    return 1;
-}
-
-static inline b32 vis_parse_css_color(Str raw, Color *out_col, b32 *out_none) {
-    if (out_none) *out_none = 0;
-    Str s = str_trim(raw);
-    if (s.len <= 0) return 0;
-    if (str_eq_nocase(s, STR("none")) || str_eq_nocase(s, STR("transparent"))) {
-        if (out_none) *out_none = 1;
-        if (out_col) *out_col = rgba(0, 0, 0, 0);
-        return 1;
-    }
-    if (str_eq_nocase(s, STR("currentColor"))) {
-        if (out_col) *out_col = rgba(0, 0, 0, RGBA_MAX);
-        return 1;
-    }
-    if (s.data[0] == '#') {
-        Str h = str_slice(s, 1, s.len);
-        if (h.len != SVG_HEX_SHORT_RGB && h.len != SVG_HEX_SHORT_RGBA &&
-            h.len != SVG_HEX_FULL_RGB && h.len != SVG_HEX_FULL_RGBA) return 0;
-        i32 d[SVG_HEX_FULL_RGBA];
-        for (isize i = 0; i < h.len; ++i) {
-            d[i] = str_hex_val(h.data[i]);
-            if (d[i] < 0) return 0;
-        }
-        if (h.len <= SVG_HEX_SHORT_RGBA) {
-            i32 a = (h.len == SVG_HEX_SHORT_RGBA) ? d[SVG_HEX_SHORT_RGB] : SVG_HEX_MAX_NIB;
-            if (out_col) *out_col = rgba((u8)(d[0] * SVG_NIBBLE_MUL), (u8)(d[1] * SVG_NIBBLE_MUL),
-                                         (u8)(d[2] * SVG_NIBBLE_MUL), (u8)(a * SVG_NIBBLE_MUL));
-        } else {
-            u8 a = (h.len == SVG_HEX_FULL_RGBA)
-                       ? (u8)((d[SVG_HEX_FULL_RGB] << SVG_NIBBLE_SHIFT) | d[SVG_ARC_ARGS_N]) : (u8)RGBA_MAX;
-            if (out_col) *out_col = rgba((u8)((d[0] << SVG_NIBBLE_SHIFT) | d[1]),
-                                         (u8)((d[2] << SVG_NIBBLE_SHIFT) | d[SVG_HEX_SHORT_RGB]),
-                                         (u8)((d[SVG_HEX_SHORT_RGBA] << SVG_NIBBLE_SHIFT) | d[SVG_ROUND_CORNER_N]), a);
-        }
-        return 1;
-    }
-    if (str_starts_with_nocase(s, STR("rgb(")) || str_starts_with_nocase(s, STR("rgba("))) {
-        isize open = str_find(s, STR("(")), close = str_find(s, STR(")"));
-        if (open < 0 || close <= open) return 0;
-        Str inner = str_slice(s, open + 1, close);
-        f32 vals[SVG_RGB_ARGS_MAX] = { 0.0f, 0.0f, 0.0f, 1.0f };
-        b32 is_pct[SVG_RGB_ARGS_MAX] = { 0, 0, 0, 0 };
-        isize pos = 0;
-        i32 cnt = 0;
-        while (cnt < SVG_RGB_ARGS_MAX && vis_parse_num_token(inner, &pos, &vals[cnt])) {
-            if (pos < inner.len && inner.data[pos] == '%') {
-                is_pct[cnt] = 1;
-                pos++;
-            }
-            cnt++;
-        }
-        if (cnt < SVG_HEX_SHORT_RGB) return 0;
-        u8 ch[SVG_HEX_SHORT_RGB];
-        for (i32 i = 0; i < SVG_HEX_SHORT_RGB; ++i) {
-            f32 v = is_pct[i] ? (vals[i] * VIS_PCT_SCALE) : vals[i];
-            ch[i] = (u8)i32_clamp(0, (i32)(f32_clamp(0.0f, (v == v) ? v : 0.0f, VIS_RGBA_MAX_F) + VIS_ROUND_HALF), RGBA_MAX);
-        }
-        f32 af = (cnt >= SVG_RGB_ARGS_MAX)
-                     ? (is_pct[SVG_HEX_SHORT_RGB] ? (vals[SVG_HEX_SHORT_RGB] / VIS_PCT_DIV) : vals[SVG_HEX_SHORT_RGB]) : 1.0f;
-        af = f32_clamp(0.0f, (af == af) ? af : 0.0f, 1.0f);
-        if (out_col) *out_col = rgba(ch[0], ch[1], ch[2],
-                                     (u8)i32_clamp(0, (i32)(af * VIS_RGBA_MAX_F + VIS_ROUND_HALF), RGBA_MAX));
-        return 1;
-    }
-    for (isize i = 0; i < countof(kVisNamedColors); ++i) {
-        if (str_eq_nocase(s, str_from_cstr(kVisNamedColors[i].name))) {
-            if (out_col) *out_col = rgb_hex(kVisNamedColors[i].hex);
-            return 1;
-        }
-    }
-    return 0;
-}
-
-/* ---- Shared Vector Segment & Transform Types ---- */
-
-typedef struct { f32 vb_w, vb_h; i32 shape_count, seg_count; b32 was_capped, has_svg; } NoteSvgStats;
-typedef struct { f32 a, b, c, d, e, f; } SvgMat;
-typedef struct { f32 x0, y0, x1, y1; u8 kind; } SvgSeg;
-typedef struct {
-    SvgMat mat;
-    Color  fill, stroke;
-    b32    has_fill, has_stroke;
-    f32    stroke_w, opacity, fill_op, stroke_op, font_size;
-    i32    text_anchor;
-} SvgStyle;
-typedef struct { i32 seg_start, seg_count; Color fill, stroke; b32 has_fill, has_stroke; f32 stroke_w; } SvgShape;
-typedef struct { f32 x, y, font_size; i32 anchor; Color col; Str text; } SvgTextItem;
-
-typedef struct {
-    Arena       *arena;
-    SvgStyle     stack[SVG_MAX_DEPTH];
-    i32          depth, skip_depth, shape_count, seg_count, text_count;
-    SvgShape    *shapes;
-    SvgSeg      *segs;
-    SvgTextItem *texts;
-    b32          has_svg, has_viewbox, has_doc_w, has_doc_h, was_capped, in_text;
-    f32          vb_x, vb_y, vb_w, vb_h, doc_w, doc_h, text_x, text_y;
-    SvgStyle     text_st;
-} SvgParser;
-
-static inline SvgMat svg_mat_ident(void) { return (SvgMat){ 1.0f, 0.0f, 0.0f, 1.0f, 0.0f, 0.0f }; }
-static inline SvgMat svg_mat_mul(SvgMat p, SvgMat c) {
-    return (SvgMat){
-        p.a * c.a + p.c * c.b, p.b * c.a + p.d * c.b,
-        p.a * c.c + p.c * c.d, p.b * c.c + p.d * c.d,
-        p.a * c.e + p.c * c.f + p.e, p.b * c.e + p.d * c.f + p.f
-    };
-}
-static inline void svg_mat_pt(SvgMat m, f32 x, f32 y, f32 *ox, f32 *oy) {
-    *ox = m.a * x + m.c * y + m.e;
-    *oy = m.b * x + m.d * y + m.f;
-}
-static inline f32 svg_mat_scale_est(SvgMat m) {
-    return (draw_f32_sqrt(m.a * m.a + m.b * m.b) + draw_f32_sqrt(m.c * m.c + m.d * m.d)) * VIS_ROUND_HALF;
-}
-
-static inline void vis_push_seg(SvgSeg *out, i32 *io_cnt, i32 max_cnt, b32 *io_cap,
-                                SvgMat m, f32 x0, f32 y0, f32 x1, f32 y1, u8 kind) {
-    if (*io_cnt >= max_cnt) {
-        if (io_cap) *io_cap = 1;
-        return;
-    }
-    SvgSeg *sg = &out[(*io_cnt)++];
-    svg_mat_pt(m, x0, y0, &sg->x0, &sg->y0);
-    svg_mat_pt(m, x1, y1, &sg->x1, &sg->y1);
-    sg->kind = kind;
-}
-
-static inline void vis_emit_ellipse_segs(SvgSeg *out, i32 *io_cnt, i32 max_cnt, b32 *io_cap,
-                                         SvgMat m, f32 cx, f32 cy, f32 rx, f32 ry, i32 steps) {
-    f32 px = cx + rx;
-    f32 py = cy;
-    for (i32 i = 1; i <= steps; ++i) {
-        f32 sn = 0.0f;
-        f32 cs = 1.0f;
-        vis_sincos((f32)i * VIS_TWO_PI / (f32)steps, &sn, &cs);
-        f32 nx = cx + cs * rx;
-        f32 ny = cy + sn * ry;
-        vis_push_seg(out, io_cnt, max_cnt, io_cap, m, px, py, nx, ny, SVG_SEG_NORMAL);
-        px = nx;
-        py = ny;
-    }
-}
-
-static inline void vis_emit_rrect_segs(SvgSeg *out, i32 *io_cnt, i32 max_cnt, b32 *io_cap,
-                                       SvgMat m, f32 x, f32 y, f32 w, f32 h,
-                                       f32 rx, f32 ry, i32 corner_steps) {
-    if (rx <= 0.0f && ry <= 0.0f) {
-        vis_push_seg(out, io_cnt, max_cnt, io_cap, m, x, y, x + w, y, SVG_SEG_NORMAL);
-        vis_push_seg(out, io_cnt, max_cnt, io_cap, m, x + w, y, x + w, y + h, SVG_SEG_NORMAL);
-        vis_push_seg(out, io_cnt, max_cnt, io_cap, m, x + w, y + h, x, y + h, SVG_SEG_NORMAL);
-        vis_push_seg(out, io_cnt, max_cnt, io_cap, m, x, y + h, x, y, SVG_SEG_CLOSE_BOTH);
-        return;
-    }
-    if (rx <= 0.0f) rx = ry;
-    if (ry <= 0.0f) ry = rx;
-    rx = f32_min(rx, w * VIS_ROUND_HALF);
-    ry = f32_min(ry, h * VIS_ROUND_HALF);
-    f32 cxs[SVG_HEX_SHORT_RGBA] = { x + w - rx, x + w - rx, x + rx, x + rx };
-    f32 cys[SVG_HEX_SHORT_RGBA] = { y + ry, y + h - ry, y + h - ry, y + ry };
-    f32 a0s[SVG_HEX_SHORT_RGBA] = { -VIS_HALF_PI, 0.0f, VIS_HALF_PI, VIS_PI };
-    f32 fx = x + rx;
-    f32 fy = y;
-    f32 px = fx;
-    f32 py = fy;
-    for (i32 q = 0; q < SVG_HEX_SHORT_RGBA; ++q) {
-        for (i32 k = 0; k <= corner_steps; ++k) {
-            f32 sn = 0.0f;
-            f32 cs = 1.0f;
-            vis_sincos(a0s[q] + VIS_HALF_PI * ((f32)k / (f32)corner_steps), &sn, &cs);
-            f32 nx = cxs[q] + cs * rx;
-            f32 ny = cys[q] + sn * ry;
-            if (f32_abs(nx - px) > VIS_EPS || f32_abs(ny - py) > VIS_EPS) {
-                vis_push_seg(out, io_cnt, max_cnt, io_cap, m, px, py, nx, ny, SVG_SEG_NORMAL);
-                px = nx;
-                py = ny;
-            }
-        }
-    }
-    vis_push_seg(out, io_cnt, max_cnt, io_cap, m, px, py, fx, fy, SVG_SEG_CLOSE_BOTH);
-}
-
-/* ---- Scanline Even-Odd Polygon Fill ---- */
-
-static void vis_fill_segs_evenodd(SwCanvas *c, const SvgSeg *segs, i32 count,
-                                  f32 scale, f32 off_x, f32 off_y, Color col, f32 *xs_buf) {
-    if (!c || !c->pixels || count <= 0 || col.a == 0 ||
-        scale != scale || off_x != off_x || off_y != off_y) return;
-    f32 min_y = (f32)c->h;
-    f32 max_y = 0.0f;
-    for (i32 i = 0; i < count; ++i) {
-        f32 y0 = vis_clamp_coord(segs[i].y0 * scale + off_y);
-        f32 y1 = vis_clamp_coord(segs[i].y1 * scale + off_y);
-        min_y = f32_min(min_y, f32_min(y0, y1));
-        max_y = f32_max(max_y, f32_max(y0, y1));
-    }
-    i32 iy0 = i32_max(c->clip.y, (i32)f32_floor(vis_clamp_coord(min_y)));
-    i32 iy1 = i32_min(c->clip.y + c->clip.h - 1, (i32)f32_ceil(vis_clamp_coord(max_y)));
-    if (iy0 > iy1) return;
-
-    u32 solid = color_pack_xrgb(col);
-    u32 s_rb = ((u32)col.r << DRAW_SHIFT_R) | (u32)col.b;
-    i32 cx0 = c->clip.x;
-    i32 cx1 = c->clip.x + c->clip.w;
-
-    for (i32 y = iy0; y <= iy1; ++y) {
-        f32 py = (f32)y + VIS_ROUND_HALF;
-        i32 nx = 0;
-        for (i32 i = 0; i < count && nx < SVG_SCAN_X_CAP; ++i) {
-            f32 y0 = segs[i].y0 * scale + off_y;
-            f32 y1 = segs[i].y1 * scale + off_y;
-            if ((y0 <= py && y1 > py) || (y1 <= py && y0 > py)) {
-                f32 x0 = segs[i].x0 * scale + off_x;
-                f32 x1 = segs[i].x1 * scale + off_x;
-                f32 ix = vis_clamp_coord(x0 + (py - y0) * (x1 - x0) / (y1 - y0));
-                i32 j = nx++;
-                while (j > 0 && xs_buf[j - 1] > ix) {
-                    xs_buf[j] = xs_buf[j - 1];
-                    j--;
-                }
-                xs_buf[j] = ix;
-            }
-        }
-        u32 *row = c->pixels + (usize)y * (usize)c->w;
-        for (i32 k = 0; k + 1 < nx; k += 2) {
-            i32 x0 = i32_max(cx0, (i32)f32_ceil(xs_buf[k] - VIS_ROUND_HALF));
-            i32 x1 = i32_min(cx1, (i32)f32_ceil(xs_buf[k + 1] - VIS_ROUND_HALF));
-            if (x1 <= x0) continue;
-            if (col.a == RGBA_MAX) {
-                fill_u32_span(row + x0, (usize)(x1 - x0), solid);
-            } else {
-                for (i32 x = x0; x < x1; ++x) row[x] = blend_xrgb_rb(row[x], s_rb, col.g, col.a);
-            }
-        }
-    }
-}
-
-/* ---- SVG Style, Attributes & Path Flattening ---- */
-
-static f32 svg_parse_len(Str s, f32 def_val) {
-    isize p = 0;
-    f32 v = def_val;
-    return vis_parse_num_token(str_trim(s), &p, &v) ? v : def_val;
-}
-
-static void svg_apply_transform(SvgStyle *st, Str xform) {
-    isize p = 0;
-    while (p < xform.len) {
-        while (p < xform.len && (ascii_is_space(xform.data[p]) || xform.data[p] == ',')) p++;
-        isize ns = p;
-        while (p < xform.len && ascii_is_alpha(xform.data[p])) p++;
-        Str fn = str_slice(xform, ns, p);
-        while (p < xform.len && ascii_is_space(xform.data[p])) p++;
-        if (p >= xform.len || xform.data[p] != '(') break;
-        isize args_s = ++p;
-        while (p < xform.len && xform.data[p] != ')') p++;
-        Str args = str_slice(xform, args_s, p);
-        if (p < xform.len && xform.data[p] == ')') p++;
-
-        f32 av[SVG_MAT_ARGS_MAX] = {0};
-        isize ap = 0;
-        i32 ac = 0;
-        while (ac < SVG_MAT_ARGS_MAX && vis_parse_num_token(args, &ap, &av[ac])) ac++;
-        SvgMat m = svg_mat_ident();
-        if (str_eq_nocase(fn, STR("translate")) && ac >= 1) {
-            m.e = av[0];
-            m.f = (ac >= 2) ? av[1] : 0.0f;
-        } else if (str_eq_nocase(fn, STR("scale")) && ac >= 1) {
-            m.a = av[0];
-            m.d = (ac >= 2) ? av[1] : av[0];
-        } else if (str_eq_nocase(fn, STR("rotate")) && ac >= 1) {
-            f32 sn = 0.0f;
-            f32 cs = 1.0f;
-            vis_sincos(av[0] * VIS_DEG_TO_RAD, &sn, &cs);
-            m.a = cs;
-            m.b = sn;
-            m.c = -sn;
-            m.d = cs;
-            if (ac >= SVG_HEX_SHORT_RGB) {
-                m.e = av[1] - cs * av[1] + sn * av[2];
-                m.f = av[2] - sn * av[1] - cs * av[2];
-            }
-        } else if (str_eq_nocase(fn, STR("matrix")) && ac >= SVG_MAT_ARGS_MAX) {
-            m.a = av[0];
-            m.b = av[1];
-            m.c = av[2];
-            m.d = av[SVG_HEX_SHORT_RGB];
-            m.e = av[SVG_MAT_E_IDX];
-            m.f = av[SVG_MAT_F_IDX];
-        }
-        st->mat = svg_mat_mul(st->mat, m);
-    }
-}
-
-static void svg_apply_attr(SvgStyle *st, Str name, Str val, b32 allow_style) {
-    val = str_trim(val);
-    if (str_eq_nocase(name, STR("fill")) || str_eq_nocase(name, STR("stroke"))) {
+static void svg_apply_stop_attr(Str name, Str val, f32 *io_off, Color *io_col, f32 *io_op) {
+    val = svg_strip_important(val);
+    if (str_eq_nocase(name, STR("offset"))) {
+        *io_off = f32_clamp(0.0f, svg_parse_len(val, *io_off), 1.0f);
+    } else if (str_eq_nocase(name, STR("stop-color"))) {
         b32 is_none = 0;
-        Color col = rgba(0, 0, 0, RGBA_MAX);
-        if (vis_parse_css_color(val, &col, &is_none)) {
-            if (ascii_lower(name.data[0]) == 'f') {
-                st->has_fill = !is_none;
-                st->fill = col;
-            } else {
-                st->has_stroke = !is_none;
-                st->stroke = col;
-            }
-        }
-    } else if (str_eq_nocase(name, STR("stroke-width"))) {
-        st->stroke_w = f32_max(0.0f, svg_parse_len(val, st->stroke_w));
-    } else if (str_eq_nocase(name, STR("opacity"))) {
-        st->opacity *= f32_clamp(0.0f, svg_parse_len(val, 1.0f), 1.0f);
-    } else if (str_eq_nocase(name, STR("fill-opacity"))) {
-        st->fill_op = f32_clamp(0.0f, svg_parse_len(val, 1.0f), 1.0f);
-    } else if (str_eq_nocase(name, STR("stroke-opacity"))) {
-        st->stroke_op = f32_clamp(0.0f, svg_parse_len(val, 1.0f), 1.0f);
-    } else if (str_eq_nocase(name, STR("font-size"))) {
-        st->font_size = f32_max(1.0f, svg_parse_len(val, st->font_size));
-    } else if (str_eq_nocase(name, STR("text-anchor"))) {
-        st->text_anchor = str_eq_nocase(val, STR("middle")) ? SVG_TEXT_ANCH_MID
-                        : (str_eq_nocase(val, STR("end")) ? SVG_TEXT_ANCH_END : SVG_TEXT_ANCH_START);
-    } else if (str_eq_nocase(name, STR("transform"))) {
-        svg_apply_transform(st, val);
-    } else if (allow_style && str_eq_nocase(name, STR("style"))) {
-        Str rem = val;
-        for (i32 n = 0; rem.len > 0 && n < SVG_MAX_STYLE_PROPS; ++n) {
-            Cut c = str_cut(rem, ';');
-            rem = c.ok ? c.tail : STR_EMPTY;
-            Cut kv = str_cut(str_trim(c.head), ':');
-            if (kv.ok) svg_apply_attr(st, str_trim(kv.head), str_trim(kv.tail), 0);
-        }
+        Color c = *io_col;
+        if (vis_parse_css_color(val, &c, &is_none)) *io_col = is_none ? rgba(0, 0, 0, 0) : c;
+    } else if (str_eq_nocase(name, STR("stop-opacity"))) {
+        *io_op = f32_clamp(0.0f, svg_parse_len(val, *io_op), 1.0f);
     }
 }
 
-static void svg_finish_shape(SvgParser *p, const SvgStyle *st, i32 seg_start, b32 allow_fill) {
-    i32 cnt = p->seg_count - seg_start;
-    if (cnt <= 0) return;
-    if (p->shape_count >= SVG_MAX_SHAPES) {
-        p->was_capped = 1;
-        p->seg_count = seg_start;
-        return;
+static void svg_add_grad_stop(SvgGradient *g, f32 off, Color col, f32 op) {
+    if (!g || g->stop_count >= SVG_MAX_GRAD_STOPS) return;
+    col.a = (u8)((f32)col.a * f32_clamp(0.0f, op, 1.0f) + VIS_ROUND_HALF);
+    i32 j = g->stop_count++;
+    while (j > 0 && g->stops[j - 1].offset > off) {
+        g->stops[j] = g->stops[j - 1];
+        j--;
     }
-    SvgShape *sh = &p->shapes[p->shape_count++];
-    sh->seg_start = seg_start;
-    sh->seg_count = cnt;
-    sh->has_fill = (allow_fill && st->has_fill) ? 1 : 0;
-    sh->has_stroke = (st->has_stroke && st->stroke_w > 0.0f) ? 1 : 0;
-    f32 fa = f32_clamp(0.0f, st->opacity * st->fill_op, 1.0f);
-    f32 sa = f32_clamp(0.0f, st->opacity * st->stroke_op, 1.0f);
-    sh->fill = rgba(st->fill.r, st->fill.g, st->fill.b, (u8)((f32)st->fill.a * fa + VIS_ROUND_HALF));
-    sh->stroke = rgba(st->stroke.r, st->stroke.g, st->stroke.b, (u8)((f32)st->stroke.a * sa + VIS_ROUND_HALF));
-    sh->stroke_w = st->stroke_w * svg_mat_scale_est(st->mat);
+    g->stops[j].offset = off;
+    g->stops[j].col = col;
 }
 
-static inline void svg_pseg(SvgParser *p, SvgMat m, f32 x0, f32 y0, f32 x1, f32 y1, u8 kind) {
-    vis_push_seg(p->segs, &p->seg_count, SVG_MAX_PATH_SEGS, &p->was_capped, m, x0, y0, x1, y1, kind);
-}
-
-static void svg_emit_poly(SvgParser *p, const SvgStyle *st, Str pts, b32 closed) {
-    i32 s0 = p->seg_count;
-    isize pos = 0;
-    f32 fx = 0.0f, fy = 0.0f, px = 0.0f, py = 0.0f;
-    i32 cnt = 0;
-    while (pos < pts.len) {
-        f32 x = 0.0f, y = 0.0f;
-        if (!vis_parse_num_token(pts, &pos, &x) || !vis_parse_num_token(pts, &pos, &y)) break;
-        if (cnt == 0) {
-            fx = x;
-            fy = y;
-        } else {
-            svg_pseg(p, st->mat, px, py, x, y, SVG_SEG_NORMAL);
-        }
-        px = x;
-        py = y;
-        cnt++;
-    }
-    if (cnt >= SVG_HEX_SHORT_RGB) {
-        svg_pseg(p, st->mat, px, py, fx, fy, closed ? SVG_SEG_CLOSE_BOTH : SVG_SEG_CLOSE_FILL);
-    }
-    svg_finish_shape(p, st, s0, closed || st->has_fill);
-}
-
-static void svg_emit_bezier(SvgParser *p, SvgMat m, b32 is_cubic,
-                            f32 x0, f32 y0, f32 x1, f32 y1, f32 x2, f32 y2, f32 x3, f32 y3) {
-    f32 px = x0, py = y0;
-    for (i32 i = 1; i <= SVG_BEZIER_STEPS; ++i) {
-        f32 t = (f32)i / (f32)SVG_BEZIER_STEPS;
-        f32 u = 1.0f - t;
-        f32 nx = is_cubic
-                     ? (u * u * u * x0 + VIS_CUBIC_THREE * u * u * t * x1 + VIS_CUBIC_THREE * u * t * t * x2 + t * t * t * x3)
-                     : (u * u * x0 + VIS_TWO * u * t * x1 + t * t * x2);
-        f32 ny = is_cubic
-                     ? (u * u * u * y0 + VIS_CUBIC_THREE * u * u * t * y1 + VIS_CUBIC_THREE * u * t * t * y2 + t * t * t * y3)
-                     : (u * u * y0 + VIS_TWO * u * t * y1 + t * t * y2);
-        svg_pseg(p, m, px, py, nx, ny, SVG_SEG_NORMAL);
-        px = nx;
-        py = ny;
-    }
-}
-
-static b32 svg_read_nums(Str d, isize *pos, f32 *out, i32 count) {
-    for (i32 i = 0; i < count; ++i) {
-        if (!vis_parse_num_token(d, pos, &out[i])) return 0;
-    }
-    return 1;
-}
-
-static void svg_emit_path(SvgParser *p, const SvgStyle *st, Str d) {
-    i32 s0 = p->seg_count;
-    isize pos = 0;
-    u8 cmd = 0;
-    f32 cx = 0.0f, cy = 0.0f, sx = 0.0f, sy = 0.0f, ctrl_x = 0.0f, ctrl_y = 0.0f;
-    b32 has_sub = 0, prev_c = 0, prev_q = 0;
-
-    while (pos < d.len && p->seg_count < SVG_MAX_PATH_SEGS) {
-        while (pos < d.len && (ascii_is_space(d.data[pos]) || d.data[pos] == ',')) pos++;
-        if (pos >= d.len) break;
-        if (ascii_is_alpha(d.data[pos])) cmd = d.data[pos++];
-        else if (cmd == 0) break;
-
-        b32 rel = (cmd >= 'a' && cmd <= 'z');
-        u8 uc = ascii_upper(cmd);
-        if (uc == 'Z') {
-            if (has_sub && (f32_abs(cx - sx) > VIS_EPS || f32_abs(cy - sy) > VIS_EPS)) {
-                svg_pseg(p, st->mat, cx, cy, sx, sy, SVG_SEG_CLOSE_BOTH);
-            }
-            cx = sx;
-            cy = sy;
-            has_sub = prev_c = prev_q = 0;
-            cmd = 0;
-            continue;
-        }
-        f32 v[SVG_ARC_ARGS_N];
-        if (uc == 'M' || uc == 'L' || uc == 'T') {
-            if (!svg_read_nums(d, &pos, v, 2)) break;
-            if (rel) {
-                v[0] += cx;
-                v[1] += cy;
-            }
-            if (uc == 'M') {
-                if (has_sub && (f32_abs(cx - sx) > VIS_EPS || f32_abs(cy - sy) > VIS_EPS)) {
-                    svg_pseg(p, st->mat, cx, cy, sx, sy, SVG_SEG_CLOSE_FILL);
-                }
-                sx = v[0];
-                sy = v[1];
-                has_sub = 1;
-                cmd = rel ? (u8)'l' : (u8)'L';
-                prev_c = prev_q = 0;
-            } else if (uc == 'L') {
-                svg_pseg(p, st->mat, cx, cy, v[0], v[1], SVG_SEG_NORMAL);
-                prev_c = prev_q = 0;
-            } else {
-                f32 qx = prev_q ? (VIS_TWO * cx - ctrl_x) : cx;
-                f32 qy = prev_q ? (VIS_TWO * cy - ctrl_y) : cy;
-                svg_emit_bezier(p, st->mat, 0, cx, cy, qx, qy, v[0], v[1], 0.0f, 0.0f);
-                ctrl_x = qx;
-                ctrl_y = qy;
-                prev_q = 1;
-                prev_c = 0;
-            }
-            cx = v[0];
-            cy = v[1];
-        } else if (uc == 'H' || uc == 'V') {
-            if (!svg_read_nums(d, &pos, v, 1)) break;
-            f32 nx = (uc == 'H') ? (rel ? cx + v[0] : v[0]) : cx;
-            f32 ny = (uc == 'V') ? (rel ? cy + v[0] : v[0]) : cy;
-            svg_pseg(p, st->mat, cx, cy, nx, ny, SVG_SEG_NORMAL);
-            cx = nx;
-            cy = ny;
-            prev_c = prev_q = 0;
-        } else if (uc == 'C') {
-            if (!svg_read_nums(d, &pos, v, SVG_MAT_ARGS_MAX)) break;
-            if (rel) {
-                for (i32 i = 0; i < SVG_MAT_ARGS_MAX; i += 2) {
-                    v[i] += cx;
-                    v[i + 1] += cy;
-                }
-            }
-            svg_emit_bezier(p, st->mat, 1, cx, cy, v[0], v[1], v[2], v[SVG_HEX_SHORT_RGB],
-                            v[SVG_MAT_E_IDX], v[SVG_MAT_F_IDX]);
-            ctrl_x = v[2];
-            ctrl_y = v[SVG_HEX_SHORT_RGB];
-            cx = v[SVG_MAT_E_IDX];
-            cy = v[SVG_MAT_F_IDX];
-            prev_c = 1;
-            prev_q = 0;
-        } else if (uc == 'S' || uc == 'Q') {
-            if (!svg_read_nums(d, &pos, v, SVG_RGB_ARGS_MAX)) break;
-            if (rel) {
-                v[0] += cx;
-                v[1] += cy;
-                v[2] += cx;
-                v[SVG_HEX_SHORT_RGB] += cy;
-            }
-            if (uc == 'S') {
-                f32 c1x = prev_c ? (VIS_TWO * cx - ctrl_x) : cx;
-                f32 c1y = prev_c ? (VIS_TWO * cy - ctrl_y) : cy;
-                svg_emit_bezier(p, st->mat, 1, cx, cy, c1x, c1y, v[0], v[1], v[2], v[SVG_HEX_SHORT_RGB]);
-                prev_c = 1;
-                prev_q = 0;
-            } else {
-                svg_emit_bezier(p, st->mat, 0, cx, cy, v[0], v[1], v[2], v[SVG_HEX_SHORT_RGB], 0.0f, 0.0f);
-                prev_q = 1;
-                prev_c = 0;
-            }
-            ctrl_x = v[0];
-            ctrl_y = v[1];
-            cx = v[2];
-            cy = v[SVG_HEX_SHORT_RGB];
-        } else if (uc == 'A') {
-            if (!svg_read_nums(d, &pos, v, SVG_ARC_ARGS_N)) break;
-            f32 ex = rel ? (cx + v[SVG_MAT_F_IDX]) : v[SVG_MAT_F_IDX];
-            f32 ey = rel ? (cy + v[SVG_HEX_FULL_RGB]) : v[SVG_HEX_FULL_RGB];
-            svg_pseg(p, st->mat, cx, cy, ex, ey, SVG_SEG_NORMAL);
-            cx = ex;
-            cy = ey;
-            prev_c = prev_q = 0;
-        } else break;
-    }
-    if (has_sub && (f32_abs(cx - sx) > VIS_EPS || f32_abs(cy - sy) > VIS_EPS)) {
-        svg_pseg(p, st->mat, cx, cy, sx, sy, SVG_SEG_CLOSE_FILL);
-    }
-    svg_finish_shape(p, st, s0, 1);
-}
-
-/* ---- Streaming SVG Tag Dispatcher & Renderer ---- */
-
-static b32 svg_is_skip_tag(Str name) {
-    static const char *const kSkip[] = {
-        "defs", "style", "clipPath", "mask", "metadata", "title", "desc",
-        "filter", "linearGradient", "radialGradient",
-    };
-    for (isize i = 0; i < countof(kSkip); ++i) {
-        if (str_eq_nocase(name, str_from_cstr(kSkip[i]))) return 1;
-    }
-    return 0;
-}
-
-static void svg_parse_document(SvgParser *p, Str src) {
-    isize use_len = src.len;
-    if (use_len > SVG_MAX_INPUT) {
-        use_len = SVG_MAX_INPUT;
-        p->was_capped = 1;
-    }
-
-    SvgStyle root = { .mat = svg_mat_ident(), .fill = rgba(0, 0, 0, RGBA_MAX), .has_fill = 1,
-                      .stroke_w = 1.0f, .opacity = 1.0f, .fill_op = 1.0f, .stroke_op = 1.0f,
-                      .font_size = (f32)SVG_FONT_DEF_PX };
-    p->stack[0] = root;
-
+static void svg_parse_defs_pass(SvgParser *p, Str src) {
     XmlReader xr;
-    xml_reader_init(&xr, src.data, use_len);
+    xml_reader_init(&xr, src.data, src.len);
     XmlTok tok;
     b32 has_pending = 0;
+    i32 def_stack[SVG_DEF_STACK_CAP];
+    for (i32 i = 0; i < SVG_DEF_STACK_CAP; ++i) def_stack[i] = IDX_NONE;
+    i32 xml_depth = 0;
+    i32 in_style = 0;
+    i32 cur_grad = IDX_NONE;
 
     while (has_pending || xml_next(&xr, &tok)) {
         has_pending = 0;
         if (tok.kind == XML_EOF || tok.kind == XML_ERR) break;
         if (tok.kind == XML_CLOSE_TAG) {
-            if (p->skip_depth > 0) p->skip_depth--;
-            else {
-                if (str_eq_nocase(tok.name, STR("text"))) p->in_text = 0;
-                if (p->depth > 0) p->depth--;
+            if (str_eq_nocase(tok.name, STR("style")) && in_style > 0) in_style--;
+            if (str_eq_nocase(tok.name, STR("linearGradient")) ||
+                str_eq_nocase(tok.name, STR("radialGradient"))) {
+                cur_grad = IDX_NONE;
+            }
+            if (xml_depth > 0) {
+                xml_depth--;
+                if (xml_depth < SVG_DEF_STACK_CAP && def_stack[xml_depth] >= 0) {
+                    p->defs[def_stack[xml_depth]].end_off = xr.pos;
+                    def_stack[xml_depth] = IDX_NONE;
+                }
             }
             continue;
         }
         if (tok.kind == XML_TEXT || tok.kind == XML_CDATA) {
-            if (p->skip_depth == 0 && p->in_text && p->text_count < SVG_MAX_TEXTS) {
-                Str txt = str_trim(xml_unescape(p->arena, tok.value));
-                if (txt.len > 0) {
-                    SvgTextItem *ti = &p->texts[p->text_count++];
-                    svg_mat_pt(p->text_st.mat, p->text_x, p->text_y, &ti->x, &ti->y);
-                    ti->font_size = p->text_st.font_size * svg_mat_scale_est(p->text_st.mat);
-                    ti->anchor = p->text_st.text_anchor;
-                    f32 fa = f32_clamp(0.0f, p->text_st.opacity * p->text_st.fill_op, 1.0f);
-                    Color fc = p->text_st.has_fill ? p->text_st.fill : rgba(0, 0, 0, RGBA_MAX);
-                    ti->col = rgba(fc.r, fc.g, fc.b, (u8)((f32)fc.a * fa + VIS_ROUND_HALF));
-                    ti->text = txt;
-                }
-            }
+            if (in_style > 0) svg_parse_css_rules(p, tok.value);
             continue;
         }
         if (tok.kind != XML_OPEN_TAG && tok.kind != XML_SELF_CLOSE_TAG) continue;
 
         b32 is_open = (tok.kind == XML_OPEN_TAG);
         Str tag = tok.name;
-        if (p->skip_depth > 0 || svg_is_skip_tag(tag)) {
-            if (is_open) p->skip_depth++;
-            while (xml_next(&xr, &tok)) {
-                if (tok.kind != XML_ATTR) {
-                    has_pending = 1;
-                    break;
-                }
-            }
-            continue;
-        }
+        isize tag_start = (tok.ns.len > 0) ? (isize)(tok.ns.data - xr.src - 1) : (isize)(tok.name.data - xr.src - 1);
+        b32 is_svg = str_eq_nocase(tag, STR("svg"));
+        b32 is_lg = str_eq_nocase(tag, STR("linearGradient"));
+        b32 is_rg = str_eq_nocase(tag, STR("radialGradient"));
+        b32 is_stop = str_eq_nocase(tag, STR("stop"));
+        b32 is_style = str_eq_nocase(tag, STR("style"));
 
-        SvgStyle cur = p->stack[p->depth];
-        f32 ax = 0.0f, ay = 0.0f, aw = 0.0f, ah = 0.0f, arx = 0.0f, ary = 0.0f;
-        f32 acx = 0.0f, acy = 0.0f, ar = 0.0f, ax1 = 0.0f, ay1 = 0.0f, ax2 = 0.0f, ay2 = 0.0f;
-        Str attr_d = STR_EMPTY, attr_pts = STR_EMPTY;
+        Str attr_id = STR_EMPTY;
+        Str attr_href = STR_EMPTY;
+        Str attr_style = STR_EMPTY;
+        Str g_x1 = STR_EMPTY;
+        Str g_y1 = STR_EMPTY;
+        Str g_x2 = STR_EMPTY;
+        Str g_y2 = STR_EMPTY;
+        Str g_cx = STR_EMPTY;
+        Str g_cy = STR_EMPTY;
+        Str g_r = STR_EMPTY;
+        u8 g_units = SVG_GRAD_OBJ_BBOX;
+        f32 s_off = 0.0f;
+        f32 s_op = 1.0f;
+        Color s_col = rgba(0, 0, 0, RGBA_MAX);
 
         while (xml_next(&xr, &tok)) {
             if (tok.kind != XML_ATTR) {
                 has_pending = 1;
                 break;
             }
-            svg_apply_attr(&cur, tok.name, tok.value, 1);
-            if (str_eq_nocase(tag, STR("svg"))) {
-                p->has_svg = 1;
+            if (str_eq_nocase(tok.name, STR("id"))) attr_id = str_trim(tok.value);
+            else if (str_eq_nocase(tok.name, STR("href"))) attr_href = str_trim(tok.value);
+            else if (str_eq_nocase(tok.name, STR("style"))) attr_style = tok.value;
+            else if (is_svg) {
                 if (str_eq_nocase(tok.name, STR("viewBox"))) {
                     f32 vb[SVG_RGB_ARGS_MAX];
                     isize vp = 0;
@@ -827,51 +134,307 @@ static void svg_parse_document(SvgParser *p, Str src) {
                         p->vb_w = vb[2];
                         p->vb_h = vb[SVG_HEX_SHORT_RGB];
                     }
-                } else if (str_eq_nocase(tok.name, STR("width")) && svg_parse_len(tok.value, 0.0f) > 0.0f) {
-                    p->doc_w = svg_parse_len(tok.value, 0.0f);
-                    p->has_doc_w = 1;
-                } else if (str_eq_nocase(tok.name, STR("height")) && svg_parse_len(tok.value, 0.0f) > 0.0f) {
-                    p->doc_h = svg_parse_len(tok.value, 0.0f);
-                    p->has_doc_h = 1;
+                } else if (str_eq_nocase(tok.name, STR("width"))) {
+                    b32 pct = 0;
+                    f32 w = svg_parse_len_ex(tok.value, 0.0f, 0.0f, &pct);
+                    if (!pct && w > 0.0f) {
+                        p->doc_w = w;
+                        p->has_doc_w = 1;
+                    }
+                } else if (str_eq_nocase(tok.name, STR("height"))) {
+                    b32 pct = 0;
+                    f32 h = svg_parse_len_ex(tok.value, 0.0f, 0.0f, &pct);
+                    if (!pct && h > 0.0f) {
+                        p->doc_h = h;
+                        p->has_doc_h = 1;
+                    }
                 }
-            } else if (str_eq_nocase(tok.name, STR("x"))) ax = svg_parse_len(tok.value, 0.0f);
-            else if (str_eq_nocase(tok.name, STR("y"))) ay = svg_parse_len(tok.value, 0.0f);
-            else if (str_eq_nocase(tok.name, STR("width"))) aw = svg_parse_len(tok.value, 0.0f);
-            else if (str_eq_nocase(tok.name, STR("height"))) ah = svg_parse_len(tok.value, 0.0f);
-            else if (str_eq_nocase(tok.name, STR("rx"))) arx = svg_parse_len(tok.value, 0.0f);
-            else if (str_eq_nocase(tok.name, STR("ry"))) ary = svg_parse_len(tok.value, 0.0f);
-            else if (str_eq_nocase(tok.name, STR("cx"))) acx = svg_parse_len(tok.value, 0.0f);
-            else if (str_eq_nocase(tok.name, STR("cy"))) acy = svg_parse_len(tok.value, 0.0f);
-            else if (str_eq_nocase(tok.name, STR("r"))) ar = svg_parse_len(tok.value, 0.0f);
-            else if (str_eq_nocase(tok.name, STR("x1"))) ax1 = svg_parse_len(tok.value, 0.0f);
-            else if (str_eq_nocase(tok.name, STR("y1"))) ay1 = svg_parse_len(tok.value, 0.0f);
-            else if (str_eq_nocase(tok.name, STR("x2"))) ax2 = svg_parse_len(tok.value, 0.0f);
-            else if (str_eq_nocase(tok.name, STR("y2"))) ay2 = svg_parse_len(tok.value, 0.0f);
+            } else if (is_lg || is_rg) {
+                if (str_eq_nocase(tok.name, STR("gradientUnits")) &&
+                    str_eq_nocase(str_trim(tok.value), STR("userSpaceOnUse"))) {
+                    g_units = SVG_GRAD_USER_SPACE;
+                } else if (str_eq_nocase(tok.name, STR("x1"))) g_x1 = tok.value;
+                else if (str_eq_nocase(tok.name, STR("y1"))) g_y1 = tok.value;
+                else if (str_eq_nocase(tok.name, STR("x2"))) g_x2 = tok.value;
+                else if (str_eq_nocase(tok.name, STR("y2"))) g_y2 = tok.value;
+                else if (str_eq_nocase(tok.name, STR("cx"))) g_cx = tok.value;
+                else if (str_eq_nocase(tok.name, STR("cy"))) g_cy = tok.value;
+                else if (str_eq_nocase(tok.name, STR("r"))) g_r = tok.value;
+            } else if (is_stop && cur_grad >= 0) {
+                svg_apply_stop_attr(tok.name, tok.value, &s_off, &s_col, &s_op);
+            }
+        }
+
+        if (is_style && is_open) in_style++;
+        if ((is_lg || is_rg) && p->grad_count < SVG_MAX_GRADS && attr_id.len > 0) {
+            i32 gi = p->grad_count++;
+            SvgGradient *g = &p->grads[gi];
+            mem_zero(g, sizeof(*g));
+            cstr_copy(g->id, SVG_ID_CAP, attr_id);
+            g->kind = is_rg ? SVG_GRAD_RADIAL : SVG_GRAD_LINEAR;
+            g->units = g_units;
+            f32 rw = (g_units == SVG_GRAD_USER_SPACE)
+                         ? (p->has_viewbox ? p->vb_w : (p->has_doc_w ? p->doc_w : (f32)SVG_DEF_W)) : 0.0f;
+            f32 rh = (g_units == SVG_GRAD_USER_SPACE)
+                         ? (p->has_viewbox ? p->vb_h : (p->has_doc_h ? p->doc_h : (f32)SVG_DEF_H)) : 0.0f;
+            f32 rr = (g_units == SVG_GRAD_USER_SPACE) ? (f32_min(rw, rh) * VIS_ROUND_HALF) : VIS_ROUND_HALF;
+            g->x1 = g_x1.len > 0 ? svg_parse_len_ex(g_x1, 0.0f, rw, 0) : 0.0f;
+            g->y1 = g_y1.len > 0 ? svg_parse_len_ex(g_y1, 0.0f, rh, 0) : 0.0f;
+            g->x2 = g_x2.len > 0 ? svg_parse_len_ex(g_x2, 1.0f, rw, 0)
+                                 : ((g_units == SVG_GRAD_USER_SPACE) ? rw : 1.0f);
+            g->y2 = g_y2.len > 0 ? svg_parse_len_ex(g_y2, 0.0f, rh, 0) : 0.0f;
+            g->cx = g_cx.len > 0 ? svg_parse_len_ex(g_cx, VIS_ROUND_HALF, rw, 0)
+                                 : ((g_units == SVG_GRAD_USER_SPACE) ? (rw * VIS_ROUND_HALF) : VIS_ROUND_HALF);
+            g->cy = g_cy.len > 0 ? svg_parse_len_ex(g_cy, VIS_ROUND_HALF, rh, 0)
+                                 : ((g_units == SVG_GRAD_USER_SPACE) ? (rh * VIS_ROUND_HALF) : VIS_ROUND_HALF);
+            g->r = g_r.len > 0 ? svg_parse_len_ex(g_r, VIS_ROUND_HALF, f32_min(rw, rh), 0) : rr;
+            if (attr_href.len > 1 && attr_href.data[0] == '#') {
+                i32 bi = svg_find_grad(p, str_slice(attr_href, 1, attr_href.len));
+                if (bi >= 0 && p->grads[bi].stop_count > 0) {
+                    g->stop_count = p->grads[bi].stop_count;
+                    mem_copy(g->stops, p->grads[bi].stops, (usize)g->stop_count * sizeof(SvgGradStop));
+                }
+            }
+            if (is_open) cur_grad = gi;
+        } else if (is_stop && cur_grad >= 0) {
+            if (attr_style.len > 0) {
+                isize sp = 0;
+                for (i32 n = 0; sp < attr_style.len && n < SVG_MAX_STYLE_PROPS; ++n) {
+                    sp = svg_skip_css_ws(attr_style, sp);
+                    isize ds = sp;
+                    while (sp < attr_style.len && attr_style.data[sp] != ';') sp++;
+                    Cut kv = str_cut(str_trim(str_slice(attr_style, ds, sp)), ':');
+                    if (sp < attr_style.len && attr_style.data[sp] == ';') sp++;
+                    if (kv.ok) svg_apply_stop_attr(str_trim(kv.head), str_trim(kv.tail), &s_off, &s_col, &s_op);
+                }
+            }
+            svg_add_grad_stop(&p->grads[cur_grad], s_off, s_col, s_op);
+        }
+
+        i32 rec_def = IDX_NONE;
+        if (attr_id.len > 0 && !is_svg && !is_lg && !is_rg && !is_stop && !is_style &&
+            !str_eq_nocase(tag, STR("defs")) && !str_eq_nocase(tag, STR("clipPath")) &&
+            !str_eq_nocase(tag, STR("mask")) && !str_eq_nocase(tag, STR("filter")) &&
+            p->def_count < SVG_MAX_DEFS) {
+            rec_def = p->def_count++;
+            SvgDefSlice *df = &p->defs[rec_def];
+            cstr_copy(df->id, SVG_ID_CAP, attr_id);
+            df->start_off = tag_start;
+            df->end_off = is_open ? 0 : svg_find_tag_gt(xr.src, xr.len, tag_start + 1);
+        }
+        if (is_open) {
+            if (xml_depth < SVG_DEF_STACK_CAP) def_stack[xml_depth] = rec_def;
+            xml_depth++;
+        }
+    }
+}
+
+/* ---- Pass 2: Streaming Tag Dispatcher & <use> Replay ---- */
+
+static b32 svg_is_skip_tag(Str name, i32 use_depth) {
+    static const char *const kSkip[] = {
+        "defs", "style", "clipPath", "mask", "metadata", "title", "desc",
+        "filter", "linearGradient", "radialGradient",
+    };
+    for (isize i = 0; i < countof(kSkip); ++i) {
+        if (str_eq_nocase(name, str_from_cstr(kSkip[i]))) return 1;
+    }
+    if (use_depth == 0 && str_eq_nocase(name, STR("symbol"))) return 1;
+    return 0;
+}
+
+static const SvgDefSlice *svg_find_def(const SvgParser *p, Str id) {
+    if (!p || id.len <= 0) return 0;
+    for (i32 i = 0; i < p->def_count; ++i) {
+        if (str_eq(id, str_from_cstr(p->defs[i].id))) return &p->defs[i];
+    }
+    return 0;
+}
+
+static void svg_parse_walk(SvgParser *p, Str src, SvgStyle init_st, i32 use_depth, f32 use_w, f32 use_h) {
+    if (src.len <= 0 || use_depth > SVG_MAX_USE_DEPTH) return;
+    i32 saved_depth = p->depth;
+    i32 saved_skip = p->skip_depth;
+    b32 saved_in_text = p->in_text;
+    i32 base_depth = (use_depth == 0) ? 0 : (saved_depth + 1);
+    if (base_depth >= SVG_MAX_DEPTH) {
+        p->was_capped = 1;
+        return;
+    }
+    p->depth = base_depth;
+    p->skip_depth = 0;
+    p->in_text = 0;
+    p->stack[base_depth] = init_st;
+
+    XmlReader xr;
+    xml_reader_init(&xr, src.data, src.len);
+    XmlTok tok;
+    b32 has_pending = 0;
+
+    while (has_pending || xml_next(&xr, &tok)) {
+        has_pending = 0;
+        if (tok.kind == XML_EOF || tok.kind == XML_ERR) break;
+        if (tok.kind == XML_CLOSE_TAG) {
+            if (p->skip_depth > 0) p->skip_depth--;
+            else {
+                if (str_eq_nocase(tok.name, STR("text"))) p->in_text = 0;
+                if (p->depth > base_depth) p->depth--;
+            }
+            continue;
+        }
+        if (tok.kind == XML_TEXT || tok.kind == XML_CDATA) {
+            if (p->skip_depth == 0 && p->in_text && !p->text_st.hidden && p->text_count < SVG_MAX_TEXTS) {
+                Str txt = str_trim(xml_unescape(p->arena, tok.value));
+                if (txt.len > 0) {
+                    SvgTextItem *ti = &p->texts[p->text_count++];
+                    svg_mat_pt(p->text_st.mat, p->text_x, p->text_y, &ti->x, &ti->y);
+                    ti->font_size = p->text_st.font_size * svg_mat_scale_est(p->text_st.mat);
+                    ti->anchor = p->text_st.text_anchor;
+                    f32 fa = f32_clamp(0.0f, p->text_st.opacity * p->text_st.fill_op, 1.0f);
+                    Color fc = p->text_st.fill_cur_col ? p->text_st.color
+                             : (p->text_st.has_fill ? p->text_st.fill : rgba(0, 0, 0, RGBA_MAX));
+                    ti->col = rgba(fc.r, fc.g, fc.b, (u8)((f32)fc.a * fa + VIS_ROUND_HALF));
+                    ti->text = txt;
+                }
+            }
+            continue;
+        }
+        if (tok.kind != XML_OPEN_TAG && tok.kind != XML_SELF_CLOSE_TAG) continue;
+
+        b32 is_open = (tok.kind == XML_OPEN_TAG);
+        Str tag = tok.name;
+        if (p->skip_depth > 0 || svg_is_skip_tag(tag, use_depth)) {
+            if (is_open) p->skip_depth++;
+            while (xml_next(&xr, &tok)) {
+                if (tok.kind != XML_ATTR) {
+                    has_pending = 1;
+                    break;
+                }
+            }
+            continue;
+        }
+
+        SvgStyle cur = p->stack[p->depth];
+        b32 is_svg = str_eq_nocase(tag, STR("svg"));
+        b32 is_sym = (use_depth > 0 && str_eq_nocase(tag, STR("symbol")));
+        b32 disp_none = 0;
+        f32 ref_w = p->has_viewbox ? p->vb_w : (p->has_doc_w ? p->doc_w : (f32)SVG_DEF_W);
+        f32 ref_h = p->has_viewbox ? p->vb_h : (p->has_doc_h ? p->doc_h : (f32)SVG_DEF_H);
+        f32 ax = 0.0f;
+        f32 ay = 0.0f;
+        f32 aw = 0.0f;
+        f32 ah = 0.0f;
+        f32 arx = 0.0f;
+        f32 ary = 0.0f;
+        f32 acx = 0.0f;
+        f32 acy = 0.0f;
+        f32 ar = 0.0f;
+        f32 ax1 = 0.0f;
+        f32 ay1 = 0.0f;
+        f32 ax2 = 0.0f;
+        f32 ay2 = 0.0f;
+        Str attr_d = STR_EMPTY;
+        Str attr_pts = STR_EMPTY;
+        Str attr_cls = STR_EMPTY;
+        Str attr_id = STR_EMPTY;
+        Str attr_style = STR_EMPTY;
+        Str attr_href = STR_EMPTY;
+        f32 sym_vb[SVG_RGB_ARGS_MAX] = { 0 };
+        b32 has_sym_vb = 0;
+
+        while (xml_next(&xr, &tok)) {
+            if (tok.kind != XML_ATTR) {
+                has_pending = 1;
+                break;
+            }
+            if (str_eq_nocase(tok.name, STR("class"))) {
+                attr_cls = tok.value;
+            } else if (str_eq_nocase(tok.name, STR("id"))) {
+                attr_id = str_trim(tok.value);
+            } else if (str_eq_nocase(tok.name, STR("style"))) {
+                attr_style = tok.value;
+            } else if (str_eq_nocase(tok.name, STR("href"))) {
+                attr_href = str_trim(tok.value);
+            } else {
+                svg_apply_attr(p, &cur, tok.name, tok.value, 0, is_svg, &disp_none);
+            }
+            if (is_svg) {
+                p->has_svg = 1;
+            } else if (is_sym && str_eq_nocase(tok.name, STR("viewBox"))) {
+                isize vp = 0;
+                if (svg_read_nums(tok.value, &vp, sym_vb, SVG_RGB_ARGS_MAX) &&
+                    sym_vb[2] > 0.0f && sym_vb[SVG_HEX_SHORT_RGB] > 0.0f) {
+                    has_sym_vb = 1;
+                }
+            } else if (str_eq_nocase(tok.name, STR("x"))) ax = svg_parse_len_ex(tok.value, 0.0f, ref_w, 0);
+            else if (str_eq_nocase(tok.name, STR("y"))) ay = svg_parse_len_ex(tok.value, 0.0f, ref_h, 0);
+            else if (str_eq_nocase(tok.name, STR("width"))) aw = svg_parse_len_ex(tok.value, 0.0f, ref_w, 0);
+            else if (str_eq_nocase(tok.name, STR("height"))) ah = svg_parse_len_ex(tok.value, 0.0f, ref_h, 0);
+            else if (str_eq_nocase(tok.name, STR("rx"))) arx = svg_parse_len_ex(tok.value, 0.0f, ref_w, 0);
+            else if (str_eq_nocase(tok.name, STR("ry"))) ary = svg_parse_len_ex(tok.value, 0.0f, ref_h, 0);
+            else if (str_eq_nocase(tok.name, STR("cx"))) acx = svg_parse_len_ex(tok.value, 0.0f, ref_w, 0);
+            else if (str_eq_nocase(tok.name, STR("cy"))) acy = svg_parse_len_ex(tok.value, 0.0f, ref_h, 0);
+            else if (str_eq_nocase(tok.name, STR("r"))) ar = svg_parse_len_ex(tok.value, 0.0f, f32_min(ref_w, ref_h), 0);
+            else if (str_eq_nocase(tok.name, STR("x1"))) ax1 = svg_parse_len_ex(tok.value, 0.0f, ref_w, 0);
+            else if (str_eq_nocase(tok.name, STR("y1"))) ay1 = svg_parse_len_ex(tok.value, 0.0f, ref_h, 0);
+            else if (str_eq_nocase(tok.name, STR("x2"))) ax2 = svg_parse_len_ex(tok.value, 0.0f, ref_w, 0);
+            else if (str_eq_nocase(tok.name, STR("y2"))) ay2 = svg_parse_len_ex(tok.value, 0.0f, ref_h, 0);
             else if (str_eq_nocase(tok.name, STR("d"))) attr_d = tok.value;
             else if (str_eq_nocase(tok.name, STR("points"))) attr_pts = tok.value;
         }
 
-        if (str_eq_nocase(tag, STR("svg"))) p->has_svg = 1;
-        else if (str_eq_nocase(tag, STR("rect")) && aw > 0.0f && ah > 0.0f) {
+        svg_apply_css_rules(p, &cur, tag, attr_cls, attr_id, is_svg, &disp_none);
+        if (attr_style.len > 0) svg_apply_decls(p, &cur, attr_style, is_svg, &disp_none);
+
+        if (is_svg) p->has_svg = 1;
+        if (disp_none) {
+            if (is_open) p->skip_depth++;
+            continue;
+        }
+
+        if (is_sym && has_sym_vb && use_w > 0.0f && use_h > 0.0f) {
+            f32 sc = f32_min(use_w / sym_vb[2], use_h / sym_vb[SVG_HEX_SHORT_RGB]);
+            SvgMat sm = { sc, 0.0f, 0.0f, sc, -sym_vb[0] * sc, -sym_vb[1] * sc };
+            cur.mat = svg_mat_mul(cur.mat, sm);
+        }
+
+        if (str_eq_nocase(tag, STR("use"))) {
+            if (attr_href.len > 1 && attr_href.data[0] == '#' && use_depth < SVG_MAX_USE_DEPTH) {
+                const SvgDefSlice *df = svg_find_def(p, str_slice(attr_href, 1, attr_href.len));
+                if (df && df->end_off > df->start_off) {
+                    SvgStyle ust = cur;
+                    if (ax != 0.0f || ay != 0.0f) {
+                        SvgMat tm = { 1.0f, 0.0f, 0.0f, 1.0f, ax, ay };
+                        ust.mat = svg_mat_mul(ust.mat, tm);
+                    }
+                    svg_parse_walk(p, str_slice(p->root_src, df->start_off, df->end_off),
+                                   ust, use_depth + 1, aw, ah);
+                }
+            }
+        } else if (str_eq_nocase(tag, STR("rect")) && aw > 0.0f && ah > 0.0f) {
             i32 s0 = p->seg_count;
             vis_emit_rrect_segs(p->segs, &p->seg_count, SVG_MAX_PATH_SEGS, &p->was_capped,
                                 cur.mat, ax, ay, aw, ah, arx, ary, SVG_ROUND_CORNER_N);
-            svg_finish_shape(p, &cur, s0, 1);
+            b32 root_rect = (use_depth == 0 && p->depth <= 1) ? 1 : 0;
+            svg_finish_shape(p, &cur, s0, 1, root_rect);
         } else if ((str_eq_nocase(tag, STR("circle")) && ar > 0.0f) ||
                    (str_eq_nocase(tag, STR("ellipse")) && arx > 0.0f && ary > 0.0f)) {
             i32 s0 = p->seg_count;
             b32 is_c = str_eq_nocase(tag, STR("circle"));
             vis_emit_ellipse_segs(p->segs, &p->seg_count, SVG_MAX_PATH_SEGS, &p->was_capped,
                                   cur.mat, acx, acy, is_c ? ar : arx, is_c ? ar : ary, SVG_CIRCLE_SEGS);
-            svg_finish_shape(p, &cur, s0, 1);
+            svg_finish_shape(p, &cur, s0, 1, 0);
         } else if (str_eq_nocase(tag, STR("line"))) {
             i32 s0 = p->seg_count;
             svg_pseg(p, cur.mat, ax1, ay1, ax2, ay2, SVG_SEG_NORMAL);
-            svg_finish_shape(p, &cur, s0, 0);
-        } else if (str_eq_nocase(tag, STR("polyline"))) svg_emit_poly(p, &cur, attr_pts, 0);
-        else if (str_eq_nocase(tag, STR("polygon"))) svg_emit_poly(p, &cur, attr_pts, 1);
-        else if (str_eq_nocase(tag, STR("path"))) svg_emit_path(p, &cur, attr_d);
-        else if (str_eq_nocase(tag, STR("text")) && is_open) {
+            svg_finish_shape(p, &cur, s0, 0, 0);
+        } else if (str_eq_nocase(tag, STR("polyline"))) {
+            svg_emit_poly(p, &cur, attr_pts, 0);
+        } else if (str_eq_nocase(tag, STR("polygon"))) {
+            svg_emit_poly(p, &cur, attr_pts, 1);
+        } else if (str_eq_nocase(tag, STR("path"))) {
+            svg_emit_path(p, &cur, attr_d);
+        } else if (str_eq_nocase(tag, STR("text")) && is_open) {
             p->in_text = 1;
             p->text_x = ax;
             p->text_y = ay;
@@ -879,34 +442,63 @@ static void svg_parse_document(SvgParser *p, Str src) {
         }
 
         if (is_open) {
-            if (p->depth + 1 < SVG_MAX_DEPTH) p->stack[++p->depth] = cur;
-            else {
+            if (p->depth + 1 < SVG_MAX_DEPTH) {
+                p->stack[++p->depth] = cur;
+            } else {
                 p->was_capped = 1;
                 p->skip_depth++;
             }
         }
     }
+    p->depth = saved_depth;
+    p->skip_depth = saved_skip;
+    p->in_text = saved_in_text;
 }
 
-static void note_svg_render(Str src, SwCanvas *dst, b32 dark_theme, NoteSvgStats *out_stats) {
-    if (out_stats) mem_zero(out_stats, sizeof(*out_stats));
-    if (!dst || !dst->pixels || dst->w <= 0 || dst->h <= 0) return;
+/* ---- Cached Document Parse / Free / Render API ---- */
 
-    u8 ca = (u8)(dark_theme ? SVG_CHECK_DARK_A : SVG_CHECK_LIGHT_A);
-    u8 cb = (u8)(dark_theme ? SVG_CHECK_DARK_B : SVG_CHECK_LIGHT_B);
-    vis_draw_checkerboard(dst, rect_make(0, 0, dst->w, dst->h), SVG_CHECK_CELL,
-                          rgba(ca, ca, (u8)(ca + SVG_HEX_SHORT_RGBA), RGBA_MAX),
-                          rgba(cb, cb, (u8)(cb + SVG_HEX_SHORT_RGBA), RGBA_MAX));
+static NoteSvgDoc *note_svg_doc_parse(Str src) {
+    NoteSvgDoc *doc = (NoteSvgDoc *)os_mem_calloc(1, sizeof(NoteSvgDoc));
+    if (!doc) return 0;
+    doc->arena = arena_create(KB(SVG_DOC_ARENA_KB));
+    doc->vb_w = (f32)SVG_DEF_W;
+    doc->vb_h = (f32)SVG_DEF_H;
+
+    isize use_len = src.len;
+    b32 input_capped = 0;
+    if (use_len > SVG_MAX_INPUT) {
+        use_len = SVG_MAX_INPUT;
+        input_capped = 1;
+    }
+    Str bounded = (src.data && use_len > 0) ? str_make(src.data, use_len) : STR_EMPTY;
 
     ArenaTemp scratch = scratch_begin(0, 0);
     SvgParser *p = arena_new(scratch.arena, SvgParser);
     p->arena = scratch.arena;
+    p->root_src = bounded;
+    p->was_capped = input_capped;
     p->shapes = arena_push_raw(scratch.arena, SvgShape, SVG_MAX_SHAPES);
     p->segs = arena_push_raw(scratch.arena, SvgSeg, SVG_MAX_PATH_SEGS);
     p->texts = arena_push_raw(scratch.arena, SvgTextItem, SVG_MAX_TEXTS);
-    svg_parse_document(p, src);
+    p->grads = arena_push_raw(scratch.arena, SvgGradient, SVG_MAX_GRADS);
+    p->rules = arena_push_raw(scratch.arena, SvgCssRule, SVG_MAX_CSS_RULES);
+    p->defs = arena_push_raw(scratch.arena, SvgDefSlice, SVG_MAX_DEFS);
 
-    f32 vb_x = 0.0f, vb_y = 0.0f, vb_w = (f32)SVG_DEF_W, vb_h = (f32)SVG_DEF_H;
+    if (bounded.len > 0) {
+        svg_parse_defs_pass(p, bounded);
+        SvgStyle root = {
+            .mat = svg_mat_ident(), .fill = rgba(0, 0, 0, RGBA_MAX), .color = rgba(0, 0, 0, RGBA_MAX),
+            .has_fill = 1, .fill_rule = SVG_FILL_NONZERO, .fill_grad = IDX_NONE, .stroke_grad = IDX_NONE,
+            .stroke_w = 1.0f, .opacity = 1.0f, .fill_op = 1.0f, .stroke_op = 1.0f,
+            .font_size = (f32)SVG_FONT_DEF_PX,
+        };
+        svg_parse_walk(p, bounded, root, 0, 0.0f, 0.0f);
+    }
+
+    f32 vb_x = 0.0f;
+    f32 vb_y = 0.0f;
+    f32 vb_w = (f32)SVG_DEF_W;
+    f32 vb_h = (f32)SVG_DEF_H;
     if (p->has_viewbox) {
         vb_x = p->vb_x;
         vb_y = p->vb_y;
@@ -916,7 +508,10 @@ static void note_svg_render(Str src, SwCanvas *dst, b32 dark_theme, NoteSvgStats
         vb_w = p->doc_w;
         vb_h = p->doc_h;
     } else if (p->seg_count > 0) {
-        f32 min_x = p->segs[0].x0, max_x = p->segs[0].x0, min_y = p->segs[0].y0, max_y = p->segs[0].y0;
+        f32 min_x = p->segs[0].x0;
+        f32 max_x = min_x;
+        f32 min_y = p->segs[0].y0;
+        f32 max_y = min_y;
         for (i32 i = 0; i < p->seg_count; ++i) {
             min_x = f32_min(min_x, f32_min(p->segs[i].x0, p->segs[i].x1));
             max_x = f32_max(max_x, f32_max(p->segs[i].x0, p->segs[i].x1));
@@ -928,24 +523,262 @@ static void note_svg_render(Str src, SwCanvas *dst, b32 dark_theme, NoteSvgStats
         vb_w = f32_max(1.0f, max_x - min_x);
         vb_h = f32_max(1.0f, max_y - min_y);
     }
-    f32 scale = f32_min((f32)i32_max(1, dst->w - SVG_FIT_PAD_PX * 2) / f32_max(VIS_EPS, vb_w),
-                        (f32)i32_max(1, dst->h - SVG_FIT_PAD_PX * 2) / f32_max(VIS_EPS, vb_h));
-    f32 off_x = ((f32)dst->w - vb_w * scale) * VIS_ROUND_HALF - vb_x * scale;
-    f32 off_y = ((f32)dst->h - vb_h * scale) * VIS_ROUND_HALF - vb_y * scale;
-    if (!(scale == scale && scale > 0.0f && off_x == off_x && off_y == off_y)) {
-        scale = 1.0f;
-        off_x = off_y = 0.0f;
+
+    if (!p->has_doc_bg && p->first_is_root_rect && p->shape_count > 0) {
+        const SvgShape *r0 = &p->shapes[0];
+        f32 tol = f32_max(vb_w, vb_h) * SVG_BG_RECT_TOL + 1.0f;
+        if (r0->has_fill && r0->fill_grad == IDX_NONE && r0->fill.a >= SVG_OPAQUE_BG_MIN &&
+            r0->bx0 <= vb_x + tol && r0->by0 <= vb_y + tol &&
+            r0->bx1 >= vb_x + vb_w - tol && r0->by1 >= vb_y + vb_h - tol) {
+            p->has_doc_bg = 1;
+            p->doc_bg_rgb = ((u32)r0->fill.r << SVG_RGB_SHIFT_R) |
+                            ((u32)r0->fill.g << SVG_RGB_SHIFT_G) | (u32)r0->fill.b;
+        }
     }
 
+    doc->vb_x = vb_x;
+    doc->vb_y = vb_y;
+    doc->vb_w = vb_w;
+    doc->vb_h = vb_h;
+    doc->has_svg = p->has_svg;
+    doc->was_capped = p->was_capped;
+    doc->has_doc_bg = p->has_doc_bg;
+    doc->doc_bg_rgb = p->doc_bg_rgb;
+    doc->shape_count = p->shape_count;
+    doc->seg_count = p->seg_count;
+    doc->text_count = p->text_count;
+    doc->grad_count = p->grad_count;
+
+    if (doc->shape_count > 0) {
+        doc->shapes = arena_push_raw(&doc->arena, SvgShape, doc->shape_count);
+        mem_copy(doc->shapes, p->shapes, (usize)doc->shape_count * sizeof(SvgShape));
+    }
+    if (doc->seg_count > 0) {
+        doc->segs = arena_push_raw(&doc->arena, SvgSeg, doc->seg_count);
+        mem_copy(doc->segs, p->segs, (usize)doc->seg_count * sizeof(SvgSeg));
+    }
+    if (doc->grad_count > 0) {
+        doc->grads = arena_push_raw(&doc->arena, SvgGradient, doc->grad_count);
+        mem_copy(doc->grads, p->grads, (usize)doc->grad_count * sizeof(SvgGradient));
+    }
+    if (doc->text_count > 0) {
+        doc->texts = arena_push_raw(&doc->arena, SvgTextItem, doc->text_count);
+        for (i32 i = 0; i < doc->text_count; ++i) {
+            doc->texts[i] = p->texts[i];
+            doc->texts[i].text = str_clone(&doc->arena, p->texts[i].text);
+        }
+    }
+
+    scratch_end(scratch);
+    return doc;
+}
+
+static void note_svg_doc_free(NoteSvgDoc *doc) {
+    if (!doc) return;
+    arena_destroy(&doc->arena);
+    os_mem_free(doc);
+}
+
+static inline Color svg_eval_grad_px(const SvgGradient *g, const SvgShape *sh, f32 ux, f32 uy) {
+    f32 px = ux;
+    f32 py = uy;
+    if (g->units == SVG_GRAD_OBJ_BBOX) {
+        px = (ux - sh->bx0) / f32_max(VIS_EPS, sh->bx1 - sh->bx0);
+        py = (uy - sh->by0) / f32_max(VIS_EPS, sh->by1 - sh->by0);
+    }
+    f32 t = 0.0f;
+    if (g->kind == SVG_GRAD_RADIAL) {
+        f32 dx = px - g->cx;
+        f32 dy = py - g->cy;
+        t = (g->r > VIS_EPS) ? (draw_f32_sqrt(dx * dx + dy * dy) / g->r) : 1.0f;
+    } else {
+        f32 dx = g->x2 - g->x1;
+        f32 dy = g->y2 - g->y1;
+        f32 len2 = dx * dx + dy * dy;
+        t = (len2 > VIS_EPS) ? (((px - g->x1) * dx + (py - g->y1) * dy) / len2) : 0.0f;
+    }
+    Color gc = svg_eval_grad_t(g, f32_clamp(0.0f, t, 1.0f));
+    u32 a = (((u32)gc.a * (u32)sh->fill.a + SWAR_ROUND) * DRAW_DIV255_MUL) >> DRAW_SHIFT_R;
+    gc.a = (u8)u32_min(a, (u32)RGBA_MAX);
+    return gc;
+}
+
+static inline void svg_cov_accum_span(u16 *cov_row, i32 cx0, i32 cx1, f32 x_l, f32 x_r,
+                                      i32 *io_min_x, i32 *io_max_x) {
+    f32 xl = f32_max((f32)cx0, x_l);
+    f32 xr = f32_min((f32)cx1, x_r);
+    if (xr <= xl) return;
+    i32 ix0 = i32_max(cx0, (i32)f32_floor(xl));
+    i32 ix1 = i32_min(cx1 - 1, (i32)f32_ceil(xr) - 1);
+    if (ix0 > ix1) return;
+    if (ix0 < *io_min_x) *io_min_x = ix0;
+    if (ix1 > *io_max_x) *io_max_x = ix1;
+    if (ix0 == ix1) {
+        cov_row[ix0] = (u16)(cov_row[ix0] + (u16)((xr - xl) * VIS_AA_SUB_SCALE + VIS_ROUND_HALF));
+        return;
+    }
+    cov_row[ix0] = (u16)(cov_row[ix0] + (u16)(((f32)(ix0 + 1) - xl) * VIS_AA_SUB_SCALE + VIS_ROUND_HALF));
+    for (i32 x = ix0 + 1; x < ix1; ++x) cov_row[x] = (u16)(cov_row[x] + SVG_AA_SUB_WEIGHT);
+    cov_row[ix1] = (u16)(cov_row[ix1] + (u16)((xr - (f32)ix1) * VIS_AA_SUB_SCALE + VIS_ROUND_HALF));
+}
+
+static void svg_fill_shape_aa(SwCanvas *c, const SvgShape *sh, const SvgSeg *segs,
+                              const SvgGradient *grad, f32 scale, f32 off_x, f32 off_y,
+                              f32 *xs_buf, i8 *dir_buf, u16 *cov_row) {
+    if (!c || !c->pixels || !sh || sh->seg_count <= 0 || sh->fill.a == 0 ||
+        !(scale > 0.0f) || off_x != off_x || off_y != off_y) return;
+    f32 min_y = vis_clamp_coord(sh->by0 * scale + off_y);
+    f32 max_y = vis_clamp_coord(sh->by1 * scale + off_y);
+    i32 iy0 = i32_max(c->clip.y, (i32)f32_floor(min_y));
+    i32 iy1 = i32_min(c->clip.y + c->clip.h - 1, (i32)f32_ceil(max_y));
+    if (iy0 > iy1) return;
+
+    i32 cx0 = c->clip.x;
+    i32 cx1 = c->clip.x + c->clip.w;
+    f32 inv_scale = 1.0f / scale;
+    u32 solid = color_pack_xrgb(sh->fill);
+    u32 s_rb = ((u32)sh->fill.r << DRAW_SHIFT_R) | (u32)sh->fill.b;
+
+    for (i32 y = iy0; y <= iy1; ++y) {
+        i32 rmin = cx1;
+        i32 rmax = cx0 - 1;
+        for (i32 sub = 0; sub < SVG_AA_SUB_Y; ++sub) {
+            f32 py = (f32)y + ((f32)sub + VIS_ROUND_HALF) * VIS_AA_SUB_STEP;
+            i32 nx = 0;
+            for (i32 i = 0; i < sh->seg_count && nx < SVG_SCAN_X_CAP; ++i) {
+                f32 y0 = segs[i].y0 * scale + off_y;
+                f32 y1 = segs[i].y1 * scale + off_y;
+                if ((y0 <= py && y1 > py) || (y1 <= py && y0 > py)) {
+                    f32 x0 = segs[i].x0 * scale + off_x;
+                    f32 x1 = segs[i].x1 * scale + off_x;
+                    f32 ix = vis_clamp_coord(x0 + (py - y0) * (x1 - x0) / (y1 - y0));
+                    i8 d = (y1 > y0) ? (i8)1 : (i8)-1;
+                    i32 j = nx++;
+                    while (j > 0 && xs_buf[j - 1] > ix) {
+                        xs_buf[j] = xs_buf[j - 1];
+                        dir_buf[j] = dir_buf[j - 1];
+                        j--;
+                    }
+                    xs_buf[j] = ix;
+                    dir_buf[j] = d;
+                }
+            }
+            if (sh->fill_rule == SVG_FILL_EVENODD) {
+                for (i32 k = 0; k + 1 < nx; k += 2) {
+                    svg_cov_accum_span(cov_row, cx0, cx1, xs_buf[k], xs_buf[k + 1], &rmin, &rmax);
+                }
+            } else {
+                i32 wind = 0;
+                f32 xl = 0.0f;
+                for (i32 k = 0; k < nx; ++k) {
+                    i32 prev = wind;
+                    wind += (i32)dir_buf[k];
+                    if (prev == 0 && wind != 0) xl = xs_buf[k];
+                    else if (prev != 0 && wind == 0) {
+                        svg_cov_accum_span(cov_row, cx0, cx1, xl, xs_buf[k], &rmin, &rmax);
+                    }
+                }
+            }
+        }
+        if (rmin > rmax) continue;
+        u32 *row = c->pixels + (usize)y * (usize)c->w;
+        f32 uy = ((f32)y + VIS_ROUND_HALF - off_y) * inv_scale;
+        for (i32 x = rmin; x <= rmax; ++x) {
+            u32 cv = cov_row[x];
+            cov_row[x] = 0;
+            if (cv == 0u) continue;
+            if (cv > (u32)SVG_AA_FULL_COV) cv = (u32)SVG_AA_FULL_COV;
+            if (!grad) {
+                if (cv == (u32)SVG_AA_FULL_COV && sh->fill.a == RGBA_MAX) {
+                    row[x] = solid;
+                } else {
+                    u32 a = (cv == (u32)SVG_AA_FULL_COV)
+                                ? (u32)sh->fill.a
+                                : (((u32)sh->fill.a * cv + (u32)SVG_AA_HALF_COV) >> SVG_AA_SHIFT);
+                    if (a >= RGBA_MAX) row[x] = solid;
+                    else if (a > 0u) row[x] = blend_xrgb_rb(row[x], s_rb, sh->fill.g, a);
+                }
+            } else {
+                f32 ux = ((f32)x + VIS_ROUND_HALF - off_x) * inv_scale;
+                Color gc = svg_eval_grad_px(grad, sh, ux, uy);
+                u32 a = (cv == (u32)SVG_AA_FULL_COV)
+                            ? (u32)gc.a
+                            : (((u32)gc.a * cv + (u32)SVG_AA_HALF_COV) >> SVG_AA_SHIFT);
+                if (a >= RGBA_MAX) row[x] = color_pack_xrgb(gc);
+                else if (a > 0u) row[x] = blend_xrgb(row[x], gc.r, gc.g, gc.b, a);
+            }
+        }
+    }
+}
+
+static void svg_draw_background(SwCanvas *dst, const NoteSvgDoc *doc, const NoteSvgViewOpts *opt) {
+    NoteSvgBgMode mode = opt ? opt->bg_mode : SVG_BG_AUTO;
+    b32 dark = opt ? opt->dark_theme : 0;
+    if (mode == SVG_BG_CHECK) {
+        u8 ca = (u8)(dark ? SVG_CHECK_DARK_A : SVG_CHECK_LIGHT_A);
+        u8 cb = (u8)(dark ? SVG_CHECK_DARK_B : SVG_CHECK_LIGHT_B);
+        vis_draw_checkerboard(dst, rect_make(0, 0, dst->w, dst->h), SVG_CHECK_CELL,
+                              rgba(ca, ca, (u8)(ca + SVG_HEX_SHORT_RGBA), RGBA_MAX),
+                              rgba(cb, cb, (u8)(cb + SVG_HEX_SHORT_RGBA), RGBA_MAX));
+        return;
+    }
+    Color bg = rgb_hex(dark ? SVG_BG_AUTO_DARK : SVG_BG_AUTO_LIGHT);
+    if (mode == SVG_BG_AUTO) {
+        if (doc && doc->has_doc_bg) bg = rgb_hex(doc->doc_bg_rgb);
+    } else if (mode == SVG_BG_WHITE) {
+        bg = rgb_hex(SVG_BG_WHITE_RGB);
+    } else if (mode == SVG_BG_DARK) {
+        bg = rgb_hex(SVG_BG_DARK_RGB);
+    } else if (mode == SVG_BG_CUSTOM) {
+        bg = rgb_hex(opt ? opt->custom_bg_rgb : 0u);
+    }
+    draw_rect_fill(dst, rect_make(0, 0, dst->w, dst->h), bg);
+}
+
+static void note_svg_doc_render(const NoteSvgDoc *doc, SwCanvas *dst,
+                                const NoteSvgViewOpts *opt, NoteSvgStats *out_stats) {
+    if (out_stats) mem_zero(out_stats, sizeof(*out_stats));
+    if (!dst || !dst->pixels || dst->w <= 0 || dst->h <= 0) return;
+
+    svg_draw_background(dst, doc, opt);
+    if (!doc) return;
+
+    f32 vb_x = doc->vb_x;
+    f32 vb_y = doc->vb_y;
+    f32 vb_w = doc->vb_w;
+    f32 vb_h = doc->vb_h;
+    f32 fit_scale = f32_min((f32)i32_max(1, dst->w - SVG_FIT_PAD_PX * 2) / f32_max(VIS_EPS, vb_w),
+                            (f32)i32_max(1, dst->h - SVG_FIT_PAD_PX * 2) / f32_max(VIS_EPS, vb_h));
+    if (!(fit_scale == fit_scale && fit_scale > 0.0f)) fit_scale = 1.0f;
+
+    f32 zoom = (opt && opt->zoom == opt->zoom && opt->zoom > 0.0f)
+                   ? f32_clamp(SVG_ZOOM_MIN, opt->zoom, SVG_ZOOM_MAX) : 1.0f;
+    f32 pan_x = (opt && opt->pan_x == opt->pan_x) ? opt->pan_x : 0.0f;
+    f32 pan_y = (opt && opt->pan_y == opt->pan_y) ? opt->pan_y : 0.0f;
+    f32 scale = fit_scale * zoom;
+    f32 off_x = (f32)dst->w * VIS_ROUND_HALF + pan_x - (vb_x + vb_w * VIS_ROUND_HALF) * scale;
+    f32 off_y = (f32)dst->h * VIS_ROUND_HALF + pan_y - (vb_y + vb_h * VIS_ROUND_HALF) * scale;
+    if (!(scale == scale && scale > 0.0f && off_x == off_x && off_y == off_y)) {
+        scale = 1.0f;
+        off_x = 0.0f;
+        off_y = 0.0f;
+    }
+
+    ArenaTemp scratch = scratch_begin(0, 0);
     f32 *xs_buf = arena_push_raw(scratch.arena, f32, SVG_SCAN_X_CAP);
-    for (i32 i = 0; i < p->shape_count; ++i) {
-        const SvgShape *sh = &p->shapes[i];
-        const SvgSeg *segs = p->segs + sh->seg_start;
+    i8 *dir_buf = arena_push_raw(scratch.arena, i8, SVG_SCAN_X_CAP);
+    u16 *cov_row = arena_push(scratch.arena, u16, dst->w);
+
+    for (i32 i = 0; i < doc->shape_count; ++i) {
+        const SvgShape *sh = &doc->shapes[i];
+        const SvgSeg *segs = doc->segs + sh->seg_start;
         if (sh->has_fill && sh->fill.a > 0) {
-            vis_fill_segs_evenodd(dst, segs, sh->seg_count, scale, off_x, off_y, sh->fill, xs_buf);
+            const SvgGradient *grad = (sh->fill_grad >= 0 && sh->fill_grad < doc->grad_count)
+                                          ? &doc->grads[sh->fill_grad] : 0;
+            svg_fill_shape_aa(dst, sh, segs, grad, scale, off_x, off_y, xs_buf, dir_buf, cov_row);
         }
         if (sh->has_stroke && sh->stroke.a > 0) {
-            f32 sw = f32_clamp(1.0f, sh->stroke_w * scale, VIS_STROKE_MAX_PX);
+            f32 sw = f32_clamp(VIS_STROKE_MIN_PX, sh->stroke_w * scale, VIS_STROKE_MAX_PX);
             for (i32 j = 0; j < sh->seg_count; ++j) {
                 if (segs[j].kind == SVG_SEG_CLOSE_FILL) continue;
                 vis_draw_line_fast(dst, segs[j].x0 * scale + off_x, segs[j].y0 * scale + off_y,
@@ -954,12 +787,13 @@ static void note_svg_render(Str src, SwCanvas *dst, b32 dark_theme, NoteSvgStats
         }
     }
 
-    for (i32 i = 0; i < p->text_count; ++i) {
-        const SvgTextItem *ti = &p->texts[i];
+    for (i32 i = 0; i < doc->text_count; ++i) {
+        const SvgTextItem *ti = &doc->texts[i];
         if (ti->col.a == 0 || ti->text.len <= 0) continue;
         f32 fx = ti->x * scale + off_x;
         f32 fy = ti->y * scale + off_y;
-        if (!(fx >= -VIS_COORD_MAX && fx <= VIS_COORD_MAX && fy >= -VIS_COORD_MAX && fy <= VIS_COORD_MAX)) continue;
+        if (!(fx >= -VIS_COORD_MAX && fx <= VIS_COORD_MAX &&
+              fy >= -VIS_COORD_MAX && fy <= VIS_COORD_MAX)) continue;
         f32 fs = vis_clamp_coord(ti->font_size * scale);
         i32 fpx = i32_clamp(SVG_FONT_MIN_PX, (i32)(fs + VIS_ROUND_HALF), SVG_FONT_MAX_PX);
         OS_FontMetrics fm = os_font_metrics(OS_FONT_REGULAR, fpx);
@@ -974,10 +808,24 @@ static void note_svg_render(Str src, SwCanvas *dst, b32 dark_theme, NoteSvgStats
     if (out_stats) {
         out_stats->vb_w = vb_w;
         out_stats->vb_h = vb_h;
-        out_stats->shape_count = p->shape_count;
-        out_stats->seg_count = p->seg_count;
-        out_stats->was_capped = p->was_capped;
-        out_stats->has_svg = p->has_svg;
+        out_stats->shape_count = doc->shape_count;
+        out_stats->seg_count = doc->seg_count;
+        out_stats->was_capped = doc->was_capped;
+        out_stats->has_svg = doc->has_svg;
+        out_stats->fit_scale = fit_scale;
+        out_stats->has_doc_bg = doc->has_doc_bg;
+        out_stats->doc_bg_rgb = doc->doc_bg_rgb;
     }
     scratch_end(scratch);
+}
+
+static void note_svg_render(Str src, SwCanvas *dst, b32 dark_theme, NoteSvgStats *out_stats) {
+    NoteSvgDoc *doc = note_svg_doc_parse(src);
+    NoteSvgViewOpts opt = {
+        .zoom = 1.0f,
+        .bg_mode = SVG_BG_CHECK,
+        .dark_theme = dark_theme,
+    };
+    note_svg_doc_render(doc, dst, &opt, out_stats);
+    note_svg_doc_free(doc);
 }
