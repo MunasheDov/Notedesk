@@ -174,13 +174,13 @@ static void editor_line_visual_metrics(NoteApp *app, const NoteTab *tab, i64 lin
         i64 lread = doc_read_line(&tab->doc, line_idx, lbuf, NOTE_LINE_READ_CAP, 0, 0);
         Str ls = str_make(lbuf, (isize)lread);
         MdLineInfo inf = md_classify_line(app, tab, line_idx, ls, 0, &fs, lh, fpx, dpi, wrap_w);
-        nseg = md_wrap_and_pad_line(&tab->doc, line_idx, ls, &inf, app->word_wrap, fpx, dpi,
+        nseg = md_wrap_and_pad_line(&tab->doc, line_idx, ls, &inf, note_tab_effective_word_wrap(app, tab), fpx, dpi,
                                     tab_w, wrap_w, segs, NOTE_WRAP_MAX_SEGS);
         base_h = i32_max(1, inf.row_h);
         pad_top = inf.pad_top;
         pad_bot = inf.pad_bot;
         scratch_end(scratch);
-    } else if (app && app->word_wrap && tab) {
+    } else if (app && note_tab_effective_word_wrap(app, tab) && tab) {
         nseg = editor_line_subrow_count(app, tab, line_idx, fpx, wrap_w, tab_w);
     }
     if (out_nseg) *out_nseg = nseg;
@@ -205,11 +205,11 @@ static void editor_walk_back_px(NoteApp *app, const NoteTab *tab,
         i32 fit_rows = i32_max(1, budget / i32_max(1, lh));
         i32 s_sub = start_sub;
         if (s_sub < 0) {
-            s_sub = app->word_wrap
+            s_sub = note_tab_effective_word_wrap(app, tab)
                         ? i32_max(0, editor_line_subrow_count(app, tab, start_ln, fpx, wrap_w, eff_tw) - 1)
                         : 0;
         }
-        if (!app->word_wrap) {
+        if (!note_tab_effective_word_wrap(app, tab)) {
             if (out_ln) *out_ln = i64_max(0, start_ln - (i64)(fit_rows - 1));
             if (out_sub) *out_sub = 0;
         } else {
@@ -242,7 +242,7 @@ static void editor_walk_back_px(NoteApp *app, const NoteTab *tab,
         Str ls = str_make(lbuf, (isize)lr);
         MdLineInfo inf = md_classify_line(app, tab, li, ls, 0, &fs,
                                           lh, fpx, dpi, wrap_w);
-        nsegs[i] = md_wrap_and_pad_line(&tab->doc, li, ls, &inf, app->word_wrap, fpx, dpi,
+        nsegs[i] = md_wrap_and_pad_line(&tab->doc, li, ls, &inf, note_tab_effective_word_wrap(app, tab), fpx, dpi,
                                         eff_tw, wrap_w, segs, NOTE_WRAP_MAX_SEGS);
         row_hs[i] = i32_max(1, inf.row_h);
         pad_ts[i] = inf.pad_top;
@@ -270,7 +270,7 @@ static void editor_walk_back_px(NoteApp *app, const NoteTab *tab,
     }
 
     if (out_ln) *out_ln = scan_lo + (i64)idx;
-    if (out_sub) *out_sub = app->word_wrap ? sub : 0;
+    if (out_sub) *out_sub = note_tab_effective_word_wrap(app, tab) ? sub : 0;
     scratch_end(scratch);
 }
 
@@ -320,7 +320,7 @@ static i32 editor_collect_vis_rows(NoteApp *app, const NoteTab *tab, const Edito
     i32 sub_px = (i32)(tab->scroll_px_off + NE_HALF_ROUND);
     i32 cur_y = vc->text_r.y + vc->text_pad_y - sub_px;
     i64 li = tab->top_line;
-    i32 skip_sub = app->word_wrap ? i32_max(0, tab->top_subrow) : 0;
+    i32 skip_sub = note_tab_effective_word_wrap(app, tab) ? i32_max(0, tab->top_subrow) : 0;
 
     PROF_BEGIN("note_editor_read_wrap");
     while (li < vc->total_lines && cur_y < vc->text_r.y + vc->text_r.h && row_count < NE_MAX_VIS_ROWS) {
@@ -339,7 +339,7 @@ static i32 editor_collect_vis_rows(NoteApp *app, const NoteTab *tab, const Edito
             mem_copy(lcopy, vc->tmp_lbuf, (usize)lread);
         }
         Str lstr = str_make(lcopy, (isize)lread);
-        if (!app->word_wrap && lstr.len > 0) {
+        if (!note_tab_effective_word_wrap(app, tab) && lstr.len > 0) {
             i32 lw = note_measure_span_px(lstr, 0, lstr.len, 0, OS_FONT_MONO, vc->fpx, vc->eff_tab_w);
             if (lw > vis_max_px) vis_max_px = lw;
         }
@@ -360,10 +360,10 @@ static i32 editor_collect_vis_rows(NoteApp *app, const NoteTab *tab, const Edito
         if (vc->md_wy) {
             md_inf = md_classify_line(app, tab, li, lstr, 0, &run_fs,
                                       vc->lh, vc->fpx, vc->dpi, vc->wrap_w);
-            nseg = md_wrap_and_pad_line(&tab->doc, li, lstr, &md_inf, app->word_wrap,
+            nseg = md_wrap_and_pad_line(&tab->doc, li, lstr, &md_inf, note_tab_effective_word_wrap(app, tab),
                                         vc->fpx, vc->dpi, vc->eff_tab_w, vc->wrap_w,
                                         vc->segs, NOTE_WRAP_MAX_SEGS);
-        } else if (app->word_wrap) {
+        } else if (note_tab_effective_word_wrap(app, tab)) {
             nseg = note_wrap_line(lstr, OS_FONT_MONO, vc->fpx, vc->eff_tab_w,
                                   vc->wrap_w, vc->segs, NOTE_WRAP_MAX_SEGS);
         } else {
@@ -478,7 +478,7 @@ static void draw_editor_viewport(NoteUi *ui, NoteTab *tab, Rect er) {
 
     b32 show_hbar = 0;
     i32 hbar_content_w = 0;
-    if (app->word_wrap) {
+    if (note_tab_effective_word_wrap(app, tab)) {
         tab->max_vis_line_px = 0;
         tab->dragging_hbar = 0;
     } else {
@@ -550,7 +550,7 @@ static void draw_editor_viewport(NoteUi *ui, NoteTab *tab, Rect er) {
         if (ctrl && ui_wheel_has_y(inp)) {
             note_app_set_editor_font_size(app, app->editor_font_size + ui_wheel_zoom_step(inp));
             *ui->f.needs_redraw = 1;
-        } else if (!app->word_wrap && f32_abs(h_axis) > OS_SCROLL_EPS) {
+        } else if (!note_tab_effective_word_wrap(app, tab) && f32_abs(h_axis) > OS_SCROLL_EPS) {
             i32 hstep = ui_sc(dpi, (f32)NE_HSCROLL_STEP_PX, NE_HSCROLL_STEP_PX);
             i32 hlim = i32_max(tab->scroll_x, i32_max(0, tab->max_vis_line_px + text_pad_x - wrap_w));
             (void)ui_wheel_scroll_i32(&tab->scroll_x, hlim, h_axis, (f32)hstep, eff_spd);
@@ -597,7 +597,7 @@ static void draw_editor_viewport(NoteUi *ui, NoteTab *tab, Rect er) {
         tab->top_subrow = 0;
     }
 
-    i32 base_x = text_r.x + text_pad_x - (app->word_wrap ? 0 : tab->scroll_x);
+    i32 base_x = text_r.x + text_pad_x - (note_tab_effective_word_wrap(app, tab) ? 0 : tab->scroll_x);
 
     /* Collect visible lines into frame arena for single-pass syntax tokenization + rendering */
     u8 *syn_buf = 0;
@@ -633,7 +633,7 @@ static void draw_editor_viewport(NoteUi *ui, NoteTab *tab, Rect er) {
                                             has_sel, sel_lo, sel_hi, rows, row_lines,
                                             &syn_len, &vis_max_px);
 
-    if (!app->word_wrap) {
+    if (!note_tab_effective_word_wrap(app, tab)) {
         tab->max_vis_line_px = tab->dragging_hbar
                                    ? i32_max(tab->max_vis_line_px, vis_max_px)
                                    : vis_max_px;
@@ -650,7 +650,7 @@ static void draw_editor_viewport(NoteUi *ui, NoteTab *tab, Rect er) {
     }
 
     EditorHitCtx hit_ctx = {
-        text_r, base_x, text_pad_x, app->word_wrap ? 0 : tab->scroll_x, fpx, dpi, eff_tab_w, md_wy,
+        text_r, base_x, text_pad_x, note_tab_effective_word_wrap(app, tab) ? 0 : tab->scroll_x, fpx, dpi, eff_tab_w, md_wy,
     };
 
     b32 md_consumed = margin_consumed;
@@ -898,7 +898,7 @@ static void draw_editor_viewport(NoteUi *ui, NoteTab *tab, Rect er) {
             /* Text + syntax + whitespace */
             editor_draw_text_row(c, th, lstr, vr->seg_start, vr->seg_end, base_x,
                                  vr->y + text_dy, vr->y, lh, fpx, dpi, eff_tab_w,
-                                 app->show_whitespace,
+                                 note_tab_effective_show_ws(app, tab),
                                  vr->syn_base_off >= 0 ? spans : 0,
                                  vr->syn_base_off >= 0 ? span_count : 0,
                                  vr->syn_base_off >= 0 ? vr->syn_base_off : 0,

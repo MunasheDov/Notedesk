@@ -381,12 +381,13 @@ static i32 vui_scen_command_palette_and_drop(VuiSession *s, const char *name) {
     viols += vui_step_frame(s, name);
     if (app->popover != POP_PALETTE || app->focus != FOCUS_PALETTE) viols++;
 
-    b32 orig_wrap = app->word_wrap;
+    NoteTab *t_wrap = note_app_active_tab(app);
+    b32 orig_wrap = note_tab_effective_word_wrap(app, t_wrap);
     textbox_set(&app->palette_box, STR("tww"));
     viols += vui_step_frame(s, name);
     vui_send_key(s, OS_KEY_RETURN, 0);
     viols += vui_step_frame(s, name);
-    if (app->popover != POP_NONE || app->word_wrap == orig_wrap) viols++;
+    if (app->popover != POP_NONE || note_tab_effective_word_wrap(app, t_wrap) == orig_wrap) viols++;
 
     vui_send_key(s, OS_KEY_P, OS_MOD_CTRL);
     viols += vui_step_frame(s, name);

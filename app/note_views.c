@@ -104,7 +104,7 @@ void note_app_open_goto(NoteApp *app) {
 }
 
 static void note_sync_cursor_horiz(NoteApp *app, NoteTab *tab, i64 cur_ln, b32 center_x) {
-    if (app->word_wrap) return;
+    if (note_tab_effective_word_wrap(app, tab)) return;
     ArenaTemp scratch = scratch_begin(0, 0);
     u8 *lbuf = arena_push_raw(scratch.arena, u8, NOTE_LINE_READ_CAP);
     i64 lstart = 0;
@@ -179,7 +179,7 @@ void note_app_center_cursor(NoteApp *app, NoteTab *tab) {
                                &max_top_line, &max_top_sub);
     }
 
-    if (!app->word_wrap) {
+    if (!note_tab_effective_word_wrap(app, tab)) {
         i64 want_top = i64_clamp(0, cur_ln - (i64)half_rows, max_top_line);
         i64 line_diff = want_top - tab->top_line;
         f32 px_diff = (f32)line_diff * (f32)lh - tab->scroll_px_off;
@@ -373,7 +373,7 @@ static b32 note_try_fast_paint(NoteUi *ui, NoteTab *tab, ChromeAnchors *ca, b32 
 
     NoteWrapSeg *segs = arena_push_raw(&app->frame, NoteWrapSeg, NOTE_WRAP_MAX_SEGS);
     i32 nseg = 1;
-    if (app->word_wrap) {
+    if (note_tab_effective_word_wrap(app, tab)) {
         nseg = note_wrap_line(lstr, OS_FONT_MONO, fp->fpx, fp->eff_tab_w,
                               fp->wrap_w, segs, NOTE_WRAP_MAX_SEGS);
     } else {
@@ -405,7 +405,7 @@ static b32 note_try_fast_paint(NoteUi *ui, NoteTab *tab, ChromeAnchors *ca, b32 
         b32 is_last = (si == nseg - 1) ? 1 : 0;
         editor_draw_text_row(c, th, lstr, segs[si].start, segs[si].end, fp->base_x,
                              ry + fp->text_dy, ry, fp->lh, fp->fpx, dpi, fp->eff_tab_w,
-                             app->show_whitespace, spans, span_count, 0,
+                             note_tab_effective_show_ws(app, tab), spans, span_count, 0,
                              is_last, tab->doc.eol, 1, bg_cur_px);
         if (app->spell_check) {
             note_spell_draw_line_waves(c, app, tab, lstr, segs[si].start, segs[si].end,
@@ -672,19 +672,7 @@ b32 note_app_update_and_render(NoteApp *app, const OS_Input *inp, SwCanvas *canv
             b32 submit = 0;
             if (textbox_handle_input(&app->replace_box, inp, &app->frame, &submit)) pre_redraw = 1;
             if (submit && tab) {
-                b32 bad_re = 0;
-                Str fq = textbox_str(&app->find_box);
-                Str rq = textbox_str(&app->replace_box);
-                b32 ok = app->find_regex
-                    ? doc_replace_current_regex(&tab->doc, fq, rq, app->find_case_sensitive, now_sec, &bad_re)
-                    : doc_replace_current_ex(&tab->doc, fq, rq, app->find_case_sensitive, app->find_whole_word, now_sec);
-                app->find_regex_err = app->find_regex ? bad_re : 0;
-                if (ok) {
-                    chrome_find_step(app, tab, 0);
-                    note_mark_scratch_edited(app, tab, now_sec);
-                } else if (bad_re) {
-                    note_app_set_status(app, note_tr_c(app, "Invalid regular expression"));
-                }
+                (void)chrome_find_replace_one(app, tab, now_sec);
                 pre_redraw = 1;
             }
         } else if (app->focus == FOCUS_GOTO && app->goto_open) {

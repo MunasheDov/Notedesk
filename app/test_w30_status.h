@@ -2,9 +2,22 @@
 
 /* app/test_w30_status.h — Unit tests for Wave 1C: confirm modal, status bar, POP_LANG filter, POP_INDENT. */
 
+static NoteApp *test_w30s_alloc_app(void) {
+    NoteApp *app = (NoteApp *)os_mem_calloc(1, sizeof(NoteApp));
+    CHECK(app != 0);
+    if (app) note_app_init_opts(app, 0, 1);
+    return app;
+}
+
+static void test_w30s_free_app(NoteApp *app) {
+    if (!app) return;
+    note_app_shutdown(app);
+    os_mem_free(app);
+}
+
 static void test_w30_lang_filter_matching(void) {
     /* Case-insensitive substring match mirroring note_lang_filter_match */
-    NoteApp *app = test_alloc_app();
+    NoteApp *app = test_w30s_alloc_app();
     NoteAppV3State *v3 = note_app_v3_ensure(app);
     CHECK(v3 != 0);
 
@@ -21,11 +34,11 @@ static void test_w30_lang_filter_matching(void) {
     note_app_toggle_popover(app, POP_LANG);
     CHECK(textbox_str(&v3->lang_filter_box).len == 0);
     note_app_close_popover(app, 0);
-    test_free_app(app);
+    test_w30s_free_app(app);
 }
 
 static void test_w30_confirm_reload_and_multi(void) {
-    NoteApp *app = test_alloc_app();
+    NoteApp *app = test_w30s_alloc_app();
     NoteAppV3State *v3 = note_app_v3_ensure(app);
     CHECK(v3 != 0);
 
@@ -63,7 +76,7 @@ static void test_w30_confirm_reload_and_multi(void) {
     CHECK(note_handle_popover_keys(app, &inp, 3.0, &redraw));
     CHECK(v3->confirm_close_others_mode == 0);
     CHECK(v3->confirm_close_others_keep_uid == 0);
-    test_free_app(app);
+    test_w30s_free_app(app);
 }
 
 static void run_w30_status_tests(void) {

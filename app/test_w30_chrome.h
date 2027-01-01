@@ -6,7 +6,7 @@ static void test_w30_menu_scroll_kb(void) {
     NoteApp *app = (NoteApp *)os_mem_alloc(sizeof(NoteApp));
     CHECK(app != 0);
     mem_zero(app, sizeof(*app));
-    note_app_init(app, STR(""));
+    note_app_init_opts(app, 0, 1);
     app->last_win_h = 400;
     app->zoom = 1.0f;
     app->popover = POP_TOOLS;
@@ -25,17 +25,17 @@ static void test_w30_menu_scroll_kb(void) {
     (void)note_menu_handle_key(app, OS_KEY_HOME, 0, 1.1, &redraw);
     CHECK(v3->menu_scroll_y == 0);
 
-    note_app_destroy(app);
-    os_mem_free(app, sizeof(NoteApp));
+    note_app_shutdown(app);
+    os_mem_free(app);
 }
 
 static void test_w30_tab_pin_and_ctx(void) {
     NoteApp *app = (NoteApp *)os_mem_alloc(sizeof(NoteApp));
     CHECK(app != 0);
     mem_zero(app, sizeof(*app));
-    note_app_init(app, STR(""));
+    note_app_init_opts(app, 0, 1);
 
-    for (i32 i = 0; i < 4; ++i) {
+    for (i32 i = 0; i < 4 && app->tab_count < 4; ++i) {
         note_app_new_scratch_tab(app, 1);
     }
     CHECK(app->tab_count == 4);
@@ -60,7 +60,7 @@ static void test_w30_tab_pin_and_ctx(void) {
     CHECK(((NoteTabV3Ext *)app->tabs[0].v3_ext)->pinned == 1);
 
     /* Clipboard copy path/name helpers */
-    cstr_copy(app->tabs[0].path, sizeof(app->tabs[0].path), "/tmp/demo_w30.txt");
+    cstr_copy_cstr(app->tabs[0].path, (isize)sizeof(app->tabs[0].path), "/tmp/demo_w30.txt");
     app->tabs[0].is_scratch = 0;
     os_clipboard_set(str_from_cstr(app->tabs[0].path));
     ArenaTemp sc = scratch_begin(0, 0);
@@ -68,8 +68,8 @@ static void test_w30_tab_pin_and_ctx(void) {
     CHECK(str_eq(clip, STR("/tmp/demo_w30.txt")));
     scratch_end(sc);
 
-    note_app_destroy(app);
-    os_mem_free(app, sizeof(NoteApp));
+    note_app_shutdown(app);
+    os_mem_free(app);
 }
 
 static void run_w30_chrome_tests(void) {

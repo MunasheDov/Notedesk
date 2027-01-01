@@ -84,8 +84,8 @@ static void note_fast_paint_capture(NoteApp *app, const NoteTab *tab, const OS_I
     fp->editor_font_size      = app->editor_font_size;
     fp->wide_margin           = app->wide_margin;
     fp->show_line_numbers     = app->show_line_numbers;
-    fp->word_wrap             = app->word_wrap;
-    fp->show_whitespace       = app->show_whitespace;
+    fp->word_wrap             = note_tab_effective_word_wrap(app, tab);
+    fp->show_whitespace       = note_tab_effective_show_ws(app, tab);
     fp->syntax_highlight      = app->syntax_highlight;
     fp->distraction_free      = app->distraction_free;
     fp->focused               = inp->focused;
@@ -150,8 +150,8 @@ static b32 note_fast_paint_can_run(const NoteApp *app, const NoteTab *tab,
     if (app->active_tab != fp->active_tab || app->tab_count != fp->tab_count) return 0;
     if (app->theme_id != fp->theme_id || app->dpi_scale != fp->dpi_scale || app->zoom != fp->zoom) return 0;
     if (app->editor_font_size != fp->editor_font_size || app->wide_margin != fp->wide_margin) return 0;
-    if (app->show_line_numbers != fp->show_line_numbers || app->word_wrap != fp->word_wrap) return 0;
-    if (app->show_whitespace != fp->show_whitespace || app->syntax_highlight != fp->syntax_highlight) return 0;
+    if (app->show_line_numbers != fp->show_line_numbers || note_tab_effective_word_wrap(app, tab) != fp->word_wrap) return 0;
+    if (note_tab_effective_show_ws(app, tab) != fp->show_whitespace || app->syntax_highlight != fp->syntax_highlight) return 0;
     if (app->distraction_free != fp->distraction_free) return 0;
     if (inp->focused != fp->focused || inp->mouse_in_window != fp->mouse_in_window) return 0;
     if (f32_abs(inp->scroll_x) > OS_SCROLL_EPS || f32_abs(inp->scroll_y) > OS_SCROLL_EPS) return 0;

@@ -710,9 +710,9 @@ static void test_markdown_and_unified_commands(void) {
     CHECK(note_cmd_exec(app, CMD_TOGGLE_MD_WYSIWYG, 11.0));
     CHECK(t->md_wysiwyg == 1);
 
-    b32 old_wrap = app->word_wrap;
+    b32 old_wrap = note_tab_effective_word_wrap(app, t);
     CHECK(note_cmd_exec(app, CMD_TOGGLE_WORD_WRAP, 12.0));
-    CHECK(app->word_wrap == !old_wrap);
+    CHECK(note_tab_effective_word_wrap(app, t) == !old_wrap);
     CHECK(note_cmd_exec(app, CMD_THEME_LIGHT, 13.0));
     CHECK(app->theme_id == THEME_LIGHT);
     CHECK(note_cmd_exec(app, CMD_MARGIN_WIDE, 14.0));

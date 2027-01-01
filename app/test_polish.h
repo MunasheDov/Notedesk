@@ -81,6 +81,9 @@ static void test_polish_reload_reopen_stats_and_assoc(void) {
     CHECK(t->doc.dirty == 1 && t->disk_changed_warned == 1);
     CHECK(str_find_nocase_from(str_from_cstr(app->status_msg), STR("Ctrl+R"), 0) >= 0);
     CHECK(note_cmd_exec(app, CMD_RELOAD_FILE, 13.0));
+    CHECK(app->popover == POP_CONFIRM_CLOSE);
+    note_app_close_popover(app, 0);
+    CHECK(note_app_reload_active_tab(app));
     CHECK(doc_equals(&t->doc, "int external = 7;\n"));
     CHECK(t->doc.dirty == 0 && t->disk_changed_warned == 0);
 
