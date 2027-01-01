@@ -755,7 +755,9 @@ static void nsql_draw_focus_tb(NoteUi *ui, NoteSqliteState *sv, Rect r, TextBox 
         *ui->f.needs_redraw = 1;
     }
 }
-static void nsql_draw_top_bar(NoteUi *ui, NoteTab *tab, NoteSqliteState *sv, Rect bar_r, b32 wide) {
+static void nsql_ext_draw_pending_controls(NoteUi *ui, NoteSqliteState *sv, Rect *row, const NoteSqliteMetrics *m);
+static b32  nsql_ext_draw_trunc_pill(NoteUi *ui, const NoteSqliteState *sv, Rect *row, const NoteSqliteMetrics *m);
+static b32 nsql_draw_top_bar(NoteUi *ui, NoteTab *tab, NoteSqliteState *sv, Rect bar_r, b32 wide) {
     SwCanvas *c = ui->f.c;
     NoteSqliteMetrics m = nsql_metrics(ui);
     note_surface_begin(c, NOTE_WT_FORMAT_BAR, STR("sqlite_bar"), bar_r, UI_WF_NONE);
@@ -780,22 +782,7 @@ static void nsql_draw_top_bar(NoteUi *ui, NoteTab *tab, NoteSqliteState *sv, Rec
     if (nsql_bar_btn(ui, &row, m.gap, m.f11, STR("Refresh"), 1, 0, 0, "Reload schema and table rows from disk") && (nsql_load_schema(ui->app, sv) || 1)) (void)nsql_load_table(ui->app, sv);
     if (nsql_can_edit_table(sv) && nsql_bar_btn(ui, &row, m.gap, m.f11, STR("+ Row"), 1, 0, 0, "Stage inserting a new row (click Commit to save)")) nsql_stage_row_op(ui->app, sv, 0);
     if (nsql_can_edit_table(sv) && nsql_bar_btn(ui, &row, m.gap, m.f11, STR("Del Row"), sv->res.row_count > 0, 0, 0, "Stage deleting the selected row")) nsql_stage_row_op(ui->app, sv, 1);
-    if (sv->pending_count > 0) {
-        Str ps = str_fmt(&ui->app->frame, "Pending: %d", sv->pending_count);
-        i32 pw = os_text_width(OS_FONT_BOLD, m.f11, ps) + m.pad * 2;
-        if (row.w >= pw + m.gap) {
-            Rect pr = rect_cut_left(&row, pw);
-            (void)rect_cut_left(&row, m.gap);
-            draw_rect_fill(c, pr, rgba(ui->th->accent_bg.r, ui->th->accent_bg.g, ui->th->accent_bg.b, NSQL_PENDING_BG_A));
-            nsql_draw_ell_text(c, pr, m.pad, OS_FONT_BOLD, m.f11, ps, ui->th->text);
-            nsql_tip_rect(ui, pr, STR("Uncommitted edits staged in Safe Mode"));
-        }
-        if (nsql_bar_btn(ui, &row, m.gap, m.f11, STR("Commit"), 1, 1, 1, "Commit all staged changes to the database")) (void)nsql_commit_pending(ui->app, sv, ui->now_sec);
-        if (nsql_bar_btn(ui, &row, m.gap, m.f11, STR("Rollback"), 1, 0, 0, "Discard all staged pending changes")) {
-            nsql_clear_pending(sv);
-            note_app_set_status(ui->app, "Rolled back staged edits");
-        }
-    }
+    nsql_ext_draw_pending_controls(ui, sv, &row, &m);
     if (nsql_cell_is_blob(sv, sv->grid.cur_row, sv->grid.cur_col) && nsql_bar_btn(ui, &row, m.gap, m.f11, STR("Open BLOB"), 1, 0, 1, "Inspect or edit active BLOB cell in a new tab")) (void)nsql_open_active_blob(ui->app, sv, sv->grid.cur_row, sv->grid.cur_col);
     if (nsql_bar_btn(ui, &row, m.gap, m.f11, STR("DDL"), sql_obj_h_is_valid(sv->sel_obj), sv->show_ddl, 0, "Toggle CREATE SQL schema definition view")) sv->show_ddl = !sv->show_ddl;
     if (nsql_bar_btn(ui, &row, m.gap, m.f11, STR("SQL"), 1, sv->show_sql, 0, "Toggle SQL query & live expression console")) {
@@ -803,7 +790,9 @@ static void nsql_draw_top_bar(NoteUi *ui, NoteTab *tab, NoteSqliteState *sv, Rec
         sv->sub_focus = sv->show_sql ? NSQL_FOCUS_SQL : ((sv->sub_focus == NSQL_FOCUS_SQL) ? NSQL_FOCUS_GRID : sv->sub_focus);
     }
     if (nsql_bar_btn(ui, &row, m.gap, m.f11, STR("Export CSV"), sv->res.col_count > 0, 0, 0, "Export current table or query result to CSV")) nsql_export_csv(ui->app, tab, sv, ui->now_sec);
+    b32 trunc_shown = nsql_ext_draw_trunc_pill(ui, sv, &row, &m);
     note_surface_end(c);
+    return trunc_shown;
 }
 static void nsql_draw_sidebar(NoteUi *ui, NoteSqliteState *sv, Rect side_r) {
     NoteApp *app = ui->app;
@@ -863,32 +852,7 @@ static void nsql_draw_sidebar(NoteUi *ui, NoteSqliteState *sv, Rect side_r) {
     }
     note_surface_end(c);
 }
-static void nsql_draw_ddl_view(NoteUi *ui, NoteSqliteState *sv, Rect main_r) {
-    SwCanvas *c = ui->f.c;
-    NoteSqliteMetrics m = nsql_metrics(ui);
-    i32 lh = i32_max(NSQL_DDL_LINE_MIN_H, os_font_metrics(OS_FONT_MONO, m.f12).line_height + 2);
-    note_surface_begin(c, NOTE_WT_DOCK_PANEL, STR("sqlite_ddl"), main_r, UI_WF_NONE);
-    draw_rect_fill(c, main_r, ui->th->bg);
-    Rect rem = main_r, hrow = nsql_cut_hdr_row(c, ui->th, &rem, m.hdr_h, m.pad);
-    const char *ddl_c = (sql_obj_h_is_valid(sv->sel_obj) && (i32)sv->sel_obj.v - 1 < sv->obj_count) ? sv->objs[sv->sel_obj.v - 1].ddl : "";
-    Str ddl_s = ddl_c[0] ? str_from_cstr(ddl_c) : STR("-- No schema definition available");
-    if (nsql_bar_btn(ui, &hrow, m.gap, m.f11, STR("Copy DDL"), ddl_c[0] != 0, 0, 0, "Copy CREATE SQL statement to clipboard")) {
-        os_clipboard_set(ddl_s);
-        note_app_set_status(ui->app, "Copied DDL to clipboard");
-    }
-    if (nsql_bar_btn(ui, &hrow, m.gap, m.f11, STR("Data Grid"), 1, 0, 0, "Return to table data grid view")) sv->show_ddl = 0;
-    Rect tr = rect_pad(rem, i32_max(NSQL_DDL_PAD_MIN, m.pad));
-    canvas_push_clip(c, tr);
-    for (Str cur = ddl_s; cur.len > 0 && tr.y < rem.y + rem.h; tr.y += lh) {
-        Cut lc = str_cut(cur, '\n');
-        cur = lc.ok ? lc.tail : STR_EMPTY;
-        char eb[NSQL_ERR_CAP];
-        Str fit = ui_ellipsize_text(nsql_strip_cr(lc.head), OS_FONT_MONO, m.f12, i32_max(1, tr.w), eb, (isize)sizeof(eb));
-        if (fit.len > 0) draw_text(c, OS_FONT_MONO, m.f12, tr.x, tr.y, fit, ui->th->text);
-    }
-    canvas_pop_clip(c);
-    note_surface_end(c);
-}
+#include "app/note_sqlite_ui_ext.h"
 #include "app/note_sqlite_eval.h"
 void note_sqlite_draw_viewport(NoteUi *ui, NoteTab *tab, Rect pane_r) {
     NoteSqliteState *sv = (ui && ui->app && tab && pane_r.w > 0 && pane_r.h > 0) ? nsql_ensure_state(ui->app, tab) : 0;
@@ -897,7 +861,7 @@ void note_sqlite_draw_viewport(NoteUi *ui, NoteTab *tab, Rect pane_r) {
     i32 bar_h = ui_sc(z, NSQL_BAR_H_DP, NSQL_BAR_MIN_H);
     Rect rem = pane_r;
     b32 wide = (pane_r.w >= ui_sc(z, NSQL_SIDE_AUTO_W_DP, NSQL_SIDE_AUTO_MIN_W)) ? 1 : 0;
-    if (rem.h > bar_h + NSQL_ROW_MIN_H) nsql_draw_top_bar(ui, tab, sv, rect_cut_top(&rem, bar_h), wide);
+    b32 trunc_shown = (rem.h > bar_h + NSQL_ROW_MIN_H) ? nsql_draw_top_bar(ui, tab, sv, rect_cut_top(&rem, bar_h), wide) : 0;
     b32 side_commit = 0;
     if (wide && sv->show_sidebar) {
         Rect side_r = {0};
@@ -923,6 +887,7 @@ void note_sqlite_draw_viewport(NoteUi *ui, NoteTab *tab, Rect pane_r) {
     if (rem.w > 0 && rem.h > 0) {
         if (sv->show_ddl) nsql_draw_ddl_view(&main_ui, sv, rem);
         else {
+            nsql_ext_maybe_draw_trunc_banner(&main_ui, sv, &rem, trunc_shown);
             if (main_ui.f.allow_input && main_ui.f.inp->btn_pressed[OS_MBTN_LEFT] && ui_region_contains(rem, main_ui.f.inp->mouse_x, main_ui.f.inp->mouse_y)) {
                 sv->sub_focus = NSQL_FOCUS_GRID;
                 ui->app->focus = FOCUS_EDITOR;
@@ -940,6 +905,7 @@ b32 note_sqlite_handle_input(NoteApp *app, NoteTab *tab, const OS_Input *inp, b3
     if (!app || !tab || !inp || tab->view_id != VIEW_SQLITE || tab->is_diff) return 0;
     NoteSqliteState *sv = nsql_ensure_state(app, tab);
     if (!sv) return 1;
+    if (nsql_ext_handle_shortcut(app, sv, inp, out_redraw)) return 1;
     if (sv->sub_focus == NSQL_FOCUS_SQL) return nsql_ac_handle_sql_input(app, sv, inp, out_redraw);
     for (isize i = 0; !inp->ime_active && i < inp->key_count; ++i) {
         OS_Key k = inp->keys[i].key;
