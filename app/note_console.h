@@ -367,7 +367,7 @@ static i32 ncon_first_span_ge(const NoteConsoleState *con, i64 off) {
     i32 hi = con->span_count;
     while (lo < hi) {
         i32 mid = lo + (hi - lo) / 2;
-        if (con->spans[mid].hi <= off) lo = mid + 1;
+        if (con->spans[mid].lo + (i64)con->spans[mid].len <= off) lo = mid + 1;
         else hi = mid;
     }
     return lo;
@@ -383,7 +383,7 @@ static void ncon_draw_ansi_seg(SwCanvas *c, const ThemePalette *th, const NoteCo
 
     while (cur < seg_e) {
         i64 cur_off = line_doc_start + (i64)cur;
-        while (sp_i < con->span_count && con->spans[sp_i].hi <= cur_off) sp_i++;
+        while (sp_i < con->span_count && con->spans[sp_i].lo + (i64)con->spans[sp_i].len <= cur_off) sp_i++;
 
         i32 next_b = seg_e;
         const NoteAnsiSpan *act = 0;
@@ -394,7 +394,7 @@ static void ncon_draw_ansi_seg(SwCanvas *c, const ThemePalette *th, const NoteCo
                 if (lim < (i64)next_b) next_b = (i32)lim;
             } else {
                 act = sp;
-                i64 lim = sp->hi - line_doc_start;
+                i64 lim = (sp->lo + (i64)sp->len) - line_doc_start;
                 if (lim < (i64)next_b) next_b = (i32)lim;
             }
         }
@@ -405,23 +405,24 @@ static void ncon_draw_ansi_seg(SwCanvas *c, const ThemePalette *th, const NoteCo
         Color bg_c = th->bg;
         b32 has_ul = 0;
         if (act) {
-            if ((act->flags & NCON_AF_FG_IDX) != 0u) fg = ncon_palette_color(th, act->fg);
-            else if ((act->flags & NCON_AF_FG_RGB) != 0u) fg = ncon_rgb_color(act->fg);
-            if ((act->flags & NCON_AF_BOLD) != 0u && (act->flags & NCON_AF_FG_IDX) != 0u &&
-                act->fg < NCON_ANSI_BRIGHT_OFF) {
-                fg = ncon_palette_color(th, act->fg + NCON_ANSI_BRIGHT_OFF);
+            const NoteAnsiStyle *st = ncon_ansi_style_get(con, act->style_h);
+            if ((st->flags & NCON_AF_FG_IDX) != 0u) fg = ncon_palette_color(th, st->fg);
+            else if ((st->flags & NCON_AF_FG_RGB) != 0u) fg = ncon_rgb_color(st->fg);
+            if ((st->flags & NCON_AF_BOLD) != 0u && (st->flags & NCON_AF_FG_IDX) != 0u &&
+                st->fg < NCON_ANSI_BRIGHT_OFF) {
+                fg = ncon_palette_color(th, st->fg + NCON_ANSI_BRIGHT_OFF);
             }
-            if ((act->flags & NCON_AF_DIM) != 0u) fg = ncon_blend_dim(fg, th->bg);
-            if ((act->flags & NCON_AF_BG_IDX) != 0u) {
-                bg_c = ncon_palette_color(th, act->bg);
+            if ((st->flags & NCON_AF_DIM) != 0u) fg = ncon_blend_dim(fg, th->bg);
+            if ((st->flags & NCON_AF_BG_IDX) != 0u) {
+                bg_c = ncon_palette_color(th, st->bg);
                 bg_c.a = (u8)NCON_BG_ALPHA;
                 has_bg = 1;
-            } else if ((act->flags & NCON_AF_BG_RGB) != 0u) {
-                bg_c = ncon_rgb_color(act->bg);
+            } else if ((st->flags & NCON_AF_BG_RGB) != 0u) {
+                bg_c = ncon_rgb_color(st->bg);
                 bg_c.a = (u8)NCON_BG_ALPHA;
                 has_bg = 1;
             }
-            if ((act->flags & NCON_AF_UL) != 0u) has_ul = 1;
+            if ((st->flags & NCON_AF_UL) != 0u) has_ul = 1;
         }
 
         i32 run_w = (has_bg || has_ul)

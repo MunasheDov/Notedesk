@@ -8,6 +8,7 @@
  */
 
 #include "app/note_ui.h"
+#include "app/note_handles.h"
 #include "app/note_v3_ext.h"
 
 enum {
@@ -91,6 +92,8 @@ enum {
     NCON_ANSI_BRIGHT_OFF = 8,
     NCON_HDR_BTN_H_MIN   = 18,
     NCON_SNAP_INIT_CAP   = 256,
+    NCON_STYLE_INIT_CAP  = 32,
+    NCON_MAX_STYLES      = 65535,
 };
 
 static const f32 NCON_HDR_H_DP      = 26.0f;
@@ -99,14 +102,25 @@ static const f32 NCON_PAD_Y_DP      = 4.0f;
 static const f32 NCON_BTN_PAD_DP    = 8.0f;
 static const f32 NCON_HDR_BTN_H_DP  = 20.0f;
 static const f64 NCON_DBLCLK_SEC    = 0.45;
+static const u32 NCON_SPAN_LEN_MAX  = 0xFFFFFFFFu;
 
 typedef struct {
-    i64 lo;
-    i64 hi;
     u32 fg;
     u32 bg;
     u8  flags;
+    u8  pad0;
+    u8  pad1;
+    u8  pad2;
+} NoteAnsiStyle;
+BASE_STATIC_ASSERT(sizeof(NoteAnsiStyle) == 12, "NoteAnsiStyle 12B");
+
+typedef struct {
+    i64        lo;
+    u32        len;
+    AnsiStyleH style_h;
+    u16        pad;
 } NoteAnsiSpan;
+BASE_STATIC_ASSERT(sizeof(NoteAnsiSpan) <= 16, "NoteAnsiSpan compact");
 
 typedef struct {
     b32           valid;
@@ -131,6 +145,9 @@ typedef struct {
     NoteAnsiSpan   *spans;
     i32             span_count;
     i32             span_cap;
+    NoteAnsiStyle  *styles;
+    i32             style_count;
+    i32             style_cap;
     NoteConsoleSnap snaps[NCON_SNAP_CAP];
     i32             snap_next;
     ScrollState     scroll;
@@ -197,6 +214,7 @@ void note_console_free(NoteApp *app) {
     NoteConsoleState *con = (NoteConsoleState *)v3->console;
     doc_free(&con->doc);
     os_mem_free(con->spans);
+    os_mem_free(con->styles);
     os_mem_free(con->wrap_prefix);
     for (i32 i = 0; i < NCON_SNAP_CAP; ++i) {
         os_mem_free(con->snaps[i].spans);
@@ -259,6 +277,40 @@ b32 note_console_is_append(const NoteApp *app) {
 
 /* ---- ANSI Span Storage, Snapshots & Edit Synchronization ---- */
 
+static const NoteAnsiStyle *ncon_ansi_style_get(const NoteConsoleState *con, AnsiStyleH h) {
+    static const NoteAnsiStyle kPlain = { 0u, 0u, 0u, 0u, 0u, 0u };
+    u16 idx = ansi_style_h_raw(h);
+    if (!con || !con->styles || idx == 0u || (i32)idx > con->style_count) return &kPlain;
+    return &con->styles[idx];
+}
+
+static AnsiStyleH ncon_ansi_intern_style(NoteConsoleState *con, u32 fg, u32 bg, u8 flags) {
+    if (!con || (fg == 0u && bg == 0u && flags == 0u)) return ansi_style_h_nil();
+    for (i32 i = 1; i <= con->style_count; ++i) {
+        if (con->styles[i].fg == fg && con->styles[i].bg == bg && con->styles[i].flags == flags) {
+            return ansi_style_h_make((u16)i);
+        }
+    }
+    if (con->style_count >= NCON_MAX_STYLES) return ansi_style_h_nil();
+    if (con->style_count + 1 >= con->style_cap) {
+        i32 ncap = (con->style_cap > 0) ? (con->style_cap * 2) : NCON_STYLE_INIT_CAP;
+        if (ncap > NCON_MAX_STYLES + 1) ncap = NCON_MAX_STYLES + 1;
+        NoteAnsiStyle *nb = (NoteAnsiStyle *)os_mem_calloc((usize)ncap, sizeof(NoteAnsiStyle));
+        if (!nb) return ansi_style_h_nil();
+        if (con->styles && con->style_count > 0) {
+            mem_copy(nb, con->styles, (usize)(con->style_count + 1) * sizeof(NoteAnsiStyle));
+        }
+        os_mem_free(con->styles);
+        con->styles = nb;
+        con->style_cap = ncap;
+    }
+    i32 idx = ++con->style_count;
+    con->styles[idx].fg = fg;
+    con->styles[idx].bg = bg;
+    con->styles[idx].flags = flags;
+    return ansi_style_h_make((u16)idx);
+}
+
 static void ncon_push_span(NoteConsoleState *con, i64 lo, i64 hi, const NoteAnsiCursor *ac) {
     if (!con || !ac || hi <= lo || con->span_count >= NCON_MAX_SPANS) return;
     u8 flags = ac->attrs;
@@ -268,31 +320,38 @@ static void ncon_push_span(NoteConsoleState *con, i64 lo, i64 hi, const NoteAnsi
     else if (ac->bg_mode == NCON_CM_RGB) flags |= (u8)NCON_AF_BG_RGB;
     if (flags == 0u) return;
 
+    AnsiStyleH sh = ncon_ansi_intern_style(con, ac->fg_val, ac->bg_val, flags);
+    if (ansi_style_h_is_nil(sh)) return;
+
     if (con->span_count > 0) {
         NoteAnsiSpan *prev = &con->spans[con->span_count - 1];
-        if (prev->hi == lo && prev->flags == flags && prev->fg == ac->fg_val && prev->bg == ac->bg_val) {
-            prev->hi = hi;
+        i64 prev_hi = prev->lo + (i64)prev->len;
+        if (prev_hi == lo && ansi_style_h_eq(prev->style_h, sh) && (hi - prev->lo) <= (i64)NCON_SPAN_LEN_MAX) {
+            prev->len = (u32)(hi - prev->lo);
             return;
         }
     }
-    if (con->span_count >= con->span_cap) {
-        i32 ncap = (con->span_cap > 0) ? (con->span_cap * 2) : NCON_SNAP_INIT_CAP;
-        if (ncap > NCON_MAX_SPANS) ncap = NCON_MAX_SPANS;
-        NoteAnsiSpan *nb = (NoteAnsiSpan *)os_mem_alloc((usize)ncap * sizeof(NoteAnsiSpan));
-        if (!nb) return;
-        if (con->spans && con->span_count > 0) {
-            mem_copy(nb, con->spans, (usize)con->span_count * sizeof(NoteAnsiSpan));
+    while (lo < hi && con->span_count < NCON_MAX_SPANS) {
+        if (con->span_count >= con->span_cap) {
+            i32 ncap = (con->span_cap > 0) ? (con->span_cap * 2) : NCON_SNAP_INIT_CAP;
+            if (ncap > NCON_MAX_SPANS) ncap = NCON_MAX_SPANS;
+            NoteAnsiSpan *nb = (NoteAnsiSpan *)os_mem_alloc((usize)ncap * sizeof(NoteAnsiSpan));
+            if (!nb) return;
+            if (con->spans && con->span_count > 0) {
+                mem_copy(nb, con->spans, (usize)con->span_count * sizeof(NoteAnsiSpan));
+            }
+            os_mem_free(con->spans);
+            con->spans = nb;
+            con->span_cap = ncap;
         }
-        os_mem_free(con->spans);
-        con->spans = nb;
-        con->span_cap = ncap;
+        u32 clen = (u32)i64_min(hi - lo, (i64)NCON_SPAN_LEN_MAX);
+        NoteAnsiSpan *sp = &con->spans[con->span_count++];
+        sp->lo = lo;
+        sp->len = clen;
+        sp->style_h = sh;
+        sp->pad = 0u;
+        lo += (i64)clen;
     }
-    NoteAnsiSpan *sp = &con->spans[con->span_count++];
-    sp->lo = lo;
-    sp->hi = hi;
-    sp->fg = ac->fg_val;
-    sp->bg = ac->bg_val;
-    sp->flags = flags;
 }
 
 static void ncon_save_snap(NoteConsoleState *con) {
@@ -355,22 +414,28 @@ static void ncon_adjust_spans(NoteConsoleState *con, i64 edit_pos, i64 delta) {
     i64 del_hi = (delta < 0) ? (edit_pos - delta) : edit_pos;
     for (i32 i = 0; i < con->span_count; ++i) {
         NoteAnsiSpan sp = con->spans[i];
+        i64 sp_lo = sp.lo;
+        i64 sp_hi = sp.lo + (i64)sp.len;
         if (delta > 0) {
-            if (sp.lo >= edit_pos) sp.lo += delta;
-            if (sp.hi > edit_pos) sp.hi += delta;
+            if (sp_lo >= edit_pos) sp_lo += delta;
+            if (sp_hi > edit_pos) sp_hi += delta;
         } else {
-            if (sp.hi <= edit_pos) {
+            if (sp_hi <= edit_pos) {
                 /* untouched before deletion */
-            } else if (sp.lo >= del_hi) {
-                sp.lo += delta;
-                sp.hi += delta;
+            } else if (sp_lo >= del_hi) {
+                sp_lo += delta;
+                sp_hi += delta;
             } else {
-                if (sp.lo > edit_pos) sp.lo = edit_pos;
-                if (sp.hi > del_hi) sp.hi += delta;
-                else sp.hi = edit_pos;
+                if (sp_lo > edit_pos) sp_lo = edit_pos;
+                if (sp_hi > del_hi) sp_hi += delta;
+                else sp_hi = edit_pos;
             }
         }
-        if (sp.hi > sp.lo) con->spans[out++] = sp;
+        if (sp_hi > sp_lo) {
+            sp.lo = sp_lo;
+            sp.len = (u32)i64_min(sp_hi - sp_lo, (i64)NCON_SPAN_LEN_MAX);
+            con->spans[out++] = sp;
+        }
     }
     con->span_count = out;
 }
