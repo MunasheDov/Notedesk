@@ -19,7 +19,11 @@ Ein schneller Text-, Dokument-, Tabellen-, Code- und Dateneditor als einzelne au
 
 ![CSV-Tabellenansicht](docs/screenshots/csv_table.png)
 
-![Odin-Syntaxhervorhebung](docs/screenshots/code_odin.png)
+![Odin-Syntaxhervorhebung mit Ordner-Seitenleiste, Minimap und Code-Faltung](docs/screenshots/code_odin.png)
+
+![SQLite-Workbench und Live-SQL-Konsole](docs/screenshots/sqlite_workbench.png)
+
+![Interaktiver 3D-Betrachter](docs/screenshots/viewer_3d.png)
 
 ![Helles Farbschema und Randanmerkungen](docs/screenshots/toml_light_inlays.png)
 

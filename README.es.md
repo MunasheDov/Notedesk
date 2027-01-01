@@ -19,7 +19,11 @@ Un editor rápido y en un solo ejecutable para texto, documentos, hojas de cálc
 
 ![Vista de tabla CSV](docs/screenshots/csv_table.png)
 
-![Resaltado de sintaxis de Odin](docs/screenshots/code_odin.png)
+![Resaltado de sintaxis de Odin con panel de carpetas, minimapa y plegado de código](docs/screenshots/code_odin.png)
+
+![Banco de trabajo SQLite y consola SQL en vivo](docs/screenshots/sqlite_workbench.png)
+
+![Visor 3D interactivo](docs/screenshots/viewer_3d.png)
 
 ![Tema claro y anotaciones en el margen](docs/screenshots/toml_light_inlays.png)
 

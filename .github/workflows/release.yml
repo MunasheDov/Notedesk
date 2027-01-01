@@ -108,8 +108,8 @@ jobs:
           fi
 
           ./nob --no-lint dist
-          ls -lh dist/notedesk-manifest.ini dist/notedesk dist/notedesk.exe dist/notedesk.com dist/notedesk-ctl.exe dist/*.ndpatch 2>/dev/null || \
-            ls -lh dist/notedesk-manifest.ini dist/notedesk dist/notedesk.exe dist/notedesk.com dist/notedesk-ctl.exe
+          ls -lh dist/notedesk-manifest.ini dist/notedesk dist/notedesk.exe dist/*.ndpatch 2>/dev/null || \
+            ls -lh dist/notedesk-manifest.ini dist/notedesk dist/notedesk.exe
           cat dist/notedesk-manifest.ini
 
       - name: Publish GitHub Release
@@ -129,15 +129,8 @@ jobs:
           assets=(
             dist/notedesk-manifest.ini
             dist/notedesk.exe
-            dist/notedesk.com
-            dist/notedesk-ctl.exe
             dist/notedesk
           )
-          for extra in bin/notedesk-guest bin/notedesk-guest.exe bin/notedesk-sqlite.so bin/notedesk-sqlite.dll; do
-            if [ -s "$extra" ]; then
-              assets+=("$extra")
-            fi
-          done
           if [ -s dist/notedesk-linux.ndpatch ]; then
             assets+=(dist/notedesk-linux.ndpatch)
           fi

@@ -19,7 +19,11 @@ A fast, single-executable text, document, spreadsheet, code, and data editor for
 
 ![CSV Table View](docs/screenshots/csv_table.png)
 
-![Odin Syntax Highlighting](docs/screenshots/code_odin.png)
+![Odin Code View with Folder Sidebar, Minimap, and Code Folding](docs/screenshots/code_odin.png)
+
+![SQLite Workbench and Live SQL Console](docs/screenshots/sqlite_workbench.png)
+
+![Interactive 3D Viewer](docs/screenshots/viewer_3d.png)
 
 ![Light Theme and Margin Annotations](docs/screenshots/toml_light_inlays.png)
 

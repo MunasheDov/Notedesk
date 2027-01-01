@@ -19,7 +19,11 @@ Linux와 Windows용 빠르고 가벼운 단일 실행 파일 기반 텍스트, �
 
 ![CSV 표 보기](docs/screenshots/csv_table.png)
 
-![Odin 구문 강조](docs/screenshots/code_odin.png)
+![Odin 구문 강조, 폴더 사이드바, 미니맵 및 코드 접기](docs/screenshots/code_odin.png)
+
+![SQLite 워크벤치 및 실시간 SQL 콘솔](docs/screenshots/sqlite_workbench.png)
+
+![대화형 3D 뷰어](docs/screenshots/viewer_3d.png)
 
 ![라이트 테마 및 여백 주석](docs/screenshots/toml_light_inlays.png)
 

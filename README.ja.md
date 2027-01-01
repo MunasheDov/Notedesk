@@ -19,7 +19,11 @@ Linux と Windows に対応した、単一実行ファイルで動作する高�
 
 ![CSV テーブルビュー](docs/screenshots/csv_table.png)
 
-![Odin のシンタックスハイライト](docs/screenshots/code_odin.png)
+![Odin のシンタックスハイライト・フォルダーサイドバー・ミニマップ・コード折りたたみ](docs/screenshots/code_odin.png)
+
+![SQLite ワークベンチと SQL コンソール](docs/screenshots/sqlite_workbench.png)
+
+![インタラクティブ 3D ビューアー](docs/screenshots/viewer_3d.png)
 
 ![ライトテーマと余白注釈](docs/screenshots/toml_light_inlays.png)
 

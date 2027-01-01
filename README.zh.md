@@ -19,7 +19,11 @@
 
 ![CSV 表格视图](docs/screenshots/csv_table.png)
 
-![Odin 语法高亮](docs/screenshots/code_odin.png)
+![Odin 语法高亮、文件夹侧边栏、缩略图与代码折叠](docs/screenshots/code_odin.png)
+
+![SQLite 工作台与实时 SQL 控制台](docs/screenshots/sqlite_workbench.png)
+
+![交互式 3D 查看器](docs/screenshots/viewer_3d.png)
 
 ![浅色主题与边距批注](docs/screenshots/toml_light_inlays.png)
 

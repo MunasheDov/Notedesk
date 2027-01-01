@@ -19,7 +19,11 @@ Un éditeur rapide en exécutable unique pour le texte, les documents, les feuil
 
 ![Vue tableau CSV](docs/screenshots/csv_table.png)
 
-![Coloration syntaxique Odin](docs/screenshots/code_odin.png)
+![Coloration syntaxique Odin avec panneau des dossiers, minimap et pliage de code](docs/screenshots/code_odin.png)
+
+![Atelier SQLite et console SQL en direct](docs/screenshots/sqlite_workbench.png)
+
+![Visionneuse 3D interactive](docs/screenshots/viewer_3d.png)
 
 ![Thème clair et annotations dans la marge](docs/screenshots/toml_light_inlays.png)
 

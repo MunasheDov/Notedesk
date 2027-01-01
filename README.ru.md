@@ -19,7 +19,11 @@
 
 ![Табличный просмотр CSV](docs/screenshots/csv_table.png)
 
-![Подсветка синтаксиса Odin](docs/screenshots/code_odin.png)
+![Подсветка синтаксиса Odin с панелью папок, миникартой и сворачиванием кода](docs/screenshots/code_odin.png)
+
+![Рабочая среда SQLite и SQL-консоль](docs/screenshots/sqlite_workbench.png)
+
+![Интерактивный 3D-просмотрщик](docs/screenshots/viewer_3d.png)
 
 ![Светлая тема и аннотации на полях](docs/screenshots/toml_light_inlays.png)
 
