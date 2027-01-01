@@ -13,6 +13,7 @@
 #include "base/base_ui.h"
 #include "app/note_svg_preview.h"
 #include "app/note_3d_parse.h"
+#include "app/note_3d_pick.h"
 #include "app/note_3d_render.h"
 
 enum {
@@ -45,6 +46,7 @@ enum {
     OBJ_SHADE_RGB_N     = 3,
     OBJ_TEXT_PAD_X      = 8,
     OBJ_TEXT_GAP_Y      = 6,
+    N3D_CLICK_SLOP      = 4,
 };
 
 static const f32 OBJ_CLAY_R         = 0.784f;
@@ -62,6 +64,9 @@ static const f32 N3D_ZOOM_WHEEL_K   = 0.095f;
 static const f32 N3D_SPIN_DT_MIN    = 0.001f;
 static const f32 N3D_SPIN_DT_DEF    = 0.016667f;
 static const f32 N3D_SPIN_DT_MAX    = 0.05f;
+static const f32 N3D_FOCUS_DIST_MIN = 0.25f;
+static const f32 N3D_FOCUS_DUR      = 0.22f;
+static const f64 N3D_DBLCLICK_SEC   = 0.40;
 
 /* ---- Orbit Control Binding Presets ---- */
 
@@ -90,10 +95,10 @@ static const char *const kN3dCtrlNames[N3D_CTRL_COUNT] = {
 };
 
 static const char *const kN3dCtrlHints[N3D_CTRL_COUNT] = {
-    "LMB Orbit \xC2\xB7 RMB/Shift+LMB Pan \xC2\xB7 Wheel Zoom \xC2\xB7 F Frame",
-    "MMB Orbit \xC2\xB7 Shift+MMB Pan \xC2\xB7 Ctrl+MMB/Wheel Zoom \xC2\xB7 F Frame",
-    "Alt+LMB Orbit \xC2\xB7 Alt+MMB Pan \xC2\xB7 Alt+RMB/Wheel Zoom \xC2\xB7 F Frame",
-    "MMB/RMB Orbit \xC2\xB7 Ctrl+MMB/Shift+RMB Pan \xC2\xB7 Wheel Zoom \xC2\xB7 F Frame",
+    "LMB Orbit \xC2\xB7 Click Select \xC2\xB7 RMB/Shift+LMB Pan \xC2\xB7 Wheel Zoom \xC2\xB7 F/Z Focus",
+    "MMB Orbit \xC2\xB7 Click Select \xC2\xB7 Shift+MMB Pan \xC2\xB7 Ctrl+MMB/Wheel Zoom \xC2\xB7 F/Z Focus",
+    "Alt+LMB Orbit \xC2\xB7 Click Select \xC2\xB7 Alt+MMB Pan \xC2\xB7 Alt+RMB/Wheel Zoom \xC2\xB7 F/Z Focus",
+    "MMB/RMB Orbit \xC2\xB7 Click Select \xC2\xB7 Ctrl+MMB/Shift+RMB Pan \xC2\xB7 Wheel Zoom \xC2\xB7 F/Z Focus",
 };
 
 typedef struct {
@@ -102,6 +107,7 @@ typedef struct {
     f32              dist;
     f32              pan_x;
     f32              pan_y;
+    f32              target[N3D_RGB_N];
     Note3dCamPreset  cam_preset;
     Note3dCtrlPreset ctrl_preset;
     Note3dDragMode   drag_mode;
@@ -109,6 +115,19 @@ typedef struct {
     i32              drag_last_x;
     i32              drag_last_y;
     b32              spin_active;
+    b32              focus_anim;
+    f32              focus_t;
+    f32              anim_start_tgt[N3D_RGB_N];
+    f32              anim_goal_tgt[N3D_RGB_N];
+    f32              anim_start_dist;
+    f32              anim_goal_dist;
+    f32              anim_start_pan_x;
+    f32              anim_start_pan_y;
+    i32              press_x;
+    i32              press_y;
+    b32              click_pending;
+    f64              last_pick_t;
+    i32              last_pick_obj;
 } Note3dCamState;
 
 static inline void note_3d_cam_init(Note3dCamState *cam) {
@@ -116,7 +135,58 @@ static inline void note_3d_cam_init(Note3dCamState *cam) {
     mem_zero(cam, sizeof(*cam));
     cam->cam_preset = N3D_CAM_ISO;
     cam->ctrl_preset = N3D_CTRL_STANDARD;
+    cam->last_pick_obj = IDX_NONE;
     note_3d_cam_preset_apply(N3D_CAM_ISO, &cam->yaw, &cam->pitch, &cam->dist, &cam->pan_x, &cam->pan_y);
+}
+
+static inline void note_3d_cam_focus_obj(Note3dCamState *cam, const Note3dMesh *m, i32 obj_idx, b32 animate) {
+    if (!cam) return;
+    f32 goal_tgt[N3D_RGB_N] = { 0.0f, 0.0f, 0.0f };
+    f32 goal_dist = N3D_DEF_DIST;
+    if (m && obj_idx >= 0 && obj_idx < m->obj_count) {
+        const Note3dObj *ob = &m->objs[obj_idx];
+        for (i32 k = 0; k < N3D_RGB_N; ++k) goal_tgt[k] = (ob->center[k] - m->center[k]) * m->inv_radius;
+        goal_dist = f32_clamp(N3D_FOCUS_DIST_MIN, ob->radius * m->inv_radius * N3D_DEF_DIST, N3D_DIST_MAX);
+    }
+    if (!animate) {
+        mem_copy(cam->target, goal_tgt, sizeof(cam->target));
+        cam->dist = goal_dist;
+        cam->pan_x = 0.0f;
+        cam->pan_y = 0.0f;
+        cam->focus_anim = 0;
+        cam->focus_t = 0.0f;
+        return;
+    }
+    mem_copy(cam->anim_start_tgt, cam->target, sizeof(cam->anim_start_tgt));
+    mem_copy(cam->anim_goal_tgt, goal_tgt, sizeof(cam->anim_goal_tgt));
+    cam->anim_start_dist = cam->dist;
+    cam->anim_goal_dist = goal_dist;
+    cam->anim_start_pan_x = cam->pan_x;
+    cam->anim_start_pan_y = cam->pan_y;
+    cam->focus_t = 0.0f;
+    cam->focus_anim = 1;
+}
+
+static inline b32 note_3d_cam_tick_focus(Note3dCamState *cam, f32 dt, b32 *out_animating) {
+    if (!cam || !cam->focus_anim) return 0;
+    f32 step_dt = f32_clamp(N3D_SPIN_DT_MIN, (dt > 0.0f) ? dt : N3D_SPIN_DT_DEF, N3D_SPIN_DT_MAX);
+    cam->focus_t += step_dt / N3D_FOCUS_DUR;
+    f32 u = f32_clamp(0.0f, cam->focus_t, 1.0f);
+    f32 inv = 1.0f - u;
+    f32 ease = 1.0f - inv * inv * inv;
+    for (i32 k = 0; k < N3D_RGB_N; ++k) {
+        cam->target[k] = cam->anim_start_tgt[k] + (cam->anim_goal_tgt[k] - cam->anim_start_tgt[k]) * ease;
+    }
+    cam->dist = cam->anim_start_dist + (cam->anim_goal_dist - cam->anim_start_dist) * ease;
+    cam->pan_x = cam->anim_start_pan_x * (1.0f - ease);
+    cam->pan_y = cam->anim_start_pan_y * (1.0f - ease);
+    if (u >= 1.0f) {
+        cam->focus_anim = 0;
+        cam->focus_t = 0.0f;
+    } else if (out_animating) {
+        *out_animating = 1;
+    }
+    return 1;
 }
 
 static b32 note_3d_detect_drag_start(Note3dCtrlPreset preset, const OS_Input *inp,
@@ -186,15 +256,64 @@ static b32 note_3d_detect_drag_start(Note3dCtrlPreset preset, const OS_Input *in
     return 0;
 }
 
-static b32 note_3d_handle_input(Note3dCamState *cam, const OS_Input *inp, Rect body_r,
-                                b32 allow_input, b32 in_body, f32 dt,
-                                OS_Cursor *out_cursor, b32 *out_animating) {
+static inline b32 note_3d_handle_input_ex(Note3dCamState *cam, const OS_Input *inp, Rect body_r,
+                                          b32 allow_input, b32 in_body, f32 dt,
+                                          const Note3dMesh *m, const Note3dRenderOpts *ro,
+                                          i32 rw, i32 rh, i32 *io_selected_obj,
+                                          b32 *out_clicked_pick, i32 *out_click_x, i32 *out_click_y,
+                                          OS_Cursor *out_cursor, b32 *out_animating) {
+    if (out_clicked_pick) *out_clicked_pick = 0;
     if (!cam || !inp) return 0;
     b32 changed = 0;
 
     if (!allow_input) {
         cam->drag_mode = N3D_DRAG_NONE;
-        return 0;
+        cam->click_pending = 0;
+        if (note_3d_cam_tick_focus(cam, dt, out_animating)) changed = 1;
+        return changed;
+    }
+
+    /* Track plain LMB press for click-vs-drag object picking across all control presets */
+    if (in_body && inp->btn_pressed[OS_MBTN_LEFT] &&
+        (inp->mods & (OS_MOD_CTRL | OS_MOD_ALT | OS_MOD_SHIFT)) == 0u) {
+        cam->click_pending = 1;
+        cam->press_x = inp->mouse_x;
+        cam->press_y = inp->mouse_y;
+    }
+    if (cam->click_pending) {
+        if (i32_abs(inp->mouse_x - cam->press_x) > N3D_CLICK_SLOP ||
+            i32_abs(inp->mouse_y - cam->press_y) > N3D_CLICK_SLOP) {
+            cam->click_pending = 0;
+        } else if (inp->btn_released[OS_MBTN_LEFT] || !inp->btn_down[OS_MBTN_LEFT]) {
+            cam->click_pending = 0;
+            if (ui_region_contains(body_r, inp->mouse_x, inp->mouse_y) && body_r.w > 0 && body_r.h > 0) {
+                i32 lx = inp->mouse_x - body_r.x;
+                i32 ly = inp->mouse_y - body_r.y;
+                i32 px = (rw > 0) ? (i32)(((i64)lx * (i64)rw) / (i64)body_r.w) : lx;
+                i32 py = (rh > 0) ? (i32)(((i64)ly * (i64)rh) / (i64)body_r.h) : ly;
+                if (out_clicked_pick) *out_clicked_pick = 1;
+                if (out_click_x) *out_click_x = px;
+                if (out_click_y) *out_click_y = py;
+                if (m && ro && rw > 0 && rh > 0) {
+                    i32 hit = note_3d_pick_object(m, ro, rw, rh, px, py);
+                    if (io_selected_obj && *io_selected_obj != hit) {
+                        *io_selected_obj = hit;
+                        changed = 1;
+                    }
+                    f64 now = os_now_sec(), delta_t = now - cam->last_pick_t;
+                    if (hit >= 0 && cam->last_pick_obj == hit && delta_t >= 0.0 && delta_t <= N3D_DBLCLICK_SEC) {
+                        note_3d_cam_focus_obj(cam, m, hit, 1);
+                        cam->last_pick_obj = IDX_NONE;
+                        cam->last_pick_t = 0.0;
+                        changed = 1;
+                        if (out_animating) *out_animating = 1;
+                    } else {
+                        cam->last_pick_obj = hit;
+                        cam->last_pick_t = now;
+                    }
+                }
+            }
+        }
     }
 
     if (in_body && cam->drag_mode == N3D_DRAG_NONE) {
@@ -216,7 +335,7 @@ static b32 note_3d_handle_input(Note3dCamState *cam, const OS_Input *inp, Rect b
             i32 dy = inp->mouse_y - cam->drag_last_y;
             cam->drag_last_x = inp->mouse_x;
             cam->drag_last_y = inp->mouse_y;
-            if (dx != 0 || dy != 0) {
+            if ((dx != 0 || dy != 0) && !(cam->drag_btn == OS_MBTN_LEFT && cam->click_pending)) {
                 if (cam->drag_mode == N3D_DRAG_ORBIT) {
                     cam->yaw += (f32)dx * N3D_ORBIT_SENS;
                     cam->pitch = f32_clamp(-N3D_PITCH_LIMIT, cam->pitch + (f32)dy * N3D_ORBIT_SENS, N3D_PITCH_LIMIT);
@@ -225,9 +344,11 @@ static b32 note_3d_handle_input(Note3dCamState *cam, const OS_Input *inp, Rect b
                     f32 scale = cam->dist / focal;
                     cam->pan_x = f32_clamp(-N3D_PAN_LIMIT, cam->pan_x + (f32)dx * scale, N3D_PAN_LIMIT);
                     cam->pan_y = f32_clamp(-N3D_PAN_LIMIT, cam->pan_y - (f32)dy * scale, N3D_PAN_LIMIT);
+                    cam->focus_anim = 0;
                 } else if (cam->drag_mode == N3D_DRAG_DOLLY) {
                     f32 factor = 1.0f + (f32)dy * N3D_DOLLY_SENS;
                     cam->dist = f32_clamp(N3D_DIST_MIN, cam->dist * f32_max(VIS_ROUND_HALF, factor), N3D_DIST_MAX);
+                    cam->focus_anim = 0;
                 }
                 changed = 1;
             }
@@ -241,19 +362,53 @@ static b32 note_3d_handle_input(Note3dCamState *cam, const OS_Input *inp, Rect b
         /* Unified base_scroll.h OS convention: scroll_y < 0 = wheel up (zoom in / smaller dist). */
         f32 scale_step = 1.0f + inp->scroll_y * N3D_ZOOM_WHEEL_K;
         cam->dist = f32_clamp(N3D_DIST_MIN, cam->dist * f32_max(VIS_ROUND_HALF, scale_step), N3D_DIST_MAX);
+        cam->focus_anim = 0;
         changed = 1;
     }
 
     if (in_body) {
+        i32 sel = (io_selected_obj) ? *io_selected_obj : IDX_NONE;
+        b32 want_focus_sel = 0, want_frame_all = 0;
         for (isize i = 0; i < inp->key_count; ++i) {
-            if (inp->keys[i].key == OS_KEY_F &&
-                (inp->keys[i].mods & (OS_MOD_CTRL | OS_MOD_ALT)) == 0u) {
-                cam->cam_preset = N3D_CAM_ISO;
-                note_3d_cam_preset_apply(N3D_CAM_ISO, &cam->yaw, &cam->pitch, &cam->dist, &cam->pan_x, &cam->pan_y);
+            u32 mods = inp->keys[i].mods;
+            if ((mods & (OS_MOD_CTRL | OS_MOD_ALT)) != 0u) continue;
+            OS_Key k = inp->keys[i].key;
+            if (k == OS_KEY_F) {
+                if ((mods & OS_MOD_SHIFT) != 0u) want_frame_all = 1;
+                else want_focus_sel = 1;
+            } else if (k == OS_KEY_Z && (mods & OS_MOD_SHIFT) == 0u) {
+                want_focus_sel = 1;
+            } else if (k == OS_KEY_HOME) {
+                want_frame_all = 1;
+            } else if (k == OS_KEY_ESCAPE && io_selected_obj && *io_selected_obj >= 0) {
+                *io_selected_obj = IDX_NONE;
                 changed = 1;
             }
         }
+        if ((inp->mods & (OS_MOD_CTRL | OS_MOD_ALT)) == 0u) {
+            for (isize i = 0; i < inp->text_len; ++i) {
+                if (inp->text_utf8[i] == '.') want_focus_sel = 1;
+            }
+        }
+        if (want_frame_all) {
+            note_3d_cam_focus_obj(cam, m, IDX_NONE, 1);
+            changed = 1;
+            if (out_animating) *out_animating = 1;
+        } else if (want_focus_sel) {
+            if (!m && !io_selected_obj) {
+                cam->cam_preset = N3D_CAM_ISO;
+                mem_zero(cam->target, sizeof(cam->target));
+                cam->focus_anim = 0;
+                note_3d_cam_preset_apply(N3D_CAM_ISO, &cam->yaw, &cam->pitch, &cam->dist, &cam->pan_x, &cam->pan_y);
+            } else {
+                note_3d_cam_focus_obj(cam, m, (m && sel >= 0 && sel < m->obj_count) ? sel : IDX_NONE, 1);
+                if (out_animating) *out_animating = 1;
+            }
+            changed = 1;
+        }
     }
+
+    if (note_3d_cam_tick_focus(cam, dt, out_animating)) changed = 1;
 
     if (cam->spin_active && cam->drag_mode == N3D_DRAG_NONE) {
         f32 step_dt = f32_clamp(N3D_SPIN_DT_MIN, dt > 0.0f ? dt : N3D_SPIN_DT_DEF, N3D_SPIN_DT_MAX);
@@ -263,6 +418,13 @@ static b32 note_3d_handle_input(Note3dCamState *cam, const OS_Input *inp, Rect b
         if (out_animating) *out_animating = 1;
     }
     return changed;
+}
+
+static b32 note_3d_handle_input(Note3dCamState *cam, const OS_Input *inp, Rect body_r,
+                                b32 allow_input, b32 in_body, f32 dt,
+                                OS_Cursor *out_cursor, b32 *out_animating) {
+    return note_3d_handle_input_ex(cam, inp, body_r, allow_input, in_body, dt,
+                                   0, 0, 0, 0, 0, 0, 0, 0, out_cursor, out_animating);
 }
 
 /* ---- Standalone .mtl Parser & Shaded 3D Material Sphere Swatch Grid ---- */

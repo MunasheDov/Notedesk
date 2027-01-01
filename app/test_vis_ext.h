@@ -1,0 +1,289 @@
+#pragma once
+
+/*
+ * app/test_vis_ext.h — Unit Tests for Chained Sheet Formulas, SVG Rendering Fixes
+ * (Arcs, Nonzero vs Evenodd, Gradients, <style>, <use>, display:none, currentColor,
+ * Doc BG, Pan/Zoom/BG Modes), and 3D Multi-Object Picking & Camera Focus.
+ */
+
+#include "app/note_svg_preview.h"
+#include "app/note_obj_preview.h"
+
+enum {
+    TVE_CANVAS_SZ     = 160,
+    TVE_STL_HDR_BYTES = 80,
+    TVE_STL_TRI_BYTES = 50,
+    TVE_STL_COUNT_OFF = 80,
+    TVE_STL_FIRST_TRI = 84,
+    TVE_FOCUS_STEPS   = 40,
+    TVE_HEX_BLUE_BG   = 0x112233u,
+    TVE_HEX_RECT_BG   = 0x223344u,
+    TVE_HEX_CUSTOM_BG = 0x336699u,
+    TVE_COL_TOL       = 12,
+    TVE_LUMA_DARK_CUT = 40,
+    TVE_LUMA_LITE_CUT = 210,
+};
+
+static const f32 TVE_DT_STEP = 0.016f;
+
+static b32 tve_px_near(u32 px, u8 r, u8 g, u8 b, i32 tol) {
+    i32 pr = (i32)((px >> 16) & 0xFFu);
+    i32 pg = (i32)((px >> 8) & 0xFFu);
+    i32 pb = (i32)(px & 0xFFu);
+    return (i32_abs(pr - (i32)r) <= tol &&
+            i32_abs(pg - (i32)g) <= tol &&
+            i32_abs(pb - (i32)b) <= tol) ? 1 : 0;
+}
+
+static void test_sheet_formula_chain(void) {
+    NoteDoc doc = {0};
+    doc_init(&doc);
+    const char *csv =
+        "Item,Qty,Price,Total\n"
+        "Apples,5,2.50,=B2*C2\n"
+        "Bread,2,4.00,=B3*C3\n"
+        "Coffee,3,6.00,=B4*C4\n"
+        "Subtotal,,,=SUM(D2:D4)\n"
+        "Tax,,,=D5*0.08\n"
+        "Grand,,,=D5+D6\n"
+        "Cycle,,,=D8+1\n";
+    doc_set_text_mem(&doc, str_from_cstr(csv));
+
+    char out[64];
+    Str res = note_sheet_eval_cell_pub(&doc, ',', STR("=B2*C2"), out, (isize)sizeof(out));
+    CHECK(str_eq(res, STR("12.5")));
+    res = note_sheet_eval_cell_pub(&doc, ',', STR("=SUM(D2:D4)"), out, (isize)sizeof(out));
+    CHECK(str_eq(res, STR("38.5")));
+    res = note_sheet_eval_cell_pub(&doc, ',', STR("=D5*0.08"), out, (isize)sizeof(out));
+    CHECK(str_eq(res, STR("3.08")));
+    res = note_sheet_eval_cell_pub(&doc, ',', STR("=D5+D6"), out, (isize)sizeof(out));
+    CHECK(str_eq(res, STR("41.58")));
+    /* Self-referential cycle must terminate safely at max depth without crashing */
+    res = note_sheet_eval_cell_pub(&doc, ',', STR("=D8+1"), out, (isize)sizeof(out));
+    CHECK(res.len > 0);
+    doc_free(&doc);
+}
+
+static void test_svg_bugs_and_view(void) {
+    u32 *px = (u32 *)os_mem_calloc((usize)TVE_CANVAS_SZ * (usize)TVE_CANVAS_SZ, sizeof(u32));
+    CHECK(px != 0);
+    SwCanvas c = {0};
+    canvas_init(&c, px, TVE_CANVAS_SZ, TVE_CANVAS_SZ);
+
+    /* 1. Nonzero vs Evenodd fill rule on self-intersecting 5-point star */
+    const char *star_nz =
+        "<svg viewBox=\"0 0 100 100\">"
+        "<polygon fill=\"#ff0000\" points=\"50,5 65,95 5,38 95,38 35,95\"/>"
+        "</svg>";
+    NoteSvgDoc *doc = note_svg_doc_parse(str_from_cstr(star_nz));
+    CHECK(doc != 0 && doc->shape_count == 1);
+    NoteSvgViewOpts opt = { .zoom = 1.0f, .bg_mode = SVG_BG_WHITE, .dark_theme = 0 };
+    NoteSvgStats st = {0};
+    note_svg_doc_render(doc, &c, &opt, &st);
+    u32 center_nz = px[(TVE_CANVAS_SZ / 2) * TVE_CANVAS_SZ + (TVE_CANVAS_SZ / 2)];
+    CHECK(tve_px_near(center_nz, 255, 0, 0, TVE_COL_TOL));
+    note_svg_doc_free(doc);
+
+    const char *star_eo =
+        "<svg viewBox=\"0 0 100 100\">"
+        "<polygon fill=\"#ff0000\" fill-rule=\"evenodd\" points=\"50,5 65,95 5,38 95,38 35,95\"/>"
+        "</svg>";
+    doc = note_svg_doc_parse(str_from_cstr(star_eo));
+    CHECK(doc != 0);
+    note_svg_doc_render(doc, &c, &opt, &st);
+    u32 center_eo = px[(TVE_CANVAS_SZ / 2) * TVE_CANVAS_SZ + (TVE_CANVAS_SZ / 2)];
+    CHECK(tve_px_near(center_eo, 255, 255, 255, TVE_COL_TOL));
+    note_svg_doc_free(doc);
+
+    /* 2. Compact elliptical arc flags, linearGradient, <style>, <use>, display:none, currentColor, doc bg */
+    const char *rich =
+        "<svg viewBox=\"0 0 100 100\" style=\"background:#112233\" color=\"#00ff00\">"
+        "<defs>"
+        "  <style>.gbox { fill: url(#lg); } .hide { display: none; fill: #ff00ff; }</style>"
+        "  <linearGradient id=\"lg\" x1=\"0%\" y1=\"0%\" x2=\"100%\" y2=\"0%\">"
+        "    <stop offset=\"0%\" stop-color=\"#ff0000\"/>"
+        "    <stop offset=\"100%\" stop-color=\"#0000ff\"/>"
+        "  </linearGradient>"
+        "  <circle id=\"u1\" cx=\"0\" cy=\"0\" r=\"10\" fill=\"currentColor\"/>"
+        "</defs>"
+        "<rect class=\"gbox\" x=\"10\" y=\"10\" width=\"80\" height=\"30\"/>"
+        "<rect class=\"hide\" x=\"0\" y=\"0\" width=\"100\" height=\"100\"/>"
+        "<path d=\"M20 70 A20 20 0 0160 70 A20 20 0 1120 70 Z\" fill=\"#ffff00\"/>"
+        "<use href=\"#u1\" x=\"80\" y=\"75\"/>"
+        "</svg>";
+    doc = note_svg_doc_parse(str_from_cstr(rich));
+    CHECK(doc != 0 && doc->has_doc_bg && doc->doc_bg_rgb == TVE_HEX_BLUE_BG);
+    CHECK(doc->grad_count == 1 && doc->shape_count == 3); /* hidden rect skipped! */
+
+    /* Auto bg honors SVG style="background:#112233" */
+    opt.bg_mode = SVG_BG_AUTO;
+    note_svg_doc_render(doc, &c, &opt, &st);
+    CHECK(st.has_doc_bg && st.doc_bg_rgb == TVE_HEX_BLUE_BG);
+    CHECK(tve_px_near(px[2 * TVE_CANVAS_SZ + 2], 0x11, 0x22, 0x33, 2));
+
+    /* Linear gradient left is red-dominant, right is blue-dominant */
+    u32 gl = px[36 * TVE_CANVAS_SZ + 36];
+    u32 gr = px[36 * TVE_CANVAS_SZ + 124];
+    CHECK(((gl >> 16) & 0xFFu) > ((gl) & 0xFFu));
+    CHECK(((gr) & 0xFFu) > ((gr >> 16) & 0xFFu));
+
+    /* Compact arc circle center is yellow */
+    u32 arc_px = px[110 * TVE_CANVAS_SZ + 68];
+    CHECK(tve_px_near(arc_px, 255, 255, 0, TVE_COL_TOL));
+
+    /* <use> with inherited currentColor is green */
+    u32 use_px = px[116 * TVE_CANVAS_SZ + 124];
+    CHECK(tve_px_near(use_px, 0, 255, 0, TVE_COL_TOL));
+
+    /* Background override modes: White, Dark, Alpha Tiles, Custom */
+    opt.bg_mode = SVG_BG_WHITE;
+    note_svg_doc_render(doc, &c, &opt, &st);
+    CHECK(tve_px_near(px[2 * TVE_CANVAS_SZ + 2], 255, 255, 255, 2));
+
+    opt.bg_mode = SVG_BG_DARK;
+    note_svg_doc_render(doc, &c, &opt, &st);
+    CHECK((((px[2 * TVE_CANVAS_SZ + 2] >> 16) & 0xFFu) < TVE_LUMA_DARK_CUT));
+
+    opt.bg_mode = SVG_BG_CHECK;
+    note_svg_doc_render(doc, &c, &opt, &st);
+    CHECK(px[2 * TVE_CANVAS_SZ + 2] != px[2 * TVE_CANVAS_SZ + (SVG_CHECK_CELL + 2)]);
+
+    opt.bg_mode = SVG_BG_CUSTOM;
+    opt.custom_bg_rgb = TVE_HEX_CUSTOM_BG;
+    note_svg_doc_render(doc, &c, &opt, &st);
+    CHECK(tve_px_near(px[2 * TVE_CANVAS_SZ + 2], 0x33, 0x66, 0x99, 2));
+
+    /* Zoom & Pan shift renders cleanly without NaN */
+    opt.zoom = 2.0f;
+    opt.pan_x = 30.0f;
+    opt.pan_y = -15.0f;
+    note_svg_doc_render(doc, &c, &opt, &st);
+    CHECK(st.fit_scale > 0.0f);
+    note_svg_doc_free(doc);
+
+    /* Root <rect width="100%" height="100%"> doc background detection */
+    const char *root_bg =
+        "<svg viewBox=\"0 0 100 100\"><rect width=\"100%\" height=\"100%\" fill=\"#223344\"/></svg>";
+    doc = note_svg_doc_parse(str_from_cstr(root_bg));
+    CHECK(doc != 0 && doc->has_doc_bg && doc->doc_bg_rgb == TVE_HEX_RECT_BG);
+    note_svg_doc_free(doc);
+
+    os_mem_free(px);
+}
+
+static void tve_write_f32_le(u8 *dst, f32 v) {
+    u32 u = 0;
+    mem_copy(&u, &v, sizeof(u));
+    dst[0] = (u8)(u & 0xFFu);
+    dst[1] = (u8)((u >> 8) & 0xFFu);
+    dst[2] = (u8)((u >> 16) & 0xFFu);
+    dst[3] = (u8)((u >> 24) & 0xFFu);
+}
+
+static void tve_write_stl_tri(u8 *dst, f32 ax, f32 ay, f32 az,
+                              f32 bx, f32 by, f32 bz, f32 cx, f32 cy, f32 cz) {
+    mem_zero(dst, TVE_STL_TRI_BYTES);
+    tve_write_f32_le(dst + 12, ax);
+    tve_write_f32_le(dst + 16, ay);
+    tve_write_f32_le(dst + 20, az);
+    tve_write_f32_le(dst + 24, bx);
+    tve_write_f32_le(dst + 28, by);
+    tve_write_f32_le(dst + 32, bz);
+    tve_write_f32_le(dst + 36, cx);
+    tve_write_f32_le(dst + 40, cy);
+    tve_write_f32_le(dst + 44, cz);
+}
+
+static void test_3d_objects_pick_focus(void) {
+    /* 1. Multi-object OBJ with 2 separated quads */
+    const char *obj_src =
+        "o LeftPanel\n"
+        "v -3.0 -0.5 0.0\n"
+        "v -1.5 -0.5 0.0\n"
+        "v -1.5  0.5 0.0\n"
+        "v -3.0  0.5 0.0\n"
+        "f 1 2 3 4\n"
+        "o RightPanel\n"
+        "v  1.5 -0.5 0.0\n"
+        "v  3.0 -0.5 0.0\n"
+        "v  3.0  0.5 0.0\n"
+        "v  1.5  0.5 0.0\n"
+        "f 5 6 7 8\n";
+    Note3dMesh *m = note_3d_parse(str_from_cstr(obj_src), "panels.obj");
+    CHECK(m != 0 && m->obj_count == 2);
+    CHECK(cstr_eq(m->objs[0].name, "LeftPanel") && m->objs[0].tri_count == 2);
+    CHECK(cstr_eq(m->objs[1].name, "RightPanel") && m->objs[1].tri_count == 2);
+
+    /* Front view (yaw=0, pitch=0): LeftPanel is on left side, RightPanel is on right side, center is gap */
+    Note3dRenderOpts ro = {
+        .yaw = 0.0f, .pitch = 0.0f, .dist = N3D_DEF_DIST,
+        .mode = N3D_SHADE_LIT, .show_grid = 0, .dark_theme = 1,
+    };
+    i32 hit_l = note_3d_pick_object(m, &ro, TVE_CANVAS_SZ, TVE_CANVAS_SZ, 44, TVE_CANVAS_SZ / 2);
+    i32 hit_c = note_3d_pick_object(m, &ro, TVE_CANVAS_SZ, TVE_CANVAS_SZ, TVE_CANVAS_SZ / 2, TVE_CANVAS_SZ / 2);
+    i32 hit_r = note_3d_pick_object(m, &ro, TVE_CANVAS_SZ, TVE_CANVAS_SZ, 116, TVE_CANVAS_SZ / 2);
+    CHECK(hit_l == 0);
+    CHECK(hit_c == IDX_NONE);
+    CHECK(hit_r == 1);
+
+    /* Focus camera onto RightPanel (obj 1) and tick smooth focus animation */
+    Note3dCamState cam = {0};
+    note_3d_cam_init(&cam);
+    cam.yaw = 0.0f;
+    cam.pitch = 0.0f;
+    note_3d_cam_focus_obj(&cam, m, 1, 1);
+    CHECK(cam.focus_anim == 1);
+    for (i32 s = 0; s < TVE_FOCUS_STEPS && cam.focus_anim; ++s) {
+        b32 anim = 0;
+        (void)note_3d_cam_tick_focus(&cam, TVE_DT_STEP, &anim);
+    }
+    CHECK(cam.focus_anim == 0);
+    CHECK(cam.target[0] > 0.5f);
+    CHECK(cam.dist < N3D_DEF_DIST);
+
+    /* Now center pixel hits RightPanel because camera is focused squarely on it! */
+    mem_copy(ro.target, cam.target, sizeof(ro.target));
+    ro.dist = cam.dist;
+    CHECK(note_3d_pick_object(m, &ro, TVE_CANVAS_SZ, TVE_CANVAS_SZ, TVE_CANVAS_SZ / 2, TVE_CANVAS_SZ / 2) == 1);
+
+    /* Selected highlight render produces distinct pixels from unselected */
+    u32 *fb1 = (u32 *)os_mem_calloc((usize)TVE_CANVAS_SZ * (usize)TVE_CANVAS_SZ, sizeof(u32));
+    u32 *fb2 = (u32 *)os_mem_calloc((usize)TVE_CANVAS_SZ * (usize)TVE_CANVAS_SZ, sizeof(u32));
+    f32 *zb = (f32 *)os_mem_alloc((usize)TVE_CANVAS_SZ * (usize)TVE_CANVAS_SZ * sizeof(f32));
+    CHECK(fb1 && fb2 && zb);
+    SwCanvas c1 = {0}, c2 = {0};
+    canvas_init(&c1, fb1, TVE_CANVAS_SZ, TVE_CANVAS_SZ);
+    canvas_init(&c2, fb2, TVE_CANVAS_SZ, TVE_CANVAS_SZ);
+    note_3d_opts_set_sel(&ro, IDX_NONE);
+    note_3d_render(m, &c1, zb, &ro);
+    note_3d_opts_set_sel(&ro, 1);
+    note_3d_render(m, &c2, zb, &ro);
+    i32 diff_px = 0;
+    for (i32 i = 0; i < TVE_CANVAS_SZ * TVE_CANVAS_SZ; ++i) {
+        if (fb1[i] != fb2[i]) diff_px++;
+    }
+    CHECK(diff_px > 20);
+    os_mem_free(fb1);
+    os_mem_free(fb2);
+    os_mem_free(zb);
+    note_3d_mesh_free(m);
+
+    /* 2. Binary STL with 2 disconnected triangles splits into 2 connected-component parts */
+    isize stl_sz = TVE_STL_FIRST_TRI + 2 * TVE_STL_TRI_BYTES;
+    u8 *stl = (u8 *)os_mem_calloc(1, (usize)stl_sz);
+    CHECK(stl != 0);
+    stl[TVE_STL_COUNT_OFF] = 2u;
+    tve_write_stl_tri(stl + TVE_STL_FIRST_TRI, -3.0f, 0.0f, 0.0f, -2.0f, 0.0f, 0.0f, -2.5f, 1.0f, 0.0f);
+    tve_write_stl_tri(stl + TVE_STL_FIRST_TRI + TVE_STL_TRI_BYTES, 2.0f, 0.0f, 0.0f, 3.0f, 0.0f, 0.0f, 2.5f, 1.0f, 0.0f);
+    Note3dMesh *sm = note_3d_parse(str_make(stl, stl_sz), "two_parts.stl");
+    CHECK(sm != 0 && sm->obj_count == 2);
+    CHECK(cstr_eq(sm->objs[0].name, "Part 1") && cstr_eq(sm->objs[1].name, "Part 2"));
+    note_3d_mesh_free(sm);
+    os_mem_free(stl);
+}
+
+static void run_vis_ext_tests(void) {
+    test_sheet_formula_chain();
+    test_svg_bugs_and_view();
+    test_3d_objects_pick_focus();
+}

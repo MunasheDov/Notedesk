@@ -735,6 +735,11 @@ static void note_views_ext_draw_single_pane(NoteUi *ui, Rect pane_r) {
             if (committed) note_app_mark_config_dirty(ui->app, 0, ui->now_sec);
             NoteUi sub_ui = *ui;
             if (dragging) sub_ui.f.allow_input = 0;
+            if (sub_ui.f.allow_input &&
+                (ui->f.inp->btn_pressed[OS_MBTN_LEFT] || ui->f.inp->btn_pressed[OS_MBTN_RIGHT]) &&
+                ui_region_contains(left_r, ui->f.inp->mouse_x, ui->f.inp->mouse_y)) {
+                note_vis_preview_clear_focus(tab);
+            }
             draw_editor_viewport(&sub_ui, tab, left_r);
             note_vis_preview_draw_pane(&sub_ui, tab, right_r);
         }

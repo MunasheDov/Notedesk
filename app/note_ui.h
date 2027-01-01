@@ -173,6 +173,7 @@ static inline void note_app_free_agent_ckpts(NoteApp *app) {
 }
 NoteTableState *note_tab_ensure_table_state(NoteTab *tab);
 b32  note_table_exec_cmd(NoteApp *app, u32 cmd_id, f64 now_sec);
+Str  note_sheet_eval_cell_pub(const NoteDoc *doc, u8 delim, Str raw_text, char *out_buf, isize out_cap);
 void note_diff_free(NoteApp *app);
 b32  note_diff_is_active(const NoteApp *app);
 b32  note_diff_open_tabs(NoteApp *app, i32 left_tab, i32 right_tab);
@@ -434,6 +435,8 @@ void        note_tab_free_bin_view(NoteTab *tab);
 void        note_tab_free_vis_preview(NoteTab *tab);
 void        note_bin_draw_viewport(NoteUi *ui, NoteTab *tab, Rect pane_r);
 void        note_vis_preview_draw_pane(NoteUi *ui, NoteTab *tab, Rect preview_r);
+b32         note_vis_preview_wants_keys(const NoteTab *tab, const OS_Input *inp);
+void        note_vis_preview_clear_focus(NoteTab *tab);
 b32         note_log_to_csv(Arena *a, Str log_text, Str *out_csv);
 void        note_codecs_v3_register(void);
 

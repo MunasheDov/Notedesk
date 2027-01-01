@@ -399,7 +399,7 @@ static b32 note_handle_global_shortcuts(NoteApp *app, NoteTab *tab, const OS_Inp
             continue;
         }
         NoteCmdId cid = note_cmd_match_key_app(app, k, m, app->focus);
-        if (note_views_w4_f2_table_guard(tab, cid, k, m)) continue;
+        if (app->focus == FOCUS_EDITOR && note_views_w4_f2_table_guard(tab, cid, k, m)) continue;
         if (cid != CMD_NONE) {
             if (note_cmd_exec_ex(app, cid, now_sec, inp->keys[i].is_repeat)) *out_redraw = 1;
             consumed = 1;
@@ -760,7 +760,9 @@ b32 note_app_update_and_render(NoteApp *app, const OS_Input *inp, SwCanvas *canv
             } else if (tab && tab->lang == SYN_LANG_MARKDOWN && tab->md_wysiwyg && !tab->doc.is_binary &&
                        md_tbl_is_active(tab)) {
                 md_tbl_handle_keys(app, tab, inp, now_sec, &pre_redraw);
-            } else if (!tab || (!tab->hex_mode && tab->view_id != VIEW_BIN_INFO)) {
+            } else if (!tab || (!tab->hex_mode && tab->view_id != VIEW_BIN_INFO &&
+                                !(tab->view_id == VIEW_VISUAL_PREVIEW && !tab->is_diff &&
+                                  (tab->doc.is_binary || note_vis_preview_wants_keys(tab, inp))))) {
                 note_handle_editor_keys(app, tab, inp, now_sec, &pre_redraw);
             }
         }

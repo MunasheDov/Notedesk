@@ -27,6 +27,8 @@ static const char *const kW19ScenNames[] = {
     "w19_3d_viewer_modes",
     "w24_multicursor_fold_banner",
     "w24_spell_and_folder_search",
+    "svg_pan_zoom_bg_picker",
+    "w19_3d_pick_and_focus",
 };
 
 /* ---- Shared Binary Fixture Builders ---- */
@@ -722,6 +724,133 @@ static i32 vui_scen_w24_spell_and_folder_search(VuiSession *s, const char *name)
     return viols;
 }
 
+static i32 vui_scen_svg_pan_zoom_bg_picker(VuiSession *s, const char *name) {
+    static const char kSvg[] =
+        "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 200 160\" style=\"background:#111827\" color=\"#38bdf8\">"
+        "<defs><style>.c { fill: url(#g1); stroke: currentColor; stroke-width: 2; }</style>"
+        "<linearGradient id=\"g1\" x1=\"0%\" y1=\"0%\" x2=\"100%\" y2=\"100%\">"
+        "<stop offset=\"0%\" stop-color=\"#1e293b\"/><stop offset=\"100%\" stop-color=\"#334155\"/></linearGradient>"
+        "<circle id=\"d\" cx=\"0\" cy=\"0\" r=\"10\" fill=\"#34d399\"/></defs>"
+        "<rect class=\"c\" x=\"10\" y=\"10\" width=\"180\" height=\"140\" rx=\"10\"/>"
+        "<path d=\"M60 80 A24 24 0 01108 80 A24 24 0 1160 80 Z\" fill=\"#fbbf24\"/>"
+        "<use href=\"#d\" x=\"140\" y=\"80\"/></svg>";
+    NoteApp *app = s->app;
+    i32 viols = 0;
+    NoteTab *tab = vui_tbl_setup_tab(app, "/tmp/notedesk_vui_demo/rich.svg",
+                                     "rich.svg", SYN_LANG_XML, 0, STR(kSvg));
+    if (!tab || !note_tab_set_view(app, tab, VIEW_VISUAL_PREVIEW)) {
+        vui_printf(1, "ASSERT_FAIL %s could not open .svg in VIEW_VISUAL_PREVIEW\n", name);
+        return 1;
+    }
+    i64 orig_bytes = tab->doc.total_bytes;
+    viols += vui_step_frame(s, name);
+    if (!vui_has_widget_node(s, NOTE_WT_VIS_PREVIEW, STR("vis_preview")) ||
+        !vui_has_widget_node(s, NOTE_WT_FORMAT_BAR, STR("vis_svg_bar"))) {
+        vui_printf(1, "ASSERT_FAIL %s SVG preview or subbar missing\n", name);
+        viols++;
+    }
+
+    /* Exercise +, -, 1:1, Fit subbar controls */
+    viols += vui_click_widget(s, name, STR("+"));
+    viols += vui_click_widget(s, name, STR("-"));
+    viols += vui_click_widget(s, name, STR("1:1"));
+    viols += vui_click_widget(s, name, STR("Fit"));
+
+    /* Wheel zoom & pan drag inside vis_preview body */
+    Rect vp_r = {0};
+    if (vui_w15_find_node(s, NOTE_WT_VIS_PREVIEW, STR("vis_preview"), 0, &vp_r)) {
+        i32 cx = vp_r.x + vp_r.w / 2;
+        i32 cy = vp_r.y + vp_r.h / 2;
+        s->inp.mouse_x = cx;
+        s->inp.mouse_y = cy;
+        s->inp.scroll_y = -2.0f;
+        viols += vui_step_frame(s, name);
+        s->inp.scroll_y = 0.0f;
+        s->inp.btn_pressed[OS_MBTN_LEFT] = 1;
+        s->inp.btn_down[OS_MBTN_LEFT] = 1;
+        viols += vui_step_frame(s, name);
+        s->inp.mouse_x = cx + 30;
+        s->inp.mouse_y = cy + 20;
+        viols += vui_step_frame(s, name);
+        s->inp.btn_down[OS_MBTN_LEFT] = 0;
+        viols += vui_step_frame(s, name);
+        /* Press 'f' to fit — must NOT type 'f' into the .svg editor */
+        vui_send_key(s, OS_KEY_F, 0);
+        viols += vui_step_frame(s, name);
+    }
+
+    /* Open Bg dropdown, hover options for live preview, open Custom color picker */
+    viols += vui_w19_pick_3d_dropdown(s, name, STR("Bg: SVG \xE2\x96\xBE"), STR("Alpha Tiles"));
+    viols += vui_w19_pick_3d_dropdown(s, name, STR("Bg: Alpha \xE2\x96\xBE"), STR("White"));
+    viols += vui_w19_pick_3d_dropdown(s, name, STR("Bg: White \xE2\x96\xBE"), STR("Dark"));
+    viols += vui_click_widget(s, name, STR("Bg: Dark \xE2\x96\xBE"));
+    viols += vui_step_frame(s, name);
+    viols += vui_click_widget(s, name, STR("Custom\xE2\x80\xA6"));
+    viols += vui_step_frame(s, name);
+    if (!vui_has_widget_node(s, NOTE_WT_POPOVER, STR("svg_color_picker"))) {
+        vui_printf(1, "ASSERT_FAIL %s svg_color_picker popover did not open\n", name);
+        viols++;
+    } else {
+        viols += vui_w15_step_light_dark(s, name);
+        viols += vui_click_widget(s, name, STR("Done"));
+        viols += vui_step_frame(s, name);
+    }
+
+    if (tab->doc.total_bytes != orig_bytes) {
+        vui_printf(1, "ASSERT_FAIL %s SVG preview keys leaked into editor (%lld vs %lld)\n",
+                   name, tab->doc.total_bytes, orig_bytes);
+        viols++;
+    }
+    return viols;
+}
+
+static i32 vui_scen_w19_3d_pick_and_focus(VuiSession *s, const char *name) {
+    static const char kMultiObj[] =
+        "o LeftCube\n"
+        "v -2.6 -0.5 -0.5\nv -1.6 -0.5 -0.5\nv -1.6 0.5 -0.5\nv -2.6 0.5 -0.5\n"
+        "v -2.6 -0.5 0.5\nv -1.6 -0.5 0.5\nv -1.6 0.5 0.5\nv -2.6 0.5 0.5\n"
+        "f 1 2 3 4\nf 5 8 7 6\nf 1 5 6 2\nf 2 6 7 3\nf 3 7 8 4\nf 4 8 5 1\n"
+        "o RightPyramid\n"
+        "v 1.5 -0.5 -0.6\nv 2.7 -0.5 -0.6\nv 2.7 -0.5 0.6\nv 1.5 -0.5 0.6\nv 2.1 0.9 0.0\n"
+        "f 9 12 11 10\nf 9 10 13\nf 10 11 13\nf 11 12 13\nf 12 9 13\n";
+    NoteApp *app = s->app;
+    i32 viols = 0;
+    NoteTab *tab = vui_tbl_setup_tab(app, "/tmp/notedesk_vui_demo/multi.obj",
+                                     "multi.obj", SYN_LANG_OBJ, 0, STR(kMultiObj));
+    if (!tab || !note_tab_set_view(app, tab, VIEW_VISUAL_PREVIEW)) {
+        vui_printf(1, "ASSERT_FAIL %s could not open multi.obj in VIEW_VISUAL_PREVIEW\n", name);
+        return 1;
+    }
+    i64 orig_bytes = tab->doc.total_bytes;
+    viols += vui_step_frame(s, name);
+
+    Rect vp_r = {0};
+    if (vui_w15_find_node(s, NOTE_WT_VIS_PREVIEW, STR("vis_preview"), 0, &vp_r)) {
+        /* Click right side of 3D viewport to pick RightPyramid, then press Z to focus */
+        i32 px = vp_r.x + (vp_r.w * 2) / 3;
+        i32 py = vp_r.y + vp_r.h / 2;
+        viols += vui_click(s, name, px, py, OS_MBTN_LEFT);
+        s->inp.mouse_x = px;
+        s->inp.mouse_y = py;
+        vui_send_key(s, OS_KEY_Z, 0);
+        for (i32 k = 0; k < 6; ++k) viols += vui_step_frame(s, name);
+        viols += vui_click_widget(s, name, STR("Focus"));
+        for (i32 k = 0; k < 4; ++k) viols += vui_step_frame(s, name);
+        vui_send_key(s, OS_KEY_F, OS_MOD_SHIFT);
+        viols += vui_step_frame(s, name);
+        vui_send_key(s, OS_KEY_ESCAPE, 0);
+        viols += vui_step_frame(s, name);
+    }
+    viols += vui_click_widget(s, name, STR("Reset"));
+    viols += vui_w15_step_light_dark(s, name);
+    if (tab->doc.total_bytes != orig_bytes) {
+        vui_printf(1, "ASSERT_FAIL %s 3D focus keys leaked into .obj editor (%lld vs %lld)\n",
+                   name, tab->doc.total_bytes, orig_bytes);
+        viols++;
+    }
+    return viols;
+}
+
 static i32 vui_run_w19_scenario(VuiSession *s, const char *name, b32 *out_matched) {
     *out_matched = 1;
     if (cstr_eq(name, "w19_i18n_japanese_live"))       return vui_scen_w19_i18n_japanese_live(s, name);
@@ -730,6 +859,8 @@ static i32 vui_run_w19_scenario(VuiSession *s, const char *name, b32 *out_matche
     if (cstr_eq(name, "w19_3d_viewer_modes"))          return vui_scen_w19_3d_viewer_modes(s, name);
     if (cstr_eq(name, "w24_multicursor_fold_banner"))  return vui_scen_w24_multicursor_fold_banner(s, name);
     if (cstr_eq(name, "w24_spell_and_folder_search"))  return vui_scen_w24_spell_and_folder_search(s, name);
+    if (cstr_eq(name, "svg_pan_zoom_bg_picker"))       return vui_scen_svg_pan_zoom_bg_picker(s, name);
+    if (cstr_eq(name, "w19_3d_pick_and_focus"))        return vui_scen_w19_3d_pick_and_focus(s, name);
     *out_matched = 0;
     return 0;
 }
