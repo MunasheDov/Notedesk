@@ -481,10 +481,10 @@ static b32 md_hl_inline_row_highlights(const NoteApp *app, SwCanvas *c, const Th
     if (app && app->overlays && app->overlay_count > 0) {
         for (i32 oi = 0; oi < app->overlay_count; ++oi) {
             const NoteOverlay *ov = &app->overlays[oi];
-            if (ov->tab_idx >= 0 && ov->tab_idx != app->active_tab) continue;
+            if (tab_h_is_valid(ov->tab) && tab_h_to_idx0(ov->tab) != app->active_tab) continue;
             if (ov->line != vr->line_idx) continue;
 
-            b32 is_cur = (oi == app->overlay_cur) ? 1 : 0;
+            b32 is_cur = (oi == overlay_h_to_idx0(app->overlay_cur)) ? 1 : 0;
             Color base_c = ovl_kind_color(th, ov->kind);
             Color fill_c = ovl_with_alpha(base_c, is_cur ? OVL_FILL_CUR_ALPHA : OVL_FILL_ALPHA);
             Color edge_c = ovl_with_alpha(base_c, is_cur ? RGBA_MAX : OVL_EDGE_ALPHA);
@@ -742,10 +742,10 @@ static void md_hl_tbl_cell_common(const NoteApp *app, SwCanvas *c, const ThemePa
         b32 clipped = 0;
         for (i32 oi = 0; oi < app->overlay_count; ++oi) {
             const NoteOverlay *ov = &app->overlays[oi];
-            if (ov->tab_idx >= 0 && ov->tab_idx != app->active_tab) continue;
+            if (tab_h_is_valid(ov->tab) && tab_h_to_idx0(ov->tab) != app->active_tab) continue;
             if (ov->line != rc->row_idx) continue;
 
-            b32 is_cur = (oi == app->overlay_cur) ? 1 : 0;
+            b32 is_cur = (oi == overlay_h_to_idx0(app->overlay_cur)) ? 1 : 0;
             Color base_c = ovl_kind_color(th, ov->kind);
             if (ov->col_end <= ov->col_start) {
                 if (rc->draw_row_tint) {
@@ -800,9 +800,9 @@ static void md_hl_csv_row_tint(const NoteApp *app, SwCanvas *c, const ThemePalet
     i32 bar_w = ui_sc(dpi, (f32)OVL_BAR_W, OVL_BAR_W_MIN);
     for (i32 oi = 0; oi < app->overlay_count; ++oi) {
         const NoteOverlay *ov = &app->overlays[oi];
-        if (ov->tab_idx >= 0 && ov->tab_idx != app->active_tab) continue;
+        if (tab_h_is_valid(ov->tab) && tab_h_to_idx0(ov->tab) != app->active_tab) continue;
         if (ov->line != row_idx || ov->col_end > ov->col_start) continue;
-        b32 is_cur = (oi == app->overlay_cur) ? 1 : 0;
+        b32 is_cur = (oi == overlay_h_to_idx0(app->overlay_cur)) ? 1 : 0;
         ovl_draw_row_tint(c, band_r, bar_w, ovl_kind_color(th, ov->kind), is_cur);
     }
 }
@@ -831,7 +831,7 @@ static void md_hl_csv_row_badges(NoteUi *ui, i64 row_idx, i32 ry, i32 rh, Rect c
 
     for (i32 oi = 0; oi < app->overlay_count; ++oi) {
         const NoteOverlay *ov = &app->overlays[oi];
-        if (ov->tab_idx >= 0 && ov->tab_idx != app->active_tab) continue;
+        if (tab_h_is_valid(ov->tab) && tab_h_to_idx0(ov->tab) != app->active_tab) continue;
         if (ov->line != row_idx || !ov->label[0]) continue;
         if (!ovl_draw_compact_badge(ui, oi, ov, py, ph, ppx, pfm.line_height, pad_x, next_gap,
                                     clip_r, &badge_r, hot, out_tip)) {

@@ -74,18 +74,20 @@ enum {
     OVL_ELLIPSIZE_EXTRA    = 8,
 };
 
+BASE_STATIC_ASSERT(sizeof(NoteOverlay) <= 344, "NoteOverlay compact");
+
 typedef struct {
-    i32 ov_idx;
-    i32 anchor_y;
-    i32 row_top;
-    i32 row_bot;
+    OverlayH ov_idx;
+    i32      anchor_y;
+    i32      row_top;
+    i32      row_bot;
 } OvlMarginItem;
 
 typedef struct {
-    b32  active;
-    i32  ov_idx;
-    i32  rclick_ov;
-    Rect anchor;
+    b32      active;
+    OverlayH ov_idx;
+    OverlayH rclick_ov;
+    Rect     anchor;
 } OvlHoverTip;
 
 static inline Color ovl_kind_color(const ThemePalette *th, NoteOverlayKind kind) {
@@ -136,9 +138,9 @@ static b32 ovl_draw_line_tint_rect(const NoteApp *app, SwCanvas *c, const ThemeP
     i32 bar_w = ui_sc(dpi, (f32)OVL_BAR_W, OVL_BAR_W_MIN);
     for (i32 oi = 0; oi < app->overlay_count; ++oi) {
         const NoteOverlay *ov = &app->overlays[oi];
-        if (ov->tab_idx >= 0 && ov->tab_idx != app->active_tab) continue;
+        if (tab_h_is_valid(ov->tab) && tab_h_to_idx0(ov->tab) != app->active_tab) continue;
         if (ov->line != line_idx) continue;
-        b32 is_cur = (oi == app->overlay_cur) ? 1 : 0;
+        b32 is_cur = (oi == overlay_h_to_idx0(app->overlay_cur)) ? 1 : 0;
         Color base_c = ovl_kind_color(th, ov->kind);
         ovl_draw_row_tint(c, r, bar_w, base_c, is_cur);
         if ((!drew || is_cur) && out_top_col) *out_top_col = base_c;
@@ -151,7 +153,7 @@ static b32 ovl_draw_line_tint_rect(const NoteApp *app, SwCanvas *c, const ThemeP
 void note_overlays_clear(NoteApp *app) {
     if (!app) return;
     app->overlay_count = 0;
-    app->overlay_cur = IDX_NONE;
+    app->overlay_cur = overlay_h_nil();
     app->fast_paint.valid = 0;
 }
 
@@ -161,12 +163,13 @@ b32 note_overlays_remove(NoteApp *app, i32 idx) {
         app->overlays[j] = app->overlays[j + 1];
     }
     app->overlay_count--;
-    if (app->overlay_cur == idx) {
+    i32 cur = overlay_h_to_idx0(app->overlay_cur);
+    if (cur == idx) {
         app->overlay_cur = (app->overlay_count > 0)
-                               ? i32_min(idx, app->overlay_count - 1)
-                               : IDX_NONE;
-    } else if (app->overlay_cur > idx) {
-        app->overlay_cur--;
+                               ? overlay_h_from_idx0(i32_min(idx, app->overlay_count - 1))
+                               : overlay_h_nil();
+    } else if (cur > idx) {
+        app->overlay_cur = overlay_h_from_idx0(cur - 1);
     }
     app->fast_paint.valid = 0;
     return 1;
@@ -185,7 +188,8 @@ i32 note_overlays_remove_by_author(NoteApp *app, Str author) {
 
 void note_overlays_sync_offsets(const NoteApp *app, NoteOverlay *ov) {
     if (!app || !ov || !app->tabs || app->tab_count <= 0) return;
-    i32 ti = (ov->tab_idx >= 0 && ov->tab_idx < app->tab_count) ? ov->tab_idx : app->active_tab;
+    i32 ov_ti = tab_h_to_idx0(ov->tab);
+    i32 ti = (ov_ti >= 0 && ov_ti < app->tab_count) ? ov_ti : app->active_tab;
     if (ti < 0 || ti >= app->tab_count) return;
     const NoteTab *tab = &app->tabs[ti];
     i64 total_ln = doc_total_lines(&tab->doc);
@@ -210,7 +214,8 @@ void note_overlays_sync_offsets(const NoteApp *app, NoteOverlay *ov) {
 
 void note_overlays_sync_line_cols(const NoteApp *app, NoteOverlay *ov) {
     if (!app || !ov || !app->tabs || app->tab_count <= 0) return;
-    i32 ti = (ov->tab_idx >= 0 && ov->tab_idx < app->tab_count) ? ov->tab_idx : app->active_tab;
+    i32 ov_ti = tab_h_to_idx0(ov->tab);
+    i32 ti = (ov_ti >= 0 && ov_ti < app->tab_count) ? ov_ti : app->active_tab;
     if (ti < 0 || ti >= app->tab_count) return;
     const NoteTab *tab = &app->tabs[ti];
 
@@ -258,7 +263,7 @@ void note_overlays_doc_edit_cb(void *ctx, const NoteDoc *doc, i64 off, i64 del_l
     /* Iterate ascending so doc_line_from_offset's forward piece cache hits on every overlay */
     for (i32 i = 0; i < app->overlay_count;) {
         NoteOverlay *ov = &app->overlays[i];
-        i32 ov_ti = (ov->tab_idx >= 0) ? ov->tab_idx : app->active_tab;
+        i32 ov_ti = tab_h_is_valid(ov->tab) ? tab_h_to_idx0(ov->tab) : app->active_tab;
         if (ov_ti != tab_idx || !ov->anchored || ov->end_off < off) {
             i++;
             continue;
@@ -310,7 +315,7 @@ void note_overlays_doc_swap_cb(void *ctx, const NoteDoc *doc, i64 a_s, i64 a_e, 
 
     for (i32 i = 0; i < app->overlay_count; ++i) {
         NoteOverlay *ov = &app->overlays[i];
-        i32 ov_ti = (ov->tab_idx >= 0) ? ov->tab_idx : app->active_tab;
+        i32 ov_ti = tab_h_is_valid(ov->tab) ? tab_h_to_idx0(ov->tab) : app->active_tab;
         if (ov_ti != tab_idx || !ov->anchored) continue;
 
         if (ov->start_off >= a_s && ov->end_off <= a_e) {
@@ -346,8 +351,9 @@ b32 note_overlays_goto(NoteApp *app, i32 idx) {
     if (!app || !app->overlays || app->overlay_count <= 0) return 0;
     if (idx < 0 || idx >= app->overlay_count) return 0;
     const NoteOverlay *ov = &app->overlays[idx];
-    if (ov->tab_idx >= 0 && ov->tab_idx < app->tab_count && ov->tab_idx != app->active_tab) {
-        app->active_tab = ov->tab_idx;
+    i32 ov_ti = tab_h_to_idx0(ov->tab);
+    if (ov_ti >= 0 && ov_ti < app->tab_count && ov_ti != app->active_tab) {
+        app->active_tab = ov_ti;
         note_app_sync_window_title(app);
     }
     NoteTab *tab = note_app_active_tab(app);
@@ -362,7 +368,7 @@ b32 note_overlays_goto(NoteApp *app, i32 idx) {
     i64 col = i64_clamp(0, (i64)ov->col_start, i64_max(0, le - ls));
     doc_move_cursor(&tab->doc, ls + col, 0);
     tab->preferred_x_px = IDX_NONE;
-    app->overlay_cur = idx;
+    app->overlay_cur = overlay_h_from_idx0(idx);
     app->focus = FOCUS_EDITOR;
     note_app_center_cursor(app, tab);
     if (ov->label[0]) {
@@ -378,7 +384,7 @@ b32 note_overlays_goto(NoteApp *app, i32 idx) {
 b32 note_overlays_step(NoteApp *app, i32 delta) {
     if (!app || !app->overlays || app->overlay_count <= 0) return 0;
     i32 n = app->overlay_count;
-    i32 cur = app->overlay_cur;
+    i32 cur = overlay_h_to_idx0(app->overlay_cur);
     i32 next = 0;
     if (cur < 0 || cur >= n) {
         next = (delta < 0) ? (n - 1) : 0;
@@ -479,10 +485,10 @@ static b32 editor_draw_row_overlay_bg_style(const NoteApp *app, SwCanvas *c, con
     i32 bar_w = ui_sc(dpi, (f32)OVL_BAR_W, OVL_BAR_W_MIN);
     for (i32 oi = 0; oi < app->overlay_count; ++oi) {
         const NoteOverlay *ov = &app->overlays[oi];
-        if (ov->tab_idx >= 0 && ov->tab_idx != app->active_tab) continue;
+        if (tab_h_is_valid(ov->tab) && tab_h_to_idx0(ov->tab) != app->active_tab) continue;
         if (ov->line != line_idx) continue;
 
-        b32 is_cur = (oi == app->overlay_cur) ? 1 : 0;
+        b32 is_cur = (oi == overlay_h_to_idx0(app->overlay_cur)) ? 1 : 0;
         Color base_c = ovl_kind_color(th, ov->kind);
 
         if (ov->col_end > ov->col_start) {
@@ -516,12 +522,12 @@ static void ovl_collect_margin_items(const NoteApp *app, i64 line_idx, i32 conte
     if (!app || !app->overlays || !items || !io_count || cap <= 0) return;
     for (i32 oi = 0; oi < app->overlay_count && *io_count < cap; ++oi) {
         const NoteOverlay *ov = &app->overlays[oi];
-        if (ov->tab_idx >= 0 && ov->tab_idx != app->active_tab) continue;
+        if (tab_h_is_valid(ov->tab) && tab_h_to_idx0(ov->tab) != app->active_tab) continue;
         if (ov->line != line_idx || !ov->label[0]) continue;
 
         b32 seen = 0;
         for (i32 k = 0; k < *io_count; ++k) {
-            if (items[k].ov_idx == oi) {
+            if (overlay_h_to_idx0(items[k].ov_idx) == oi) {
                 seen = 1;
                 break;
             }
@@ -529,7 +535,7 @@ static void ovl_collect_margin_items(const NoteApp *app, i64 line_idx, i32 conte
         if (seen) continue;
 
         OvlMarginItem *it = &items[(*io_count)++];
-        it->ov_idx = oi;
+        it->ov_idx = overlay_h_from_idx0(oi);
         it->row_top = content_y;
         it->row_bot = content_y + content_h;
         it->anchor_y = content_y + content_h / 2;
@@ -576,13 +582,14 @@ static void ovl_draw_tufte_margin(NoteUi *ui, Rect right_m, const OvlMarginItem 
     i32 margin_next_y = right_m.y + gap_y;
     i32 clicked_ov = IDX_NONE;
     i32 remove_ov = IDX_NONE;
-    i32 rclick_ov = IDX_NONE;
+    OverlayH rclick_ov = overlay_h_nil();
 
     canvas_push_clip(c, right_m);
     for (i32 i = 0; i < count; ++i) {
         const OvlMarginItem *mi = &items[i];
-        if (mi->ov_idx < 0 || mi->ov_idx >= app->overlay_count) continue;
-        const NoteOverlay *ov = &app->overlays[mi->ov_idx];
+        i32 mi_idx = overlay_h_to_idx0(mi->ov_idx);
+        if (mi_idx < 0 || mi_idx >= app->overlay_count) continue;
+        const NoteOverlay *ov = &app->overlays[mi_idx];
         if (!ov->label[0]) continue;
 
         b32 has_author = (ov->author[0] != 0) ? 1 : 0;
@@ -601,7 +608,7 @@ static void ovl_draw_tufte_margin(NoteUi *ui, Rect right_m, const OvlMarginItem 
         Rect card_r = rect_make(card_x, cy, card_w, card_h);
         margin_next_y = cy + card_h + gap_y;
 
-        b32 is_cur = (mi->ov_idx == app->overlay_cur) ? 1 : 0;
+        b32 is_cur = overlay_h_eq(mi->ov_idx, app->overlay_cur) ? 1 : 0;
         b32 card_hot = hot && ui_region_contains(card_r, inp->mouse_x, inp->mouse_y);
         Color base_c = ovl_kind_color(th, ov->kind);
         Color lead_c = ovl_with_alpha(base_c, is_cur ? OVL_TUFTE_LEADER_CUR_A : OVL_TUFTE_LEADER_A);
@@ -673,8 +680,8 @@ static void ovl_draw_tufte_margin(NoteUi *ui, Rect right_m, const OvlMarginItem 
             if (inp->btn_pressed[OS_MBTN_RIGHT]) {
                 rclick_ov = mi->ov_idx;
             } else if (inp->btn_pressed[OS_MBTN_LEFT]) {
-                if (close_hot) remove_ov = mi->ov_idx;
-                else clicked_ov = mi->ov_idx;
+                if (close_hot) remove_ov = mi_idx;
+                else clicked_ov = mi_idx;
             }
         }
     }
@@ -683,8 +690,8 @@ static void ovl_draw_tufte_margin(NoteUi *ui, Rect right_m, const OvlMarginItem 
     if (remove_ov >= 0) {
         (void)note_overlays_remove(app, remove_ov);
         *ui->f.needs_redraw = 1;
-    } else if (rclick_ov >= 0) {
-        note_app_open_overlay_menu(app, rclick_ov, inp->mouse_x, inp->mouse_y);
+    } else if (overlay_h_is_valid(rclick_ov)) {
+        note_app_open_overlay_menu(app, overlay_h_to_idx0(rclick_ov), inp->mouse_x, inp->mouse_y);
         *ui->f.needs_redraw = 1;
     } else if (clicked_ov >= 0) {
         (void)note_overlays_goto(app, clicked_ov);
@@ -697,7 +704,7 @@ static b32 ovl_draw_compact_badge(NoteUi *ui, i32 oi, const NoteOverlay *ov,
                                   Rect clip_r, i32 *io_badge_r, b32 hot, OvlHoverTip *out_tip) {
     SwCanvas *c = ui->f.c;
     const ThemePalette *th = ui->th;
-    b32 is_cur = (oi == ui->app->overlay_cur) ? 1 : 0;
+    b32 is_cur = (oi == overlay_h_to_idx0(ui->app->overlay_cur)) ? 1 : 0;
     Color base_c = ovl_kind_color(th, ov->kind);
     Color bg_c = ovl_with_alpha(base_c, is_cur ? OVL_PILL_CUR_ALPHA : OVL_PILL_ALPHA);
     Color bd_c = ovl_with_alpha(base_c, is_cur ? RGBA_MAX : OVL_EDGE_ALPHA);
@@ -717,10 +724,10 @@ static b32 ovl_draw_compact_badge(NoteUi *ui, i32 oi, const NoteOverlay *ov,
 
     if (hot && out_tip && ui_region_contains(br, ui->f.inp->mouse_x, ui->f.inp->mouse_y)) {
         out_tip->active = 1;
-        out_tip->ov_idx = oi;
+        out_tip->ov_idx = overlay_h_from_idx0(oi);
         out_tip->anchor = br;
         if (ui->f.inp->btn_pressed[OS_MBTN_RIGHT]) {
-            out_tip->rclick_ov = oi;
+            out_tip->rclick_ov = overlay_h_from_idx0(oi);
         }
     }
     return 1;
@@ -749,13 +756,13 @@ static void editor_draw_row_overlays(NoteUi *ui, i64 line_idx, i32 content_y, i3
 
     for (i32 oi = 0; oi < app->overlay_count; ++oi) {
         const NoteOverlay *ov = &app->overlays[oi];
-        if (ov->tab_idx >= 0 && ov->tab_idx != app->active_tab) continue;
+        if (tab_h_is_valid(ov->tab) && tab_h_to_idx0(ov->tab) != app->active_tab) continue;
         if (ov->line != line_idx || !ov->label[0]) continue;
 
         Str full_lbl = ov->author[0]
                            ? str_fmt(&app->frame, "%s \xC2\xB7 %s", ov->author, ov->label)
                            : str_from_cstr(ov->label);
-        b32 is_cur = (oi == app->overlay_cur) ? 1 : 0;
+        b32 is_cur = (oi == overlay_h_to_idx0(app->overlay_cur)) ? 1 : 0;
         Color base_c = ovl_kind_color(th, ov->kind);
         Color bg_c = ovl_with_alpha(base_c, is_cur ? OVL_PILL_CUR_ALPHA : OVL_PILL_ALPHA);
         Color bd_c = ovl_with_alpha(base_c, is_cur ? RGBA_MAX : OVL_EDGE_ALPHA);
@@ -781,11 +788,11 @@ static void editor_draw_row_overlays(NoteUi *ui, i64 line_idx, i32 content_y, i3
                 if (hot && out_tip && ui_region_contains(pr, inp->mouse_x, inp->mouse_y)) {
                     if (was_trunc) {
                         out_tip->active = 1;
-                        out_tip->ov_idx = oi;
+                        out_tip->ov_idx = overlay_h_from_idx0(oi);
                         out_tip->anchor = pr;
                     }
                     if (inp->btn_pressed[OS_MBTN_RIGHT]) {
-                        out_tip->rclick_ov = oi;
+                        out_tip->rclick_ov = overlay_h_from_idx0(oi);
                     }
                 }
                 pill_x += pw + next_gap;
@@ -806,10 +813,11 @@ static void ovl_draw_hover_card(NoteUi *ui, Rect bounds, const OvlHoverTip *tip,
     NoteApp *app = ui->app;
     const OS_Input *inp = ui->f.inp;
     if (!app || !app->overlays || !tip || !tip->active) return;
-    if (tip->ov_idx < 0 || tip->ov_idx >= app->overlay_count) return;
+    i32 tip_idx = overlay_h_to_idx0(tip->ov_idx);
+    if (tip_idx < 0 || tip_idx >= app->overlay_count) return;
     if (inp->btn_down[OS_MBTN_LEFT] || inp->btn_down[OS_MBTN_RIGHT] || inp->btn_down[OS_MBTN_MIDDLE]) return;
 
-    const NoteOverlay *ov = &app->overlays[tip->ov_idx];
+    const NoteOverlay *ov = &app->overlays[tip_idx];
     if (!ov->label[0]) return;
 
     SwCanvas *c = ui->f.c;

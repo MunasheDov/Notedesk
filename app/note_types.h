@@ -369,14 +369,14 @@ enum {
 };
 
 typedef struct {
-    i32             tab_idx;
     i64             line;
-    i32             col_start;
-    i32             col_end;
     i64             start_off;
     i64             end_off;
-    b32             anchored;
+    i32             col_start;
+    i32             col_end;
+    TabH            tab;
     NoteOverlayKind kind;
+    u8              anchored;
     char            label[NOTE_OVL_LABEL_CAP];
     char            author[NOTE_OVL_AUTHOR_CAP];
 } NoteOverlay;
@@ -881,7 +881,7 @@ typedef struct {
     i32             ctx_x;
     i32             ctx_y;
     i32             ctx_tab_idx;
-    i32             ctx_ovl_idx;
+    OverlayH        ctx_ovl_idx;
 
     /* Updater */
     UpdaterInfo     updater;
@@ -930,7 +930,7 @@ typedef struct {
     ScrollState          keybind_scroll;
     NoteOverlay         *overlays;
     i32                  overlay_count;
-    i32                  overlay_cur;
+    OverlayH             overlay_cur;
     void                *agent_ckpts;
     b32                  pending_diff_open;
     i32                  diff_pick_side;

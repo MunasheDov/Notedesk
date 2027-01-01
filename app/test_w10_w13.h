@@ -543,7 +543,7 @@ static void test_w11_w12_help_html_plan9_and_errors(void) {
         "/proj/src/main.c:3:5: warning: unused variable 'unused_x'\n");
     CHECK(note_tasks_parse_errors_to_overlays(app, gcc_out, STR("/proj"), STR_EMPTY) == 2);
     CHECK(app->overlay_count == 2);
-    CHECK(app->overlays[0].tab_idx == ci && app->overlays[0].line == 1);
+    CHECK(tab_h_to_idx0(app->overlays[0].tab) == ci && app->overlays[0].line == 1);
     CHECK(app->overlays[0].col_start == 14 && app->overlays[0].col_end == 17);
     CHECK(app->overlays[0].kind == OVL_ERR && cstr_eq(app->overlays[0].author, "task"));
     CHECK(app->overlays[1].line == 2 && app->overlays[1].col_start == 4 && app->overlays[1].kind == OVL_WARN);

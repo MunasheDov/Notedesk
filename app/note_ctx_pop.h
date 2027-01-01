@@ -146,8 +146,9 @@ static u32 note_ctx_flag(const NoteApp *app) {
 
 static const NoteOverlay *note_ctx_overlay_get(const NoteApp *app) {
     if (!app || app->ctx_kind != CTX_OVERLAY || !app->overlays) return 0;
-    if (app->ctx_ovl_idx < 0 || app->ctx_ovl_idx >= app->overlay_count) return 0;
-    return &app->overlays[app->ctx_ovl_idx];
+    i32 oi = overlay_h_to_idx0(app->ctx_ovl_idx);
+    if (oi < 0 || oi >= app->overlay_count) return 0;
+    return &app->overlays[oi];
 }
 
 static void note_ctx_exec_overlay(NoteApp *app, i32 idx) {
@@ -156,7 +157,7 @@ static void note_ctx_exec_overlay(NoteApp *app, i32 idx) {
         note_app_close_popover(app, 0);
         return;
     }
-    i32 ovl_idx = app->ctx_ovl_idx;
+    i32 ovl_idx = overlay_h_to_idx0(app->ctx_ovl_idx);
     b32 has_author = (ov->author[0] != 0) ? 1 : 0;
     Str author_s = has_author ? str_clone(&app->frame, str_from_cstr(ov->author)) : STR_EMPTY;
     note_app_close_popover(app, 0);

@@ -14,7 +14,7 @@ static void vui_set_overlay(NoteApp *app, i32 idx, i64 line, i32 col_start, i32 
     if (!app || !app->overlays || idx < 0 || idx >= NOTE_MAX_OVERLAYS) return;
     NoteOverlay *ov = &app->overlays[idx];
     mem_zero(ov, sizeof(*ov));
-    ov->tab_idx = app->active_tab;
+    ov->tab = tab_h_from_idx0(app->active_tab);
     ov->line = line;
     ov->col_start = col_start;
     ov->col_end = col_end;
@@ -70,7 +70,7 @@ static i32 vui_scen_tufte_margin_inlays_ultrawide(VuiSession *s, const char *nam
     doc_move_cursor(&tab->doc, tab->doc.total_bytes, 0);
 
     app->overlay_count = 4;
-    app->overlay_cur = 0;
+    app->overlay_cur = overlay_h_from_idx0(0);
     vui_set_overlay(app, 0, 2, 2, 13, OVL_INFO, kLblInfo);
     vui_set_overlay(app, 1, 3, 2, 10, OVL_WARN, kLblWarn);
     vui_set_overlay(app, 2, 4, 2, 10, OVL_ERR, kLblErr);
@@ -93,10 +93,10 @@ static i32 vui_scen_tufte_margin_inlays_ultrawide(VuiSession *s, const char *nam
     viols += vui_step_frame(s, name);
 
     static const i32 kCardY[] = { 180, 240, 310 };
-    for (isize k = 0; k < countof(kCardY) && app->overlay_cur == 0; ++k) {
+    for (isize k = 0; k < countof(kCardY) && overlay_h_to_idx0(app->overlay_cur) == 0; ++k) {
         viols += vui_click(s, name, card_x, er.y + kCardY[k], OS_MBTN_LEFT);
     }
-    if (app->overlay_cur <= 0) {
+    if (overlay_h_to_idx0(app->overlay_cur) <= 0) {
         vui_printf(1, "ASSERT_FAIL %s clicking stacked Tufte margin card did not change overlay_cur\n", name);
         viols++;
     }
@@ -126,7 +126,7 @@ static i32 vui_scen_inlays_narrow_inline_and_badge(VuiSession *s, const char *na
     doc_move_cursor(&tab->doc, tab->doc.total_bytes, 0);
 
     app->overlay_count = 3;
-    app->overlay_cur = 0;
+    app->overlay_cur = overlay_h_from_idx0(0);
     vui_set_overlay(app, 0, 1, 2, 14, OVL_INFO, "inline pill ok");
     vui_set_overlay(app, 1, 2, 0, 24, OVL_WARN,
                     "WARN: Long diagnostic attached to wrapped line forcing compact right-edge badge.");
@@ -369,7 +369,7 @@ static i32 vui_scen_wysiwyg_and_csv_highlights(VuiSession *s, const char *name) 
     doc_move_cursor(&tab->doc, 19, 0);
     if (!app->overlays) app->overlays = arena_push(&app->perm, NoteOverlay, NOTE_MAX_OVERLAYS);
     app->overlay_count = 4;
-    app->overlay_cur = 0;
+    app->overlay_cur = overlay_h_from_idx0(0);
     vui_set_overlay(app, 0, 0, 10, 18, OVL_HINT, "Heading");
     vui_set_overlay(app, 1, 2, 9, 17, OVL_WARN, "Bullet bold");
     vui_set_overlay(app, 2, 8, 10, 15, OVL_ERR, "Tbl num");
@@ -448,7 +448,7 @@ static i32 vui_scen_dirty_close_recent_and_author_ovl(VuiSession *s, const char 
     app->wide_margin = NOTE_MARGIN_COMPACT;
     if (!app->overlays) app->overlays = arena_push(&app->perm, NoteOverlay, NOTE_MAX_OVERLAYS);
     app->overlay_count = 2;
-    app->overlay_cur = 0;
+    app->overlay_cur = overlay_h_from_idx0(0);
     vui_set_overlay(app, 0, 0, 0, 5, OVL_WARN, "Author tagged warning card");
     cstr_copy_cstr(app->overlays[0].author, NOTE_OVL_AUTHOR_CAP, "SecurityBot");
     vui_set_overlay(app, 1, 0, 0, 0, OVL_INFO, "Plain untagged note");
@@ -515,14 +515,14 @@ static i32 vui_scen_md_click_hscroll_and_overlays(VuiSession *s, const char *nam
     app->word_wrap = 1;
     doc_set_text_mem(&tab->doc, STR("let alpha = 1;\nlet beta = 2;\nlet gamma = 3;\n"));
     app->overlay_count = 3;
-    app->overlay_cur = 0;
+    app->overlay_cur = overlay_h_from_idx0(0);
     vui_set_overlay(app, 0, 0, 4, 9, OVL_INFO, "var alpha");
     vui_set_overlay(app, 1, 1, 4, 8, OVL_WARN, "unused beta");
     vui_set_overlay(app, 2, 2, 4, 9, OVL_HINT, "hint gamma");
     viols += vui_step_frame(s, name);
     vui_send_key(s, OS_KEY_RBRACKET, OS_MOD_ALT);
     viols += vui_step_frame(s, name);
-    if (app->overlay_cur != 1) viols++;
+    if (overlay_h_to_idx0(app->overlay_cur) != 1) viols++;
     vui_send_key(s, OS_KEY_ESCAPE, OS_MOD_ALT);
     viols += vui_step_frame(s, name);
     if (app->overlay_count != 0) viols++;

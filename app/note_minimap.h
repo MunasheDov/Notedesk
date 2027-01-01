@@ -361,7 +361,7 @@ static void note_minimap_draw(NoteUi *ui, NoteTab *tab, Rect r) {
         i64 win_end = win_start + (i64)draw_rows;
         for (i32 oi = 0; oi < app->overlay_count; ++oi) {
             const NoteOverlay *ov = &app->overlays[oi];
-            if (ov->tab_idx != app->active_tab) continue;
+            if (tab_h_to_idx0(ov->tab) != app->active_tab) continue;
             if (ov->line < win_start || ov->line >= win_end) continue;
             i32 py = inner_y + (i32)(ov->line - win_start) * NMM_PITCH;
             draw_rect_fill(c, rect_make(marker_x, py, NMM_MARKER_W, NMM_LINE_H),

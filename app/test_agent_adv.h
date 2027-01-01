@@ -126,7 +126,7 @@ static void test_adv_sticky_overlays(void) {
     doc_move_cursor(&t->doc, 32, 1);
     CHECK(doc_delete(&t->doc, 0, 12.0));
     CHECK(app->overlay_count == 0);
-    CHECK(app->overlay_cur == IDX_NONE);
+    CHECK(overlay_h_is_nil(app->overlay_cur));
 
     /* Two overlays: swallow the first -> second survives and overlay_cur stays valid */
     out = sb_from_buf(resp_buf, 65536);
@@ -138,7 +138,7 @@ static void test_adv_sticky_overlays(void) {
     CHECK(note_agent_exec_batch(app, add_two, &out, &quit, 13.0));
     CHECK(app->overlay_count == 2);
     CHECK(app->overlays[0].line == 0 && app->overlays[1].line == 4);
-    CHECK(app->overlay_cur == 0);
+    CHECK(overlay_h_to_idx0(app->overlay_cur) == 0);
 
     /* Delete line 1 completely (swallows first overlay "pre1\n") */
     doc_move_cursor(&t->doc, 0, 0);
@@ -147,7 +147,7 @@ static void test_adv_sticky_overlays(void) {
     CHECK(app->overlay_count == 1);
     CHECK(cstr_eq(app->overlays[0].label, "Second"));
     CHECK(app->overlays[0].line == 3);
-    CHECK(app->overlay_cur >= 0 && app->overlay_cur < app->overlay_count);
+    CHECK(overlay_h_to_idx0(app->overlay_cur) >= 0 && overlay_h_to_idx0(app->overlay_cur) < app->overlay_count);
 
     /* Move/swap lines (Alt+Up / Alt+Down) carries inlays with their lines */
     doc_set_text_mem(&t->doc, STR("first\nsecond\nthird\n"));

@@ -797,7 +797,7 @@ static void draw_editor_viewport(NoteUi *ui, NoteTab *tab, Rect er) {
                                  ? arena_push_raw(&app->frame, OvlMarginItem, (usize)app->overlay_count)
                                  : 0;
     i32 m_count = 0;
-    OvlHoverTip ovl_tip = { .ov_idx = IDX_NONE, .rclick_ov = IDX_NONE };
+    OvlHoverTip ovl_tip = { 0 };
 
     PROF_BEGIN("note_editor_draw_rows");
     for (i32 ri = 0; ri < row_count; ++ri) {
@@ -928,8 +928,8 @@ static void draw_editor_viewport(NoteUi *ui, NoteTab *tab, Rect er) {
     }
     PROF_END();
 
-    if (ovl_tip.rclick_ov >= 0) {
-        note_app_open_overlay_menu(app, ovl_tip.rclick_ov, inp->mouse_x, inp->mouse_y);
+    if (overlay_h_is_valid(ovl_tip.rclick_ov)) {
+        note_app_open_overlay_menu(app, overlay_h_to_idx0(ovl_tip.rclick_ov), inp->mouse_x, inp->mouse_y);
         *ui->f.needs_redraw = 1;
     }
     if (tufte_mode && m_count > 0) ovl_draw_tufte_margin(ui, right_m, m_items, m_count, fpx, dpi, hot, &ovl_tip);

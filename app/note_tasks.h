@@ -360,7 +360,7 @@ i32 note_tasks_parse_errors_to_overlays(NoteApp *app, Str output, Str base_dir, 
     if (!app->overlays && app->perm.cur) {
         app->overlays = arena_push(&app->perm, NoteOverlay, NOTE_MAX_OVERLAYS);
         app->overlay_count = 0;
-        app->overlay_cur = IDX_NONE;
+        app->overlay_cur = overlay_h_nil();
     }
     if (!app->overlays) return 0;
     (void)note_overlays_remove_by_author(app, STR("task"));
@@ -391,12 +391,12 @@ i32 note_tasks_parse_errors_to_overlays(NoteApp *app, Str output, Str base_dir, 
             b32 dup = 0;
             for (i32 oi = 0; oi < app->overlay_count && !dup; ++oi) {
                 const NoteOverlay *ex = &app->overlays[oi];
-                if (ex->tab_idx == ti && ex->line == ln0 && ex->col_start == c0 && str_eq(str_from_cstr(ex->label), lbl)) dup = 1;
+                if (tab_h_to_idx0(ex->tab) == ti && ex->line == ln0 && ex->col_start == c0 && str_eq(str_from_cstr(ex->label), lbl)) dup = 1;
             }
             if (dup) continue;
             NoteOverlay *ov = &app->overlays[app->overlay_count++];
             mem_zero(ov, sizeof(*ov));
-            ov->tab_idx = ti;
+            ov->tab = tab_h_from_idx0(ti);
             ov->line = ln0;
             ov->col_start = c0;
             ov->col_end = (d.col > 0) ? ntask_token_col_end(&tab->doc, ln0, c0) : 0;

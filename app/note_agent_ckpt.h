@@ -59,7 +59,7 @@ typedef struct {
     i32               active_tab;
     NoteOverlay      *overlays;
     i32               overlay_count;
-    i32               overlay_cur;
+    OverlayH          overlay_cur;
     NoteCkptViewSnap  view;
 } NoteCkptEntry;
 
@@ -154,10 +154,10 @@ static b32 agent_ckpt_capture_tab(const NoteTab *tab, i32 tab_idx, NoteCkptTabSn
 }
 
 static b32 agent_ckpt_capture_overlays(const NoteApp *app, b32 is_app, i32 tab_idx,
-                                       NoteOverlay **out_ov, i32 *out_cnt, i32 *out_cur) {
+                                       NoteOverlay **out_ov, i32 *out_cnt, OverlayH *out_cur) {
     *out_ov = 0;
     *out_cnt = 0;
-    *out_cur = IDX_NONE;
+    *out_cur = overlay_h_nil();
     if (!app || !app->overlays || app->overlay_count <= 0) return 1;
     i32 cnt = 0;
     for (i32 i = 0; i < app->overlay_count; ++i) {
@@ -167,11 +167,12 @@ static b32 agent_ckpt_capture_overlays(const NoteApp *app, b32 is_app, i32 tab_i
     NoteOverlay *buf = (NoteOverlay *)os_mem_alloc((usize)cnt * sizeof(NoteOverlay));
     if (!buf) return 0;
     i32 k = 0;
+    i32 old_cur = overlay_h_to_idx0(app->overlay_cur);
     for (i32 i = 0; i < app->overlay_count; ++i) {
         if (!is_app && !agent_ovl_matches_tab(app, &app->overlays[i], tab_idx)) continue;
         buf[k] = app->overlays[i];
-        if (!is_app) buf[k].tab_idx = tab_idx;
-        if (i == app->overlay_cur) *out_cur = k;
+        if (!is_app) buf[k].tab = tab_h_from_idx0(tab_idx);
+        if (i == old_cur) *out_cur = overlay_h_from_idx0(k);
         k++;
     }
     *out_ov = buf;
@@ -269,13 +270,14 @@ static void agent_ckpt_restore_tab_overlays(NoteApp *app, i32 target_tab, const 
     b32 removed_cur = 0;
     if (app->overlays && app->overlay_count > 0) {
         i32 dst = 0;
-        i32 new_cur = IDX_NONE;
+        OverlayH new_cur = overlay_h_nil();
+        i32 old_cur = overlay_h_to_idx0(app->overlay_cur);
         for (i32 i = 0; i < app->overlay_count; ++i) {
             if (agent_ovl_matches_tab(app, &app->overlays[i], target_tab)) {
-                if (i == app->overlay_cur) removed_cur = 1;
+                if (i == old_cur) removed_cur = 1;
                 continue;
             }
-            if (i == app->overlay_cur) new_cur = dst;
+            if (i == old_cur) new_cur = overlay_h_from_idx0(dst);
             if (dst != i) app->overlays[dst] = app->overlays[i];
             dst++;
         }
@@ -288,13 +290,14 @@ static void agent_ckpt_restore_tab_overlays(NoteApp *app, i32 target_tab, const 
         for (i32 i = 0; i < e->overlay_count && app->overlay_count < NOTE_MAX_OVERLAYS; ++i) {
             NoteOverlay *o = &app->overlays[app->overlay_count++];
             *o = e->overlays[i];
-            o->tab_idx = target_tab;
+            o->tab = tab_h_from_idx0(target_tab);
             note_overlays_sync_offsets(app, o);
             added++;
         }
-        if (e->overlay_cur >= 0 && e->overlay_cur < added &&
-            (removed_cur || app->overlay_cur < 0)) {
-            app->overlay_cur = base + e->overlay_cur;
+        i32 e_cur = overlay_h_to_idx0(e->overlay_cur);
+        if (e_cur >= 0 && e_cur < added &&
+            (removed_cur || overlay_h_is_nil(app->overlay_cur))) {
+            app->overlay_cur = overlay_h_from_idx0(base + e_cur);
         }
     }
 }
@@ -373,7 +376,8 @@ static i32 agent_ckpt_do_restore_app(AgentCtx *c, const NoteCkptEntry *e) {
         mem_copy(app->overlays, e->overlays, (usize)cnt * sizeof(NoteOverlay));
         app->overlay_count = cnt;
         for (i32 i = 0; i < cnt; ++i) note_overlays_sync_offsets(app, &app->overlays[i]);
-        app->overlay_cur = (e->overlay_cur >= 0 && e->overlay_cur < cnt) ? e->overlay_cur : IDX_NONE;
+        i32 e_cur = overlay_h_to_idx0(e->overlay_cur);
+        app->overlay_cur = (e_cur >= 0 && e_cur < cnt) ? e->overlay_cur : overlay_h_nil();
     }
     note_app_set_theme(app, e->view.theme_id);
     note_app_set_margin(app, e->view.wide_margin);

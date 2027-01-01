@@ -298,7 +298,7 @@ static void oracle_seed_overlays(NoteApp *app, NoteTab *tab, OracleRef *r, u64 *
         i64 c1 = oracle_rng_range(rng, c0 + 1, le - ls);
         NoteOverlay *ov = &app->overlays[app->overlay_count++];
         mem_zero(ov, sizeof(*ov));
-        ov->tab_idx = app->active_tab;
+        ov->tab = tab_h_from_idx0(app->active_tab);
         ov->line = ln;
         ov->col_start = (i32)c0;
         ov->col_end = (i32)c1;
@@ -310,7 +310,7 @@ static void oracle_seed_overlays(NoteApp *app, NoteTab *tab, OracleRef *r, u64 *
         r->ovls[r->ovl_cnt].whole_line = 0;
         r->ovl_cnt++;
     }
-    if (app->overlay_count > 0) app->overlay_cur = 0;
+    if (app->overlay_count > 0) app->overlay_cur = overlay_h_from_idx0(0);
 }
 
 static b32 oracle_verify_state(const OracleRef *r, const NoteApp *app, const NoteDoc *d,

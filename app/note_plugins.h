@@ -819,14 +819,14 @@ static i32 nplg_apply_overlay_reply(NoteApp *app, NoteTab *tab, Str author, Str 
         if (!c2.ok || !str_parse_i64(str_trim(c1.head), &line_1b)) continue;
         (void)str_parse_i64(str_trim(c2.head), &col_0b);
         NoteOverlay *o = &app->overlays[app->overlay_count++];
-        *o = (NoteOverlay){ .tab_idx = app->active_tab, .line = i64_clamp(0, line_1b - 1, i64_max(0, total_ln - 1)),
+        *o = (NoteOverlay){ .tab = tab_h_from_idx0(app->active_tab), .line = i64_clamp(0, line_1b - 1, i64_max(0, total_ln - 1)),
                             .col_start = i32_max(0, (i32)col_0b), .col_end = i32_max(0, (i32)col_0b) + 1, .kind = OVL_INFO };
         cstr_copy(o->label, NOTE_OVL_LABEL_CAP, str_trim(c2.tail));
         cstr_copy(o->author, NOTE_OVL_AUTHOR_CAP, author);
         note_overlays_sync_offsets(app, o);
         added++;
     }
-    if (added > 0 && app->overlay_cur < 0) (void)note_overlays_goto(app, base_idx);
+    if (added > 0 && overlay_h_is_nil(app->overlay_cur)) (void)note_overlays_goto(app, base_idx);
     app->fast_paint.valid = 0;
     return added;
 }

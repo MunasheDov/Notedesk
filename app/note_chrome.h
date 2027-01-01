@@ -774,7 +774,8 @@ static void chrome_draw_overlay_controls(NoteUi *ui, ChromeAnchors *ca, Rect *ro
     ca->overlay_prev_btn = ca->overlay_next_btn = ca->overlay_clear_btn = rect_make(0, 0, 0, 0);
     if (app->overlay_count <= 0) return;
 
-    i32 cur_n = (app->overlay_cur >= 0 && app->overlay_cur < app->overlay_count) ? (app->overlay_cur + 1) : 0;
+    i32 cur_idx = overlay_h_to_idx0(app->overlay_cur);
+    i32 cur_n = (cur_idx >= 0 && cur_idx < app->overlay_count) ? (cur_idx + 1) : 0;
     Str lbl = note_tr_fmt2(app, I18N_KEY_STATUS_HINTS, str_fmt(&app->frame, "%d", cur_n), str_fmt(&app->frame, "%d", app->overlay_count));
     i32 nav_w = os_text_width(OS_FONT_BOLD, f11, STR(">")) + NC_STAT_PILL_PAD;
     i32 clr_w = i32_max(row->h, nav_w), lbl_w = os_text_width(OS_FONT_BOLD, f11, lbl) + gap_s;

@@ -244,7 +244,7 @@ void note_app_close_popover(NoteApp *app, b32 revert_preview) {
     app->menu_prev_valid = 0;
     app->ctx_kind = CTX_NONE;
     app->ctx_tab_idx = IDX_NONE;
-    app->ctx_ovl_idx = IDX_NONE;
+    app->ctx_ovl_idx = overlay_h_nil();
     app->dragging_scroll_slider = 0;
     app->recent_hover_idx = IDX_NONE;
     app->recent_hover_since_sec = 0.0;
@@ -334,7 +334,7 @@ void note_app_open_overlay_menu(NoteApp *app, i32 ovl_idx, i32 x, i32 y) {
     note_app_close_popover(app, 1);
     app->popover = POP_CONTEXT;
     app->ctx_kind = CTX_OVERLAY;
-    app->ctx_ovl_idx = ovl_idx;
+    app->ctx_ovl_idx = overlay_h_from_idx0(ovl_idx);
     app->ctx_x = x;
     app->ctx_y = y;
     app->pop_kbd_idx = IDX_NONE;

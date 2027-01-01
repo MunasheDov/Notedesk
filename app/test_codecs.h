@@ -88,7 +88,7 @@ static b32 tc_has_overlay(const NoteApp *app, i32 tab_idx, Str author, Str text)
     if (!app || !app->overlays) return 0;
     for (i32 i = 0; i < app->overlay_count; ++i) {
         const NoteOverlay *o = &app->overlays[i];
-        if (o->tab_idx != tab_idx) continue;
+        if (tab_h_to_idx0(o->tab) != tab_idx) continue;
         if (str_eq_cstr(author, o->author) && str_eq_cstr(text, o->label)) return 1;
     }
     return 0;
@@ -588,7 +588,7 @@ static void test_docx_and_odt_roundtrip(void) {
 
     NoteOverlay *ov = &app->overlays[app->overlay_count++];
     mem_zero(ov, sizeof(*ov));
-    ov->tab_idx = 0;
+    ov->tab = tab_h_from_idx0(0);
     ov->line = 2;
     ov->col_start = 0;
     ov->col_end = 10;

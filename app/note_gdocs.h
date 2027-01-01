@@ -646,7 +646,7 @@ static b32 gdocs_commit_comment(NoteApp *app) {
 
     NoteOverlay *ov = &app->overlays[app->overlay_count++];
     mem_zero(ov, sizeof(*ov));
-    ov->tab_idx = app->active_tab;
+    ov->tab = tab_h_from_idx0(app->active_tab);
     ov->kind = OVL_HINT;
     cstr_copy(ov->label, NOTE_OVL_LABEL_CAP, txt);
     cstr_copy_cstr(ov->author, NOTE_OVL_AUTHOR_CAP, "You");
@@ -668,7 +668,7 @@ static b32 gdocs_commit_comment(NoteApp *app) {
         ov->line = doc_line_from_offset(&tab->doc, tab->doc.cursor);
     }
     note_overlays_sync_offsets(app, ov);
-    app->overlay_cur = app->overlay_count - 1;
+    app->overlay_cur = overlay_h_from_idx0(app->overlay_count - 1);
     app->fast_paint.valid = 0;
     note_app_set_status(app, "Added margin comment");
     return 1;

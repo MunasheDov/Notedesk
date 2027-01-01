@@ -147,7 +147,7 @@ b32 note_tab_heal_missing_file(NoteApp *app, i32 idx) {
     }
 
     for (i32 oi = prev_ovl; app->overlays && oi < app->overlay_count; ++oi) {
-        if (app->overlays[oi].tab_idx < 0) app->overlays[oi].tab_idx = idx;
+        if (tab_h_is_nil(app->overlays[oi].tab)) app->overlays[oi].tab = tab_h_from_idx0(idx);
     }
 
     void *keep_hist = t->nav_hist;

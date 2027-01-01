@@ -523,7 +523,7 @@ static void codec_import_comments_to_overlays(NoteApp *app, NoteTab *tab,
         const NoteCodecComment *cm = &comments[i];
         NoteOverlay *o = &app->overlays[app->overlay_count++];
         mem_zero(o, sizeof(*o));
-        o->tab_idx = tab_idx;
+        o->tab = tab_h_from_idx0(tab_idx);
         o->line = i64_clamp(0, cm->line, (total_ln > 0) ? (total_ln - 1) : 0);
         o->col_start = i32_max(0, cm->col_start);
         o->col_end = i32_max(o->col_start, cm->col_end);
@@ -721,7 +721,7 @@ static b32 note_codec_export_tab_bytes(const NoteApp *app, const NoteFormatCodec
         i32 cm_n = 0;
         for (i32 i = 0; i < app->overlay_count && cm_n < CODEC_MAX_IMPORT_COMMENTS; ++i) {
             const NoteOverlay *o = &app->overlays[i];
-            if (o->tab_idx != IDX_NONE && o->tab_idx != tab_idx) continue;
+            if (tab_h_is_valid(o->tab) && tab_h_to_idx0(o->tab) != tab_idx) continue;
             if (!o->label[0]) continue;
             NoteCodecComment *dst = &cm_arr[cm_n++];
             mem_zero(dst, sizeof(*dst));

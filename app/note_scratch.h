@@ -550,7 +550,7 @@ i32 note_app_open_path_ex(NoteApp *app, const char *path, b32 is_scratch, b32 re
 
     i32 idx = reuse_active ? app->active_tab : app->tab_count++;
     for (i32 oi = prev_ovl; app->overlays && oi < app->overlay_count; ++oi) {
-        if (app->overlays[oi].tab_idx < 0) app->overlays[oi].tab_idx = idx;
+        if (tab_h_is_nil(app->overlays[oi].tab)) app->overlays[oi].tab = tab_h_from_idx0(idx);
     }
     NoteTab *t = &app->tabs[idx];
     if (reuse_active) {

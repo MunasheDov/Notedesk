@@ -56,7 +56,8 @@ static const char *agent_ovl_kind_name(NoteOverlayKind k) {
 }
 
 static b32 agent_ovl_matches_tab(const NoteApp *app, const NoteOverlay *o, i32 tab_idx) {
-    return (o->tab_idx == tab_idx) || (o->tab_idx < 0 && tab_idx == app->active_tab);
+    i32 o_ti = tab_h_to_idx0(o->tab);
+    return (o_ti == tab_idx) || (o_ti < 0 && tab_idx == app->active_tab);
 }
 
 static b32 agent_ensure_overlays(NoteApp *app) {
@@ -64,7 +65,7 @@ static b32 agent_ensure_overlays(NoteApp *app) {
     if (!app->overlays && app->perm.cur) {
         app->overlays = arena_push(&app->perm, NoteOverlay, NOTE_MAX_OVERLAYS);
         app->overlay_count = 0;
-        app->overlay_cur = IDX_NONE;
+        app->overlay_cur = overlay_h_nil();
     }
     return app->overlays != 0;
 }
@@ -167,7 +168,7 @@ static void agent_build_widget_tree(const NoteApp *app, const NoteTab *tab, StrB
         agent_tree_rect(tb, "    ", "overlay_clear_btn", ca->overlay_clear_btn);
     }
 
-    sb_fmt(tb, "  OVERLAYS count=%d cur=%d\n", app->overlay_count, app->overlay_cur);
+    sb_fmt(tb, "  OVERLAYS count=%d cur=%d\n", app->overlay_count, overlay_h_to_idx0(app->overlay_cur));
 }
 
 static i32 agent_cmd_get_ext(AgentCtx *c, NoteTab *tab) {
@@ -343,14 +344,14 @@ static i32 agent_cmd_get_ext(AgentCtx *c, NoteTab *tab) {
             const NoteOverlay *o = &c->app->overlays[i];
             if (c->tab_scoped && !agent_ovl_matches_tab(c->app, o, c->target_tab)) continue;
             sb_fmt(c->out, "OVERLAY %d active=%d tab=%d line=%lld col=%d..%d kind=%s",
-                   i, (i == c->app->overlay_cur) ? 1 : 0, o->tab_idx,
+                   i, (i == overlay_h_to_idx0(c->app->overlay_cur)) ? 1 : 0, tab_h_to_idx0(o->tab),
                    (i64)(o->line + 1), o->col_start, o->col_end, agent_ovl_kind_name(o->kind));
             agent_sb_qkv(c->out, " label=", o->label);
             if (o->author[0]) agent_sb_qkv(c->out, " author=", o->author);
             sb_char(c->out, '\n');
             emitted++;
         }
-        sb_fmt(c->out, "OK GET_OVERLAYS count=%d cur=%d\n", emitted, c->app->overlay_cur);
+        sb_fmt(c->out, "OK GET_OVERLAYS count=%d cur=%d\n", emitted, overlay_h_to_idx0(c->app->overlay_cur));
         return 1;
     }
     return NOTE_AGENT_UNHANDLED;
@@ -518,10 +519,11 @@ static i32 agent_cmd_put_ext(AgentCtx *c, NoteTab *tab) {
 static void agent_ovl_clear_tab(NoteApp *app, i32 target_tab) {
     if (!app || !app->overlays || app->overlay_count <= 0) return;
     i32 dst = 0;
-    i32 new_cur = IDX_NONE;
+    OverlayH new_cur = overlay_h_nil();
+    i32 old_cur = overlay_h_to_idx0(app->overlay_cur);
     for (i32 i = 0; i < app->overlay_count; ++i) {
         if (agent_ovl_matches_tab(app, &app->overlays[i], target_tab)) continue;
-        if (i == app->overlay_cur) new_cur = dst;
+        if (i == old_cur) new_cur = overlay_h_from_idx0(dst);
         if (dst != i) app->overlays[dst] = app->overlays[i];
         dst++;
     }
@@ -624,7 +626,7 @@ static i32 agent_cmd_overlays(AgentCtx *c, NoteTab *tab) {
         i64 total = doc_total_lines(&tab->doc);
         NoteOverlay *o = &c->app->overlays[c->app->overlay_count];
         mem_zero(o, sizeof(*o));
-        o->tab_idx = c->target_tab;
+        o->tab = tab_h_from_idx0(c->target_tab);
         o->line = i64_clamp(0, line - 1, (total > 0) ? (total - 1) : 0);
         o->col_start = i32_max(0, (i32)c0);
         o->col_end = i32_max(o->col_start, (i32)c1);
@@ -633,7 +635,7 @@ static i32 agent_cmd_overlays(AgentCtx *c, NoteTab *tab) {
         if (author.len > 0) cstr_copy(o->author, NOTE_OVL_AUTHOR_CAP, author);
         note_overlays_sync_offsets(c->app, o);
         i32 idx = c->app->overlay_count++;
-        if (c->app->overlay_cur < 0 && !bg_tab) (void)note_overlays_goto(c->app, idx);
+        if (overlay_h_is_nil(c->app->overlay_cur) && !bg_tab) (void)note_overlays_goto(c->app, idx);
         c->app->fast_paint.valid = 0;
         sb_fmt(c->out, "OK OVERLAY_ADD idx=%d count=%d\n", idx, c->app->overlay_count);
         return 1;
@@ -665,7 +667,7 @@ static i32 agent_cmd_overlays(AgentCtx *c, NoteTab *tab) {
             doc_line_bounds(&tab->doc, li, &ls, &le, 0);
             NoteOverlay *o = &c->app->overlays[base_idx + cnt++];
             mem_zero(o, sizeof(*o));
-            o->tab_idx = c->target_tab;
+            o->tab = tab_h_from_idx0(c->target_tab);
             o->line = li;
             o->col_start = (i32)i64_max(0, lo - ls);
             o->col_end = (i32)i64_max((i64)o->col_start, i64_min(hi, le) - ls);
@@ -695,7 +697,7 @@ static i32 agent_cmd_overlays(AgentCtx *c, NoteTab *tab) {
         if (c->app->overlay_count <= 0) return agent_err(c->out, tag, "no overlays");
         (void)note_overlays_step(c->app, is_next ? 1 : -1);
         c->app->fast_paint.valid = 0;
-        sb_fmt(c->out, "OK %s cur=%d count=%d\n", tag, c->app->overlay_cur, c->app->overlay_count);
+        sb_fmt(c->out, "OK %s cur=%d count=%d\n", tag, overlay_h_to_idx0(c->app->overlay_cur), c->app->overlay_count);
         return 1;
     }
     if (agent_is(cmd, "OVERLAY_GOTO")) {
@@ -706,7 +708,7 @@ static i32 agent_cmd_overlays(AgentCtx *c, NoteTab *tab) {
         }
         (void)note_overlays_goto(c->app, (i32)idx);
         c->app->fast_paint.valid = 0;
-        sb_fmt(c->out, "OK OVERLAY_GOTO cur=%d count=%d\n", c->app->overlay_cur, c->app->overlay_count);
+        sb_fmt(c->out, "OK OVERLAY_GOTO cur=%d count=%d\n", overlay_h_to_idx0(c->app->overlay_cur), c->app->overlay_count);
         return 1;
     }
     return NOTE_AGENT_UNHANDLED;

@@ -896,7 +896,6 @@ void note_app_init_opts(NoteApp *app, b32 secondary_instance, b32 no_config) {
     app->file_prefs = arena_push(&app->perm, NoteFilePref, NOTE_MAX_FILE_PREFS);
     app->overlays = arena_push(&app->perm, NoteOverlay, NOTE_MAX_OVERLAYS);
     app->img_scale_cache = (ImgScaleCache *)os_mem_calloc(1, sizeof(ImgScaleCache));
-    app->overlay_cur = IDX_NONE;
     if (!app->no_config) {
         note_data_layer_init(app);
         note_plugins_init(app);
