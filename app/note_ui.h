@@ -595,6 +595,8 @@ void        note_bin_draw_viewport(NoteUi *ui, NoteTab *tab, Rect pane_r);
 void        note_vis_preview_draw_pane(NoteUi *ui, NoteTab *tab, Rect preview_r);
 b32         note_vis_preview_wants_keys(const NoteTab *tab, const OS_Input *inp);
 void        note_vis_preview_clear_focus(NoteTab *tab);
+f32         note_dot_clamp_zoom(f32 z);
+Str         note_vis_export_png_bytes(Arena *a, const u32 *fb, i32 stride, Rect r);
 b32         note_log_to_csv(Arena *a, Str log_text, Str *out_csv);
 void        note_codecs_v3_register(void);
 

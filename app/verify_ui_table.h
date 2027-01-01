@@ -316,8 +316,8 @@ static i32 vui_scen_md_table_and_centered_image(VuiSession *s, const char *name)
     i32 cw1 = vui_md_tbl_col_w(fpx, STR("Latency"), col1, 4, 1);
     i32 cw2 = vui_md_tbl_col_w(fpx, STR("Status"), col2, 4, 0);
 
-    /* Sort Latency asc -> desc, then F2-edit Status cell */
-    i32 lat_x = card_x + cw0 + cw1 / 2;
+    /* Sort Latency asc -> desc (click right-edge sort indicator zone), then F2-edit Status cell */
+    i32 lat_x = card_x + cw0 + cw1 - 10;
     viols += vui_click(s, name, lat_x, hdr_y + hdr_h / 2, OS_MBTN_LEFT);
     viols += vui_expect_line(&tab->doc, 3, STR("| Gateway | 4 | OK | us-west |"), name, "md_sort_asc");
     s->now_sec += 0.6;

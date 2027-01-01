@@ -424,13 +424,13 @@ static void note_draw_palette_popover(NoteUi *ui, UiFrame *puf, Rect pop_rect, b
 
         Str raw_lbl = STR_EMPTY;
         Str right_s = STR_EMPTY;
+        char kb_buf[NOTE_TITLE_CAP];
         NoteCmdId row_cid = CMD_NONE;
 
         if (mode == PAL_MODE_COMMANDS && cmd_matches) {
             const NoteCmdDef *cmd = &table[cmd_matches[i].cmd_idx];
             row_cid = cmd->id;
             Str badge = note_cmd_badge(app, cmd->id);
-            char kb_buf[NOTE_TITLE_CAP];
             Str sc_s = note_cmd_shortcut_label(app, cmd->id, kb_buf, (isize)sizeof(kb_buf));
             if (badge.len > 0 && sc_s.len > 0) {
                 right_s = str_fmt(&app->frame, "[%.*s]  %.*s",

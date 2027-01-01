@@ -14,6 +14,9 @@
 #include "app/test_w32_sidebar.h"
 #include "app/test_w32_split.h"
 #include "app/test_w32_modes_find.h"
+#include "app/test_w33_md.h"
+#include "app/test_w33_sheet.h"
+#include "app/test_w33_vis.h"
 
 static void run_wave_ext_tests(void) {
     run_w29_handle_tests();
@@ -28,4 +31,7 @@ static void run_wave_ext_tests(void) {
     run_w32_sidebar_tests();
     run_w32_split_tests();
     run_w32_modes_find_tests();
+    run_w33_md_tests();
+    run_w33_sheet_tests();
+    run_w33_vis_tests();
 }

@@ -25,7 +25,7 @@ enum {
 
 /* ---- DOT Pan / Zoom Helpers ---- */
 
-static inline f32 note_dot_clamp_zoom(f32 z) {
+f32 note_dot_clamp_zoom(f32 z) {
     if (z != z || z <= 0.0f) return 1.0f;
     return f32_clamp(SVG_ZOOM_MIN, z, SVG_ZOOM_MAX);
 }
@@ -129,7 +129,7 @@ static inline void nvp_ux_draw_focus_ring(SwCanvas *c, const ThemePalette *th,
 
 /* ---- Freestanding PNG Export (Stored DEFLATE via base_png.h) ---- */
 
-static inline Str note_vis_export_png_bytes(Arena *a, const u32 *fb, i32 stride, Rect r) {
+Str note_vis_export_png_bytes(Arena *a, const u32 *fb, i32 stride, Rect r) {
     if (!a || !fb || stride <= 0 || r.x < 0 || r.y < 0 || r.w <= 0 || r.h <= 0) return STR_EMPTY;
     if (r.x + r.w > stride) return STR_EMPTY;
 
