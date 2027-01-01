@@ -155,6 +155,9 @@ static void editor_calc_max_scroll_md(NoteApp *app, const NoteTab *tab, i64 tota
 #include "app/note_editor_bars.h"
 #include "app/note_links.h"
 #include "app/note_md_wysiwyg.h"
+#define NOTE_IMG_EDITOR_HIT
+#include "app/note_img_clip.h"
+#undef NOTE_IMG_EDITOR_HIT
 
 static i32 md_wrap_and_pad_line(const NoteDoc *doc, i64 line_idx, Str line, MdLineInfo *info,
                                 b32 word_wrap, i32 fpx, f32 dpi, i32 eff_tab_w, i32 wrap_w,
@@ -674,14 +677,20 @@ static void draw_editor_viewport(NoteUi *ui, NoteTab *tab, Rect er) {
         tab->selecting_dragged = 0;
         tab->drag_text_state = DRAG_TEXT_IDLE;
         tab->drag_img_pending = 0;
-        if (!in_right_m && !tab->doc.has_sel && row_count > 0) {
+        NoteContextKind rctx = CTX_EDITOR;
+        if (md_wy && !in_right_m && row_count > 0 &&
+            editor_try_rclick_md_image(app, tab, rows, row_lines, row_count, text_r,
+                                       text_pad_x, fpx, dpi, inp->mouse_x, inp->mouse_y)) {
+            rctx = CTX_IMAGE;
+        }
+        if (rctx == CTX_EDITOR && !in_right_m && !tab->doc.has_sel && row_count > 0) {
             i64 r_off = editor_hit_doc_offset(rows, row_lines, row_count, inp->mouse_x,
                                               inp->mouse_y, &hit_ctx, 0);
             doc_move_cursor(&tab->doc, r_off, 0);
             note_undo_break_coalesce(&tab->doc);
             tab->preferred_x_px = IDX_NONE;
         }
-        note_app_open_context_menu(app, CTX_EDITOR, inp->mouse_x, inp->mouse_y, app->active_tab);
+        note_app_open_context_menu(app, rctx, inp->mouse_x, inp->mouse_y, app->active_tab);
         *ui->f.needs_redraw = 1;
     }
 

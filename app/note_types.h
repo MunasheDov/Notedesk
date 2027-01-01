@@ -110,6 +110,7 @@ enum {
     FOCUS_LINK_URL       = 11,
     FOCUS_COMMENT        = 12,
     FOCUS_ADDRESS        = 13,
+    FOCUS_LANG_SEARCH    = 14,
 };
 
 typedef u32 NotePopoverKind;
@@ -152,6 +153,7 @@ enum {
     CTX_TABLE     = 3,
     CTX_OVERLAY   = 4,
     CTX_TABLE_COL = 5,
+    CTX_IMAGE     = 6,
 };
 
 typedef u16 NoteCodecId;
@@ -267,6 +269,7 @@ enum {
     SETTINGS_SUB_FONT_RENDER = 3,
     SETTINGS_SUB_MARGIN      = 4,
     SETTINGS_SUB_CODE_FONT   = 5,
+    SETTINGS_SUB_LANG        = 6,
 };
 
 typedef u32 PreviewKind;
@@ -277,6 +280,7 @@ enum {
     PREVIEW_FONT_RENDER = 3,
     PREVIEW_MARGIN      = 4,
     PREVIEW_CODE_FONT   = 5,
+    PREVIEW_LANG        = 6,
 };
 
 typedef u32 DragTextState;
@@ -905,6 +909,11 @@ typedef struct {
     void                *plumber;
     void                *task_mgr;
     void                *dir_browser;
+    void                *ext_ui;
+    void                *a11y;
+    i32                  ui_lang_idx;
+    i32                  preview_orig_lang;
+    char                 ui_lang_pref[NOTE_OVL_AUTHOR_CAP];
     b32                  settings_show_diag;
     char                 settings_jump_key[NOTE_TITLE_CAP];
     Rect                 mode_pill_btn;

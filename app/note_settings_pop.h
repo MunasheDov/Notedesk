@@ -10,20 +10,20 @@
 enum {
     SPOP_ROW_MIN_H = 18, SPOP_DD_MIN_W = 112, SPOP_STEP_BTN_MIN = 22, SPOP_SEG_BTN_MIN = 26,
     SPOP_GAP_MIN = 3, SPOP_PCT_ROUND = 100, SPOP_THEME_MIN_W = 100, SPOP_FONT_MIN_W = 190,
-    SPOP_FONT_MIN_H = 170, SPOP_FONT_MIN_CL = 110, SPOP_MENU_ROW_MIN = 16, SPOP_APPEAR_ROWS = 7,
+    SPOP_FONT_MIN_H = 170, SPOP_FONT_MIN_CL = 110, SPOP_MENU_ROW_MIN = 16, SPOP_APPEAR_ROWS = 8,
     SPOP_EDITOR_CHKS = 14, SPOP_VIEW_CHKS = 2, SPOP_TAB_OPTS = 3, SPOP_RESET_BTN_MIN = 48,
     SPOP_BTN_TEXT_PAD = 10, SPOP_CLAMP_MARGIN = 6, SPOP_EDGE_PAD = 12, SPOP_CHEV_MIN = 7,
     SPOP_CHEV_PAD_MIN = 4, SPOP_CHEV_GAP = 2, SPOP_TAB_W_2 = 2, SPOP_TAB_W_4 = 4, SPOP_TAB_W_8 = 8,
     SPOP_FONT_FOOT_MIN = 16, POP_SET_CHK_MIN_H = 14, POP_SET_CHK_STEP_MIN = 16, POP_SET_DIV_MIN = 5,
     SPOP_SUB_SPEC_COUNT = 3, SPOP_THEME_LIST_CAP = 36, SPOP_REV_BTN_MIN = 14, SPOP_JUMP_BG_A = 34,
     SPOP_DIAG_BG_A = 28, SPOP_DIAG_ERR_CAP = 1024, SPOP_DIAG_MAX_LINES = 4, SPOP_DIAG_LINE_MIN = 15,
-    SPOP_PILL_MIN_H = 20, SPOP_CHK_BOX_EXTRA = 24, SPOP_DIAG_BTN_MIN_W = 84, SPOP_FOOT_ROWS = 2,
+    SPOP_PILL_MIN_H = 20, SPOP_CHK_BOX_EXTRA = 30, SPOP_DIAG_BTN_MIN_W = 84, SPOP_FOOT_ROWS = 2, SPOP_LANG_MIN_W = 210,
 };
 static const f32 SPOP_ROW_H_DP = 20.0f, SPOP_ROW_STEP_DP = 23.0f, SPOP_DD_W_DP = 144.0f, SPOP_FONT_W_DP = 236.0f;
 static const f32 SPOP_FONT_H_DP = 260.0f, SPOP_FONT_FOOT_DP = 20.0f, SPOP_STEP_BTN_DP = 25.0f, SPOP_GAP_DP = 4.0f;
 static const f32 SPOP_HALF_ROUND = 0.5f, SPOP_RESET_BTN_DP = 56.0f, SPOP_SUB_W_DP = 148.0f, SPOP_MENU_ROW_DP = 22.0f;
 static const f32 POP_SET_CHK_H_DP = 17.0f, POP_SET_CHK_STEP_DP = 19.0f, POP_SET_DIV_DP = 7.0f, SPOP_CHEV_DP = 9.0f;
-static const f32 SPOP_CHEV_PAD_DP = 5.0f, SPOP_PILL_H_DP = 22.0f, SPOP_DIAG_LINE_DP = 17.0f;
+static const f32 SPOP_CHEV_PAD_DP = 5.0f, SPOP_PILL_H_DP = 22.0f, SPOP_DIAG_LINE_DP = 17.0f, SPOP_LANG_W_DP = 256.0f;
 static const f64 SPOP_FONT_DEBOUNCE = 0.09;
 
 static ScrollState g_settings_scroll;
@@ -61,10 +61,10 @@ static const char *const *note_settings_sub_labels(const NoteApp *app, const Set
                                                    const char **theme_buf, i32 *out_count) {
     i32 n = note_settings_sub_count(app, sp);
     if (out_count) *out_count = n;
-    if (sp->labels) return sp->labels;
     for (i32 i = 0; i < n; ++i) {
-        const ThemePalette *th = note_theme_at(app, i);
-        theme_buf[i] = (th && th->label) ? th->label : "";
+        const ThemePalette *th = sp->labels ? 0 : note_theme_at(app, i);
+        const char *raw = sp->labels ? sp->labels[i] : ((th && th->label) ? th->label : "");
+        theme_buf[i] = note_tr_c(app, raw);
     }
     return theme_buf;
 }
@@ -100,11 +100,11 @@ static void note_settings_sub_close(NoteApp *app) {
     app->settings_sub_open = SETTINGS_SUB_NONE;
     app->pop_pinned = 0;
     app->pop_kbd_idx = IDX_NONE;
-    if (app->focus == FOCUS_FONT_SEARCH) app->focus = FOCUS_EDITOR;
+    if (app->focus == FOCUS_FONT_SEARCH || app->focus == FOCUS_LANG_SEARCH) app->focus = FOCUS_EDITOR;
 }
 
 typedef struct {
-    Rect hdr, th_lbl, th_dd, fn_lbl, fn_dd, cfn_lbl, cfn_dd;
+    Rect hdr, lg_lbl, lg_dd, th_lbl, th_dd, fn_lbl, fn_dd, cfn_lbl, cfn_dd;
     Rect fsz_lbl, fsz_minus, fsz_mid, fsz_plus, fr_lbl, fr_dd;
     Rect zm_lbl, zm_minus, zm_mid, zm_plus, mg_lbl, mg_dd;
 } NoteSettingsAppearLayout;
@@ -133,6 +133,7 @@ static NoteSettingsAppearLayout note_settings_cut_appear(Rect *body, f32 z) {
     i32 btn_w = ui_sc(z, SPOP_STEP_BTN_DP, SPOP_STEP_BTN_MIN), gap_s = ui_sc(z, SPOP_GAP_DP, SPOP_GAP_MIN);
     NoteSettingsAppearLayout lay = {0};
     lay.hdr = rect_cut_top(body, hdr_s);
+    note_settings_cut_dd_row(body, row_s, row_h, dd_w, &lay.lg_lbl, &lay.lg_dd);
     note_settings_cut_dd_row(body, row_s, row_h, dd_w, &lay.th_lbl, &lay.th_dd);
     note_settings_cut_dd_row(body, row_s, row_h, dd_w, &lay.fn_lbl, &lay.fn_dd);
     note_settings_cut_dd_row(body, row_s, row_h, dd_w, &lay.cfn_lbl, &lay.cfn_dd);
@@ -176,6 +177,10 @@ static void note_settings_revert_preview(NoteApp *app, const ThemePalette **io_t
     else if (app->preview_kind == PREVIEW_CODE_FONT) note_app_apply_code_font_live(app, app->preview_orig_code_font);
     else if (app->preview_kind == PREVIEW_FONT_RENDER) note_app_apply_font_render_live(app, app->preview_orig_font_render);
     else if (app->preview_kind == PREVIEW_MARGIN) note_app_apply_margin_live(app, app->preview_orig_margin);
+    else if (app->preview_kind == PREVIEW_LANG) {
+        app->ui_lang_idx = app->preview_orig_lang;
+        app->fast_paint.valid = 0;
+    }
     app->preview_kind = PREVIEW_NONE;
 }
 static i32 note_font_filter_tier(const char *name, Str q) {
@@ -249,15 +254,15 @@ static void note_settings_handle_font_search_input(NoteApp *app, const OS_Input 
     (void)submit;
     (void)note_settings_font_kbd_step(app, inp, app->last_time_sec, out_needs_redraw);
 }
-static Str note_settings_font_render_btn_label(OS_FontRenderMode mode) {
-    if (mode != OS_FONT_RENDER_AUTO && mode < OS_FONT_RENDER_COUNT) return str_from_cstr(kNoteFontRenderLabels[mode]);
+static Str note_settings_font_render_btn_label(const NoteApp *app, OS_FontRenderMode mode) {
+    if (mode != OS_FONT_RENDER_AUTO && mode < OS_FONT_RENDER_COUNT) return note_tr_cstr(app, kNoteFontRenderLabels[mode]);
     OS_ScreenFontInfo si = os_font_screen_info();
-    if (si.detected_mode == OS_FONT_RENDER_RGB) return STR("Auto (RGB)");
-    if (si.detected_mode == OS_FONT_RENDER_BGR) return STR("Auto (BGR)");
-    if (si.reason == OS_SCREEN_REASON_OLED)    return STR("Auto (OLED)");
-    if (si.reason == OS_SCREEN_REASON_HIDPI)   return STR("Auto (HiDPI)");
-    if (si.reason == OS_SCREEN_REASON_ROTATED) return STR("Auto (Rot)");
-    return STR("Auto (Gray)");
+    if (si.detected_mode == OS_FONT_RENDER_RGB) return note_tr(app, STR("Auto (RGB)"));
+    if (si.detected_mode == OS_FONT_RENDER_BGR) return note_tr(app, STR("Auto (BGR)"));
+    if (si.reason == OS_SCREEN_REASON_OLED)    return note_tr(app, STR("Auto (OLED)"));
+    if (si.reason == OS_SCREEN_REASON_HIDPI)   return note_tr(app, STR("Auto (HiDPI)"));
+    if (si.reason == OS_SCREEN_REASON_ROTATED) return note_tr(app, STR("Auto (Rot)"));
+    return note_tr(app, STR("Auto (Gray)"));
 }
 
 /* ---- Height, Scrollable Layout & Submenu Rect ---- */
@@ -305,6 +310,10 @@ static Rect note_settings_sub_rect(const NoteApp *app, Rect pop_rect, Rect bound
         anchor = (app->settings_sub_open == SETTINGS_SUB_CODE_FONT) ? lay.cfn_dd : lay.fn_dd;
         sw = i32_min(i32_max(anchor.w, ui_sc(z, SPOP_FONT_W_DP, SPOP_FONT_MIN_W)), i32_max(SPOP_FONT_MIN_W, c_w - SPOP_EDGE_PAD));
         sh = i32_min(ui_sc(z, SPOP_FONT_H_DP, SPOP_FONT_MIN_H), i32_max(SPOP_FONT_MIN_CL, bounds.h - SPOP_EDGE_PAD));
+    } else if (app->settings_sub_open == SETTINGS_SUB_LANG) {
+        anchor = lay.lg_dd;
+        sw = i32_min(i32_max(anchor.w, ui_sc(z, SPOP_LANG_W_DP, SPOP_LANG_MIN_W)), i32_max(SPOP_LANG_MIN_W, c_w - SPOP_EDGE_PAD));
+        sh = note_i18n_lang_sub_h(app, z, bounds.h);
     } else return empty;
     return rect_clamp_in(rect_make(anchor.x + anchor.w - sw, anchor.y + anchor.h + 2, sw, sh), bounds, SPOP_CLAMP_MARGIN);
 }
@@ -324,7 +333,7 @@ static void note_draw_settings_font_submenu(NoteUi *ui, ChromeAnchors *ca, Rect 
 
     Rect inner = rect_pad(sub_r, pad);
     NotePopSearchRes sr = note_pop_draw_search_box(ui, puf, ca, rect_cut_top(&inner, sbox_h), &app->font_search_box,
-                                                   STR("Search fonts…"), FOCUS_FONT_SEARCH, app->focus == FOCUS_FONT_SEARCH, 2, 0, &app->font_pop_scroll);
+                                                   note_tr(app, STR("Search fonts\xE2\x80\xA6")), FOCUS_FONT_SEARCH, app->focus == FOCUS_FONT_SEARCH, 2, 0, &app->font_pop_scroll);
     if (sr.cleared) app->pop_kbd_idx = IDX_NONE;
     (void)rect_cut_top(&inner, list_gap);
     Rect footer_r = {0};
@@ -355,7 +364,7 @@ static void note_draw_settings_font_submenu(NoteUi *ui, ChromeAnchors *ca, Rect 
     list_f.allow_input = pop_allow_click && any_row_hot;
 
     canvas_push_clip(c, list_r);
-    if (match_cnt == 0) draw_text(c, OS_FONT_REGULAR, f12, list_r.x + text_pad, list_r.y + (row_h - fm12.line_height) / 2, STR("No matching fonts"), th->muted_text);
+    if (match_cnt == 0) draw_text(c, OS_FONT_REGULAR, f12, list_r.x + text_pad, list_r.y + (row_h - fm12.line_height) / 2, note_tr(app, STR("No matching fonts")), th->muted_text);
     i32 draw_i = 0;
     Rect row_rem = rect_make(list_r.x, list_r.y - (i32)app->font_pop_scroll.cur_y, list_r.w, (i32)tot_h);
     for (i32 tier = 0; tier <= max_tier; ++tier) {
@@ -381,7 +390,7 @@ static void note_draw_settings_font_submenu(NoteUi *ui, ChromeAnchors *ca, Rect 
         OS_FontMetrics fm11 = os_font_metrics(OS_FONT_REGULAR, f11);
         draw_rect_fill(c, rect_get_top(footer_r, 1), th->bar_border);
         canvas_push_clip(c, footer_r);
-        draw_text(c, OS_FONT_REGULAR, f11, footer_r.x + text_pad, footer_r.y + (footer_r.h - fm11.line_height) / 2, STR("Loading system fonts…"), th->muted_text);
+        draw_text(c, OS_FONT_REGULAR, f11, footer_r.x + text_pad, footer_r.y + (footer_r.h - fm11.line_height) / 2, note_tr(app, STR("Loading system fonts\xE2\x80\xA6")), th->muted_text);
         canvas_pop_clip(c);
     }
     if (clicked_name) {
@@ -420,7 +429,9 @@ static void note_draw_settings_submenu(NoteUi *ui, ChromeAnchors *ca, Rect sub_r
     draw_rect_outline(c, sub_r, th->bar_border, 1);
 
     const SettingsSubSpec *sp = note_settings_sub_spec(app->settings_sub_open);
-    if (note_settings_is_font_sub(app->settings_sub_open)) {
+    if (app->settings_sub_open == SETTINGS_SUB_LANG) {
+        note_i18n_draw_lang_submenu(ui, ca, sub_r, puf, pop_allow_click, in_sub);
+    } else if (note_settings_is_font_sub(app->settings_sub_open)) {
         note_draw_settings_font_submenu(ui, ca, sub_r, puf, pop_allow_click, in_sub);
     } else if (sp) {
         i32 row_h = ui_sc(z, SPOP_MENU_ROW_DP, SPOP_MENU_ROW_MIN), cnt = 0, cur_val = 0, orig_val = 0;
@@ -452,7 +463,8 @@ static void note_draw_settings_submenu(NoteUi *ui, ChromeAnchors *ca, Rect sub_r
 static inline b32 note_settings_row_vis(Rect r, Rect vis) { return (r.y + r.h > vis.y && r.y < vis.y + vis.h) ? 1 : 0; }
 static void note_settings_jump_hi(NoteUi *ui, NoteSettingId sid, Rect full_row) {
     if (!ui->app->settings_jump_key[0]) return;
-    if (!str_eq_nocase(str_from_cstr(ui->app->settings_jump_key), str_from_cstr(kNoteSettingsMeta[sid].key))) return;
+    const char *skey = (sid < (NoteSettingId)NOTE_SETTINGS_META_COUNT) ? kNoteSettingsMeta[sid].key : "language";
+    if (!str_eq_nocase(str_from_cstr(ui->app->settings_jump_key), str_from_cstr(skey))) return;
     Color ac = ui->th->accent_bg;
     draw_rect_fill(ui->f.c, full_row, rgba(ac.r, ac.g, ac.b, SPOP_JUMP_BG_A));
     draw_rect_outline(ui->f.c, full_row, ac, 1);
@@ -463,10 +475,12 @@ static i32 note_settings_jump_target_y(const NoteApp *app, f32 z) {
     i32 hdr = ui_sc(z, POP_SET_HDR_DP, POP_SET_HDR_MIN), chk = ui_sc(z, POP_SET_CHK_STEP_DP, POP_SET_CHK_STEP_MIN);
     i32 row = ui_sc(z, SPOP_ROW_STEP_DP, SPOP_ROW_MIN_H), div = ui_sc(z, POP_SET_DIV_DP, POP_SET_DIV_MIN);
     i32 spd = ui_sc(z, POP_SET_SPD_DP, POP_SET_SPD_MIN), y = hdr;
-    static const NoteSettingId kAppIds[SPOP_APPEAR_ROWS] = {
+    if (str_eq_nocase(k, STR("language"))) return 0;
+    y += row;
+    static const NoteSettingId kAppIds[SPOP_APPEAR_ROWS - 1] = {
         SET_THEME, SET_EDITOR_FONT, SET_CODE_FONT, SET_EDITOR_FONT_SIZE, SET_FONT_RENDER, SET_ZOOM, SET_WIDE_MARGIN,
     };
-    for (i32 i = 0; i < SPOP_APPEAR_ROWS; ++i) {
+    for (i32 i = 0; i < SPOP_APPEAR_ROWS - 1; ++i) {
         if (str_eq_nocase(k, str_from_cstr(kNoteSettingsMeta[kAppIds[i]].key))) return i32_max(0, y - hdr);
         y += row;
     }
@@ -504,7 +518,7 @@ static b32 note_settings_chk_ex(NoteUi *ui, UiFrame *uf, Rect *body, Rect vis, i
     b32 def_v = (m->def_i32 != 0) ? 1 : 0;
     b32 rev = note_settings_revert_btn(uf, &r, (cur ? 1 : 0) != def_v);
     i32 max_tw = i32_max(SPOP_MENU_ROW_MIN, r.w - ui_sc(uf->scale, (f32)SPOP_CHK_BOX_EXTRA, SPOP_CHK_BOX_EXTRA));
-    Str lbl = note_pop_ellipsize(&ui->app->frame, OS_FONT_REGULAR, f13, str_from_cstr(m->label), max_tw);
+    Str lbl = note_pop_ellipsize(&ui->app->frame, OS_FONT_REGULAR, f13, note_tr_cstr(ui->app, m->label), max_tw);
     if (!rev && !ui_checkbox(uf, r, lbl, f13, cur)) return 0;
     *io_val = rev ? def_v : !cur;
     ui->app->settings_jump_key[0] = 0;
@@ -527,7 +541,7 @@ static void note_draw_settings_editor_section(NoteUi *ui, ChromeAnchors *ca, UiF
     Rect div1 = rect_get_top(rect_cut_top(body, set_div_s), 1);
     if (note_settings_row_vis(div1, vis)) draw_rect_fill(c, div1, th->bar_border);
     Rect ed_hdr = rect_cut_top(body, set_hdr_s);
-    if (note_settings_row_vis(ed_hdr, vis)) draw_text(c, OS_FONT_BOLD, f14, ed_hdr.x, ed_hdr.y, STR("Editor"), th->text);
+    if (note_settings_row_vis(ed_hdr, vis)) draw_text(c, OS_FONT_BOLD, f14, ed_hdr.x, ed_hdr.y, note_tr(app, STR("Editor")), th->text);
 
     if (note_settings_chk_ex(ui, list_f, body, vis, set_chk_s, set_chk_h, f13, SET_SHOW_LINE_NUMBERS, app->show_line_numbers, &app->show_line_numbers, 1, 0)) {
         note_app_clear_file_pref_field(app, note_app_active_tab(app), FPREF_LINE_NUMS);
@@ -564,7 +578,7 @@ static void note_draw_settings_editor_section(NoteUi *ui, ChromeAnchors *ca, UiF
     }
     if (list_f->allow_input && note_settings_row_vis(ai_r, vis) && ui_region_contains(ai_r, ui->f.inp->mouse_x, ui->f.inp->mouse_y) &&
         !ui->f.inp->btn_down[OS_MBTN_LEFT] && !ui->f.inp->btn_down[OS_MBTN_RIGHT] && !ui->f.inp->btn_down[OS_MBTN_MIDDLE]) {
-        note_set_hover_tooltip(app, str_from_cstr(kNoteSettingsMeta[SET_AGENT_IPC].help), ai_r.x + ai_r.w / 2, ai_r.y, 0, ui->now_sec);
+        note_set_hover_tooltip(app, note_tr_cstr(app, kNoteSettingsMeta[SET_AGENT_IPC].help), ai_r.x + ai_r.w / 2, ai_r.y, 0, ui->now_sec);
         ca->hit_tooltip = 1;
     }
 
@@ -579,7 +593,8 @@ static void note_draw_settings_editor_section(NoteUi *ui, ChromeAnchors *ca, UiF
             note_app_mark_config_dirty(app, 1, ui->now_sec);
             *ui->f.needs_redraw = 1;
         }
-        draw_text(c, OS_FONT_REGULAR, f12, tw_row.x, tw_row.y + lbl_dy, str_fmt(&app->frame, "%s:", kNoteSettingsMeta[SET_TAB_WIDTH].label), th->muted_text);
+        Str tw_lbl = note_tr_cstr(app, kNoteSettingsMeta[SET_TAB_WIDTH].label);
+        draw_text(c, OS_FONT_REGULAR, f12, tw_row.x, tw_row.y + lbl_dy, str_fmt(&app->frame, "%.*s:", (i32)tw_lbl.len, tw_lbl.cdata), th->muted_text);
         static const i32 kTabOpts[SPOP_TAB_OPTS] = { SPOP_TAB_W_2, SPOP_TAB_W_4, SPOP_TAB_W_8 };
         static const char *const kTabLbls[SPOP_TAB_OPTS] = { "2", "4", "8" };
         i32 seg_w = i32_max(SPOP_SEG_BTN_MIN, (tw_ctrl.w - gap_s * 2) / SPOP_TAB_OPTS);
@@ -603,13 +618,15 @@ static void note_draw_settings_editor_section(NoteUi *ui, ChromeAnchors *ca, UiF
         Str vstr = app->scroll_override ? str_fmt(&app->frame, "%.2fx (Custom)", (f64)app->scroll_speed)
                                         : str_fmt(&app->frame, "%.2fx (OS)", (f64)eff_spd);
         Rect spd_val = rect_cut_right(&spd_r, os_text_width(OS_FONT_BOLD, f12, vstr));
-        draw_text(c, OS_FONT_REGULAR, f12, spd_r.x, spd_r.y, str_fmt(&app->frame, "%s:", kNoteSettingsMeta[SET_SCROLL_SPEED].label), th->muted_text);
+        Str spd_lbl = note_tr_cstr(app, kNoteSettingsMeta[SET_SCROLL_SPEED].label);
+        draw_text(c, OS_FONT_REGULAR, f12, spd_r.x, spd_r.y, str_fmt(&app->frame, "%.*s:", (i32)spd_lbl.len, spd_lbl.cdata), th->muted_text);
         draw_text(c, OS_FONT_BOLD, f12, spd_val.x, spd_val.y, vstr, th->text);
     }
 
     Rect sld_row = rect_get_top(rect_cut_top(body, set_row_s), set_row_h);
     if (note_settings_row_vis(sld_row, vis)) {
-        i32 reset_w = i32_max(ui_sc(z, SPOP_RESET_BTN_DP, SPOP_RESET_BTN_MIN), os_text_width(OS_FONT_REGULAR, f12, STR("Reset")) + SPOP_BTN_TEXT_PAD * 2);
+        Str rst_lbl = note_tr(app, STR("Reset"));
+        i32 reset_w = i32_max(ui_sc(z, SPOP_RESET_BTN_DP, SPOP_RESET_BTN_MIN), os_text_width(OS_FONT_REGULAR, f12, rst_lbl) + SPOP_BTN_TEXT_PAD * 2);
         Rect reset_r = rect_cut_right(&sld_row, reset_w);
         (void)rect_cut_right(&sld_row, gap_s);
         f32 new_spd = eff_spd;
@@ -623,7 +640,7 @@ static void note_draw_settings_editor_section(NoteUi *ui, ChromeAnchors *ca, UiF
                 *ui->f.needs_redraw = 1;
             }
         }
-        if (ui_button(list_f, reset_r, STR("Reset"), f12, 1, 0, 0, 0).clicked) {
+        if (ui_button(list_f, reset_r, rst_lbl, f12, 1, 0, 0, 0).clicked) {
             app->scroll_override = 0;
             app->scroll_speed = kNoteSettingsMeta[SET_SCROLL_SPEED].def_f32;
             app->settings_jump_key[0] = 0;
@@ -635,7 +652,7 @@ static void note_draw_settings_editor_section(NoteUi *ui, ChromeAnchors *ca, UiF
     Rect div2 = rect_get_top(rect_cut_top(body, set_div_s), 1);
     if (note_settings_row_vis(div2, vis)) draw_rect_fill(c, div2, th->bar_border);
     Rect vw_hdr = rect_cut_top(body, set_hdr_s);
-    if (note_settings_row_vis(vw_hdr, vis)) draw_text(c, OS_FONT_BOLD, f14, vw_hdr.x, vw_hdr.y, STR("View"), th->text);
+    if (note_settings_row_vis(vw_hdr, vis)) draw_text(c, OS_FONT_BOLD, f14, vw_hdr.x, vw_hdr.y, note_tr_ctx(app, STR("menu"), STR("View")), th->text);
     (void)note_settings_chk_ex(ui, list_f, body, vis, set_chk_s, set_chk_h, f13, SET_SHOW_MINIMAP, app->show_minimap, &app->show_minimap, 1, 0);
     (void)note_settings_chk_ex(ui, list_f, body, vis, set_chk_s, set_chk_h, f13, SET_SHOW_DIR_BROWSER, app->show_dir_browser, &app->show_dir_browser, 1, 0);
 }
@@ -653,7 +670,17 @@ static void note_settings_toggle_sub(NoteUi *ui, ChromeAnchors *ca, SettingsSubK
         (void)note_settings_sub_count(app, sp);
         app->preview_kind = sp->pv;
         note_settings_sub_save_orig(app, kind);
-        if (app->focus == FOCUS_FONT_SEARCH) app->focus = FOCUS_EDITOR;
+        if (app->focus == FOCUS_FONT_SEARCH || app->focus == FOCUS_LANG_SEARCH) app->focus = FOCUS_EDITOR;
+    } else if (kind == SETTINGS_SUB_LANG) {
+        NoteExtUiState *ext = note_ext_ui_mut(app);
+        app->preview_orig_lang = app->ui_lang_idx;
+        app->preview_kind = PREVIEW_LANG;
+        if (ext) {
+            textbox_clear(&ext->lang_search_box);
+            mem_zero(&ext->lang_sel_scroll, sizeof(ext->lang_sel_scroll));
+        }
+        app->focus = FOCUS_LANG_SEARCH;
+        ca->textbox_clicked = 1;
     } else if (note_settings_is_font_sub(kind)) {
         b32 is_code = (kind == SETTINGS_SUB_CODE_FONT);
         const char *cur = is_code ? app->code_font : app->editor_font;
@@ -677,7 +704,8 @@ static b32 note_settings_dd_row(NoteUi *ui, UiFrame *uf, ChromeAnchors *ca, Rect
     f32 z = uf->scale;
     note_settings_jump_hi(ui, sid, full);
     b32 reverted = note_settings_revert_btn(uf, &lbl_r, modified);
-    Str fit_lbl = note_pop_ellipsize(&app->frame, OS_FONT_REGULAR, f12, str_fmt(&app->frame, "%s:", kNoteSettingsMeta[sid].label), i32_max(1, lbl_r.w));
+    Str raw_name = (sid < (NoteSettingId)NOTE_SETTINGS_META_COUNT) ? note_tr_cstr(app, kNoteSettingsMeta[sid].label) : note_tr(app, STR("Language"));
+    Str fit_lbl = note_pop_ellipsize(&app->frame, OS_FONT_REGULAR, f12, str_fmt(&app->frame, "%.*s:", (i32)raw_name.len, raw_name.cdata), i32_max(1, lbl_r.w));
     draw_text(ui->f.c, OS_FONT_REGULAR, f12, lbl_r.x, lbl_r.y + lbl_dy, fit_lbl, ui->th->muted_text);
     b32 active = (app->settings_sub_open == kind);
     i32 chev_sz = ui_sc(z, SPOP_CHEV_DP, SPOP_CHEV_MIN), chev_pad = ui_sc(z, SPOP_CHEV_PAD_DP, SPOP_CHEV_PAD_MIN);
@@ -704,7 +732,8 @@ static i32 note_settings_stepper_row(NoteUi *ui, UiFrame *uf, Rect lbl_r, Rect m
         ui->app->settings_jump_key[0] = 0;
         return 2;
     }
-    Str fit_lbl = note_pop_ellipsize(&ui->app->frame, OS_FONT_REGULAR, f12, str_fmt(&ui->app->frame, "%s:", kNoteSettingsMeta[sid].label), i32_max(1, lbl_r.w));
+    Str raw_name = note_tr_cstr(ui->app, kNoteSettingsMeta[sid].label);
+    Str fit_lbl = note_pop_ellipsize(&ui->app->frame, OS_FONT_REGULAR, f12, str_fmt(&ui->app->frame, "%.*s:", (i32)raw_name.len, raw_name.cdata), i32_max(1, lbl_r.w));
     draw_text(ui->f.c, OS_FONT_REGULAR, f12, lbl_r.x, lbl_r.y + lbl_dy, fit_lbl, ui->th->muted_text);
     i32 act = 0;
     if (ui_button(uf, minus_r, STR("-"), f12, can_dec, 0, 0, 0).clicked) act = -1;
@@ -740,7 +769,8 @@ static void note_draw_settings_diagnostics(NoteUi *ui, UiFrame *base_puf, Rect v
     Color bcol = (issues == 0) ? th->success_fg : th->danger_fg;
     draw_rect_fill(c, banner, rgba(bcol.r, bcol.g, bcol.b, SPOP_DIAG_BG_A));
     draw_rect_outline(c, banner, bcol, 1);
-    Str st_s = (issues == 0) ? STR("Everything looks good.") : str_fmt(&app->frame, "%d %s need attention", issues, issues == 1 ? "item" : "items");
+    Str st_s = (issues == 0) ? note_tr(app, STR("Everything looks good."))
+                             : note_tr_plural(app, I18N_KEY_N_ITEM_ONE, I18N_KEY_N_ITEM_FEW, I18N_KEY_N_ITEM_MANY, issues);
     draw_text(c, OS_FONT_BOLD, f12, banner.x + gap_s * 2, banner.y + (banner.h - os_font_metrics(OS_FONT_BOLD, f12).line_height) / 2, st_s, bcol);
     (void)rect_cut_top(&rem, gap_s);
 
@@ -772,13 +802,13 @@ static void note_draw_settings_diagnostics(NoteUi *ui, UiFrame *base_puf, Rect v
         (void)rect_cut_top(&rem, gap_s);
         Rect act = rect_cut_top(&rem, row_h);
         Rect b1 = rect_cut_left(&act, i32_min(i32_max(SPOP_DIAG_BTN_MIN_W, (act.w - gap_s) / 2), act.w));
-        if (ui_button(base_puf, b1, STR("Plugins\xE2\x80\xA6"), f11, 1, 0, 0, 0).clicked) {
+        if (ui_button(base_puf, b1, note_tr(app, STR("Plugins\xE2\x80\xA6")), f11, 1, 0, 0, 0).clicked) {
             note_app_toggle_popover(app, POP_PLUGINS);
             *ui->f.needs_redraw = 1;
         }
         if (plg_err > 0 && act.w > gap_s + SPOP_DIAG_BTN_MIN_W / 2) {
             (void)rect_cut_left(&act, gap_s);
-            if (ui_button(base_puf, act, STR("Clear Errors"), f11, 1, 0, 0, 0).clicked) {
+            if (ui_button(base_puf, act, note_tr(app, STR("Clear Errors")), f11, 1, 0, 0, 0).clicked) {
                 note_plugins_clear_errors(app);
                 *ui->f.needs_redraw = 1;
             }
@@ -813,11 +843,11 @@ static void note_draw_settings_popover(NoteUi *ui, ChromeAnchors *ca, Rect pop_r
     Rect top_row = rect_cut_top(&body, pill_h), set_tab = rect_cut_left(&top_row, (top_row.w - gap_s) / 2);
     (void)rect_cut_left(&top_row, gap_s);
     b32 has_issue = (app->config_write_failed || note_plugins_error_count(app) > 0 || (app->updater.stage == UPD_STAGE_ERROR && app->updater.error[0])) ? 1 : 0;
-    if (ui_button(&base_puf, set_tab, STR("Settings"), f11, 1, !app->settings_show_diag, !app->settings_show_diag, 0).clicked) {
+    if (ui_button(&base_puf, set_tab, note_tr(app, STR("Settings")), f11, 1, !app->settings_show_diag, !app->settings_show_diag, 0).clicked) {
         app->settings_show_diag = 0;
         *ui->f.needs_redraw = 1;
     }
-    if (ui_button(&base_puf, top_row, has_issue ? STR("Diagnostics (!)") : STR("Diagnostics"), f11, 1, app->settings_show_diag, app->settings_show_diag, 0).clicked) {
+    if (ui_button(&base_puf, top_row, note_tr(app, has_issue ? STR("Diagnostics (!)") : STR("Diagnostics")), f11, 1, app->settings_show_diag, app->settings_show_diag, 0).clicked) {
         app->settings_show_diag = 1;
         if (app->settings_sub_open != SETTINGS_SUB_NONE) {
             note_settings_revert_preview(app, &ui->th);
@@ -829,17 +859,23 @@ static void note_draw_settings_popover(NoteUi *ui, ChromeAnchors *ca, Rect pop_r
 
     Rect foot = rect_cut_bottom(&body, note_settings_footer_h(z));
     draw_rect_fill(c, rect_get_top(rect_cut_top(&foot, div_s), 1), th->bar_border);
-    Rect act_row1 = rect_get_top(rect_cut_top(&foot, row_s), row_h), ts_r = rect_cut_left(&act_row1, (act_row1.w - gap_s) / 2);
+    i32 fpad = ui_sc(z, SPOP_CHEV_PAD_DP, SPOP_CHEV_PAD_MIN) * 2;
+    Rect act_row1 = rect_get_top(rect_cut_top(&foot, row_s), row_h);
+    Str ts_raw = note_tr(app, STR("Theme Studio\xE2\x80\xA6")), kb_raw = note_tr(app, STR("Keybindings\xE2\x80\xA6"));
+    i32 fav = i32_max(2, act_row1.w - gap_s), ts_need = os_text_width(OS_FONT_REGULAR, f12, ts_raw) + fpad, kb_need = os_text_width(OS_FONT_REGULAR, f12, kb_raw) + fpad;
+    i32 ts_w = (ts_need + kb_need <= fav) ? i32_clamp(ts_need, fav / 2, fav - kb_need) : (fav / 2);
+    Rect ts_r = rect_cut_left(&act_row1, ts_w);
     (void)rect_cut_left(&act_row1, gap_s);
-    if (ui_button(&base_puf, ts_r, STR("Theme Studio\xE2\x80\xA6"), f12, 1, 0, 0, 0).clicked) {
+    if (ui_button(&base_puf, ts_r, note_pop_ellipsize(&app->frame, OS_FONT_REGULAR, f12, ts_raw, i32_max(1, ts_r.w - fpad)), f12, 1, 0, 0, 0).clicked) {
         note_app_toggle_popover(app, POP_THEME_STUDIO);
         *ui->f.needs_redraw = 1;
     }
-    if (ui_button(&base_puf, act_row1, STR("Keybindings\xE2\x80\xA6"), f12, 1, 0, 0, 0).clicked) {
+    if (ui_button(&base_puf, act_row1, note_pop_ellipsize(&app->frame, OS_FONT_REGULAR, f12, kb_raw, i32_max(1, act_row1.w - fpad)), f12, 1, 0, 0, 0).clicked) {
         note_app_toggle_popover(app, POP_KEYBINDS);
         *ui->f.needs_redraw = 1;
     }
-    if (ui_button(&base_puf, rect_get_top(rect_cut_top(&foot, row_s), row_h), STR("Default Apps & Setup\xE2\x80\xA6"), f12, 1, 0, 0, 0).clicked) {
+    Rect setup_r = rect_get_top(rect_cut_top(&foot, row_s), row_h);
+    if (ui_button(&base_puf, setup_r, note_pop_ellipsize(&app->frame, OS_FONT_REGULAR, f12, note_tr(app, STR("Default Apps & Setup\xE2\x80\xA6")), i32_max(1, setup_r.w - fpad)), f12, 1, 0, 0, 0).clicked) {
         note_app_toggle_popover(app, POP_FIRST_RUN);
         *ui->f.needs_redraw = 1;
     }
@@ -865,8 +901,20 @@ static void note_draw_settings_popover(NoteUi *ui, ChromeAnchors *ca, Rect pop_r
             Rect sbody = rect_make(view_r.x, view_r.y - (i32)(g_settings_scroll.cur_y + SPOP_HALF_ROUND), view_r.w, i32_max(view_r.h, (i32)tot_h));
             canvas_push_clip(c, view_r);
             NoteSettingsAppearLayout lay = note_settings_cut_appear(&sbody, z);
-            if (note_settings_row_vis(lay.hdr, view_r)) draw_text(c, OS_FONT_BOLD, f14, lay.hdr.x, lay.hdr.y, STR("Appearance"), th->text);
-            if (note_settings_dd_row(ui, &list_f, ca, lay.th_lbl, lay.th_dd, view_r, lbl_dy, f12, SET_THEME, str_from_cstr(th->label),
+            if (note_settings_row_vis(lay.hdr, view_r)) draw_text(c, OS_FONT_BOLD, f14, lay.hdr.x, lay.hdr.y, note_tr(app, STR("Appearance")), th->text);
+            if (note_settings_dd_row(ui, &list_f, ca, lay.lg_lbl, lay.lg_dd, view_r, lbl_dy, f12, (NoteSettingId)NOTE_SETTINGS_META_COUNT,
+                                     note_i18n_active_label(app), SETTINGS_SUB_LANG, !note_i18n_is_auto(app), &sub_toggled)) {
+                note_i18n_commit_opt(app, 0);
+                note_app_mark_config_dirty(app, 1, ui->now_sec);
+                note_settings_sub_close(app);
+                *ui->f.needs_redraw = 1;
+            }
+            if (list_f.allow_input && note_settings_row_vis(lay.lg_lbl, view_r) && ui_region_contains(lay.lg_lbl, inp->mouse_x, inp->mouse_y) &&
+                !inp->btn_down[OS_MBTN_LEFT] && !inp->btn_down[OS_MBTN_RIGHT] && !inp->btn_down[OS_MBTN_MIDDLE]) {
+                note_set_hover_tooltip(app, note_tr_id(app, I18N_KEY_SET_LANGUAGE_HELP), lay.lg_lbl.x + lay.lg_lbl.w / 2, lay.lg_lbl.y, 0, ui->now_sec);
+                ca->hit_tooltip = 1;
+            }
+            if (note_settings_dd_row(ui, &list_f, ca, lay.th_lbl, lay.th_dd, view_r, lbl_dy, f12, SET_THEME, note_tr_cstr(app, th->label),
                                      SETTINGS_SUB_THEME, note_theme_active_idx(app) != kNoteSettingsMeta[SET_THEME].def_i32, &sub_toggled)) {
                 note_app_set_theme_idx(app, kNoteSettingsMeta[SET_THEME].def_i32);
                 ui->th = note_app_theme(app);
@@ -894,7 +942,7 @@ static void note_draw_settings_popover(NoteUi *ui, ChromeAnchors *ca, Rect pop_r
             }
             OS_FontRenderMode fr_def = (OS_FontRenderMode)kNoteSettingsMeta[SET_FONT_RENDER].def_i32;
             if (note_settings_dd_row(ui, &list_f, ca, lay.fr_lbl, lay.fr_dd, view_r, lbl_dy, f12, SET_FONT_RENDER,
-                                     note_settings_font_render_btn_label(app->font_render_mode), SETTINGS_SUB_FONT_RENDER, app->font_render_mode != fr_def, &sub_toggled)) {
+                                     note_settings_font_render_btn_label(app, app->font_render_mode), SETTINGS_SUB_FONT_RENDER, app->font_render_mode != fr_def, &sub_toggled)) {
                 note_app_set_font_render(app, fr_def);
                 *ui->f.needs_redraw = 1;
             }
@@ -909,7 +957,7 @@ static void note_draw_settings_popover(NoteUi *ui, ChromeAnchors *ca, Rect pop_r
             }
             NoteMarginMode mg_def = (NoteMarginMode)kNoteSettingsMeta[SET_WIDE_MARGIN].def_i32;
             if (note_settings_dd_row(ui, &list_f, ca, lay.mg_lbl, lay.mg_dd, view_r, lbl_dy, f12, SET_WIDE_MARGIN,
-                                     note_margin_mode_label(app->wide_margin), SETTINGS_SUB_MARGIN, app->wide_margin != mg_def, &sub_toggled)) {
+                                     note_tr(app, note_margin_mode_label(app->wide_margin)), SETTINGS_SUB_MARGIN, app->wide_margin != mg_def, &sub_toggled)) {
                 note_app_set_margin(app, mg_def);
                 note_app_clear_file_pref_field(app, note_app_active_tab(app), FPREF_MARGIN);
                 *ui->f.needs_redraw = 1;
@@ -943,6 +991,6 @@ static void note_draw_settings_popover(NoteUi *ui, ChromeAnchors *ca, Rect pop_r
         *ui->f.needs_redraw = 1;
         return;
     }
-    if (in_sub && note_settings_is_font_sub(app->settings_sub_open)) ca->textbox_clicked = 1;
+    if (in_sub && (note_settings_is_font_sub(app->settings_sub_open) || app->settings_sub_open == SETTINGS_SUB_LANG)) ca->textbox_clicked = 1;
     note_draw_settings_submenu(ui, ca, sub_r, puf, pop_allow_click && !sub_toggled, in_sub);
 }

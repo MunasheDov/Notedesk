@@ -183,10 +183,10 @@ static i32 note_exp_build_items(const NoteExpDocStats *st, NoteExpItem *out, i32
     return cnt;
 }
 
-static Str note_exp_compat_tooltip(Arena *a, i32 opt, const NoteExpDocStats *st) {
+static Str note_exp_compat_tooltip(const NoteApp *app, Arena *a, i32 opt, const NoteExpDocStats *st) {
     if (opt == EXP_OPT_TXT) {
         if (st->is_table) {
-            return STR("Exports rows as plain separated text without column widths or formatting.");
+            return note_tr(app, STR("Exports rows as plain separated text without column widths or formatting."));
         }
         if (st->has_headings || st->has_styles || st->has_links || st->has_images) {
             const char *parts[EXP_LOSS_MAX_PARTS] = {0};
@@ -200,53 +200,53 @@ static Str note_exp_compat_tooltip(Arena *a, i32 opt, const NoteExpDocStats *st)
             if (n == EXP_LOSS_THREE) return str_fmt(a, "Removes %s, %s, and %s.", parts[0], parts[1], parts[2]);
             return str_fmt(a, "Removes %s, %s, %s, and %s.", parts[0], parts[1], parts[2], parts[EXP_LOSS_THREE]);
         }
-        return STR("Plain unformatted text compatible with any editor.");
+        return note_tr(app, STR("Plain unformatted text compatible with any editor."));
     }
     if (opt == EXP_OPT_CSV || opt == EXP_OPT_TSV) {
         if (st->multi_sheet && st->has_formulas) {
-            return STR("Exports the active sheet only. Formulas are saved as their current values.");
+            return note_tr(app, STR("Exports the active sheet only. Formulas are saved as their current values."));
         }
         if (st->multi_sheet) {
-            return STR("Exports the active sheet only. Other sheets are not included.");
+            return note_tr(app, STR("Exports the active sheet only. Other sheets are not included."));
         }
         if (st->has_formulas) {
-            return STR("Formulas are saved as their current values without column formatting.");
+            return note_tr(app, STR("Formulas are saved as their current values without column formatting."));
         }
-        return (opt == EXP_OPT_CSV)
-                   ? STR("Comma-separated table compatible with spreadsheet and data tools.")
-                   : STR("Tab-separated table compatible with spreadsheet and data tools.");
+        return note_tr(app, (opt == EXP_OPT_CSV)
+                                ? STR("Comma-separated table compatible with spreadsheet and data tools.")
+                                : STR("Tab-separated table compatible with spreadsheet and data tools."));
     }
     if (opt == EXP_OPT_XLSX || opt == EXP_OPT_ODS) {
-        return st->multi_sheet
-                   ? STR("Preserves all sheets and table cells in a standard spreadsheet file.")
-                   : STR("Saves table rows and columns in a standard spreadsheet file.");
+        return note_tr(app, st->multi_sheet
+                                ? STR("Preserves all sheets and table cells in a standard spreadsheet file.")
+                                : STR("Saves table rows and columns in a standard spreadsheet file."));
     }
     if (opt == EXP_OPT_PDF) {
         if (st->has_images) {
-            return STR("Fixed-page document ready for sharing or printing. Embedded images appear as captions.");
+            return note_tr(app, STR("Fixed-page document ready for sharing or printing. Embedded images appear as captions."));
         }
         if (st->is_table) {
-            return STR("Fixed-page document ready for sharing or printing. Wide tables may wrap across pages.");
+            return note_tr(app, STR("Fixed-page document ready for sharing or printing. Wide tables may wrap across pages."));
         }
-        return STR("Fixed-page document ready for sharing or printing.");
+        return note_tr(app, STR("Fixed-page document ready for sharing or printing."));
     }
     if (opt == EXP_OPT_DOCX || opt == EXP_OPT_ODT) {
-        return st->has_images
-                   ? STR("Preserves headings, lists, formatting, and embedded images.")
-                   : STR("Preserves headings, lists, and formatting.");
+        return note_tr(app, st->has_images
+                                ? STR("Preserves headings, lists, formatting, and embedded images.")
+                                : STR("Preserves headings, lists, and formatting."));
     }
     if (opt == EXP_OPT_HTML) {
-        if (st->is_table) return STR("Standalone web page with a formatted table.");
-        return st->has_images
-                   ? STR("Standalone web page preserving headings, formatting, and embedded images.")
-                   : STR("Standalone web page preserving headings, lists, and formatting.");
+        if (st->is_table) return note_tr(app, STR("Standalone web page with a formatted table."));
+        return note_tr(app, st->has_images
+                                ? STR("Standalone web page preserving headings, formatting, and embedded images.")
+                                : STR("Standalone web page preserving headings, lists, and formatting."));
     }
     if (opt == EXP_OPT_RTF) {
-        return st->has_images
-                   ? STR("Rich text compatible with word processors. Embedded images are omitted.")
-                   : STR("Preserves headings, lists, and inline text styles.");
+        return note_tr(app, st->has_images
+                                ? STR("Rich text compatible with word processors. Embedded images are omitted.")
+                                : STR("Preserves headings, lists, and inline text styles."));
     }
-    return STR("Export a copy of this document.");
+    return note_tr(app, STR("Export a copy of this document."));
 }
 
 /* ---- Direct Export Helpers for CSV / TSV / Plain Text / XLSX / ODS ---- */
@@ -403,10 +403,12 @@ static b32 note_exp_write_delim_or_txt(NoteApp *app, i32 tab_idx, i32 opt, f64 n
         return 0;
     }
 
-    note_app_set_status_fmt(app, "Exported %s", out_path);
+    Str exp_msg = note_tr_fmt1(app, I18N_KEY_STATUS_EXPORTED, str_from_cstr(out_path));
+    note_app_set_status_fmt(app, "%.*s", (i32)exp_msg.len, exp_msg.cdata);
     Str base = note_pop_path_basename(str_from_cstr(out_path));
+    Str toast_s = note_tr_fmt1(app, I18N_KEY_STATUS_EXPORTED, base);
     char toast[NOTE_TITLE_CAP];
-    cstr_fmt(toast, (isize)sizeof(toast), "Exported %.*s", (i32)base.len, base.cdata);
+    cstr_copy(toast, (isize)sizeof(toast), toast_s);
     note_app_show_save_toast(app, tab_idx, toast, now_sec);
     scratch_end(sc);
     return 1;
@@ -440,10 +442,12 @@ static b32 note_exp_write_sheet_codec(NoteApp *app, i32 tab_idx, const char *ext
         scratch_end(sc);
         return 0;
     }
-    note_app_set_status_fmt(app, "Exported %s", out_path);
+    Str exp_msg = note_tr_fmt1(app, I18N_KEY_STATUS_EXPORTED, str_from_cstr(out_path));
+    note_app_set_status_fmt(app, "%.*s", (i32)exp_msg.len, exp_msg.cdata);
     Str base = note_pop_path_basename(str_from_cstr(out_path));
+    Str toast_s = note_tr_fmt1(app, I18N_KEY_STATUS_EXPORTED, base);
     char toast[NOTE_TITLE_CAP];
-    cstr_fmt(toast, (isize)sizeof(toast), "Exported %.*s", (i32)base.len, base.cdata);
+    cstr_copy(toast, (isize)sizeof(toast), toast_s);
     note_app_show_save_toast(app, tab_idx, toast, now_sec);
     scratch_end(sc);
     return 1;
@@ -520,7 +524,7 @@ static void note_draw_export_popover(NoteUi *ui) {
 
     UiFrame puf = {0};
     Rect body = {0};
-    if (!note_pop_centered_modal_begin(ui, STR("export_popover"), STR("Export Document"),
+    if (!note_pop_centered_modal_begin(ui, STR("export_popover"), note_tr(app, STR("Export Document")),
                                        pw, ph, f12, pad, &puf, &body)) {
         return;
     }
@@ -531,15 +535,15 @@ static void note_draw_export_popover(NoteUi *ui) {
     (void)rect_cut_bottom(&body, gap);
 
     i32 clicked_opt = IDX_NONE;
-    Str active_hint = STR("Hover a format to check compatibility with this file.");
+    Str active_hint = note_tr(app, STR("Hover a format to check compatibility with this file."));
     for (i32 i = 0; i < count; ++i) {
         Rect rr = rect_cut_top(&body, row_h);
         if (rr.h <= 0) break;
         b32 is_sel = (app->pop_kbd_idx == i) ? 1 : 0;
-        UiBtnResult rres = ui_list_row(&puf, rr, str_from_cstr(items[i].label),
+        UiBtnResult rres = ui_list_row(&puf, rr, note_tr_cstr(app, items[i].label),
                                        str_from_cstr(items[i].ext), f12, is_sel, puf.allow_input);
         if (rres.hovered || is_sel) {
-            Str tip = note_exp_compat_tooltip(&app->frame, items[i].opt, &st);
+            Str tip = note_exp_compat_tooltip(app, &app->frame, items[i].opt, &st);
             if (rres.hovered) note_tooltip_register(ui, rr, tip);
             active_hint = tip;
         }

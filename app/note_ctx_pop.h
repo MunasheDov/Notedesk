@@ -25,6 +25,11 @@ enum {
     CPOP_OVL_BASE_CNT = 3,
     CPOP_OVL_AUTH_CNT = 4,
 
+    CPOP_IMG_COPY      = 0,
+    CPOP_IMG_COPY_PATH = 1,
+    CPOP_IMG_OPEN      = 2,
+    CPOP_IMG_COUNT     = 3,
+
     HELPPOP_MIN_W        = 360,
     HELPPOP_MIN_H        = 200,
     HELPPOP_PAD_MIN      = 10,
@@ -164,16 +169,38 @@ static void note_ctx_exec_overlay(NoteApp *app, i32 idx) {
     }
 }
 
-static Str note_ctx_overlay_label(const NoteOverlay *ov, i32 idx, b32 has_author,
+static Str note_ctx_overlay_label(const NoteApp *app, const NoteOverlay *ov, i32 idx, b32 has_author,
                                   char *buf, isize cap, Arena *a) {
-    if (idx == CPOP_OVL_GOTO) return STR("Go to Annotation");
-    if (idx == CPOP_OVL_DISMISS) return STR("Dismiss Annotation");
+    if (idx == CPOP_OVL_GOTO) return note_tr(app, STR("Go to Annotation"));
+    if (idx == CPOP_OVL_DISMISS) return note_tr(app, STR("Dismiss Annotation"));
     if (has_author && idx == CPOP_OVL_AUTHOR) {
         if (a) return str_fmt(a, "Dismiss All from %s", ov->author);
         cstr_fmt(buf, cap, "Dismiss All from %s", ov->author);
         return str_from_cstr(buf);
     }
-    return STR("Clear All Annotations");
+    return note_tr(app, STR("Clear All Annotations"));
+}
+
+static const char *const kNoteCtxImageLabels[CPOP_IMG_COUNT] = {
+    "Copy Image",
+    "Copy Image Path",
+    "Open Image",
+};
+
+static void note_ctx_exec_image(NoteApp *app, i32 idx) {
+    if (!app) return;
+    NoteTab *tab = note_app_active_tab(app);
+    note_app_close_popover(app, 0);
+    if (!tab || !tab->drag_img_path[0]) return;
+    Str img_ref = str_from_cstr(tab->drag_img_path);
+    if (idx == CPOP_IMG_COPY) {
+        (void)note_copy_image_to_clipboard(app, tab, img_ref);
+    } else if (idx == CPOP_IMG_COPY_PATH) {
+        os_clipboard_set(img_ref);
+        note_app_set_status(app, "Copied image path");
+    } else if (idx == CPOP_IMG_OPEN) {
+        note_open_inline_image(app, tab, img_ref);
+    }
 }
 
 typedef struct {
@@ -204,6 +231,7 @@ static const NoteCtxColSpec kNoteCtxTableCol[] = {
 };
 
 static i32 note_ctx_item_count(const NoteApp *app) {
+    if (app && app->ctx_kind == CTX_IMAGE) return CPOP_IMG_COUNT;
     if (app && app->ctx_kind == CTX_TABLE_COL) return (i32)countof(kNoteCtxTableCol);
     if (app && app->ctx_kind == CTX_OVERLAY) {
         const NoteOverlay *ov = note_ctx_overlay_get(app);
@@ -217,6 +245,10 @@ static i32 note_ctx_item_count(const NoteApp *app) {
 }
 
 static void note_exec_context_action(NoteApp *app, i32 idx, f64 now_sec) {
+    if (app && app->ctx_kind == CTX_IMAGE) {
+        note_ctx_exec_image(app, idx);
+        return;
+    }
     if (app && app->ctx_kind == CTX_TABLE_COL) {
         if (idx >= 0 && idx < (i32)countof(kNoteCtxTableCol)) {
             (void)note_cmd_exec(app, kNoteCtxTableCol[idx].cmd_id, now_sec);
@@ -248,19 +280,31 @@ typedef struct {
     NoteCmdId cmd_id;
     i32       tab_extra;
     i32       ovl_idx;
+    i32       img_idx;
 } NoteCtxRow;
 
 static i32 note_ctx_collect_rows(const NoteApp *app, Arena *a, NoteCtxRow *rows, i32 max_rows) {
     i32 n = 0;
     if (!app || !rows || max_rows <= 0) return 0;
+    if (app->ctx_kind == CTX_IMAGE) {
+        for (i32 i = 0; i < CPOP_IMG_COUNT && n < max_rows; ++i) {
+            NoteCtxRow r = {0};
+            r.label = note_tr_cstr(app, kNoteCtxImageLabels[i]);
+            r.ovl_idx = IDX_NONE;
+            r.img_idx = i;
+            rows[n++] = r;
+        }
+        return n;
+    }
     if (app->ctx_kind == CTX_TABLE_COL) {
         i32 cnt = (i32)countof(kNoteCtxTableCol);
         for (i32 i = 0; i < cnt && n < max_rows; ++i) {
             NoteCtxRow r = {0};
-            r.label = str_from_cstr(kNoteCtxTableCol[i].label);
+            r.label = note_tr_cstr(app, kNoteCtxTableCol[i].label);
             r.div_before = kNoteCtxTableCol[i].div_before;
             r.cmd_id = kNoteCtxTableCol[i].cmd_id;
             r.ovl_idx = IDX_NONE;
+            r.img_idx = IDX_NONE;
             rows[n++] = r;
         }
         return n;
@@ -273,10 +317,11 @@ static i32 note_ctx_collect_rows(const NoteApp *app, Arena *a, NoteCtxRow *rows,
         for (i32 i = 0; i < count && n < max_rows; ++i) {
             NoteCtxRow r = {0};
             char abuf[NOTE_TITLE_CAP];
-            Str lbl = note_ctx_overlay_label(ov, i, has_author, abuf, (isize)sizeof(abuf), a);
+            Str lbl = note_ctx_overlay_label(app, ov, i, has_author, abuf, (isize)sizeof(abuf), a);
             r.label = a ? lbl : str_clone(a, lbl);
             r.div_before = (i == count - 1) ? 1 : 0;
             r.ovl_idx = i;
+            r.img_idx = IDX_NONE;
             rows[n++] = r;
         }
         return n;
@@ -291,13 +336,14 @@ static i32 note_ctx_collect_rows(const NoteApp *app, Arena *a, NoteCtxRow *rows,
         const NoteCmdDef *cmd = &table[i];
         if ((cmd->flags & flag) == 0) continue;
         NoteCtxRow r = {0};
-        r.label = str_from_cstr(cmd->label);
+        r.label = note_tr_cstr(app, cmd->label);
         char kb_buf[NOTE_TITLE_CAP];
         Str sc = note_cmd_shortcut_label(app, cmd->id, kb_buf, (isize)sizeof(kb_buf));
         r.shortcut = (sc.len > 0) ? str_clone(a, sc) : STR_EMPTY;
         r.div_before = next_div;
         r.cmd_id = cmd->id;
         r.ovl_idx = IDX_NONE;
+        r.img_idx = IDX_NONE;
         rows[n++] = r;
         seen++;
         next_div = ((cmd->flags & CMD_F_CTX_DIV_AFTER) != 0 && seen < base_count) ? 1 : 0;
@@ -306,7 +352,7 @@ static i32 note_ctx_collect_rows(const NoteApp *app, Arena *a, NoteCtxRow *rows,
     i32 ex_count = note_ctx_tab_extras(app, ex);
     for (i32 ei = 0; ei < ex_count && n < max_rows; ++ei) {
         NoteCtxRow r = {0};
-        r.label = str_from_cstr(ex[ei].label);
+        r.label = note_tr_cstr(app, ex[ei].label);
         if (ex[ei].sc_cmd != CMD_NONE) {
             char kb_buf[NOTE_TITLE_CAP];
             Str sc = note_cmd_shortcut_label(app, ex[ei].sc_cmd, kb_buf, (isize)sizeof(kb_buf));
@@ -315,6 +361,7 @@ static i32 note_ctx_collect_rows(const NoteApp *app, Arena *a, NoteCtxRow *rows,
         r.div_before = (ei == 0 && base_count > 0) ? 1 : 0;
         r.tab_extra = ex[ei].kind;
         r.ovl_idx = IDX_NONE;
+        r.img_idx = IDX_NONE;
         rows[n++] = r;
     }
     return n;
@@ -378,6 +425,7 @@ static void note_draw_context_popover(NoteUi *ui, UiFrame *puf, Rect pop_rect, b
         if (ui_list_row(puf, rr, rows[i].label, rows[i].shortcut,
                         f12, i == app->pop_kbd_idx, pop_allow_click).clicked) {
             if (rows[i].ovl_idx >= 0) note_ctx_exec_overlay(app, rows[i].ovl_idx);
+            else if (rows[i].img_idx >= 0) note_ctx_exec_image(app, rows[i].img_idx);
             else if (rows[i].tab_extra != CPOP_TAB_X_NONE) note_ctx_exec_tab_extra(app, rows[i].tab_extra, ui->now_sec);
             else if (rows[i].cmd_id != CMD_NONE) (void)note_cmd_exec(app, rows[i].cmd_id, ui->now_sec);
             *ui->f.needs_redraw = 1;
@@ -471,7 +519,7 @@ static void note_draw_help_section(NoteUi *ui, Rect *col, Str title,
         i32 kw = os_text_width(OS_FONT_BOLD, f11, key_s);
         i32 lbl_max = i32_max(POP_ROW_MIN_SZ, rr.w - kw - gap);
         Str lbl = note_pop_ellipsize(&ui->app->frame, OS_FONT_REGULAR, f11,
-                                     str_from_cstr(cmd->label), lbl_max);
+                                     note_tr_cstr(ui->app, cmd->label), lbl_max);
         i32 ty = rr.y + (rr.h - fm11.line_height) / 2;
         draw_text(c, OS_FONT_REGULAR, f11, rr.x, ty, lbl, th->muted_text);
         draw_text(c, OS_FONT_BOLD, f11, rr.x + rr.w - kw, ty, key_s, th->text);
@@ -491,19 +539,21 @@ static void note_draw_help_popover(NoteUi *ui, UiFrame *puf, Rect pop_rect) {
     Rect client = {0};
     Rect hdr_r = {0};
     if (!note_pop_clipped_hdr_begin(ui, puf, pop_rect, z, &hdr_r, &client)) return;
-    if (note_pop_hdr_btn(puf, th, &hdr_r, STR("Changelog"), pf.f11, 1, HELPPOP_TITLE_MIN_W)) {
+    if (note_pop_hdr_btn(puf, th, &hdr_r, note_tr(app, STR("Changelog")), pf.f11, 1, HELPPOP_TITLE_MIN_W)) {
         note_app_toggle_popover(app, POP_CHANGELOG);
         *ui->f.needs_redraw = 1;
         canvas_pop_clip(c);
         return;
     }
-    if (note_pop_hdr_btn(puf, th, &hdr_r, STR("Keybindings"), pf.f11, 1, HELPPOP_TITLE_MIN_W)) {
+    if (note_pop_hdr_btn(puf, th, &hdr_r, note_tr(app, STR("Keybindings")), pf.f11, 1, HELPPOP_TITLE_MIN_W)) {
         note_app_toggle_popover(app, POP_KEYBINDS);
         *ui->f.needs_redraw = 1;
         canvas_pop_clip(c);
         return;
     }
-    Str raw_title = str_fmt(&app->frame, "NoteDesk v%s \xE2\x80\x94 Help Card", NOTE_VERSION_STR);
+    Str raw_title = str_fmt(&app->frame, "NoteDesk v%s \xE2\x80\x94 %.*s", NOTE_VERSION_STR,
+                            (i32)note_tr(app, STR("Keyboard Shortcuts")).len,
+                            note_tr(app, STR("Keyboard Shortcuts")).cdata);
     note_pop_hdr_title(app, c, th, hdr_r, z, pf.f13, raw_title);
     Rect body = rect_pad(client, l.pad);
 
@@ -516,7 +566,7 @@ static void note_draw_help_popover(NoteUi *ui, UiFrame *puf, Rect pop_rect) {
 
         Rect thdr = rect_cut_top(&tips_r, l.sec_h);
         draw_text(c, OS_FONT_BOLD, pf.f12, thdr.x, thdr.y + (thdr.h - fm12_b.line_height) / 2,
-                  STR("Quick Tips"), th->text);
+                  note_tr(app, STR("Quick Tips")), th->text);
         for (i32 ti = 0; ti < HELPPOP_TIP_COUNT; ++ti) {
             Rect tr = rect_cut_top(&tips_r, l.tip_h);
             if (tr.h <= 0) break;
@@ -533,18 +583,18 @@ static void note_draw_help_popover(NoteUi *ui, UiFrame *puf, Rect pop_rect) {
     Rect right_col = body;
 
     canvas_push_clip(c, left_col);
-    note_draw_help_section(ui, &left_col, STR("File"), "File", 0, 0,
+    note_draw_help_section(ui, &left_col, note_tr_ctx(app, STR("menu"), STR("File")), "File", 0, 0,
                            pf.f12, pf.f11, l.sec_h, l.row_h, l.gap);
     (void)rect_cut_top(&left_col, l.sec_gap);
-    note_draw_help_section(ui, &left_col, STR("Edit"), "Edit", 0, 0,
+    note_draw_help_section(ui, &left_col, note_tr_ctx(app, STR("menu"), STR("Edit")), "Edit", 0, 0,
                            pf.f12, pf.f11, l.sec_h, l.row_h, l.gap);
     canvas_pop_clip(c);
 
     canvas_push_clip(c, right_col);
-    note_draw_help_section(ui, &right_col, STR("Search"), "Search", 0, 0,
+    note_draw_help_section(ui, &right_col, note_tr(app, STR("Search")), "Search", 0, 0,
                            pf.f12, pf.f11, l.sec_h, l.row_h, l.gap);
     (void)rect_cut_top(&right_col, l.sec_gap);
-    note_draw_help_section(ui, &right_col, STR("View, Markdown & Help"),
+    note_draw_help_section(ui, &right_col, note_tr(app, STR("View, Markdown & Help")),
                            "View", "Markdown", "Help", pf.f12, pf.f11, l.sec_h, l.row_h, l.gap);
     canvas_pop_clip(c);
 
@@ -593,13 +643,14 @@ static void note_draw_changelog_popover(NoteUi *ui, UiFrame *puf, Rect pop_rect)
     Rect client = {0};
     Rect hdr_r = {0};
     if (!note_pop_clipped_hdr_begin(ui, puf, pop_rect, z, &hdr_r, &client)) return;
-    if (note_pop_hdr_btn(puf, th, &hdr_r, STR("Check for Updates"), pf.f11, 1, HELPPOP_TITLE_MIN_W)) {
+    if (note_pop_hdr_btn(puf, th, &hdr_r, note_tr(app, STR("Check for Updates")), pf.f11, 1, HELPPOP_TITLE_MIN_W)) {
         note_app_toggle_popover(app, POP_UPDATER);
         *ui->f.needs_redraw = 1;
         canvas_pop_clip(c);
         return;
     }
-    Str raw_title = str_fmt(&app->frame, "NoteDesk Changelog \xE2\x80\x94 v%s", NOTE_VERSION_STR);
+    Str cl_lbl = note_tr(app, STR("Changelog"));
+    Str raw_title = str_fmt(&app->frame, "NoteDesk %.*s \xE2\x80\x94 v%s", (i32)cl_lbl.len, cl_lbl.cdata, NOTE_VERSION_STR);
     note_pop_hdr_title(app, c, th, hdr_r, z, pf.f13, raw_title);
 
     note_draw_changelog_box(ui, puf, rect_pad(client, pad), note_changelog_source(app),

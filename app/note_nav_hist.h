@@ -7,6 +7,7 @@
  */
 
 #include "widgets/w_address_bar.h"
+#include "app/note_i18n.h"
 
 enum {
     NHIST_MAX_ENTRIES = 64, NHIST_VERSION = 1u, NHIST_HDR_BYTES = 16, NHIST_HDR_LEN_OFF = 8,
@@ -501,27 +502,24 @@ static b32 note_nav_handle_input(NoteApp *app, NoteTab *tab, const OS_Input *inp
     }
     return 0;
 }
-static i32 note_chrome_menus_min_w(f32 z, i32 f12) {
+static i32 note_chrome_menus_min_w_tr(const NoteApp *app, f32 z, i32 f12) {
     static const char *const kLabs[] = { "File", "Edit", "View", "Tools", "Help" };
     i32 total = 0;
-    for (isize i = 0; i < countof(kLabs); ++i) total += chrome_btn_w(z, f12, str_from_cstr(kLabs[i]));
+    for (isize i = 0; i < countof(kLabs); ++i) {
+        Str lbl = app ? note_tr_ctx(app, STR("menu"), str_from_cstr(kLabs[i])) : str_from_cstr(kLabs[i]);
+        total += chrome_btn_w(z, f12, lbl);
+    }
     return total;
 }
+static i32 note_chrome_menus_min_w(f32 z, i32 f12) { return note_chrome_menus_min_w_tr(0, z, f12); }
 static Rect note_chrome_menu_mid_rect(const NoteTab *tab, const ChromeAnchors *ca, Rect row, f32 z, i32 f12) {
-    i32 x0 = row.x, x1 = row.x + row.w;
+    (void)tab;
+    (void)z;
+    (void)f12;
+    i32 x0 = row.x;
     const Rect *mbs[] = { &ca->menu_file_btn, &ca->menu_edit_btn, &ca->menu_view_btn, &ca->tools_btn, &ca->menu_help_btn };
     for (isize i = 0; i < countof(mbs); ++i) if (mbs[i]->w > 0 && mbs[i]->x + mbs[i]->w > x0) x0 = mbs[i]->x + mbs[i]->w;
-    if (tab && !tab->is_diff && syn_lang_has_wysiwyg(tab->lang)) {
-        i32 mmin = note_chrome_menus_min_w(z, f12), rem_w = row.w;
-        b32 is_tbl = syn_lang_is_table(tab->lang);
-        i32 w1 = chrome_btn_w(z, f12, is_tbl ? STR("Table") : STR("WYSIWYG"));
-        if (rem_w >= w1 + mmin) {
-            rem_w -= w1;
-            x1 -= w1;
-        }
-        if (is_tbl && tab->md_wysiwyg && rem_w >= chrome_btn_w(z, f12, STR("Header")) + mmin) x1 -= chrome_btn_w(z, f12, STR("Header"));
-    }
-    return rect_make(x0, row.y, i32_max(0, x1 - x0), row.h);
+    return rect_make(x0, row.y, i32_max(0, (row.x + row.w) - x0), row.h);
 }
 static void nhist_draw_nav_btn(NoteUi *ui, NoteTab *tab, ChromeAnchors *ca, Rect r, DrawIconId icon, b32 enabled, i32 dir, Str tip, NoteCmdId cid) {
     UiBtnResult res = ui_icon_button(&ui->f, r, icon, enabled, 0, 0, 1);
@@ -534,9 +532,23 @@ static void nhist_draw_nav_btn(NoteUi *ui, NoteTab *tab, ChromeAnchors *ca, Rect
 }
 
 static void note_chrome_draw_nav_addr(NoteUi *ui, NoteTab *tab, ChromeAnchors *ca, Rect mid, i32 f12) {
-    (void)f12;
     NoteApp *app = ui->app;
     f32 z = ui->f.scale;
+    if ((app->classic_menus || app->toolbar_auto_folded) &&
+        tab && !tab->is_diff && syn_lang_has_wysiwyg(tab->lang) && mid.w > 0) {
+        i32 mmin = note_chrome_menus_min_w_tr(app, z, f12);
+        i32 rem_w = (mid.x + mid.w) - ca->toolbar_rect.x;
+        b32 is_tbl = syn_lang_is_table(tab->lang);
+        i32 w1 = chrome_btn_w(z, f12, note_tr(app, is_tbl ? STR("Table") : STR("WYSIWYG")));
+        if (rem_w >= w1 + mmin) {
+            rem_w -= w1;
+            mid.w = i32_max(0, mid.w - w1);
+        }
+        if (is_tbl && tab->md_wysiwyg) {
+            i32 w2 = chrome_btn_w(z, f12, note_tr(app, STR("Header")));
+            if (rem_w >= w2 + mmin) mid.w = i32_max(0, mid.w - w2);
+        }
+    }
     app->nav_back_btn = app->nav_fwd_btn = app->addr_bar_rect = rect_make(0, 0, 0, 0);
     i32 sep_w = ui_sc(z, NHIST_SEP_W_DP, NHIST_SEP_MIN_W), nav_w = ui_sc(z, NHIST_NAV_W_DP, NHIST_NAV_MIN_W);
     if (mid.w < sep_w + nav_w * 2) return;

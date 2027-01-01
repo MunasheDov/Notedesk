@@ -484,7 +484,7 @@ static void note_save_scratch_tab_quiet(NoteApp *app, NoteTab *t) {
 }
 
 static b32 note_codec_is_readonly(NoteCodecId id) {
-    return (id == CODEC_ID_DOC || id == CODEC_ID_EPUB || id == CODEC_ID_PDF ||
+    return (id == CODEC_ID_DOC || id == CODEC_ID_PDF ||
             id == CODEC_ID_MOBI || id == CODEC_ID_DJVU || id == CODEC_ID_BIN) ? 1 : 0;
 }
 

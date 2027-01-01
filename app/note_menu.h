@@ -10,8 +10,9 @@
  */
 
 #include "app/note_ui.h"
+#include "app/note_i18n.h"
 
-i32  note_menu_expanded_toolbar_min_w(f32 z, i32 f12, i32 gear_w, i32 sep_w, const NoteTab *tab);
+i32  note_menu_expanded_toolbar_min_w(const NoteApp *app, f32 z, i32 f12, i32 gear_w, i32 sep_w, const NoteTab *tab);
 void note_menu_draw_bar(NoteUi *ui, NoteTab *tab, ChromeAnchors *ca, Rect row, i32 f12);
 void note_chrome_set_tooltip(NoteUi *ui, ChromeAnchors *ca, Rect r, Str tip, b32 below);
 b32  note_menu_try_hotkey(NoteApp *app, OS_Key k, u32 mods, b32 *out_redraw);
@@ -106,7 +107,7 @@ static void note_menu_push(const NoteApp *app, NotePopoverKind kind,
     if (cmd_id != CMD_NONE && note_data_menu_is_hidden(app, kind, cmd_id)) return;
     NoteMenuItem *it = &items[(*io_count)++];
     mem_zero(it, sizeof(*it));
-    it->label = str_from_cstr(label);
+    it->label = note_tr_cstr(app, label);
     it->cmd_id = cmd_id;
     it->mnemonic = mnem;
     it->is_toggle = is_toggle ? 1u : 0u;
@@ -465,7 +466,7 @@ static void note_menu_exec_item(NoteApp *app, const NoteMenuItem *it, f64 now_se
 
 /* ---- Classic Menu Bar & Responsive Auto-Fold Width ---- */
 
-i32 note_menu_expanded_toolbar_min_w(f32 z, i32 f12, i32 gear_w, i32 sep_w, const NoteTab *tab) {
+i32 note_menu_expanded_toolbar_min_w(const NoteApp *app, f32 z, i32 f12, i32 gear_w, i32 sep_w, const NoteTab *tab) {
     static const char *const kExpLabels[] = {
         "New", "Open", "Save", "Save As", "Recent",
         "Undo", "Redo", "Find",
@@ -474,13 +475,13 @@ i32 note_menu_expanded_toolbar_min_w(f32 z, i32 f12, i32 gear_w, i32 sep_w, cons
     i32 pad = ui_sc(z, NMENU_BTN_PAD_DP, NMENU_BTN_PAD_MIN);
     i32 total = gear_w + sep_w * 2;
     for (isize i = 0; i < countof(kExpLabels); ++i) {
-        total += os_text_width(OS_FONT_BOLD, f12, str_from_cstr(kExpLabels[i])) + pad;
+        total += os_text_width(OS_FONT_BOLD, f12, note_tr_cat(app, str_from_cstr(kExpLabels[i]))) + pad;
     }
     if (tab && !tab->is_diff && syn_lang_has_wysiwyg(tab->lang)) {
         b32 is_tbl = syn_lang_is_table(tab->lang);
-        total += os_text_width(OS_FONT_BOLD, f12, is_tbl ? STR("Table") : STR("WYSIWYG")) + pad;
+        total += os_text_width(OS_FONT_BOLD, f12, note_tr(app, is_tbl ? STR("Table") : STR("WYSIWYG"))) + pad;
         if (is_tbl && tab->md_wysiwyg) {
-            total += os_text_width(OS_FONT_BOLD, f12, STR("Header")) + pad;
+            total += os_text_width(OS_FONT_BOLD, f12, note_tr(app, STR("Header"))) + pad;
         }
     }
     return total;
@@ -525,22 +526,22 @@ void note_menu_draw_bar(NoteUi *ui, NoteTab *tab, ChromeAnchors *ca, Rect row, i
     /* Reserve width for the top-level menus so optional right toggles never crowd them */
     i32 menus_min_w = 0;
     for (i32 bi = 0; bi < NMENU_BAR_COUNT; ++bi) {
-        menus_min_w += os_text_width(OS_FONT_BOLD, f12, str_from_cstr(kBarLabels[bi])) + pad;
+        menus_min_w += os_text_width(OS_FONT_BOLD, f12, note_tr_ctx(app, STR("menu"), str_from_cstr(kBarLabels[bi]))) + pad;
     }
 
     if (tab && !tab->is_diff && syn_lang_has_wysiwyg(tab->lang)) {
         b32 is_tbl = syn_lang_is_table(tab->lang);
-        Str wtip = note_cmd_fmt_tip(app, is_tbl ? "Toggle Table Grid" : "Toggle Markdown WYSIWYG",
+        Str wtip = note_cmd_fmt_tip(app, note_tr_c(app, is_tbl ? "Toggle Table Grid" : "Toggle Markdown WYSIWYG"),
                                     CMD_TOGGLE_MD_WYSIWYG);
         if (note_menu_bar_toggle(ui, ca, &row, menus_min_w, pad, f12,
-                                 is_tbl ? STR("Table") : STR("WYSIWYG"), tab->md_wysiwyg, wtip)) {
+                                 note_tr(app, is_tbl ? STR("Table") : STR("WYSIWYG")), tab->md_wysiwyg, wtip)) {
             note_app_toggle_md_wysiwyg(app);
             *ui->f.needs_redraw = 1;
         }
         if (is_tbl && tab->md_wysiwyg) {
             b32 hdr_on = tab->table ? tab->table->has_header : 1;
             if (note_menu_bar_toggle(ui, ca, &row, menus_min_w, pad, f12,
-                                     STR("Header"), hdr_on, STR("Toggle Sticky Header Row"))) {
+                                     note_tr(app, STR("Header")), hdr_on, note_tr(app, STR("Toggle Sticky Header Row")))) {
                 (void)note_table_exec_cmd(app, CMD_TABLE_TOGGLE_HEADER, ui->now_sec);
                 *ui->f.needs_redraw = 1;
             }
@@ -555,7 +556,7 @@ void note_menu_draw_bar(NoteUi *ui, NoteTab *tab, ChromeAnchors *ca, Rect row, i
     Rect btn_rects[NMENU_BAR_COUNT];
     i32 btn_count = 0;
     for (i32 bi = 0; bi < NMENU_BAR_COUNT; ++bi) {
-        Str lbl = str_from_cstr(kBarLabels[bi]);
+        Str lbl = note_tr_ctx(app, STR("menu"), str_from_cstr(kBarLabels[bi]));
         i32 bw = os_text_width(OS_FONT_BOLD, f12, lbl) + pad;
         if (row.w < bw) break;
         btn_rects[bi] = rect_cut_left(&row, bw);
@@ -581,7 +582,7 @@ void note_menu_draw_bar(NoteUi *ui, NoteTab *tab, ChromeAnchors *ca, Rect row, i
     menu_f.allow_input = (ui->f.allow_input || menu_open) ? 1 : 0;
 
     for (i32 bi = 0; bi < btn_count; ++bi) {
-        Str lbl = str_from_cstr(kBarLabels[bi]);
+        Str lbl = note_tr_ctx(app, STR("menu"), str_from_cstr(kBarLabels[bi]));
         Rect br = btn_rects[bi];
         NotePopoverKind kind = kNoteMenuCycle[bi];
         b32 active = (app->popover == kind) ? 1 : 0;
@@ -610,7 +611,7 @@ void note_menu_draw_bar(NoteUi *ui, NoteTab *tab, ChromeAnchors *ca, Rect row, i
             ca->clicked_chrome_toggle = 1;
             *ui->f.needs_redraw = 1;
         } else if (res.hovered && !menu_open && app->popover == POP_NONE) {
-            note_chrome_set_tooltip(ui, ca, br, str_from_cstr(kBarTips[bi]), 1);
+            note_chrome_set_tooltip(ui, ca, br, note_tr_cstr(app, kBarTips[bi]), 1);
         }
     }
 }

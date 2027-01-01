@@ -135,8 +135,16 @@ static i32 note_palette_collect(NoteApp *app, Arena *a, NotePaletteMatch **out_m
         if (q.len > 0) {
             char kb_buf[NOTE_TITLE_CAP];
             Str sc_s = note_cmd_shortcut_label(app, cmd->id, kb_buf, (isize)sizeof(kb_buf));
-            Str hay = str_fmt(a, "%s: %s %.*s", cmd->category, cmd->label, (i32)sc_s.len, sc_s.cdata);
-            sc = note_palette_fuzzy_score(q, hay);
+            Str hay_en = str_fmt(a, "%s: %s %.*s", cmd->category, cmd->label, (i32)sc_s.len, sc_s.cdata);
+            sc = note_palette_fuzzy_score(q, hay_en);
+            if (app->ui_lang_idx > 0) {
+                Str tc = note_tr_cat(app, str_from_cstr(cmd->category));
+                Str tl = note_tr_cstr(app, cmd->label);
+                Str hay_tr = str_fmt(a, "%.*s: %.*s %.*s", (i32)tc.len, tc.cdata, (i32)tl.len, tl.cdata,
+                                     (i32)sc_s.len, sc_s.cdata);
+                i32 sc_tr = note_palette_fuzzy_score(q, hay_tr);
+                if (sc_tr > sc) sc = sc_tr;
+            }
             if (sc < 0) continue;
         }
         matches[count].cmd_idx = (i32)i;
@@ -261,7 +269,7 @@ static void note_draw_palette_popover(NoteUi *ui, UiFrame *puf, Rect pop_rect, b
     Rect inner = rect_pad(pop_rect, pad);
     Rect search_r = rect_cut_top(&inner, search_h);
     NotePopSearchRes sr = note_pop_draw_search_box(ui, puf, 0, search_r, &app->palette_box,
-                                                   STR("Type a command…"), FOCUS_PALETTE,
+                                                   note_tr(app, STR("Type a command\xE2\x80\xA6")), FOCUS_PALETTE,
                                                    app->focus == FOCUS_PALETTE, 0, 1,
                                                    &app->palette_scroll);
     if (sr.cleared) app->pop_kbd_idx = 0;
@@ -279,7 +287,7 @@ static void note_draw_palette_popover(NoteUi *ui, UiFrame *puf, Rect pop_rect, b
     if (count <= 0) {
         draw_text(c, OS_FONT_REGULAR, f12, inner.x + text_pad,
                   inner.y + (row_h - fm12.line_height) / 2,
-                  STR("No matching commands"), th->muted_text);
+                  note_tr(app, STR("No matching commands")), th->muted_text);
         return;
     }
 
@@ -320,7 +328,9 @@ static void note_draw_palette_popover(NoteUi *ui, UiFrame *puf, Rect pop_rect, b
         }
         i32 rw = (right_s.len > 0) ? os_text_width(OS_FONT_REGULAR, f12, right_s) : 0;
         i32 lbl_max_w = i32_max(POP_ROW_MIN_SZ, list_r.w - rw - text_pad * POP_ROW_TEXT_GAP_MUL);
-        Str raw_lbl = str_fmt(&app->frame, "[%s] %s", cmd->category, cmd->label);
+        Str tcat = note_tr_cat(app, str_from_cstr(cmd->category));
+        Str tlbl = note_tr_cstr(app, cmd->label);
+        Str raw_lbl = str_fmt(&app->frame, "[%.*s] %.*s", (i32)tcat.len, tcat.cdata, (i32)tlbl.len, tlbl.cdata);
         Str fit_lbl = note_pop_ellipsize(&app->frame, OS_FONT_REGULAR, f12, raw_lbl, lbl_max_w);
         b32 is_kbd = (i == app->pop_kbd_idx);
         UiBtnResult rres = ui_list_row(&list_f, rr, fit_lbl, right_s, f12, is_kbd, pop_allow_click);

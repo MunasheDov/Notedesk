@@ -73,8 +73,8 @@ static b32 note_default_apps_register_ex(NoteApp *app, b32 register_types, b32 a
     scratch_end(scratch);
 
     if (app) {
-        note_app_set_status(app, ok ? "System setup updated"
-                                    : "Could not register NoteDesk with the system");
+        note_app_set_status(app, note_tr_c(app, ok ? "System setup updated"
+                                                   : "Could not register NoteDesk with the system"));
     }
     return ok;
 }
@@ -88,7 +88,7 @@ static void note_setup_apply(NoteApp *app, f64 now_sec) {
     if (g_setup_opt_file_types || g_setup_opt_ctx_menu) {
         (void)note_default_apps_register_ex(app, g_setup_opt_file_types, g_setup_opt_ctx_menu);
     } else {
-        note_app_set_status(app, "Setup saved");
+        note_app_set_status(app, note_tr_c(app, "Setup saved"));
     }
     app->first_run_done = 1;
     note_app_mark_config_dirty(app, 1, now_sec);
@@ -140,9 +140,9 @@ static void note_draw_first_run_popover(NoteUi *ui) {
     i32 bpad = ui_sc(z, SETUP_BTN_PAD_DP, SETUP_BTN_PAD_M);
     i32 hdr_h = note_pop_hdr_height(z);
 
-    Str lbl_apply = STR("Apply Setup");
-    Str lbl_skip = STR("Skip for Now");
-    Str lbl_sys = STR("Open System Default Apps\xE2\x80\xA6");
+    Str lbl_apply = note_tr(app, STR("Apply Setup"));
+    Str lbl_skip = note_tr(app, STR("Skip for Now"));
+    Str lbl_sys = note_tr(app, STR("Open System Default Apps\xE2\x80\xA6"));
     i32 w_apply = os_text_width(OS_FONT_BOLD, f12, lbl_apply) + bpad * 2;
     i32 w_skip = os_text_width(OS_FONT_REGULAR, f12, lbl_skip) + bpad * 2;
     i32 w_sys = os_text_width(OS_FONT_REGULAR, f12, lbl_sys) + bpad * 2;
@@ -152,7 +152,7 @@ static void note_draw_first_run_popover(NoteUi *ui) {
     i32 need_w = i32_max(base_w, min_btn_row_w + pad * 2 + 2);
     i32 pw = i32_min(need_w, i32_max(SETUP_MIN_W, c->w - POP_EDGE_PAD));
 
-    Str intro = STR("Choose how NoteDesk integrates with your system. You can change these options anytime in Settings.");
+    Str intro = note_tr(app, STR("Choose how NoteDesk integrates with your system. You can change these options anytime in Settings."));
     Rect meas = rect_make(0, 0, i32_max(1, pw - 2 - pad * 2), c->h);
     i32 intro_h = note_about_wrap_draw(0, OS_FONT_REGULAR, f13, intro, &meas, th->muted_text, 0);
     i32 title_lh = os_font_metrics(OS_FONT_BOLD, f17).line_height;
@@ -162,20 +162,20 @@ static void note_draw_first_run_popover(NoteUi *ui) {
 
     UiFrame puf = {0};
     Rect body = {0};
-    if (!note_pop_centered_modal_begin(ui, STR("first_run_popover"), STR("Welcome to NoteDesk"),
+    if (!note_pop_centered_modal_begin(ui, STR("first_run_popover"), note_tr(app, STR("Welcome to NoteDesk")),
                                        pw, ph, f12, pad, &puf, &body)) {
         return;
     }
 
     Rect title_r = rect_cut_top(&body, title_lh);
-    draw_text(c, OS_FONT_BOLD, f17, title_r.x, title_r.y, STR("Set up NoteDesk"), th->text);
+    draw_text(c, OS_FONT_BOLD, f17, title_r.x, title_r.y, note_tr(app, STR("Set up NoteDesk")), th->text);
     (void)rect_cut_top(&body, gap);
 
     (void)note_about_wrap_draw(c, OS_FONT_REGULAR, f13, intro, &body, th->muted_text, 1);
     (void)rect_cut_top(&body, sgap);
 
     Rect chk1_r = rect_cut_top(&body, chk_h);
-    if (ui_checkbox(&puf, chk1_r, STR("Add \"Edit with NoteDesk\" to the right-click menu"),
+    if (ui_checkbox(&puf, chk1_r, note_tr(app, STR("Add \"Edit with NoteDesk\" to the right-click menu")),
                     f12, g_setup_opt_ctx_menu)) {
         g_setup_opt_ctx_menu = !g_setup_opt_ctx_menu;
         *ui->f.needs_redraw = 1;
@@ -183,7 +183,7 @@ static void note_draw_first_run_popover(NoteUi *ui) {
     (void)rect_cut_top(&body, gap);
 
     Rect chk2_r = rect_cut_top(&body, chk_h);
-    if (ui_checkbox(&puf, chk2_r, STR("Register supported file types with the system"),
+    if (ui_checkbox(&puf, chk2_r, note_tr(app, STR("Register supported file types with the system")),
                     f12, g_setup_opt_file_types)) {
         g_setup_opt_file_types = !g_setup_opt_file_types;
         *ui->f.needs_redraw = 1;

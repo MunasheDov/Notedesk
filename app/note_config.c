@@ -5,6 +5,9 @@
 
 #include "app/note_ui.h"
 #include "app/note_jobs.h"
+#define NOTE_I18N_IMPL
+#include "app/note_i18n.h"
+#include "app/note_a11y.h"
 
 #define NOTE_HEX(h)          { (u8)(((h) >> 16) & 0xFFu), (u8)(((h) >> 8) & 0xFFu), (u8)((h) & 0xFFu), 255 }
 #define NOTE_RGBA(r, g, b, a) { (u8)(r), (u8)(g), (u8)(b), (u8)(a) }
@@ -123,7 +126,6 @@ static const f64 NOTE_STATUS_TTL_SEC   = 4.0;
 static const f64 NOTE_CFG_DEBOUNCE_SEC = 0.75;
 
 /* ---- Theme & Scale ---- */
-
 const ThemePalette *note_theme_get(ThemeId id) {
     if (id >= THEME_COUNT) id = THEME_DARK;
     return &kNoteThemes[id];
@@ -146,13 +148,11 @@ f32 note_app_effective_scale(const NoteApp *app) {
 }
 
 /* ---- Status & Dirty Tracking ---- */
-
 void note_app_set_status(NoteApp *app, const char *msg) {
     if (!app) return;
     cstr_copy_cstr(app->status_msg, (isize)sizeof(app->status_msg), msg ? msg : "");
     app->status_until_sec = (app->status_msg[0]) ? (os_now_sec() + NOTE_STATUS_TTL_SEC) : 0.0;
 }
-
 void note_app_set_status_fmt(NoteApp *app, const char *fmt, ...) {
     if (!app || !fmt) return;
     va_list ap;
@@ -161,7 +161,6 @@ void note_app_set_status_fmt(NoteApp *app, const char *fmt, ...) {
     va_end(ap);
     app->status_until_sec = (app->status_msg[0]) ? (os_now_sec() + NOTE_STATUS_TTL_SEC) : 0.0;
 }
-
 void note_app_mark_config_dirty(NoteApp *app, b32 immediate, f64 now_sec) {
     if (!app || app->no_config) return;
     if (immediate) {
@@ -179,7 +178,6 @@ void note_app_mark_config_dirty(NoteApp *app, b32 immediate, f64 now_sec) {
 }
 
 /* ---- Pure C11 INI Parser & Writer ---- */
-
 typedef u32 NoteIniSec;
 enum {
     NOTE_SEC_NONE       = 0,
@@ -222,7 +220,6 @@ static b32 note_make_config_path(const NoteApp *app, char *out, isize cap) {
     isize n = cstr_copy_cstr(out, cap, "config.ini");
     return n > 0 && n < cap;
 }
-
 static void note_sb_escape_field(StrBuf *sb, const char *s) {
     static const char kHex[] = "0123456789ABCDEF";
     if (!sb || !s) return;
@@ -265,7 +262,6 @@ static isize note_cstr_unescape_field(char *dst, isize dst_cap, Str src) {
     dst[out] = 0;
     return out;
 }
-
 static b32 note_ini_split_pipes(Str val, Str *out_fields, i32 count) {
     Str rem = val;
     for (i32 i = 0; i < count - 1; ++i) {
@@ -277,11 +273,9 @@ static b32 note_ini_split_pipes(Str val, Str *out_fields, i32 count) {
     out_fields[count - 1] = str_trim(rem);
     return out_fields[count - 1].len > 0;
 }
-
 static b32 note_ini_is_scratch_tag(Str s) {
     return (s.len > 0 && (s.data[0] == 'S' || s.data[0] == 's')) ? 1 : 0;
 }
-
 static i64 note_ini_parse_pos_i64(Str s) {
     i64 v = 0;
     return (str_parse_i64(s, &v) && v > 0) ? v : 0;
@@ -324,6 +318,8 @@ static void note_ini_apply_setting(NoteApp *app, Str key, Str val, b32 load_win,
     }
     if (str_eq_nocase(key, STR("theme"))) {
         note_data_apply_config_theme(app, val);
+    } else if (str_eq_nocase(key, STR("language"))) {
+        note_i18n_load_pref(app, val);
     } else if (str_eq_nocase(key, STR("wide_margin"))) {
         for (NoteMarginMode i = 0; i < NOTE_MARGIN_COUNT; ++i) {
             if (str_eq_nocase(val, str_from_cstr(kNoteMarginKeys[i]))) {
@@ -525,7 +521,8 @@ b32 note_app_save_config(NoteApp *app) {
 
     StrBuf sb = sb_from_buf(out_buf, NOTE_INI_OUT_CAP);
     NoteMarginMode wm = (app->wide_margin < NOTE_MARGIN_COUNT) ? app->wide_margin : NOTE_MARGIN_AUTO;
-    sb_fmt(&sb, "[settings]\ntheme = %s\nwide_margin = %s\n", note_app_theme(app)->id, kNoteMarginKeys[wm]);
+    sb_fmt(&sb, "[settings]\ntheme = %s\nwide_margin = %s\nlanguage = %s\n",
+           note_app_theme(app)->id, kNoteMarginKeys[wm], app->ui_lang_pref[0] ? app->ui_lang_pref : "auto");
     note_sb_kv(&sb, "editor_font = ", app->editor_font[0] ? app->editor_font : NOTE_DEFAULT_EDITOR_FONT);
     note_sb_kv(&sb, "code_font = ", app->code_font[0] ? app->code_font : NOTE_DEFAULT_EDITOR_FONT);
     OS_FontRenderMode rm = (app->font_render_mode < OS_FONT_RENDER_COUNT) ? app->font_render_mode : OS_FONT_RENDER_AUTO;
@@ -928,6 +925,7 @@ void note_app_init_opts(NoteApp *app, b32 secondary_instance, b32 no_config) {
         }
         scratch_end(scratch);
     }
+    note_i18n_init(app);
     if (!app->saved_win.has_pos && !app->saved_win.maximized &&
         app->saved_win.w == app->tw.default_win_w) {
         app->saved_win.w = i32_min(app->saved_win.w, NOTE_SANE_WIN_W);
@@ -969,6 +967,8 @@ void note_app_shutdown(NoteApp *app) {
     note_tasks_free(app);
     note_dir_browser_free(app);
     note_data_layer_free(app);
+    note_i18n_free(app);
+    note_a11y_shutdown(app);
     if (app->tabs) {
         for (i32 i = 0; i < app->tab_count; ++i) {
             note_tab_hist_free(&app->tabs[i]);

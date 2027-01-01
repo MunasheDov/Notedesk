@@ -34,13 +34,25 @@ static i32 note_about_wrap_draw(SwCanvas *c, OS_FontStyle st, i32 fpx, Str text,
         isize fit = rem.len;
         if (os_text_width(st, fpx, rem) > body->w) {
             isize best = 0;
-            for (isize i = 0; i < rem.len; ++i) {
-                if (rem.data[i] == ' ') {
-                    if (os_text_width(st, fpx, str_slice(rem, 0, i)) <= body->w) best = i;
+            isize last_cp = 0;
+            const u8 *p = rem.data;
+            const u8 *end = rem.data + rem.len;
+            while (p < end) {
+                isize pos = (isize)(p - rem.data);
+                const u8 *next = p;
+                (void)utf8_next(&next, end);
+                if (next <= p) break;
+                if (*p == ' ') {
+                    if (os_text_width(st, fpx, str_slice(rem, 0, pos)) <= body->w) best = pos;
                     else break;
                 }
+                isize nlen = (isize)(next - rem.data);
+                if (os_text_width(st, fpx, str_slice(rem, 0, nlen)) <= body->w) last_cp = nlen;
+                else break;
+                p = next;
             }
             if (best > 0) fit = best;
+            else if (last_cp > 0) fit = last_cp;
         }
         Str seg = str_trim(str_slice(rem, 0, fit));
         if (do_draw && c) {
@@ -72,8 +84,8 @@ static void note_draw_about_popover(NoteUi *ui) {
     i32 hdr_h = note_pop_hdr_height(z);
 
     i32 pw = note_pop_fit_dim(z, ABOUT_W_DP, ABOUT_MIN_W, c->w - POP_EDGE_PAD);
-    Str desc = STR("A fast editor for plain text, documents, tables, code, and databases.");
-    Str hint = STR("Press F1 anytime for keyboard shortcuts and help.");
+    Str desc = note_tr(app, STR("A fast editor for plain text, documents, tables, code, and databases."));
+    Str hint = note_tr(app, STR("Press F1 anytime for keyboard shortcuts and help."));
     Rect meas = rect_make(0, 0, i32_max(1, pw - 2 - pad * 2), c->h);
     i32 desc_h = note_about_wrap_draw(0, OS_FONT_REGULAR, f13, desc, &meas, th->text, 0);
     i32 hint_h = note_about_wrap_draw(0, OS_FONT_REGULAR, f11, hint, &meas, th->muted_text, 0);
@@ -85,7 +97,7 @@ static void note_draw_about_popover(NoteUi *ui) {
 
     UiFrame puf = {0};
     Rect body = {0};
-    if (!note_pop_centered_modal_begin(ui, STR("about_popover"), STR("About NoteDesk"),
+    if (!note_pop_centered_modal_begin(ui, STR("about_popover"), note_tr(app, STR("About NoteDesk")),
                                        pw, ph, f12, pad, &puf, &body)) {
         return;
     }
@@ -95,7 +107,7 @@ static void note_draw_about_popover(NoteUi *ui) {
     (void)rect_cut_top(&body, 2);
 
     Rect ver_r = rect_cut_top(&body, ver_lh);
-    Str ver_s = str_fmt(&app->frame, "Version %s", NOTE_VERSION_STR);
+    Str ver_s = note_tr_fmt1(app, I18N_KEY_ABOUT_VERSION, STR(NOTE_VERSION_STR));
     draw_text(c, OS_FONT_REGULAR, f12, ver_r.x, ver_r.y, ver_s, th->muted_text);
     (void)rect_cut_top(&body, gap);
 
@@ -108,7 +120,7 @@ static void note_draw_about_popover(NoteUi *ui) {
     draw_rect_fill(c, rect_cut_bottom(&body, 1), th->bar_border);
 
     i32 act = note_pop_two_btn_row(&puf, &btn_row, f12, gap, bpad,
-                                   STR("Close"), STR("Check for Updates"), 1, 1);
+                                   note_tr(app, STR("Close")), note_tr(app, STR("Check for Updates")), 1, 1);
     if (act > 0) {
         note_app_close_popover(app, 0);
         app->focus = FOCUS_EDITOR;
