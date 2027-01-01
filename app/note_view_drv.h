@@ -118,7 +118,7 @@ static void nvd_table_on_leave(NoteApp *app, NoteTab *tab) {
         tab->table->editing = 0;
         textbox_clear(&tab->table->edit_box);
     }
-    tab->table->col_selected = IDX_NONE;
+    tab->table->col_selected = table_col_h_nil();
 }
 
 static b32 nvd_hex_can_display(const NoteTab *tab) {

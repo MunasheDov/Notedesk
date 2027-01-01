@@ -556,7 +556,7 @@ static void nvs_capture_tab_into(const NoteTab *tab, NoteFileViewState *e) {
             e->tbl_cur_col = i32_max(0, tab->table->cur_col);
             e->tbl_anc_row = i64_max(0, tab->table->sel_anchor_row);
             e->tbl_anc_col = i32_max(0, tab->table->sel_anchor_col);
-            e->tbl_sort_col = tab->table->sort_col;
+            e->tbl_sort_col = table_col_h_to_idx0(tab->table->sort_col);
         } else {
             fl |= (u32)NVS_F_TBL_HEADER;
             e->tbl_sort_col = IDX_NONE;
@@ -761,7 +761,7 @@ static void nvs_apply_entry_to_tab(NoteTab *tab, const NoteFileViewState *e) {
             ts->cur_col = i32_clamp(0, e->tbl_cur_col, NOTE_TBL_MAX_COLS - 1);
             ts->sel_anchor_row = i64_clamp(0, e->tbl_anc_row, tmax_r);
             ts->sel_anchor_col = i32_clamp(0, e->tbl_anc_col, NOTE_TBL_MAX_COLS - 1);
-            ts->sort_col = (e->tbl_sort_col >= 0 && e->tbl_sort_col < NOTE_TBL_MAX_COLS) ? e->tbl_sort_col : IDX_NONE;
+            ts->sort_col = (e->tbl_sort_col >= 0 && e->tbl_sort_col < NOTE_TBL_MAX_COLS) ? table_col_h_from_idx0(e->tbl_sort_col) : table_col_h_nil();
             ts->sort_desc = ((fl & (u32)NVS_F_TBL_SORT_DESC) != 0u) ? 1 : 0;
         }
     }

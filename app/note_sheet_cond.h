@@ -406,7 +406,7 @@ static void note_sheet_cond_sync_open(NoteSheetStyles *st, const NoteTab *tab,
     i32 c0 = 0, c1 = 0;
     note_tbl_sel_bounds(ts, total_rows, &r0, &c0, &r1, &c1);
     note_sheet_cond_sync_scope(cui, ts, active_col, r0, c0, r1, c1);
-    b32 multi_cell = ((r1 > r0 || c1 > c0) && ts->col_selected < 0) ? 1 : 0;
+    b32 multi_cell = ((r1 > r0 || c1 > c0) && table_col_h_is_nil(ts->col_selected)) ? 1 : 0;
     cui->scope_sel = multi_cell ? 1u : 0u;
     cui->hover_chip = IDX_NONE;
     cui->focus_box = 0;
@@ -453,7 +453,7 @@ static void note_sheet_cond_handle_keys(NoteApp *app, NoteTab *tab, const NoteTa
     i64 r0 = 0, r1 = 0;
     i32 c0 = 0, c1 = 0;
     note_tbl_sel_bounds(ts, total_rows, &r0, &c0, &r1, &c1);
-    i32 act_col = (ts->col_selected >= 0 && ts->col_selected < ts->col_count) ? ts->col_selected : ts->cur_col;
+    i32 act_col = (table_col_h_is_valid(ts->col_selected) && table_col_h_to_idx0(ts->col_selected) < ts->col_count) ? table_col_h_to_idx0(ts->col_selected) : ts->cur_col;
     note_sheet_cond_sync_scope(cui, ts, act_col, r0, c0, r1, c1);
 
     for (isize ki = 0; ki < inp->key_count; ++ki) {
@@ -547,7 +547,7 @@ static void note_sheet_cond_draw_popover(NoteUi *ui, NoteTab *tab, NoteTableStat
     const OS_Input *inp = ui->f.inp;
     f32 z = ui->f.scale;
 
-    i32 act_col = (ts->col_selected >= 0 && ts->col_selected < ts->col_count) ? ts->col_selected : ts->cur_col;
+    i32 act_col = (table_col_h_is_valid(ts->col_selected) && table_col_h_to_idx0(ts->col_selected) < ts->col_count) ? table_col_h_to_idx0(ts->col_selected) : ts->cur_col;
     note_sheet_cond_sync_scope(cui, ts, act_col, r0, c0, r1, c1);
 
     i32 f11 = ui_font_px(z, app->tw.font_ui_xs);

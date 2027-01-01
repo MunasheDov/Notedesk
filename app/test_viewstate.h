@@ -276,7 +276,7 @@ static void test_viewstate_scroll_and_viewers(void) {
     ts->scroll_x = TVS_TBL_SCROLL_X;
     ts->cur_row = TVS_TBL_CUR_R;
     ts->cur_col = TVS_TBL_CUR_C;
-    ts->sort_col = TVS_TBL_SORT_COL;
+    ts->sort_col = table_col_h_from_idx0(TVS_TBL_SORT_COL);
     ts->sort_desc = 1;
 
     /* 5. JSON tree state */
@@ -341,7 +341,7 @@ static void test_viewstate_scroll_and_viewers(void) {
     CHECK(t->table->has_header == 0);
     CHECK(t->table->scroll_row == TVS_TBL_SCROLL_R && t->table->scroll_x == TVS_TBL_SCROLL_X);
     CHECK(t->table->cur_row == TVS_TBL_CUR_R && t->table->cur_col == TVS_TBL_CUR_C);
-    CHECK(t->table->sort_col == TVS_TBL_SORT_COL && t->table->sort_desc == 1);
+    CHECK(table_col_h_to_idx0(t->table->sort_col) == TVS_TBL_SORT_COL && t->table->sort_desc == 1);
 
     CHECK(note_app_open_path_ex(app2, "/vs/tree.json", 0, 1) >= 0);
     t = note_app_active_tab(app2);

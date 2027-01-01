@@ -443,7 +443,7 @@ static void note_sheet_draw_formula_bar(NoteUi *ui, NoteTab *tab, NoteTableState
         (void)note_table_exec_cmd(app, CMD_TABLE_INSERT_ROW_BELOW, ui->now_sec);
     }
     if (nsh_bar_btn(ui, &row, gap, f11, STR("+Col"), STR("Insert column right"), 0)) {
-        ts->ctx_col = ts->cur_col;
+        ts->ctx_col = table_col_h_from_idx0(ts->cur_col);
         ts->editing_in_fx = 0;
         (void)note_table_exec_cmd(app, CMD_TABLE_INSERT_COL_RIGHT, ui->now_sec);
     }
@@ -678,7 +678,7 @@ static b32 note_sheet_bar_add_sheet(NoteApp *app, NoteTab *tab) {
     b->count++;
     if (!note_sheet_book_switch(app, tab, new_idx)) return 0;
     tab->doc.dirty = 1;
-    if (tab->table) tab->table->layout_gen = 0, tab->table->col_selected = tab->table->sort_col = IDX_NONE;
+    if (tab->table) tab->table->layout_gen = 0, tab->table->col_selected = tab->table->sort_col = table_col_h_nil();
     if (app) {
         note_app_refresh_tab_meta(app, tab);
         note_app_sync_window_title(app);
@@ -719,7 +719,7 @@ static void note_tbl_draw_sheet_bar(NoteUi *ui, NoteTab *tab, Rect bar_r) {
         if (ares.clicked && can_add) add_clicked = 1;
     }
     if (switch_to >= 0 && note_sheet_book_switch(ui->app, tab, switch_to)) {
-        if (tab->table) tab->table->layout_gen = 0, tab->table->col_selected = tab->table->sort_col = IDX_NONE;
+        if (tab->table) tab->table->layout_gen = 0, tab->table->col_selected = tab->table->sort_col = table_col_h_nil();
         *ui->f.needs_redraw = 1;
     } else if (add_clicked && note_sheet_bar_add_sheet(ui->app, tab)) *ui->f.needs_redraw = 1;
     note_surface_end(c);

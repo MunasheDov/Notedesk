@@ -120,7 +120,7 @@ static NoteDoc *note_tbl_log_doc(NoteTab *tab, NoteTableState *ts) {
         lc->built = 1;
         if (ts) {
             ts->layout_gen = 0;
-            ts->sort_col = IDX_NONE;
+            ts->sort_col = table_col_h_nil();
             ts->has_header = 1;
         }
     }

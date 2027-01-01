@@ -72,7 +72,8 @@ NoteTableState *note_tab_ensure_table_state(NoteTab *tab) {
         NoteTableState *ts = (NoteTableState *)os_mem_calloc(1, sizeof(NoteTableState));
         if (!ts) return 0;
         ts->has_header = 1;
-        ts->sort_col = ts->resize_col = ts->last_click_col = ts->ctx_col = ts->col_selected = IDX_NONE;
+        ts->last_click_col = IDX_NONE;
+        ts->sort_col = ts->resize_col = ts->ctx_col = ts->col_selected = table_col_h_nil();
         ts->last_click_row = ts->ctx_row = IDX_NONE;
         tab->table = ts;
     }
@@ -122,8 +123,8 @@ static void note_tbl_ensure_layout(const NoteApp *app, NoteTab *tab, NoteTableSt
     ts->cur_col = i32_clamp(0, ts->cur_col, max_r_i);
     ts->sel_anchor_row = i64_clamp(0, ts->sel_anchor_row, max_r);
     ts->sel_anchor_col = i32_clamp(0, ts->sel_anchor_col, max_r_i);
-    if (ts->sort_col >= ts->col_count) ts->sort_col = IDX_NONE;
-    if (ts->col_selected >= ts->col_count) ts->col_selected = IDX_NONE;
+    if (table_col_h_to_idx0(ts->sort_col) >= ts->col_count) ts->sort_col = table_col_h_nil();
+    if (table_col_h_to_idx0(ts->col_selected) >= ts->col_count) ts->col_selected = table_col_h_nil();
 }
 static NoteTblGeom note_tbl_calc_geom(const NoteApp *app, const NoteTab *tab, const NoteTableState *ts, Rect ed_r) {
     NoteTblGeom g;
@@ -182,7 +183,7 @@ static void note_table_ensure_cell_visible(NoteApp *app, NoteTab *tab, NoteTable
 }
 static void note_tbl_after_mut(NoteApp *app, NoteTab *tab, NoteTableState *ts, b32 clear_sort, b32 ensure_vis, f64 now_sec) {
     ts->layout_gen = 0;
-    if (clear_sort) ts->sort_col = IDX_NONE;
+    if (clear_sort) ts->sort_col = table_col_h_nil();
     if (app) {
         if (note_tbl_is_log(tab)) app->fast_paint.valid = 0;
         else note_tbl_common_after_mut_chrome(app, tab, now_sec);
@@ -274,9 +275,9 @@ static void note_tbl_shift_cols(NoteTableState *ts, i32 at_col, b32 is_ins) {
     ts->col_manual[clr] = 0;
     ts->col_fmt[clr] = COL_FMT_AUTO;
     ts->col_align[clr] = COL_ALIGN_AUTO;
-    if (is_ins && ts->col_selected >= at_col) ts->col_selected = i32_min(ts->col_selected + 1, NOTE_TBL_MAX_COLS - 1);
-    else if (!is_ins && ts->col_selected == at_col) ts->col_selected = IDX_NONE;
-    else if (!is_ins && ts->col_selected > at_col) ts->col_selected--;
+    if (is_ins && table_col_h_is_valid(ts->col_selected) && table_col_h_to_idx0(ts->col_selected) >= at_col) ts->col_selected = table_col_h_from_idx0(i32_min(table_col_h_to_idx0(ts->col_selected) + 1, NOTE_TBL_MAX_COLS - 1));
+    else if (!is_ins && table_col_h_to_idx0(ts->col_selected) == at_col) ts->col_selected = table_col_h_nil();
+    else if (!is_ins && table_col_h_to_idx0(ts->col_selected) > at_col) ts->col_selected = table_col_h_from_idx0(table_col_h_to_idx0(ts->col_selected) - 1);
 }
 
 /* ---- Exported Column Auto-Format, Alignment & Rules API (declared in app/note_ui.h) ---- */
@@ -362,9 +363,9 @@ b32 note_table_exec_cmd(NoteApp *app, u32 cmd_id, f64 now_sec) {
     note_tbl_sel_bounds(ts, total_rows, &r0, &c0, &r1, &c1);
     b32 has_ctx_r = (ts->ctx_row >= 0) ? 1 : 0;
     i64 row = has_ctx_r ? i64_clamp(0, ts->ctx_row, total_rows - 1) : ts->cur_row;
-    i32 col = (ts->ctx_col >= 0) ? i32_clamp(0, ts->ctx_col, i32_max(0, ts->col_count - 1)) : ts->cur_col;
+    i32 col = table_col_h_is_valid(ts->ctx_col) ? i32_clamp(0, table_col_h_to_idx0(ts->ctx_col), i32_max(0, ts->col_count - 1)) : ts->cur_col;
     ts->ctx_row = IDX_NONE;
-    ts->ctx_col = IDX_NONE;
+    ts->ctx_col = table_col_h_nil();
     if (ts->editing) (void)note_tbl_commit_edit(app, tab, ts, now_sec);
     u8 delim = note_tbl_delim(tab->lang);
 
@@ -381,7 +382,7 @@ b32 note_table_exec_cmd(NoteApp *app, u32 cmd_id, f64 now_sec) {
         b32 desc = (cmd_id == CMD_TABLE_SORT_DESC) ? 1 : 0;
         NoteTblSortStatus st = note_tbl_sort_by_col_ex(doc, delim, col, desc, ts->has_header, now_sec);
         if (st == NOTE_TBL_SORT_CHANGED || st == NOTE_TBL_SORT_UNCHANGED) {
-            ts->sort_col = col;
+            ts->sort_col = table_col_h_from_idx0(col);
             ts->sort_desc = desc;
             if (st == NOTE_TBL_SORT_CHANGED) {
                 note_tbl_after_mut(app, tab, ts, 0, 0, now_sec);
@@ -492,7 +493,7 @@ static void note_table_handle_keys(NoteApp *app, NoteTab *tab, const OS_Input *i
     }
     Str typed = shift_space ? STR_EMPTY : note_tbl_common_filter_typed_text(&app->frame, inp);
     if (typed.len > 0) {
-        ts->col_selected = IDX_NONE;
+        ts->col_selected = table_col_h_nil();
         note_tbl_begin_edit(app, tab, ts, ts->cur_row, ts->cur_col, typed, 1);
         note_table_ensure_cell_visible(app, tab, ts);
         *out_redraw = 1;
@@ -512,7 +513,7 @@ static void note_table_handle_keys(NoteApp *app, NoteTab *tab, const OS_Input *i
         if (note_tbl_ux_handle_special_key(app, tab, ts, k, m, total_rows, max_col, now_sec, &moved, &edited)) {
             if (edited) break;
         } else if (note_table_nav_key(k, m, ts->cur_row, ts->cur_col, total_rows - 1, max_col, page_step, 0, &nr, &nc, &ext, &clr_sel)) {
-            if (clr_sel) ts->col_selected = IDX_NONE;
+            if (clr_sel) ts->col_selected = table_col_h_nil();
             ts->tab_run_active = 0;
             note_tbl_set_cursor(ts, nr, nc, ext);
             moved = 1;
@@ -528,7 +529,7 @@ static void note_table_handle_keys(NoteApp *app, NoteTab *tab, const OS_Input *i
                 else if (too_big) note_app_set_status(app, "Selection too large to clear (>16 MiB / 1M rows)");
             }
         } else if (ctrl && k == OS_KEY_A) {
-            ts->col_selected = IDX_NONE;
+            ts->col_selected = table_col_h_nil();
             ts->sel_anchor_row = ts->sel_anchor_col = 0;
             ts->cur_row = total_rows - 1;
             ts->cur_col = max_col;
@@ -562,7 +563,8 @@ static void note_table_handle_keys(NoteApp *app, NoteTab *tab, const OS_Input *i
         }
     }
     if (edited || moved) {
-        ts->ctx_row = ts->ctx_col = IDX_NONE;
+        ts->ctx_row = IDX_NONE;
+        ts->ctx_col = table_col_h_nil();
         if (edited) note_tbl_after_mut(app, tab, ts, 1, 1, now_sec);
         else {
             i64 sync_r = note_tbl_is_log(tab) ? i64_max(0, ts->cur_row - (ts->has_header ? 1 : 0)) : ts->cur_row;
@@ -585,7 +587,7 @@ static void note_tbl_draw_sbar(NoteUi *ui, Rect sr, b32 horiz, i32 corner_h, f64
 static void note_tbl_select_rows_all_cols(NoteApp *app, NoteTab *tab, NoteTableState *ts, i64 r0, i64 r1, f64 now_sec) {
     if (ts->editing) (void)note_tbl_commit_edit(app, tab, ts, now_sec);
     app->focus = FOCUS_EDITOR;
-    ts->col_selected = IDX_NONE;
+    ts->col_selected = table_col_h_nil();
     ts->tab_run_active = 0;
     ts->sel_anchor_row = r0;
     ts->cur_row = r1;
@@ -595,8 +597,8 @@ static void note_tbl_select_rows_all_cols(NoteApp *app, NoteTab *tab, NoteTableS
 static void note_tbl_open_ctx(NoteUi *ui, NoteTab *tab, NoteTableState *ts, i64 row, i32 col, NoteContextKind kind) {
     if (ts->editing) (void)note_tbl_commit_edit(ui->app, tab, ts, ui->now_sec);
     ts->ctx_row = row;
-    ts->ctx_col = col;
-    if (kind == CTX_TABLE_COL) ts->col_selected = ts->cur_col = col;
+    ts->ctx_col = table_col_h_from_idx0(col);
+    if (kind == CTX_TABLE_COL) ts->col_selected = table_col_h_from_idx0(ts->cur_col = col);
     ui->app->focus = FOCUS_EDITOR;
     note_app_open_context_menu(ui->app, kind, ui->f.inp->mouse_x, ui->f.inp->mouse_y, ui->app->active_tab);
     *ui->f.needs_redraw = 1;
@@ -609,11 +611,9 @@ static void note_tbl_handle_mouse(NoteUi *ui, NoteTab *tab, NoteTableState *ts,
     i32 mx = inp->mouse_x, my = inp->mouse_y, hover_div = IDX_NONE, hover_hdr = IDX_NONE;
     i64 first_data = ts->has_header ? 1 : 0;
     i32 data_cols_w = i32_max(0, g->total_cols_w - g->add_col_w);
-    ts->hover_add_row = 0;
-    ts->hover_add_col = 0;
-    i32 rc_drag = note_table_handle_resize_drag(ui, ts->col_count, ts->col_widths, &ts->resize_col,
-                                                ts->resize_start_x, ts->resize_start_w,
-                                                NTBL_MIN_COL_W_DP, NTBL_MAX_COL_W_DP, dpi, out_hover_div);
+    ts->hover_add_row = ts->hover_add_col = 0;
+    i32 rc_tmp = table_col_h_to_idx0(ts->resize_col), rc_drag = note_table_handle_resize_drag(ui, ts->col_count, ts->col_widths, &rc_tmp, ts->resize_start_x, ts->resize_start_w, NTBL_MIN_COL_W_DP, NTBL_MAX_COL_W_DP, dpi, out_hover_div);
+    ts->resize_col = table_col_h_from_idx0(rc_tmp);
     if (rc_drag >= 0) {
         ts->col_manual[rc_drag] = 1;
         return;
@@ -640,10 +640,8 @@ static void note_tbl_handle_mouse(NoteUi *ui, NoteTab *tab, NoteTableState *ts,
         if (note_tbl_ux_try_add_col_hdr(ui, tab, ts, g, data_cols_w, div_c)) {
         } else if (div_c >= 0) {
             hover_div = div_c;
-            i32 da = note_table_divider_click(ui, div_c, mx, NTBL_DBLCLK_DIV_ROW, NE_DBLCLK_SEC,
-                                              ts->col_widths, &ts->resize_col, &ts->resize_start_x,
-                                              &ts->resize_start_w, &ts->last_click_row,
-                                              &ts->last_click_col, &ts->last_click_t);
+            i32 da = note_table_divider_click(ui, div_c, mx, NTBL_DBLCLK_DIV_ROW, NE_DBLCLK_SEC, ts->col_widths, &rc_tmp, &ts->resize_start_x, &ts->resize_start_w, &ts->last_click_row, &ts->last_click_col, &ts->last_click_t);
+            ts->resize_col = table_col_h_from_idx0(rc_tmp);
             if (da == 1) note_tbl_autofit_col(note_tbl_doc_const(tab), note_tbl_delim(tab->lang), ts, div_c, g->fpx, dpi);
             if (da > 0) *ui->f.needs_redraw = 1;
         } else {
@@ -665,19 +663,20 @@ static void note_tbl_handle_mouse(NoteUi *ui, NoteTab *tab, NoteTableState *ts,
                         if (ts->editing) (void)note_tbl_commit_edit(app, tab, ts, ui->now_sec);
                         i32 sort_zone = i32_min(ui_sc(dpi, (f32)NTBL_SORT_ZONE_DP, NTBL_SORT_ZONE_MIN), col_w / NTBL_SORT_ZONE_DIV);
                         if (mx >= col_x + col_w - sort_zone) {
-                            b32 desc = (ts->sort_col == hc) ? !ts->sort_desc : 0;
-                            ts->cur_col = ts->sel_anchor_col = ts->ctx_col = hc;
+                            b32 desc = (table_col_h_to_idx0(ts->sort_col) == hc) ? !ts->sort_desc : 0;
+                            ts->cur_col = ts->sel_anchor_col = hc;
+                            ts->ctx_col = table_col_h_from_idx0(hc);
                             ts->ctx_row = 0;
                             (void)note_table_exec_cmd(app, desc ? CMD_TABLE_SORT_DESC : CMD_TABLE_SORT_ASC, ui->now_sec);
                         } else if (ts->has_header && note_table_is_dblclk(ts->last_click_row, ts->last_click_col, ts->last_click_t, 0, hc, ui->now_sec, NE_DBLCLK_SEC)) {
-                            ts->col_selected = IDX_NONE;
+                            ts->col_selected = table_col_h_nil();
                             note_tbl_begin_edit(app, tab, ts, 0, hc, STR_EMPTY, 0);
                             note_table_edit_box_click(app, &ts->edit_box, col_x, mx, g->fpx, dpi, 0, ui->now_sec);
                             ts->edit_box.dragging = 0;
                             ts->last_click_row = IDX_NONE;
                         } else {
                             if ((inp->mods & OS_MOD_SHIFT) == 0) ts->sel_anchor_col = hc;
-                            ts->col_selected = ts->cur_col = ts->last_click_col = hc;
+                            ts->col_selected = table_col_h_from_idx0(ts->cur_col = ts->last_click_col = hc);
                             ts->sel_anchor_row = i64_min(first_data, g->total_rows - 1);
                             ts->cur_row = i64_max(0, g->total_rows - 1);
                             ts->selecting_cols = 1;
@@ -731,7 +730,7 @@ static void note_tbl_handle_mouse(NoteUi *ui, NoteTab *tab, NoteTableState *ts,
             if (inp->ime_active) os_window_ime_commit();
             note_app_close_popover(app, 1);
             app->focus = FOCUS_EDITOR;
-            ts->col_selected = IDX_NONE;
+            ts->col_selected = table_col_h_nil();
             ts->tab_run_active = 0;
             ts->editing_in_fx = 0;
             if (ts->editing && hr == ts->edit_row && hc == ts->edit_col) {
@@ -751,7 +750,8 @@ static void note_tbl_handle_mouse(NoteUi *ui, NoteTab *tab, NoteTableState *ts,
                     ts->last_click_row = hr;
                     ts->last_click_col = hc;
                     ts->last_click_t = ui->now_sec;
-                    ts->ctx_row = ts->ctx_col = IDX_NONE;
+                    ts->ctx_row = IDX_NONE;
+        ts->ctx_col = table_col_h_nil();
                     note_tbl_common_sync_doc_cursor(tab, note_tbl_is_log(tab) ? i64_max(0, hr - (ts->has_header ? 1 : 0)) : hr);
                 }
             }
@@ -762,7 +762,7 @@ static void note_tbl_handle_mouse(NoteUi *ui, NoteTab *tab, NoteTableState *ts,
                 i32 c0 = 0, c1 = 0;
                 note_tbl_sel_bounds(ts, g->total_rows, &r0, &c0, &r1, &c1);
                 if (hr < r0 || hr > r1 || hc < c0 || hc > c1) note_tbl_set_cursor(ts, hr, hc, 0);
-                ts->col_selected = IDX_NONE;
+                ts->col_selected = table_col_h_nil();
                 note_tbl_open_ctx(ui, tab, ts, hr, hc, CTX_TABLE);
             } else {
                 note_tbl_open_ctx(ui, tab, ts, g->total_rows - 1, (hc >= 0) ? hc : ts->cur_col, CTX_TABLE);
@@ -874,9 +874,9 @@ static void note_table_draw_viewport(NoteUi *ui, NoteTab *tab, Rect ed_r) {
             note_sheet_cell_colors(th, &hcs, &h_has_bg, &h_bg, &h_fg);
             if (h_has_bg) draw_rect_fill(c, hr, h_bg);
         }
-        b32 col_sel = (col >= c0 && col <= c1) ? 1 : 0, is_col_act = (col == ts->col_selected) ? 1 : 0;
+        b32 col_sel = (col >= c0 && col <= c1) ? 1 : 0, is_col_act = (col == table_col_h_to_idx0(ts->col_selected)) ? 1 : 0;
         if ((ts->has_header && r0 == 0 && col_sel) || is_col_act) draw_rect_fill(c, hr, sel_col);
-        else if (col_sel || col == ts->sort_col) draw_rect_fill(c, hr, hdr_hl_col);
+        else if (col_sel || col == table_col_h_to_idx0(ts->sort_col)) draw_rect_fill(c, hr, hdr_hl_col);
         if (is_col_act) draw_rect_fill(c, rect_get_top(hr, NTBL_STRIPE_H), th->accent_bg);
         if (ts->has_header && ts->cur_row == 0 && ts->cur_col == col) note_tbl_common_set_caret_anchor(app, g.lay.hdr_r, hr);
         if (ed_hdr)
@@ -884,7 +884,7 @@ static void note_table_draw_viewport(NoteUi *ui, NoteTab *tab, Rect ed_r) {
         else {
             OS_FontStyle hfst = note_sheet_cell_font(has_hcs ? &hcs : 0, 1);
             OS_FontMetrics hfm = (hfst == OS_FONT_BOLD) ? fm_bold : os_font_metrics(hfst, g.fpx);
-            b32 show_tri = (col == ts->sort_col || col == hover_hdr || is_col_act) ? 1 : 0;
+            b32 show_tri = (col == table_col_h_to_idx0(ts->sort_col) || col == hover_hdr || is_col_act) ? 1 : 0;
             i32 hmax_w = i32_max(0, hr.w - g.cell_pad_x * 2 - (show_tri ? sort_w : 0));
             Str fit = note_tbl_common_fit_cell(&app->frame, hfst, g.fpx, lbl, hmax_w);
             Rect htext_r = rect_make(hr.x, hr.y, i32_max(0, hr.w - (show_tri ? sort_w : 0)), hr.h);
@@ -897,7 +897,7 @@ static void note_table_draw_viewport(NoteUi *ui, NoteTab *tab, Rect ed_r) {
                 draw_text_deco(c, hfst, g.fpx, htx, hr.y + (hr.h - hfm.line_height) / 2, fit, h_fg, note_sheet_cell_deco(has_hcs ? &hcs : 0));
                 canvas_pop_clip(c);
             }
-            if (show_tri && hr.w > sort_w + g.cell_pad_x) note_tbl_common_draw_sort_tri(c, hr.x + hr.w - sort_w / 2 - g.cell_pad_x / 2, hr.y + hr.h / 2, (col == ts->sort_col) ? ts->sort_desc : 0, (col == ts->sort_col) ? th->accent_bg : th->muted_text);
+            if (show_tri && hr.w > sort_w + g.cell_pad_x) note_tbl_common_draw_sort_tri(c, hr.x + hr.w - sort_w / 2 - g.cell_pad_x / 2, hr.y + hr.h / 2, (col == table_col_h_to_idx0(ts->sort_col)) ? ts->sort_desc : 0, (col == table_col_h_to_idx0(ts->sort_col)) ? th->accent_bg : th->muted_text);
             if (has_hcs) note_sheet_draw_cell_borders(c, hr, th, hcs.flags);
             if (ts->has_header && ts->cur_row == 0 && ts->cur_col == col) draw_rect_outline(c, hr, th->accent_bg, NTBL_CMN_SEL_BORDER_W);
         }
@@ -952,7 +952,7 @@ static void note_table_draw_viewport(NoteUi *ui, NoteTab *tab, Rect ed_r) {
                 note_sheet_cell_colors(th, &cstyle, &c_has_bg, &c_bg, &c_fg);
                 if (c_has_bg) draw_rect_fill(c, cr, c_bg);
             }
-            if (col == ts->col_selected) draw_rect_fill(c, cr, col_tint);
+            if (col == table_col_h_to_idx0(ts->col_selected)) draw_rect_fill(c, cr, col_tint);
             if (row_idx >= r0 && row_idx <= r1 && col >= c0 && col <= c1) draw_rect_fill(c, cr, sel_col);
             note_table_draw_br_borders(c, cr, th->bar_border, th->bar_border);
             if (has_cs) note_sheet_draw_cell_borders(c, cr, th, cstyle.flags);

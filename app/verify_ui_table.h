@@ -109,28 +109,28 @@ static i32 vui_scen_csv_table_wysiwyg_and_sort(VuiSession *s, const char *name) 
     /* Clicking header title selects column & opens privileged Column Action Strip */
     viols += vui_click(s, name, score_x, hdr_y, OS_MBTN_LEFT);
     viols += vui_step_frame(s, name);
-    if (ts->col_selected != 1) viols++;
+    if (table_col_h_to_idx0(ts->col_selected) != 1) viols++;
     viols += vui_click_widget(s, name, STR("Sort ↑"));
-    if (ts->sort_col != 1 || ts->sort_desc != 0) viols++;
+    if (table_col_h_to_idx0(ts->sort_col) != 1 || ts->sort_desc != 0) viols++;
     viols += vui_expect_line(&tab->doc, 1, STR("Charlie,9,Seattle"), name, "sort_asc_r1");
     viols += vui_expect_line(&tab->doc, 3, STR("Alice,100,\"New York, NY\""), name, "sort_asc_r3");
 
     s->now_sec += 0.6;
     viols += vui_click_widget(s, name, STR("Sort ↓"));
-    if (ts->sort_col != 1 || ts->sort_desc != 1) viols++;
+    if (table_col_h_to_idx0(ts->sort_col) != 1 || ts->sort_desc != 1) viols++;
     viols += vui_expect_line(&tab->doc, 1, STR("Alice,100,\"New York, NY\""), name, "sort_desc_r1");
     viols += vui_expect_line(&tab->doc, 3, STR("Charlie,9,Seattle"), name, "sort_desc_r3");
 
     /* Dismiss column strip with Escape, then verify right-chevron sort click too */
     vui_send_key(s, OS_KEY_ESCAPE, 0);
     viols += vui_step_frame(s, name);
-    if (ts->col_selected != IDX_NONE) viols++;
+    if (!table_col_h_is_nil(ts->col_selected)) viols++;
     s->now_sec += 0.6;
     viols += vui_click(s, name, score_sort_x, hdr_y, OS_MBTN_LEFT);
-    if (ts->sort_col != 1 || ts->sort_desc != 0) viols++;
+    if (table_col_h_to_idx0(ts->sort_col) != 1 || ts->sort_desc != 0) viols++;
     s->now_sec += 0.6;
     viols += vui_click(s, name, score_sort_x, hdr_y, OS_MBTN_LEFT);
-    if (ts->sort_col != 1 || ts->sort_desc != 1) viols++;
+    if (table_col_h_to_idx0(ts->sort_col) != 1 || ts->sort_desc != 1) viols++;
 
     /* Click (row 2, col 2: "Austin"), F2 edit, append ", TX", Return */
     i32 cell_x = vui_tbl_col_cx(app, ts, &m, 2);
@@ -532,11 +532,11 @@ static i32 vui_check_multisheet_bar(VuiSession *s, const char *name) {
     Rect er = app->anchors.editor_rect;
     viols += vui_click(s, name, vui_tbl_col_cx(app, ts, &m, 1), er.y + m.top_bar_h + m.hdr_h / 2, OS_MBTN_LEFT);
     viols += vui_step_frame(s, name);
-    if (ts->col_selected != 1 ||
+    if (table_col_h_to_idx0(ts->col_selected) != 1 ||
         !vui_has_widget_node(s, NOTE_WT_FORMAT_BAR, STR("col_action_bar")) ||
         !vui_has_widget_node(s, NOTE_WT_SHEET_BAR, STR("sheet_bar"))) {
         vui_printf(1, "ASSERT_FAIL %s col_action_bar + sheet_bar not simultaneously active (sel=%d)\n",
-                   name, ts->col_selected);
+                   name, table_col_h_to_idx0(ts->col_selected));
         viols++;
     }
     app->theme_id = THEME_DARK;
@@ -984,7 +984,7 @@ static i32 vui_scen_spreadsheet_parity(VuiSession *s, const char *name) {
     viols += vui_step_frame(s, name);
     vui_send_key(s, OS_KEY_SPACE, OS_MOD_CTRL);
     viols += vui_step_frame(s, name);
-    if (ts->col_selected != ts->cur_col) viols++;
+    if (table_col_h_to_idx0(ts->col_selected) != ts->cur_col) viols++;
     vui_send_key(s, OS_KEY_SPACE, OS_MOD_SHIFT);
     viols += vui_step_frame(s, name);
     if (ts->sel_anchor_col != 0 || ts->cur_col != ts->col_count - 1) viols++;

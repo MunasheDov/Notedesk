@@ -41,8 +41,8 @@ static b32 note_cmd_exec_w5_tbl_col(NoteApp *app, NoteTab *tab, NoteCmdId id, f6
     }
     NoteTableState *ts = note_tab_ensure_table_state(tab);
     if (!ts) return 0;
-    i32 col = (ts->ctx_col >= 0) ? ts->ctx_col : ts->cur_col;
-    ts->ctx_col = IDX_NONE;
+    i32 col = table_col_h_is_valid(ts->ctx_col) ? table_col_h_to_idx0(ts->ctx_col) : ts->cur_col;
+    ts->ctx_col = table_col_h_nil();
     if (col < 0) col = 0;
     if (id >= CMD_TBL_COL_FMT_AUTO && id <= CMD_TBL_COL_FMT_DATE) {
         NoteColFmt fmt = (NoteColFmt)(COL_FMT_AUTO + (id - CMD_TBL_COL_FMT_AUTO));

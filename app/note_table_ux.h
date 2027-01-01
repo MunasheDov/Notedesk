@@ -35,7 +35,7 @@ static b32 note_tbl_ux_append_row(NoteApp *app, NoteTab *tab, NoteTableState *ts
     if (!note_tbl_insert_row(&tab->doc, delim, total, i32_max(1, ts->col_count), now_sec)) return 0;
     i64 new_row = i64_max(0, doc_total_lines(&tab->doc) - 1);
     i32 col = i32_clamp(0, target_col, i32_max(0, ts->col_count - 1));
-    ts->col_selected = IDX_NONE;
+    ts->col_selected = table_col_h_nil();
     note_tbl_set_cursor(ts, new_row, col, 0);
     note_tbl_after_mut(app, tab, ts, 1, 1, now_sec);
     note_tbl_common_sync_doc_cursor(tab, new_row);
@@ -52,12 +52,12 @@ static b32 note_tbl_ux_append_col(NoteApp *app, NoteTab *tab, NoteTableState *ts
     }
     if (ts->editing) (void)note_tbl_commit_edit(app, tab, ts, now_sec);
     i32 prev_cols = i32_max(1, ts->col_count);
-    ts->ctx_col = prev_cols - 1;
+    ts->ctx_col = table_col_h_from_idx0(prev_cols - 1);
     ts->ctx_row = ts->has_header ? 0 : ts->cur_row;
     if (!note_table_exec_cmd(app, CMD_TABLE_INSERT_COL_RIGHT, now_sec)) return 0;
     note_tbl_ensure_layout(app, tab, ts);
     i32 new_col = i32_clamp(0, prev_cols, i32_max(0, ts->col_count - 1));
-    ts->col_selected = IDX_NONE;
+    ts->col_selected = table_col_h_nil();
     if (ts->has_header) {
         note_tbl_set_cursor(ts, 0, new_col, 0);
         note_table_ensure_cell_visible(app, tab, ts);
@@ -410,7 +410,7 @@ static void note_tbl_ux_handle_active_drags(NoteUi *ui, NoteTab *tab, NoteTableS
             if (hc < 0) hc = (mx <= g->lay.hdr_r.x) ? 0 : i32_max(0, ts->col_count - 1);
             if (hc != ts->cur_col) {
                 ts->cur_col = hc;
-                ts->col_selected = hc;
+                ts->col_selected = table_col_h_from_idx0(hc);
                 ts->sel_anchor_row = first_data;
                 ts->cur_row = i64_max(first_data, g->total_rows - 1);
                 *ui->f.needs_redraw = 1;
@@ -498,7 +498,7 @@ static b32 note_tbl_ux_handle_special_key(NoteApp *app, NoteTab *tab, NoteTableS
         i32 nc = ts->cur_col;
         note_tbl_ctrl_jump(note_tbl_doc_const(tab), delim, ts->cur_row, ts->cur_col,
                            0, total_rows - 1, max_col, dr, dc, &nr, &nc);
-        ts->col_selected = IDX_NONE;
+        ts->col_selected = table_col_h_nil();
         ts->tab_run_active = 0;
         note_tbl_set_cursor(ts, nr, nc, shift);
         *out_moved = 1;
@@ -511,7 +511,7 @@ static b32 note_tbl_ux_handle_special_key(NoteApp *app, NoteTab *tab, NoteTableS
     }
     /* Tab / Shift+Tab row-wrapping & bottom-right auto-append */
     if (k == OS_KEY_TAB && !ctrl && !alt) {
-        ts->col_selected = IDX_NONE;
+        ts->col_selected = table_col_h_nil();
         if (!ts->tab_run_active) {
             ts->tab_start_col = ts->cur_col;
             ts->tab_run_active = 1;
@@ -536,12 +536,12 @@ static b32 note_tbl_ux_handle_special_key(NoteApp *app, NoteTab *tab, NoteTableS
         ts->sel_anchor_row = first_data;
         ts->cur_row = i64_max(first_data, total_rows - 1);
         ts->sel_anchor_col = ts->cur_col;
-        ts->col_selected = ts->cur_col;
+        ts->col_selected = table_col_h_from_idx0(ts->cur_col);
         *out_moved = 1;
         return 1;
     }
     if (k == OS_KEY_SPACE && shift && !ctrl && !alt) {
-        ts->col_selected = IDX_NONE;
+        ts->col_selected = table_col_h_nil();
         ts->sel_anchor_col = 0;
         ts->cur_col = max_col;
         *out_moved = 1;
@@ -661,8 +661,8 @@ static void note_tbl_draw_col_bar(NoteUi *ui, NoteTab *tab, NoteTableState *ts, 
     SwCanvas *c = ui->f.c;
     const ThemePalette *th = ui->th;
     f32 z = ui->f.scale;
-    b32 col_explicit = (ts->col_selected >= 0 && ts->col_selected < ts->col_count) ? 1 : 0;
-    i32 col = col_explicit ? ts->col_selected : i32_clamp(0, ts->cur_col, i32_max(0, ts->col_count - 1));
+    b32 col_explicit = (table_col_h_is_valid(ts->col_selected) && table_col_h_to_idx0(ts->col_selected) < ts->col_count) ? 1 : 0;
+    i32 col = col_explicit ? table_col_h_to_idx0(ts->col_selected) : i32_clamp(0, ts->cur_col, i32_max(0, ts->col_count - 1));
     if (col < 0 || col >= ts->col_count) return;
     i32 f11 = ui_font_px(z, app->tw.font_ui_xs);
     i32 gap = ui_sc(z, (f32)NTBL_BAR_GAP_DP, NTBL_BAR_GAP_MIN);
@@ -676,7 +676,7 @@ static void note_tbl_draw_col_bar(NoteUi *ui, NoteTab *tab, NoteTableState *ts, 
         Rect cls_r = rect_cut_right(&row, row.h);
         UiBtnResult cr = ui_icon_button(&ui->f, cls_r, DRAW_ICON_CLOSE, 1, 0, 0, 1);
         if (cr.clicked) {
-            ts->col_selected = IDX_NONE;
+            ts->col_selected = table_col_h_nil();
             *ui->f.needs_redraw = 1;
         }
         if (cr.hovered) chrome_set_tooltip(ui, &app->anchors, cls_r, STR("Clear column selection"), 1);
@@ -707,8 +707,8 @@ static void note_tbl_draw_col_bar(NoteUi *ui, NoteTab *tab, NoteTableState *ts, 
     static const u32 kSortCmds[] = { CMD_TABLE_SORT_ASC, CMD_TABLE_SORT_DESC };
     for (i32 si = 0; si < (i32)countof(kSortCmds); ++si) {
         if (nsh_bar_btn(ui, &row, gap, f11, str_from_cstr(kSortLbls[si]), STR("Sort column"),
-                        ts->sort_col == col && ts->sort_desc == si)) {
-            ts->ctx_col = col;
+                        table_col_h_to_idx0(ts->sort_col) == col && ts->sort_desc == si)) {
+            ts->ctx_col = table_col_h_from_idx0(col);
             (void)note_table_exec_cmd(app, kSortCmds[si], ui->now_sec);
         }
     }
