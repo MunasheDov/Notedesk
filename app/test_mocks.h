@@ -101,6 +101,7 @@ OS_Thread os_thread_spawn(OS_ThreadFn fn, void *arg) {
     return (OS_Thread){0};
 }
 void      os_thread_join(OS_Thread t) { (void)t; }
+void      os_wake_event_loop(void) {}
 b32  os_unregister_open_with(const char *app_name, const char *const *exts, isize ext_count) {
     (void)app_name;
     (void)exts;

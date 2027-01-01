@@ -9,6 +9,8 @@
  */
 
 #include "gen/icon_data.h"
+#include "app/note_v3_ext.h"
+#include "app/note_i18n.h"
 
 enum {
     NPOL_STATS_SCAN_CAP   = 256 * 1024,
@@ -23,7 +25,23 @@ enum {
     NPOL_BRACKET_PAIR_N   = 2,
     NPOL_BRACKET_BG_A     = 88,
     NPOL_BRACKET_EDGE_A   = 185,
+    NPOL_BANNER_MIN_H     = 24,
+    NPOL_BANNER_MIN_REM_H = 32,
+    NPOL_BANNER_STRIPE_W  = 3,
+    NPOL_BANNER_TINT_A    = 26,
+    NPOL_BANNER_PAD_MIN   = 6,
+    NPOL_BANNER_PAD_Y_MIN = 3,
+    NPOL_BANNER_GAP_MIN   = 4,
+    NPOL_BANNER_BPAD_MIN  = 12,
+    NPOL_BANNER_MSG_CAP   = 192,
 };
+
+static const f32 NPOL_BANNER_H_DP     = 30.0f;
+static const f32 NPOL_BANNER_PAD_X_DP = 10.0f;
+static const f32 NPOL_BANNER_PAD_Y_DP = 4.0f;
+static const f32 NPOL_BANNER_GAP_DP   = 6.0f;
+static const f32 NPOL_BANNER_BPAD_DP  = 16.0f;
+static const f64 NPOL_EXT_POLL_SEC    = 2.0;
 
 static const char *const kNoteOpenWithExts[] = {
     "txt", "md", "markdown", "csv", "tsv", "odin", "toml",
@@ -116,6 +134,11 @@ static b32 note_app_reload_tab_idx(NoteApp *app, i32 idx, b32 preserve_view) {
 
     t->disk_mtime_sec = os_fs_mtime_sec(t->path);
     t->disk_changed_warned = 0;
+    NoteTabV3Ext *ext = (NoteTabV3Ext *)t->v3_ext;
+    if (ext) {
+        ext->disk_deleted = 0;
+        ext->recovery_active = 0;
+    }
     note_app_refresh_tab_meta(app, t);
     note_tab_sync_view_id(t);
     app->fast_paint.valid = 0;
@@ -129,9 +152,25 @@ void note_app_check_external_changes(NoteApp *app, f64 now_sec) {
     if (!app || !app->tabs || app->tab_count <= 0) return;
     for (i32 i = 0; i < app->tab_count; ++i) {
         NoteTab *t = &app->tabs[i];
-        if (t->is_scratch || !t->path[0]) continue;
+        if (t->is_scratch || t->is_diff || t->is_virtual_doc || !t->path[0]) continue;
         i64 mt = os_fs_mtime_sec(t->path);
-        if (mt <= 0) continue;
+        if (mt <= 0) {
+            if (t->disk_mtime_sec > 0) {
+                NoteTabV3Ext *ext = note_tab_v3_ensure(t);
+                if (ext && !ext->disk_deleted) {
+                    ext->disk_deleted = 1;
+                    t->disk_changed_warned = 0;
+                    app->fast_paint.valid = 0;
+                    note_app_set_status_fmt(app, "File removed from disk: %s", t->display_title);
+                }
+            }
+            continue;
+        }
+        NoteTabV3Ext *ext = (NoteTabV3Ext *)t->v3_ext;
+        if (ext && ext->disk_deleted) {
+            ext->disk_deleted = 0;
+            app->fast_paint.valid = 0;
+        }
         if (t->disk_mtime_sec == 0) {
             t->disk_mtime_sec = mt;
             continue;
@@ -143,6 +182,7 @@ void note_app_check_external_changes(NoteApp *app, f64 now_sec) {
                 }
             } else if (!t->disk_changed_warned) {
                 t->disk_changed_warned = 1;
+                app->fast_paint.valid = 0;
                 char kb[NOTE_TITLE_CAP];
                 Str sc = note_cmd_shortcut_label(app, CMD_RELOAD_FILE, kb, (isize)sizeof(kb));
                 if (sc.len > 0) {
@@ -154,6 +194,15 @@ void note_app_check_external_changes(NoteApp *app, f64 now_sec) {
             }
         }
     }
+}
+
+void note_app_poll_external_changes(NoteApp *app, f64 now_sec) {
+    if (!app || !app->tabs || app->tab_count <= 0 || app->skip_bg_in_render) return;
+    NoteAppV3State *v3 = note_app_v3_ensure(app);
+    if (!v3) return;
+    if (v3->next_ext_check_sec > 0.0 && now_sec < v3->next_ext_check_sec) return;
+    v3->next_ext_check_sec = now_sec + NPOL_EXT_POLL_SEC;
+    note_app_check_external_changes(app, now_sec);
 }
 
 b32 note_app_reload_active_tab(NoteApp *app) {
@@ -176,8 +225,130 @@ static void note_polish_on_focus_change(NoteApp *app, b32 focused, f64 now_sec) 
     }
     if (!app->prev_focused_state && focused && !app->skip_bg_in_render) {
         note_app_check_external_changes(app, now_sec);
+        NoteAppV3State *v3 = note_app_v3_ensure(app);
+        if (v3) v3->next_ext_check_sec = now_sec + NPOL_EXT_POLL_SEC;
+    } else if (focused && !app->skip_bg_in_render) {
+        note_app_poll_external_changes(app, now_sec);
     }
     app->prev_focused_state = focused ? 1 : 0;
+}
+
+/* ---- Top File Notification Banner (Crash Recovery / External Change / Deleted) ---- */
+
+static i32 npol_banner_btn_w(f32 z, i32 fpx, Str lbl) {
+    return os_text_width(OS_FONT_REGULAR, fpx, lbl) +
+           ui_sc(z, NPOL_BANNER_BPAD_DP, NPOL_BANNER_BPAD_MIN);
+}
+
+static b32 npol_banner_btn(NoteUi *ui, Rect *row, i32 fpx, i32 gap, Str lbl, b32 accent) {
+    i32 bw = npol_banner_btn_w(ui->f.scale, fpx, lbl);
+    if (row->w < bw) return 0;
+    Rect br = rect_cut_right(row, bw);
+    if (row->w >= gap) (void)rect_cut_right(row, gap);
+    return ui_button(&ui->f, br, lbl, fpx, 1, accent, accent, 0).clicked;
+}
+
+static void note_draw_file_banner(NoteUi *ui, NoteTab *tab, Rect *io_pane_r) {
+    if (!ui || !ui->app || !tab || !io_pane_r || io_pane_r->w <= 0 || io_pane_r->h <= 0) return;
+    const NoteTabV3Ext *ext_ro = note_tab_v3_get(tab);
+    b32 is_rec = (ext_ro && ext_ro->recovery_active) ? 1 : 0;
+    b32 is_chg = tab->disk_changed_warned ? 1 : 0;
+    b32 is_del = (ext_ro && ext_ro->disk_deleted) ? 1 : 0;
+    if (!is_rec && !is_chg && !is_del) return;
+
+    NoteApp *app = ui->app;
+    SwCanvas *c = ui->f.c;
+    const ThemePalette *th = ui->th;
+    f32 z = ui->f.scale;
+    i32 bar_h = ui_sc(z, NPOL_BANNER_H_DP, NPOL_BANNER_MIN_H);
+    if (io_pane_r->h < bar_h + NPOL_BANNER_MIN_REM_H) return;
+
+    Rect bar = rect_cut_top(io_pane_r, bar_h);
+    Color accent = is_del ? th->danger_fg : th->accent_bg;
+    i32 f12 = ui_font_px(z, app->tw.font_ui_sm);
+    OS_FontMetrics fm12 = os_font_metrics(OS_FONT_BOLD, f12);
+    i32 pad_x = ui_sc(z, NPOL_BANNER_PAD_X_DP, NPOL_BANNER_PAD_MIN);
+    i32 pad_y = ui_sc(z, NPOL_BANNER_PAD_Y_DP, NPOL_BANNER_PAD_Y_MIN);
+    i32 gap_s = ui_sc(z, NPOL_BANNER_GAP_DP, NPOL_BANNER_GAP_MIN);
+
+    i32 tab_idx = IDX_NONE;
+    if (app->tabs) {
+        for (i32 i = 0; i < app->tab_count; ++i) {
+            if (&app->tabs[i] == tab) {
+                tab_idx = i;
+                break;
+            }
+        }
+    }
+
+    note_surface_begin(c, NOTE_WT_CHROME_BAR, STR("file_banner"), bar, UI_WF_NONE);
+    draw_rect_fill(c, bar, th->bar_bg);
+    draw_rect_fill(c, bar, rgba(accent.r, accent.g, accent.b, NPOL_BANNER_TINT_A));
+    draw_rect_fill(c, rect_get_left(bar, NPOL_BANNER_STRIPE_W), accent);
+    draw_rect_fill(c, rect_get_bottom(bar, 1), th->bar_border);
+
+    Rect inner = rect_make(bar.x + NPOL_BANNER_STRIPE_W, bar.y,
+                           i32_max(0, bar.w - NPOL_BANNER_STRIPE_W), i32_max(1, bar.h - 1));
+    Rect row = rect_pad_xy(inner, pad_x, pad_y);
+
+    Str msg = STR_EMPTY;
+    if (is_rec) {
+        msg = note_tr(app, STR("Recovered unsaved changes from a previous session"));
+        if (npol_banner_btn(ui, &row, f12, gap_s, note_tr(app, STR("Discard & Reload")), 0)) {
+            note_recovery_discard_tab(app, tab);
+            *ui->f.needs_redraw = 1;
+        }
+        if (npol_banner_btn(ui, &row, f12, gap_s, note_tr(app, STR("Keep")), 1)) {
+            note_recovery_clear_tab(app, tab);
+            note_app_set_status(app, "Kept recovered changes");
+            app->fast_paint.valid = 0;
+            *ui->f.needs_redraw = 1;
+        }
+    } else if (is_chg) {
+        msg = note_tr(app, STR("This file changed on disk"));
+        if (npol_banner_btn(ui, &row, f12, gap_s, note_tr(app, STR("Keep Mine")), 0)) {
+            i64 mt = os_fs_mtime_sec(tab->path);
+            if (mt > 0) tab->disk_mtime_sec = mt;
+            tab->disk_changed_warned = 0;
+            app->fast_paint.valid = 0;
+            *ui->f.needs_redraw = 1;
+        }
+        if (npol_banner_btn(ui, &row, f12, gap_s, note_tr(app, STR("Compare")), 0)) {
+            if (tab_idx >= 0) (void)note_diff_open_saved(app, tab_idx);
+            *ui->f.needs_redraw = 1;
+        }
+        if (npol_banner_btn(ui, &row, f12, gap_s, note_tr(app, STR("Reload")), 1)) {
+            if (tab_idx == app->active_tab) (void)note_app_reload_active_tab(app);
+            else if (tab_idx >= 0) (void)note_app_reload_tab_idx(app, tab_idx, 1);
+            *ui->f.needs_redraw = 1;
+        }
+    } else {
+        msg = note_tr(app, STR("This file was removed from disk"));
+        if (npol_banner_btn(ui, &row, f12, gap_s, note_tr(app, STR("Dismiss")), 0)) {
+            NoteTabV3Ext *ext = note_tab_v3_ensure(tab);
+            if (ext) ext->disk_deleted = 0;
+            app->fast_paint.valid = 0;
+            *ui->f.needs_redraw = 1;
+        }
+        if (npol_banner_btn(ui, &row, f12, gap_s, note_tr(app, STR("Save Again")), 1)) {
+            if (tab_idx >= 0 && note_app_save_tab(app, tab_idx, 0)) {
+                NoteTabV3Ext *ext = (NoteTabV3Ext *)tab->v3_ext;
+                if (ext) ext->disk_deleted = 0;
+            }
+            app->fast_paint.valid = 0;
+            *ui->f.needs_redraw = 1;
+        }
+    }
+
+    if (row.w > 0 && msg.len > 0) {
+        char ell[NPOL_BANNER_MSG_CAP];
+        Str fitted = ui_ellipsize_text(msg, OS_FONT_BOLD, f12, row.w, ell, (isize)sizeof(ell));
+        if (fitted.len > 0) {
+            draw_text(c, OS_FONT_BOLD, f12, row.x, row.y + (row.h - fm12.line_height) / 2,
+                      fitted, th->text);
+        }
+    }
+    note_surface_end(c);
 }
 
 /* ---- Reopen Closed Tab (LIFO Stack, Max NOTE_MAX_CLOSED_TABS) ---- */
@@ -644,8 +815,14 @@ static b32 note_tab_matching_bracket(NoteTab *tab, i64 *out_a, i64 *out_b) {
 
 static b32 note_polish_fast_paint_blocked(const NoteApp *app, NoteTab *tab) {
     if (app->has_bracket_match) return 1;
-    if (tab && note_tab_matching_bracket(tab, 0, 0)) {
-        return 1;
+    if (tab) {
+        const NoteTabV3Ext *ext = note_tab_v3_get(tab);
+        if (tab->disk_changed_warned || (ext && (ext->recovery_active || ext->disk_deleted))) {
+            return 1;
+        }
+        if (note_tab_matching_bracket(tab, 0, 0)) {
+            return 1;
+        }
     }
     return 0;
 }

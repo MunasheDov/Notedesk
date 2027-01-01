@@ -5,7 +5,7 @@
  * SQLite Workbench (VIEW_SQLITE), and plugin tabular views. Zero libc/POSIX, Win64 stack safe. */
 
 #include "app/note_ui.h"
-#include "app/note_tbl_common.h"
+#include "app/note_table_common.h"
 
 enum {
     NGRID_MIN_COL_W_DP = 52, NGRID_MAX_COL_W_DP = 520, NGRID_DEF_COL_W_DP = 120,
@@ -60,10 +60,9 @@ typedef struct {
 } NoteGridState;
 
 typedef struct {
-    Rect vbar_r, hbar_r, grid_r, corner_r, hdr_r, gutter_r, body_r;
-    i32  fpx, row_h, hdr_h, gutter_w, cell_pad_x, sb_w, ncols, total_cols_w, vis_body_rows, max_scroll_x;
-    i64  total_rows, max_scroll_row;
-    b32  show_hbar;
+    NoteTableLayout lay;
+    i32             fpx, row_h, hdr_h, gutter_w, cell_pad_x, sb_w, ncols, total_cols_w;
+    i64             total_rows;
 } NoteGridGeom;
 
 /* ---- Core Accessors, State & Column Auto-Fit ---- */
@@ -106,21 +105,10 @@ static inline void note_grid_select_all(NoteGridState *gs, i64 rows, i32 cols) {
     gs->cur_col = i32_max(0, cols - 1);
 }
 static inline void note_grid_sel_bounds(const NoteGridState *gs, i64 rows, i32 cols, i64 *r0, i32 *c0, i64 *r1, i32 *c1) {
-    i64 mr = i64_max(0, rows - 1), ra = i64_clamp(0, gs->sel_row, mr), rb = i64_clamp(0, gs->cur_row, mr);
-    i32 mc = i32_max(0, cols - 1), ca = i32_clamp(0, gs->sel_col, mc), cb = i32_clamp(0, gs->cur_col, mc);
-    if (r0) *r0 = i64_min(ra, rb);
-    if (r1) *r1 = i64_max(ra, rb);
-    if (c0) *c0 = i32_min(ca, cb);
-    if (c1) *c1 = i32_max(ca, cb);
+    note_table_sel_bounds(gs->sel_row, gs->sel_col, gs->cur_row, gs->cur_col, rows, cols, r0, c0, r1, c1);
 }
 static inline i32 note_grid_col_x(const NoteGridState *gs, i32 col) {
-    i32 x = 0, lim = i32_min(col, i32_min(gs->col_width_count, NOTE_TBL_MAX_COLS));
-    for (i32 i = 0; i < lim; ++i) x += gs->col_widths[i];
-    return x;
-}
-static inline void note_grid_draw_br_borders(SwCanvas *c, Rect r, Color bot_c, Color right_c) {
-    draw_rect_fill(c, rect_get_bottom(r, 1), bot_c);
-    draw_rect_fill(c, rect_get_right(r, 1), right_c);
+    return note_table_col_x(gs->col_widths, gs->col_width_count, col);
 }
 static inline void note_grid_mark_click(NoteGridState *gs, i64 row, i32 col, f64 t) {
     gs->last_click_row = row;
@@ -196,35 +184,20 @@ static NoteGridGeom note_grid_calc_geom(const NoteApp *app, const NoteGridModel 
     g.sb_w = ui_sc(z, app ? app->tw.sbar_w : (f32)NGRID_SBAR_MIN_W, NGRID_SBAR_MIN_W);
     g.total_rows = note_grid_rows(m);
     g.ncols = note_grid_cols(m);
-    i32 digs = 1;
-    for (i64 v = i64_max(1, g.total_rows); v >= NGRID_DEC_BASE; v /= NGRID_DEC_BASE) digs++;
-    i32 dw = i32_max(NGRID_MIN_DIGIT_W, os_text_width(OS_FONT_MONO, g.fpx, STR("0")));
-    g.gutter_w = i32_max(ui_sc(dpi, (f32)NGRID_GUTTER_W_DP, NGRID_GUTTER_MIN_W),
-                         i32_max(digs, NGRID_GUTTER_MIN_DIGS) * dw + ui_sc(dpi, (f32)NGRID_GUTTER_PAD_X_DP, NGRID_GUTTER_PAD_MIN) * 2);
+    g.gutter_w = note_table_calc_gutter_w(g.total_rows, g.fpx, dpi, NGRID_GUTTER_W_DP, NGRID_GUTTER_MIN_W,
+                                          NGRID_GUTTER_PAD_X_DP, NGRID_GUTTER_PAD_MIN, NGRID_GUTTER_MIN_DIGS);
     i32 def_w = ui_sc(dpi, (f32)NGRID_DEF_COL_W_DP, NGRID_MIN_COL_W_DP);
     for (i32 c = 0; c < g.ncols; ++c) g.total_cols_w += (c < gs->col_width_count && gs->col_widths[c] > 0) ? gs->col_widths[c] : def_w;
-    Rect rem = area;
-    g.vbar_r = rect_cut_right(&rem, g.sb_w);
-    g.show_hbar = (rem.h > g.hdr_h + g.sb_w * 2 && (gs->scroll_x > 0 || g.total_cols_w > i32_max(1, rem.w - g.gutter_w))) ? 1 : 0;
-    if (g.show_hbar) g.hbar_r = rect_cut_bottom(&rem, g.sb_w);
-    g.grid_r = rem;
-    Rect top_s = rect_cut_top(&rem, g.hdr_h);
-    g.corner_r = rect_cut_left(&top_s, g.gutter_w);
-    g.hdr_r = top_s;
-    g.gutter_r = rect_cut_left(&rem, g.gutter_w);
-    g.body_r = rem;
-    g.vis_body_rows = i32_max(1, g.body_r.h / g.row_h);
-    g.max_scroll_row = i64_max(0, g.total_rows - (i64)g.vis_body_rows);
-    g.max_scroll_x = i32_max(0, g.total_cols_w - g.body_r.w);
+    g.lay = note_table_compute_layout(area, g.sb_w, g.hdr_h, g.row_h, g.gutter_w, g.total_cols_w, gs->scroll_x, g.total_rows);
     return g;
 }
 
 static NoteGridGeom note_grid_sync_geom(const NoteApp *app, const NoteGridModel *m, NoteGridState *gs, Rect area) {
     note_grid_clamp_state(gs, note_grid_rows(m), note_grid_cols(m));
     NoteGridGeom g = note_grid_calc_geom(app, m, gs, area);
-    gs->last_vis_rows = g.vis_body_rows;
-    gs->scroll_row = i64_clamp(0, gs->scroll_row, g.max_scroll_row);
-    gs->scroll_x = i32_clamp(0, gs->scroll_x, g.max_scroll_x);
+    gs->last_vis_rows = g.lay.vis_body_rows;
+    gs->scroll_row = i64_clamp(0, gs->scroll_row, g.lay.max_scroll_row);
+    gs->scroll_x = i32_clamp(0, gs->scroll_x, g.lay.max_scroll_x);
     return g;
 }
 
@@ -232,16 +205,10 @@ static void note_grid_ensure_cell_visible(const NoteApp *app, const NoteGridMode
     Rect area = (gs->last_area.w > 0 && gs->last_area.h > 0) ? gs->last_area : (app ? app->anchors.editor_rect : rect_make(0, 0, 0, 0));
     if (area.w <= 0 || area.h <= 0) return;
     NoteGridGeom g = note_grid_calc_geom(app, m, gs, area);
-    if (gs->cur_row < gs->scroll_row) gs->scroll_row = gs->cur_row;
-    else if (gs->cur_row >= gs->scroll_row + (i64)g.vis_body_rows) gs->scroll_row = gs->cur_row - (i64)g.vis_body_rows + 1;
-    gs->scroll_row = i64_clamp(0, gs->scroll_row, g.max_scroll_row);
-    gs->scroll_rem_px = 0.0f;
-    if (gs->cur_col >= 0 && gs->cur_col < g.ncols && gs->cur_col < gs->col_width_count) {
-        i32 cx0 = note_grid_col_x(gs, gs->cur_col), cx1 = cx0 + gs->col_widths[gs->cur_col];
-        if (cx0 < gs->scroll_x) gs->scroll_x = cx0;
-        else if (cx1 > gs->scroll_x + g.body_r.w) gs->scroll_x = i32_max(0, cx1 - g.body_r.w);
-        gs->scroll_x = i32_clamp(0, gs->scroll_x, g.max_scroll_x);
-    }
+    note_table_ensure_visible(gs->cur_row, 1, g.lay.vis_body_rows, g.lay.max_scroll_row,
+                              &gs->scroll_row, &gs->scroll_rem_px, gs->col_widths,
+                              i32_min(g.ncols, gs->col_width_count), gs->cur_col,
+                              g.lay.body_r.w, g.lay.max_scroll_x, &gs->scroll_x);
 }
 
 static b32 note_grid_begin_edit(NoteApp *app, const NoteGridModel *m, NoteGridState *gs, i64 row, i32 col, Str replace_text, b32 use_replace) {
@@ -362,21 +329,13 @@ static void note_grid_handle_keys(NoteApp *app, const NoteGridModel *m, NoteGrid
     for (isize i = 0; !inp->ime_active && i < inp->key_count; ++i) {
         OS_Key k = inp->keys[i].key;
         u32 md = inp->keys[i].mods;
-        b32 ctrl = (md & OS_MOD_CTRL) != 0, shift = (md & OS_MOD_SHIFT) != 0, alt = (md & OS_MOD_ALT) != 0;
-        if (!alt && (k == OS_KEY_LEFT || k == OS_KEY_RIGHT || k == OS_KEY_UP || k == OS_KEY_DOWN || k == OS_KEY_PAGE_UP || k == OS_KEY_PAGE_DOWN)) {
-            i64 dr = (k == OS_KEY_DOWN) ? 1 : (k == OS_KEY_UP ? -1 : (k == OS_KEY_PAGE_DOWN ? page_step : (k == OS_KEY_PAGE_UP ? -page_step : 0)));
-            i32 dc = (k == OS_KEY_RIGHT) ? 1 : (k == OS_KEY_LEFT ? -1 : 0);
-            gs->col_selected = IDX_NONE;
-            note_grid_set_cursor(gs, i64_clamp(0, gs->cur_row + dr, max_row), i32_clamp(0, gs->cur_col + dc, max_col), shift);
-            moved = 1;
-        } else if (k == OS_KEY_TAB && !ctrl && !alt) {
-            gs->col_selected = IDX_NONE;
-            note_grid_set_cursor(gs, gs->cur_row, i32_clamp(0, gs->cur_col + (shift ? -1 : 1), max_col), 0);
-            moved = 1;
-        } else if (k == OS_KEY_HOME || k == OS_KEY_END) {
-            b32 is_end = (k == OS_KEY_END) ? 1 : 0;
-            gs->col_selected = IDX_NONE;
-            note_grid_set_cursor(gs, ctrl ? (is_end ? max_row : 0) : gs->cur_row, is_end ? max_col : 0, shift);
+        b32 ctrl = (md & OS_MOD_CTRL) != 0, alt = (md & OS_MOD_ALT) != 0;
+        i64 nr = 0;
+        i32 nc = 0;
+        b32 ext = 0, clr_sel = 0;
+        if (note_table_nav_key(k, md, gs->cur_row, gs->cur_col, max_row, max_col, page_step, 1, &nr, &nc, &ext, &clr_sel)) {
+            if (clr_sel) gs->col_selected = IDX_NONE;
+            note_grid_set_cursor(gs, nr, nc, ext);
             moved = 1;
         } else if ((k == OS_KEY_RETURN || k == OS_KEY_F2) && !ctrl && !alt && note_grid_begin_edit(app, m, gs, gs->cur_row, gs->cur_col, STR_EMPTY, 0)) {
             moved = 1;
@@ -394,10 +353,6 @@ static void note_grid_handle_keys(NoteApp *app, const NoteGridModel *m, NoteGrid
             else os_clipboard_set(buf.len > 0 ? str_make(buf.data, buf.len) : STR_EMPTY);
             os_mem_free(buf.data);
             moved = 1;
-        } else if (k == OS_KEY_ESCAPE) {
-            gs->col_selected = IDX_NONE;
-            note_grid_set_cursor(gs, gs->cur_row, gs->cur_col, 0);
-            moved = 1;
         }
     }
     if (moved) {
@@ -408,36 +363,6 @@ static void note_grid_handle_keys(NoteApp *app, const NoteGridModel *m, NoteGrid
 
 /* ---- Mouse Hit-Testing & Interaction ---- */
 
-static inline b32 note_grid_is_dblclk(const NoteGridState *gs, i64 row, i32 col, f64 now_sec) {
-    return (gs->last_click_row == row && gs->last_click_col == col && now_sec - gs->last_click_t >= 0.0 && now_sec - gs->last_click_t <= NGRID_DBLCLK_SEC) ? 1 : 0;
-}
-static i32 note_grid_hit_divider(const NoteGridState *gs, const NoteGridGeom *g, i32 mx, f32 dpi) {
-    i32 hit = ui_sc(dpi, (f32)NGRID_RESIZE_HIT_PX, NGRID_RESIZE_HIT_PX), acc = g->hdr_r.x - gs->scroll_x;
-    for (i32 c = 0; c < g->ncols && c < gs->col_width_count; ++c) {
-        acc += gs->col_widths[c];
-        if (i32_abs(mx - acc) <= hit) return c;
-    }
-    return IDX_NONE;
-}
-static void note_grid_handle_wheel(NoteApp *app, NoteGridState *gs, const NoteGridGeom *g, const OS_Input *inp, f32 dpi) {
-    if ((inp->mods & OS_MOD_SHIFT) != 0 || f32_abs(inp->scroll_x) > OS_SCROLL_EPS) {
-        f32 dx = (f32_abs(inp->scroll_x) > OS_SCROLL_EPS) ? inp->scroll_x : inp->scroll_y;
-        i32 hstep = ui_sc(dpi, (f32)NGRID_HSCROLL_STEP_DP, NGRID_HSCROLL_STEP_MIN);
-        gs->scroll_x = i32_clamp(0, gs->scroll_x + (i32)(dx * (f32)hstep * note_effective_scroll_speed(app)), g->max_scroll_x);
-        return;
-    }
-    f32 step = inp->scroll_is_smooth ? (NGRID_SMOOTH_SCROLL_DP * dpi) : (f32)(g->row_h * NGRID_WHEEL_ROWS);
-    gs->scroll_rem_px += inp->scroll_y * step * note_effective_scroll_speed(app);
-    i64 drows = (i64)(gs->scroll_rem_px / (f32)g->row_h);
-    if (drows != 0) {
-        i64 prev = gs->scroll_row;
-        gs->scroll_row = i64_clamp(0, gs->scroll_row + drows, g->max_scroll_row);
-        gs->scroll_rem_px -= (f32)drows * (f32)g->row_h;
-        if (gs->scroll_row == prev) gs->scroll_rem_px = 0.0f;
-    }
-    if ((gs->scroll_row <= 0 && gs->scroll_rem_px < 0.0f) || (gs->scroll_row >= g->max_scroll_row && gs->scroll_rem_px > 0.0f)) gs->scroll_rem_px = 0.0f;
-}
-
 static void note_grid_handle_mouse(NoteUi *ui, const NoteGridModel *m, NoteGridState *gs,
                                    const NoteGridGeom *g, b32 hot, i32 *out_hover_div, i32 *out_hover_hdr) {
     NoteApp *app = ui->app;
@@ -445,22 +370,20 @@ static void note_grid_handle_mouse(NoteUi *ui, const NoteGridModel *m, NoteGridS
     f32 dpi = note_grid_dpi(app);
     i32 mx = inp->mouse_x, my = inp->mouse_y, hover_div = IDX_NONE, hover_hdr = IDX_NONE, nlim = i32_min(g->ncols, gs->col_width_count);
     b32 redraw = 0;
-    if (gs->resize_col >= 0 && gs->resize_col < g->ncols) {
-        if (inp->btn_down[OS_MBTN_LEFT]) {
-            if (ui->f.cursor) *ui->f.cursor = OS_CURSOR_EW;
-            gs->col_widths[gs->resize_col] = i32_clamp(ui_sc(dpi, (f32)NGRID_MIN_COL_W_DP, NGRID_MIN_COL_W_DP), gs->resize_start_w + (mx - gs->resize_start_x), ui_sc(dpi, (f32)NGRID_MAX_COL_W_DP, NGRID_MAX_COL_W_DP));
-            gs->col_manual[gs->resize_col] = 1;
-            if (ui->f.needs_redraw) *ui->f.needs_redraw = 1;
-            if (out_hover_div) *out_hover_div = gs->resize_col;
-            return;
-        }
-        gs->resize_col = IDX_NONE;
+    i32 rc_drag = note_table_handle_resize_drag(ui, g->ncols, gs->col_widths, &gs->resize_col,
+                                                gs->resize_start_x, gs->resize_start_w,
+                                                NGRID_MIN_COL_W_DP, NGRID_MAX_COL_W_DP, dpi, out_hover_div);
+    if (rc_drag >= 0) {
+        gs->col_manual[rc_drag] = 1;
+        return;
     }
     if (hot && (f32_abs(inp->scroll_y) > OS_SCROLL_EPS || f32_abs(inp->scroll_x) > OS_SCROLL_EPS)) {
-        note_grid_handle_wheel(app, gs, g, inp, dpi);
+        note_table_wheel_scroll(app, inp, dpi, NGRID_SMOOTH_SCROLL_DP, g->row_h, NGRID_WHEEL_ROWS,
+                                NGRID_HSCROLL_STEP_DP, NGRID_HSCROLL_STEP_MIN, g->lay.max_scroll_row,
+                                g->lay.max_scroll_x, &gs->scroll_row, &gs->scroll_rem_px, &gs->scroll_x);
         redraw = 1;
     }
-    if (hot && ui_region_contains(g->corner_r, mx, my)) {
+    if (hot && ui_region_contains(g->lay.corner_r, mx, my)) {
         if (ui->f.cursor) *ui->f.cursor = OS_CURSOR_HAND;
         if (inp->btn_pressed[OS_MBTN_LEFT] && g->total_rows > 0 && g->ncols > 0) {
             (void)note_grid_commit_edit(m, gs);
@@ -468,26 +391,21 @@ static void note_grid_handle_mouse(NoteUi *ui, const NoteGridModel *m, NoteGridS
             note_grid_select_all(gs, g->total_rows, g->ncols);
             redraw = 1;
         }
-    } else if (hot && ui_region_contains(g->hdr_r, mx, my)) {
-        i32 div_c = note_grid_hit_divider(gs, g, mx, dpi);
+    } else if (hot && ui_region_contains(g->lay.hdr_r, mx, my)) {
+        i32 div_c = note_table_hit_divider(gs->col_widths, nlim, g->lay.hdr_r.x - gs->scroll_x, mx, dpi, NGRID_RESIZE_HIT_PX);
         if (div_c >= 0) {
             hover_div = div_c;
-            if (ui->f.cursor) *ui->f.cursor = OS_CURSOR_EW;
-            if (inp->btn_pressed[OS_MBTN_LEFT]) {
-                if (note_grid_is_dblclk(gs, NGRID_DBLCLK_DIV_ROW, div_c, ui->now_sec)) {
-                    gs->col_widths[div_c] = note_grid_measure_col(m, gs, &app->frame, div_c, g->fpx, dpi, ui_sc(dpi, (f32)NGRID_MAX_COL_W_DP, NGRID_MAX_COL_W_DP));
-                    gs->col_manual[div_c] = 0;
-                    gs->last_click_row = IDX_NONE;
-                } else {
-                    gs->resize_col = div_c;
-                    gs->resize_start_x = mx;
-                    gs->resize_start_w = gs->col_widths[div_c];
-                    note_grid_mark_click(gs, NGRID_DBLCLK_DIV_ROW, div_c, ui->now_sec);
-                }
-                redraw = 1;
+            i32 da = note_table_divider_click(ui, div_c, mx, NGRID_DBLCLK_DIV_ROW, NGRID_DBLCLK_SEC,
+                                              gs->col_widths, &gs->resize_col, &gs->resize_start_x,
+                                              &gs->resize_start_w, &gs->last_click_row,
+                                              &gs->last_click_col, &gs->last_click_t);
+            if (da == 1) {
+                gs->col_widths[div_c] = note_grid_measure_col(m, gs, &app->frame, div_c, g->fpx, dpi, ui_sc(dpi, (f32)NGRID_MAX_COL_W_DP, NGRID_MAX_COL_W_DP));
+                gs->col_manual[div_c] = 0;
             }
+            if (da > 0) redraw = 1;
         } else {
-            i32 hc = note_tbl_common_hit_col(gs->col_widths, nlim, g->hdr_r.x - gs->scroll_x, mx, 0);
+            i32 hc = note_tbl_common_hit_col(gs->col_widths, nlim, g->lay.hdr_r.x - gs->scroll_x, mx, 0);
             if (hc >= 0) {
                 hover_hdr = hc;
                 if (ui->f.cursor) *ui->f.cursor = OS_CURSOR_HAND;
@@ -495,7 +413,7 @@ static void note_grid_handle_mouse(NoteUi *ui, const NoteGridModel *m, NoteGridS
                     b32 rc = inp->btn_pressed[OS_MBTN_RIGHT] ? 1 : 0;
                     (void)note_grid_commit_edit(m, gs);
                     app->focus = FOCUS_EDITOR;
-                    i32 cx = g->hdr_r.x - gs->scroll_x + note_grid_col_x(gs, hc), cw = gs->col_widths[hc];
+                    i32 cx = g->lay.hdr_r.x - gs->scroll_x + note_grid_col_x(gs, hc), cw = gs->col_widths[hc];
                     i32 sz = i32_min(ui_sc(dpi, (f32)NGRID_SORT_ZONE_DP, NGRID_SORT_ZONE_MIN), cw / 2);
                     if (!rc && m->on_sort_col && mx >= cx + cw - sz) {
                         gs->sort_desc = (gs->sort_col == hc) ? !gs->sort_desc : 0;
@@ -509,8 +427,8 @@ static void note_grid_handle_mouse(NoteUi *ui, const NoteGridModel *m, NoteGridS
                 }
             }
         }
-    } else if (hot && ui_region_contains(g->gutter_r, mx, my) && g->total_rows > 0) {
-        i64 hr = gs->scroll_row + (i64)((my - g->body_r.y) / g->row_h);
+    } else if (hot && ui_region_contains(g->lay.gutter_r, mx, my) && g->total_rows > 0) {
+        i64 hr = gs->scroll_row + (i64)((my - g->lay.body_r.y) / g->row_h);
         if (hr >= 0 && hr < g->total_rows) {
             if (ui->f.cursor) *ui->f.cursor = OS_CURSOR_HAND;
             if (inp->btn_pressed[OS_MBTN_LEFT]) {
@@ -523,9 +441,9 @@ static void note_grid_handle_mouse(NoteUi *ui, const NoteGridModel *m, NoteGridS
                 redraw = 1;
             }
         }
-    } else if (hot && ui_region_contains(g->body_r, mx, my) && g->total_rows > 0 && g->ncols > 0) {
-        i64 hr = gs->scroll_row + (i64)((my - g->body_r.y) / g->row_h);
-        i32 hc = note_tbl_common_hit_col(gs->col_widths, nlim, g->body_r.x - gs->scroll_x, mx, 0);
+    } else if (hot && ui_region_contains(g->lay.body_r, mx, my) && g->total_rows > 0 && g->ncols > 0) {
+        i64 hr = gs->scroll_row + (i64)((my - g->lay.body_r.y) / g->row_h);
+        i32 hc = note_tbl_common_hit_col(gs->col_widths, nlim, g->lay.body_r.x - gs->scroll_x, mx, 0);
         b32 ok = (hr >= 0 && hr < g->total_rows && hc >= 0 && hc < g->ncols) ? 1 : 0;
         if (ok && gs->editing && hr == gs->edit_row && hc == gs->edit_col && ui->f.cursor) *ui->f.cursor = OS_CURSOR_IBEAM;
         if (ok && inp->btn_pressed[OS_MBTN_LEFT]) {
@@ -533,14 +451,15 @@ static void note_grid_handle_mouse(NoteUi *ui, const NoteGridModel *m, NoteGridS
             app->focus = FOCUS_EDITOR;
             gs->col_selected = IDX_NONE;
             if (gs->editing && hr == gs->edit_row && hc == gs->edit_col) {
-                i32 cx = g->body_r.x - gs->scroll_x + note_grid_col_x(gs, hc), px = ui_sc(dpi, (f32)NTBL_CMN_EDIT_PAD_X_DP, NTBL_CMN_EDIT_PAD_MIN);
-                textbox_move_cursor(&gs->edit_box, textbox_pos_from_x_style(textbox_str(&gs->edit_box), mx - (cx + px) + gs->edit_box.scroll_x, OS_FONT_MONO, g->fpx), (inp->mods & OS_MOD_SHIFT) != 0);
-                app->caret_blink_epoch = ui->now_sec;
-                app->caret_visible = 1;
+                i32 cx = g->lay.body_r.x - gs->scroll_x + note_grid_col_x(gs, hc);
+                note_table_edit_box_click(app, &gs->edit_box, cx, mx, g->fpx, dpi, (inp->mods & OS_MOD_SHIFT) != 0, ui->now_sec);
             } else {
                 (void)note_grid_commit_edit(m, gs);
-                if (note_grid_is_dblclk(gs, hr, hc, ui->now_sec) && note_grid_begin_edit(app, m, gs, hr, hc, STR_EMPTY, 0)) gs->last_click_row = IDX_NONE;
-                else {
+                if (note_table_is_dblclk(gs->last_click_row, gs->last_click_col, gs->last_click_t,
+                                         hr, hc, ui->now_sec, NGRID_DBLCLK_SEC) &&
+                    note_grid_begin_edit(app, m, gs, hr, hc, STR_EMPTY, 0)) {
+                    gs->last_click_row = IDX_NONE;
+                } else {
                     note_grid_set_cursor(gs, hr, hc, (inp->mods & OS_MOD_SHIFT) != 0);
                     gs->selecting = 1;
                     note_grid_mark_click(gs, hr, hc, ui->now_sec);
@@ -560,17 +479,11 @@ static void note_grid_handle_mouse(NoteUi *ui, const NoteGridModel *m, NoteGridS
     }
     if (gs->selecting) {
         if (!inp->btn_down[OS_MBTN_LEFT]) gs->selecting = 0;
-        else if (g->total_rows > 0 && g->ncols > 0) {
-            i32 cy = i32_clamp(g->body_r.y, my, g->body_r.y + i32_max(0, g->body_r.h - 1));
-            i32 cx = i32_clamp(g->body_r.x, mx, g->body_r.x + i32_max(0, g->body_r.w - 1));
-            i64 dr = i64_clamp(0, gs->scroll_row + (i64)((cy - g->body_r.y) / g->row_h), g->total_rows - 1);
-            i32 dc = note_tbl_common_hit_col(gs->col_widths, nlim, g->body_r.x - gs->scroll_x, cx, 0);
-            if (dc < 0) dc = (cx <= g->body_r.x) ? 0 : (g->ncols - 1);
-            if (dr != gs->cur_row || dc != gs->cur_col) {
-                gs->cur_row = dr;
-                gs->cur_col = dc;
-                redraw = 1;
-            }
+        else if (g->total_rows > 0 && g->ncols > 0 &&
+                 note_table_handle_drag_select(g->lay.body_r, mx, my, g->row_h, 0, gs->scroll_row,
+                                               g->total_rows, gs->col_widths, nlim, gs->scroll_x,
+                                               &gs->cur_row, &gs->cur_col)) {
+            redraw = 1;
         }
     }
     if (redraw && ui->f.needs_redraw) *ui->f.needs_redraw = 1;
@@ -581,12 +494,9 @@ static void note_grid_handle_mouse(NoteUi *ui, const NoteGridModel *m, NoteGridS
 /* ---- Virtualized Grid Renderer ---- */
 
 static i32 note_grid_cell_text_x(const NoteGridModel *m, i32 col, Str raw, Str fit, b32 is_null, OS_FontStyle fst, i32 fpx, Rect cr, i32 pad_x) {
-    if (fit.len <= 0) return cr.x + pad_x;
     u8 al = m->col_align ? m->col_align(m->ctx, col) : (u8)COL_ALIGN_AUTO;
     if (al == (u8)COL_ALIGN_AUTO) al = (!is_null && note_tbl_common_is_numeric(raw)) ? (u8)COL_ALIGN_RIGHT : (u8)COL_ALIGN_LEFT;
-    if (al == (u8)COL_ALIGN_LEFT) return cr.x + pad_x;
-    i32 tw = os_text_width(fst, fpx, fit);
-    return i32_max(cr.x + pad_x, (al == (u8)COL_ALIGN_CENTER) ? (cr.x + (cr.w - tw) / 2) : (cr.x + cr.w - pad_x - tw));
+    return note_table_align_text_x(al, fst, fpx, fit, cr, pad_x);
 }
 
 static void note_grid_draw_headers(NoteUi *ui, const NoteGridModel *m, const NoteGridState *gs,
@@ -597,19 +507,15 @@ static void note_grid_draw_headers(NoteUi *ui, const NoteGridModel *m, const Not
     OS_FontMetrics fm = os_font_metrics(OS_FONT_BOLD, g->fpx);
     i32 sort_w = ui_sc(dpi, (f32)NGRID_SORT_IND_W_DP, NGRID_SORT_IND_MIN), pk_gap = ui_sc(dpi, (f32)NGRID_PK_GAP_DP, NGRID_PK_GAP_MIN);
     Color sel_c = ngrid_alpha(th->accent_bg, NGRID_SEL_ALPHA), hdr_hl = ngrid_alpha(th->accent_bg, NGRID_HDR_HL_ALPHA);
-    draw_rect_fill(c, g->corner_r, th->bar_bg);
-    canvas_push_clip(c, g->corner_r);
-    draw_text(c, OS_FONT_BOLD, g->fpx, g->corner_r.x + (g->corner_r.w - os_text_width(OS_FONT_BOLD, g->fpx, STR("#"))) / 2, g->corner_r.y + (g->corner_r.h - fm.line_height) / 2, STR("#"), th->gutter_fg);
-    canvas_pop_clip(c);
-    note_grid_draw_br_borders(c, g->corner_r, th->gutter_border, th->gutter_border);
-    draw_rect_fill(c, g->hdr_r, th->bar_bg);
-    canvas_push_clip(c, g->hdr_r);
-    i32 hx = g->hdr_r.x - gs->scroll_x;
+    note_table_draw_corner(c, th, g->lay.corner_r, g->fpx, fm.line_height);
+    draw_rect_fill(c, g->lay.hdr_r, th->bar_bg);
+    canvas_push_clip(c, g->lay.hdr_r);
+    i32 hx = g->lay.hdr_r.x - gs->scroll_x;
     for (i32 col = 0; col < g->ncols && col < gs->col_width_count; ++col) {
-        Rect hr = rect_make(hx, g->hdr_r.y, gs->col_widths[col], g->hdr_r.h);
+        Rect hr = rect_make(hx, g->lay.hdr_r.y, gs->col_widths[col], g->lay.hdr_r.h);
         hx += hr.w;
-        if (hr.x + hr.w <= g->hdr_r.x) continue;
-        if (hr.x >= g->hdr_r.x + g->hdr_r.w) break;
+        if (hr.x + hr.w <= g->lay.hdr_r.x) continue;
+        if (hr.x >= g->lay.hdr_r.x + g->lay.hdr_r.w) break;
         b32 is_act = (col == gs->col_selected) ? 1 : 0, col_sel = (g->total_rows > 0 && col >= c0 && col <= c1) ? 1 : 0;
         if (is_act) {
             draw_rect_fill(c, hr, sel_c);
@@ -632,7 +538,7 @@ static void note_grid_draw_headers(NoteUi *ui, const NoteGridModel *m, const Not
         if (show_tri && hr.w > sort_w + g->cell_pad_x) note_tbl_common_draw_sort_tri(c, hr.x + hr.w - sort_w / 2 - g->cell_pad_x / 2, hr.y + hr.h / 2, (col == gs->sort_col) ? gs->sort_desc : 0, (col == gs->sort_col) ? th->accent_bg : th->muted_text);
         draw_rect_fill(c, rect_make(hr.x + hr.w - 1, hr.y, (col == hover_div) ? NGRID_DIV_HOVER_W : 1, hr.h), (col == hover_div) ? th->accent_bg : th->bar_border);
     }
-    draw_rect_fill(c, rect_get_bottom(g->hdr_r, 1), th->gutter_border);
+    draw_rect_fill(c, rect_get_bottom(g->lay.hdr_r, 1), th->gutter_border);
     canvas_pop_clip(c);
 }
 
@@ -647,35 +553,31 @@ static void note_grid_draw_body(NoteUi *ui, const NoteGridModel *m, NoteGridStat
     Color zebra = ngrid_alpha(th->text, NGRID_ZEBRA_ALPHA), sel_c = ngrid_alpha(th->accent_bg, NGRID_SEL_ALPHA);
     Color gut_s = ngrid_alpha(th->accent_bg, NGRID_GUT_SEL_ALPHA), col_t = ngrid_alpha(th->accent_bg, NGRID_COL_TINT_ALPHA);
     Color dirty = ngrid_alpha(th->syn[SYN_TYPE], NGRID_DIRTY_BG_ALPHA), nullc = ngrid_alpha(th->muted_text, NGRID_NULL_BG_ALPHA);
-    draw_rect_fill(c, g->gutter_r, th->gutter_bg);
-    draw_rect_fill(c, rect_get_right(g->gutter_r, 1), th->gutter_border);
+    draw_rect_fill(c, g->lay.gutter_r, th->gutter_bg);
+    draw_rect_fill(c, rect_get_right(g->lay.gutter_r, 1), th->gutter_border);
     if (g->total_rows <= 0 || g->ncols <= 0) {
         Str es = (g->ncols <= 0) ? STR("No columns") : STR("0 rows");
-        canvas_push_clip(c, g->body_r);
-        draw_text(c, OS_FONT_ITALIC, g->fpx, g->body_r.x + i32_max(g->cell_pad_x, (g->body_r.w - os_text_width(OS_FONT_ITALIC, g->fpx, es)) / 2), g->body_r.y + (g->body_r.h - fm_i.line_height) / 2, es, th->muted_text);
+        canvas_push_clip(c, g->lay.body_r);
+        draw_text(c, OS_FONT_ITALIC, g->fpx, g->lay.body_r.x + i32_max(g->cell_pad_x, (g->lay.body_r.w - os_text_width(OS_FONT_ITALIC, g->fpx, es)) / 2), g->lay.body_r.y + (g->lay.body_r.h - fm_i.line_height) / 2, es, th->muted_text);
         canvas_pop_clip(c);
         return;
     }
-    i32 band_w = i32_min(g->body_r.w, i32_max(0, g->total_cols_w - gs->scroll_x));
-    for (i64 vi = 0; vi <= (i64)g->vis_body_rows && gs->scroll_row + vi < g->total_rows; ++vi) {
+    i32 band_w = i32_min(g->lay.body_r.w, i32_max(0, g->total_cols_w - gs->scroll_x));
+    for (i64 vi = 0; vi <= (i64)g->lay.vis_body_rows && gs->scroll_row + vi < g->total_rows; ++vi) {
         i64 row_idx = gs->scroll_row + vi;
-        i32 ry = g->body_r.y + (i32)vi * g->row_h;
-        if (ry >= g->body_r.y + g->body_r.h) break;
-        Rect gr = rect_make(g->gutter_r.x, ry, g->gutter_r.w, g->row_h);
-        canvas_push_clip(c, g->gutter_r);
-        if (row_idx >= r0 && row_idx <= r1) draw_rect_fill(c, gr, gut_s);
-        Str num_s = str_fmt(&app->frame, "%lld", row_idx + 1);
-        draw_text(c, OS_FONT_MONO, g->fpx, gr.x + gr.w - gpad - os_text_width(OS_FONT_MONO, g->fpx, num_s), gr.y + (gr.h - fm_m.line_height) / 2, num_s, (row_idx == gs->cur_row) ? th->gutter_cur_fg : th->gutter_fg);
-        note_grid_draw_br_borders(c, gr, th->bar_border, th->gutter_border);
-        canvas_pop_clip(c);
-        canvas_push_clip(c, g->body_r);
-        if ((row_idx & 1) != 0 && band_w > 0) draw_rect_fill(c, rect_make(g->body_r.x, ry, band_w, g->row_h), zebra);
-        i32 cx = g->body_r.x - gs->scroll_x;
+        i32 ry = g->lay.body_r.y + (i32)vi * g->row_h;
+        if (ry >= g->lay.body_r.y + g->lay.body_r.h) break;
+        Rect gr = rect_make(g->lay.gutter_r.x, ry, g->lay.gutter_r.w, g->row_h);
+        note_table_draw_gutter_row(app, c, th, g->lay.gutter_r, gr, row_idx, r0, r1, gs->cur_row,
+                                   g->fpx, fm_m.line_height, gpad, gut_s);
+        canvas_push_clip(c, g->lay.body_r);
+        if ((row_idx & 1) != 0 && band_w > 0) draw_rect_fill(c, rect_make(g->lay.body_r.x, ry, band_w, g->row_h), zebra);
+        i32 cx = g->lay.body_r.x - gs->scroll_x;
         for (i32 col = 0; col < g->ncols && col < gs->col_width_count; ++col) {
             Rect cr = rect_make(cx, ry, gs->col_widths[col], g->row_h);
             cx += cr.w;
-            if (cr.x + cr.w <= g->body_r.x) continue;
-            if (cr.x >= g->body_r.x + g->body_r.w) break;
+            if (cr.x + cr.w <= g->lay.body_r.x) continue;
+            if (cr.x >= g->lay.body_r.x + g->lay.body_r.w) break;
             b32 is_null = 0, is_dirty = 0;
             Str cs = note_grid_query_cell(m, row_idx, col, &app->frame, &is_null, &is_dirty);
             if (is_dirty) {
@@ -684,10 +586,10 @@ static void note_grid_draw_body(NoteUi *ui, const NoteGridModel *m, NoteGridStat
             }
             if (col == gs->col_selected) draw_rect_fill(c, cr, col_t);
             if (row_idx >= r0 && row_idx <= r1 && col >= c0 && col <= c1) draw_rect_fill(c, cr, sel_c);
-            note_grid_draw_br_borders(c, cr, th->bar_border, th->bar_border);
-            if (row_idx == gs->cur_row && col == gs->cur_col) note_tbl_common_set_caret_anchor(app, g->body_r, cr);
+            note_table_draw_br_borders(c, cr, th->bar_border, th->bar_border);
+            if (row_idx == gs->cur_row && col == gs->cur_col) note_tbl_common_set_caret_anchor(app, g->lay.body_r, cr);
             if (gs->editing && gs->edit_row == row_idx && gs->edit_col == col) {
-                note_tbl_common_draw_cell_editor(app, c, th, ui->f.inp, &gs->edit_box, cr, g->body_r, OS_FONT_MONO, g->fpx, dpi);
+                note_tbl_common_draw_cell_editor(app, c, th, ui->f.inp, &gs->edit_box, cr, g->lay.body_r, OS_FONT_MONO, g->fpx, dpi);
             } else {
                 OS_FontStyle fst = is_null ? OS_FONT_ITALIC : OS_FONT_MONO;
                 Str raw = is_null ? STR("NULL") : cs;
@@ -717,28 +619,22 @@ static void note_grid_draw(NoteUi *ui, const NoteGridModel *m, NoteGridState *gs
     if (gs->col_width_count != note_grid_cols(m)) note_grid_auto_fit(gs, m, &app->frame, note_grid_font_px(app), note_grid_dpi(app));
     gs->last_area = area;
     NoteGridGeom g = note_grid_sync_geom(app, m, gs, area);
-    b32 vdrag = 0, hdrag = 0;
-    f64 vf = 0.0, hf = 0.0;
-    note_tbl_common_draw_sbar(ui, g.vbar_r, 0, g.show_hbar ? g.sb_w : 0, (f64)g.vis_body_rows / (f64)i64_max(1, g.total_rows), g.max_scroll_row > 0 ? ((f64)gs->scroll_row / (f64)g.max_scroll_row) : 0.0, g.max_scroll_row > 0, &gs->dragging_vbar, &gs->vbar_grab_y, &vdrag, &vf);
-    if (vdrag) {
-        gs->scroll_row = i64_clamp(0, (i64)(vf * (f64)g.max_scroll_row + NGRID_HALF_F64), g.max_scroll_row);
-        gs->scroll_rem_px = 0.0f;
+    if (note_table_draw_sbars(ui, &g.lay, g.sb_w, g.total_rows, g.total_cols_w,
+                              &gs->scroll_row, &gs->scroll_rem_px, &gs->scroll_x,
+                              &gs->dragging_vbar, &gs->vbar_grab_y,
+                              &gs->dragging_hbar, &gs->hbar_grab_x) && ui->f.needs_redraw) {
+        *ui->f.needs_redraw = 1;
     }
-    if (g.show_hbar) {
-        note_tbl_common_draw_sbar(ui, g.hbar_r, 1, 0, (f64)i32_max(1, g.body_r.w) / (f64)i32_max(1, i32_max(g.total_cols_w, gs->scroll_x + g.body_r.w)), g.max_scroll_x > 0 ? ((f64)gs->scroll_x / (f64)g.max_scroll_x) : 0.0, g.max_scroll_x > 0, &gs->dragging_hbar, &gs->hbar_grab_x, &hdrag, &hf);
-        if (hdrag) gs->scroll_x = i32_clamp(0, (i32)(hf * (f64)g.max_scroll_x + NGRID_HALF_F64), g.max_scroll_x);
-    } else gs->dragging_hbar = 0;
-    if ((vdrag || hdrag) && ui->f.needs_redraw) *ui->f.needs_redraw = 1;
-    b32 hot = note_editor_canvas_begin(c, ui->f.inp, ui->f.allow_input, g.grid_r);
+    b32 hot = note_editor_canvas_begin(c, ui->f.inp, ui->f.allow_input, g.lay.grid_r);
     i32 hover_div = IDX_NONE, hover_hdr = IDX_NONE;
     NoteGridGeom g_pre = g;
     note_grid_handle_mouse(ui, m, gs, &g, hot, &hover_div, &hover_hdr);
     g = note_grid_sync_geom(app, m, gs, area);
-    if (g.show_hbar != g_pre.show_hbar) {
+    if (g.lay.show_hbar != g_pre.lay.show_hbar) {
         g = g_pre;
         app->immediate_redraw = 1;
     }
-    draw_rect_fill(c, g.grid_r, ui->th->bg);
+    draw_rect_fill(c, g.lay.grid_r, ui->th->bg);
     i64 r0 = 0, r1 = 0;
     i32 c0 = 0, c1 = 0;
     note_grid_sel_bounds(gs, g.total_rows, g.ncols, &r0, &c0, &r1, &c1);

@@ -523,6 +523,7 @@ typedef struct {
     void           *sqlite_view;
     void           *bin_view;
     void           *vis_preview;
+    void           *v3_ext;
     i32             custom_lang_id;
     NoteDocMode     doc_mode;
     b32             doc_mode_manual;
@@ -646,6 +647,7 @@ typedef struct {
     b32             show_minimap;
     b32             show_dir_browser;
     b32             format_on_save;
+    b32             spell_check;
     b32             first_run_done;
     b32             word_wrap;
     b32             show_whitespace;
@@ -719,6 +721,7 @@ typedef struct {
     b32             show_minimap;
     b32             show_dir_browser;
     b32             format_on_save;
+    b32             spell_check;
     b32             first_run_done;
     b32             word_wrap;
     b32             show_whitespace;
@@ -911,6 +914,7 @@ typedef struct {
     void                *dir_browser;
     void                *ext_ui;
     void                *a11y;
+    void                *v3_app;
     i32                  ui_lang_idx;
     i32                  preview_orig_lang;
     char                 ui_lang_pref[NOTE_OVL_AUTHOR_CAP];

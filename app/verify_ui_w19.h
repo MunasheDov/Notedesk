@@ -18,12 +18,15 @@
  */
 
 #include "app/note_i18n.h"
+#include "app/note_v3_ext.h"
 
 static const char *const kW19ScenNames[] = {
     "w19_i18n_japanese_live",
     "w19_i18n_de_ru_layout",
     "w19_ctx_image_menu",
     "w19_3d_viewer_modes",
+    "w24_multicursor_fold_banner",
+    "w24_spell_and_folder_search",
 };
 
 /* ---- Shared Binary Fixture Builders ---- */
@@ -416,12 +419,251 @@ static i32 vui_scen_w19_3d_viewer_modes(VuiSession *s, const char *name) {
     return viols;
 }
 
+/* ---- 5. w24_multicursor_fold_banner ---- */
+
+static i32 vui_scen_w24_multicursor_fold_banner(VuiSession *s, const char *name) {
+    static const char kDemoC[] =
+        "/* Wave 24 multi-cursor & fold demo */\n"
+        "static int compute(int val) {\n"
+        "    int acc = val + 1;\n"
+        "    if (acc > 0) {\n"
+        "        acc = acc + val;\n"
+        "    }\n"
+        "    return acc;\n"
+        "}\n"
+        "int entry(void) {\n"
+        "    int val = compute(7);\n"
+        "    return val;\n"
+        "}\n";
+
+    i32 viols = 0;
+    NoteApp *app = s->app;
+    app->show_dir_browser = 0;
+    app->show_minimap = 0;
+    app->show_line_numbers = 1;
+    app->word_wrap = 0;
+    os_fs_mkdir_p(app->config_dir);
+
+    ArenaTemp sc = scratch_begin(0, 0);
+    char *c_path = arena_push_raw(sc.arena, char, PATH_CAP);
+    cstr_fmt(c_path, PATH_CAP, "%s/w24_demo.c", app->config_dir);
+    if (!os_fs_write_file_atomic(c_path, (const u8 *)kDemoC, (isize)sizeof(kDemoC) - 1)) {
+        vui_printf(1, "ASSERT_FAIL %s could not write temp C fixture\n", name);
+        scratch_end(sc);
+        return 1;
+    }
+
+    i32 ci = note_app_open_path_ex(app, c_path, 0, 0);
+    NoteTab *tab = (ci >= 0 && ci < app->tab_count) ? &app->tabs[ci] : 0;
+    if (!tab) {
+        vui_printf(1, "ASSERT_FAIL %s could not open w24_demo.c\n", name);
+        (void)os_fs_remove(c_path);
+        scratch_end(sc);
+        return 1;
+    }
+
+    app->focus = FOCUS_EDITOR;
+    viols += vui_step_frame(s, name);
+
+    /* Add multi-cursors via Ctrl+D (next occurrence of 'val') */
+    i64 l1 = doc_offset_from_line(&tab->doc, 1);
+    doc_move_cursor(&tab->doc, l1 + 23, 0);
+    vui_send_key(s, OS_KEY_D, OS_MOD_CTRL);
+    viols += vui_step_frame(s, name);
+    vui_send_key(s, OS_KEY_D, OS_MOD_CTRL);
+    viols += vui_step_frame(s, name);
+    if (note_mc_count(tab) < 2) {
+        vui_printf(1, "ASSERT_FAIL %s Ctrl+D did not add secondary cursor (cnt=%d)\n",
+                   name, note_mc_count(tab));
+        viols++;
+    }
+
+    /* Add vertical cursors via Ctrl+Alt+Down */
+    note_mc_clear(tab);
+    doc_move_cursor(&tab->doc, doc_offset_from_line(&tab->doc, 2) + 4, 0);
+    vui_send_key(s, OS_KEY_DOWN, OS_MOD_CTRL | OS_MOD_ALT);
+    viols += vui_step_frame(s, name);
+    vui_send_key(s, OS_KEY_DOWN, OS_MOD_CTRL | OS_MOD_ALT);
+    viols += vui_step_frame(s, name);
+    if (note_mc_count(tab) != 3) {
+        vui_printf(1, "ASSERT_FAIL %s Ctrl+Alt+Down expected 3 cursors, got %d\n",
+                   name, note_mc_count(tab));
+        viols++;
+    }
+    viols += vui_w15_step_light_dark(s, name);
+    note_mc_clear(tab);
+
+    /* Collapse code fold on line 1 (verifying gutter chevrons & ellipsis pill) */
+    doc_move_cursor(&tab->doc, l1, 0);
+    note_fold_toggle_cur(app, tab);
+    viols += vui_step_frame(s, name);
+    const NoteTabV3Ext *ext_ro = note_tab_v3_get(tab);
+    if (!ext_ro || !ext_ro->fold.any_collapsed || !note_fold_line_is_hidden(tab, 2) ||
+        note_fold_line_is_hidden(tab, 1)) {
+        vui_printf(1, "ASSERT_FAIL %s code fold did not collapse line 1 region\n", name);
+        viols++;
+    }
+    viols += vui_w15_step_light_dark(s, name);
+
+    /* External-change file banner (Reload / Compare / Keep Mine) */
+    tab->disk_changed_warned = 1;
+    app->fast_paint.valid = 0;
+    viols += vui_step_frame(s, name);
+    if (!vui_has_widget_node(s, NOTE_WT_CHROME_BAR, STR("file_banner"))) {
+        vui_printf(1, "ASSERT_FAIL %s external-change file_banner missing\n", name);
+        viols++;
+    }
+    viols += vui_w15_hover_widget(s, name, STR("Reload"), 0.0);
+    viols += vui_w15_hover_widget(s, name, STR("Compare"), 0.0);
+    viols += vui_w15_hover_widget(s, name, STR("Keep Mine"), 0.0);
+    viols += vui_w15_step_light_dark(s, name);
+    viols += vui_click_widget(s, name, STR("Keep Mine"));
+    if (tab->disk_changed_warned != 0) {
+        vui_printf(1, "ASSERT_FAIL %s Keep Mine did not clear disk_changed_warned\n", name);
+        viols++;
+    }
+
+    /* Recovery banner (recovery_active = 1 -> Keep / Discard & Reload) */
+    NoteTabV3Ext *ext = note_tab_v3_ensure(tab);
+    if (ext) ext->recovery_active = 1;
+    app->fast_paint.valid = 0;
+    viols += vui_step_frame(s, name);
+    if (!vui_has_widget_node(s, NOTE_WT_CHROME_BAR, STR("file_banner"))) {
+        vui_printf(1, "ASSERT_FAIL %s recovery file_banner missing\n", name);
+        viols++;
+    }
+    viols += vui_w15_hover_widget(s, name, STR("Discard & Reload"), 0.0);
+    viols += vui_w15_hover_widget(s, name, STR("Keep"), 0.0);
+    viols += vui_w15_step_light_dark(s, name);
+    viols += vui_click_widget(s, name, STR("Keep"));
+    if (ext && ext->recovery_active != 0) {
+        vui_printf(1, "ASSERT_FAIL %s Keep did not clear recovery_active\n", name);
+        viols++;
+    }
+
+    note_fold_all(app, tab, 0);
+    if (ci >= 0 && ci < app->tab_count) note_app_close_tab(app, ci, 1);
+    (void)os_fs_remove(c_path);
+    scratch_end(sc);
+    return viols;
+}
+
+/* ---- 6. w24_spell_and_folder_search ---- */
+
+static i32 vui_scen_w24_spell_and_folder_search(VuiSession *s, const char *name) {
+    static const char kProseMd[] =
+        "# Weekly Review\n"
+        "\n"
+        "We should recieve teh final draft before Friday.\n"
+        "Also verify WAVE24_FOLDER_HIT across project files.\n";
+    static const char kHelperC[] =
+        "/* WAVE24_FOLDER_HIT in helper */\n"
+        "int helper_fn(void) { return 42; }\n";
+
+    i32 viols = 0;
+    NoteApp *app = s->app;
+    app->show_dir_browser = 0;
+    app->show_minimap = 0;
+    app->show_line_numbers = 1;
+    app->word_wrap = 0;
+    app->wide_margin = NOTE_MARGIN_OFF;
+
+    ArenaTemp sc = scratch_begin(0, 0);
+    char *proj_dir = arena_push_raw(sc.arena, char, PATH_CAP);
+    char *md_path = arena_push_raw(sc.arena, char, PATH_CAP);
+    char *c_path = arena_push_raw(sc.arena, char, PATH_CAP);
+    cstr_fmt(proj_dir, PATH_CAP, "%s/w24_proj", app->config_dir);
+    os_fs_mkdir_p(proj_dir);
+    cstr_fmt(md_path, PATH_CAP, "%s/notes.md", proj_dir);
+    cstr_fmt(c_path, PATH_CAP, "%s/helper.c", proj_dir);
+
+    if (!os_fs_write_file_atomic(md_path, (const u8 *)kProseMd, (isize)sizeof(kProseMd) - 1) ||
+        !os_fs_write_file_atomic(c_path, (const u8 *)kHelperC, (isize)sizeof(kHelperC) - 1)) {
+        vui_printf(1, "ASSERT_FAIL %s could not write spell/folder fixtures\n", name);
+        scratch_end(sc);
+        return 1;
+    }
+
+    i32 mi = note_app_open_path_ex(app, md_path, 0, 0);
+    NoteTab *tab = (mi >= 0 && mi < app->tab_count) ? &app->tabs[mi] : 0;
+    if (!tab) {
+        vui_printf(1, "ASSERT_FAIL %s could not open notes.md\n", name);
+        (void)os_fs_remove(md_path);
+        (void)os_fs_remove(c_path);
+        scratch_end(sc);
+        return 1;
+    }
+    tab->md_wysiwyg = 0;
+    app->spell_check = 1;
+    app->focus = FOCUS_EDITOR;
+    viols += vui_step_frame(s, name);
+
+    /* Right-click directly on misspelled 'recieve' (line 2, cols 10..17) */
+    Rect er = app->anchors.editor_rect;
+    i32 fpx = app->editor_font_size;
+    i32 lh = os_font_metrics(OS_FONT_MONO, fpx).line_height + 4;
+    const NoteTabV3Ext *ext = note_tab_v3_get(tab);
+    i32 fold_extra = (ext && ext->fold.count > 0) ? 12 : 0;
+    i32 gutter_w = vui_ed_gutter_w(app, tab) + fold_extra;
+    i32 word_x = er.x + gutter_w + 8 + os_text_width(OS_FONT_MONO, fpx, STR("We should rec"));
+    i32 word_y = er.y + 6 + 2 * lh + lh / 2;
+
+    viols += vui_click(s, name, word_x, word_y, OS_MBTN_RIGHT);
+    const NoteAppV3State *v3 = note_app_v3_get(app);
+    if (app->popover != POP_CONTEXT || app->ctx_kind != CTX_EDITOR ||
+        !v3 || !v3->ctx_has_spell || v3->ctx_spell_sug_count <= 0) {
+        vui_printf(1, "ASSERT_FAIL %s right-click on 'recieve' did not open spell CTX_EDITOR (pop=%d ctx=%d spell=%d sugs=%d)\n",
+                   name, (i32)app->popover, (i32)app->ctx_kind,
+                   v3 ? v3->ctx_has_spell : 0, v3 ? v3->ctx_spell_sug_count : 0);
+        viols++;
+    } else {
+        viols += vui_w15_hover_widget(s, name, STR("receive"), 0.0);
+        viols += vui_w15_hover_widget(s, name, STR("Add to Dictionary"), 0.0);
+        viols += vui_w15_hover_widget(s, name, STR("Ignore Word"), 0.0);
+        viols += vui_w15_step_light_dark(s, name);
+        viols += vui_click_widget(s, name, STR("receive"));
+        if (app->popover != POP_NONE) {
+            vui_printf(1, "ASSERT_FAIL %s CTX_EDITOR did not close after picking suggestion\n", name);
+            viols++;
+        }
+    }
+
+    /* Open docked Folder Search Panel via CMD_FIND_IN_FOLDER */
+    (void)note_cmd_exec(app, CMD_FIND_IN_FOLDER, s->now_sec);
+    viols += vui_step_frame(s, name);
+    if (!app->show_search_panel || !vui_has_widget_node(s, NOTE_WT_DOCK_PANEL, STR("proj_search_panel"))) {
+        vui_printf(1, "ASSERT_FAIL %s proj_search_panel dock did not open\n", name);
+        viols++;
+    } else {
+        viols += vui_send_text(s, name, STR("WAVE24_FOLDER_HIT"));
+        for (i32 w = 0; w < 8; ++w) {
+            viols += vui_step_frame(s, name);
+        }
+        viols += vui_w15_hover_widget(s, name, STR("Folder"), 0.0);
+        viols += vui_w15_hover_widget(s, name, STR("Open Tabs"), 0.0);
+        viols += vui_w15_hover_widget(s, name, STR("Aa"), 0.0);
+        viols += vui_w15_hover_widget(s, name, STR("Word"), 0.0);
+        viols += vui_w15_step_light_dark(s, name);
+        vui_send_key(s, OS_KEY_ESCAPE, 0);
+        viols += vui_step_frame(s, name);
+    }
+
+    app->spell_check = 0;
+    if (mi >= 0 && mi < app->tab_count) note_app_close_tab(app, mi, 1);
+    (void)os_fs_remove(c_path);
+    (void)os_fs_remove(md_path);
+    scratch_end(sc);
+    return viols;
+}
+
 static i32 vui_run_w19_scenario(VuiSession *s, const char *name, b32 *out_matched) {
     *out_matched = 1;
-    if (cstr_eq(name, "w19_i18n_japanese_live")) return vui_scen_w19_i18n_japanese_live(s, name);
-    if (cstr_eq(name, "w19_i18n_de_ru_layout"))  return vui_scen_w19_i18n_de_ru_layout(s, name);
-    if (cstr_eq(name, "w19_ctx_image_menu"))     return vui_scen_w19_ctx_image_menu(s, name);
-    if (cstr_eq(name, "w19_3d_viewer_modes"))    return vui_scen_w19_3d_viewer_modes(s, name);
+    if (cstr_eq(name, "w19_i18n_japanese_live"))       return vui_scen_w19_i18n_japanese_live(s, name);
+    if (cstr_eq(name, "w19_i18n_de_ru_layout"))        return vui_scen_w19_i18n_de_ru_layout(s, name);
+    if (cstr_eq(name, "w19_ctx_image_menu"))           return vui_scen_w19_ctx_image_menu(s, name);
+    if (cstr_eq(name, "w19_3d_viewer_modes"))          return vui_scen_w19_3d_viewer_modes(s, name);
+    if (cstr_eq(name, "w24_multicursor_fold_banner"))  return vui_scen_w24_multicursor_fold_banner(s, name);
+    if (cstr_eq(name, "w24_spell_and_folder_search"))  return vui_scen_w24_spell_and_folder_search(s, name);
     *out_matched = 0;
     return 0;
 }

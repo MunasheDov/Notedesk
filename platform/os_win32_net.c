@@ -367,6 +367,7 @@ isize os_fs_list_dir(const char *dir, OS_DirEntry *out_entries, isize max_entrie
         u64 ticks = ((u64)fd.ftLastWriteTime.dwHighDateTime << 32) | (u64)fd.ftLastWriteTime.dwLowDateTime;
         e->mtime_sec = (i64)(ticks / WIN32_FILETIME_TICKS_S) - WIN32_FILETIME_EPOCH_S;
         e->is_dir = (fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) != 0 ? 1 : 0;
+        e->is_symlink = (fd.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT) != 0 ? 1 : 0;
         count++;
     } while (FindNextFileW(hf, &fd));
 

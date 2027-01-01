@@ -55,17 +55,12 @@ static const NotePopoverKind kNoteMenuCycle[NMENU_BAR_COUNT] = {
     POP_MENU_FILE, POP_MENU_EDIT, POP_MENU_VIEW, POP_TOOLS, POP_MENU_HELP,
 };
 
-static u8 note_menu_ascii_upper(u8 ch) {
-    return (ch >= 'a' && ch <= 'z') ? (u8)(ch - ('a' - 'A')) : ch;
-}
+static u8 note_menu_ascii_upper(u8 ch) { return (ch >= 'a' && ch <= 'z') ? (u8)(ch - ('a' - 'A')) : ch; }
 
 void note_chrome_set_tooltip(NoteUi *ui, ChromeAnchors *ca, Rect r, Str tip, b32 below) {
     const OS_Input *inp = ui->f.inp;
-    if (tip.len <= 0) return;
-    if (inp->btn_down[OS_MBTN_LEFT] || inp->btn_down[OS_MBTN_RIGHT] ||
-        inp->btn_down[OS_MBTN_MIDDLE]) {
-        return;
-    }
+    if (tip.len <= 0 || inp->btn_down[OS_MBTN_LEFT] || inp->btn_down[OS_MBTN_RIGHT] ||
+        inp->btn_down[OS_MBTN_MIDDLE]) return;
     note_set_hover_tooltip(ui->app, tip, r.x + r.w / 2, below ? (r.y + r.h) : r.y, below, ui->now_sec);
     ca->hit_tooltip = 1;
 }
@@ -254,6 +249,11 @@ static i32 note_menu_build_view(const NoteApp *app, const NoteTab *tab, NoteMenu
     note_menu_push(app, POP_MENU_VIEW, items, &n, "Split Editor", CMD_SPLIT_TOGGLE, 'T', 1, app->split_active, 1, NMENU_ACT_NONE, 0);
     note_menu_push(app, POP_MENU_VIEW, items, &n, "Split Same File", CMD_SPLIT_SAME_FILE, 'E', 0, 0, is_text, NMENU_ACT_NONE, 0);
     note_menu_push(app, POP_MENU_VIEW, items, &n, "Word Count", CMD_TOGGLE_WORD_COUNT, 'N', 1, app->show_word_count, 1, NMENU_ACT_NONE, 0);
+    note_menu_push(app, POP_MENU_VIEW, items, &n, "Spell Check", CMD_TOGGLE_SPELL_CHECK, 0, 1, app->spell_check, 1, NMENU_ACT_NONE, 0);
+    note_menu_push_sep(items, &n);
+    note_menu_push(app, POP_MENU_VIEW, items, &n, "Fold / Unfold Block", CMD_FOLD_TOGGLE, 0, 0, 0, is_text, NMENU_ACT_NONE, 0);
+    note_menu_push(app, POP_MENU_VIEW, items, &n, "Fold All", CMD_FOLD_ALL, 0, 0, 0, is_text, NMENU_ACT_NONE, 0);
+    note_menu_push(app, POP_MENU_VIEW, items, &n, "Unfold All", CMD_UNFOLD_ALL, 0, 0, 0, is_text, NMENU_ACT_NONE, 0);
     note_menu_push_sep(items, &n);
     note_menu_push(app, POP_MENU_VIEW, items, &n, "Zoom In", CMD_FONT_SIZE_INC, 'I', 0, 0, 1, NMENU_ACT_NONE, 0);
     note_menu_push(app, POP_MENU_VIEW, items, &n, "Zoom Out", CMD_FONT_SIZE_DEC, 'O', 0, 0, 1, NMENU_ACT_NONE, 0);
@@ -296,6 +296,7 @@ static i32 note_menu_build(const NoteApp *app, NotePopoverKind kind, NoteMenuIte
         { "Paste", CMD_PASTE, 'P', NMEN_E_TEXT, NMENU_ACT_NONE, NMEN_M_ALL, 0 },
         { "Paste Plain", CMD_PASTE_PLAIN, 'V', NMEN_E_TEXT, NMENU_ACT_NONE, NMEN_M_PROSE, 0 },
         { "Select All", CMD_SELECT_ALL, 'A', NMEN_E_TEXT, NMENU_ACT_NONE, NMEN_M_ALL, 0 },
+        { "Add Next Occurrence", CMD_ADD_NEXT_OCCURRENCE, 'X', NMEN_E_TEXT, NMENU_ACT_NONE, NMEN_M_ALL, 0 },
         { 0, 0, 0, 0, 0, 0, 0 },
         { "Clear Formatting", CMD_CLEAR_FORMATTING, 'L', NMEN_E_TEXT, NMENU_ACT_NONE, NMEN_M_PROSE, 0 },
         { "Insert Link\xE2\x80\xA6", CMD_INSERT_LINK, 'K', NMEN_E_TEXT, NMENU_ACT_NONE, NMEN_M_PROSE, 0 },
@@ -304,6 +305,7 @@ static i32 note_menu_build(const NoteApp *app, NotePopoverKind kind, NoteMenuIte
         { 0, 0, 0, 0, 0, 0, 0 },
         { "Find\xE2\x80\xA6", CMD_FIND, 'F', NMEN_E_TEXT, NMENU_ACT_NONE, NMEN_M_ALL, 0 },
         { "Replace\xE2\x80\xA6", CMD_FIND_REPLACE, 'H', NMEN_E_TEXT, NMENU_ACT_NONE, NMEN_M_ALL, 0 },
+        { "Find in Folder\xE2\x80\xA6", CMD_FIND_IN_FOLDER, 0, NMEN_E_ALWAYS, NMENU_ACT_NONE, NMEN_M_ALL, 0 },
         { "Find in Open Tabs\xE2\x80\xA6", CMD_FIND_IN_TABS, 'I', NMEN_E_ALWAYS, NMENU_ACT_NONE, NMEN_M_ALL, 0 },
         { "Go To Line\xE2\x80\xA6", CMD_GOTO_LINE, 'G', NMEN_E_TEXT, NMENU_ACT_NONE, NMEN_M_ALL, 0 },
         { 0, 0, 0, 0, 0, 0, 0 },
@@ -402,24 +404,16 @@ static Str note_menu_item_shortcut(const NoteApp *app, const NoteMenuItem *it, c
 }
 
 static i32 note_menu_first_enabled(const NoteMenuItem *items, i32 count) {
-    for (i32 i = 0; i < count; ++i) {
-        if (!items[i].is_sep && items[i].enabled) return i;
-    }
+    for (i32 i = 0; i < count; ++i) if (!items[i].is_sep && items[i].enabled) return i;
     return IDX_NONE;
 }
-
 static i32 note_menu_last_enabled(const NoteMenuItem *items, i32 count) {
-    for (i32 i = count - 1; i >= 0; --i) {
-        if (!items[i].is_sep && items[i].enabled) return i;
-    }
+    for (i32 i = count - 1; i >= 0; --i) if (!items[i].is_sep && items[i].enabled) return i;
     return IDX_NONE;
 }
-
 static i32 note_menu_step_enabled(const NoteMenuItem *items, i32 count, i32 cur, i32 delta) {
     if (count <= 0) return IDX_NONE;
-    if (cur < 0 || cur >= count) {
-        return (delta > 0) ? note_menu_first_enabled(items, count) : note_menu_last_enabled(items, count);
-    }
+    if (cur < 0 || cur >= count) return (delta > 0) ? note_menu_first_enabled(items, count) : note_menu_last_enabled(items, count);
     for (i32 step = 1; step <= count; ++step) {
         i32 idx = (cur + delta * step + count * 2) % count;
         if (!items[idx].is_sep && items[idx].enabled) return idx;
@@ -603,11 +597,8 @@ void note_menu_draw_bar(NoteUi *ui, NoteTab *tab, ChromeAnchors *ca, Rect row, i
             canvas_pop_clip(c);
         }
         if (res.clicked) {
-            if (active) {
-                note_app_close_popover(app, 1);
-            } else {
-                note_menu_open(app, kind, 0);
-            }
+            if (active) note_app_close_popover(app, 1);
+            else note_menu_open(app, kind, 0);
             ca->clicked_chrome_toggle = 1;
             *ui->f.needs_redraw = 1;
         } else if (res.hovered && !menu_open && app->popover == POP_NONE) {

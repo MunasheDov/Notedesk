@@ -221,5 +221,15 @@ enum {
     CMD_DEFAULT_APPS_SETUP,
     CMD_ABOUT,
 
+    /* Wave 24+: Multi-Cursor, Project Search, Code Folding & Spell Check */
+    CMD_ADD_NEXT_OCCURRENCE,
+    CMD_ADD_CURSOR_UP,
+    CMD_ADD_CURSOR_DOWN,
+    CMD_FIND_IN_FOLDER,
+    CMD_FOLD_TOGGLE,
+    CMD_FOLD_ALL,
+    CMD_UNFOLD_ALL,
+    CMD_TOGGLE_SPELL_CHECK,
+
     CMD_COUNT,
 };

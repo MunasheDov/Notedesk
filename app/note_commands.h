@@ -115,8 +115,8 @@ static const NoteCmdDef kNoteCommands[] = {
       OS_KEY_A, OS_MOD_CTRL, CMD_F_PALETTE | CMD_F_CTX_EDITOR | CMD_F_NEEDS_TAB | CMD_F_CTX_DIV_AFTER },
     { CMD_SELECT_LINE, "Edit", "Select Line", "Ctrl+Shift+L",
       OS_KEY_L, OS_MOD_CTRL | OS_MOD_SHIFT, CMD_F_PALETTE | CMD_F_NEEDS_TAB },
-    { CMD_DUPLICATE_LINE, "Edit", "Duplicate Line", "Ctrl+D",
-      OS_KEY_D, OS_MOD_CTRL, CMD_F_PALETTE | CMD_F_HELP | CMD_F_NEEDS_TAB },
+    { CMD_DUPLICATE_LINE, "Edit", "Duplicate Line", "Alt+Shift+Down",
+      OS_KEY_DOWN, OS_MOD_SHIFT | OS_MOD_ALT, CMD_F_GLOBAL | CMD_F_EDITOR_ONLY | CMD_F_PALETTE | CMD_F_HELP | CMD_F_NEEDS_TAB },
     { CMD_DELETE_LINE, "Edit", "Delete Line", "Ctrl+Shift+K",
       OS_KEY_K, OS_MOD_CTRL | OS_MOD_SHIFT, CMD_F_PALETTE | CMD_F_HELP | CMD_F_NEEDS_TAB },
     { CMD_MOVE_LINE_UP, "Edit", "Move Line Up", "Alt+Up",
@@ -274,7 +274,7 @@ static const NoteCmdDef kNoteCommands[] = {
     { CMD_EXPORT_HTML, "File", "Export HTML\xE2\x80\xA6", "", OS_KEY_NONE, 0, CMD_F_PALETTE | CMD_F_NEEDS_TAB },
 
     /* Editor Blindspots */
-    { CMD_FIND_IN_TABS, "Search", "Find in Open Tabs\xE2\x80\xA6", "Ctrl+Shift+F", OS_KEY_F, OS_MOD_CTRL | OS_MOD_SHIFT, CMD_F_GLOBAL | CMD_F_PALETTE | CMD_F_HELP },
+    { CMD_FIND_IN_TABS, "Search", "Find in Open Tabs\xE2\x80\xA6", "Ctrl+Alt+F", OS_KEY_F, OS_MOD_CTRL | OS_MOD_ALT, CMD_F_GLOBAL | CMD_F_PALETTE | CMD_F_HELP },
     { CMD_TOGGLE_BOOKMARK, "Edit", "Toggle Bookmark", "Ctrl+F2", OS_KEY_F2, OS_MOD_CTRL, CMD_F_GLOBAL | CMD_F_EDITOR_ONLY | CMD_F_PALETTE | CMD_F_NEEDS_TAB },
     { CMD_NEXT_BOOKMARK, "Edit", "Next Bookmark", "F2", OS_KEY_F2, 0, CMD_F_GLOBAL | CMD_F_EDITOR_ONLY | CMD_F_PALETTE | CMD_F_NEEDS_TAB },
     { CMD_PREV_BOOKMARK, "Edit", "Previous Bookmark", "Shift+F2", OS_KEY_F2, OS_MOD_SHIFT, CMD_F_GLOBAL | CMD_F_EDITOR_ONLY | CMD_F_PALETTE | CMD_F_NEEDS_TAB },
@@ -351,6 +351,16 @@ static const NoteCmdDef kNoteCommands[] = {
     { CMD_TOGGLE_BIN_VIEW, "View", "Binary Inspector", "", OS_KEY_NONE, 0, CMD_F_PALETTE | CMD_F_NEEDS_TAB },
     { CMD_DEFAULT_APPS_SETUP, "Help", "Default Apps & Setup\xE2\x80\xA6", "", OS_KEY_NONE, 0, CMD_F_PALETTE },
     { CMD_ABOUT, "Help", "About NoteDesk", "", OS_KEY_NONE, 0, CMD_F_PALETTE },
+
+    /* Wave 24+: Multi-Cursor, Project Search, Code Folding & Spell Check */
+    { CMD_ADD_NEXT_OCCURRENCE, "Edit", "Add Next Occurrence", "Ctrl+D", OS_KEY_D, OS_MOD_CTRL, CMD_F_GLOBAL | CMD_F_EDITOR_ONLY | CMD_F_PALETTE | CMD_F_HELP | CMD_F_NEEDS_TAB },
+    { CMD_ADD_CURSOR_UP, "Edit", "Add Cursor Above", "Ctrl+Alt+Up", OS_KEY_UP, OS_MOD_CTRL | OS_MOD_ALT, CMD_F_GLOBAL | CMD_F_EDITOR_ONLY | CMD_F_PALETTE | CMD_F_NEEDS_TAB },
+    { CMD_ADD_CURSOR_DOWN, "Edit", "Add Cursor Below", "Ctrl+Alt+Down", OS_KEY_DOWN, OS_MOD_CTRL | OS_MOD_ALT, CMD_F_GLOBAL | CMD_F_EDITOR_ONLY | CMD_F_PALETTE | CMD_F_NEEDS_TAB },
+    { CMD_FIND_IN_FOLDER, "Search", "Find in Folder\xE2\x80\xA6", "Ctrl+Shift+F", OS_KEY_F, OS_MOD_CTRL | OS_MOD_SHIFT, CMD_F_GLOBAL | CMD_F_PALETTE | CMD_F_HELP },
+    { CMD_FOLD_TOGGLE, "View", "Fold / Unfold Block", "Ctrl+Shift+[", OS_KEY_LBRACKET, OS_MOD_CTRL | OS_MOD_SHIFT, CMD_F_GLOBAL | CMD_F_EDITOR_ONLY | CMD_F_PALETTE | CMD_F_HELP | CMD_F_NEEDS_TAB },
+    { CMD_FOLD_ALL, "View", "Fold All", "", OS_KEY_NONE, 0, CMD_F_PALETTE | CMD_F_NEEDS_TAB },
+    { CMD_UNFOLD_ALL, "View", "Unfold All", "Ctrl+Shift+]", OS_KEY_RBRACKET, OS_MOD_CTRL | OS_MOD_SHIFT, CMD_F_GLOBAL | CMD_F_EDITOR_ONLY | CMD_F_PALETTE | CMD_F_HELP | CMD_F_NEEDS_TAB },
+    { CMD_TOGGLE_SPELL_CHECK, "View", "Spell Check", "", OS_KEY_NONE, 0, CMD_F_PALETTE },
 };
 
 const NoteCmdDef *note_commands_table(isize *out_count) {
@@ -503,6 +513,7 @@ void note_app_toggle_md_wysiwyg(NoteApp *app) {
 
 static void note_cmd_mark_tab_edited(NoteApp *app, NoteTab *tab, f64 now_sec) {
     if (!app || !tab) return;
+    note_mc_clear(tab);
     if (tab->is_scratch && tab->scratch_dirty_since <= 0.0) {
         tab->scratch_dirty_since = now_sec;
     }
@@ -566,10 +577,12 @@ static b32 note_cmd_exec_edit(NoteApp *app, NoteTab *tab, NoteCmdId id, f64 now_
         return 0;
     }
     if (id == CMD_SELECT_ALL) {
+        note_mc_clear(tab);
         doc_select_all(&tab->doc);
         return 1;
     }
     if (id == CMD_SELECT_LINE) {
+        note_mc_clear(tab);
         doc_select_line(&tab->doc);
         return 1;
     }

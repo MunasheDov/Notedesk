@@ -22,6 +22,7 @@
 #include <stdlib.h>
 #include <sys/stat.h>
 #include <sys/wait.h>
+#include <time.h>
 #include <unistd.h>
 
 enum {
@@ -38,6 +39,8 @@ enum {
     BG_FIVE_MB_TARGET = 5 * 1024 * 1024 + 65536,
     BG_LIVE_RUNS      = 3,
     BG_LIVE_MAX_MS    = 250,
+    BG_ASYNC_WAIT_MS  = 500,
+    BG_WAIT_STEP_NS   = 1000000,
 };
 
 /* ---- Headless Framebuffer & Instrumented Present State ---- */
@@ -682,6 +685,15 @@ static void bg_run_layer_b(Str c_10k, Str md_doc, const char *path_5mb,
             now += 0.016;
             if (app->find_match_count > 0) found_any = 1;
             if (i >= BG_WARM_RUNS) samples[i - BG_WARM_RUNS] = (f64)(t1 - t0) * 1e-6;
+        }
+        struct timespec ts = {0, BG_WAIT_STEP_NS};
+        for (i32 w = 0; !found_any && w < BG_ASYNC_WAIT_MS; ++w) {
+            (void)note_async_find_poll(app);
+            if (app->find_match_count > 0) {
+                found_any = 1;
+                break;
+            }
+            nanosleep(&ts, 0);
         }
         bg_record(&results[bi++], "cmd_find_5mb", samples, t_sol, 120.0, 100.0, found_any);
         bg_free_app(app);

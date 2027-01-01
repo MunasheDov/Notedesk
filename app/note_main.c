@@ -13,6 +13,7 @@
 #include "app/note_instances.h"
 #include "app/note_guest_embed.h"
 #include "app/note_ui.h"
+#include "app/note_v3_ext.h"
 #include "app/note_a11y.h"
 #include "app/note_agent.h"
 #ifndef _WIN32
@@ -101,6 +102,9 @@ typedef struct {
 } NoteCliOpts;
 
 static const f64 NOTE_INDEX_POLL_SEC       = 0.008;
+static const f64 NOTE_ASYNC_POLL_SEC       = 0.016;
+static const f64 NOTE_RECOVERY_POLL_SEC    = 3.0;
+static const f64 NOTE_EXT_POLL_SEC         = 2.0;
 static const f64 NOTE_AGENT_IPC_POLL_SEC   = 0.05;
 static const f64 NOTE_UNDO_RETRY_SEC       = 0.10;
 static const f64 NOTE_UNDO_PRUNE_DELAY_SEC = 2.0;
@@ -140,9 +144,15 @@ static f64 note_recent_hover_due_sec(const NoteApp *app) {
     return (app->last_render_sec < due) ? due : 0.0;
 }
 
+void note_app_poll_external_changes(NoteApp *app, f64 now_sec);
+b32  note_proj_search_is_busy(const NoteApp *app);
+
 static f64 note_next_timer_deadline(const NoteApp *app, b32 focused, f64 now) {
     f64 next_t = 0.0;
     if (app->config_save_state == CFG_SAVE_IMMEDIATE) return now;
+    if (note_async_find_is_busy(app) || note_proj_search_is_busy(app)) {
+        note_min_deadline(&next_t, now + NOTE_ASYNC_POLL_SEC);
+    }
     if (app->config_save_state == CFG_SAVE_DEBOUNCED && app->config_save_at > 0.0) note_min_deadline(&next_t, app->config_save_at);
     if (app->next_config_poll_t > 0.0) note_min_deadline(&next_t, app->next_config_poll_t);
     if (!app->undo_pruned && app->undo_prune_at_sec > 0.0) note_min_deadline(&next_t, app->undo_prune_at_sec);
@@ -168,8 +178,21 @@ static f64 note_next_timer_deadline(const NoteApp *app, b32 focused, f64 now) {
         f64 el = (now >= app->caret_blink_epoch) ? (now - app->caret_blink_epoch) : 0.0;
         note_min_deadline(&next_t, app->caret_blink_epoch + (f64)((i64)(el / p) + 1) * p);
     }
+    b32 has_real_tab = 0;
     for (i32 i = 0; i < app->tab_count; ++i) {
         const NoteTab *t = &app->tabs[i];
+        if (!t->is_scratch && !t->is_diff && !t->is_virtual_doc && t->path[0]) {
+            has_real_tab = 1;
+            if (t->doc.dirty) {
+                const NoteTabV3Ext *ext = note_tab_v3_get(t);
+                if (!ext || t->doc.edit_gen != ext->last_rec_gen || !ext->recovery_path[0]) {
+                    f64 rec_due = (ext && ext->last_rec_write_sec > 0.0)
+                                      ? (ext->last_rec_write_sec + NOTE_RECOVERY_POLL_SEC)
+                                      : (now + NOTE_RECOVERY_POLL_SEC);
+                    note_min_deadline(&next_t, rec_due);
+                }
+            }
+        }
         if (!t->doc.fully_indexed) note_min_deadline(&next_t, now + NOTE_INDEX_POLL_SEC);
         if (t->is_scratch && t->doc.dirty && (t->doc.total_bytes > 0 || t->scratch_has_file)) note_min_deadline(&next_t, (t->scratch_dirty_since > 0.0 ? t->scratch_dirty_since : now) + app->tw.scratch_save_sec);
         if (t->doc.undo_dirty) {
@@ -177,6 +200,11 @@ static f64 note_next_timer_deadline(const NoteApp *app, b32 focused, f64 now) {
             if (due <= now && note_jobs_undo_save_busy()) due = now + NOTE_UNDO_RETRY_SEC;
             note_min_deadline(&next_t, due);
         }
+    }
+    if (focused && has_real_tab) {
+        const NoteAppV3State *v3 = note_app_v3_get(app);
+        f64 ext_due = (v3 && v3->next_ext_check_sec > 0.0) ? v3->next_ext_check_sec : (now + NOTE_EXT_POLL_SEC);
+        note_min_deadline(&next_t, ext_due);
     }
     return next_t;
 }
@@ -281,13 +309,21 @@ static void note_tick_flush_periodic(NoteApp *app, f64 now) {
     note_app_flush_scratches_and_undo(app, now, 0);
 }
 
-static void note_tick_background(NoteApp *app, f64 now, b32 *out_dirty) {
+static void note_tick_background(NoteApp *app, b32 focused, f64 now, b32 *out_dirty) {
     PROF_BEGIN("note_bg_tick");
     app->last_time_sec = now;
     note_poll_agent_ipc(app, now, out_dirty);
     note_md_img_poll_async(app);
     if (app->immediate_redraw) *out_dirty = 1;
     if (note_updater_poll(&app->updater)) *out_dirty = 1;
+    if (note_async_find_poll(app) || note_proj_search_poll(app)) *out_dirty = 1;
+    note_recovery_poll(app, now);
+    if (focused) {
+        b32 prev_fp = app->fast_paint.valid;
+        f64 prev_st = app->status_until_sec;
+        note_app_poll_external_changes(app, now);
+        if ((prev_fp && !app->fast_paint.valid) || app->status_until_sec != prev_st) *out_dirty = 1;
+    }
     note_upd_maybe_auto_check(app, now);
 
     b32 is_save = 0;
@@ -754,7 +790,7 @@ static i32 note_run_app(const NoteCliOpts *opts) {
             b32 bg_ran = 0;
             if (!need_render || woke) {
                 b32 bg_dirty = woke ? 1 : 0;
-                note_tick_background(app, now, &bg_dirty);
+                note_tick_background(app, inp.focused, now, &bg_dirty);
                 bg_ran = 1;
                 if (os_window_should_close()) break;
                 need_render = need_render || bg_dirty;
@@ -781,7 +817,7 @@ static i32 note_run_app(const NoteCliOpts *opts) {
                     PROF_END();
                     if (!bg_ran) {
                         b32 post_dirty = 0;
-                        note_tick_background(app, now, &post_dirty);
+                        note_tick_background(app, inp.focused, now, &post_dirty);
                         if (post_dirty) loop.dirty = 1;
                     }
                     if (app->config_save_state == CFG_SAVE_IMMEDIATE) {
@@ -792,7 +828,7 @@ static i32 note_run_app(const NoteCliOpts *opts) {
                 }
             }
         } else if (act == OS_STEP_TIMER_ONLY) {
-            note_tick_background(app, now, &loop.dirty);
+            note_tick_background(app, inp.focused, now, &loop.dirty);
         }
     }
 

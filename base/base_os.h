@@ -293,6 +293,7 @@ typedef struct {
     i64  size;
     i64  mtime_sec;
     b32  is_dir;
+    b32  is_symlink;
 } OS_DirEntry;
 
 /* ---- Threading Primitives (opaque handles) ---- */

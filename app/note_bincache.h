@@ -234,17 +234,20 @@ b32 note_bincache_save_session(const NoteApp *app) {
     return ok;
 }
 
-static i32 ndbc_open_restored_tab(NoteApp *app, const NdbcTabRec *rec) {
-    if (!app || !app->tabs || !rec || !rec->path[0] || app->tab_count >= NOTE_MAX_TABS) return IDX_NONE;
+i32 note_bincache_open_restored_tab(NoteApp *app, const char *path, b32 is_scratch,
+                                    b32 md_wysiwyg, b32 word_mode, b32 hex_mode,
+                                    b32 lang_manual, b32 restore_modes, u32 view_id,
+                                    u32 lang, i64 cursor, i64 top_line) {
+    if (!app || !app->tabs || !path || !path[0] || app->tab_count >= NOTE_MAX_TABS) return IDX_NONE;
     ArenaTemp scratch = scratch_begin(0, 0);
     NoteTab *tmp = arena_new(scratch.arena, NoteTab);
     char *err = arena_push(scratch.arena, char, ERR_CAP);
     doc_init(&tmp->doc);
-    cstr_copy_cstr(tmp->path, (isize)sizeof(tmp->path), rec->path);
-    b32 is_scratch = ((rec->flags & (u32)NDBC_F_SCRATCH) != 0u) ? 1 : 0;
-    tmp->is_scratch = is_scratch;
+    cstr_copy_cstr(tmp->path, (isize)sizeof(tmp->path), path);
+    b32 scr = is_scratch ? 1 : 0;
+    tmp->is_scratch = scr;
     i32 prev_ovl = app->overlay_count;
-    if (!note_codec_open_into_tab(app, tmp, rec->path, err, ERR_CAP)) {
+    if (!note_codec_open_into_tab(app, tmp, path, err, ERR_CAP)) {
         note_asset_store_free(&tmp->assets);
         note_sheet_book_free(&tmp->sheets);
         doc_free(&tmp->doc);
@@ -259,13 +262,13 @@ static i32 ndbc_open_restored_tab(NoteApp *app, const NdbcTabRec *rec) {
     NoteTab *t = &app->tabs[idx];
     *t = *tmp;
     t->tab_uid = ++app->next_tab_uid;
-    cstr_copy_cstr(t->path, (isize)sizeof(t->path), rec->path);
-    t->is_scratch = is_scratch;
-    t->scratch_has_file = is_scratch;
-    t->disk_mtime_sec = is_scratch ? 0 : os_fs_mtime_sec(rec->path);
+    cstr_copy_cstr(t->path, (isize)sizeof(t->path), path);
+    t->is_scratch = scr;
+    t->scratch_has_file = scr;
+    t->disk_mtime_sec = scr ? 0 : os_fs_mtime_sec(path);
     t->preferred_x_px = IDX_NONE;
 
-    note_undo_make_cache_path(app->cache_dir, rec->path, 0,
+    note_undo_make_cache_path(app->cache_dir, path, 0,
                               t->undo_cache_path, (isize)sizeof(t->undo_cache_path));
     (void)note_undo_load_disk(&t->doc, t->undo_cache_path);
     note_undo_mark_saved(t->doc.undo);
@@ -275,32 +278,43 @@ static i32 ndbc_open_restored_tab(NoteApp *app, const NdbcTabRec *rec) {
     note_app_refresh_tab_meta(app, t);
     note_tab_detect_indent(app, t);
 
-    if ((rec->flags & (u32)NDBC_F_LANG_MANUAL) != 0u && rec->lang < (u32)SYN_LANG_COUNT) {
-        t->lang = (SynLang)rec->lang;
+    if (lang_manual && lang < (u32)SYN_LANG_COUNT) {
+        t->lang = (SynLang)lang;
         t->lang_manual = 1;
     }
-    i64 cur_pos = i64_clamp(0, rec->cursor, t->doc.total_bytes);
+    i64 cur_pos = i64_clamp(0, cursor, t->doc.total_bytes);
     t->doc.cursor = cur_pos;
     t->doc.sel_anchor = cur_pos;
     t->doc.has_sel = 0;
 
     i64 max_line = doc_total_lines(&t->doc) - 1;
     if (max_line < 0) max_line = 0;
-    t->top_line = i64_clamp(0, rec->top_line, max_line);
+    t->top_line = i64_clamp(0, top_line, max_line);
 
     if (!foreign) {
-        b32 want_wy = ((rec->flags & (u32)NDBC_F_MD_WYSIWYG) != 0u) ? 1 : 0;
-        t->md_wysiwyg = (syn_lang_has_wysiwyg(t->lang) && want_wy) ? 1 : 0;
-        t->word_mode = (!t->doc.is_binary && (rec->flags & (u32)NDBC_F_WORD_MODE) != 0u) ? 1 : 0;
+        t->md_wysiwyg = (syn_lang_has_wysiwyg(t->lang) && md_wysiwyg) ? 1 : 0;
+        if (restore_modes) t->word_mode = (!t->doc.is_binary && word_mode) ? 1 : 0;
         note_app_apply_file_prefs(app, t);
     }
-    t->hex_mode = ((rec->flags & (u32)NDBC_F_HEX_MODE) != 0u) ? 1 : 0;
+    if (restore_modes) t->hex_mode = hex_mode ? 1 : 0;
     note_tab_sync_view_id(t);
-    if (rec->view_id == (u32)VIEW_JSON_TREE && !t->doc.is_binary && t->lang == SYN_LANG_JSON) {
+    if (restore_modes && view_id == (u32)VIEW_JSON_TREE && !t->doc.is_binary && t->lang == SYN_LANG_JSON) {
         t->view_id = VIEW_JSON_TREE;
     }
     scratch_end(scratch);
     return idx;
+}
+
+static i32 ndbc_open_restored_tab(NoteApp *app, const NdbcTabRec *rec) {
+    if (!rec) return IDX_NONE;
+    return note_bincache_open_restored_tab(
+        app, rec->path,
+        (rec->flags & (u32)NDBC_F_SCRATCH) != 0u,
+        (rec->flags & (u32)NDBC_F_MD_WYSIWYG) != 0u,
+        (rec->flags & (u32)NDBC_F_WORD_MODE) != 0u,
+        (rec->flags & (u32)NDBC_F_HEX_MODE) != 0u,
+        (rec->flags & (u32)NDBC_F_LANG_MANUAL) != 0u,
+        1, rec->view_id, rec->lang, rec->cursor, rec->top_line);
 }
 
 b32 note_bincache_load_session(NoteApp *app) {

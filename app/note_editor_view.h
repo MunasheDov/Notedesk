@@ -99,7 +99,7 @@ static i32 editor_gutter_width(const NoteApp *app, const NoteTab *tab) {
     if (digits < NE_GUTTER_MIN_DIGS) digits = NE_GUTTER_MIN_DIGS;
     i32 dw = os_text_width(OS_FONT_MONO, fpx, STR("0"));
     if (dw < NE_MIN_DIGIT_W) dw = NE_MIN_DIGIT_W;
-    return digits * dw + editor_gutter_pad_x(app) * 2;
+    return digits * dw + editor_gutter_pad_x(app) * 2 + note_v3_fold_gutter_extra(app, tab);
 }
 
 static f32 editor_physical_ppi(const NoteApp *app) {
@@ -340,6 +340,13 @@ static i32 editor_collect_vis_rows(NoteApp *app, const NoteTab *tab, const Edito
 
     PROF_BEGIN("note_editor_read_wrap");
     while (li < vc->total_lines && cur_y < vc->text_r.y + vc->text_r.h && row_count < NE_MAX_VIS_ROWS) {
+        if (note_fold_line_is_hidden(tab, li)) {
+            i64 next_li = note_fold_next_visible_line(tab, li, 1);
+            if (next_li <= li) break;
+            li = next_li;
+            skip_sub = 0;
+            continue;
+        }
         i64 lstart = 0;
         i64 lread = doc_read_line(&tab->doc, li, vc->tmp_lbuf, NOTE_LINE_READ_CAP, &lstart, 0);
         u8 *lcopy = 0;
@@ -471,6 +478,7 @@ static void draw_editor_viewport(NoteUi *ui, NoteTab *tab, Rect er) {
 
     i32 eff_tab_w = note_tab_effective_tab_width(app, tab);
     i64 total_lines = doc_total_lines(&tab->doc);
+    note_fold_sync(tab);
     i32 orig_er_h = er.h;
 
     i32 gutter_w = editor_gutter_width(app, tab);
@@ -504,6 +512,7 @@ static void draw_editor_viewport(NoteUi *ui, NoteTab *tab, Rect er) {
     editor_clamp_scroll_pos(tab, max_top_line, max_top_sub);
 
     /* Update scrollbar drag state before rendering lines; draw thumbs after physics for 0-lag sync */
+    i64 pre_scroll_top = tab->top_line;
     EditorVbarCtx vb_ctx = {
         vbar_r, total_lines, max_top_line, cur_line,
         max_top_sub, vis_rows, lh, fpx, est_wrap_w, eff_tab_w, show_hbar ? sb_w : 0,
@@ -594,6 +603,12 @@ static void draw_editor_viewport(NoteUi *ui, NoteTab *tab, Rect er) {
         }
     }
 
+    if (note_fold_line_is_hidden(tab, tab->top_line)) {
+        tab->top_line = note_fold_next_visible_line(tab, tab->top_line,
+                                                    tab->top_line >= pre_scroll_top ? 1 : -1);
+        tab->top_subrow = 0;
+    }
+
     i32 base_x = text_r.x + text_pad_x - (app->word_wrap ? 0 : tab->scroll_x);
 
     /* Collect visible lines into frame arena for single-pass syntax tokenization + rendering */
@@ -662,6 +677,12 @@ static void draw_editor_viewport(NoteUi *ui, NoteTab *tab, Rect er) {
                                                         &hit_ctx, hot, md_wy,
                                                         &link_hl, &link_hl_line);
     }
+    b32 fold_toggled = 0;
+    if (hot && !md_consumed && !in_right_m && row_count > 0) {
+        fold_toggled = note_v3_fold_interact(ui, tab, rows, row_lines, row_count, gutter_r,
+                                             text_r, base_x, lh, fpx, dpi, eff_tab_w);
+        if (fold_toggled) md_consumed = 1;
+    }
     if (hot && !md_consumed && !in_right_m && link_hl_line == IDX_NONE) {
         editor_drag_text_hover_cursor(ui, tab, rows, row_lines, row_count, has_sel, sel_lo, sel_hi, &hit_ctx);
     }
@@ -683,12 +704,17 @@ static void draw_editor_viewport(NoteUi *ui, NoteTab *tab, Rect er) {
                                        text_pad_x, fpx, dpi, inp->mouse_x, inp->mouse_y)) {
             rctx = CTX_IMAGE;
         }
-        if (rctx == CTX_EDITOR && !in_right_m && !tab->doc.has_sel && row_count > 0) {
+        if (rctx == CTX_EDITOR && !in_right_m && row_count > 0) {
             i64 r_off = editor_hit_doc_offset(rows, row_lines, row_count, inp->mouse_x,
                                               inp->mouse_y, &hit_ctx, 0);
-            doc_move_cursor(&tab->doc, r_off, 0);
-            note_undo_break_coalesce(&tab->doc);
-            tab->preferred_x_px = IDX_NONE;
+            if (!tab->doc.has_sel) {
+                doc_move_cursor(&tab->doc, r_off, 0);
+                note_undo_break_coalesce(&tab->doc);
+                tab->preferred_x_px = IDX_NONE;
+            }
+            (void)note_spell_prepare_ctx(app, tab, r_off);
+        } else {
+            (void)note_spell_prepare_ctx(app, 0, 0);
         }
         note_app_open_context_menu(app, rctx, inp->mouse_x, inp->mouse_y, app->active_tab);
         *ui->f.needs_redraw = 1;
@@ -708,68 +734,24 @@ static void draw_editor_viewport(NoteUi *ui, NoteTab *tab, Rect er) {
         i32 hit_r = 0;
         i64 hit_off = editor_hit_doc_offset(rows, row_lines, row_count, inp->mouse_x,
                                             inp->mouse_y, &hit_ctx, &hit_r);
-        const VisRowInfo *vr = &rows[hit_r];
-
-        f64 now_t = ui->now_sec;
-        i32 dbl_dist = ui_sc(dpi, (f32)NE_DBLCLK_DIST, NE_DBLCLK_DIST);
-        b32 same_spot = (i32_abs(inp->mouse_x - tab->last_click_x) <= dbl_dist &&
-                         i32_abs(inp->mouse_y - tab->last_click_y) <= dbl_dist);
-        b32 rapid_multi = (tab->click_count > 0 && same_spot &&
-                           (now_t - tab->last_click_t) >= 0.0 &&
-                           (now_t - tab->last_click_t) <= NE_DBLCLK_SEC);
-        if (rapid_multi) {
-            tab->click_count = (tab->click_count >= NE_CLICK_LINE) ? 1 : (tab->click_count + 1);
-        } else {
-            tab->click_count = 1;
-        }
-        tab->last_click_t = now_t;
-        tab->last_click_x = inp->mouse_x;
-        tab->last_click_y = inp->mouse_y;
-
-        b32 shift = (inp->mods & OS_MOD_SHIFT) != 0;
-        if (!editor_drag_text_try_begin(tab, inp, has_sel, shift, rapid_multi, sel_lo, sel_hi, hit_off)) {
-            if (tab->click_count == NE_CLICK_WORD) {
-                i64 w0 = 0;
-                i64 w1 = 0;
-                doc_expand_word_at(&tab->doc, hit_off, &w0, &w1);
-                tab->click_anchor_lo = w0;
-                tab->click_anchor_hi = w1;
-                tab->doc.sel_anchor = w0;
-                tab->doc.cursor = w1;
-                tab->doc.has_sel = (w1 > w0);
-            } else if (tab->click_count >= NE_CLICK_LINE) {
-                i64 ls = 0;
-                i64 le = 0;
-                i64 lnext = 0;
-                doc_line_bounds(&tab->doc, vr->line_idx, &ls, &le, &lnext);
-                tab->click_anchor_lo = ls;
-                tab->click_anchor_hi = lnext;
-                tab->doc.sel_anchor = ls;
-                tab->doc.cursor = lnext;
-                tab->doc.has_sel = (lnext > ls);
-            } else {
-                doc_move_cursor(&tab->doc, hit_off, shift);
-                tab->click_anchor_lo = hit_off;
-                tab->click_anchor_hi = hit_off;
-            }
-            tab->selecting_text = 1;
-            tab->selecting_dragged = 0;
-            tab->sel_press_x = inp->mouse_x;
-            tab->sel_press_y = inp->mouse_y;
-        }
+        note_v3_editor_lclick(ui, tab, dpi, has_sel, sel_lo, sel_hi, hit_off, rows[hit_r].line_idx);
     }
 
     editor_drag_text_update(ui, tab, rows, row_lines, row_count, &hit_ctx);
     editor_drag_img_update(ui, tab, rows, row_count, dpi);
     editor_sel_drag_update(ui, tab, rows, row_lines, row_count, &hit_ctx);
+    if (tab->v3_ext && ((const NoteTabV3Ext *)tab->v3_ext)->mc.box_dragging) {
+        i64 boff = (row_count > 0) ? editor_hit_doc_offset(rows, row_lines, row_count, inp->mouse_x, inp->mouse_y, &hit_ctx, 0) : 0;
+        note_v3_box_sel_drag(app, tab, inp, boff, row_count > 0);
+    }
 
     i64 new_cur_line = doc_line_from_offset(&tab->doc, tab->doc.cursor);
     i64 new_sel_lo = 0;
     i64 new_sel_hi = 0;
     b32 new_has_sel = doc_sel_range(&tab->doc, &new_sel_lo, &new_sel_hi);
-    if (md_wy && (new_cur_line != cur_line || new_has_sel != has_sel ||
-                  new_sel_lo != sel_lo || new_sel_hi != sel_hi ||
-                  tab->doc.edit_gen != pre_click_gen)) {
+    if (fold_toggled || (md_wy && (new_cur_line != cur_line || new_has_sel != has_sel ||
+                                   new_sel_lo != sel_lo || new_sel_hi != sel_hi ||
+                                   tab->doc.edit_gen != pre_click_gen))) {
         vis_ctx.total_lines = doc_total_lines(&tab->doc);
         if (tab->doc.edit_gen != pre_click_gen) {
             md_scan_fence_state_before(&tab->doc, tab->top_line, &md_fs);
@@ -854,13 +836,14 @@ static void draw_editor_viewport(NoteUi *ui, NoteTab *tab, Rect er) {
             vr->md_kind != MD_ROW_TABLE_SEP && vr->md_kind != MD_ROW_DIRECTIVE) {
             Str num_s = str_fmt(&app->frame, "%lld", vr->line_idx + 1);
             i32 nw = os_text_width(OS_FONT_MONO, fpx, num_s);
-            i32 nx = gutter_r.x + gutter_r.w - gutter_pad_x - nw;
+            i32 nx = gutter_r.x + gutter_r.w - gutter_pad_x - note_v3_fold_gutter_extra(app, tab) - nw;
             i32 ch = i32_max(1, vr->row_h - vr->md_pad_top - vr->md_pad_bot);
             i32 gut_y = vr->y + vr->md_pad_top + (ch - fm.line_height) / 2;
             canvas_push_clip(c, gutter_r);
             if (note_bookmarks_has(tab, vr->line_idx)) {
                 note_gutter_draw_bookmark(c, th, gutter_r, vr->y + vr->md_pad_top, ch, dpi);
             }
+            note_v3_draw_fold_gutter(c, th, inp, hot, tab, vr->line_idx, gutter_r, vr->y + vr->md_pad_top, ch, dpi);
             i32 pen_g = nx * (1 << OS_FONT_ADV_SHIFT);
             u32 prev_g = 0u;
             (void)draw_text_pen_26_6(c, OS_FONT_MONO, fpx, &pen_g, &prev_g, gut_y,
@@ -876,6 +859,9 @@ static void draw_editor_viewport(NoteUi *ui, NoteTab *tab, Rect er) {
             i32 md_end_x = md_draw_row(ui, tab, vr, lstr, text_r, base_x, text_pad_x, lh, fpx,
                                        dpi, eff_tab_w, hot, spans, span_count, find_q,
                                        sel_lo, sel_hi, has_sel, bg_norm_px);
+            if (vr->is_last_subrow) {
+                note_v3_draw_fold_pill_at(c, th, inp, hot, tab, vr->line_idx, md_end_x, content_y, content_h, fpx, dpi);
+            }
             if (tufte_mode) {
                 ovl_collect_margin_items(app, vr->line_idx, content_y, content_h,
                                          m_items, &m_count, app->overlay_count);
@@ -902,27 +888,10 @@ static void draw_editor_viewport(NoteUi *ui, NoteTab *tab, Rect er) {
                 }
             }
 
-            /* Selection highlight */
-            if (has_sel) {
-                i64 row_doc_lo = vr->line_doc_start + vr->seg_start;
-                i64 row_doc_hi = vr->line_doc_start + vr->seg_end;
-                i64 ov_lo = i64_max(sel_lo, row_doc_lo);
-                i64 ov_hi = i64_min(sel_hi, row_doc_hi);
-                b32 sel_past_eol = vr->is_last_subrow && sel_lo <= row_doc_hi && sel_hi > row_doc_hi;
-                if (ov_hi > ov_lo || sel_past_eol) {
-                    i32 bx0 = (i32)(ov_lo - vr->line_doc_start);
-                    i32 bx1 = (i32)(ov_hi - vr->line_doc_start);
-                    if (ov_hi <= ov_lo) {
-                        bx0 = vr->seg_end;
-                        bx1 = vr->seg_end;
-                    }
-                    i32 sx0 = base_x + note_measure_span_px(lstr, vr->seg_start, bx0, 0, OS_FONT_MONO, fpx, eff_tab_w);
-                    i32 sx1 = base_x + note_measure_span_px(lstr, vr->seg_start, bx1, 0, OS_FONT_MONO, fpx, eff_tab_w);
-                    if (sel_past_eol) sx1 += i32_max(NE_SEL_EOL_MIN_W, fpx / 2);
-                    draw_rect_fill(c, rect_make(sx0, vr->y, i32_max(2, sx1 - sx0), lh), th->sel_bg);
-                    row_hl = 1;
-                }
-            }
+            /* Primary & multi-cursor selection highlights */
+            if (note_v3_draw_sel_row(c, th, tab, lstr, vr->line_doc_start, vr->seg_start, vr->seg_end,
+                                     vr->is_last_subrow, has_sel, sel_lo, sel_hi,
+                                     base_x, vr->y, lh, fpx, eff_tab_w)) row_hl = 1;
 
             /* Bracket match highlight */
             if (note_draw_bracket_match_row(app, c, th, lstr, vr->line_doc_start, vr->seg_start, vr->seg_end, base_x, vr->y, lh, fpx, eff_tab_w)) row_hl = 1;
@@ -952,12 +921,15 @@ static void draw_editor_viewport(NoteUi *ui, NoteTab *tab, Rect er) {
                                          vr->is_last_subrow, text_r, raw_end_x, fpx, dpi, hot, &ovl_tip);
             }
 
-            /* Caret & inline IME preedit */
+            /* Caret, inline IME preedit, spell waves, fold pill & secondary carets */
             if (is_cur_ln) {
                 note_ime_draw_editor_caret(app, tab, c, th, inp, lstr, vr->line_doc_start,
                                            vr->seg_start, vr->seg_end, vr->is_last_subrow,
                                            base_x, vr->y, lh, fpx, eff_tab_w, text_r, caret_w);
             }
+            note_v3_draw_row_decor(app, tab, c, th, inp, hot, vr->line_idx, lstr, vr->line_doc_start,
+                                   vr->seg_start, vr->seg_end, vr->is_last_subrow, base_x, vr->y,
+                                   text_dy, fm.ascent, lh, fpx, dpi, eff_tab_w, caret_w);
         }
         editor_draw_drop_caret(c, th, tab, vr, lstr, base_x, fpx, eff_tab_w, caret_w);
         canvas_pop_clip(c);
@@ -974,10 +946,12 @@ static void draw_editor_viewport(NoteUi *ui, NoteTab *tab, Rect er) {
                             eff_tab_w, cur_line, has_sel, fp_cur_y, fp_cur_nseg,
                             fp_cur_syn_off, fp_cur_str, spans, span_count);
     if (app->fast_paint.valid) {
+        const NoteTabV3Ext *v3e = note_tab_v3_get(tab);
         app->fast_paint.code_line_numbers = note_tab_wants_line_numbers(app, tab);
         app->fast_paint.show_minimap = app->show_minimap;
         app->fast_paint.show_dir_browser = app->show_dir_browser;
-        if (app->show_minimap || tab->view_id != VIEW_RAW) app->fast_paint.valid = 0;
+        if (app->show_minimap || tab->view_id != VIEW_RAW ||
+            (v3e && (v3e->mc.count > 0 || v3e->fold.any_collapsed))) app->fast_paint.valid = 0;
     }
     note_draw_autoscroll_anchor(ui, er);
     note_editor_canvas_end(c);

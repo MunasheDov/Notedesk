@@ -9,6 +9,7 @@
 
 #include "base/base_xml.h"
 #include "app/note_ui.h"
+#include "app/note_plan9.h"
 
 enum {
     NTASK_MAX_RULES = 48,     NTASK_EXT_CAP = 32,          NTASK_CMD_CAP = 512,        NTASK_FMT_CAP = 256,
@@ -26,10 +27,8 @@ typedef struct { char ext[NTASK_EXT_CAP], cmd[NTASK_CMD_CAP], error_format[NTASK
 typedef struct {
     NoteTaskRule rules[NTASK_MAX_RULES];
     i32          rule_count, last_exit_code, last_elapsed_ms;
-    i64          mtime_sec, size;
-    u64          content_hash;
-    b32          loaded, checked_once, has_output;
-    f64          last_poll_sec;
+    NoteIniWatch watch;
+    b32          has_output;
     u8          *last_output;
     isize        last_output_len;
 } NoteTaskMgr;
@@ -84,40 +83,12 @@ static void note_tasks_parse_ini(NoteTaskMgr *mgr, Str ini) {
     if (in_sec && mgr->rule_count < NTASK_MAX_RULES && cur->ext[0] && cur->cmd[0]) mgr->rules[mgr->rule_count++] = *cur;
     scratch_end(sc);
 }
+static void ntask_clear_cb(void *ctx) { note_tasks_parse_ini((NoteTaskMgr *)ctx, STR_EMPTY); }
+static void ntask_parse_cb(void *ctx, Str data) { note_tasks_parse_ini((NoteTaskMgr *)ctx, data); }
 static void ntask_poll_reload(NoteApp *app, NoteTaskMgr *mgr) {
-    if (!app || !mgr || app->no_config || !app->config_dir[0]) return;
-    f64 now = app->last_time_sec;
-    if (mgr->checked_once && now > 0.0 && mgr->last_poll_sec > 0.0 && now >= mgr->last_poll_sec && now - mgr->last_poll_sec < NTASK_POLL_SEC) return;
-    mgr->checked_once = 1;
-    mgr->last_poll_sec = now;
-    ArenaTemp sc = scratch_begin(0, 0);
-    char *path = arena_push_raw(sc.arena, char, PATH_CAP);
-    isize plen = cstr_fmt(path, PATH_CAP, "%s%stasks.ini", app->config_dir, cstr_find_last_char(app->config_dir, '\\') ? "\\" : "/");
-    i64 fsz = 0, mt = 0;
-    b32 is_dir = 0;
-    if (plen <= 0 || plen >= PATH_CAP || !os_fs_stat(path, &fsz, &mt, &is_dir) || is_dir) {
-        if (mgr->loaded) {
-            note_tasks_parse_ini(mgr, STR_EMPTY);
-            mgr->loaded = 0;
-            mgr->mtime_sec = mgr->size = 0;
-            mgr->content_hash = 0;
-        }
-    } else if (!mgr->loaded || mt != mgr->mtime_sec || fsz != mgr->size || os_unix_time_sec() <= mt + NTASK_SAME_SEC_WIN) {
-        u8 *data = 0;
-        isize len = 0;
-        if (os_fs_read_file(path, NTASK_INI_MAX_B, &data, &len)) {
-            u64 h = (data && len > 0) ? hash64_bytes(data, len) : 0u;
-            mgr->mtime_sec = mt;
-            mgr->size = fsz;
-            if (!mgr->loaded || h != mgr->content_hash) {
-                mgr->content_hash = h;
-                mgr->loaded = 1;
-                note_tasks_parse_ini(mgr, str_make(data, len));
-            }
-        }
-        os_mem_free(data);
-    }
-    scratch_end(sc);
+    if (!mgr) return;
+    note_ini_watch_poll(app, &mgr->watch, "tasks.ini", NTASK_INI_MAX_B, NTASK_POLL_SEC,
+                        NTASK_SAME_SEC_WIN, mgr, ntask_parse_cb, ntask_clear_cb);
 }
 static b32 ntask_find_rule(const NoteTaskMgr *mgr, Str ext, NoteTaskRule *out) {
     static const struct { const char *ext, *cmd, *fmt; } kDef[] = {
@@ -337,8 +308,7 @@ static i32 ntask_match_tabs(const NoteApp *app, Str diag_file, Str base_dir, i32
     Str rel = diag_file, wb = STR_EMPTY;
     while (rel.len >= 2 && rel.data[0] == '.' && (rel.data[1] == '/' || rel.data[1] == '\\')) rel = str_slice(rel, 2, rel.len);
     ntask_split_path(rel, 0, &wb, 0, 0);
-    b32 is_abs = (rel.len > 0 && (rel.data[0] == '/' || rel.data[0] == '\\' ||
-                  (rel.len >= NTASK_DRIVE_MIN && ascii_is_alpha(rel.data[0]) && rel.data[1] == ':')));
+    b32 is_abs = note_path_is_abs(rel);
     Str full = rel;
     if (!is_abs && base_dir.len > 0) {
         char *buf = arena_push_raw(sc.arena, char, PATH_CAP);

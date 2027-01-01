@@ -251,42 +251,17 @@ static Str note_exp_compat_tooltip(const NoteApp *app, Arena *a, i32 opt, const 
 
 /* ---- Direct Export Helpers for CSV / TSV / Plain Text / XLSX / ODS ---- */
 
-static b32 note_exp_build_out_path(const NoteApp *app, const NoteTab *tab, const char *ext,
-                                   char *out_path, isize cap) {
-    if (!app || !tab || !ext || !out_path || cap <= 0) return 0;
-    out_path[0] = 0;
-#ifdef _WIN32
-    const char *sep = "\\";
-#else
-    const char *sep = "/";
-#endif
-    if (!tab->is_scratch && tab->path[0]) {
-        const char *p = tab->path;
-        const char *last_sep = 0;
-        const char *last_dot = 0;
-        for (const char *q = p; *q; ++q) {
-            if (*q == '/' || *q == '\\') {
-                last_sep = q;
-                last_dot = 0;
-            } else if (*q == '.') {
-                last_dot = q;
-            }
-        }
-        isize stem_len = (last_dot && (!last_sep || last_dot > last_sep + 1))
-                             ? (isize)(last_dot - p) : cstr_len(p);
-        StrBuf sb = sb_from_buf(out_path, cap);
-        sb_str(&sb, str_make(p, stem_len));
-        sb_cstr(&sb, ext);
-        return out_path[0] != 0;
-    }
-    const char *title = tab->display_title[0] ? tab->display_title : "untitled";
-    if (app->scratch_dir[0]) {
-        os_fs_mkdir_p(app->scratch_dir);
-        cstr_fmt(out_path, cap, "%s%s%s%s", app->scratch_dir, sep, title, ext);
-    } else {
-        cstr_fmt(out_path, cap, "%s%s", title, ext);
-    }
-    return out_path[0] != 0;
+extern b32 note_export_build_path(const NoteApp *app, const NoteTab *tab, const char *ext,
+                                  char *out_path, isize cap);
+
+static void note_exp_notify_exported(NoteApp *app, i32 tab_idx, const char *out_path, f64 now_sec) {
+    Str exp_msg = note_tr_fmt1(app, I18N_KEY_STATUS_EXPORTED, str_from_cstr(out_path));
+    note_app_set_status_fmt(app, "%.*s", (i32)exp_msg.len, exp_msg.cdata);
+    Str base = note_pop_path_basename(str_from_cstr(out_path));
+    Str toast_s = note_tr_fmt1(app, I18N_KEY_STATUS_EXPORTED, base);
+    char toast[NOTE_TITLE_CAP];
+    cstr_copy(toast, (isize)sizeof(toast), toast_s);
+    note_app_show_save_toast(app, tab_idx, toast, now_sec);
 }
 
 static void note_exp_strip_md_line(FmtBuf *out, Str line) {
@@ -342,7 +317,7 @@ static b32 note_exp_write_delim_or_txt(NoteApp *app, i32 tab_idx, i32 opt, f64 n
     const char *ext = (opt == EXP_OPT_CSV) ? ".csv" : ((opt == EXP_OPT_TSV) ? ".tsv" : ".txt");
     ArenaTemp sc = scratch_begin(0, 0);
     char *out_path = arena_push_raw(sc.arena, char, PATH_CAP);
-    if (!note_exp_build_out_path(app, tab, ext, out_path, PATH_CAP)) {
+    if (!note_export_build_path(app, tab, ext, out_path, PATH_CAP)) {
         note_app_set_status(app, "Export failed: invalid output path");
         scratch_end(sc);
         return 0;
@@ -403,13 +378,7 @@ static b32 note_exp_write_delim_or_txt(NoteApp *app, i32 tab_idx, i32 opt, f64 n
         return 0;
     }
 
-    Str exp_msg = note_tr_fmt1(app, I18N_KEY_STATUS_EXPORTED, str_from_cstr(out_path));
-    note_app_set_status_fmt(app, "%.*s", (i32)exp_msg.len, exp_msg.cdata);
-    Str base = note_pop_path_basename(str_from_cstr(out_path));
-    Str toast_s = note_tr_fmt1(app, I18N_KEY_STATUS_EXPORTED, base);
-    char toast[NOTE_TITLE_CAP];
-    cstr_copy(toast, (isize)sizeof(toast), toast_s);
-    note_app_show_save_toast(app, tab_idx, toast, now_sec);
+    note_exp_notify_exported(app, tab_idx, out_path, now_sec);
     scratch_end(sc);
     return 1;
 }
@@ -421,7 +390,7 @@ static b32 note_exp_write_sheet_codec(NoteApp *app, i32 tab_idx, const char *ext
     char *out_path = arena_push_raw(sc.arena, char, PATH_CAP);
     char *err = arena_push_raw(sc.arena, char, ERR_CAP);
     err[0] = 0;
-    if (!note_exp_build_out_path(app, tab, ext, out_path, PATH_CAP)) {
+    if (!note_export_build_path(app, tab, ext, out_path, PATH_CAP)) {
         note_app_set_status(app, "Export failed: invalid output path");
         scratch_end(sc);
         return 0;
@@ -442,13 +411,7 @@ static b32 note_exp_write_sheet_codec(NoteApp *app, i32 tab_idx, const char *ext
         scratch_end(sc);
         return 0;
     }
-    Str exp_msg = note_tr_fmt1(app, I18N_KEY_STATUS_EXPORTED, str_from_cstr(out_path));
-    note_app_set_status_fmt(app, "%.*s", (i32)exp_msg.len, exp_msg.cdata);
-    Str base = note_pop_path_basename(str_from_cstr(out_path));
-    Str toast_s = note_tr_fmt1(app, I18N_KEY_STATUS_EXPORTED, base);
-    char toast[NOTE_TITLE_CAP];
-    cstr_copy(toast, (isize)sizeof(toast), toast_s);
-    note_app_show_save_toast(app, tab_idx, toast, now_sec);
+    note_exp_notify_exported(app, tab_idx, out_path, now_sec);
     scratch_end(sc);
     return 1;
 }

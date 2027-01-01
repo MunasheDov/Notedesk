@@ -22,7 +22,55 @@ static const f64 PLUMB_POLL_SEC = 0.5;
 typedef u8 NotePlumbAct;
 enum { PLUMB_ACT_NONE = 0, PLUMB_ACT_OPEN_URL = 1, PLUMB_ACT_OPEN_FILE = 2, PLUMB_ACT_OPEN_HELP = 3, PLUMB_ACT_CMD = 4 };
 typedef struct { BaseRegex re; b32 has_re; NotePlumbAct action; char target[PLUMB_TARGET_CAP], label[PLUMB_LABEL_CAP]; } NotePlumbRule;
-typedef struct { NotePlumbRule rules[PLUMB_MAX_RULES]; i32 rule_count; i64 mtime_sec, size; u64 content_hash; b32 loaded, checked_once; f64 last_poll_sec; } NotePlumber;
+typedef void (*NoteIniParseFn)(void *ctx, Str data);
+typedef void (*NoteIniClearFn)(void *ctx);
+typedef struct { i64 mtime_sec, size; u64 content_hash; b32 loaded, checked_once; f64 last_poll_sec; } NoteIniWatch;
+
+static b32 note_path_is_abs(Str s) {
+    return (s.len > 0 && (s.data[0] == '/' || s.data[0] == '\\' ||
+            (s.len >= PLUMB_DRIVE_LEN && ascii_is_alpha(s.data[0]) && s.data[1] == ':'))) ? 1 : 0;
+}
+static void note_ini_watch_poll(NoteApp *app, NoteIniWatch *w, const char *filename,
+                                isize max_bytes, f64 poll_sec, i64 same_sec_win,
+                                void *ctx, NoteIniParseFn parse_fn, NoteIniClearFn clear_fn) {
+    if (!app || !w || !filename || app->no_config || !app->config_dir[0]) return;
+    f64 now = app->last_time_sec;
+    if (w->checked_once && now > 0.0 && w->last_poll_sec > 0.0 &&
+        now >= w->last_poll_sec && (now - w->last_poll_sec) < poll_sec) return;
+    w->checked_once = 1;
+    w->last_poll_sec = now;
+    ArenaTemp scr = scratch_begin(0, 0);
+    char *path = arena_push_raw(scr.arena, char, PATH_CAP);
+    isize plen = cstr_fmt(path, PATH_CAP, "%s%s%s", app->config_dir,
+                          cstr_find_last_char(app->config_dir, '\\') ? "\\" : "/", filename);
+    i64 fsz = 0, mt = 0;
+    b32 is_dir = 0;
+    if (plen <= 0 || plen >= PATH_CAP || !os_fs_stat(path, &fsz, &mt, &is_dir) || is_dir) {
+        if (w->loaded) {
+            if (clear_fn) clear_fn(ctx);
+            w->loaded = 0;
+            w->mtime_sec = w->size = 0;
+            w->content_hash = 0;
+        }
+    } else if (!w->loaded || mt != w->mtime_sec || fsz != w->size || os_unix_time_sec() <= mt + same_sec_win) {
+        u8 *data = 0;
+        isize len = 0;
+        if (os_fs_read_file(path, max_bytes, &data, &len)) {
+            u64 h = (data && len > 0) ? hash64_bytes(data, len) : 0u;
+            w->mtime_sec = mt;
+            w->size = fsz;
+            if (!w->loaded || h != w->content_hash) {
+                w->content_hash = h;
+                w->loaded = 1;
+                if (parse_fn) parse_fn(ctx, str_make(data, len));
+            }
+        }
+        os_mem_free(data);
+    }
+    scratch_end(scr);
+}
+
+typedef struct { NotePlumbRule rules[PLUMB_MAX_RULES]; i32 rule_count; NoteIniWatch watch; } NotePlumber;
 
 static void npl_clear_rules(NotePlumber *pl) {
     if (!pl) return;
@@ -83,41 +131,12 @@ static void note_plumber_parse_ini(NotePlumber *pl, Str ini) {
     }
     if (in_rule) npl_commit_rule(pl, pat, ci, act, tgt, lbl);
 }
+static void npl_clear_cb(void *ctx) { npl_clear_rules((NotePlumber *)ctx); }
+static void npl_parse_cb(void *ctx, Str data) { note_plumber_parse_ini((NotePlumber *)ctx, data); }
 static void npl_poll_reload(NoteApp *app, NotePlumber *pl) {
-    if (!app || !pl || app->no_config || !app->config_dir[0]) return;
-    f64 now = app->last_time_sec;
-    if (pl->checked_once && now > 0.0 && pl->last_poll_sec > 0.0 &&
-        now >= pl->last_poll_sec && (now - pl->last_poll_sec) < PLUMB_POLL_SEC) return;
-    pl->checked_once = 1;
-    pl->last_poll_sec = now;
-    ArenaTemp scr = scratch_begin(0, 0);
-    char *path = arena_push_raw(scr.arena, char, PATH_CAP);
-    isize plen = cstr_fmt(path, PATH_CAP, "%s%splumbing.ini", app->config_dir, cstr_find_last_char(app->config_dir, '\\') ? "\\" : "/");
-    i64 fsz = 0, mt = 0;
-    b32 is_dir = 0;
-    if (plen <= 0 || plen >= PATH_CAP || !os_fs_stat(path, &fsz, &mt, &is_dir) || is_dir) {
-        if (pl->loaded) {
-            npl_clear_rules(pl);
-            pl->loaded = 0;
-            pl->mtime_sec = pl->size = 0;
-            pl->content_hash = 0;
-        }
-    } else if (!pl->loaded || mt != pl->mtime_sec || fsz != pl->size || os_unix_time_sec() <= mt + PLUMB_SAME_SEC_WIN) {
-        u8 *data = 0;
-        isize len = 0;
-        if (os_fs_read_file(path, PLUMB_MAX_FILE_B, &data, &len)) {
-            u64 h = (data && len > 0) ? hash64_bytes(data, len) : 0u;
-            pl->mtime_sec = mt;
-            pl->size = fsz;
-            if (!pl->loaded || h != pl->content_hash) {
-                pl->content_hash = h;
-                pl->loaded = 1;
-                note_plumber_parse_ini(pl, str_make(data, len));
-            }
-        }
-        os_mem_free(data);
-    }
-    scratch_end(scr);
+    if (!pl) return;
+    note_ini_watch_poll(app, &pl->watch, "plumbing.ini", PLUMB_MAX_FILE_B, PLUMB_POLL_SEC,
+                        PLUMB_SAME_SEC_WIN, pl, npl_parse_cb, npl_clear_cb);
 }
 
 static b32 npl_is_safe_url(Str s) {
@@ -141,8 +160,7 @@ static b32 npl_exec_file(NoteApp *app, NoteTab *tab, Str expanded, Arena *scr) {
             break;
         }
     }
-    b32 is_abs = (base.len > 0 && (base.data[0] == '/' || base.data[0] == '\\' ||
-                  (base.len >= PLUMB_DRIVE_LEN && ascii_is_alpha(base.data[0]) && base.data[1] == ':')));
+    b32 is_abs = note_path_is_abs(base);
     char *res = arena_push_raw(scr, char, PATH_CAP);
     if (!is_abs && tab && !tab->is_scratch && tab->path[0]) {
         Str tp = str_from_cstr(tab->path);

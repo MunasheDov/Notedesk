@@ -8,8 +8,16 @@
 #include "app/note_commands.h"
 #include "app/note_menu.h"
 #include "app/note_jobs.h"
+#include "app/note_v3_ext.h"
+#include "app/note_recovery.h"
+#include "app/note_async_find.h"
+#include "app/note_multicursor.h"
+#include "app/note_fold.h"
+#include "app/note_spell.h"
+#include "app/note_proj_search.h"
 #define NOTE_VIEW_DRV_IMPL
 #include "app/note_polish.h"
+static void note_v3_draw_find_match_badge(NoteUi *ui, NoteTab *tab, Rect *io_r1, i32 f12, i32 lh12, i32 gap_m);
 #include "app/note_chrome.h"
 #include "app/note_fast_paint.h"
 #include "app/note_ime.h"
@@ -21,6 +29,14 @@ static void note_diff_draw_viewport(NoteUi *ui, Rect er);
 static i32  note_word_page_margin_px(const NoteApp *app, const NoteTab *tab, i32 avail_w, i32 gutter_w);
 static void note_word_draw_sheet_frame(SwCanvas *c, const ThemePalette *th, Rect er, Rect page_r, i32 margin_x);
 static void note_gutter_draw_bookmark(SwCanvas *c, const ThemePalette *th, Rect gutter_r, i32 row_y, i32 row_h, f32 dpi);
+static i32  note_v3_fold_gutter_extra(const NoteApp *app, const NoteTab *tab);
+static b32  note_v3_fold_interact(NoteUi *ui, NoteTab *tab, const void *rows_v, const Str *row_lines, i32 row_count, Rect gutter_r, Rect text_r, i32 base_x, i32 lh, i32 fpx, f32 dpi, i32 eff_tab_w);
+static void note_v3_draw_fold_gutter(SwCanvas *c, const ThemePalette *th, const OS_Input *inp, b32 hot, const NoteTab *tab, i64 line_idx, Rect gutter_r, i32 row_y, i32 row_h, f32 dpi);
+static void note_v3_draw_fold_pill_at(SwCanvas *c, const ThemePalette *th, const OS_Input *inp, b32 hot, const NoteTab *tab, i64 line_idx, i32 end_x, i32 row_y, i32 lh, i32 fpx, f32 dpi);
+static b32  note_v3_draw_sel_row(SwCanvas *c, const ThemePalette *th, const NoteTab *tab, Str lstr, i64 line_doc_start, i32 seg_start, i32 seg_end, b32 is_last_subrow, b32 has_sel, i64 sel_lo, i64 sel_hi, i32 base_x, i32 row_y, i32 lh, i32 fpx, i32 eff_tab_w);
+static void note_v3_draw_row_decor(NoteApp *app, const NoteTab *tab, SwCanvas *c, const ThemePalette *th, const OS_Input *inp, b32 hot, i64 line_idx, Str lstr, i64 line_doc_start, i32 seg_start, i32 seg_end, b32 is_last_subrow, i32 base_x, i32 row_y, i32 text_dy, i32 ascent, i32 lh, i32 fpx, f32 dpi, i32 eff_tab_w, i32 caret_w);
+static void note_v3_editor_lclick(NoteUi *ui, NoteTab *tab, f32 dpi, b32 has_sel, i64 sel_lo, i64 sel_hi, i64 hit_off, i64 hit_line);
+static void note_v3_box_sel_drag(NoteApp *app, NoteTab *tab, const OS_Input *inp, i64 drag_off, b32 has_rows);
 #include "app/note_overlays.h"
 #include "app/note_minimap.h"
 #define NOTE_MD_IMG_IMPL
@@ -112,6 +128,7 @@ static void note_sync_cursor_horiz(NoteApp *app, NoteTab *tab, i64 cur_ln, b32 c
 void note_app_ensure_cursor_visible(NoteApp *app, NoteTab *tab) {
     if (!app || !tab) return;
     i64 cur_ln = doc_line_from_offset(&tab->doc, tab->doc.cursor);
+    note_fold_reveal_line(tab, cur_ln);
     editor_ensure_cursor_visible_visual(app, tab, cur_ln);
     note_sync_cursor_horiz(app, tab, cur_ln, 0);
 }
@@ -120,6 +137,7 @@ void note_app_center_cursor(NoteApp *app, NoteTab *tab) {
     if (!app || !tab) return;
     tab->preferred_x_px = IDX_NONE;
     i64 cur_ln = doc_line_from_offset(&tab->doc, tab->doc.cursor);
+    note_fold_reveal_line(tab, cur_ln);
     i64 total_lines = doc_total_lines(&tab->doc);
     i32 lh = editor_line_height(app);
     i32 text_pad_y = editor_text_pad_y(app);
@@ -218,8 +236,13 @@ static void note_handle_editor_keys(NoteApp *app, NoteTab *tab, const OS_Input *
 
     if (inp->text_len > 0) {
         Str typed = str_make(inp->text_utf8, inp->text_len);
-        if (note_handle_wrap_selection(app, tab, typed, now_sec)) edited = 1;
-        else if (doc_insert_text_code(&tab->doc, typed, code_mode && app->auto_indent, eff_tw, now_sec)) edited = 1;
+        if (note_mc_count(tab) > 1) {
+            if (note_mc_insert_text(app, tab, typed, now_sec)) edited = 1;
+        } else if (note_handle_wrap_selection(app, tab, typed, now_sec)) {
+            edited = 1;
+        } else if (doc_insert_text_code(&tab->doc, typed, code_mode && app->auto_indent, eff_tw, now_sec)) {
+            edited = 1;
+        }
     }
 
     i32 lh = editor_line_height(app);
@@ -229,6 +252,7 @@ static void note_handle_editor_keys(NoteApp *app, NoteTab *tab, const OS_Input *
     for (isize i = 0; !inp->ime_active && i < inp->key_count; ++i) {
         OS_Key k = inp->keys[i].key;
         u32 m = inp->keys[i].mods;
+        if (note_v3_mc_handle_key(app, tab, k, m, now_sec, &edited, &moved)) continue;
         b32 ctrl  = (m & OS_MOD_CTRL) != 0;
         b32 shift = (m & OS_MOD_SHIFT) != 0;
         b32 alt   = (m & OS_MOD_ALT) != 0;
@@ -252,8 +276,6 @@ static void note_handle_editor_keys(NoteApp *app, NoteTab *tab, const OS_Input *
         } else if (ctrl && k == OS_KEY_V) {
             Str clip = os_clipboard_get(&app->frame);
             if (clip.len > 0 && doc_paste_text(&tab->doc, clip, now_sec)) edited = 1;
-        } else if (ctrl && k == OS_KEY_D) {
-            if (doc_duplicate_selection_or_line(&tab->doc, now_sec)) edited = 1;
         } else if (ctrl && shift && k == OS_KEY_K) {
             if (doc_delete_line(&tab->doc, now_sec)) edited = 1;
         } else if (ctrl && k == OS_KEY_SLASH) {
@@ -363,7 +385,7 @@ static b32 note_handle_global_shortcuts(NoteApp *app, NoteTab *tab, const OS_Inp
             consumed = 1;
             continue;
         }
-        if (note_views_w4_escape_dock(app, k, out_redraw)) {
+        if (note_views_ext_escape_dock(app, k, out_redraw)) {
             consumed = 1;
             continue;
         }
@@ -391,7 +413,9 @@ static b32 note_try_fast_paint(NoteUi *ui, NoteTab *tab, ChromeAnchors *ca) {
     SwCanvas *c = ui->f.c;
     const OS_Input *inp = ui->f.inp;
     const ThemePalette *th = ui->th;
+    const NoteTabV3Ext *v3e = note_tab_v3_get(tab);
     if (!tab || tab->view_id != VIEW_RAW || app->show_minimap ||
+        (v3e && (v3e->mc.count > 0 || v3e->fold.any_collapsed)) ||
         app->fast_paint.code_line_numbers != note_tab_wants_line_numbers(app, tab) ||
         app->fast_paint.show_dir_browser != app->show_dir_browser ||
         !note_fast_paint_can_run(app, tab, inp, c)) {
@@ -433,6 +457,7 @@ static b32 note_try_fast_paint(NoteUi *ui, NoteTab *tab, ChromeAnchors *ca) {
     }
 
     f32 dpi = editor_dpi(app);
+    OS_FontMetrics fp_fm = os_font_metrics(OS_FONT_MONO, fp->fpx);
     i32 caret_w = ui_sc(dpi, (f32)NE_CARET_W_MIN, NE_CARET_W_MIN);
     u32 bg_cur_px = color_pack_xrgb(th->cur_line_bg);
     Rect row_band = rect_intersect(rect_make(fp->text_r.x, fp->cur_line_y, fp->text_r.w, nseg * fp->lh),
@@ -447,6 +472,11 @@ static b32 note_try_fast_paint(NoteUi *ui, NoteTab *tab, ChromeAnchors *ca) {
                              ry + fp->text_dy, ry, fp->lh, fp->fpx, dpi, fp->eff_tab_w,
                              app->show_whitespace, spans, span_count, 0,
                              is_last, tab->doc.eol, 1, bg_cur_px);
+        if (app->spell_check) {
+            note_spell_draw_line_waves(c, app, tab, lstr, segs[si].start, segs[si].end,
+                                       OS_FONT_MONO, fp->fpx, fp->eff_tab_w, fp->base_x,
+                                       ry + fp->text_dy + fp_fm.ascent, th->danger_fg);
+        }
         note_ime_draw_editor_caret(app, tab, c, th, inp, lstr, lstart,
                                    segs[si].start, segs[si].end, is_last,
                                    fp->base_x, ry, fp->lh, fp->fpx, fp->eff_tab_w,
@@ -584,6 +614,8 @@ b32 note_app_update_and_render(NoteApp *app, const OS_Input *inp, SwCanvas *canv
     note_polish_on_focus_change(app, inp->focused, now_sec);
     if (!app->skip_bg_in_render) {
         if (note_updater_poll(&app->updater)) pre_redraw = 1;
+        if (note_async_find_poll(app) || note_proj_search_poll(app)) pre_redraw = 1;
+        note_recovery_poll(app, now_sec);
         note_app_poll_config_reload(app, now_sec);
         if (note_data_langs_poll_reload(app, now_sec)) pre_redraw = 1;
         note_app_flush_scratches_and_undo(app, now_sec, 0);
@@ -673,6 +705,10 @@ b32 note_app_update_and_render(NoteApp *app, const OS_Input *inp, SwCanvas *canv
                  app->focus == FOCUS_COMMENT)) {
                 note_handle_popover_text_input(app, inp, &pre_redraw);
             }
+        } else if (app->show_search_panel && app->focus == FOCUS_SEARCH_PANEL &&
+                   note_proj_search_is_folder_mode(app) &&
+                   note_proj_search_handle_input(app, inp, &pre_redraw)) {
+            /* Project-Wide Folder Search dock handled text/key input */
         } else if (note_views_w4_handle_input(app, inp, &pre_redraw)) {
             /* Search Panel dock handled text/key input */
         } else if (note_try_cycle_find_replace_focus(app, inp)) {

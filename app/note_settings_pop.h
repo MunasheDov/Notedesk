@@ -11,7 +11,7 @@ enum {
     SPOP_ROW_MIN_H = 18, SPOP_DD_MIN_W = 112, SPOP_STEP_BTN_MIN = 22, SPOP_SEG_BTN_MIN = 26,
     SPOP_GAP_MIN = 3, SPOP_PCT_ROUND = 100, SPOP_THEME_MIN_W = 100, SPOP_FONT_MIN_W = 190,
     SPOP_FONT_MIN_H = 170, SPOP_FONT_MIN_CL = 110, SPOP_MENU_ROW_MIN = 16, SPOP_APPEAR_ROWS = 8,
-    SPOP_EDITOR_CHKS = 14, SPOP_VIEW_CHKS = 2, SPOP_TAB_OPTS = 3, SPOP_RESET_BTN_MIN = 48,
+    SPOP_EDITOR_CHKS = 15, SPOP_VIEW_CHKS = 2, SPOP_TAB_OPTS = 3, SPOP_RESET_BTN_MIN = 48,
     SPOP_BTN_TEXT_PAD = 10, SPOP_CLAMP_MARGIN = 6, SPOP_EDGE_PAD = 12, SPOP_CHEV_MIN = 7,
     SPOP_CHEV_PAD_MIN = 4, SPOP_CHEV_GAP = 2, SPOP_TAB_W_2 = 2, SPOP_TAB_W_4 = 4, SPOP_TAB_W_8 = 8,
     SPOP_FONT_FOOT_MIN = 16, POP_SET_CHK_MIN_H = 14, POP_SET_CHK_STEP_MIN = 16, POP_SET_DIV_MIN = 5,
@@ -488,7 +488,7 @@ static i32 note_settings_jump_target_y(const NoteApp *app, f32 z) {
     static const NoteSettingId kEdIds[SPOP_EDITOR_CHKS] = {
         SET_SHOW_LINE_NUMBERS, SET_CODE_LINE_NUMBERS, SET_DEFAULT_WYSIWYG, SET_WORD_WRAP, SET_SHOW_WHITESPACE,
         SET_SYNTAX_HIGHLIGHT, SET_AUTO_INDENT, SET_SMART_WRAP_SEL, SET_USE_SPACES, SET_FORMAT_ON_SAVE,
-        SET_SCROLL_SMOOTH, SET_CLASSIC_MENUS, SET_RESTORE_SESSION, SET_AGENT_IPC,
+        SET_SPELL_CHECK, SET_SCROLL_SMOOTH, SET_CLASSIC_MENUS, SET_RESTORE_SESSION, SET_AGENT_IPC,
     };
     for (i32 i = 0; i < SPOP_EDITOR_CHKS; ++i) {
         if (str_eq_nocase(k, str_from_cstr(kNoteSettingsMeta[kEdIds[i]].key))) return i32_max(0, y - row);
@@ -562,8 +562,8 @@ static void note_draw_settings_editor_section(NoteUi *ui, ChromeAnchors *ca, UiF
     struct { NoteSettingId sid; b32 *val; } plain[] = {
         { SET_SYNTAX_HIGHLIGHT, &app->syntax_highlight }, { SET_AUTO_INDENT, &app->auto_indent },
         { SET_SMART_WRAP_SEL, &app->smart_wrap_selection }, { SET_USE_SPACES, &app->use_spaces },
-        { SET_FORMAT_ON_SAVE, &app->format_on_save }, { SET_SCROLL_SMOOTH, &app->scroll_smooth },
-        { SET_CLASSIC_MENUS, &app->classic_menus },
+        { SET_FORMAT_ON_SAVE, &app->format_on_save }, { SET_SPELL_CHECK, &app->spell_check },
+        { SET_SCROLL_SMOOTH, &app->scroll_smooth }, { SET_CLASSIC_MENUS, &app->classic_menus },
     };
     for (isize ci = 0; ci < countof(plain); ++ci) {
         (void)note_settings_chk_ex(ui, list_f, body, vis, set_chk_s, set_chk_h, f13, plain[ci].sid, *plain[ci].val, plain[ci].val, 1, 0);

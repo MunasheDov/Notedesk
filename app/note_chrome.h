@@ -734,47 +734,8 @@ static void draw_find_goto_bar(NoteUi *ui, NoteTab *tab, ChromeAnchors *ca) {
         *ui->f.needs_redraw = 1;
     }
 
-    /* Match counter or Bad regex badge */
-    if (tab && app->find_box.len > 0) {
-        Str q = textbox_str(&app->find_box);
-        u64 qh = hash64_bytes(q.data, q.len) ^ (app->find_case_sensitive ? 1u : 0u) ^
-                 (app->find_whole_word ? 2u : 0u) ^ (app->find_regex ? (u64)NC_FIND_HASH_REGEX : 0u);
-        if (app->find_count_gen != tab->doc.edit_gen || app->find_query_hash != qh ||
-            app->find_count_tab_uid != tab->tab_uid) {
-            b32 bad = 0, capped = 0;
-            if (app->find_regex) {
-                app->find_match_count = doc_count_matches_regex(&tab->doc, q, app->find_case_sensitive, NOTE_MAX_FIND_COUNT, &bad);
-                capped = (!bad && app->find_match_count >= NOTE_MAX_FIND_COUNT) ? 1 : 0;
-            } else {
-                app->find_match_count = doc_count_matches_ex2(&tab->doc, q, app->find_case_sensitive, app->find_whole_word, NOTE_MAX_FIND_COUNT, &capped);
-            }
-            app->find_regex_err = app->find_regex ? bad : 0;
-            app->find_count_gen = tab->doc.edit_gen;
-            app->find_count_tab_uid = tab->tab_uid;
-            app->find_query_hash = qh;
-            app->find_count_capped = capped;
-        }
-        Str cnt_s = app->find_regex_err ? note_tr(app, STR("Bad regex"))
-                  : (app->find_count_capped ? note_tr_fmt1(app, I18N_KEY_FIND_MATCH_CAPPED, str_fmt(&app->frame, "%d", app->find_match_count))
-                                            : note_tr_plural(app, I18N_KEY_FIND_MATCH_ONE, I18N_KEY_FIND_MATCH_FEW, I18N_KEY_FIND_MATCH_MANY, app->find_match_count));
-        i32 cw = os_text_width(app->find_regex_err ? OS_FONT_BOLD : OS_FONT_REGULAR, f12, cnt_s);
-        i32 need_w = app->find_regex_err ? (cw + NC_STAT_PILL_PAD + gap_m) : (cw + gap_m * 2);
-        if (r1.w >= need_w) {
-            (void)rect_cut_left(&r1, gap_m);
-            if (app->find_regex_err) {
-                Rect br = rect_cut_left(&r1, cw + NC_STAT_PILL_PAD);
-                draw_rect_fill(c, br, rgba(th->danger_fg.r, th->danger_fg.g, th->danger_fg.b, NC_BADGE_BG_A));
-                draw_rect_outline(c, br, th->danger_fg, 1);
-                draw_text(c, OS_FONT_BOLD, f12, br.x + NC_STAT_PILL_PAD / 2,
-                          br.y + (br.h - fm12.line_height) / 2, cnt_s, th->danger_fg);
-            } else {
-                draw_text(c, OS_FONT_REGULAR, f12, r1.x, r1.y + (r1.h - fm12.line_height) / 2,
-                          cnt_s, app->find_match_count > 0 ? th->muted_text : th->danger_fg);
-            }
-        }
-    } else {
-        app->find_regex_err = 0;
-    }
+    /* Match counter, Async Searching… or Bad regex badge */
+    note_v3_draw_find_match_badge(ui, tab, &r1, f12, fm12.line_height, gap_m);
 
     /* Row 2: Replace controls */
     if (draw_replace) {
@@ -977,6 +938,8 @@ static void draw_status_bar(NoteUi *ui, NoteTab *tab, ChromeAnchors *ca) {
             if (cn && cn[0]) chrome_draw_status_pill(c, &row, gap_s, f11, fm11.line_height, str_from_cstr(cn), th->accent_bg);
         }
         if (tab->word_mode) chrome_draw_status_pill(c, &row, gap_s, f11, fm11.line_height, STR("Word"), th->accent_bg);
+        i32 mc_n = note_mc_count(tab);
+        if (mc_n > 1) chrome_draw_status_pill(c, &row, gap_s, f11, fm11.line_height, str_fmt(&app->frame, "%d cursors", mc_n), th->accent_bg);
     }
     if (app->split_active) chrome_draw_status_pill(c, &row, gap_s, f11, fm11.line_height, note_tr(app, STR("Split")), th->accent_bg);
     if (app->macro_recording) chrome_draw_status_pill(c, &row, gap_s, f11, fm11.line_height, STR("REC"), th->danger_fg);

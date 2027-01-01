@@ -346,6 +346,42 @@ static b32 note_cmd_exec_w4(NoteApp *app, NoteTab *tab, i32 target_tab, NoteCmdI
         case CMD_ABOUT:
             note_app_toggle_popover(app, POP_ABOUT);
             return 1;
+        case CMD_ADD_NEXT_OCCURRENCE:
+            if (!tab || tab->is_diff) return 0;
+            if (!note_mc_add_next_occurrence(app, tab)) return 0;
+            app->fast_paint.valid = 0;
+            return 1;
+        case CMD_ADD_CURSOR_UP:
+            if (!tab || tab->is_diff) return 0;
+            if (!note_mc_add_vertical(app, tab, -1)) return 0;
+            app->fast_paint.valid = 0;
+            return 1;
+        case CMD_ADD_CURSOR_DOWN:
+            if (!tab || tab->is_diff) return 0;
+            if (!note_mc_add_vertical(app, tab, 1)) return 0;
+            app->fast_paint.valid = 0;
+            return 1;
+        case CMD_FIND_IN_FOLDER:
+            note_proj_search_open(app);
+            return 1;
+        case CMD_FOLD_TOGGLE:
+            if (!tab || tab->is_diff) return 0;
+            note_fold_toggle_cur(app, tab);
+            app->fast_paint.valid = 0;
+            return 1;
+        case CMD_FOLD_ALL:
+            if (!tab || tab->is_diff) return 0;
+            note_fold_all(app, tab, 1);
+            app->fast_paint.valid = 0;
+            return 1;
+        case CMD_UNFOLD_ALL:
+            if (!tab || tab->is_diff) return 0;
+            note_fold_all(app, tab, 0);
+            app->fast_paint.valid = 0;
+            return 1;
+        case CMD_TOGGLE_SPELL_CHECK:
+            note_spell_toggle(app);
+            return 1;
         default:
             if (id >= CMD_TBL_COL_FMT_AUTO && id <= CMD_TBL_COL_DROP_EMPTY) {
                 return note_cmd_exec_w5_tbl_col(app, tab, id, now_sec);
@@ -386,6 +422,8 @@ static Str note_cmd_badge_w4(const NoteApp *app, const NoteTab *tab, NoteCmdId i
             return (tab && !tab->is_diff && tab->view_id == VIEW_BIN_INFO) ? STR("ON") : STR("OFF");
         case CMD_PAINT_FORMAT_COPY:
             return app->paint_fmt_active ? STR("ON") : STR_EMPTY;
+        case CMD_TOGGLE_SPELL_CHECK:
+            return app->spell_check ? STR("ON") : STR("OFF");
         default:
             return STR_EMPTY;
     }

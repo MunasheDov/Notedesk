@@ -7,6 +7,7 @@
  */
 
 #include "gen/changelog_data.h"
+#include "app/note_v3_ext.h"
 
 enum {
     CPOP_MIN_W        = 170,
@@ -29,6 +30,8 @@ enum {
     CPOP_IMG_COPY_PATH = 1,
     CPOP_IMG_OPEN      = 2,
     CPOP_IMG_COUNT     = 3,
+
+    CPOP_SPELL_EXTRA   = 2,
 
     HELPPOP_MIN_W        = 360,
     HELPPOP_MIN_H        = 200,
@@ -230,6 +233,52 @@ static const NoteCtxColSpec kNoteCtxTableCol[] = {
     { "Delete Column",          CMD_TABLE_DELETE_COL,       0 },
 };
 
+static i32 note_ctx_spell_count(const NoteApp *app) {
+    if (!app || app->ctx_kind != CTX_EDITOR) return 0;
+    const NoteAppV3State *v3 = note_app_v3_get(app);
+    if (!v3 || !v3->ctx_has_spell) return 0;
+    return i32_clamp(0, v3->ctx_spell_sug_count, NOTE_SPELL_MAX_SUGS) + CPOP_SPELL_EXTRA;
+}
+
+static void note_ctx_exec_spell(NoteApp *app, i32 idx, f64 now_sec) {
+    if (!app || idx < 0) return;
+    NoteAppV3State *v3 = (NoteAppV3State *)app->v3_app;
+    if (!v3 || !v3->ctx_has_spell) {
+        note_app_close_popover(app, 0);
+        return;
+    }
+    i32 sug_cnt = i32_clamp(0, v3->ctx_spell_sug_count, NOTE_SPELL_MAX_SUGS);
+    i64 slo = v3->ctx_spell_lo;
+    i64 shi = v3->ctx_spell_hi;
+    Str word = str_clone(&app->frame, str_from_cstr(v3->ctx_spell_word));
+    Str sug = (idx < sug_cnt)
+                  ? str_clone(&app->frame, str_from_cstr(v3->ctx_spell_sugs[idx]))
+                  : STR_EMPTY;
+    v3->ctx_has_spell = 0;
+    v3->ctx_spell_sug_count = 0;
+    note_app_close_popover(app, 0);
+    if (idx < sug_cnt && sug.len > 0) {
+        NoteTab *tab = note_app_active_tab(app);
+        if (tab && !tab->is_diff && !tab->doc.is_binary) {
+            i64 lo = i64_clamp(0, slo, tab->doc.total_bytes);
+            i64 hi = i64_clamp(lo, shi, tab->doc.total_bytes);
+            if (hi > lo) {
+                tab->doc.sel_anchor = lo;
+                tab->doc.cursor = hi;
+                tab->doc.has_sel = 1;
+                if (doc_insert_text(&tab->doc, sug, now_sec, 0)) {
+                    note_cmd_mark_tab_edited(app, tab, now_sec);
+                    app->fast_paint.valid = 0;
+                }
+            }
+        }
+    } else if (idx == sug_cnt) {
+        note_spell_add_personal(app, word);
+    } else if (idx == sug_cnt + 1) {
+        note_spell_ignore_session(app, word);
+    }
+}
+
 static i32 note_ctx_item_count(const NoteApp *app) {
     if (app && app->ctx_kind == CTX_IMAGE) return CPOP_IMG_COUNT;
     if (app && app->ctx_kind == CTX_TABLE_COL) return (i32)countof(kNoteCtxTableCol);
@@ -238,10 +287,11 @@ static i32 note_ctx_item_count(const NoteApp *app) {
         if (!ov) return 0;
         return ov->author[0] ? CPOP_OVL_AUTH_CNT : CPOP_OVL_BASE_CNT;
     }
+    i32 spell_cnt = note_ctx_spell_count(app);
     u32 flag = note_ctx_flag(app);
     i32 base = flag ? note_cmd_count_flag(flag) : 0;
     NoteCtxTabExtra ex[CPOP_TAB_X_MAX];
-    return base + note_ctx_tab_extras(app, ex);
+    return spell_cnt + base + note_ctx_tab_extras(app, ex);
 }
 
 static void note_exec_context_action(NoteApp *app, i32 idx, f64 now_sec) {
@@ -259,6 +309,12 @@ static void note_exec_context_action(NoteApp *app, i32 idx, f64 now_sec) {
         note_ctx_exec_overlay(app, idx);
         return;
     }
+    i32 spell_cnt = note_ctx_spell_count(app);
+    if (idx >= 0 && idx < spell_cnt) {
+        note_ctx_exec_spell(app, idx, now_sec);
+        return;
+    }
+    idx -= spell_cnt;
     u32 flag = note_ctx_flag(app);
     if (!flag) return;
     i32 base = note_cmd_count_flag(flag);
@@ -281,6 +337,7 @@ typedef struct {
     i32       tab_extra;
     i32       ovl_idx;
     i32       img_idx;
+    i32       spell_idx;
 } NoteCtxRow;
 
 static i32 note_ctx_collect_rows(const NoteApp *app, Arena *a, NoteCtxRow *rows, i32 max_rows) {
@@ -292,6 +349,7 @@ static i32 note_ctx_collect_rows(const NoteApp *app, Arena *a, NoteCtxRow *rows,
             r.label = note_tr_cstr(app, kNoteCtxImageLabels[i]);
             r.ovl_idx = IDX_NONE;
             r.img_idx = i;
+            r.spell_idx = IDX_NONE;
             rows[n++] = r;
         }
         return n;
@@ -305,6 +363,7 @@ static i32 note_ctx_collect_rows(const NoteApp *app, Arena *a, NoteCtxRow *rows,
             r.cmd_id = kNoteCtxTableCol[i].cmd_id;
             r.ovl_idx = IDX_NONE;
             r.img_idx = IDX_NONE;
+            r.spell_idx = IDX_NONE;
             rows[n++] = r;
         }
         return n;
@@ -322,15 +381,47 @@ static i32 note_ctx_collect_rows(const NoteApp *app, Arena *a, NoteCtxRow *rows,
             r.div_before = (i == count - 1) ? 1 : 0;
             r.ovl_idx = i;
             r.img_idx = IDX_NONE;
+            r.spell_idx = IDX_NONE;
             rows[n++] = r;
         }
         return n;
+    }
+    b32 next_div = 0;
+    if (app->ctx_kind == CTX_EDITOR) {
+        const NoteAppV3State *v3 = note_app_v3_get(app);
+        if (v3 && v3->ctx_has_spell) {
+            i32 sug_cnt = i32_clamp(0, v3->ctx_spell_sug_count, NOTE_SPELL_MAX_SUGS);
+            for (i32 si = 0; si < sug_cnt && n < max_rows; ++si) {
+                NoteCtxRow r = {0};
+                r.label = str_clone(a, str_from_cstr(v3->ctx_spell_sugs[si]));
+                r.ovl_idx = IDX_NONE;
+                r.img_idx = IDX_NONE;
+                r.spell_idx = si;
+                rows[n++] = r;
+            }
+            if (n < max_rows) {
+                NoteCtxRow r = {0};
+                r.label = note_tr(app, STR("Add to Dictionary"));
+                r.ovl_idx = IDX_NONE;
+                r.img_idx = IDX_NONE;
+                r.spell_idx = sug_cnt;
+                rows[n++] = r;
+            }
+            if (n < max_rows) {
+                NoteCtxRow r = {0};
+                r.label = note_tr(app, STR("Ignore Word"));
+                r.ovl_idx = IDX_NONE;
+                r.img_idx = IDX_NONE;
+                r.spell_idx = sug_cnt + 1;
+                rows[n++] = r;
+            }
+            next_div = 1;
+        }
     }
     u32 flag = note_ctx_flag(app);
     i32 base_count = flag ? note_cmd_count_flag(flag) : 0;
     isize cmd_count = 0;
     const NoteCmdDef *table = note_commands_table(&cmd_count);
-    b32 next_div = 0;
     i32 seen = 0;
     for (isize i = 0; i < cmd_count && n < max_rows; ++i) {
         const NoteCmdDef *cmd = &table[i];
@@ -344,6 +435,7 @@ static i32 note_ctx_collect_rows(const NoteApp *app, Arena *a, NoteCtxRow *rows,
         r.cmd_id = cmd->id;
         r.ovl_idx = IDX_NONE;
         r.img_idx = IDX_NONE;
+        r.spell_idx = IDX_NONE;
         rows[n++] = r;
         seen++;
         next_div = ((cmd->flags & CMD_F_CTX_DIV_AFTER) != 0 && seen < base_count) ? 1 : 0;
@@ -362,6 +454,7 @@ static i32 note_ctx_collect_rows(const NoteApp *app, Arena *a, NoteCtxRow *rows,
         r.tab_extra = ex[ei].kind;
         r.ovl_idx = IDX_NONE;
         r.img_idx = IDX_NONE;
+        r.spell_idx = IDX_NONE;
         rows[n++] = r;
     }
     return n;
@@ -424,7 +517,8 @@ static void note_draw_context_popover(NoteUi *ui, UiFrame *puf, Rect pop_rect, b
         if (rr.h <= 0) break;
         if (ui_list_row(puf, rr, rows[i].label, rows[i].shortcut,
                         f12, i == app->pop_kbd_idx, pop_allow_click).clicked) {
-            if (rows[i].ovl_idx >= 0) note_ctx_exec_overlay(app, rows[i].ovl_idx);
+            if (rows[i].spell_idx >= 0) note_ctx_exec_spell(app, rows[i].spell_idx, ui->now_sec);
+            else if (rows[i].ovl_idx >= 0) note_ctx_exec_overlay(app, rows[i].ovl_idx);
             else if (rows[i].img_idx >= 0) note_ctx_exec_image(app, rows[i].img_idx);
             else if (rows[i].tab_extra != CPOP_TAB_X_NONE) note_ctx_exec_tab_extra(app, rows[i].tab_extra, ui->now_sec);
             else if (rows[i].cmd_id != CMD_NONE) (void)note_cmd_exec(app, rows[i].cmd_id, ui->now_sec);
@@ -489,7 +583,7 @@ static Rect note_help_calc_rect(i32 win_w, i32 win_h, f32 z) {
     i32 avail_w = win_w - POP_EDGE_PAD;
     i32 pw = note_pop_fit_dim(z, HELPPOP_W_DP, HELPPOP_MIN_W, avail_w);
     i32 want_h = 2 + hdr_h + 1 + l.pad * 2 + l.sec_h * 2 + l.row_h * col_rows + l.sec_gap + tips_h;
-    i32 ph = i32_min(want_h, i32_max(HELPPOP_MIN_H, win_h - POP_EDGE_PAD));
+    i32 ph = i32_min(want_h, i32_max(HELPPOP_MIN_H, win_h - POP_EDGE_PAD - hdr_h * 2));
     return rect_clamp_in(rect_make((win_w - pw) / 2, (win_h - ph) / 2, pw, ph),
                          rect_make(0, 0, win_w, win_h), POP_CLAMP_MARGIN);
 }

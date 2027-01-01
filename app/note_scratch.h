@@ -556,6 +556,8 @@ i32 note_app_open_path_ex(NoteApp *app, const char *path, b32 is_scratch, b32 re
     NoteTab *t = &app->tabs[idx];
     if (reuse_active) {
         if (cur_empty_scratch && t->undo_cache_path[0]) (void)os_fs_remove(t->undo_cache_path);
+        note_recovery_clear_tab(app, t);
+        note_tab_free_v3_ext(t);
         note_tab_free_diff_snaps(t);
         note_tab_free_table_state(t);
         note_tab_free_md_caches(t);
@@ -579,6 +581,7 @@ i32 note_app_open_path_ex(NoteApp *app, const char *path, b32 is_scratch, b32 re
                               t->undo_cache_path, (isize)sizeof(t->undo_cache_path));
     (void)note_undo_load_disk(&t->doc, t->undo_cache_path);
     note_undo_mark_saved(t->doc.undo);
+    if (!is_scratch) (void)note_recovery_try_restore(app, t);
 
     b32 foreign = (t->codec_id != CODEC_ID_RAW_TEXT) ? 1 : 0;
     if (!is_scratch) note_remember_parent_dir(app, path);
@@ -626,6 +629,7 @@ b32 note_app_open_dialog(NoteApp *app) {
 static void note_finish_tab_save(NoteApp *app, NoteTab *t, b32 is_scratch) {
     t->disk_mtime_sec = is_scratch ? 0 : os_fs_mtime_sec(t->path);
     t->disk_changed_warned = 0;
+    if (!is_scratch) note_recovery_clear_tab(app, t);
     note_flush_one_undo(app, t);
     note_app_refresh_tab_meta(app, t);
     note_app_record_recent(app, t->path, t->display_title, is_scratch);
@@ -881,6 +885,8 @@ void note_app_close_tab(NoteApp *app, i32 idx, b32 force_discard) {
             if (t->undo_cache_path[0]) (void)note_undo_save_disk(&t->doc, t->undo_cache_path);
         }
         note_app_record_closed_tab(app, t);
+        note_recovery_clear_tab(app, t);
+        note_tab_free_v3_ext(t);
         note_tab_free_diff_snaps(t);
         note_tab_free_table_state(t);
         note_tab_free_md_caches(t);

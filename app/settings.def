@@ -20,6 +20,7 @@ SET_AUTO_INDENT         | Editor     | auto_indent          | TOGGLE   | 1      
 SET_SMART_WRAP_SEL      | Editor     | smart_wrap_selection | TOGGLE   | 1              | 0    | 1    | Wrap selection with quotes          | Surround selected text when typing quotes, brackets, or backticks
 SET_USE_SPACES          | Editor     | use_spaces           | TOGGLE   | 1              | 0    | 1    | Indent with spaces                  | Insert spaces instead of tab characters
 SET_FORMAT_ON_SAVE      | Editor     | format_on_save       | TOGGLE   | 0              | 0    | 1    | Format on save                      | Automatically tidy supported files when saving
+SET_SPELL_CHECK         | Editor     | spell_check          | TOGGLE   | 1              | 0    | 1    | Spell check                         | Underline misspelled words in documents and Markdown notes
 SET_SCROLL_SMOOTH       | Editor     | scroll_smooth        | TOGGLE   | 1              | 0    | 1    | Smooth scrolling                    | Glide smoothly when scrolling with the wheel
 SET_CLASSIC_MENUS       | Editor     | classic_menus        | TOGGLE   | 1              | 0    | 1    | Classic menu bar                    | Show the File, Edit, View, Tools, and Help menus
 SET_RESTORE_SESSION     | Editor     | restore_session      | TOGGLE   | 1              | 0    | 1    | Restore open tabs on startup        | Reopen your tabs from the last session

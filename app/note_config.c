@@ -307,7 +307,7 @@ static void note_ini_apply_setting(NoteApp *app, Str key, Str val, b32 load_win,
             { "use_spaces", &app->use_spaces }, { "scroll_smooth", &app->scroll_smooth },
             { "classic_menus", &app->classic_menus }, { "restore_session", &app->restore_session },
             { "agent_ipc", &app->agent_ipc_enabled }, { "show_word_count", &app->show_word_count },
-            { "update_auto_check", &app->update_auto_check },
+            { "update_auto_check", &app->update_auto_check }, { "spell_check", &app->spell_check },
         };
         for (isize bi = 0; bi < (isize)countof(bools); ++bi) {
             if (str_eq_nocase(key, str_from_cstr(bools[bi].k))) {
@@ -537,10 +537,10 @@ b32 note_app_save_config(NoteApp *app) {
            app->syntax_highlight ? 1 : 0, app->auto_indent ? 1 : 0, app->smart_wrap_selection ? 1 : 0,
            app->use_spaces ? 1 : 0, app->tab_width, app->scroll_smooth ? 1 : 0);
     sb_fmt(&sb, "scroll_speed = %.3f\nscroll_override = %d\nclassic_menus = %d\nrestore_session = %d\n"
-                "agent_ipc = %d\nshow_word_count = %d\nupdate_auto_check = %d\n",
+                "agent_ipc = %d\nshow_word_count = %d\nupdate_auto_check = %d\nspell_check = %d\n",
            (f64)app->scroll_speed, app->scroll_override ? 1 : 0, app->classic_menus ? 1 : 0,
            app->restore_session ? 1 : 0, app->agent_ipc_enabled ? 1 : 0,
-           app->show_word_count ? 1 : 0, app->update_auto_check ? 1 : 0);
+           app->show_word_count ? 1 : 0, app->update_auto_check ? 1 : 0, app->spell_check ? 1 : 0);
     if (app->last_open_dir[0]) note_sb_kv(&sb, "last_open_dir = ", app->last_open_dir);
     note_sb_kv(&sb, "update_url = ", app->update_url[0] ? app->update_url : NOTE_DEFAULT_UPDATE_URL);
     if (app->update_fallback_url[0]) note_sb_kv(&sb, "update_fallback_url = ", app->update_fallback_url);
@@ -716,18 +716,10 @@ static void note_apply_font_field(NoteApp *app, char *dst, isize dst_cap, const 
     }
 }
 
-void note_app_apply_editor_font_live(NoteApp *app, const char *family) {
-    note_apply_font_field(app, app ? app->editor_font : 0, OS_FONT_NAME_CAP, family, 0, 0);
-}
-void note_app_set_editor_font(NoteApp *app, const char *family) {
-    note_apply_font_field(app, app ? app->editor_font : 0, OS_FONT_NAME_CAP, family, 0, 1);
-}
-void note_app_apply_code_font_live(NoteApp *app, const char *family) {
-    note_apply_font_field(app, app ? app->code_font : 0, OS_FONT_NAME_CAP, family, 1, 0);
-}
-void note_app_set_code_font(NoteApp *app, const char *family) {
-    note_apply_font_field(app, app ? app->code_font : 0, OS_FONT_NAME_CAP, family, 1, 1);
-}
+void note_app_apply_editor_font_live(NoteApp *app, const char *family) { note_apply_font_field(app, app ? app->editor_font : 0, OS_FONT_NAME_CAP, family, 0, 0); }
+void note_app_set_editor_font(NoteApp *app, const char *family) { note_apply_font_field(app, app ? app->editor_font : 0, OS_FONT_NAME_CAP, family, 0, 1); }
+void note_app_apply_code_font_live(NoteApp *app, const char *family) { note_apply_font_field(app, app ? app->code_font : 0, OS_FONT_NAME_CAP, family, 1, 0); }
+void note_app_set_code_font(NoteApp *app, const char *family) { note_apply_font_field(app, app ? app->code_font : 0, OS_FONT_NAME_CAP, family, 1, 1); }
 
 void note_app_set_editor_font_size(NoteApp *app, i32 px) {
     if (!app) return;
@@ -860,6 +852,7 @@ void note_app_init_opts(NoteApp *app, b32 secondary_instance, b32 no_config) {
     app->show_line_numbers = 1;
     app->code_line_numbers = 1;
     app->default_wysiwyg = 1;
+    app->spell_check = 1;
     app->word_wrap = 1;
     app->syntax_highlight = 1;
     app->auto_indent = 1;
@@ -969,8 +962,11 @@ void note_app_shutdown(NoteApp *app) {
     note_data_layer_free(app);
     note_i18n_free(app);
     note_a11y_shutdown(app);
+    note_app_free_v3_app(app);
     if (app->tabs) {
         for (i32 i = 0; i < app->tab_count; ++i) {
+            if (!app->tabs[i].doc.dirty) note_recovery_clear_tab(app, &app->tabs[i]);
+            note_tab_free_v3_ext(&app->tabs[i]);
             note_tab_hist_free(&app->tabs[i]);
             note_tab_free_sqlite(&app->tabs[i]);
             note_tab_free_bin_view(&app->tabs[i]);
