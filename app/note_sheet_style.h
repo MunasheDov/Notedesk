@@ -534,3 +534,79 @@ static inline i32 note_sheet_parse_css_len_px(Str s) {
     else if (str_eq_nocase(unit, STR("pt"))) px = (val / (f64)NSH_PT_PER_IN) * (f64)NSH_DPI_CSS;
     return i32_clamp(NSH_COL_MIN_PX, (i32)(px + 0.5), NSH_COL_MAX_PX);
 }
+
+static inline void note_sheet_styles_move_rows(NoteSheetStyles *st, i64 r0, i64 r1, i64 dir) {
+    if (!st || dir == 0 || r1 < r0 || (st->cell_count == 0 && st->row_count == 0)) return;
+    i64 span = r1 - r0 + 1;
+    i64 swap_src = (dir < 0) ? (r0 - 1) : (r1 + 1);
+    i64 swap_dst = (dir < 0) ? r1 : r0;
+    if (swap_src < 0) return;
+    if (st->cell_cap > 0 && st->cells) {
+        NoteCellStyleSlot *old = st->cells;
+        i32 ocap = st->cell_cap;
+        st->cells = (NoteCellStyleSlot *)os_mem_calloc((usize)ocap, sizeof(NoteCellStyleSlot));
+        if (!st->cells) {
+            st->cells = old;
+            return;
+        }
+        st->cell_count = 0;
+        u32 mask = (u32)(ocap - 1);
+        for (i32 i = 0; i < ocap; ++i) {
+            if (!old[i].used || old[i].style_id == 0u) continue;
+            i64 nr = (i64)old[i].row;
+            if (nr >= r0 && nr <= r1) nr += (dir < 0) ? -1 : 1;
+            else if (nr == swap_src) nr = swap_dst;
+            if (nr < 0 || nr > (i64)I32_MAX) continue;
+            u32 idx = (u32)nsh_hash_rc((i32)nr, old[i].col) & mask;
+            while (st->cells[idx].used) idx = (idx + 1u) & mask;
+            st->cells[idx] = (NoteCellStyleSlot){ (i32)nr, old[i].col, old[i].style_id, 1u, 0u };
+            st->cell_count++;
+        }
+        os_mem_free(old);
+    }
+    if (st->row_cap > 0 && st->rows) {
+        NoteRowStyleSlot *old = st->rows;
+        i32 ocap = st->row_cap;
+        st->rows = (NoteRowStyleSlot *)os_mem_calloc((usize)ocap, sizeof(NoteRowStyleSlot));
+        if (!st->rows) {
+            st->rows = old;
+            return;
+        }
+        st->row_count = 0;
+        u32 mask = (u32)(ocap - 1);
+        for (i32 i = 0; i < ocap; ++i) {
+            if (!old[i].used || old[i].style_id == 0u) continue;
+            i64 nr = (i64)old[i].row;
+            if (nr >= r0 && nr <= r1) nr += (dir < 0) ? -1 : 1;
+            else if (nr == swap_src) nr = swap_dst;
+            if (nr < 0 || nr > (i64)I32_MAX) continue;
+            u32 idx = (u32)nsh_hash_rc((i32)nr, 0) & mask;
+            while (st->rows[idx].used) idx = (idx + 1u) & mask;
+            st->rows[idx] = (NoteRowStyleSlot){ (i32)nr, old[i].style_id, 1u, 0u };
+            st->row_count++;
+        }
+        os_mem_free(old);
+    }
+    (void)span;
+}
+
+static inline void note_sheet_styles_dup_rows(NoteSheetStyles *st, i64 r0, i64 r1) {
+    if (!st || r1 < r0 || (st->cell_count == 0 && st->row_count == 0)) return;
+    i64 span = r1 - r0 + 1;
+    note_sheet_styles_shift_rows(st, r1 + 1, span);
+    if (st->cell_cap > 0 && st->cells) {
+        i32 ocap = st->cell_cap;
+        NoteCellStyleSlot *snap = (NoteCellStyleSlot *)os_mem_alloc((usize)ocap * sizeof(NoteCellStyleSlot));
+        if (snap) {
+            mem_copy(snap, st->cells, (usize)ocap * sizeof(NoteCellStyleSlot));
+            for (i32 i = 0; i < ocap; ++i) {
+                if (!snap[i].used || snap[i].style_id == 0u) continue;
+                i64 sr = (i64)snap[i].row;
+                if (sr >= r0 && sr <= r1 && (i32)snap[i].style_id < st->palette_count) {
+                    note_sheet_styles_set_cell(st, sr + span, snap[i].col, st->palette[snap[i].style_id]);
+                }
+            }
+            os_mem_free(snap);
+        }
+    }
+}

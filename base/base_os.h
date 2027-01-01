@@ -17,6 +17,7 @@ enum {
     OS_KEY_RETURN,
     OS_KEY_ESCAPE,
     OS_KEY_TAB,
+    OS_KEY_SPACE,
     OS_KEY_LEFT,
     OS_KEY_RIGHT,
     OS_KEY_UP,

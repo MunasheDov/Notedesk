@@ -503,6 +503,7 @@ static inline OS_Key x11_translate_key(KeySym ks) {
         case XK_Return:    case XK_KP_Enter:     return OS_KEY_RETURN;
         case XK_Escape:                          return OS_KEY_ESCAPE;
         case XK_Tab:       case XK_ISO_Left_Tab: return OS_KEY_TAB;
+        case XK_space:                           return OS_KEY_SPACE;
         case XK_Left:      case XK_KP_Left:      return OS_KEY_LEFT;
         case XK_Right:     case XK_KP_Right:     return OS_KEY_RIGHT;
         case XK_Up:        case XK_KP_Up:        return OS_KEY_UP;

@@ -880,6 +880,7 @@ static i32 vui_run_extra_scenario(VuiSession *s, const char *name, b32 *out_matc
     if (cstr_eq(name, "dirty_tab_dot_all_themes"))             return vui_scen_dirty_tab_dot_all_themes(s, name);
     if (cstr_eq(name, "keybindings_modal_normal_and_conflict")) return vui_scen_keybindings_modal_normal_and_conflict(s, name);
     if (cstr_eq(name, "csv_table_wysiwyg_and_sort"))           return vui_scen_csv_table_wysiwyg_and_sort(s, name);
+    if (cstr_eq(name, "spreadsheet_parity"))                   return vui_scen_spreadsheet_parity(s, name);
     if (cstr_eq(name, "tsv_wide_hscroll_and_raw_rainbow"))     return vui_scen_tsv_wide_hscroll_and_raw_rainbow(s, name);
     if (cstr_eq(name, "md_table_and_centered_image"))          return vui_scen_md_table_and_centered_image(s, name);
     if (cstr_eq(name, "file_links_hover_and_ctrl_click"))      return vui_scen_file_links_hover_and_ctrl_click(s, name);

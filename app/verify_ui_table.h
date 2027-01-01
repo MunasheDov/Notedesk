@@ -892,3 +892,100 @@ static i32 vui_scen_w10_w13_surfaces(VuiSession *s, const char *name) {
     scratch_end(sc);
     return viols;
 }
+
+static i32 vui_scen_spreadsheet_parity(VuiSession *s, const char *name) {
+    i32 viols = 0;
+    NoteApp *app = s->app;
+    /* Start with a 1-line header-only CSV (previously dead-body unclickable!) */
+    NoteTab *tab = vui_tbl_setup_tab(app, "/tmp/notedesk_vui_demo/budget.csv",
+                                     "budget.csv", SYN_LANG_CSV, 1, STR("Item,Qty,Price"));
+    if (!tab) return 1;
+    app->theme_id = THEME_DARK;
+    viols += vui_step_frame(s, name);
+    NoteTableState *ts = tab->table;
+    if (!ts || ts->col_count != 3 || !ts->has_header) return viols + 1;
+
+    VuiTblMetrics m = vui_tbl_calc_metrics(app, tab, ts);
+    Rect er = app->anchors.editor_rect;
+    i32 body_y0 = er.y + m.top_bar_h + m.hdr_h;
+
+    /* 1. Right-click empty body on header-only CSV opens CTX_TABLE (never dead) */
+    viols += vui_click(s, name, vui_tbl_col_cx(app, ts, &m, 1), body_y0 + m.row_h * 2, OS_MBTN_RIGHT);
+    if (app->popover != POP_CONTEXT || app->ctx_kind != CTX_TABLE) viols++;
+    vui_send_key(s, OS_KEY_ESCAPE, 0);
+    viols += vui_step_frame(s, name);
+
+    /* 2. Left-click ghost '+' row col 0 -> appends row 2 & starts editing; Tab-Tab-Enter adds row 3 at col 0 */
+    viols += vui_click(s, name, vui_tbl_col_cx(app, ts, &m, 0), body_y0 + m.row_h / 2, OS_MBTN_LEFT);
+    if (!ts->editing || ts->edit_row != 1 || ts->edit_col != 0) viols++;
+    viols += vui_send_text(s, name, STR("Apple"));
+    vui_send_key(s, OS_KEY_TAB, 0);
+    viols += vui_step_frame(s, name);
+    viols += vui_send_text(s, name, STR("4"));
+    vui_send_key(s, OS_KEY_TAB, 0);
+    viols += vui_step_frame(s, name);
+    viols += vui_send_text(s, name, STR("2.5"));
+    vui_send_key(s, OS_KEY_RETURN, 0);
+    viols += vui_step_frame(s, name);
+    viols += vui_expect_line(&tab->doc, 1, STR("Apple,4,2.5"), name, "tab_tab_enter_r1");
+    if (doc_total_lines(&tab->doc) != 3 || ts->cur_row != 2 || ts->cur_col != 0) viols++;
+
+    /* Type row 3 and commit */
+    viols += vui_send_text(s, name, STR("Pear"));
+    vui_send_key(s, OS_KEY_TAB, 0);
+    viols += vui_step_frame(s, name);
+    viols += vui_send_text(s, name, STR("3"));
+    vui_send_key(s, OS_KEY_TAB, 0);
+    viols += vui_step_frame(s, name);
+    viols += vui_send_text(s, name, STR("1.5"));
+    vui_send_key(s, OS_KEY_RETURN, 0);
+    viols += vui_step_frame(s, name);
+    viols += vui_expect_line(&tab->doc, 2, STR("Pear,3,1.5"), name, "r2_commit");
+
+    /* 3. Click '+' column header -> appends col 4 and starts editing header */
+    i32 add_col_x = er.x + m.gutter_w - ts->scroll_x + ts->col_widths[0] + ts->col_widths[1] + ts->col_widths[2] + 10;
+    viols += vui_click(s, name, add_col_x, er.y + m.top_bar_h + m.hdr_h / 2, OS_MBTN_LEFT);
+    if (!ts->editing || ts->edit_row != 0 || ts->edit_col != 3) viols++;
+    viols += vui_send_text(s, name, STR("Total"));
+    vui_send_key(s, OS_KEY_RETURN, 0);
+    viols += vui_step_frame(s, name);
+    viols += vui_expect_line(&tab->doc, 0, STR("Item,Qty,Price,Total"), name, "add_col_hdr");
+
+    /* 4. Compound formula in D2, then drag Fill Handle down to D3 -> auto-shifts to =B3*C3 */
+    viols += vui_send_text(s, name, STR("=(B2*C2)+1"));
+    vui_send_key(s, OS_KEY_RETURN, 0);
+    viols += vui_step_frame(s, name);
+    vui_send_key(s, OS_KEY_UP, 0);
+    viols += vui_step_frame(s, name);
+    i32 fh_x = er.x + m.gutter_w - ts->scroll_x + ts->col_widths[0] + ts->col_widths[1] + ts->col_widths[2] + ts->col_widths[3] - 1;
+    i32 fh_y = body_y0 + m.row_h - 1;
+    s->inp.mouse_x = fh_x;
+    s->inp.mouse_y = fh_y;
+    s->inp.btn_pressed[OS_MBTN_LEFT] = 1;
+    s->inp.btn_down[OS_MBTN_LEFT] = 1;
+    viols += vui_step_frame(s, name);
+    s->inp.mouse_y = body_y0 + m.row_h * 2 - 4;
+    s->inp.btn_down[OS_MBTN_LEFT] = 1;
+    viols += vui_step_frame(s, name);
+    s->inp.btn_down[OS_MBTN_LEFT] = 0;
+    s->inp.btn_released[OS_MBTN_LEFT] = 1;
+    viols += vui_step_frame(s, name);
+    viols += vui_expect_line(&tab->doc, 2, STR("Pear,3,1.5,=(B3*C3)+1"), name, "fill_handle_formula");
+
+    /* 5. Formula bar +Row / +Col buttons & Ctrl+B / Ctrl+Space / Shift+Space / Light theme */
+    i64 before_r = doc_total_lines(&tab->doc);
+    viols += vui_click_widget(s, name, STR("+Row"));
+    if (doc_total_lines(&tab->doc) != before_r + 1) viols++;
+    vui_send_key(s, OS_KEY_B, OS_MOD_CTRL);
+    viols += vui_step_frame(s, name);
+    vui_send_key(s, OS_KEY_SPACE, OS_MOD_CTRL);
+    viols += vui_step_frame(s, name);
+    if (ts->col_selected != ts->cur_col) viols++;
+    vui_send_key(s, OS_KEY_SPACE, OS_MOD_SHIFT);
+    viols += vui_step_frame(s, name);
+    if (ts->sel_anchor_col != 0 || ts->cur_col != ts->col_count - 1) viols++;
+    app->theme_id = THEME_LIGHT;
+    viols += vui_step_frame(s, name);
+    app->theme_id = THEME_DARK;
+    return viols;
+}

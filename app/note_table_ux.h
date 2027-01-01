@@ -1,0 +1,593 @@
+#pragma once
+
+/*
+ * app/note_table_ux.h — Standard Spreadsheet Interactions: Ghost '+' Row, '+' Column Header,
+ * Fill Handle Auto-Fill, Row/Col Drag Selection, Edge Auto-Scroll & Keyboard Parity (Pure C11).
+ * Included by app/note_table_view.h. Zero libc/POSIX, Win64 -Wstack-usage=4096 safe.
+ */
+
+enum {
+    NTBL_UX_ADD_COL_W_DP    = 28,
+    NTBL_UX_ADD_COL_MIN_W   = 24,
+    NTBL_UX_FILL_SZ_DP      = 7,
+    NTBL_UX_FILL_MIN_SZ     = 6,
+    NTBL_UX_FILL_HIT_PAD    = 4,
+    NTBL_UX_FILL_TINT_ALPHA = 34,
+    NTBL_UX_ADD_HOVER_ALPHA = 22,
+    NTBL_UX_DASH_LEN        = 4,
+    NTBL_UX_DASH_STEP       = 8,
+    NTBL_UX_HSCROLL_EDGE    = 28,
+};
+
+static inline b32 note_tbl_can_edit(const NoteTab *tab) {
+    return (tab && !note_tbl_is_log(tab) && !tab->is_diff && !tab->doc.is_binary) ? 1 : 0;
+}
+
+/* ---- Append Row & Append Column Helpers ---- */
+
+static b32 note_tbl_ux_append_row(NoteApp *app, NoteTab *tab, NoteTableState *ts,
+                                  i32 target_col, b32 start_edit, f64 now_sec) {
+    if (!app || !tab || !ts || !note_tbl_can_edit(tab)) return 0;
+    u8 delim = note_tbl_delim(tab->lang);
+    i64 total = i64_max(1, doc_total_lines(&tab->doc));
+    if (!note_tbl_insert_row(&tab->doc, delim, total, i32_max(1, ts->col_count), now_sec)) return 0;
+    i64 new_row = i64_max(0, doc_total_lines(&tab->doc) - 1);
+    i32 col = i32_clamp(0, target_col, i32_max(0, ts->col_count - 1));
+    ts->col_selected = IDX_NONE;
+    note_tbl_set_cursor(ts, new_row, col, 0);
+    note_tbl_after_mut(app, tab, ts, 1, 1, now_sec);
+    note_tbl_common_sync_doc_cursor(tab, new_row);
+    if (start_edit) note_tbl_begin_edit(app, tab, ts, new_row, col, STR_EMPTY, 0);
+    note_app_set_status_fmt(app, "Added row %lld", new_row + 1);
+    return 1;
+}
+
+static b32 note_tbl_ux_append_col(NoteApp *app, NoteTab *tab, NoteTableState *ts, f64 now_sec) {
+    if (!app || !tab || !ts || !note_tbl_can_edit(tab)) return 0;
+    if (ts->col_count >= NOTE_TBL_MAX_COLS) {
+        note_app_set_status(app, "Maximum column limit reached");
+        return 0;
+    }
+    if (ts->editing) (void)note_tbl_commit_edit(app, tab, ts, now_sec);
+    i32 prev_cols = i32_max(1, ts->col_count);
+    ts->ctx_col = prev_cols - 1;
+    ts->ctx_row = ts->has_header ? 0 : ts->cur_row;
+    if (!note_table_exec_cmd(app, CMD_TABLE_INSERT_COL_RIGHT, now_sec)) return 0;
+    note_tbl_ensure_layout(app, tab, ts);
+    i32 new_col = i32_clamp(0, prev_cols, i32_max(0, ts->col_count - 1));
+    ts->col_selected = IDX_NONE;
+    if (ts->has_header) {
+        note_tbl_set_cursor(ts, 0, new_col, 0);
+        note_table_ensure_cell_visible(app, tab, ts);
+        note_tbl_begin_edit(app, tab, ts, 0, new_col, STR_EMPTY, 0);
+    } else {
+        note_tbl_set_cursor(ts, ts->cur_row, new_col, 0);
+        note_table_ensure_cell_visible(app, tab, ts);
+    }
+    return 1;
+}
+
+/* ---- Fill Handle Geometry, Rendering & Drag Interaction ---- */
+
+static b32 note_tbl_ux_fill_handle_rect(const NoteTab *tab, const NoteTableState *ts,
+                                        const NoteTblGeom *g, i64 r1, i32 c1,
+                                        f32 dpi, Rect *out_draw_r, Rect *out_hit_r) {
+    if (!note_tbl_can_edit(tab) || !ts || ts->editing) return 0;
+    if (c1 < 0 || c1 >= ts->col_count || r1 < 0 || r1 >= g->total_rows) return 0;
+    i64 first_doc = (ts->has_header ? 1 : 0) + ts->scroll_row;
+    i32 fx = g->lay.body_r.x - ts->scroll_x + note_tbl_col_x(ts, c1) + ts->col_widths[c1];
+    i32 fy = 0;
+    if (ts->has_header && r1 == 0) {
+        fy = g->lay.hdr_r.y + g->lay.hdr_r.h;
+    } else {
+        if (r1 < first_doc) return 0;
+        fy = g->lay.body_r.y + (i32)(r1 - first_doc + 1) * g->row_h;
+        if (fy < g->lay.body_r.y || fy > g->lay.body_r.y + g->lay.body_r.h + g->row_h / 2) return 0;
+    }
+    if (fx < g->lay.body_r.x || fx > g->lay.body_r.x + g->lay.body_r.w + NTBL_UX_FILL_HIT_PAD) return 0;
+    i32 sz = ui_sc(dpi, (f32)NTBL_UX_FILL_SZ_DP, NTBL_UX_FILL_MIN_SZ);
+    Rect dr = rect_make(fx - sz / 2 - 1, fy - sz / 2 - 1, sz, sz);
+    Rect hr = rect_make(dr.x - NTBL_UX_FILL_HIT_PAD, dr.y - NTBL_UX_FILL_HIT_PAD,
+                        dr.w + NTBL_UX_FILL_HIT_PAD * 2, dr.h + NTBL_UX_FILL_HIT_PAD * 2);
+    if (out_draw_r) *out_draw_r = dr;
+    if (out_hit_r) *out_hit_r = hr;
+    return 1;
+}
+
+static void note_tbl_ux_fill_target_bounds(i64 r0, i32 c0, i64 r1, i32 c1,
+                                           i64 end_r, i32 end_c,
+                                           i64 *out_r0, i32 *out_c0, i64 *out_r1, i32 *out_c1) {
+    i64 dr = (end_r > r1) ? (end_r - r1) : ((end_r < r0) ? (r0 - end_r) : 0);
+    i64 dc = (end_c > c1) ? (i64)(end_c - c1) : ((end_c < c0) ? (i64)(c0 - end_c) : 0);
+    if (dr >= dc && dr > 0) {
+        *out_r0 = i64_min(r0, end_r);
+        *out_r1 = i64_max(r1, end_r);
+        *out_c0 = c0;
+        *out_c1 = c1;
+    } else if (dc > 0) {
+        *out_r0 = r0;
+        *out_r1 = r1;
+        *out_c0 = i32_min(c0, end_c);
+        *out_c1 = i32_max(c1, end_c);
+    } else {
+        *out_r0 = r0;
+        *out_r1 = r1;
+        *out_c0 = c0;
+        *out_c1 = c1;
+    }
+}
+
+static void note_tbl_ux_draw_dashed_rect(SwCanvas *c, Rect r, Color col) {
+    if (r.w <= 1 || r.h <= 1) return;
+    for (i32 x = r.x; x < r.x + r.w; x += NTBL_UX_DASH_STEP) {
+        i32 w = i32_min(NTBL_UX_DASH_LEN, r.x + r.w - x);
+        draw_rect_fill(c, rect_make(x, r.y, w, NTBL_CMN_SEL_BORDER_W), col);
+        draw_rect_fill(c, rect_make(x, r.y + r.h - NTBL_CMN_SEL_BORDER_W, w, NTBL_CMN_SEL_BORDER_W), col);
+    }
+    for (i32 y = r.y; y < r.y + r.h; y += NTBL_UX_DASH_STEP) {
+        i32 h = i32_min(NTBL_UX_DASH_LEN, r.y + r.h - y);
+        draw_rect_fill(c, rect_make(r.x, y, NTBL_CMN_SEL_BORDER_W, h), col);
+        draw_rect_fill(c, rect_make(r.x + r.w - NTBL_CMN_SEL_BORDER_W, y, NTBL_CMN_SEL_BORDER_W, h), col);
+    }
+}
+
+static void note_tbl_ux_draw_fill_overlay(NoteUi *ui, const NoteTab *tab, const NoteTableState *ts,
+                                          const NoteTblGeom *g, i64 r0, i32 c0, i64 r1, i32 c1, f32 dpi) {
+    SwCanvas *c = ui->f.c;
+    const ThemePalette *th = ui->th;
+    i64 first_doc = (ts->has_header ? 1 : 0) + ts->scroll_row;
+    if (ts->fill_dragging) {
+        i64 fr0 = r0, fr1 = r1;
+        i32 fc0 = c0, fc1 = c1;
+        note_tbl_ux_fill_target_bounds(r0, c0, r1, c1, ts->fill_end_row, ts->fill_end_col, &fr0, &fc0, &fr1, &fc1);
+        if (fr0 != r0 || fr1 != r1 || fc0 != c0 || fc1 != c1) {
+            i32 x0 = g->lay.body_r.x - ts->scroll_x + note_tbl_col_x(ts, fc0);
+            i32 x1 = g->lay.body_r.x - ts->scroll_x + note_tbl_col_x(ts, fc1) + ts->col_widths[fc1];
+            i32 y0 = (ts->has_header && fr0 == 0) ? g->lay.hdr_r.y : (g->lay.body_r.y + (i32)(fr0 - first_doc) * g->row_h);
+            i32 y1 = (ts->has_header && fr1 == 0) ? (g->lay.hdr_r.y + g->lay.hdr_r.h) : (g->lay.body_r.y + (i32)(fr1 - first_doc + 1) * g->row_h);
+            Rect pr = rect_make(x0, y0, i32_max(1, x1 - x0), i32_max(1, y1 - y0));
+            canvas_push_clip(c, g->lay.grid_r);
+            draw_rect_fill(c, pr, rgba(th->accent_bg.r, th->accent_bg.g, th->accent_bg.b, NTBL_UX_FILL_TINT_ALPHA));
+            note_tbl_ux_draw_dashed_rect(c, pr, th->accent_bg);
+            canvas_pop_clip(c);
+        }
+    }
+    Rect fh_r = {0};
+    if (note_tbl_ux_fill_handle_rect(tab, ts, g, r1, c1, dpi, &fh_r, 0)) {
+        if (ts->hover_fill_handle || ts->fill_dragging) fh_r = rect_make(fh_r.x - 1, fh_r.y - 1, fh_r.w + 2, fh_r.h + 2);
+        canvas_push_clip(c, g->lay.grid_r);
+        draw_rect_fill(c, rect_make(fh_r.x - 1, fh_r.y - 1, fh_r.w + 2, fh_r.h + 2), th->bg);
+        draw_rect_fill(c, fh_r, th->accent_bg);
+        canvas_pop_clip(c);
+    }
+}
+
+/* ---- Ghost '+' Row & '+' Column Header Rendering ---- */
+
+static void note_tbl_ux_draw_add_col_hdr(NoteUi *ui, const NoteTableState *ts, const NoteTblGeom *g,
+                                         i32 hx, i32 fm_line_h) {
+    if (g->add_col_w <= 0) return;
+    Rect ar = rect_make(hx, g->lay.hdr_r.y, g->add_col_w, g->lay.hdr_r.h);
+    if (ar.x + ar.w <= g->lay.hdr_r.x || ar.x >= g->lay.hdr_r.x + g->lay.hdr_r.w) return;
+    SwCanvas *c = ui->f.c;
+    const ThemePalette *th = ui->th;
+    if (ts->hover_add_col) {
+        draw_rect_fill(c, ar, rgba(th->accent_bg.r, th->accent_bg.g, th->accent_bg.b, NTBL_HDR_HL_ALPHA));
+    }
+    Str plus = STR("+");
+    i32 pw = os_text_width(OS_FONT_BOLD, g->fpx, plus);
+    canvas_push_clip(c, ar);
+    draw_text(c, OS_FONT_BOLD, g->fpx, ar.x + (ar.w - pw) / 2, ar.y + (ar.h - fm_line_h) / 2,
+              plus, ts->hover_add_col ? th->accent_bg : th->muted_text);
+    canvas_pop_clip(c);
+    draw_rect_fill(c, rect_make(ar.x + ar.w - 1, ar.y, 1, ar.h), th->bar_border);
+}
+
+static void note_tbl_ux_draw_add_row(NoteUi *ui, const NoteTableState *ts, const NoteTblGeom *g,
+                                     i32 ry, i32 fm_line_h) {
+    if (!g->has_add_row || ry >= g->lay.body_r.y + g->lay.body_r.h) return;
+    SwCanvas *c = ui->f.c;
+    const ThemePalette *th = ui->th;
+    i32 data_cols_w = i32_max(0, g->total_cols_w - g->add_col_w);
+    i32 band_w = i32_min(g->lay.body_r.w, i32_max(0, data_cols_w - ts->scroll_x));
+    Rect gr = rect_make(g->lay.gutter_r.x, ry, g->lay.gutter_r.w, g->row_h);
+    Color hv_bg = rgba(th->accent_bg.r, th->accent_bg.g, th->accent_bg.b, NTBL_UX_ADD_HOVER_ALPHA);
+    canvas_push_clip(c, g->lay.gutter_r);
+    if (ts->hover_add_row) draw_rect_fill(c, gr, hv_bg);
+    Str plus = STR("+");
+    i32 pw = os_text_width(OS_FONT_BOLD, g->fpx, plus);
+    draw_text(c, OS_FONT_BOLD, g->fpx, gr.x + (gr.w - pw) / 2, gr.y + (gr.h - fm_line_h) / 2,
+              plus, ts->hover_add_row ? th->accent_bg : th->gutter_fg);
+    note_table_draw_br_borders(c, gr, th->bar_border, th->gutter_border);
+    canvas_pop_clip(c);
+
+    if (band_w <= 0) return;
+    Rect br = rect_make(g->lay.body_r.x, ry, band_w, g->row_h);
+    canvas_push_clip(c, g->lay.body_r);
+    if (ts->hover_add_row) draw_rect_fill(c, br, hv_bg);
+    i32 cx = g->lay.body_r.x - ts->scroll_x;
+    for (i32 col = 0; col < ts->col_count && col < NOTE_TBL_MAX_COLS; ++col) {
+        i32 col_w = ts->col_widths[col];
+        Rect cr = rect_make(cx, ry, col_w, g->row_h);
+        cx += col_w;
+        if (cr.x + cr.w <= g->lay.body_r.x) continue;
+        if (cr.x >= g->lay.body_r.x + g->lay.body_r.w) break;
+        note_table_draw_br_borders(c, cr, th->bar_border, th->bar_border);
+    }
+    if (ts->hover_add_row || g->data_rows == 0) {
+        Str hint = STR("+ Add row");
+        i32 tx = g->lay.body_r.x - ts->scroll_x + g->cell_pad_x;
+        if (tx < g->lay.body_r.x + g->lay.body_r.w) {
+            draw_text(c, OS_FONT_REGULAR, g->fpx, tx, ry + (g->row_h - fm_line_h) / 2,
+                      hint, ts->hover_add_row ? th->text : th->muted_text);
+        }
+    }
+    canvas_pop_clip(c);
+}
+
+/* ---- Drag Edge Auto-Scroll & Mouse Helpers ---- */
+
+static void note_tbl_ux_edge_autoscroll(NoteApp *app, NoteTableState *ts, const NoteTblGeom *g,
+                                        i32 mx, i32 my, b32 allow_horiz) {
+    b32 scrolled = 0;
+    if (my < g->lay.body_r.y && ts->scroll_row > 0) {
+        ts->scroll_row--;
+        scrolled = 1;
+    } else if (my >= g->lay.body_r.y + g->lay.body_r.h && ts->scroll_row < g->lay.max_scroll_row) {
+        ts->scroll_row++;
+        scrolled = 1;
+    }
+    if (allow_horiz) {
+        if (mx < g->lay.body_r.x && ts->scroll_x > 0) {
+            ts->scroll_x = i32_max(0, ts->scroll_x - NTBL_UX_HSCROLL_EDGE);
+            scrolled = 1;
+        } else if (mx >= g->lay.body_r.x + g->lay.body_r.w && ts->scroll_x < g->lay.max_scroll_x) {
+            ts->scroll_x = i32_min(g->lay.max_scroll_x, ts->scroll_x + NTBL_UX_HSCROLL_EDGE);
+            scrolled = 1;
+        }
+    }
+    if (scrolled && app) app->animating = 1;
+}
+
+static b32 note_tbl_ux_handle_fill_mouse(NoteUi *ui, NoteTab *tab, NoteTableState *ts,
+                                         const NoteTblGeom *g, b32 hot, f32 dpi) {
+    NoteApp *app = ui->app;
+    const OS_Input *inp = ui->f.inp;
+    i32 mx = inp->mouse_x, my = inp->mouse_y;
+    i64 r0 = 0, r1 = 0;
+    i32 c0 = 0, c1 = 0;
+    note_tbl_sel_bounds(ts, g->total_rows, &r0, &c0, &r1, &c1);
+    i64 first_data = ts->has_header ? 1 : 0;
+    ts->hover_fill_handle = 0;
+
+    if (ts->fill_dragging) {
+        if (ui->f.cursor) *ui->f.cursor = OS_CURSOR_HAND;
+        if (!inp->btn_down[OS_MBTN_LEFT]) {
+            ts->fill_dragging = 0;
+            i64 fr0 = r0, fr1 = r1;
+            i32 fc0 = c0, fc1 = c1;
+            note_tbl_ux_fill_target_bounds(r0, c0, r1, c1, ts->fill_end_row, ts->fill_end_col, &fr0, &fc0, &fr1, &fc1);
+            if (fr0 != r0 || fr1 != r1 || fc0 != c0 || fc1 != c1) {
+                NoteTblFillMode mode = ((inp->mods & OS_MOD_CTRL) != 0) ? NTBL_FILL_SERIES : NTBL_FILL_SMART;
+                if (note_tbl_autofill_range(&tab->doc, note_tbl_delim(tab->lang),
+                                            r0, c0, r1, c1, fr0, fc0, fr1, fc1, mode, ui->now_sec)) {
+                    ts->sel_anchor_row = fr0;
+                    ts->sel_anchor_col = fc0;
+                    ts->cur_row = fr1;
+                    ts->cur_col = fc1;
+                    note_tbl_after_mut(app, tab, ts, 1, 1, ui->now_sec);
+                    note_app_set_status_fmt(app, "Auto-filled %lld cells",
+                                            (fr1 - fr0 + 1) * (i64)(fc1 - fc0 + 1));
+                }
+            }
+            *ui->f.needs_redraw = 1;
+            return 1;
+        }
+        note_tbl_ux_edge_autoscroll(app, ts, g, mx, my, 1);
+        i64 hr = first_data + ts->scroll_row + (i64)((my - g->lay.body_r.y) / g->row_h);
+        if (my < g->lay.body_r.y) hr = i64_max(ts->has_header ? 0 : 0, first_data + ts->scroll_row - 1);
+        i64 max_fill_r = i64_min(g->total_rows + (i64)g->lay.vis_body_rows, (i64)NOTE_TBL_SORT_MAX_ROWS - 1);
+        hr = i64_clamp(first_data, hr, i64_max(first_data, max_fill_r));
+        i32 hc = note_tbl_hit_col(ts, g, mx);
+        if (hc < 0) hc = (mx <= g->lay.body_r.x) ? 0 : i32_max(0, ts->col_count - 1);
+        if (hr != ts->fill_end_row || hc != ts->fill_end_col) {
+            ts->fill_end_row = hr;
+            ts->fill_end_col = hc;
+            *ui->f.needs_redraw = 1;
+        }
+        return 1;
+    }
+
+    Rect fh_draw = {0}, fh_hit = {0};
+    if (hot && note_tbl_ux_fill_handle_rect(tab, ts, g, r1, c1, dpi, &fh_draw, &fh_hit) &&
+        ui_region_contains(fh_hit, mx, my)) {
+        ts->hover_fill_handle = 1;
+        if (ui->f.cursor) *ui->f.cursor = OS_CURSOR_HAND;
+        chrome_set_tooltip(ui, &app->anchors, fh_draw, STR("Drag to auto-fill (double-click to fill down)"), 1);
+        if (inp->btn_pressed[OS_MBTN_LEFT]) {
+            app->focus = FOCUS_EDITOR;
+            f64 dt = ui->now_sec - ts->fill_click_t;
+            if (dt >= 0.0 && dt <= NE_DBLCLK_SEC) {
+                ts->fill_click_t = 0.0;
+                i64 tgt = note_tbl_autofill_dblclick_target(&tab->doc, note_tbl_delim(tab->lang),
+                                                            r0, c0, r1, c1, g->total_rows);
+                if (tgt > r1 && note_tbl_autofill_range(&tab->doc, note_tbl_delim(tab->lang),
+                                                        r0, c0, r1, c1, r0, c0, tgt, c1, NTBL_FILL_SMART, ui->now_sec)) {
+                    ts->sel_anchor_row = r0;
+                    ts->sel_anchor_col = c0;
+                    ts->cur_row = tgt;
+                    ts->cur_col = c1;
+                    note_tbl_after_mut(app, tab, ts, 1, 1, ui->now_sec);
+                    note_app_set_status_fmt(app, "Filled down to row %lld", tgt + 1);
+                }
+            } else {
+                ts->fill_click_t = ui->now_sec;
+                ts->fill_dragging = 1;
+                ts->fill_end_row = r1;
+                ts->fill_end_col = c1;
+            }
+            *ui->f.needs_redraw = 1;
+            return 1;
+        }
+    }
+    return 0;
+}
+
+static b32 note_tbl_ux_try_add_col_hdr(NoteUi *ui, NoteTab *tab, NoteTableState *ts,
+                                       const NoteTblGeom *g, i32 data_cols_w, i32 div_c) {
+    if (g->add_col_w <= 0 || div_c >= 0) return 0;
+    const OS_Input *inp = ui->f.inp;
+    Rect add_r = rect_make(g->lay.hdr_r.x - ts->scroll_x + data_cols_w, g->lay.hdr_r.y, g->add_col_w, g->lay.hdr_r.h);
+    if (!ui_region_contains(add_r, inp->mouse_x, inp->mouse_y)) return 0;
+    ts->hover_add_col = 1;
+    if (ui->f.cursor) *ui->f.cursor = OS_CURSOR_HAND;
+    chrome_set_tooltip(ui, &ui->app->anchors, add_r, STR("Add column"), 1);
+    if (inp->btn_pressed[OS_MBTN_LEFT]) {
+        ui->app->focus = FOCUS_EDITOR;
+        (void)note_tbl_ux_append_col(ui->app, tab, ts, ui->now_sec);
+        *ui->f.needs_redraw = 1;
+    }
+    return 1;
+}
+
+static void note_tbl_ux_click_add_row(NoteUi *ui, NoteTab *tab, NoteTableState *ts,
+                                      i32 target_col, b32 start_edit) {
+    NoteApp *app = ui->app;
+    if (ui->f.inp->ime_active) os_window_ime_commit();
+    note_app_close_popover(app, 1);
+    if (ts->editing) (void)note_tbl_commit_edit(app, tab, ts, ui->now_sec);
+    app->focus = FOCUS_EDITOR;
+    (void)note_tbl_ux_append_row(app, tab, ts, target_col, start_edit, ui->now_sec);
+    *ui->f.needs_redraw = 1;
+}
+
+static void note_tbl_ux_handle_active_drags(NoteUi *ui, NoteTab *tab, NoteTableState *ts,
+                                            const NoteTblGeom *g) {
+    const OS_Input *inp = ui->f.inp;
+    i32 mx = inp->mouse_x, my = inp->mouse_y;
+    i64 first_data = ts->has_header ? 1 : 0;
+    if (ts->selecting) {
+        if (!inp->btn_down[OS_MBTN_LEFT]) ts->selecting = 0;
+        else if (g->data_rows > 0) {
+            note_tbl_ux_edge_autoscroll(ui->app, ts, g, mx, my, 1);
+            if (note_table_handle_drag_select(g->lay.body_r, mx, my, g->row_h, first_data,
+                                              ts->scroll_row, g->total_rows, ts->col_widths,
+                                              ts->col_count, ts->scroll_x, &ts->cur_row, &ts->cur_col)) {
+                *ui->f.needs_redraw = 1;
+            }
+        }
+    }
+    if (ts->selecting_rows) {
+        if (!inp->btn_down[OS_MBTN_LEFT]) ts->selecting_rows = 0;
+        else if (g->data_rows > 0) {
+            note_tbl_ux_edge_autoscroll(ui->app, ts, g, mx, my, 0);
+            i32 cy = i32_clamp(g->lay.body_r.y, my, g->lay.body_r.y + i32_max(0, g->lay.body_r.h - 1));
+            i64 hr = i64_clamp(first_data, first_data + ts->scroll_row + (i64)((cy - g->lay.body_r.y) / g->row_h),
+                               g->total_rows - 1);
+            if (hr != ts->cur_row) {
+                ts->cur_row = hr;
+                ts->sel_anchor_col = 0;
+                ts->cur_col = i32_max(0, ts->col_count - 1);
+                *ui->f.needs_redraw = 1;
+            }
+        }
+    }
+    if (ts->selecting_cols) {
+        if (!inp->btn_down[OS_MBTN_LEFT]) ts->selecting_cols = 0;
+        else {
+            note_tbl_ux_edge_autoscroll(ui->app, ts, g, mx, my, 1);
+            i32 hc = note_tbl_hit_col(ts, g, i32_clamp(g->lay.hdr_r.x, mx, g->lay.hdr_r.x + i32_max(0, g->lay.hdr_r.w - 1)));
+            if (hc < 0) hc = (mx <= g->lay.hdr_r.x) ? 0 : i32_max(0, ts->col_count - 1);
+            if (hc != ts->cur_col) {
+                ts->cur_col = hc;
+                ts->col_selected = hc;
+                ts->sel_anchor_row = first_data;
+                ts->cur_row = i64_max(first_data, g->total_rows - 1);
+                *ui->f.needs_redraw = 1;
+            }
+        }
+    }
+    (void)tab;
+}
+
+/* ---- Keyboard Edit-Commit & Spreadsheet Shortcuts Parity ---- */
+
+static void note_tbl_ux_commit_edit_move(NoteApp *app, NoteTab *tab, NoteTableState *ts,
+                                         NoteTblEditAction act, b32 shift, b32 ctrl,
+                                         i32 max_col, f64 now_sec) {
+    u8 delim = note_tbl_delim(tab->lang);
+    i64 r0 = 0, r1 = 0;
+    i32 c0 = 0, c1 = 0;
+    note_tbl_sel_bounds(ts, i64_max(1, doc_total_lines(&tab->doc)), &r0, &c0, &r1, &c1);
+    if (act == NTBL_EDIT_COMMIT_ENTER && ctrl) {
+        Str val = textbox_str(&ts->edit_box);
+        ts->editing = 0;
+        ts->editing_in_fx = 0;
+        if (r1 > r0 || c1 > c0) {
+            if (note_tbl_fill_batch_value(&tab->doc, delim, r0, c0, r1, c1, val, now_sec)) {
+                note_tbl_after_mut(app, tab, ts, 1, 0, now_sec);
+            }
+        } else if (note_tbl_set_cell(&tab->doc, delim, ts->edit_row, ts->edit_col, val, now_sec)) {
+            note_tbl_after_mut(app, tab, ts, 1, 0, now_sec);
+        }
+        note_table_ensure_cell_visible(app, tab, ts);
+        return;
+    }
+    (void)note_tbl_commit_edit(app, tab, ts, now_sec);
+    i64 total = i64_max(1, doc_total_lines(&tab->doc));
+    i64 min_r = ts->has_header ? 0 : 0;
+    if (act == NTBL_EDIT_COMMIT_ENTER) {
+        i32 dest_c = (!shift && ts->tab_run_active) ? i32_clamp(0, ts->tab_start_col, max_col) : ts->cur_col;
+        ts->tab_run_active = 0;
+        if (!shift && ts->cur_row == total - 1 && note_tbl_can_edit(tab)) {
+            b32 should_add = (ts->has_header && ts->cur_row == 0) || !note_tbl_row_is_empty(&tab->doc, delim, ts->cur_row);
+            if (should_add && note_tbl_ux_append_row(app, tab, ts, dest_c, 0, now_sec)) return;
+        }
+        i64 nr = i64_clamp(min_r, ts->cur_row + (shift ? -1 : 1), total - 1);
+        note_tbl_set_cursor(ts, nr, dest_c, 0);
+    } else if (act == NTBL_EDIT_COMMIT_TAB) {
+        if (!ts->tab_run_active) {
+            ts->tab_start_col = ts->cur_col;
+            ts->tab_run_active = 1;
+        }
+        if (!shift) {
+            if (ts->cur_col < max_col) note_tbl_set_cursor(ts, ts->cur_row, ts->cur_col + 1, 0);
+            else if (ts->cur_row + 1 < total) note_tbl_set_cursor(ts, ts->cur_row + 1, 0, 0);
+            else if (note_tbl_can_edit(tab) && note_tbl_ux_append_row(app, tab, ts, 0, 0, now_sec)) return;
+            else note_tbl_set_cursor(ts, ts->cur_row, max_col, 0);
+        } else {
+            if (ts->cur_col > 0) note_tbl_set_cursor(ts, ts->cur_row, ts->cur_col - 1, 0);
+            else if (ts->cur_row > min_r) note_tbl_set_cursor(ts, ts->cur_row - 1, max_col, 0);
+        }
+    }
+    note_table_ensure_cell_visible(app, tab, ts);
+}
+
+static b32 note_tbl_ux_handle_special_key(NoteApp *app, NoteTab *tab, NoteTableState *ts,
+                                          OS_Key k, u32 m, i64 total_rows, i32 max_col,
+                                          f64 now_sec, b32 *out_moved, b32 *out_edited) {
+    b32 ctrl = (m & OS_MOD_CTRL) != 0, shift = (m & OS_MOD_SHIFT) != 0, alt = (m & OS_MOD_ALT) != 0;
+    u8 delim = note_tbl_delim(tab->lang);
+    i64 first_data = (ts->has_header && total_rows > 1) ? 1 : 0;
+    i64 r0 = 0, r1 = 0;
+    i32 c0 = 0, c1 = 0;
+    note_tbl_sel_bounds(ts, total_rows, &r0, &c0, &r1, &c1);
+
+    /* Ctrl+Arrow / Ctrl+Shift+Arrow: jump to contiguous data block edge */
+    if (ctrl && !alt && (k == OS_KEY_LEFT || k == OS_KEY_RIGHT || k == OS_KEY_UP || k == OS_KEY_DOWN)) {
+        i32 dr = (k == OS_KEY_DOWN) ? 1 : ((k == OS_KEY_UP) ? -1 : 0);
+        i32 dc = (k == OS_KEY_RIGHT) ? 1 : ((k == OS_KEY_LEFT) ? -1 : 0);
+        i64 nr = ts->cur_row;
+        i32 nc = ts->cur_col;
+        note_tbl_ctrl_jump(note_tbl_doc_const(tab), delim, ts->cur_row, ts->cur_col,
+                           0, total_rows - 1, max_col, dr, dc, &nr, &nc);
+        ts->col_selected = IDX_NONE;
+        ts->tab_run_active = 0;
+        note_tbl_set_cursor(ts, nr, nc, shift);
+        *out_moved = 1;
+        return 1;
+    }
+    /* Down on a header-only sheet creates the first data row */
+    if (k == OS_KEY_DOWN && !ctrl && !alt && !shift && ts->has_header && total_rows == 1 && note_tbl_can_edit(tab)) {
+        if (note_tbl_ux_append_row(app, tab, ts, ts->cur_col, 0, now_sec)) *out_edited = 1;
+        return 1;
+    }
+    /* Tab / Shift+Tab row-wrapping & bottom-right auto-append */
+    if (k == OS_KEY_TAB && !ctrl && !alt) {
+        ts->col_selected = IDX_NONE;
+        if (!ts->tab_run_active) {
+            ts->tab_start_col = ts->cur_col;
+            ts->tab_run_active = 1;
+        }
+        if (!shift) {
+            if (ts->cur_col < max_col) note_tbl_set_cursor(ts, ts->cur_row, ts->cur_col + 1, 0);
+            else if (ts->cur_row + 1 < total_rows) note_tbl_set_cursor(ts, ts->cur_row + 1, 0, 0);
+            else if (note_tbl_can_edit(tab) &&
+                     ((ts->has_header && total_rows == 1) || !note_tbl_row_is_empty(&tab->doc, delim, ts->cur_row))) {
+                if (note_tbl_ux_append_row(app, tab, ts, 0, 0, now_sec)) *out_edited = 1;
+                return 1;
+            }
+        } else {
+            if (ts->cur_col > 0) note_tbl_set_cursor(ts, ts->cur_row, ts->cur_col - 1, 0);
+            else if (ts->cur_row > 0) note_tbl_set_cursor(ts, ts->cur_row - 1, max_col, 0);
+        }
+        *out_moved = 1;
+        return 1;
+    }
+    /* Ctrl+Space = select column, Shift+Space = select row */
+    if (k == OS_KEY_SPACE && ctrl && !alt && !shift) {
+        ts->sel_anchor_row = first_data;
+        ts->cur_row = i64_max(first_data, total_rows - 1);
+        ts->sel_anchor_col = ts->cur_col;
+        ts->col_selected = ts->cur_col;
+        *out_moved = 1;
+        return 1;
+    }
+    if (k == OS_KEY_SPACE && shift && !ctrl && !alt) {
+        ts->col_selected = IDX_NONE;
+        ts->sel_anchor_col = 0;
+        ts->cur_col = max_col;
+        *out_moved = 1;
+        return 1;
+    }
+    /* Ctrl+B / Ctrl+I / Ctrl+U: cell formatting */
+    if (ctrl && !alt && !shift && (k == OS_KEY_B || k == OS_KEY_I || k == OS_KEY_U)) {
+        u32 flag = (k == OS_KEY_B) ? (u32)NCELL_F_BOLD : ((k == OS_KEY_I) ? (u32)NCELL_F_ITALIC : (u32)NCELL_F_UNDERLINE);
+        if (note_sheet_apply_style_range(app, tab, r0, c0, r1, c1, NSH_OP_TOGGLE_FLAG, flag)) *out_moved = 1;
+        return 1;
+    }
+    /* Ctrl+D (Fill Down) & Ctrl+R (Fill Right) */
+    if (ctrl && !alt && !shift && (k == OS_KEY_D || k == OS_KEY_R)) {
+        if (!note_tbl_block_log_edit(app, tab)) {
+            b32 is_r = (k == OS_KEY_R) ? 1 : 0;
+            if (note_tbl_fill_dir(&tab->doc, delim, r0, c0, r1, c1, ts->has_header ? 1 : 0, is_r, now_sec)) {
+                *out_edited = 1;
+                note_app_set_status(app, is_r ? "Filled right" : "Filled down");
+            }
+        }
+        return 1;
+    }
+    /* Alt+Up / Alt+Down: Move selected row(s) up/down */
+    if (alt && !ctrl && !shift && (k == OS_KEY_UP || k == OS_KEY_DOWN)) {
+        if (!note_tbl_block_log_edit(app, tab)) {
+            i64 dir = (k == OS_KEY_UP) ? -1 : 1;
+            i64 min_r = ts->has_header ? 1 : 0;
+            if (note_tbl_move_rows(&tab->doc, r0, r1, min_r, dir, now_sec)) {
+                note_sheet_styles_move_rows(note_sheet_styles_active(tab), r0, r1, dir);
+                ts->sel_anchor_row += dir;
+                ts->cur_row += dir;
+                *out_edited = 1;
+            }
+        }
+        return 1;
+    }
+    /* Alt+Shift+Down: Duplicate selected row(s) below */
+    if (alt && shift && !ctrl && k == OS_KEY_DOWN) {
+        if (!note_tbl_block_log_edit(app, tab)) {
+            if (note_tbl_duplicate_rows(&tab->doc, r0, r1, now_sec)) {
+                note_sheet_styles_dup_rows(note_sheet_styles_active(tab), r0, r1);
+                i64 span = r1 - r0 + 1;
+                ts->sel_anchor_row = r1 + 1;
+                ts->cur_row = r1 + span;
+                *out_edited = 1;
+                note_app_set_status_fmt(app, "Duplicated %lld row%s", span, span == 1 ? "" : "s");
+            }
+        }
+        return 1;
+    }
+    /* Ctrl+Shift+K: Delete selected row(s) */
+    if (ctrl && shift && !alt && k == OS_KEY_K) {
+        if (!note_tbl_block_log_edit(app, tab)) {
+            i64 span = r1 - r0 + 1;
+            if (note_tbl_delete_rows(&tab->doc, r0, r1, now_sec)) {
+                note_sheet_styles_shift_rows(note_sheet_styles_active(tab), r0, -span);
+                i64 nr = i64_clamp(0, r0, i64_max(0, doc_total_lines(&tab->doc) - 1));
+                ts->cur_row = ts->sel_anchor_row = nr;
+                *out_edited = 1;
+                note_app_set_status_fmt(app, "Deleted %lld row%s", span, span == 1 ? "" : "s");
+            }
+        }
+        return 1;
+    }
+    return 0;
+}

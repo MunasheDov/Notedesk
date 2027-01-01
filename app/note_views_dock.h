@@ -203,13 +203,31 @@ static void note_views_render_editor_area(NoteUi *ui, NoteTab *tab, ChromeAnchor
     note_addr_bar_draw_overlay(ui);
 }
 
+static b32 note_views_tab_is_sheet(const NoteTab *tab) {
+    if (!tab || tab->is_diff || tab->doc.is_binary) return 0;
+    return (tab->view_id == VIEW_TABLE || (syn_lang_is_table(tab->lang) && tab->md_wysiwyg)) ? 1 : 0;
+}
+
 static b32 note_views_w4_f2_table_guard(const NoteTab *tab, NoteCmdId cid, OS_Key k, u32 mods) {
-    if (cid != CMD_NEXT_BOOKMARK || k != OS_KEY_F2 || (mods & (u32)NVD_MOD_MASK) != 0u) return 0;
     if (!tab) return 0;
-    if (tab->view_id == VIEW_SQLITE && !tab->is_diff) return 1;
-    if (!tab->md_wysiwyg || tab->doc.is_binary) return 0;
-    if (syn_lang_is_table(tab->lang)) return 1;
-    return (tab->lang == SYN_LANG_MARKDOWN && md_tbl_is_active(tab)) ? 1 : 0;
+    if (cid == CMD_NEXT_BOOKMARK && k == OS_KEY_F2 && (mods & (u32)NVD_MOD_MASK) == 0u) {
+        if (tab->view_id == VIEW_SQLITE && !tab->is_diff) return 1;
+        if (note_views_tab_is_sheet(tab)) return 1;
+        return (tab->md_wysiwyg && !tab->doc.is_binary && tab->lang == SYN_LANG_MARKDOWN && md_tbl_is_active(tab)) ? 1 : 0;
+    }
+    if (!note_views_tab_is_sheet(tab)) return 0;
+    if (tab->table && tab->table->editing) {
+        if (cid == CMD_UNDO || cid == CMD_REDO || cid == CMD_WORD_BOLD || cid == CMD_WORD_ITALIC ||
+            cid == CMD_WORD_UNDERLINE || cid == CMD_ADD_NEXT_OCCURRENCE || cid == CMD_RELOAD_FILE ||
+            cid == CMD_DUPLICATE_LINE || cid == CMD_TOGGLE_BOOKMARK) {
+            return 1;
+        }
+    }
+    if (cid == CMD_WORD_BOLD || cid == CMD_WORD_ITALIC || cid == CMD_WORD_UNDERLINE ||
+        cid == CMD_ADD_NEXT_OCCURRENCE || cid == CMD_RELOAD_FILE || cid == CMD_DUPLICATE_LINE) {
+        return 1;
+    }
+    return 0;
 }
 
 static b32 note_views_w4_escape_dock(NoteApp *app, OS_Key k, b32 *out_redraw) {

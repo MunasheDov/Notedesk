@@ -2,6 +2,7 @@
 #pragma once
 
 #include "app/note_sheet_style.h"
+#include "app/note_table_ops.h"
 
 static void test_sheet_style_primitives(void) {
     /* Hex RGB parser: #RGB, #RRGGBB, AARRGGBB, invalid */
@@ -287,8 +288,90 @@ static void test_tab_drag_v2_zorder_and_hover(void) {
     mock_vfs_reset();
 }
 
+static void test_spreadsheet_parity_ops(void) {
+    NoteDoc doc;
+    doc_init(&doc);
+    doc_set_text_mem(&doc, STR("Item,Qty,Price\nApple,2,1.5\nBanana,4,0.5\nCherry,6,2.0"));
+
+    /* 1. Multi-row duplicate, move up/down & delete with single-step Undo */
+    CHECK(note_tbl_duplicate_rows(&doc, 1, 2, 1.0));
+    CHECK(doc_total_lines(&doc) == 6);
+    CHECK(note_tbl_move_rows(&doc, 3, 4, 1, -1, 2.0));
+    ArenaTemp sc = scratch_begin(0, 0);
+    u8 *lb = arena_push_raw(sc.arena, u8, NOTE_LINE_READ_CAP);
+    i64 gl = doc_read_line(&doc, 2, lb, NOTE_LINE_READ_CAP, 0, 0);
+    CHECK(str_eq(str_make(lb, (isize)gl), STR("Apple,2,1.5")));
+    CHECK(note_tbl_delete_rows(&doc, 2, 3, 3.0));
+    CHECK(doc_total_lines(&doc) == 4);
+    CHECK(note_doc_undo(&doc));
+    CHECK(doc_total_lines(&doc) == 6);
+
+    /* 2. Formula A1 reference shifting ($A$1 / $A1 / A$1 / A1) */
+    Str shifted = note_tbl_shift_formula(sc.arena, STR("=SUM($A$1:A2)+$B2+C$1+D2"), 3, 1);
+    CHECK(str_eq(shifted, STR("=SUM($A$1:B5)+$B5+D$1+E5")));
+
+    /* 3. Smart Auto-Fill: linear numeric, ISO date leap-year rollover, trailing-num, formula & past-EOF append */
+    doc_set_text_mem(&doc, STR("ID,Date,Label,Val,Calc\n1,2024-02-28,Item 01,10,=D2*2\n2,2024-02-29,Item 02,20,=D3*2"));
+    CHECK(note_tbl_autofill_range(&doc, ',', 1, 0, 2, 4, 1, 0, 4, 4, NTBL_FILL_SMART, 5.0));
+    CHECK(doc_total_lines(&doc) == 5);
+    gl = doc_read_line(&doc, 3, lb, NOTE_LINE_READ_CAP, 0, 0);
+    CHECK(str_eq(str_make(lb, (isize)gl), STR("3,2024-03-01,Item 03,30,=D4*2")));
+    gl = doc_read_line(&doc, 4, lb, NOTE_LINE_READ_CAP, 0, 0);
+    CHECK(str_eq(str_make(lb, (isize)gl), STR("4,2024-03-02,Item 04,40,=D5*2")));
+
+    /* Single pure number: SMART copies, SERIES increments */
+    doc_set_text_mem(&doc, STR("N\n42\n\n"));
+    CHECK(note_tbl_autofill_range(&doc, ',', 1, 0, 1, 0, 1, 0, 3, 0, NTBL_FILL_SMART, 6.0));
+    gl = doc_read_line(&doc, 3, lb, NOTE_LINE_READ_CAP, 0, 0);
+    CHECK(str_eq(str_make(lb, (isize)gl), STR("42")));
+    CHECK(note_tbl_autofill_range(&doc, ',', 1, 0, 1, 0, 1, 0, 3, 0, NTBL_FILL_SERIES, 7.0));
+    gl = doc_read_line(&doc, 3, lb, NOTE_LINE_READ_CAP, 0, 0);
+    CHECK(str_eq(str_make(lb, (isize)gl), STR("44")));
+
+    /* 4. Ctrl+D (copy + formula shift, never mutating Item 01) & Ctrl+R & Ctrl+Enter batch fill */
+    doc_set_text_mem(&doc, STR("A,B,C\nItem 01,=A2,\n,,\n,,"));
+    CHECK(note_tbl_fill_dir(&doc, ',', 1, 0, 3, 1, 1, 0, 8.0));
+    gl = doc_read_line(&doc, 3, lb, NOTE_LINE_READ_CAP, 0, 0);
+    CHECK(str_eq(str_make(lb, (isize)gl), STR("Item 01,=A4,")));
+    CHECK(note_tbl_fill_dir(&doc, ',', 1, 0, 1, 2, 1, 1, 9.0));
+    gl = doc_read_line(&doc, 1, lb, NOTE_LINE_READ_CAP, 0, 0);
+    CHECK(str_eq(str_make(lb, (isize)gl), STR("Item 01,Item 01,Item 01")));
+    CHECK(note_tbl_fill_batch_value(&doc, ',', 2, 0, 3, 2, STR("99"), 10.0));
+    gl = doc_read_line(&doc, 3, lb, NOTE_LINE_READ_CAP, 0, 0);
+    CHECK(str_eq(str_make(lb, (isize)gl), STR("99,99,99")));
+
+    /* 5. Ctrl+Arrow block-edge jump & double-click fill target */
+    doc_set_text_mem(&doc, STR("A,B\n1,x\n2,\n3,\n,\n5,y"));
+    i64 jr = 0;
+    i32 jc = 0;
+    note_tbl_ctrl_jump(&doc, ',', 1, 0, 0, 5, 1, 1, 0, &jr, &jc);
+    CHECK(jr == 3 && jc == 0);
+    note_tbl_ctrl_jump(&doc, ',', 3, 0, 0, 5, 1, 1, 0, &jr, &jc);
+    CHECK(jr == 5 && jc == 0);
+    CHECK(note_tbl_autofill_dblclick_target(&doc, ',', 1, 1, 1, 1, 6) == 3);
+
+    /* 6. Empty 0-byte CSV column append + style row move/dup */
+    doc_set_text_mem(&doc, STR_EMPTY);
+    CHECK(note_tbl_append_col_empty_doc(&doc, ',', 1, 11.0));
+    CHECK(doc.total_bytes == 1);
+    NoteSheetStyles *st = note_sheet_styles_new();
+    NoteCellStyle cs = {0};
+    cs.flags = (u16)NCELL_F_BOLD;
+    note_sheet_styles_set_cell(st, 1, 0, cs);
+    note_sheet_styles_dup_rows(st, 1, 1);
+    NoteCellStyle got = {0};
+    CHECK(note_sheet_styles_get(st, 2, 0, &got) && (got.flags & (u16)NCELL_F_BOLD) != 0u);
+    note_sheet_styles_move_rows(st, 2, 2, -1);
+    CHECK(note_sheet_styles_get(st, 1, 0, &got) && (got.flags & (u16)NCELL_F_BOLD) != 0u);
+    note_sheet_styles_free(st);
+
+    scratch_end(sc);
+    doc_free(&doc);
+}
+
 static void run_sheet_style_tests(void) {
     test_sheet_style_primitives();
     test_ods_and_xlsx_color_roundtrip();
     test_tab_drag_v2_zorder_and_hover();
+    test_spreadsheet_parity_ops();
 }

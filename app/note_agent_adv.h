@@ -149,7 +149,7 @@ static OS_Key agent_parse_key_name(Str s) {
     static const AgentEnumMap kKeyNames[] = {
         { "enter", OS_KEY_RETURN }, { "return", OS_KEY_RETURN },
         { "escape", OS_KEY_ESCAPE }, { "esc", OS_KEY_ESCAPE },
-        { "tab", OS_KEY_TAB }, { "backspace", OS_KEY_BACKSPACE }, { "bs", OS_KEY_BACKSPACE },
+        { "tab", OS_KEY_TAB }, { "space", OS_KEY_SPACE }, { "backspace", OS_KEY_BACKSPACE }, { "bs", OS_KEY_BACKSPACE },
         { "delete", OS_KEY_DELETE }, { "del", OS_KEY_DELETE },
         { "left", OS_KEY_LEFT }, { "right", OS_KEY_RIGHT },
         { "up", OS_KEY_UP }, { "down", OS_KEY_DOWN },

@@ -542,6 +542,8 @@ static const VuiScenSpec kAllScenarios[] = {
     { "dirty_tab_dot_all_themes",             1280, 720,  1.0f },
     { "keybindings_modal_normal_and_conflict", 1280, 720, 1.0f },
     { "csv_table_wysiwyg_and_sort",           1280, 720,  1.0f },
+    { "spreadsheet_parity",                   1280, 720,  1.0f },
+    { "spreadsheet_parity",                   800,  600,  1.0f },
     { "tsv_wide_hscroll_and_raw_rainbow",     900,  600,  1.0f },
     { "md_table_and_centered_image",          1280, 720,  1.0f },
     { "file_links_hover_and_ctrl_click",      1280, 720,  1.0f },

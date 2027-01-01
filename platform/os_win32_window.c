@@ -488,6 +488,7 @@ static OS_Key win32_translate_vk(WPARAM vk) {
         case VK_RETURN:          return OS_KEY_RETURN;
         case VK_ESCAPE:          return OS_KEY_ESCAPE;
         case VK_TAB:             return OS_KEY_TAB;
+        case VK_SPACE:           return OS_KEY_SPACE;
         case VK_LEFT:            return OS_KEY_LEFT;
         case VK_RIGHT:           return OS_KEY_RIGHT;
         case VK_UP:              return OS_KEY_UP;

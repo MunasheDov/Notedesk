@@ -209,6 +209,7 @@ static const NoteKeyNameEntry kNoteKeyNames[] = {
     { OS_KEY_RETURN,    "Enter" },
     { OS_KEY_ESCAPE,    "Escape" },
     { OS_KEY_TAB,       "Tab" },
+    { OS_KEY_SPACE,     "Space" },
     { OS_KEY_LEFT,      "Left" },
     { OS_KEY_RIGHT,     "Right" },
     { OS_KEY_UP,        "Up" },
