@@ -88,24 +88,55 @@ static b32 note_app_reload_tab_idx(NoteApp *app, i32 idx, b32 preserve_view) {
         if (tab_h_is_nil(app->overlays[oi].tab)) app->overlays[oi].tab = tab_h_from_idx0(idx);
     }
 
-    note_tab_free_sqlite(t);
-    note_asset_store_free(&t->assets);
-    note_sheet_book_free(&t->sheets);
-    doc_free(&t->doc);
-    t->doc = tmp->doc;
-    t->codec_id = tmp->codec_id;
-    t->assets = tmp->assets;
-    t->sheets = tmp->sheets;
-    t->sqlite_view = tmp->sqlite_view;
-    if (tmp->codec_id != CODEC_ID_RAW_TEXT) {
-        t->word_mode = tmp->word_mode;
-        t->md_wysiwyg = tmp->md_wysiwyg;
-        t->lang = tmp->lang;
-        t->lang_manual = tmp->lang_manual;
+    b32 undoable_ok = 0;
+    if (t->codec_id == CODEC_ID_RAW_TEXT && tmp->codec_id == CODEC_ID_RAW_TEXT &&
+        !t->doc.is_binary && !tmp->doc.is_binary &&
+        (t->doc.dirty || t->doc.edit_gen > 0) &&
+        tmp->doc.total_bytes <= (i64)NOTE_SYNC_INDEX_LIMIT &&
+        t->doc.total_bytes <= (i64)NOTE_SYNC_INDEX_LIMIT) {
+        i64 new_len = tmp->doc.total_bytes;
+        u8 *new_buf = (new_len > 0) ? (u8 *)os_mem_alloc((usize)new_len) : 0;
+        if (new_len == 0 || new_buf) {
+            i64 got = (new_len > 0) ? doc_read_bytes(&tmp->doc, 0, new_buf, new_len) : 0;
+            i64 cur_after = preserve_view ? i64_clamp(0, saved_cursor, got) : 0;
+            b32 rep_ok = (t->doc.total_bytes > 0 || got > 0)
+                             ? doc_replace_range(&t->doc, 0, t->doc.total_bytes,
+                                                 str_make(new_buf, (isize)got),
+                                                 cur_after, cur_after, 0, app->last_time_sec)
+                             : 1;
+            os_mem_free(new_buf);
+            if (rep_ok) {
+                t->doc.eol = tmp->doc.eol;
+                t->doc.has_bom = tmp->doc.has_bom;
+                doc_mark_clean(&t->doc);
+                note_tab_free_sqlite(tmp);
+                note_asset_store_free(&tmp->assets);
+                note_sheet_book_free(&tmp->sheets);
+                doc_free(&tmp->doc);
+                undoable_ok = 1;
+            }
+        }
     }
-    t->doc.on_edit = saved_on_edit;
-    t->doc.on_swap = saved_on_swap;
-    t->doc.on_edit_ctx = saved_ctx;
+    if (!undoable_ok) {
+        note_tab_free_sqlite(t);
+        note_asset_store_free(&t->assets);
+        note_sheet_book_free(&t->sheets);
+        doc_free(&t->doc);
+        t->doc = tmp->doc;
+        t->codec_id = tmp->codec_id;
+        t->assets = tmp->assets;
+        t->sheets = tmp->sheets;
+        t->sqlite_view = tmp->sqlite_view;
+        if (tmp->codec_id != CODEC_ID_RAW_TEXT) {
+            t->word_mode = tmp->word_mode;
+            t->md_wysiwyg = tmp->md_wysiwyg;
+            t->lang = tmp->lang;
+            t->lang_manual = tmp->lang_manual;
+        }
+        t->doc.on_edit = saved_on_edit;
+        t->doc.on_swap = saved_on_swap;
+        t->doc.on_edit_ctx = saved_ctx;
+    }
 
     if (preserve_view) {
         i64 clamped_cur = i64_clamp(0, saved_cursor, t->doc.total_bytes);
@@ -117,6 +148,9 @@ static b32 note_app_reload_tab_idx(NoteApp *app, i32 idx, b32 preserve_view) {
         t->top_subrow = (t->top_line == saved_top_line) ? i32_max(0, saved_top_sub) : 0;
         t->scroll_x = i32_max(0, saved_scroll_x);
     } else {
+        t->doc.cursor = 0;
+        t->doc.sel_anchor = 0;
+        t->doc.has_sel = 0;
         t->top_line = 0;
         t->top_subrow = 0;
         t->scroll_x = 0;
@@ -169,7 +203,7 @@ void note_app_poll_external_changes(NoteApp *app, f64 now_sec) {
 b32 note_app_reload_active_tab(NoteApp *app) {
     if (!app || !app->tabs || app->active_tab < 0 || app->active_tab >= app->tab_count) return 0;
     NoteTab *t = &app->tabs[app->active_tab];
-    if (t->is_scratch || !t->path[0]) {
+    if (t->is_scratch || t->is_diff || t->is_virtual_doc || !t->path[0]) {
         note_app_set_status(app, "Cannot reload unsaved scratch tab");
         return 0;
     }

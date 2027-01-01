@@ -247,17 +247,6 @@ static const NoteCmdNameEntry kNoteCmdNames[] = {
     { CMD_FOLD_ALL,                "fold_all" },
     { CMD_UNFOLD_ALL,              "unfold_all" },
     { CMD_TOGGLE_SPELL_CHECK,      "toggle_spell_check" },
-    { CMD_SESSIONS,                "sessions" },
-    { CMD_TAB_1,                   "tab_1" },
-    { CMD_TAB_2,                   "tab_2" },
-    { CMD_TAB_3,                   "tab_3" },
-    { CMD_TAB_4,                   "tab_4" },
-    { CMD_TAB_5,                   "tab_5" },
-    { CMD_TAB_6,                   "tab_6" },
-    { CMD_TAB_7,                   "tab_7" },
-    { CMD_TAB_8,                   "tab_8" },
-    { CMD_TAB_LAST,                "tab_last" },
-    { CMD_SPREADSHEET_HELP,        "spreadsheet_help" },
 };
 
 static const NoteKeyNameEntry kNoteKeyNames[] = {
@@ -369,6 +358,20 @@ u32 note_cmd_id_from_name(Str name) {
         }
     }
     return CMD_NONE;
+}
+
+i32 note_keybinds_cmd_name_dup_count(void) {
+    i32 dups = 0;
+    for (isize i = 0; i < countof(kNoteCmdNames); ++i) {
+        for (isize j = i + 1; j < countof(kNoteCmdNames); ++j) {
+            if (kNoteCmdNames[i].id == kNoteCmdNames[j].id ||
+                str_eq_nocase(str_from_cstr(kNoteCmdNames[i].name),
+                              str_from_cstr(kNoteCmdNames[j].name))) {
+                dups++;
+            }
+        }
+    }
+    return dups;
 }
 
 static const char *note_kb_key_name(OS_Key key) {

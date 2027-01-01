@@ -292,6 +292,10 @@ static b32 note_cmd_exec_w4(NoteApp *app, NoteTab *tab, i32 target_tab, NoteCmdI
             if (!tab || tab->is_diff) return 0;
             return note_tab_hist_go(app, tab, 1);
         case CMD_FOCUS_ADDRESS:
+            if (app->distraction_free) {
+                note_app_set_status(app, "Address bar is hidden in Distraction-Free mode (F11)");
+                return 1;
+            }
             note_app_close_popover(app, 0);
             app->focus = FOCUS_ADDRESS;
             app->fast_paint.valid = 0;
@@ -311,6 +315,10 @@ static b32 note_cmd_exec_w4(NoteApp *app, NoteTab *tab, i32 target_tab, NoteCmdI
             return 1;
         case CMD_PIPE_COMMAND:
             if (!tab || tab->is_diff) return 0;
+            if (app->distraction_free) {
+                note_app_set_status(app, "Address bar is hidden in Distraction-Free mode (F11)");
+                return 1;
+            }
             note_app_close_popover(app, 0);
             app->focus = FOCUS_ADDRESS;
             app->fast_paint.valid = 0;

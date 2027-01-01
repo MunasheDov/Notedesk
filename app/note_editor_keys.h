@@ -42,26 +42,40 @@ static void note_handle_editor_keys(NoteApp *app, NoteTab *tab, const OS_Input *
             doc_clear_sel(&tab->doc);
             tab->preferred_x_px = IDX_NONE;
             moved = 1;
-        } else if (alt && !shift && !ctrl && (k == OS_KEY_UP || k == OS_KEY_DOWN)) {
-            if (doc_move_lines(&tab->doc, k == OS_KEY_UP ? -1 : 1, now_sec)) edited = 1;
-        } else if (ctrl && !shift && !alt && k == OS_KEY_A) {
+        } else if (alt && !shift && !ctrl && k == OS_KEY_UP &&
+                   !note_cmd_has_override(app, CMD_MOVE_LINE_UP)) {
+            if (doc_move_lines(&tab->doc, -1, now_sec)) edited = 1;
+        } else if (alt && !shift && !ctrl && k == OS_KEY_DOWN &&
+                   !note_cmd_has_override(app, CMD_MOVE_LINE_DOWN)) {
+            if (doc_move_lines(&tab->doc, 1, now_sec)) edited = 1;
+        } else if (ctrl && !shift && !alt && k == OS_KEY_A &&
+                   !note_cmd_has_override(app, CMD_SELECT_ALL)) {
             doc_select_all(&tab->doc);
             tab->preferred_x_px = IDX_NONE;
             moved = 1;
-        } else if (ctrl && shift && !alt && k == OS_KEY_L) {
+        } else if (ctrl && shift && !alt && k == OS_KEY_L &&
+                   !note_cmd_has_override(app, CMD_SELECT_LINE)) {
             doc_select_line(&tab->doc);
             tab->preferred_x_px = IDX_NONE;
             moved = 1;
-        } else if (ctrl && !shift && !alt && (k == OS_KEY_C || k == OS_KEY_X)) {
-            if (note_cmd_exec(app, k == OS_KEY_X ? CMD_CUT : CMD_COPY, now_sec) && k == OS_KEY_X) edited = 1;
-        } else if (ctrl && !shift && !alt && k == OS_KEY_V) {
+        } else if (ctrl && !shift && !alt && k == OS_KEY_C &&
+                   !note_cmd_has_override(app, CMD_COPY)) {
+            (void)note_cmd_exec(app, CMD_COPY, now_sec);
+        } else if (ctrl && !shift && !alt && k == OS_KEY_X &&
+                   !note_cmd_has_override(app, CMD_CUT)) {
+            if (note_cmd_exec(app, CMD_CUT, now_sec)) edited = 1;
+        } else if (ctrl && !shift && !alt && k == OS_KEY_V &&
+                   !note_cmd_has_override(app, CMD_PASTE)) {
             Str clip = os_clipboard_get(&app->frame);
             if (clip.len > 0 && doc_paste_text(&tab->doc, clip, now_sec)) edited = 1;
-        } else if (ctrl && shift && !alt && k == OS_KEY_K) {
+        } else if (ctrl && shift && !alt && k == OS_KEY_K &&
+                   !note_cmd_has_override(app, CMD_DELETE_LINE)) {
             if (doc_delete_line(&tab->doc, now_sec)) edited = 1;
-        } else if (ctrl && !shift && !alt && k == OS_KEY_SLASH) {
+        } else if (ctrl && !shift && !alt && k == OS_KEY_SLASH &&
+                   !note_cmd_has_override(app, CMD_TOGGLE_COMMENT)) {
             Str cpfx = (tab->custom_lang_id > 0) ? note_data_lang_comment_prefix(app, tab->custom_lang_id) : STR_EMPTY;
             Str pfx = (cpfx.len > 0) ? cpfx : syn_line_comment_prefix(tab->lang);
+            if (pfx.len == 0) pfx = STR("//");
             if (doc_toggle_line_comment(&tab->doc, pfx, now_sec)) edited = 1;
         } else if (k == OS_KEY_RETURN && !alt) {
             if (tab->lang == SYN_LANG_MARKDOWN && md_handle_enter_key(app, tab, shift, ctrl, now_sec)) {

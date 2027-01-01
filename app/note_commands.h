@@ -66,6 +66,34 @@ static inline Str note_cmd_fmt_tip2(NoteApp *app, const char *base, NoteCmdId id
     return str_from_cstr(base);
 }
 
+enum {
+    NOTE_TAB_OVR_INHERIT = 0,
+    NOTE_TAB_OVR_OFF     = 1,
+    NOTE_TAB_OVR_ON      = 2,
+};
+
+static inline b32 note_cmd_has_override(const NoteApp *app, NoteCmdId id) {
+    return (app && note_keybinds_get(app, id, 0, 0, 0)) ? 1 : 0;
+}
+
+static inline b32 note_tab_effective_word_wrap(const NoteApp *app, const NoteTab *tab) {
+    const NoteTabV3Ext *ext = note_tab_v3_get(tab);
+    if (ext && ext->wrap_ovr == (u8)NOTE_TAB_OVR_OFF) return 0;
+    if (ext && ext->wrap_ovr == (u8)NOTE_TAB_OVR_ON) return 1;
+    return (app && app->word_wrap) ? 1 : 0;
+}
+
+static inline b32 note_tab_effective_show_ws(const NoteApp *app, const NoteTab *tab) {
+    const NoteTabV3Ext *ext = note_tab_v3_get(tab);
+    if (ext && ext->ws_ovr == (u8)NOTE_TAB_OVR_OFF) return 0;
+    if (ext && ext->ws_ovr == (u8)NOTE_TAB_OVR_ON) return 1;
+    return (app && app->show_whitespace) ? 1 : 0;
+}
+
+static inline b32 note_tab_can_save_file_pref(const NoteTab *tab) {
+    return (tab && !tab->is_scratch && !tab->is_diff && !tab->is_virtual_doc && tab->path[0]) ? 1 : 0;
+}
+
 #ifdef NOTE_COMMANDS_IMPL
 
 enum {
@@ -401,10 +429,6 @@ const NoteCmdDef *note_cmd_nth_flag(u32 flag, i32 idx) {
     return 0;
 }
 
-static b32 note_cmd_has_override(const NoteApp *app, NoteCmdId id) {
-    return app && note_keybinds_get(app, id, 0, 0, 0);
-}
-
 NoteCmdId note_cmd_match_key_app(const NoteApp *app, OS_Key key, u32 mods, NoteFocusKind focus) {
     if (key == OS_KEY_NONE) return CMD_NONE;
     u32 m = mods & NCMD_MOD_MASK;
@@ -530,7 +554,7 @@ void note_app_toggle_md_wysiwyg(NoteApp *app) {
     note_tab_sync_view_id(tab);
     if (tab->view_id != prev_v) note_tab_hist_record_view(tab, (u32)prev_v, (u32)tab->view_id);
     app->fast_paint.valid = 0;
-    note_app_save_file_pref(app, tab, FPREF_WYSIWYG);
+    if (note_tab_can_save_file_pref(tab)) note_app_save_file_pref(app, tab, FPREF_WYSIWYG);
     note_app_mark_config_dirty(app, 0, app->last_time_sec);
     if (syn_lang_is_table(tab->lang)) {
         note_app_set_status(app, tab->md_wysiwyg ? "Table WYSIWYG: On" : "Table WYSIWYG: Off");
@@ -616,23 +640,53 @@ b32 note_cmd_exec_ex(NoteApp *app, NoteCmdId id, f64 now_sec, b32 is_repeat) {
             return 1;
         case CMD_REOPEN_CLOSED_TAB:
             return note_app_reopen_closed_tab(app);
-        case CMD_RELOAD_FILE:
+        case CMD_RELOAD_FILE: {
             if (target_tab < 0 || target_tab >= app->tab_count || app->tabs[target_tab].is_diff) return 0;
             if (target_tab != app->active_tab) app->active_tab = target_tab;
+            NoteTab *rt = &app->tabs[app->active_tab];
+            if (rt->doc.dirty && !rt->is_scratch && !rt->is_diff && rt->path[0]) {
+                NoteAppV3State *v3 = note_app_v3_ensure(app);
+                if (v3) {
+                    v3->confirm_reload_mode = 1;
+                    v3->confirm_close_others_mode = 0;
+                    v3->confirm_close_others_keep_uid = 0;
+                }
+                app->confirm_close_tab = tab_h_from_idx0(app->active_tab);
+                app->popover = POP_CONFIRM_CLOSE;
+                app->focus = FOCUS_EDITOR;
+                app->fast_paint.valid = 0;
+                return 1;
+            }
             return note_app_reload_active_tab(app);
-        case CMD_CLOSE_OTHER_TABS:
+        }
+        case CMD_CLOSE_OTHER_TABS: {
             if (target_tab < 0 || target_tab >= app->tab_count) return 0;
+            u64 keep_uid = app->tabs[target_tab].tab_uid;
             for (i32 i = app->tab_count - 1; i >= 0; --i) {
                 if (i == target_tab) continue;
                 note_app_close_tab(app, i, 0);
-                if (app->popover == POP_CONFIRM_CLOSE) return 1;
+                if (app->popover == POP_CONFIRM_CLOSE) {
+                    NoteAppV3State *v3 = note_app_v3_ensure(app);
+                    if (v3) {
+                        v3->confirm_reload_mode = 0;
+                        v3->confirm_close_others_mode = 1;
+                        v3->confirm_close_others_keep_uid = (i32)keep_uid;
+                    }
+                    return 1;
+                }
                 if (i < target_tab) target_tab--;
+            }
+            NoteAppV3State *v3 = (NoteAppV3State *)app->v3_app;
+            if (v3) {
+                v3->confirm_close_others_mode = 0;
+                v3->confirm_close_others_keep_uid = 0;
             }
             if (app->tab_count > 0) {
                 app->active_tab = i32_clamp(0, target_tab, app->tab_count - 1);
                 note_app_sync_window_title(app);
             }
             return 1;
+        }
         case CMD_NEXT_TAB:
         case CMD_PREV_TAB:
             if (app->tab_count <= 1) return 0;
@@ -677,28 +731,48 @@ b32 note_cmd_exec_ex(NoteApp *app, NoteCmdId id, f64 now_sec, b32 is_repeat) {
         case CMD_TOGGLE_DISTRACTION_FREE:
             note_app_toggle_distraction_free(app);
             return 1;
-        case CMD_TOGGLE_WORD_WRAP:
-            app->word_wrap = !app->word_wrap;
-            if (tab) {
+        case CMD_TOGGLE_WORD_WRAP: {
+            b32 next_wrap = 0;
+            if (tab && !tab->is_diff) {
+                next_wrap = !note_tab_effective_word_wrap(app, tab);
+                NoteTabV3Ext *ext = note_tab_v3_ensure(tab);
+                if (ext) ext->wrap_ovr = next_wrap ? (u8)NOTE_TAB_OVR_ON : (u8)NOTE_TAB_OVR_OFF;
                 tab->top_subrow = 0;
                 tab->scroll_px_off = 0.0f;
                 tab->scroll_rem_px = 0.0f;
                 tab->scroll_vel_px = 0.0f;
                 tab->scroll_x = 0;
+                if (note_tab_can_save_file_pref(tab)) note_app_save_file_pref(app, tab, FPREF_WRAP);
+            } else {
+                app->word_wrap = !app->word_wrap;
+                next_wrap = app->word_wrap;
+                note_app_mark_config_dirty(app, 0, now_sec);
             }
-            if (tab && !tab->is_diff && tab->path[0]) note_app_save_file_pref(app, tab, FPREF_WRAP);
-            note_app_mark_config_dirty(app, 0, now_sec);
+            app->fast_paint.valid = 0;
+            note_app_set_status(app, next_wrap ? "Word Wrap: On" : "Word Wrap: Off");
             return 1;
+        }
         case CMD_TOGGLE_LINE_NUMBERS:
             note_tab_toggle_line_numbers(app, tab);
-            if (tab && !tab->is_diff && tab->path[0]) note_app_save_file_pref(app, tab, FPREF_LINE_NUMS);
+            if (note_tab_can_save_file_pref(tab)) note_app_save_file_pref(app, tab, FPREF_LINE_NUMS);
             note_app_mark_config_dirty(app, 0, now_sec);
             return 1;
-        case CMD_TOGGLE_WHITESPACE:
-            app->show_whitespace = !app->show_whitespace;
-            if (tab && !tab->is_diff && tab->path[0]) note_app_save_file_pref(app, tab, FPREF_WHITESPACE);
-            note_app_mark_config_dirty(app, 0, now_sec);
+        case CMD_TOGGLE_WHITESPACE: {
+            b32 next_ws = 0;
+            if (tab && !tab->is_diff) {
+                next_ws = !note_tab_effective_show_ws(app, tab);
+                NoteTabV3Ext *ext = note_tab_v3_ensure(tab);
+                if (ext) ext->ws_ovr = next_ws ? (u8)NOTE_TAB_OVR_ON : (u8)NOTE_TAB_OVR_OFF;
+                if (note_tab_can_save_file_pref(tab)) note_app_save_file_pref(app, tab, FPREF_WHITESPACE);
+            } else {
+                app->show_whitespace = !app->show_whitespace;
+                next_ws = app->show_whitespace;
+                note_app_mark_config_dirty(app, 0, now_sec);
+            }
+            app->fast_paint.valid = 0;
+            note_app_set_status(app, next_ws ? "Whitespace: On" : "Whitespace: Off");
             return 1;
+        }
         case CMD_TOGGLE_SYNTAX:
             app->syntax_highlight = !app->syntax_highlight;
             note_app_mark_config_dirty(app, 0, now_sec);
@@ -822,9 +896,9 @@ Str note_cmd_badge(const NoteApp *app, NoteCmdId id) {
     switch (id) {
         case CMD_TOGGLE_MD_WYSIWYG:       return (tab && !tab->is_diff && tab->md_wysiwyg) ? STR("ON") : STR("OFF");
         case CMD_TABLE_TOGGLE_HEADER:     return (tab && !tab->is_diff && (!tab->table || tab->table->has_header)) ? STR("ON") : STR("OFF");
-        case CMD_TOGGLE_WORD_WRAP:        return app->word_wrap ? STR("ON") : STR("OFF");
-        case CMD_TOGGLE_LINE_NUMBERS:     return app->show_line_numbers ? STR("ON") : STR("OFF");
-        case CMD_TOGGLE_WHITESPACE:       return app->show_whitespace ? STR("ON") : STR("OFF");
+        case CMD_TOGGLE_WORD_WRAP:        return note_tab_effective_word_wrap(app, tab) ? STR("ON") : STR("OFF");
+        case CMD_TOGGLE_LINE_NUMBERS:     return note_tab_wants_line_numbers(app, tab) ? STR("ON") : STR("OFF");
+        case CMD_TOGGLE_WHITESPACE:       return note_tab_effective_show_ws(app, tab) ? STR("ON") : STR("OFF");
         case CMD_TOGGLE_SYNTAX:           return app->syntax_highlight ? STR("ON") : STR("OFF");
         case CMD_TOGGLE_AUTO_INDENT:      return app->auto_indent ? STR("ON") : STR("OFF");
         case CMD_TOGGLE_SMART_WRAP:       return app->smart_wrap_selection ? STR("ON") : STR("OFF");

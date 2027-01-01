@@ -484,6 +484,11 @@ void note_gdocs_open_link_popover(NoteApp *app) {
     if (!app) return;
     NoteTab *tab = note_app_active_tab(app);
     if (!tab || tab->is_diff || tab->doc.is_binary) return;
+    if (syn_lang_is_code(tab->lang) && tab->lang != SYN_LANG_MARKDOWN &&
+        tab->lang != SYN_LANG_HTML && !tab->word_mode) {
+        note_app_set_status(app, "Insert Link is only available in Markdown, HTML, or Document modes");
+        return;
+    }
 
     note_app_close_popover(app, 1);
     textbox_clear(&app->link_label_box);

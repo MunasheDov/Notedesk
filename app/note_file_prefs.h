@@ -19,6 +19,9 @@ enum {
     FPREF_FI_MARGIN  = 8,
     FPREF_MASK_ALL   = FPREF_LANG | FPREF_WYSIWYG | FPREF_INDENT |
                        FPREF_WRAP | FPREF_WHITESPACE | FPREF_LINE_NUMS | FPREF_MARGIN,
+    FPREF_OVR_INHERIT = 0,
+    FPREF_OVR_OFF     = 1,
+    FPREF_OVR_ON      = 2,
 };
 
 static i32 note_file_pref_find(const NoteApp *app, const char *path) {
@@ -73,7 +76,11 @@ static void note_file_pref_transfer(NoteApp *app, const char *old_path,
 }
 
 void note_app_save_file_pref(NoteApp *app, const NoteTab *tab, u32 field_mask) {
-    if (!app || !app->file_prefs || !tab || !tab->path[0] || field_mask == 0) return;
+    if (!app || !app->file_prefs || !tab || tab->is_scratch || tab->is_diff ||
+        tab->is_virtual_doc || !tab->path[0] || field_mask == 0) {
+        return;
+    }
+    if (note_path_is_app_scratch(app, tab->path)) return;
     u32 eff_mask = field_mask & (u32)FPREF_MASK_ALL;
     if ((eff_mask & (u32)FPREF_LANG) != 0 && !tab->lang_manual) {
         eff_mask &= ~(u32)FPREF_LANG;
@@ -94,6 +101,7 @@ void note_app_save_file_pref(NoteApp *app, const NoteTab *tab, u32 field_mask) {
     }
 
     NoteFilePref *p = &app->file_prefs[0];
+    const NoteTabV3Ext *ext = note_tab_v3_get(tab);
     if ((eff_mask & (u32)FPREF_LANG) != 0) {
         p->lang = (tab->lang < SYN_LANG_COUNT) ? tab->lang : SYN_LANG_PLAIN;
     }
@@ -106,25 +114,37 @@ void note_app_save_file_pref(NoteApp *app, const NoteTab *tab, u32 field_mask) {
         p->tab_width = i32_clamp(NOTE_TAB_MIN, tw, NOTE_TAB_MAX);
     }
     if ((eff_mask & (u32)FPREF_WRAP) != 0) {
-        p->word_wrap = app->word_wrap ? 1 : 0;
+        b32 eff_wrap = (ext && ext->wrap_ovr == (u8)FPREF_OVR_OFF) ? 0
+                     : (ext && ext->wrap_ovr == (u8)FPREF_OVR_ON)  ? 1
+                     : (app->word_wrap ? 1 : 0);
+        p->word_wrap = eff_wrap;
     }
     if ((eff_mask & (u32)FPREF_WHITESPACE) != 0) {
-        p->show_whitespace = app->show_whitespace ? 1 : 0;
+        b32 eff_ws = (ext && ext->ws_ovr == (u8)FPREF_OVR_OFF) ? 0
+                   : (ext && ext->ws_ovr == (u8)FPREF_OVR_ON)  ? 1
+                   : (app->show_whitespace ? 1 : 0);
+        p->show_whitespace = eff_ws;
     }
     if ((eff_mask & (u32)FPREF_LINE_NUMS) != 0) {
-        p->show_line_numbers = app->show_line_numbers ? 1 : 0;
+        b32 eff_ln = (ext && ext->ln_manual) ? (ext->ln_override ? 1 : 0)
+                                             : (app->show_line_numbers ? 1 : 0);
+        p->show_line_numbers = eff_ln;
     }
     if ((eff_mask & (u32)FPREF_MARGIN) != 0) {
-        p->wide_margin = (app->wide_margin < NOTE_MARGIN_COUNT)
-                             ? app->wide_margin
-                             : NOTE_MARGIN_AUTO;
+        NoteMarginMode m = (ext && ext->margin_ovr > 0 && (u32)(ext->margin_ovr - 1u) < (u32)NOTE_MARGIN_COUNT)
+                               ? (NoteMarginMode)(ext->margin_ovr - 1u)
+                               : app->wide_margin;
+        p->wide_margin = (m < NOTE_MARGIN_COUNT) ? m : NOTE_MARGIN_AUTO;
     }
     p->mask |= eff_mask;
     note_app_mark_config_dirty(app, 0, app->last_time_sec);
 }
 
 void note_app_clear_file_pref_field(NoteApp *app, const NoteTab *tab, u32 field_mask) {
-    if (!app || !app->file_prefs || !tab || !tab->path[0] || field_mask == 0) return;
+    if (!app || !app->file_prefs || !tab || tab->is_scratch || tab->is_diff ||
+        tab->is_virtual_doc || !tab->path[0] || field_mask == 0) {
+        return;
+    }
     i32 idx = note_file_pref_find(app, tab->path);
     if (idx < 0) return;
     NoteFilePref *p = &app->file_prefs[idx];
@@ -137,7 +157,10 @@ void note_app_clear_file_pref_field(NoteApp *app, const NoteTab *tab, u32 field_
 }
 
 void note_app_apply_file_prefs(NoteApp *app, NoteTab *tab) {
-    if (!app || !app->file_prefs || !tab || !tab->path[0]) return;
+    if (!app || !app->file_prefs || !tab || tab->is_scratch || tab->is_diff ||
+        tab->is_virtual_doc || !tab->path[0]) {
+        return;
+    }
     i32 idx = note_file_pref_find(app, tab->path);
     if (idx < 0) return;
     const NoteFilePref *p = &app->file_prefs[idx];
@@ -154,17 +177,24 @@ void note_app_apply_file_prefs(NoteApp *app, NoteTab *tab) {
         tab->tab_use_spaces = p->use_spaces ? 1 : 0;
         tab->tab_indent_width = i32_clamp(NOTE_TAB_MIN, p->tab_width, NOTE_TAB_MAX);
     }
-    if ((p->mask & (u32)FPREF_WRAP) != 0) {
-        app->word_wrap = p->word_wrap ? 1 : 0;
-    }
-    if ((p->mask & (u32)FPREF_WHITESPACE) != 0) {
-        app->show_whitespace = p->show_whitespace ? 1 : 0;
-    }
-    if ((p->mask & (u32)FPREF_LINE_NUMS) != 0) {
-        app->show_line_numbers = p->show_line_numbers ? 1 : 0;
-    }
-    if ((p->mask & (u32)FPREF_MARGIN) != 0 && p->wide_margin < NOTE_MARGIN_COUNT) {
-        app->wide_margin = p->wide_margin;
+    u32 v3_mask = (u32)(FPREF_WRAP | FPREF_WHITESPACE | FPREF_LINE_NUMS | FPREF_MARGIN);
+    if ((p->mask & v3_mask) != 0) {
+        NoteTabV3Ext *ext = note_tab_v3_ensure(tab);
+        if (ext) {
+            if ((p->mask & (u32)FPREF_WRAP) != 0) {
+                ext->wrap_ovr = p->word_wrap ? (u8)FPREF_OVR_ON : (u8)FPREF_OVR_OFF;
+            }
+            if ((p->mask & (u32)FPREF_WHITESPACE) != 0) {
+                ext->ws_ovr = p->show_whitespace ? (u8)FPREF_OVR_ON : (u8)FPREF_OVR_OFF;
+            }
+            if ((p->mask & (u32)FPREF_LINE_NUMS) != 0) {
+                ext->ln_manual = 1;
+                ext->ln_override = p->show_line_numbers ? 1 : 0;
+            }
+            if ((p->mask & (u32)FPREF_MARGIN) != 0 && p->wide_margin < NOTE_MARGIN_COUNT) {
+                ext->margin_ovr = (u8)(p->wide_margin + 1u);
+            }
+        }
     }
 }
 
@@ -187,7 +217,7 @@ static void note_ini_parse_file_pref(NoteApp *app, Str key, Str val) {
     NoteFilePref *p = &app->file_prefs[app->file_pref_count];
     mem_zero(p, sizeof(*p));
     isize plen = note_cstr_unescape_field(p->path, (isize)sizeof(p->path), spath);
-    if (plen <= 0) {
+    if (plen <= 0 || note_path_is_app_scratch(app, p->path)) {
         mem_zero(p, sizeof(*p));
         return;
     }
