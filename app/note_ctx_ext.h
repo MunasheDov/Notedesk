@@ -10,6 +10,29 @@ typedef struct {
     NoteCmdId   sc_cmd;
 } NoteCtxTabExtra;
 
+static b32 note_ctx_tab_has_real_path(const NoteTab *tab) {
+    if (!tab) return 0;
+    return (!tab->is_scratch && !tab->is_diff && !tab->is_virtual_doc && tab->path[0]) ? 1 : 0;
+}
+
+static Str note_ctx_tab_basename(const NoteTab *tab) {
+    if (!tab) return STR_EMPTY;
+    if (tab->path[0]) {
+        const char *p = tab->path;
+        const char *last = p;
+        for (const char *s = p; *s; ++s) {
+            if (*s == '/' || *s == '\\') last = s + 1;
+        }
+        if (last[0]) return str_from_cstr(last);
+    }
+    return tab->display_title[0] ? str_from_cstr(tab->display_title) : STR_EMPTY;
+}
+
+static b32 note_ctx_tab_is_pinned(const NoteTab *tab) {
+    if (!tab || !tab->v3_ext) return 0;
+    return ((const NoteTabV3Ext *)tab->v3_ext)->pinned ? 1 : 0;
+}
+
 static i32 note_ctx_tab_extras(const NoteApp *app, NoteCtxTabExtra *out) {
     if (!app || app->ctx_kind != CTX_TAB || !out) return 0;
     i32 tab_idx = (tab_h_is_valid(app->ctx_tab) && tab_h_to_idx0(app->ctx_tab) < app->tab_count)
@@ -17,21 +40,63 @@ static i32 note_ctx_tab_extras(const NoteApp *app, NoteCtxTabExtra *out) {
     const NoteTab *ctab = (app->tabs && tab_idx >= 0 && tab_idx < app->tab_count)
                               ? &app->tabs[tab_idx] : 0;
     i32 n = 0;
+    if (ctab && n < CPOP_TAB_X_MAX) {
+        out[n].label = note_ctx_tab_is_pinned(ctab) ? "Unpin Tab" : "Pin Tab";
+        out[n].kind = CPOP_TAB_X_PIN;
+        out[n].sc_cmd = CMD_NONE;
+        n++;
+    }
     if (ctab && app->active_tab >= 0 && app->active_tab < app->tab_count &&
-        tab_idx != app->active_tab) {
+        tab_idx != app->active_tab && n < CPOP_TAB_X_MAX) {
         out[n].label = "Compare with Active Tab";
         out[n].kind = CPOP_TAB_X_ACTIVE;
         out[n].sc_cmd = CMD_NONE;
         n++;
-    } else {
+    } else if (n < CPOP_TAB_X_MAX) {
         out[n].label = "Compare\xE2\x80\xA6";
         out[n].kind = CPOP_TAB_X_PICK;
         out[n].sc_cmd = CMD_DIFF_COMPARE;
         n++;
     }
-    if (ctab && ctab->path[0] && !ctab->is_scratch) {
+    if (ctab && ctab->path[0] && !ctab->is_scratch && n < CPOP_TAB_X_MAX) {
         out[n].label = "Compare with Saved";
         out[n].kind = CPOP_TAB_X_SAVED;
+        out[n].sc_cmd = CMD_NONE;
+        n++;
+    }
+    if (ctab && tab_idx + 1 < app->tab_count && n < CPOP_TAB_X_MAX) {
+        out[n].label = "Close Tabs to the Right";
+        out[n].kind = CPOP_TAB_X_CLOSE_R;
+        out[n].sc_cmd = CMD_NONE;
+        n++;
+    }
+    if (app->tab_count > 1 && n < CPOP_TAB_X_MAX) {
+        out[n].label = "Close Saved Tabs";
+        out[n].kind = CPOP_TAB_X_CLOSE_SAVE;
+        out[n].sc_cmd = CMD_NONE;
+        n++;
+    }
+    if (note_ctx_tab_has_real_path(ctab) && n < CPOP_TAB_X_MAX) {
+        out[n].label = "Copy Path";
+        out[n].kind = CPOP_TAB_X_COPY_PATH;
+        out[n].sc_cmd = CMD_NONE;
+        n++;
+    }
+    if (ctab && note_ctx_tab_basename(ctab).len > 0 && n < CPOP_TAB_X_MAX) {
+        out[n].label = "Copy File Name";
+        out[n].kind = CPOP_TAB_X_COPY_NAME;
+        out[n].sc_cmd = CMD_NONE;
+        n++;
+    }
+    if (note_ctx_tab_has_real_path(ctab) && n < CPOP_TAB_X_MAX) {
+        out[n].label = "Reveal in File Manager";
+        out[n].kind = CPOP_TAB_X_REVEAL;
+        out[n].sc_cmd = CMD_NONE;
+        n++;
+    }
+    if (ctab && n < CPOP_TAB_X_MAX) {
+        out[n].label = "Split Right";
+        out[n].kind = CPOP_TAB_X_SPLIT_R;
         out[n].sc_cmd = CMD_NONE;
         n++;
     }
@@ -49,6 +114,57 @@ static void note_ctx_exec_tab_extra(NoteApp *app, i32 kind, f64 now_sec) {
         (void)note_cmd_exec(app, CMD_DIFF_COMPARE, now_sec);
     } else if (kind == CPOP_TAB_X_SAVED) {
         (void)note_diff_open_saved(app, tab_idx);
+    } else if (kind == CPOP_TAB_X_PIN && tab_idx >= 0 && tab_idx < app->tab_count) {
+        NoteTabV3Ext *ext = note_tab_v3_ensure(&app->tabs[tab_idx]);
+        if (!ext) return;
+        if (ext->pinned) {
+            ext->pinned = 0;
+            note_app_set_status(app, "Tab unpinned");
+        } else {
+            ext->pinned = 1;
+            i32 pin_end = 0;
+            for (i32 i = 0; i < app->tab_count; ++i) {
+                if (i == tab_idx) continue;
+                if (note_ctx_tab_is_pinned(&app->tabs[i])) pin_end++;
+            }
+            if (tab_idx != pin_end) note_app_reorder_tab(app, tab_idx, pin_end);
+            note_app_set_status(app, "Tab pinned");
+        }
+    } else if (kind == CPOP_TAB_X_CLOSE_R && tab_idx >= 0 && tab_idx < app->tab_count) {
+        for (i32 i = app->tab_count - 1; i > tab_idx; --i) {
+            if (!note_ctx_tab_is_pinned(&app->tabs[i])) {
+                note_app_close_tab(app, i, 1);
+            }
+        }
+    } else if (kind == CPOP_TAB_X_CLOSE_SAVE) {
+        for (i32 i = app->tab_count - 1; i >= 0; --i) {
+            if (app->tab_count <= 1) break;
+            NoteTab *t = &app->tabs[i];
+            if (!note_ctx_tab_is_pinned(t) && !t->is_scratch && !t->doc.dirty) {
+                note_app_close_tab(app, i, 1);
+            }
+        }
+    } else if (kind == CPOP_TAB_X_COPY_PATH && tab_idx >= 0 && tab_idx < app->tab_count) {
+        NoteTab *t = &app->tabs[tab_idx];
+        if (note_ctx_tab_has_real_path(t)) {
+            os_clipboard_set(str_from_cstr(t->path));
+            note_app_set_status(app, "Copied path");
+        }
+    } else if (kind == CPOP_TAB_X_COPY_NAME && tab_idx >= 0 && tab_idx < app->tab_count) {
+        Str name = note_ctx_tab_basename(&app->tabs[tab_idx]);
+        if (name.len > 0) {
+            os_clipboard_set(name);
+            note_app_set_status(app, "Copied file name");
+        }
+    } else if (kind == CPOP_TAB_X_REVEAL && tab_idx >= 0 && tab_idx < app->tab_count) {
+        NoteTab *t = &app->tabs[tab_idx];
+        if (note_ctx_tab_has_real_path(t)) {
+            os_reveal_in_file_manager(t->path);
+        }
+    } else if (kind == CPOP_TAB_X_SPLIT_R && tab_idx >= 0 && tab_idx < app->tab_count) {
+        app->split_active = 1;
+        app->split_tab = tab_h_from_idx0(tab_idx);
+        app->fast_paint.valid = 0;
     }
 }
 

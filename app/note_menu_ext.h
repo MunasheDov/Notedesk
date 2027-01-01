@@ -44,6 +44,54 @@ static Rect note_menu_calc_rect(const NoteApp *app, const ChromeAnchors *ca,
     return note_pop_anchor_below(anc, right_align, pw, ph, nav_bot, win_w, win_h);
 }
 
+enum {
+    NMENU_SCROLL_W_MIN     = 6,
+    NMENU_SCROLL_STEP_ROWS = 3,
+    NMENU_THUMB_MIN_H      = 18,
+    NMENU_DEFAULT_WIN_H    = 740,
+    NMENU_FALLBACK_NAV_H   = 60,
+};
+
+static const f32 NMENU_SCROLL_W_DP = 6.0f;
+
+static i32 note_menu_total_height(const NoteMenuItem *items, i32 count, NoteMenuMetrics m) {
+    i32 total_h = 0;
+    for (i32 i = 0; i < count; ++i) {
+        total_h += items[i].is_sep ? NMENU_DIV_H : m.row_h;
+    }
+    return total_h;
+}
+
+static void note_menu_ensure_sel_visible(NoteApp *app, const NoteMenuItem *items, i32 count, i32 sel_idx) {
+    NoteAppV3State *v3 = note_app_v3_ensure(app);
+    if (!v3) return;
+    if (v3->menu_scroll_pop != app->popover) {
+        v3->menu_scroll_y = 0;
+        v3->menu_scroll_pop = app->popover;
+    }
+    if (sel_idx < 0 || sel_idx >= count) return;
+    f32 z = app->zoom > 0.0f ? app->zoom : 1.0f;
+    NoteMenuMetrics m = note_menu_metrics(app, z);
+    i32 total_h = note_menu_total_height(items, count, m);
+    i32 win_h = app->last_win_h > 0 ? app->last_win_h : NMENU_DEFAULT_WIN_H;
+    i32 avail_h = i32_max(1, win_h - NMENU_FALLBACK_NAV_H);
+    i32 max_h = i32_min(avail_h, i32_max(POP_MIN_CLAMP_H, avail_h - POP_EDGE_PAD));
+    i32 view_h = i32_max(m.row_h, max_h - m.pad * 2);
+    i32 max_scroll = i32_max(0, total_h - view_h);
+    i32 sel_y = 0;
+    for (i32 i = 0; i < sel_idx; ++i) {
+        sel_y += items[i].is_sep ? NMENU_DIV_H : m.row_h;
+    }
+    i32 sel_h = items[sel_idx].is_sep ? NMENU_DIV_H : m.row_h;
+    i32 scroll_y = i32_clamp(0, v3->menu_scroll_y, max_scroll);
+    if (sel_y < scroll_y) {
+        scroll_y = sel_y;
+    } else if (sel_y + sel_h > scroll_y + view_h) {
+        scroll_y = sel_y + sel_h - view_h;
+    }
+    v3->menu_scroll_y = i32_clamp(0, scroll_y, max_scroll);
+}
+
 static void note_menu_draw(NoteUi *ui, UiFrame *puf, Rect pop_rect, b32 pop_allow_click) {
     NoteApp *app = ui->app;
     SwCanvas *c = ui->f.c;
@@ -60,25 +108,40 @@ static void note_menu_draw(NoteUi *ui, UiFrame *puf, Rect pop_rect, b32 pop_allo
 
     NoteMenuMetrics m = note_menu_metrics(app, puf->scale);
     Rect inner = rect_pad(pop_rect, m.pad);
-    Rect *row_rects = arena_push(sc.arena, Rect, NMENU_MAX_ITEMS);
-    i32 vis_count = 0;
-    {
-        Rect rem = inner;
-        for (i32 i = 0; i < count; ++i) {
-            if (items[i].is_sep) {
-                if (rem.h < NMENU_DIV_H) break;
-                row_rects[i] = rect_cut_top(&rem, NMENU_DIV_H);
-            } else {
-                if (rem.h < m.row_h) break;
-                row_rects[i] = rect_cut_top(&rem, m.row_h);
-            }
-            vis_count = i + 1;
+    i32 total_h = note_menu_total_height(items, count, m);
+    b32 need_scroll = (total_h > inner.h) ? 1 : 0;
+    i32 max_scroll = need_scroll ? (total_h - inner.h) : 0;
+
+    NoteAppV3State *v3 = note_app_v3_ensure(app);
+    i32 scroll_y = 0;
+    if (v3) {
+        if (v3->menu_scroll_pop != app->popover) {
+            v3->menu_scroll_y = 0;
+            v3->menu_scroll_pop = app->popover;
         }
+        if (need_scroll && puf->allow_input &&
+            ui_region_contains(pop_rect, inp->mouse_x, inp->mouse_y) && ui_wheel_has_y(inp)) {
+            v3->menu_scroll_y += (i32)(inp->scroll_y * (f32)(m.row_h * NMENU_SCROLL_STEP_ROWS));
+            *ui->f.needs_redraw = 1;
+        }
+        v3->menu_scroll_y = i32_clamp(0, v3->menu_scroll_y, max_scroll);
+        scroll_y = v3->menu_scroll_y;
+    }
+
+    i32 sb_w = need_scroll ? ui_sc(puf->scale, NMENU_SCROLL_W_DP, NMENU_SCROLL_W_MIN) : 0;
+    Rect list_r = rect_make(inner.x, inner.y, i32_max(1, inner.w - sb_w), inner.h);
+
+    Rect *row_rects = arena_push(sc.arena, Rect, NMENU_MAX_ITEMS);
+    i32 cur_y = list_r.y - scroll_y;
+    for (i32 i = 0; i < count; ++i) {
+        i32 rh = items[i].is_sep ? NMENU_DIV_H : m.row_h;
+        row_rects[i] = rect_make(list_r.x, cur_y, list_r.w, rh);
+        cur_y += rh;
     }
 
     i32 hov_idx = IDX_NONE;
-    if (puf->allow_input && ui_region_contains(inner, inp->mouse_x, inp->mouse_y)) {
-        for (i32 i = 0; i < vis_count; ++i) {
+    if (puf->allow_input && ui_region_contains(list_r, inp->mouse_x, inp->mouse_y)) {
+        for (i32 i = 0; i < count; ++i) {
             if (!items[i].is_sep && items[i].enabled &&
                 ui_region_contains(row_rects[i], inp->mouse_x, inp->mouse_y)) {
                 hov_idx = i;
@@ -105,7 +168,7 @@ static void note_menu_draw(NoteUi *ui, UiFrame *puf, Rect pop_rect, b32 pop_allo
 
     i32 hi_idx = IDX_NONE;
     if (app->menu_kb_active) {
-        if (app->menu_sel_idx >= 0 && app->menu_sel_idx < vis_count &&
+        if (app->menu_sel_idx >= 0 && app->menu_sel_idx < count &&
             !items[app->menu_sel_idx].is_sep && items[app->menu_sel_idx].enabled) {
             hi_idx = app->menu_sel_idx;
         }
@@ -124,10 +187,11 @@ static void note_menu_draw(NoteUi *ui, UiFrame *puf, Rect pop_rect, b32 pop_allo
     i32 exec_idx = IDX_NONE;
     u32 rclick_cmd = CMD_NONE;
 
-    canvas_push_clip(c, inner);
-    for (i32 i = 0; i < vis_count; ++i) {
+    canvas_push_clip(c, list_r);
+    for (i32 i = 0; i < count; ++i) {
         const NoteMenuItem *it = &items[i];
         Rect rr = row_rects[i];
+        if (rr.y + rr.h <= list_r.y || rr.y >= list_r.y + list_r.h) continue;
         if (it->is_sep) {
             draw_rect_fill(c, rect_make(rr.x + NMENU_DIV_PAD_X, rr.y + rr.h / 2,
                                         i32_max(0, rr.w - NMENU_DIV_PAD_X * 2), 1),
@@ -192,6 +256,22 @@ static void note_menu_draw(NoteUi *ui, UiFrame *puf, Rect pop_rect, b32 pop_allo
         canvas_pop_clip(c);
     }
     canvas_pop_clip(c);
+
+    if (need_scroll && sb_w > 1) {
+        Rect track = rect_make(list_r.x + list_r.w + 1, inner.y, i32_max(1, sb_w - 1), inner.h);
+        i32 thumb_h = i32_max(NMENU_THUMB_MIN_H, (i32)((i64)track.h * (i64)inner.h / i32_max(1, total_h)));
+        thumb_h = i32_min(thumb_h, track.h);
+        i32 travel = i32_max(0, track.h - thumb_h);
+        i32 thumb_y = track.y + (max_scroll > 0 ? (i32)((i64)travel * (i64)scroll_y / max_scroll) : 0);
+        Color sb_col = rgba(th->muted_text.r, th->muted_text.g, th->muted_text.b, UI_BTN_DISABLED_A);
+        draw_rect_fill(c, rect_make(track.x, thumb_y, track.w, thumb_h), sb_col);
+        if (scroll_y > 0) {
+            draw_rect_fill(c, rect_make(list_r.x, list_r.y, list_r.w, 1), th->bar_border);
+        }
+        if (scroll_y < max_scroll) {
+            draw_rect_fill(c, rect_make(list_r.x, list_r.y + list_r.h - 1, list_r.w, 1), th->bar_border);
+        }
+    }
 
     if (rclick_cmd != CMD_NONE) {
         scratch_end(sc);
@@ -281,6 +361,7 @@ b32 note_menu_handle_key(NoteApp *app, OS_Key k, u32 mods, f64 now_sec, b32 *out
         app->menu_sel_idx = note_menu_step_enabled(items, count, app->menu_sel_idx,
                                                    (k == OS_KEY_DOWN) ? 1 : -1);
         app->menu_kb_active = 1;
+        note_menu_ensure_sel_visible(app, items, count, app->menu_sel_idx);
         if (out_redraw) *out_redraw = 1;
         scratch_end(sc);
         return 1;
@@ -289,6 +370,7 @@ b32 note_menu_handle_key(NoteApp *app, OS_Key k, u32 mods, f64 now_sec, b32 *out
         app->menu_sel_idx = (k == OS_KEY_HOME) ? note_menu_first_enabled(items, count)
                                                : note_menu_last_enabled(items, count);
         app->menu_kb_active = 1;
+        note_menu_ensure_sel_visible(app, items, count, app->menu_sel_idx);
         if (out_redraw) *out_redraw = 1;
         scratch_end(sc);
         return 1;

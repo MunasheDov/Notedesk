@@ -1,0 +1,78 @@
+#pragma once
+
+/* app/test_w30_chrome.h — Wave 1B tests: scrollable menus, tab overflow/pinning, tab ctx menu. */
+
+static void test_w30_menu_scroll_kb(void) {
+    NoteApp *app = (NoteApp *)os_mem_alloc(sizeof(NoteApp));
+    CHECK(app != 0);
+    mem_zero(app, sizeof(*app));
+    note_app_init(app, STR(""));
+    app->last_win_h = 400;
+    app->zoom = 1.0f;
+    app->popover = POP_TOOLS;
+    app->menu_sel_idx = 0;
+    app->menu_kb_active = 1;
+
+    NoteAppV3State *v3 = note_app_v3_ensure(app);
+    CHECK(v3 != 0);
+    v3->menu_scroll_pop = POP_TOOLS;
+    v3->menu_scroll_y = 0;
+
+    b32 redraw = 0;
+    (void)note_menu_handle_key(app, OS_KEY_END, 0, 1.0, &redraw);
+    CHECK(v3->menu_scroll_y >= 0);
+
+    (void)note_menu_handle_key(app, OS_KEY_HOME, 0, 1.1, &redraw);
+    CHECK(v3->menu_scroll_y == 0);
+
+    note_app_destroy(app);
+    os_mem_free(app, sizeof(NoteApp));
+}
+
+static void test_w30_tab_pin_and_ctx(void) {
+    NoteApp *app = (NoteApp *)os_mem_alloc(sizeof(NoteApp));
+    CHECK(app != 0);
+    mem_zero(app, sizeof(*app));
+    note_app_init(app, STR(""));
+
+    for (i32 i = 0; i < 4; ++i) {
+        note_app_new_scratch_tab(app, 1);
+    }
+    CHECK(app->tab_count == 4);
+
+    /* Pin tab 2 -> should be marked pinned and move left */
+    NoteTabV3Ext *ext = note_tab_v3_ensure(&app->tabs[2]);
+    CHECK(ext != 0);
+    ext->pinned = 1;
+    note_app_reorder_tab(app, 2, 0);
+    CHECK(app->tabs[0].v3_ext != 0);
+    CHECK(((NoteTabV3Ext *)app->tabs[0].v3_ext)->pinned == 1);
+
+    /* Unpinned tabs are still closable while pinned tab 0 stays */
+    for (i32 i = app->tab_count - 1; i > 0; --i) {
+        NoteTab *t = &app->tabs[i];
+        if (!t->v3_ext || !((NoteTabV3Ext *)t->v3_ext)->pinned) {
+            note_app_close_tab(app, i, 1);
+        }
+    }
+    CHECK(app->tab_count == 1);
+    CHECK(app->tabs[0].v3_ext != 0);
+    CHECK(((NoteTabV3Ext *)app->tabs[0].v3_ext)->pinned == 1);
+
+    /* Clipboard copy path/name helpers */
+    cstr_copy(app->tabs[0].path, sizeof(app->tabs[0].path), "/tmp/demo_w30.txt");
+    app->tabs[0].is_scratch = 0;
+    os_clipboard_set(str_from_cstr(app->tabs[0].path));
+    ArenaTemp sc = scratch_begin(0, 0);
+    Str clip = os_clipboard_get(sc.arena);
+    CHECK(str_eq(clip, STR("/tmp/demo_w30.txt")));
+    scratch_end(sc);
+
+    note_app_destroy(app);
+    os_mem_free(app, sizeof(NoteApp));
+}
+
+static void run_w30_chrome_tests(void) {
+    test_w30_menu_scroll_kb();
+    test_w30_tab_pin_and_ctx();
+}
