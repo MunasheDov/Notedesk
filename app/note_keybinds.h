@@ -9,18 +9,20 @@
 #include "app/note_commands.h"
 
 enum {
-    NOTE_KB_MOD_MASK = OS_MOD_SHIFT | OS_MOD_CTRL | OS_MOD_ALT,
-    NOTE_KB_FMT_CAP  = 64,
+    NOTE_KB_MOD_MASK  = OS_MOD_SHIFT | OS_MOD_CTRL | OS_MOD_ALT,
+    NOTE_KB_FMT_CAP   = 64,
+    NOTE_KB_CMD_CAP   = 28,
+    NOTE_KB_KEY_CAP   = 16,
 };
 
 typedef struct {
-    u32         id;
-    const char *name;
+    u32  id;
+    char name[NOTE_KB_CMD_CAP];
 } NoteCmdNameEntry;
 
 typedef struct {
-    OS_Key      key;
-    const char *name;
+    OS_Key key;
+    char   name[NOTE_KB_KEY_CAP];
 } NoteKeyNameEntry;
 
 static const NoteCmdNameEntry kNoteCmdNames[] = {
@@ -216,6 +218,46 @@ static const NoteCmdNameEntry kNoteCmdNames[] = {
     { CMD_OPEN_TASK_OUTPUT,        "open_task_output" },
     { CMD_CONFIGURE_TASKS,         "configure_tasks" },
     { CMD_TOGGLE_CONSOLE,          "toggle_console" },
+    { CMD_OPEN_THEME_STUDIO,       "open_theme_studio" },
+    { CMD_OPEN_PLUGINS,            "open_plugins" },
+    { CMD_EXPORT_DOCX,             "export_docx" },
+    { CMD_EXPORT_ODT,              "export_odt" },
+    { CMD_TOGGLE_JSON_TREE,        "toggle_json_tree" },
+    { CMD_NAV_BACK,                "nav_back" },
+    { CMD_NAV_FORWARD,             "nav_forward" },
+    { CMD_FOCUS_ADDRESS,           "focus_address" },
+    { CMD_OPEN_HELP_DOCS,          "open_help_docs" },
+    { CMD_TOGGLE_HTML_WYSIWYG,     "toggle_html_wysiwyg" },
+    { CMD_PIPE_COMMAND,            "pipe_command" },
+    { CMD_OPEN_MODE_PICKER,        "open_mode_picker" },
+    { CMD_FORMAT_DOC,              "format_doc" },
+    { CMD_PRINT,                   "print" },
+    { CMD_EXPORT_MENU,             "export_menu" },
+    { CMD_TOGGLE_MINIMAP,          "toggle_minimap" },
+    { CMD_TOGGLE_DIR_BROWSER,      "toggle_dir_browser" },
+    { CMD_TOGGLE_VISUAL_PREVIEW,   "toggle_visual_preview" },
+    { CMD_TOGGLE_BIN_VIEW,         "toggle_bin_view" },
+    { CMD_DEFAULT_APPS_SETUP,      "default_apps_setup" },
+    { CMD_ABOUT,                   "about" },
+    { CMD_ADD_NEXT_OCCURRENCE,     "add_next_occurrence" },
+    { CMD_ADD_CURSOR_UP,           "add_cursor_up" },
+    { CMD_ADD_CURSOR_DOWN,         "add_cursor_down" },
+    { CMD_FIND_IN_FOLDER,          "find_in_folder" },
+    { CMD_FOLD_TOGGLE,             "fold_toggle" },
+    { CMD_FOLD_ALL,                "fold_all" },
+    { CMD_UNFOLD_ALL,              "unfold_all" },
+    { CMD_TOGGLE_SPELL_CHECK,      "toggle_spell_check" },
+    { CMD_SESSIONS,                "sessions" },
+    { CMD_TAB_1,                   "tab_1" },
+    { CMD_TAB_2,                   "tab_2" },
+    { CMD_TAB_3,                   "tab_3" },
+    { CMD_TAB_4,                   "tab_4" },
+    { CMD_TAB_5,                   "tab_5" },
+    { CMD_TAB_6,                   "tab_6" },
+    { CMD_TAB_7,                   "tab_7" },
+    { CMD_TAB_8,                   "tab_8" },
+    { CMD_TAB_LAST,                "tab_last" },
+    { CMD_SPREADSHEET_HELP,        "spreadsheet_help" },
 };
 
 static const NoteKeyNameEntry kNoteKeyNames[] = {
@@ -238,7 +280,9 @@ static const NoteKeyNameEntry kNoteKeyNames[] = {
     { OS_KEY_F3,        "F3" },
     { OS_KEY_F5,        "F5" },
     { OS_KEY_F7,        "F7" },
+    { OS_KEY_F10,       "F10" },
     { OS_KEY_F11,       "F11" },
+    { OS_KEY_F12,       "F12" },
     { OS_KEY_PLUS,      "+" },
     { OS_KEY_MINUS,     "-" },
     { OS_KEY_ZERO,      "0" },
@@ -252,6 +296,9 @@ static const NoteKeyNameEntry kNoteKeyNames[] = {
     { OS_KEY_8,         "8" },
     { OS_KEY_9,         "9" },
     { OS_KEY_SLASH,     "/" },
+    { OS_KEY_BACKSLASH, "\\" },
+    { OS_KEY_COMMA,     "," },
+    { OS_KEY_PERIOD,    "." },
     { OS_KEY_LBRACKET,  "[" },
     { OS_KEY_RBRACKET,  "]" },
     { OS_KEY_A,         "A" },

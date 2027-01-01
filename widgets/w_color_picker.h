@@ -53,6 +53,7 @@ enum {
     WCP_MS_K0 = 0, WCP_MS_K1 = 1, WCP_MS_K2 = 2, WCP_MS_K3 = 3, WCP_MS_K4 = 4,
     WCP_MS_WL = 5, WCP_MS_WM = 6, WCP_MS_WS = 7, WCP_MS_COLS = 8,
     WCP_STM_LEN = 10, WCP_MAT_LEN = 9, WCP_IM1_LEN = 6, WCP_LN_LEN = 5, WCP_EXP_LEN = 6, WCP_SIN_LEN = 5,
+    WCP_SRGB_LUT_N = 1024, WCP_PLANE_CACHE_MAX_G = 256, WCP_HUE_CACHE_MAX_H = 512,
 };
 
 static const u64 WCP_F64_MMASK = 0x000FFFFFFFFFFFFFull, WCP_F64_ONE = 0x3FF0000000000000ull;
@@ -190,7 +191,25 @@ typedef struct { f32 C_0, C_mid, C_max; } WcpCs;
 static inline f32 wcp_srgb_to_lin(f32 x) { return (x <= WCP_SRGB_LC) ? (x / WCP_SRGB_SL) : wcp_powf((x + WCP_SRGB_OF) / WCP_SRGB_SC, WCP_SRGB_G); }
 static inline f32 wcp_lin_to_srgb(f32 x) { return (x <= WCP_SRGB_GC) ? (WCP_SRGB_SL * x) : (WCP_SRGB_SC * wcp_powf(x, WCP_SRGB_IG) - WCP_SRGB_OF); }
 static inline u8 wcp_f2u8(f32 x) { return (u8)i32_clamp(0, (i32)(f32_clamp(0.0f, x, 1.0f) * WCP_255 + 0.5f), RGBA_MAX); }
-static inline Color wcp_lin_to_col(WcpRgb c, u8 a) { return rgba(wcp_f2u8(wcp_lin_to_srgb(c.r)), wcp_f2u8(wcp_lin_to_srgb(c.g)), wcp_f2u8(wcp_lin_to_srgb(c.b)), a); }
+static u8 g_wcp_srgb_lut[WCP_SRGB_LUT_N + 1];
+static b32 g_wcp_srgb_lut_ready = 0;
+static inline void wcp_ensure_srgb_lut(void) {
+    if (g_wcp_srgb_lut_ready) return;
+    f32 inv = 1.0f / (f32)WCP_SRGB_LUT_N;
+    for (i32 i = 0; i <= WCP_SRGB_LUT_N; ++i) {
+        g_wcp_srgb_lut[i] = wcp_f2u8(wcp_lin_to_srgb((f32)i * inv));
+    }
+    g_wcp_srgb_lut_ready = 1;
+}
+static inline u8 wcp_lin_to_u8_fast(f32 x) {
+    if (x <= 0.0f) return 0;
+    if (x >= 1.0f) return (u8)RGBA_MAX;
+    return g_wcp_srgb_lut[(i32)(x * (f32)WCP_SRGB_LUT_N + 0.5f)];
+}
+static inline Color wcp_lin_to_col(WcpRgb c, u8 a) {
+    wcp_ensure_srgb_lut();
+    return rgba(wcp_lin_to_u8_fast(c.r), wcp_lin_to_u8_fast(c.g), wcp_lin_to_u8_fast(c.b), a);
+}
 static inline WcpRgb wcp_col_to_lin(Color c) {
     WcpRgb o = { wcp_srgb_to_lin((f32)c.r * WCP_INV255), wcp_srgb_to_lin((f32)c.g * WCP_INV255), wcp_srgb_to_lin((f32)c.b * WCP_INV255) };
     return o;
@@ -520,21 +539,128 @@ static void w_color_picker_set(WColorPicker *cp, Color c, Color def_col, b32 has
     wcp_sync_hex(cp);
 }
 
+typedef struct {
+    b32         valid;
+    WColorSpace mode;
+    f32         h;
+    i32         rw, rh, gw, gh;
+    u32        *grid;
+    usize       cap;
+} WcpPlaneCache;
+
+typedef struct {
+    b32  valid;
+    i32  rh;
+    u32  rows[WCP_HUE_CACHE_MAX_H];
+} WcpHueCache;
+
+static WcpPlaneCache g_wcp_plane_cache;
+static WcpHueCache   g_wcp_hue_cache;
+
+static void wcp_rebuild_plane_cache(WColorSpace mode, f32 h, i32 rw, i32 rh) {
+    i32 gw = i32_clamp(1, (rw + WCP_STEP_PX - 1) / WCP_STEP_PX, WCP_PLANE_CACHE_MAX_G);
+    i32 gh = i32_clamp(1, (rh + WCP_STEP_PX - 1) / WCP_STEP_PX, WCP_PLANE_CACHE_MAX_G);
+    usize need = (usize)gw * (usize)gh;
+    if (need > g_wcp_plane_cache.cap) {
+        u32 *nb = (u32 *)os_mem_realloc(g_wcp_plane_cache.grid, need * sizeof(u32));
+        if (!nb) return;
+        g_wcp_plane_cache.grid = nb;
+        g_wcp_plane_cache.cap = need;
+    }
+    wcp_ensure_srgb_lut();
+    f32 inv_w = 1.0f / (f32)i32_max(1, rw - 1), inv_h = 1.0f / (f32)i32_max(1, rh - 1);
+    f32 ang = WCP_TAU * wcp_wrap01(h);
+    f32 a_ = wcp_cos(ang), b_ = wcp_sin(ang);
+    WcpLC cusp = wcp_find_cusp(a_, b_);
+    WcpST smax = wcp_to_st(cusp);
+    f32 st_s = wcp_eval_st(WCP_STM_S, a_, b_);
+    f32 st_t = wcp_eval_st(WCP_STM_T, a_, b_);
+    f32 s0 = WCP_HSV_S0;
+    f32 k_hsv = (smax.S > WCP_EPS) ? (1.0f - s0 / smax.S) : 0.0f;
+    for (i32 gy = 0; gy < gh; ++gy) {
+        i32 sy = gy * WCP_STEP_PX;
+        f32 l = 1.0f - (f32)sy * inv_h;
+        u32 *dst = g_wcp_plane_cache.grid + (usize)gy * (usize)gw;
+        f32 L_hsl = 0.0f;
+        WcpCs cs = {0};
+        if (mode == WCP_OKHSL && l > 0.0f && l < 1.0f) {
+            L_hsl = wcp_toe_inv(l);
+            f32 cmax = wcp_find_gamut_intersection(a_, b_, L_hsl, 1.0f, L_hsl, cusp);
+            f32 kk = cmax / f32_max(WCP_EPS, f32_min(L_hsl * smax.S, (1.0f - L_hsl) * smax.T));
+            f32 ca = f32_max(WCP_EPS, L_hsl * st_s), cb = f32_max(WCP_EPS, (1.0f - L_hsl) * st_t);
+            f32 cmid = WCP_CS_CMID * kk * wcp_sqrt(wcp_sqrt(1.0f / (1.0f / (ca * ca * ca * ca) + 1.0f / (cb * cb * cb * cb))));
+            f32 c0a = f32_max(WCP_EPS, L_hsl * WCP_CS_CA), c0b = f32_max(WCP_EPS, (1.0f - L_hsl) * WCP_CS_CB);
+            cs = (WcpCs){ wcp_sqrt(1.0f / (1.0f / (c0a * c0a) + 1.0f / (c0b * c0b))), cmid, cmax };
+        }
+        for (i32 gx = 0; gx < gw; ++gx) {
+            f32 s = f32_clamp(0.0f, (f32)(gx * WCP_STEP_PX) * inv_w, 1.0f);
+            WcpLab lab = {0};
+            if (mode == WCP_OKHSL) {
+                if (l >= 1.0f) {
+                    dst[gx] = color_pack_xrgb(rgba(RGBA_MAX, RGBA_MAX, RGBA_MAX, RGBA_MAX));
+                    continue;
+                }
+                if (l <= 0.0f) {
+                    dst[gx] = color_pack_xrgb(rgba(0, 0, 0, RGBA_MAX));
+                    continue;
+                }
+                f32 C = 0.0f;
+                if (s < WCP_HSL_MID) {
+                    f32 t = WCP_HSL_INV * s, k0 = 0.0f, k1 = WCP_HSL_MID * cs.C_0;
+                    f32 k2 = 1.0f - k1 / f32_max(WCP_EPS, cs.C_mid);
+                    C = k0 + t * k1 / f32_max(WCP_EPS, 1.0f - k2 * t);
+                } else {
+                    f32 t = (s - WCP_HSL_MID) / (1.0f - WCP_HSL_MID), k0 = cs.C_mid;
+                    f32 k1 = (1.0f - WCP_HSL_MID) * cs.C_mid * cs.C_mid / f32_max(WCP_EPS, WCP_HSL_MID * cs.C_0);
+                    f32 k2 = 1.0f - k1 / f32_max(WCP_EPS, cs.C_max - cs.C_mid);
+                    C = k0 + t * k1 / f32_max(WCP_EPS, 1.0f - k2 * t);
+                }
+                lab = (WcpLab){ L_hsl, C * a_, C * b_ };
+            } else if (mode == WCP_OKHSV) {
+                f32 L_v = 1.0f - s * s0 / f32_max(WCP_EPS, s0 + smax.T - smax.T * k_hsv * s);
+                f32 C_v = s * smax.T * s0 / f32_max(WCP_EPS, s0 + smax.T - smax.T * k_hsv * s);
+                f32 L = l * L_v, C = l * C_v;
+                f32 lv_t = wcp_toe(L_v);
+                if (L_v > WCP_EPS) {
+                    f32 sc = lv_t / L_v;
+                    L *= sc;
+                    C *= sc;
+                }
+                lab = (WcpLab){ wcp_toe_inv(L), C * a_, C * b_ };
+            } else {
+                f32 C = s * WCP_OKLCH_MAX_C;
+                lab = (WcpLab){ f32_clamp(0.0f, l, 1.0f), C * a_, C * b_ };
+            }
+            dst[gx] = color_pack_xrgb(wcp_lin_to_col(wcp_oklab_to_lin(lab), RGBA_MAX));
+        }
+    }
+    g_wcp_plane_cache.valid = 1;
+    g_wcp_plane_cache.mode = mode;
+    g_wcp_plane_cache.h = h;
+    g_wcp_plane_cache.rw = rw;
+    g_wcp_plane_cache.rh = rh;
+    g_wcp_plane_cache.gw = gw;
+    g_wcp_plane_cache.gh = gh;
+}
+
 static void wcp_draw_plane(SwCanvas *c, const WColorPicker *cp, Rect r) {
     Rect cr = rect_intersect(r, c->clip);
     if (!c || !c->pixels || cr.w <= 0 || cr.h <= 0) return;
     canvas_note_dirty_y(c, cr.y);
     UI_VERIFY_STAMP_R(c, cr);
-    f32 inv_w = 1.0f / (f32)i32_max(1, r.w - 1), inv_h = 1.0f / (f32)i32_max(1, r.h - 1);
-    for (i32 y = cr.y; y < cr.y + cr.h; y += WCP_STEP_PX) {
-        f32 l = 1.0f - (f32)(y - r.y) * inv_h;
-        i32 ye = i32_min(cr.y + cr.h, y + WCP_STEP_PX);
-        for (i32 x = cr.x; x < cr.x + cr.w; x += WCP_STEP_PX) {
-            u32 px = color_pack_xrgb(wcp_eval_mode(cp->mode, cp->h, (f32)(x - r.x) * inv_w, l, RGBA_MAX));
-            i32 xe = i32_min(cr.x + cr.w, x + WCP_STEP_PX);
-            for (i32 yy = y; yy < ye; ++yy) {
-                u32 *row = c->pixels + (usize)yy * (usize)c->w;
-                for (i32 xx = x; xx < xe; ++xx) row[xx] = px;
+    if (!g_wcp_plane_cache.valid || g_wcp_plane_cache.mode != cp->mode ||
+        g_wcp_plane_cache.h != cp->h || g_wcp_plane_cache.rw != r.w || g_wcp_plane_cache.rh != r.h) {
+        wcp_rebuild_plane_cache(cp->mode, cp->h, r.w, r.h);
+    }
+    if (g_wcp_plane_cache.valid && g_wcp_plane_cache.grid) {
+        i32 gw = g_wcp_plane_cache.gw, gh = g_wcp_plane_cache.gh;
+        for (i32 y = cr.y; y < cr.y + cr.h; ++y) {
+            i32 gy = i32_clamp(0, (y - r.y) / WCP_STEP_PX, gh - 1);
+            const u32 *src = g_wcp_plane_cache.grid + (usize)gy * (usize)gw;
+            u32 *row = c->pixels + (usize)y * (usize)c->w;
+            for (i32 x = cr.x; x < cr.x + cr.w; ++x) {
+                i32 gx = i32_clamp(0, (x - r.x) / WCP_STEP_PX, gw - 1);
+                row[x] = src[gx];
             }
         }
     }
@@ -570,13 +696,26 @@ static b32 wcp_vstrip_widget(const UiFrame *uf, WColorPicker *cp, Rect r, b32 is
             UI_VERIFY_STAMP_R(uf->c, cr);
         }
         f32 inv_h = 1.0f / (f32)i32_max(1, r.h - 1);
+        if (!is_alpha && r.h <= WCP_HUE_CACHE_MAX_H && (!g_wcp_hue_cache.valid || g_wcp_hue_cache.rh != r.h)) {
+            for (i32 hy = 0; hy < r.h; ++hy) {
+                g_wcp_hue_cache.rows[hy] = color_pack_xrgb(w_okhsl_to_srgb((f32)hy * inv_h, WCP_HUE_S, WCP_HUE_L, RGBA_MAX));
+            }
+            g_wcp_hue_cache.rh = r.h;
+            g_wcp_hue_cache.valid = 1;
+        }
         for (i32 y = cr.y; y < cr.y + cr.h; ++y) {
-            f32 t = (f32)(y - r.y) * inv_h;
+            i32 ry = y - r.y;
+            f32 t = (f32)ry * inv_h;
             u32 *row = uf->c->pixels + (usize)y * (usize)uf->c->w;
             if (is_alpha) {
                 u8 a = wcp_f2u8(1.0f - t);
                 for (i32 x = cr.x; x < cr.x + cr.w; ++x) row[x] = blend_xrgb(row[x], cp->color.r, cp->color.g, cp->color.b, a);
-            } else fill_u32_span(row + (usize)cr.x, (usize)cr.w, color_pack_xrgb(w_okhsl_to_srgb(t, WCP_HUE_S, WCP_HUE_L, RGBA_MAX)));
+            } else {
+                u32 hcol = (g_wcp_hue_cache.valid && ry >= 0 && ry < g_wcp_hue_cache.rh)
+                               ? g_wcp_hue_cache.rows[ry]
+                               : color_pack_xrgb(w_okhsl_to_srgb(t, WCP_HUE_S, WCP_HUE_L, RGBA_MAX));
+                fill_u32_span(row + (usize)cr.x, (usize)cr.w, hcol);
+            }
         }
         f32 ind = is_alpha ? (1.0f - (f32)cp->alpha * WCP_INV255) : cp->h;
         i32 iy = r.y + (i32)(f32_clamp(0.0f, ind, 1.0f) * (f32)i32_max(1, r.h - 1) + 0.5f);

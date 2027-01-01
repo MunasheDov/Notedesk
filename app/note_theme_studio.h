@@ -28,6 +28,7 @@ enum {
     TS_PREV_STAT_X2   = 58,   TS_PREV_LINES    = 4,    TS_TITLE_MIN_W   = 120,
     TS_SL_BASE_HUE    = 0,    TS_SL_SURF_C     = 1,    TS_SL_ACC_HUE    = 2,
     TS_SL_ACC_C       = 3,    TS_SL_CONTRAST   = 4,    TS_SL_SYN_VIB    = 5,
+    TS_CHEV_DP        = 10,   TS_CHEV_MIN      = 8,
 };
 
 typedef struct {
@@ -708,14 +709,16 @@ static void note_draw_theme_studio_popover(NoteUi *ui, UiFrame *puf, Rect pop_re
     }
     Rect drw_btn = rect_cut_top(&left, btn_h);
     Str drw_lbl = (ovr_n > 0)
-                      ? str_fmt(&app->frame, "%s All Tokens (36) \xC2\xB7 %d custom",
-                                ts->tokens_expanded ? "\xE2\x96\xBE" : "\xE2\x96\xB8", ovr_n)
-                      : str_fmt(&app->frame, "%s All Tokens (36)",
-                                ts->tokens_expanded ? "\xE2\x96\xBE" : "\xE2\x96\xB8");
+                      ? str_fmt(&app->frame, "All Tokens (36) \xC2\xB7 %d custom", ovr_n)
+                      : STR("All Tokens (36)");
     if (ui_button(puf, drw_btn, drw_lbl, pf.f11, 1, ts->tokens_expanded, 0, 0).clicked) {
         ts->tokens_expanded = !ts->tokens_expanded;
         *ui->f.needs_redraw = 1;
     }
+    i32 csz = ui_sc(z, TS_CHEV_DP, TS_CHEV_MIN);
+    Rect chev_r = rect_make(drw_btn.x + gap, drw_btn.y + (drw_btn.h - csz) / 2, csz, csz);
+    draw_icon_aa(c, chev_r, ts->tokens_expanded ? DRAW_ICON_CHEVRON_DOWN : DRAW_ICON_CHEVRON_RIGHT,
+                 ts->tokens_expanded ? th->text : th->muted_text);
 
     if (ts->tokens_expanded && left.h > sw_h) {
         (void)rect_cut_top(&left, gap / 2);

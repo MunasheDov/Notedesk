@@ -277,9 +277,11 @@ static inline void vis_draw_checkerboard(SwCanvas *c, Rect r, i32 cell, Color c0
 
 /* ---- CSS Color Parser (#RGB/#RGBA/#RRGGBB/#RRGGBBAA, rgb/rgba, hsl/hsla, 148 Named Colors) ---- */
 
+enum { VIS_NAMED_COLOR_CAP = 22 };
+
 typedef struct {
-    const char *name;
-    u32         hex;
+    char name[VIS_NAMED_COLOR_CAP];
+    u32  hex;
 } VisNamedColor;
 
 static const VisNamedColor kVisNamedColors[] = {

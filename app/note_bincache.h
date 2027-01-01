@@ -244,7 +244,7 @@ i32 note_bincache_open_restored_tab(NoteApp *app, const char *path, b32 is_scrat
     char *err = arena_push(scratch.arena, char, ERR_CAP);
     doc_init(&tmp->doc);
     cstr_copy_cstr(tmp->path, (isize)sizeof(tmp->path), path);
-    b32 scr = is_scratch ? 1 : 0;
+    b32 scr = (is_scratch || note_path_is_app_scratch(app, path)) ? 1 : 0;
     tmp->is_scratch = scr;
     i32 prev_ovl = app->overlay_count;
     if (!note_codec_open_into_tab(app, tmp, path, err, ERR_CAP)) {

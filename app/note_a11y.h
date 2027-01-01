@@ -67,6 +67,7 @@ static inline Str note_a11y_popover_title(NotePopoverKind pop) {
         case POP_FIRST_RUN:     return STR("First-Run Setup");
         case POP_SESSIONS:      return STR("Sessions");
         case POP_MARGIN:        return STR("Margins");
+        case POP_NAV_HIST:      return STR("Navigation History");
         default:                return STR("Dialog");
     }
 }

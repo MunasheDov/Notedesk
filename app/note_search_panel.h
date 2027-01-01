@@ -544,7 +544,12 @@ static void nsp_draw_header(NoteUi *ui, Rect hdr_r, i32 f12) {
     (void)rect_cut_left(&row, gap_s);
 
     Rect aa_r = rect_cut_left(&row, nsp_btn_w(z, f12, STR("Aa")));
-    if (ui_button(&ui->f, aa_r, STR("Aa"), f12, 1, app->find_case_sensitive, 1, 0).clicked) {
+    UiBtnResult aa_res = ui_button(&ui->f, aa_r, STR("Aa"), f12, 1, app->find_case_sensitive, 1, 0);
+    if (aa_res.hovered) {
+        app->anchors.hit_tooltip = 1;
+        note_set_hover_tooltip(app, STR("Match Case"), aa_r.x + aa_r.w / 2, aa_r.y + aa_r.h, 1, ui->now_sec);
+    }
+    if (aa_res.clicked) {
         app->find_case_sensitive = !app->find_case_sensitive;
         app->find_query_hash = 0;
         nsp_reset_scroll(app);
@@ -553,7 +558,12 @@ static void nsp_draw_header(NoteUi *ui, Rect hdr_r, i32 f12) {
     (void)rect_cut_left(&row, gap_s);
 
     Rect ww_r = rect_cut_left(&row, nsp_btn_w(z, f12, STR("W")));
-    if (ui_button(&ui->f, ww_r, STR("W"), f12, 1, app->find_whole_word, 1, 0).clicked) {
+    UiBtnResult ww_res = ui_button(&ui->f, ww_r, STR("W"), f12, 1, app->find_whole_word, 1, 0);
+    if (ww_res.hovered) {
+        app->anchors.hit_tooltip = 1;
+        note_set_hover_tooltip(app, STR("Match Whole Word"), ww_r.x + ww_r.w / 2, ww_r.y + ww_r.h, 1, ui->now_sec);
+    }
+    if (ww_res.clicked) {
         app->find_whole_word = !app->find_whole_word;
         app->find_query_hash = 0;
         nsp_reset_scroll(app);
@@ -562,7 +572,12 @@ static void nsp_draw_header(NoteUi *ui, Rect hdr_r, i32 f12) {
     (void)rect_cut_left(&row, gap_s);
 
     Rect re_r = rect_cut_left(&row, nsp_btn_w(z, f12, STR(".*")));
-    if (ui_button(&ui->f, re_r, STR(".*"), f12, 1, app->find_regex, 1, 0).clicked) {
+    UiBtnResult re_res = ui_button(&ui->f, re_r, STR(".*"), f12, 1, app->find_regex, 1, 0);
+    if (re_res.hovered) {
+        app->anchors.hit_tooltip = 1;
+        note_set_hover_tooltip(app, STR("Regular Expression"), re_r.x + re_r.w / 2, re_r.y + re_r.h, 1, ui->now_sec);
+    }
+    if (re_res.clicked) {
         app->find_regex = !app->find_regex;
         app->find_query_hash = 0;
         nsp_reset_scroll(app);

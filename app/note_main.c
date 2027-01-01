@@ -17,12 +17,7 @@
 #include "app/note_tab_drag.h"
 #include "app/note_a11y.h"
 #include "app/note_agent.h"
-#ifndef _WIN32
-#include "gen/icon_data.h"
-#endif
-
-extern const u8 note_embedded_cjk_font[];
-extern const u8 note_embedded_cjk_font_end[];
+#include "app/note_crash_boot.h"
 
 typedef struct {
     NoteApp *app;
@@ -147,6 +142,7 @@ static f64 note_next_timer_deadline(const NoteApp *app, b32 focused, f64 now) {
     if (app->hover_tooltip.active && !app->hover_tooltip.visible_now && app->hover_tooltip.hover_since_sec > 0.0) note_min_deadline(&next_t, app->hover_tooltip.hover_since_sec + NOTE_TIP_DELAY_SEC);
     note_min_deadline(&next_t, note_tab_hover_due_sec(app));
     note_min_deadline(&next_t, note_recent_hover_due_sec(app));
+    note_min_deadline(&next_t, note_nav_hist_next_due_sec(app));
     if (app->font_preview_due_sec > 0.0) note_min_deadline(&next_t, app->font_preview_due_sec);
     const NoteAppV3State *v3_t = note_app_v3_get(app);
     if (v3_t && v3_t->incoming_tab_active && v3_t->incoming_tab_until_sec > 0.0) note_min_deadline(&next_t, v3_t->incoming_tab_until_sec);
@@ -208,6 +204,8 @@ static b32 note_hover_tip_due(const NoteApp *app, f64 now) {
     if (tab_due > 0.0 && now >= tab_due) return 1;
     f64 rec_due = note_recent_hover_due_sec(app);
     if (rec_due > 0.0 && now >= rec_due) return 1;
+    f64 nav_due = note_nav_hist_next_due_sec(app);
+    if (nav_due > 0.0 && now >= nav_due) return 1;
     return 0;
 }
 
@@ -489,8 +487,6 @@ static void note_init_fonts(NoteApp *app) {
     ArenaTemp scratch = scratch_begin(0, 0);
     char *exe_dir = arena_push(scratch.arena, char, PATH_CAP);
     os_get_app_dir(OS_DIR_EXE, "notedesk", exe_dir, PATH_CAP);
-    os_font_set_embedded_cjk(note_embedded_cjk_font,
-                             (usize)(note_embedded_cjk_font_end - note_embedded_cjk_font));
     os_font_init(exe_dir);
     scratch_end(scratch);
     (void)os_font_set_mono_family(app->editor_font);
@@ -540,6 +536,7 @@ static i32 note_run_app(const NoteCliOpts *opts) {
     u64 t0 = os_now_ns();
     NoteApp *app = (NoteApp *)os_mem_calloc(1, sizeof(NoteApp));
     if (!app) {
+        note_boot_report_oom();
         prof_shutdown();
         return 1;
     }
@@ -633,11 +630,8 @@ static i32 note_run_app(const NoteCliOpts *opts) {
         os_window_set_bg_color(bg0);
     }
     if (!os_window_init(init_w, init_h, "NoteDesk")) {
-        note_app_shutdown(app);
-        os_mem_free(app);
-        os_scratch_release();
-        prof_shutdown();
-        return 1;
+        note_boot_report_window_err();
+        return note_boot_abort(app, 0, 0);
     }
     NoteResizeCtx resize_ctx = { app, OS_HZ_DEFAULT };
     os_window_set_resize_cb(note_live_resize_cb, &resize_ctx);
@@ -646,6 +640,7 @@ static i32 note_run_app(const NoteCliOpts *opts) {
     f32 dpi = os_detect_dpi_scale();
     if (dpi > 0.0f) app->dpi_scale = dpi;
     note_init_fonts(app);
+    if (!note_boot_check_fonts_ready()) return note_boot_abort(app, 1, 1);
     u64 t_font = os_now_ns();
 
     note_open_cli_files(app);
@@ -711,7 +706,11 @@ static i32 note_run_app(const NoteCliOpts *opts) {
         if (first_loop_done && !app->deferred_init_done) {
             app->deferred_init_done = 1;
 #ifndef _WIN32
-            os_set_window_icon(kNoteWindowIcons, countof(kNoteWindowIcons));
+            {
+                isize ic_cnt = 0;
+                const OS_IconImage *icons = note_window_icons(&ic_cnt);
+                if (icons && ic_cnt > 0) os_set_window_icon(icons, ic_cnt);
+            }
 #endif
             f64 t_def = os_now_sec();
             app->deferred_probe_at_sec = t_def + NOTE_DEFERRED_PROBE_SEC;
@@ -722,7 +721,7 @@ static i32 note_run_app(const NoteCliOpts *opts) {
                 app->update_rollback_notice[0] = 0;
                 loop.dirty = 1;
             }
-            if (!bench_startup && app->update_auto_check && !app->update_auto_checked) app->update_auto_check_at = t_def + NOTE_UPD_AUTO_DELAY_SEC;
+            if (!bench_startup && (!opts || !opts->no_config) && app->update_auto_check && !app->update_auto_checked) app->update_auto_check_at = t_def + NOTE_UPD_AUTO_DELAY_SEC;
             if (!bench_startup) {
                 note_instances_prune_stale(app->cache_dir);
                 const char *rm = opts ? opts->relaunch_manifest : 0;
@@ -818,7 +817,7 @@ static i32 note_run_app(const NoteCliOpts *opts) {
                     }
                     PROF_BEGIN("note_present");
                     if (app->present_rect_count > 0) os_window_present_rects(app->present_rects, app->present_rect_count);
-                    else os_window_present();
+                    else if (app->present_rect_count == 0) os_window_present();
                     PROF_END();
                     if (!bg_ran) {
                         b32 post_dirty = 0;
@@ -894,22 +893,6 @@ static i32 note_run_app(const NoteCliOpts *opts) {
 #endif
     return 0;
 }
-static b32 note_cli_parse_size(const char *s, i32 *out_w, i32 *out_h) {
-    if (!s || !s[0]) return 0;
-    Str t = str_trim(str_from_cstr(s));
-    Cut c = str_cut(t, ',');
-    if (!c.ok) c = str_cut(t, 'x');
-    if (!c.ok) c = str_cut(t, 'X');
-    i64 pw = 0;
-    i64 ph = 0;
-    if (!c.ok || !str_parse_i64(str_trim(c.head), &pw) ||
-        !str_parse_i64(str_trim(c.tail), &ph) || pw <= 0 || ph <= 0) {
-        return 0;
-    }
-    if (out_w) *out_w = (i32)pw;
-    if (out_h) *out_h = (i32)ph;
-    return 1;
-}
 static void note_parse_cli_args(NoteCliOpts *opts, const char *const *argv, isize argc,
                                 const char **ctl_buf, isize ctl_cap) {
     if (!opts || !argv) return;
@@ -974,6 +957,12 @@ void WinMainCRTStartup(void) {
     const char **cargs = arena_push(&cli_a, const char *, NOTE_CLI_MAX_ARGS);
     const char **ctl_buf = arena_push(&cli_a, const char *, NOTE_CLI_MAX_ARGS);
     for (isize i = 0; i < argc; ++i) cargs[i] = str_to_cstr(&cli_a, args[i]);
+    if (os_crash_maybe_run_viewer((int)argc, (char **)(void *)cargs)) {
+        arena_destroy(&cli_a);
+        ExitProcess(0);
+    }
+    note_crash_boot_init();
+    note_crash_maybe_test_trigger(cargs, argc);
     NoteCliOpts opts = {0};
     note_parse_cli_args(&opts, cargs, argc, ctl_buf, NOTE_CLI_MAX_ARGS);
     i32 rc = note_run_app(&opts);
@@ -982,8 +971,11 @@ void WinMainCRTStartup(void) {
 }
 #else
 int main(int argc, char **argv) {
+    if (os_crash_maybe_run_viewer(argc, argv)) return 0;
+    note_crash_boot_init();
     NoteCliOpts opts = {0};
     isize n = (argc > 1) ? (isize)(argc - 1) : 0;
+    if (n > 0) note_crash_maybe_test_trigger((const char *const *)(argv + 1), n);
     const char **ctl_buf = (n > 0) ? (const char **)os_mem_alloc((usize)n * sizeof(const char *)) : 0;
     if (n > 0) note_parse_cli_args(&opts, (const char *const *)(argv + 1), n, ctl_buf, n);
     i32 rc = note_run_app(&opts);

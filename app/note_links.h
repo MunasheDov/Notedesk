@@ -577,14 +577,14 @@ static b32 nlk_query_app_cached(NoteApp *app, NoteLinkKind kind, Str raw_target,
     return 0;
 }
 
-static b32 note_links_format_tooltip(NoteApp *app, const NoteTab *tab, Str raw_target, char *out, isize cap) {
+b32 note_links_format_tooltip(NoteApp *app, const NoteTab *tab, Str raw_target, char *out, isize cap) {
     if (!out || cap <= 1) return 0;
     out[0] = 0;
     Str s = nlk_strip_angle_trim(raw_target);
     if (app && s.len > 0 && note_plumber_route(app, (NoteTab *)tab, s, out, cap, 0)) return out[0] != 0;
     NoteLinkKind kind = nlk_classify_target(s);
     if (kind == NLK_KIND_NONE) return 0;
-    if (kind == NLK_KIND_HELP) return nlk_format_help_tooltip(s, out, cap);
+    if (kind == NLK_KIND_HELP) return nlk_format_help_tooltip(s, (tab && tab->is_virtual_doc) ? 1 : 0, out, cap);
 
     if (kind == NLK_KIND_WEB) {
         StrBuf sb = sb_from_buf(out, cap);
@@ -612,7 +612,8 @@ static b32 note_links_format_tooltip(NoteApp *app, const NoteTab *tab, Str raw_t
     if (kind == NLK_KIND_ANCHOR) {
         StrBuf sb = sb_from_buf(out, cap);
         nlk_sb_trunc(&sb, s, NLK_URL_TIP_MAX);
-        sb_cstr(&sb, " \xE2\x80\x94 Ctrl+Click to jump to heading");
+        b32 wy = (tab && (tab->md_wysiwyg || tab->view_id == VIEW_MD_HYBRID || tab->view_id == VIEW_WORD)) ? 1 : 0;
+        sb_cstr(&sb, wy ? " \xE2\x80\x94 Click to jump to heading" : " \xE2\x80\x94 Ctrl+Click to jump to heading");
         return sb.len > 0;
     }
 
@@ -686,7 +687,7 @@ static void note_links_set_hover_tip(NoteUi *ui, Rect anchor, Str tip, b32 below
                            below ? (anchor.y + anchor.h) : anchor.y, below, ui->now_sec);
 }
 
-static b32 note_links_open_target(NoteApp *app, NoteTab *tab, Str raw_target);
+b32 note_links_open_target(NoteApp *app, NoteTab *tab, Str raw_target);
 
 static b32 note_links_handle_hit(NoteUi *ui, NoteTab *tab, Str target, Rect rect, b32 tip_below) {
     if (!ui || !ui->app || !ui->f.inp) return 0;
@@ -721,7 +722,7 @@ static void nlk_jump_tab_line_col(NoteApp *app, NoteTab *dst, i64 line_1based, i
     note_app_center_cursor(app, dst);
 }
 
-static b32 note_links_open_target(NoteApp *app, NoteTab *tab, Str raw_target) {
+b32 note_links_open_target(NoteApp *app, NoteTab *tab, Str raw_target) {
     if (!app || raw_target.len <= 0) return 0;
     Str s = nlk_strip_angle_trim(raw_target);
     if (s.len <= 0) return 0;

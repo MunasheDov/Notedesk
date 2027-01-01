@@ -5,6 +5,7 @@
  * Zero libc headers, zero OS headers.
  */
 
+#define BASE_TEXT_BLEND_EXTERN
 #include "base/base_ui.h"
 #include "base/base_updater.h"
 #include "app/note_doc.h"
@@ -148,6 +149,7 @@ enum {
     POP_FIRST_RUN     = 27,
     POP_SESSIONS      = 28,
     POP_MARGIN        = 29,
+    POP_NAV_HIST      = 30,
 };
 
 typedef u32 NoteContextKind;

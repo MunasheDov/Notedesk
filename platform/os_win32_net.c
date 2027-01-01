@@ -214,7 +214,7 @@ b32 os_fs_read_file(const char *path, isize max_bytes, u8 **out_data, isize *out
     wchar_t wpath[WIN32_PATH_CAP];
     win32_utf8_to_wide(path, cstr_len(path), wpath, WIN32_PATH_CAP);
 
-    HANDLE h = CreateFileW(wpath, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE,
+    HANDLE h = CreateFileW(wpath, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
                            0, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, 0);
     if (h == INVALID_HANDLE_VALUE) return 0;
 
@@ -323,7 +323,7 @@ b32 os_fs_touch(const char *path) {
     wchar_t wpath[WIN32_PATH_CAP];
     win32_utf8_to_wide(path, cstr_len(path), wpath, WIN32_PATH_CAP);
 
-    HANDLE h = CreateFileW(wpath, FILE_WRITE_ATTRIBUTES, FILE_SHARE_READ | FILE_SHARE_WRITE,
+    HANDLE h = CreateFileW(wpath, FILE_WRITE_ATTRIBUTES, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
                            0, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, 0);
     if (h == INVALID_HANDLE_VALUE) return 0;
     FILETIME ft = {0};

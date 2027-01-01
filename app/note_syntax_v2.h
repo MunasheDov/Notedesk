@@ -32,7 +32,7 @@ enum {
     SYN_V2_MAKE_DEPTH_MAX = 16,
 };
 
-#define SYN_V2_WLIST(arr) { (arr), (i32)countof(arr) }
+#define SYN_V2_WLIST(s) { (s), (i32)(sizeof(s) - 1u) }
 
 /* ---- Extension, Basename & Tag Tables ---- */
 
@@ -68,19 +68,15 @@ static const SynExtEntry kSynV2TagAliases[] = {
 
 /* ---- Strictly ASCII-Sorted Keyword & Type Tables ---- */
 
-static const char *const kKwGd[] = {
-    "and", "as", "assert", "await", "break", "breakpoint", "class", "class_name", "const",
-    "continue", "elif", "else", "enum", "extends", "false", "for", "func", "if", "in", "is",
-    "load", "match", "not", "null", "or", "pass", "preload", "return", "self", "signal",
-    "static", "super", "true", "var", "while", "yield",
-};
+static const char kKwGd[] =
+    "and as assert await break breakpoint class class_name const continue elif else enum extends"
+    " false for func if in is load match not null or pass preload return self signal static super"
+    " true var while yield";
 
-static const char *const kTyGd[] = {
-    "Array", "Basis", "Callable", "Color", "Control", "Dictionary", "Node", "Node2D", "Node3D",
-    "NodePath", "Object", "PackedScene", "Quaternion", "Rect2", "Resource", "Signal", "String",
-    "StringName", "Transform2D", "Transform3D", "Variant", "Vector2", "Vector2i", "Vector3",
-    "Vector3i", "Vector4", "bool", "float", "int", "void",
-};
+static const char kTyGd[] =
+    "Array Basis Callable Color Control Dictionary Node Node2D Node3D NodePath Object PackedScene"
+    " Quaternion Rect2 Resource Signal String StringName Transform2D Transform3D Variant Vector2"
+    " Vector2i Vector3 Vector3i Vector4 bool float int void";
 
 static const SynLangSpec kSynSpecGd = {
     "GDScript",
@@ -90,55 +86,36 @@ static const SynLangSpec kSynSpecGd = {
     SYN_V2_WLIST(kTyGd),
 };
 
-static const char *const kKwMakeDir[] = {
-    "define", "else", "endef", "endif", "export", "ifdef", "ifeq", "ifndef", "ifneq",
-    "include", "override", "private", "sinclude", "undefine", "unexport", "vpath",
-};
+static const char kKwMakeDir[] =
+    "define else endef endif export ifdef ifeq ifndef ifneq include override private sinclude"
+    " undefine unexport vpath";
 
-static const char *const kKwDot[] = {
-    "digraph", "edge", "graph", "node", "strict", "subgraph",
-};
+static const char kKwDot[] =
+    "digraph edge graph node strict subgraph";
 
-static const char *const kTyDot[] = {
-    "color", "dir", "fillcolor", "fontcolor", "fontname", "fontsize", "headlabel", "height",
-    "label", "penwidth", "rank", "rankdir", "shape", "splines", "style", "taillabel",
-    "weight", "width",
-};
+static const char kTyDot[] =
+    "color dir fillcolor fontcolor fontname fontsize headlabel height label penwidth rank rankdir"
+    " shape splines style taillabel weight width";
 
-static const char *const kKwObj[] = {
-    "Ka", "Kd", "Ke", "Ks", "Ni", "Ns", "Tf", "Tr",
-    "bump", "comment", "d", "decal", "disp", "element", "end_header",
-    "endfacet", "endloop", "endsolid", "f", "facet", "format", "g",
-    "illum", "l", "loop", "map_Bump", "map_Ka", "map_Kd", "map_Ke",
-    "map_Ks", "map_bump", "map_d", "mtllib", "newmtl", "norm", "normal",
-    "o", "outer", "p", "ply", "property", "s", "solid", "usemtl", "v",
-    "vertex", "vn", "vp", "vt",
-};
+static const char kKwObj[] =
+    "Ka Kd Ke Ks Ni Ns Tf Tr bump comment d decal disp element end_header endfacet endloop endsolid f"
+    " facet format g illum l loop map_Bump map_Ka map_Kd map_Ke map_Ks map_bump map_d mtllib newmtl"
+    " norm normal o outer p ply property s solid usemtl v vertex vn vp vt";
 
-static const char *const kObjStrDirs[] = {
-    "bump", "decal", "disp", "g", "map_Bump", "map_Ka", "map_Kd", "map_Ke", "map_Ks",
-    "map_bump", "map_d", "mtllib", "newmtl", "norm", "o", "usemtl",
-};
+static const char kObjStrDirs[] =
+    "bump decal disp g map_Bump map_Ka map_Kd map_Ke map_Ks map_bump map_d mtllib newmtl norm o"
+    " usemtl";
 
-static const char *const kLogErrWords[] = {
-    "alert", "crit", "critical", "emerg", "err", "error", "fail", "failed", "fatal", "panic",
-};
+static const char kLogErrWords[] =
+    "alert crit critical emerg err error fail failed fatal panic";
 
-static const char *const kLogWarnWords[] = {
-    "warn", "warning",
-};
+static const char kLogWarnWords[] = "warn warning";
 
-static const char *const kLogInfoWords[] = {
-    "info", "notice",
-};
+static const char kLogInfoWords[] = "info notice";
 
-static const char *const kLogDbgWords[] = {
-    "debug", "trace", "verbose",
-};
+static const char kLogDbgWords[] = "debug trace verbose";
 
-static const char *const kLogMonths[] = {
-    "apr", "aug", "dec", "feb", "jan", "jul", "jun", "mar", "may", "nov", "oct", "sep",
-};
+static const char kLogMonths[] = "apr aug dec feb jan jul jun mar may nov oct sep";
 
 static b32 syn_v2_verify_tables_sorted(void) {
     static const SynWordList kLists[] = {

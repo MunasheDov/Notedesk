@@ -95,13 +95,25 @@ static void ntask_poll_reload(NoteApp *app, NoteTaskMgr *mgr) {
 }
 static b32 ntask_find_rule(const NoteTaskMgr *mgr, Str ext, NoteTaskRule *out) {
     static const struct { const char *ext, *cmd, *fmt; } kDef[] = {
-        { "c",   "cc -Wall -Wextra -fsyntax-only \"$filepath\"",  "$file:$line:$col: $sev: $msg" },
-        { "cpp", "c++ -Wall -Wextra -fsyntax-only \"$filepath\"", "$file:$line:$col: $sev: $msg" },
+#ifdef _WIN32
+        { "c",   "gcc -Wall -Wextra -x c \"$filepath\" -o \"%TEMP%\\nd_run.exe\" && \"%TEMP%\\nd_run.exe\"",
+                 "$file:$line:$col: $sev: $msg" },
+        { "cpp", "g++ -Wall -Wextra -x c++ \"$filepath\" -o \"%TEMP%\\nd_run.exe\" && \"%TEMP%\\nd_run.exe\"",
+                 "$file:$line:$col: $sev: $msg" },
+        { "rs",  "rustc \"$filepath\" -o \"%TEMP%\\nd_run.exe\" && \"%TEMP%\\nd_run.exe\"",
+                 "$file:$line:$col: $sev: $msg" },
+#else
+        { "c",   "cc -Wall -Wextra -x c \"$filepath\" -lm -o \"/tmp/nd_run_$$$$\" && \"/tmp/nd_run_$$$$\"; rc=$?; rm -f \"/tmp/nd_run_$$$$\"; exit $rc",
+                 "$file:$line:$col: $sev: $msg" },
+        { "cpp", "c++ -Wall -Wextra -x c++ \"$filepath\" -lm -o \"/tmp/nd_run_$$$$\" && \"/tmp/nd_run_$$$$\"; rc=$?; rm -f \"/tmp/nd_run_$$$$\"; exit $rc",
+                 "$file:$line:$col: $sev: $msg" },
+        { "rs",  "rustc \"$filepath\" -o \"/tmp/nd_run_$$$$\" && \"/tmp/nd_run_$$$$\"; rc=$?; rm -f \"/tmp/nd_run_$$$$\"; exit $rc",
+                 "$file:$line:$col: $sev: $msg" },
+#endif
         { "py",  "python3 \"$filepath\"",                         "" },
         { "sh",  "sh \"$filepath\"",                              "$file:$line: $msg" },
         { "js",  "node \"$filepath\"",                            "$file:$line:$col: $msg" },
         { "go",  "go run \"$filepath\"",                          "$file:$line:$col: $msg" },
-        { "rs",  "rustc --emit=metadata \"$filepath\"",           "$file:$line:$col: $sev: $msg" },
     };
     if (!out) return 0;
     if (ext.len > 0 && ext.data[0] == '.') ext = str_slice(ext, 1, ext.len);
@@ -535,7 +547,7 @@ b32 note_tasks_open_output(NoteApp *app) {
     if (!app) return 0;
     NoteTaskMgr *mgr = (NoteTaskMgr *)app->task_mgr;
     Str body = (mgr && mgr->has_output && mgr->last_output) ? str_make(mgr->last_output, mgr->last_output_len)
-                                                            : STR("No task output yet. Press Ctrl+F5 to run the file task.\n"
+                                                            : STR("No task output yet. Press Ctrl+F5 or Shift+F5 to run the file task.\n"
                                                                   "To configure tasks, open Tools > Configure File Tasks...\n");
     b32 ok = ntask_write_output_tab(app, body, 1);
     if (ok && app->popover != POP_NONE) note_app_close_popover(app, 0);
@@ -543,7 +555,7 @@ b32 note_tasks_open_output(NoteApp *app) {
 }
 b32 note_tasks_open_config(NoteApp *app) {
     static const char kStarterIni[] =
-        "# NoteDesk File Tasks (Ctrl+F5) & External Formatters (Shift+Alt+F)\n"
+        "# NoteDesk File Tasks (Ctrl+F5 / Shift+F5) & External Formatters (Shift+Alt+F)\n"
         "# Save this file to apply changes immediately — no restart needed.\n"
         "#\n"
         "# Built-in defaults already exist for: c, cpp/cc/cxx, py, sh, js/mjs, go, rs.\n"
@@ -628,6 +640,9 @@ static b32 ntask_run_internal(NoteApp *app, NoteTab *tab, Str cmd_tpl, Str err_f
     if (!mgr) return 0;
     if (tab->is_scratch && tab->path[0] && (tab->doc.dirty || !tab->scratch_has_file)) {
         note_app_flush_scratches_and_undo(app, now_sec, 1);
+    } else if (!tab->is_scratch && !tab->is_virtual_doc && tab->path[0] && tab->doc.dirty &&
+               os_fs_stat(tab->path, 0, 0, 0)) {
+        (void)note_app_save_tab(app, app->active_tab, 0);
     }
     ArenaTemp sc = scratch_begin(0, 0);
     NoteTaskVars v = { .filepath = tab->path[0] ? str_from_cstr(tab->path) : str_from_cstr(tab->display_title) };

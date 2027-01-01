@@ -210,6 +210,7 @@ static i32 note_pop_two_btn_row(const UiFrame *puf, Rect *row, i32 f12, i32 gap,
 #include "app/note_gdocs.h"
 #include "app/note_history_pop.h"
 #include "app/note_recent_pop.h"
+#include "app/note_nav_hist_pop.h"
 #include "app/note_compare_pop.h"
 #include "app/note_settings_pop.h"
 #include "app/note_updater_pop.h"
@@ -233,6 +234,7 @@ void note_app_close_popover(NoteApp *app, b32 revert_preview) {
         app->preview_kind = PREVIEW_NONE;
     }
     note_margin_pop_on_close(app, revert_preview);
+    note_nav_hist_pop_on_close(app);
     app->settings_sub_open = SETTINGS_SUB_NONE;
     app->pop_pinned = 0;
     app->pop_fast_paint.valid = 0;
@@ -261,6 +263,7 @@ void note_app_close_popover(NoteApp *app, b32 revert_preview) {
         app->confirm_replace_scratch = 0;
     }
     if (note_kbd_assign_is_open(app)) note_kbd_assign_close(app);
+    note_updater_sel_clear(app);
     app->popover = POP_NONE;
 }
 
@@ -751,16 +754,9 @@ b32 note_handle_popover_keys(NoteApp *app, const OS_Input *inp, f64 now_sec, b32
     if (app && app->popover == POP_FIRST_RUN) return note_setup_handle_keys(app, inp, now_sec, out_redraw);
     if (app && app->popover == POP_SESSIONS) return note_sessions_handle_keys(app, inp, out_redraw);
     if (app && app->popover == POP_MARGIN) return note_margin_pop_handle_keys(app, inp, now_sec, out_redraw);
-    if (app && app->popover == POP_ABOUT && inp) {
-        for (isize i = 0; i < inp->key_count; ++i) {
-            if (inp->keys[i].key == OS_KEY_ESCAPE || inp->keys[i].key == OS_KEY_RETURN) {
-                note_app_close_popover(app, 0);
-                if (out_redraw) *out_redraw = 1;
-                return 1;
-            }
-        }
-        return 0;
-    }
+    if (app && app->popover == POP_NAV_HIST) return note_nav_hist_pop_handle_keys(app, inp, out_redraw);
+    if (note_about_handle_keys(app, inp, out_redraw)) return 1;
+    if (note_updater_handle_keys(app, inp, out_redraw)) return 1;
     return note_handle_popover_keys_inner(app, inp, now_sec, out_redraw);
 }
 /* ---- Top-Level Popover Rect Calculation & Dispatcher ---- */
@@ -859,8 +855,40 @@ static b32 note_draw_standalone_popover(NoteUi *ui) {
     else if (p == POP_EXPORT) note_draw_export_popover(ui);
     else if (p == POP_FIRST_RUN) note_draw_first_run_popover(ui);
     else if (p == POP_SESSIONS) note_draw_sessions_popover(ui);
+    else if (p == POP_NAV_HIST) note_draw_nav_hist_popover(ui);
     else return 0;
     return 1;
+}
+static void note_dispatch_popover_content(NoteUi *ui, ChromeAnchors *ca, UiFrame *puf,
+                                          Rect pop_rect, NotePopoverKind dp, b32 allow_click) {
+    NoteApp *app = ui->app;
+    if (dp == POP_SETTINGS) note_draw_settings_popover(ui, ca, pop_rect, puf, allow_click);
+    else if (note_is_menu_popover(dp)) note_menu_draw(ui, puf, pop_rect, allow_click);
+    else if (dp == POP_RECENT) note_draw_recent_popover(ui, puf, pop_rect, allow_click);
+    else if (dp == POP_LANG) note_draw_lang_popover(ui, puf, pop_rect, allow_click);
+    else if (dp == POP_EOL) note_draw_eol_popover(ui, puf, pop_rect, allow_click);
+    else if (dp == POP_UPDATER) note_draw_updater_popover(ui, puf, ca, pop_rect);
+    else if (dp == POP_CONFIRM_CLOSE) note_draw_confirm_close_popover(ui, puf, pop_rect);
+    else if (dp == POP_CONTEXT) note_draw_context_popover(ui, puf, pop_rect, allow_click);
+    else if (dp == POP_INDENT) {
+        NoteTab *itab = note_app_active_tab(app);
+        if (itab && !itab->indent_detected && !itab->indent_manual) {
+            itab->tab_use_spaces = app->use_spaces;
+            itab->tab_indent_width = i32_clamp(NOTE_TAB_MIN, app->tab_width, NOTE_TAB_MAX);
+        }
+        note_draw_indent_popover(ui, puf, pop_rect, allow_click);
+        if (app->popover == POP_NONE && itab) {
+            itab->indent_detected = itab->indent_manual = 1;
+            itab->tab_indent_width = i32_clamp(NOTE_TAB_MIN, (itab->tab_indent_width > 0) ? itab->tab_indent_width : app->tab_width, NOTE_TAB_MAX);
+            note_app_save_file_pref(app, itab, FPREF_INDENT);
+        }
+    } else if (dp == POP_CHANGELOG) note_draw_changelog_popover(ui, puf, pop_rect);
+    else if (dp == POP_PALETTE) note_draw_palette_popover(ui, puf, pop_rect, allow_click);
+    else if (dp == POP_KEYBINDS) note_draw_keybinds_popover(ui, puf, ca, pop_rect, allow_click);
+    else if (dp == POP_COMPARE) note_draw_compare_popover(ui, puf, pop_rect, allow_click);
+    else if (dp == POP_THEME_STUDIO) note_draw_theme_studio_popover(ui, puf, pop_rect, allow_click);
+    else if (dp == POP_MODE) note_mode_pop_draw(ui, puf, pop_rect, allow_click);
+    else if (dp == POP_MARGIN) note_draw_margin_popover(ui, puf, pop_rect, allow_click);
 }
 static void note_draw_popovers_body(NoteUi *ui, ChromeAnchors *ca) {
     NoteApp *app = ui->app;
@@ -919,44 +947,10 @@ static void note_draw_popovers_body(NoteUi *ui, ChromeAnchors *ca) {
     draw_rect_outline(c, pop_rect, th->bar_border, 1);
 
     NotePopoverKind drawn_pop = app->popover;
-    if (drawn_pop == POP_SETTINGS) note_draw_settings_popover(ui, ca, pop_rect, &puf, pop_allow_click);
-    else if (note_is_menu_popover(drawn_pop)) note_menu_draw(ui, &puf, pop_rect, pop_allow_click);
-    else if (drawn_pop == POP_RECENT) note_draw_recent_popover(ui, &puf, pop_rect, pop_allow_click);
-    else if (drawn_pop == POP_LANG) note_draw_lang_popover(ui, &puf, pop_rect, pop_allow_click);
-    else if (drawn_pop == POP_EOL) note_draw_eol_popover(ui, &puf, pop_rect, pop_allow_click);
-    else if (drawn_pop == POP_UPDATER) note_draw_updater_popover(ui, &puf, ca, pop_rect);
-    else if (drawn_pop == POP_CONFIRM_CLOSE) note_draw_confirm_close_popover(ui, &puf, pop_rect);
-    else if (drawn_pop == POP_CONTEXT) note_draw_context_popover(ui, &puf, pop_rect, pop_allow_click);
-    else if (drawn_pop == POP_INDENT) {
-        NoteTab *itab = note_app_active_tab(app);
-        if (itab && !itab->indent_detected && !itab->indent_manual) {
-            itab->tab_use_spaces = app->use_spaces;
-            itab->tab_indent_width = i32_clamp(NOTE_TAB_MIN, app->tab_width, NOTE_TAB_MAX);
-        }
-        note_draw_indent_popover(ui, &puf, pop_rect, pop_allow_click);
-        if (app->popover == POP_NONE && itab) {
-            itab->indent_detected = 1;
-            itab->indent_manual = 1;
-            i32 tw = (itab->tab_indent_width > 0) ? itab->tab_indent_width : app->tab_width;
-            itab->tab_indent_width = i32_clamp(NOTE_TAB_MIN, tw, NOTE_TAB_MAX);
-            note_app_save_file_pref(app, itab, FPREF_INDENT);
-        }
-    }
-    else if (drawn_pop == POP_CHANGELOG) note_draw_changelog_popover(ui, &puf, pop_rect);
-    else if (drawn_pop == POP_PALETTE) note_draw_palette_popover(ui, &puf, pop_rect, pop_allow_click);
-    else if (drawn_pop == POP_KEYBINDS) note_draw_keybinds_popover(ui, &puf, ca, pop_rect, pop_allow_click);
-    else if (drawn_pop == POP_COMPARE) note_draw_compare_popover(ui, &puf, pop_rect, pop_allow_click);
-    else if (drawn_pop == POP_THEME_STUDIO) note_draw_theme_studio_popover(ui, &puf, pop_rect, pop_allow_click);
-    else if (drawn_pop == POP_MODE) note_mode_pop_draw(ui, &puf, pop_rect, pop_allow_click);
-    else if (drawn_pop == POP_MARGIN) note_draw_margin_popover(ui, &puf, pop_rect, pop_allow_click);
+    note_dispatch_popover_content(ui, ca, &puf, pop_rect, drawn_pop, pop_allow_click);
     note_surface_end(c);
-    if (app->popover == drawn_pop) {
-        note_pop_fast_paint_capture(app, inp, c, pop_rect, ca->hit_tooltip);
-    }
-
-    if (drawn_pop == POP_RECENT && app->popover == POP_RECENT) {
-        note_draw_recent_preview_card(ui);
-    }
+    if (app->popover == drawn_pop) note_pop_fast_paint_capture(app, inp, c, pop_rect, ca->hit_tooltip);
+    if (drawn_pop == POP_RECENT && app->popover == POP_RECENT) note_draw_recent_preview_card(ui);
 }
 void note_draw_popovers(NoteUi *ui, ChromeAnchors *ca) {
     if (!ui || !ui->app || !ca) return;
@@ -978,11 +972,14 @@ b32 note_try_popover_fast_paint(NoteUi *ui, ChromeAnchors *ca) {
     puf.allow_input = 1;
     draw_rect_fill(c, pop_rect, ui->th->bar_bg);
     draw_rect_outline(c, pop_rect, ui->th->bar_border, 1);
-    if (app->popover == POP_KEYBINDS) note_draw_keybinds_popover(ui, &puf, ca, pop_rect, 1);
-    else if (app->popover == POP_SETTINGS) note_draw_settings_popover(ui, ca, pop_rect, &puf, 1);
-    else if (app->popover == POP_PALETTE) note_draw_palette_popover(ui, &puf, pop_rect, 1);
-    else note_draw_changelog_popover(ui, &puf, pop_rect);
+    NotePopoverKind dp = app->popover;
+    u64 ts_h0 = (dp == POP_THEME_STUDIO && app->theme_studio)
+                    ? hash64_bytes(&((const NoteThemeStudio *)app->theme_studio)->live, sizeof(ThemePalette)) : 0;
+    note_dispatch_popover_content(ui, ca, &puf, pop_rect, dp, 1);
+    u64 ts_h1 = (dp == POP_THEME_STUDIO && app->theme_studio)
+                    ? hash64_bytes(&((const NoteThemeStudio *)app->theme_studio)->live, sizeof(ThemePalette)) : 0;
     if (ca->hit_tooltip || note_kbd_assign_is_open(app) || app->popover != app->pop_fast_paint.popover ||
+        ts_h0 != ts_h1 || app->theme_id != app->pop_fast_paint.theme_id ||
         (app->popover == POP_SETTINGS && (app->settings_sub_open != SETTINGS_SUB_NONE || app->settings_show_diag))) {
         app->pop_fast_paint.valid = 0;
         app->present_rect_count = 0;

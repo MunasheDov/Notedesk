@@ -711,7 +711,7 @@ static i32 vui_scen_w24_spell_and_folder_search(VuiSession *s, const char *name)
         viols += vui_w15_hover_widget(s, name, STR("Folder"), 0.0);
         viols += vui_w15_hover_widget(s, name, STR("Open Tabs"), 0.0);
         viols += vui_w15_hover_widget(s, name, STR("Aa"), 0.0);
-        viols += vui_w15_hover_widget(s, name, STR("Word"), 0.0);
+        viols += vui_w15_hover_widget(s, name, STR("W"), 0.0);
         viols += vui_w15_step_light_dark(s, name);
         vui_send_key(s, OS_KEY_ESCAPE, 0);
         viols += vui_step_frame(s, name);
@@ -781,10 +781,10 @@ static i32 vui_scen_svg_pan_zoom_bg_picker(VuiSession *s, const char *name) {
     }
 
     /* Open Bg dropdown, hover options for live preview, open Custom color picker */
-    viols += vui_w19_pick_3d_dropdown(s, name, STR("Bg: SVG \xE2\x96\xBE"), STR("Alpha Tiles"));
-    viols += vui_w19_pick_3d_dropdown(s, name, STR("Bg: Alpha \xE2\x96\xBE"), STR("White"));
-    viols += vui_w19_pick_3d_dropdown(s, name, STR("Bg: White \xE2\x96\xBE"), STR("Dark"));
-    viols += vui_click_widget(s, name, STR("Bg: Dark \xE2\x96\xBE"));
+    viols += vui_w19_pick_3d_dropdown(s, name, STR("Bg: SVG"), STR("Alpha Tiles"));
+    viols += vui_w19_pick_3d_dropdown(s, name, STR("Bg: Alpha"), STR("White"));
+    viols += vui_w19_pick_3d_dropdown(s, name, STR("Bg: White"), STR("Dark"));
+    viols += vui_click_widget(s, name, STR("Bg: Dark"));
     viols += vui_step_frame(s, name);
     viols += vui_click_widget(s, name, STR("Custom\xE2\x80\xA6"));
     viols += vui_step_frame(s, name);

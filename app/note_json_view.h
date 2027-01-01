@@ -42,7 +42,7 @@ typedef struct {
     NoteJsonKind kind;
     u8           _pad[NJT_NODE_PAD];
     u16          depth;
-    i32          parent, next_sibling, first_child, last_child, child_count, line;
+    i32          parent, next_sibling, first_child, last_child, child_count, array_idx, line;
     i32          key_off, key_len, val_off, val_len;
     b32          collapsed;
 } NoteJsonNode;
@@ -123,6 +123,7 @@ static i32 njt_add_node(NoteJsonTree *jt, NoteJsonKind kind, i32 parent, u16 dep
     };
     if (parent >= 0 && parent < idx) {
         NoteJsonNode *p = &jt->nodes[parent];
+        nd->array_idx = p->child_count;
         if (p->first_child < 0) p->first_child = idx;
         else jt->nodes[p->last_child].next_sibling = idx;
         p->last_child = idx;
@@ -459,13 +460,9 @@ static b32 njt_is_simple_ident(Str s) {
 }
 
 static i32 njt_child_index(const NoteJsonTree *jt, i32 parent_idx, i32 child_idx) {
-    if (!jt || parent_idx < 0 || parent_idx >= jt->node_count) return 0;
-    i32 idx = 0;
-    for (i32 c = jt->nodes[parent_idx].first_child; c >= 0 && c < jt->node_count; c = jt->nodes[c].next_sibling) {
-        if (c == child_idx) return idx;
-        idx++;
-    }
-    return 0;
+    (void)parent_idx;
+    if (!jt || child_idx < 0 || child_idx >= jt->node_count) return 0;
+    return jt->nodes[child_idx].array_idx;
 }
 
 static void njt_copy_selected_path(NoteApp *app, const NoteJsonTree *jt) {
@@ -578,8 +575,7 @@ static i32 njt_draw_seg_fit(NoteUi *ui, i32 fpx, i32 x, i32 ty, i32 max_x, Str t
     char *ebuf = arena_push_raw(&ui->app->frame, char, cap);
     Str fit = ui_ellipsize_text(text, OS_FONT_MONO, fpx, max_x - x, ebuf, cap);
     if (fit.len <= 0) return x;
-    draw_text(ui->f.c, OS_FONT_MONO, fpx, x, ty, fit, col);
-    return x + os_text_width(OS_FONT_MONO, fpx, fit);
+    return x + draw_text(ui->f.c, OS_FONT_MONO, fpx, x, ty, fit, col);
 }
 
 static void njt_draw_action_bar(NoteUi *ui, NoteTab *tab, NoteJsonTree *jt, const NoteJsonGeom *g) {
@@ -609,7 +605,8 @@ static void njt_draw_action_bar(NoteUi *ui, NoteTab *tab, NoteJsonTree *jt, cons
         if (rem.w < bw) break;
         Rect br = rect_cut_left(&rem, bw);
         (void)rect_cut_left(&rem, gap);
-        UiBtnResult res = ui_button(&ui->f, br, lbl, f11, (bi == (i32)countof(kBtnLbls) - 1) ? 1 : has_tree, 0, 1, 0);
+        b32 is_raw = (bi == (i32)countof(kBtnLbls) - 1) ? 1 : 0;
+        UiBtnResult res = ui_button(&ui->f, br, lbl, f11, is_raw ? 1 : has_tree, 0, is_raw, 0);
         if (res.clicked) {
             if (bi == 0) njt_set_all_collapsed(tab, jt, 0);
             else if (bi == 1) njt_set_all_collapsed(tab, jt, 1);

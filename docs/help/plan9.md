@@ -12,7 +12,7 @@ Inspired by classic text-first editors, NoteDesk lets you open paths, jump to he
 
 ## Clickable Links and References
 
-Hold `Ctrl` and click (or middle-click) text in any file to open it:
+Hold `Ctrl` and click text in any file to open it:
 
 - **`file:line:col`** and relative file paths open directly in NoteDesk at that exact line and column.
 - **`#heading-name`** jumps to the matching heading in Markdown, Org, AsciiDoc, or LaTeX files.

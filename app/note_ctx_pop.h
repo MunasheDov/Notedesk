@@ -6,7 +6,6 @@
  * Included by app/note_popovers.c. All context/help items derive from kNoteCommands[].
  */
 
-#include "gen/changelog_data.h"
 #include "app/note_v3_ext.h"
 
 enum {
@@ -717,7 +716,7 @@ static Str note_changelog_source(const NoteApp *app) {
     if (app && app->updater.changelog[0] != 0) {
         return str_from_cstr(app->updater.changelog);
     }
-    return str_make(kNoteBundledChangelog, kNoteBundledChangelogLen);
+    return note_bundled_changelog();
 }
 
 static Rect note_changelog_calc_rect(i32 win_w, i32 win_h, f32 z) {

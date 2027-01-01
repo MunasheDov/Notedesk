@@ -728,9 +728,12 @@ static Rect nsql_cut_hdr_row(SwCanvas *c, const ThemePalette *th, Rect *rem, i32
     draw_rect_fill(c, rect_get_bottom(hdr, 1), th->bar_border);
     return rect_pad_xy(rect_make(hdr.x, hdr.y, hdr.w, i32_max(1, hdr.h - 1)), pad, 2);
 }
+static void nsql_set_tip(NoteApp *app, Str tip, Rect r, f64 now_sec) {
+    app->anchors.hit_tooltip = 1;
+    note_set_hover_tooltip(app, tip, r.x + r.w / 2, r.y + r.h, 1, now_sec);
+}
 static void nsql_tip_rect(NoteUi *ui, Rect r, Str tip) {
-    if (ui->f.allow_input && ui->f.inp && tip.len > 0 && ui_region_contains(r, ui->f.inp->mouse_x, ui->f.inp->mouse_y))
-        note_set_hover_tooltip(ui->app, tip, r.x + r.w / 2, r.y + r.h, 1, ui->now_sec);
+    if (ui->f.allow_input && ui->f.inp && tip.len > 0 && ui_region_contains(r, ui->f.inp->mouse_x, ui->f.inp->mouse_y)) nsql_set_tip(ui->app, tip, r, ui->now_sec);
 }
 #define NSQL_HAS_BAR_BTN_TIP 1
 static b32 nsql_bar_btn(NoteUi *ui, Rect *row, i32 gap, i32 fpx, Str lbl, b32 en, b32 act, b32 acc, const char *tip) {
@@ -739,7 +742,7 @@ static b32 nsql_bar_btn(NoteUi *ui, Rect *row, i32 gap, i32 fpx, Str lbl, b32 en
     Rect r = rect_cut_left(row, w);
     if (row->w >= gap) (void)rect_cut_left(row, gap);
     UiBtnResult res = ui_button(&ui->f, r, lbl, fpx, en, act, acc, 0);
-    if (res.hovered && tip && tip[0]) note_set_hover_tooltip(ui->app, str_from_cstr(tip), r.x + r.w / 2, r.y + r.h, 1, ui->now_sec);
+    if (res.hovered && tip && tip[0]) nsql_set_tip(ui->app, str_from_cstr(tip), r, ui->now_sec);
     if (res.clicked) *ui->f.needs_redraw = 1;
     return res.clicked;
 }
@@ -842,7 +845,7 @@ static void nsql_draw_sidebar(NoteUi *ui, NoteSqliteState *sv, Rect side_r) {
             UiBtnResult rres = ui_list_row(&ui->f, rr, fit, bdg, m.f11, is_sel, 1);
             if (rres.hovered) {
                 Str tip = (cstr_eq(o->type, "table") && o->est_rows >= 0) ? str_fmt(&app->frame, "%s: %s (%lld %s)", o->type, o->name, o->est_rows, (o->est_rows == 1) ? "row" : "rows") : str_fmt(&app->frame, "%s: %s", o->type, o->name);
-                note_set_hover_tooltip(app, tip, rr.x + rr.w / 2, rr.y + rr.h, 1, ui->now_sec);
+                nsql_set_tip(app, tip, rr, ui->now_sec);
             }
             if (rres.clicked) clicked = rows[i].obj_idx;
         }

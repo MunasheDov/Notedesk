@@ -8,7 +8,6 @@
  * Zero libc headers, zero POSIX headers, Win64 -Wstack-usage=4096 safe.
  */
 
-#include "gen/icon_data.h"
 #include "app/note_v3_ext.h"
 #include "app/note_i18n.h"
 
@@ -148,66 +147,13 @@ static b32 note_app_reload_tab_idx(NoteApp *app, i32 idx, b32 preserve_view) {
     return 1;
 }
 
+#include "app/note_fs_watch.h"
+
 void note_app_check_external_changes(NoteApp *app, f64 now_sec) {
     (void)now_sec;
     if (!app || !app->tabs || app->tab_count <= 0) return;
     for (i32 i = 0; i < app->tab_count; ++i) {
-        NoteTab *t = &app->tabs[i];
-        if (t->is_scratch || t->is_diff || t->is_virtual_doc || !t->path[0]) continue;
-        i64 mt = os_fs_mtime_sec(t->path);
-        if (t->missing_file) {
-            if (mt > 0) {
-                if (!t->doc.dirty) {
-                    (void)note_tab_heal_missing_file(app, i);
-                } else {
-                    t->missing_file = 0;
-                    t->disk_mtime_sec = mt;
-                    t->disk_changed_warned = 1;
-                    app->fast_paint.valid = 0;
-                    note_app_set_status_fmt(app, "Missing file reappeared on disk: %s", t->display_title);
-                }
-            }
-            continue;
-        }
-        if (mt <= 0) {
-            if (t->disk_mtime_sec > 0) {
-                NoteTabV3Ext *ext = note_tab_v3_ensure(t);
-                if (ext && !ext->disk_deleted) {
-                    ext->disk_deleted = 1;
-                    t->disk_changed_warned = 0;
-                    app->fast_paint.valid = 0;
-                    note_app_set_status_fmt(app, "File removed from disk: %s", t->display_title);
-                }
-            }
-            continue;
-        }
-        NoteTabV3Ext *ext = (NoteTabV3Ext *)t->v3_ext;
-        if (ext && ext->disk_deleted) {
-            ext->disk_deleted = 0;
-            app->fast_paint.valid = 0;
-        }
-        if (t->disk_mtime_sec == 0) {
-            t->disk_mtime_sec = mt;
-            continue;
-        }
-        if (mt != t->disk_mtime_sec) {
-            if (!t->doc.dirty) {
-                if (note_app_reload_tab_idx(app, i, 1)) {
-                    note_app_set_status_fmt(app, "Reloaded %s (changed on disk)", t->display_title);
-                }
-            } else if (!t->disk_changed_warned) {
-                t->disk_changed_warned = 1;
-                app->fast_paint.valid = 0;
-                char kb[NOTE_TITLE_CAP];
-                Str sc = note_cmd_shortcut_label(app, CMD_RELOAD_FILE, kb, (isize)sizeof(kb));
-                if (sc.len > 0) {
-                    note_app_set_status_fmt(app, "File changed on disk \xE2\x80\x94 press %.*s to reload",
-                                            (i32)sc.len, sc.cdata);
-                } else {
-                    note_app_set_status(app, "File changed on disk \xE2\x80\x94 reload from File menu");
-                }
-            }
-        }
+        nfs_check_tab(app, i);
     }
 }
 
@@ -277,8 +223,10 @@ static void note_draw_file_banner(NoteUi *ui, NoteTab *tab, Rect *io_pane_r) {
     b32 is_miss = tab->missing_file ? 1 : 0;
     b32 is_rec = (ext_ro && ext_ro->recovery_active) ? 1 : 0;
     b32 is_chg = tab->disk_changed_warned ? 1 : 0;
+    b32 is_ren = (ext_ro && ext_ro->disk_renamed && ext_ro->disk_renamed_path[0]) ? 1 : 0;
     b32 is_del = (ext_ro && ext_ro->disk_deleted) ? 1 : 0;
-    if (!is_miss && !is_rec && !is_chg && !is_del) return;
+    b32 is_ro  = (ext_ro && ext_ro->disk_readonly && !ext_ro->disk_readonly_dismissed) ? 1 : 0;
+    if (!is_miss && !is_rec && !is_chg && !is_ren && !is_del && !is_ro) return;
 
     NoteApp *app = ui->app;
     SwCanvas *c = ui->f.c;
@@ -288,7 +236,7 @@ static void note_draw_file_banner(NoteUi *ui, NoteTab *tab, Rect *io_pane_r) {
     if (io_pane_r->h < bar_h + NPOL_BANNER_MIN_REM_H) return;
 
     Rect bar = rect_cut_top(io_pane_r, bar_h);
-    Color accent = is_miss ? npol_warn_amber(th) : (is_del ? th->danger_fg : th->accent_bg);
+    Color accent = (is_miss || is_ren || is_ro) ? npol_warn_amber(th) : (is_del ? th->danger_fg : th->accent_bg);
     i32 f12 = ui_font_px(z, app->tw.font_ui_sm);
     OS_FontMetrics fm12 = os_font_metrics(OS_FONT_BOLD, f12);
     i32 pad_x = ui_sc(z, NPOL_BANNER_PAD_X_DP, NPOL_BANNER_PAD_MIN);
@@ -347,8 +295,11 @@ static void note_draw_file_banner(NoteUi *ui, NoteTab *tab, Rect *io_pane_r) {
     } else if (is_chg) {
         msg = note_tr(app, STR("This file changed on disk"));
         if (npol_banner_btn(ui, &row, f12, gap_s, note_tr(app, STR("Keep Mine")), 0)) {
-            i64 mt = os_fs_mtime_sec(tab->path);
-            if (mt > 0) tab->disk_mtime_sec = mt;
+            OS_FileInfo fi = {0};
+            if (os_fs_stat_ex(tab->path, &fi)) {
+                NoteTabV3Ext *ext = note_tab_v3_ensure(tab);
+                if (ext) nfs_record_stat(tab, ext, &fi);
+            }
             tab->disk_changed_warned = 0;
             app->fast_paint.valid = 0;
             *ui->f.needs_redraw = 1;
@@ -362,7 +313,33 @@ static void note_draw_file_banner(NoteUi *ui, NoteTab *tab, Rect *io_pane_r) {
             else if (tab_idx >= 0) (void)note_app_reload_tab_idx(app, tab_idx, 1);
             *ui->f.needs_redraw = 1;
         }
-    } else {
+    } else if (is_ren) {
+        msg = str_fmt(&app->frame, "File was renamed or moved to %s", nfs_basename(ext_ro->disk_renamed_path));
+        if (npol_banner_btn(ui, &row, f12, gap_s, note_tr(app, STR("Dismiss")), 0)) {
+            NoteTabV3Ext *ext = note_tab_v3_ensure(tab);
+            if (ext) {
+                ext->disk_renamed = 0;
+                ext->disk_renamed_path[0] = 0;
+            }
+            app->fast_paint.valid = 0;
+            *ui->f.needs_redraw = 1;
+        }
+        if (npol_banner_btn(ui, &row, f12, gap_s, note_tr(app, STR("Save to Old Path")), 0)) {
+            if (tab_idx >= 0 && note_app_save_tab(app, tab_idx, 0)) {
+                NoteTabV3Ext *ext = (NoteTabV3Ext *)tab->v3_ext;
+                if (ext) {
+                    ext->disk_renamed = 0;
+                    ext->disk_renamed_path[0] = 0;
+                }
+            }
+            app->fast_paint.valid = 0;
+            *ui->f.needs_redraw = 1;
+        }
+        if (npol_banner_btn(ui, &row, f12, gap_s, note_tr(app, STR("Follow New Path")), 1)) {
+            (void)note_tab_follow_rename(app, tab);
+            *ui->f.needs_redraw = 1;
+        }
+    } else if (is_del) {
         msg = note_tr(app, STR("This file was removed from disk"));
         if (npol_banner_btn(ui, &row, f12, gap_s, note_tr(app, STR("Dismiss")), 0)) {
             NoteTabV3Ext *ext = note_tab_v3_ensure(tab);
@@ -376,6 +353,18 @@ static void note_draw_file_banner(NoteUi *ui, NoteTab *tab, Rect *io_pane_r) {
                 if (ext) ext->disk_deleted = 0;
             }
             app->fast_paint.valid = 0;
+            *ui->f.needs_redraw = 1;
+        }
+    } else {
+        msg = note_tr(app, STR("This file is read-only on disk \xE2\x80\x94 use Save As to save a copy"));
+        if (npol_banner_btn(ui, &row, f12, gap_s, note_tr(app, STR("Dismiss")), 0)) {
+            NoteTabV3Ext *ext = note_tab_v3_ensure(tab);
+            if (ext) ext->disk_readonly_dismissed = 1;
+            app->fast_paint.valid = 0;
+            *ui->f.needs_redraw = 1;
+        }
+        if (npol_banner_btn(ui, &row, f12, gap_s, note_tr(app, STR("Save As\xE2\x80\xA6")), 1)) {
+            if (tab_idx >= 0) (void)note_app_save_tab(app, tab_idx, 1);
             *ui->f.needs_redraw = 1;
         }
     }
@@ -660,6 +649,7 @@ static Str note_format_status_left(const NoteApp *app, const NoteTab *tab, f64 n
     if (tab->is_scratch) {
         return tab->scratch_has_file ? STR("Scratch (auto-saved)") : STR("Scratch (unsaved)");
     }
+    if (tab->is_virtual_doc && tab->virtual_uri[0]) return str_from_cstr(tab->virtual_uri);
     return str_from_cstr(tab->path);
 }
 
@@ -910,8 +900,10 @@ b32 note_app_register_open_with(NoteApp *app, b32 unregister) {
 
     u8 *png = 0;
     isize png_len = 0;
-    const OS_IconImage *ic = &kNoteWindowIcons[countof(kNoteWindowIcons) - 1];
-    if (ic->argb && ic->w > 0 && ic->h > 0) {
+    isize ic_cnt = 0;
+    const OS_IconImage *icons = note_window_icons(&ic_cnt);
+    const OS_IconImage *ic = (icons && ic_cnt > 0) ? &icons[ic_cnt - 1] : 0;
+    if (ic && ic->argb && ic->w > 0 && ic->h > 0) {
         if (!os_encode_png(ic->argb, ic->w, ic->h, &png, &png_len)) {
             os_mem_free(png);
             png = 0;

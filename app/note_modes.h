@@ -14,39 +14,6 @@ Rect note_mode_pop_calc_rect(const NoteApp *app, const ChromeAnchors *ca, i32 wi
 void note_mode_pop_draw(NoteUi *ui, UiFrame *puf, Rect pop_rect, b32 pop_allow_click);
 b32  note_mode_pop_handle_keys(NoteApp *app, const OS_Input *inp, b32 *out_redraw);
 
-static inline b32 note_path_is_3d_model(const char *path) {
-    if (!path || !path[0]) return 0;
-    Str p = str_from_cstr(path);
-    return (str_ends_with_nocase(p, STR(".obj")) ||
-            str_ends_with_nocase(p, STR(".glb")) ||
-            str_ends_with_nocase(p, STR(".gltf")) ||
-            str_ends_with_nocase(p, STR(".stl")) ||
-            str_ends_with_nocase(p, STR(".ply"))) ? 1 : 0;
-}
-
-static inline b32 note_path_is_auto_3d_preview(const char *path) {
-    if (!path || !path[0]) return 0;
-    Str p = str_from_cstr(path);
-    return (str_ends_with_nocase(p, STR(".glb")) ||
-            str_ends_with_nocase(p, STR(".gltf")) ||
-            str_ends_with_nocase(p, STR(".stl")) ||
-            str_ends_with_nocase(p, STR(".ply"))) ? 1 : 0;
-}
-
-static inline b32 note_tab_supports_visual_preview(const NoteTab *tab) {
-    if (!tab || tab->is_diff) return 0;
-    if (note_path_is_3d_model(tab->path)) return 1;
-    if (tab->doc.is_binary) return 0;
-    if (tab->view_id == VIEW_VISUAL_PREVIEW) return 1;
-    if (tab->lang == SYN_LANG_DOT || tab->lang == SYN_LANG_OBJ) return 1;
-    if (!tab->path[0]) return 0;
-    Str p = str_from_cstr(tab->path);
-    return (str_ends_with_nocase(p, STR(".svg")) ||
-            str_ends_with_nocase(p, STR(".dot")) ||
-            str_ends_with_nocase(p, STR(".gv")) ||
-            str_ends_with_nocase(p, STR(".mtl"))) ? 1 : 0;
-}
-
 static inline b32 note_tab_is_prose_doc_view(const NoteTab *tab) {
     if (!tab) return 0;
     return (tab->word_mode || tab->doc_mode == NOTE_MODE_DOCUMENT ||
@@ -312,6 +279,9 @@ void note_doc_mode_set(NoteApp *app, NoteTab *tab, NoteDocMode mode, b32 manual)
 
 void note_tab_apply_smart_defaults(NoteApp *app, NoteTab *tab) {
     if (!app || !tab || tab->is_diff) return;
+    NoteAppV3State *v3 = note_app_v3_ensure(app);
+    b32 prev_sup = v3 ? v3->hist_suppress_view : 0;
+    if (v3) v3->hist_suppress_view = 1;
     const NoteFilePref *fp = (!tab->is_scratch && tab->path[0])
                                  ? nmode_find_file_pref(app, tab->path)
                                  : 0;
@@ -323,6 +293,7 @@ void note_tab_apply_smart_defaults(NoteApp *app, NoteTab *tab) {
             else tab->view_id = VIEW_SQLITE;
         }
         tab->doc_mode = NOTE_MODE_DATABASE;
+        if (v3) v3->hist_suppress_view = prev_sup;
         return;
     }
 
@@ -332,6 +303,7 @@ void note_tab_apply_smart_defaults(NoteApp *app, NoteTab *tab) {
             else tab->view_id = VIEW_BIN_INFO;
         }
         tab->doc_mode = NOTE_MODE_BINARY;
+        if (v3) v3->hist_suppress_view = prev_sup;
         return;
     }
 
@@ -342,6 +314,7 @@ void note_tab_apply_smart_defaults(NoteApp *app, NoteTab *tab) {
             tab->view_id = VIEW_VISUAL_PREVIEW;
         }
         note_doc_mode_sync(tab);
+        if (v3) v3->hist_suppress_view = prev_sup;
         return;
     }
 
@@ -376,6 +349,7 @@ void note_tab_apply_smart_defaults(NoteApp *app, NoteTab *tab) {
     }
 
     note_doc_mode_sync(tab);
+    if (v3) v3->hist_suppress_view = prev_sup;
 }
 
 /* ---- Chrome Row-2 Compact Mode Pill ---- */

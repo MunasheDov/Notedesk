@@ -240,7 +240,7 @@ static const NoteCmdDef kNoteCommands[] = {
     { CMD_MARGIN_WIDE, "Margin", "Wide (12 in / 30 cm)", "", OS_KEY_NONE, 0, CMD_F_PALETTE },
 
     /* Settings */
-    { CMD_OPEN_SETTINGS, "Settings", "Open Settings", "Ctrl+,", OS_KEY_NONE, 0, CMD_F_PALETTE },
+    { CMD_OPEN_SETTINGS, "Settings", "Open Settings", "Ctrl+,", OS_KEY_COMMA, OS_MOD_CTRL, CMD_F_GLOBAL | CMD_F_PALETTE },
     { CMD_OPEN_THEME_STUDIO, "Settings", "Theme Studio\xE2\x80\xA6", "", OS_KEY_NONE, 0, CMD_F_PALETTE },
     { CMD_OPEN_KEYBINDS, "Settings", "Keybindings\xE2\x80\xA6", "", OS_KEY_NONE, 0, CMD_F_PALETTE | CMD_F_HELP },
     { CMD_OPEN_TOOLS, "Settings", "Open Tools Menu", "", OS_KEY_NONE, 0, CMD_F_PALETTE },
@@ -305,7 +305,7 @@ static const NoteCmdDef kNoteCommands[] = {
     { CMD_SPLIT_SAME_FILE, "View", "Split Same File", "", OS_KEY_NONE, 0, CMD_F_PALETTE | CMD_F_NEEDS_TAB },
     { CMD_SPLIT_SWITCH_PANE, "View", "Switch Split Pane", "Ctrl+Alt+P", OS_KEY_P, OS_MOD_CTRL | OS_MOD_ALT, CMD_F_GLOBAL | CMD_F_PALETTE },
     { CMD_SPLIT_CLOSE, "View", "Close Split View", "", OS_KEY_NONE, 0, CMD_F_PALETTE },
-    { CMD_CLEAR_FORMATTING, "Edit", "Clear Formatting", "", OS_KEY_NONE, 0, CMD_F_PALETTE | CMD_F_NEEDS_TAB },
+    { CMD_CLEAR_FORMATTING, "Edit", "Clear Formatting", "Ctrl+\\", OS_KEY_BACKSLASH, OS_MOD_CTRL, CMD_F_GLOBAL | CMD_F_EDITOR_ONLY | CMD_F_PALETTE | CMD_F_NEEDS_TAB },
     { CMD_PAINT_FORMAT_COPY, "Edit", "Copy Formatting", "Ctrl+Alt+C", OS_KEY_C, OS_MOD_CTRL | OS_MOD_ALT, CMD_F_GLOBAL | CMD_F_EDITOR_ONLY | CMD_F_PALETTE | CMD_F_NEEDS_TAB },
     { CMD_PAINT_FORMAT_APPLY, "Edit", "Apply Formatting", "Ctrl+Alt+V", OS_KEY_V, OS_MOD_CTRL | OS_MOD_ALT, CMD_F_GLOBAL | CMD_F_EDITOR_ONLY | CMD_F_PALETTE | CMD_F_NEEDS_TAB },
     { CMD_PASTE_PLAIN, "Edit", "Paste Without Formatting", "Ctrl+Shift+V", OS_KEY_V, OS_MOD_CTRL | OS_MOD_SHIFT, CMD_F_GLOBAL | CMD_F_EDITOR_ONLY | CMD_F_PALETTE | CMD_F_NEEDS_TAB },
@@ -345,7 +345,7 @@ static const NoteCmdDef kNoteCommands[] = {
     { CMD_OPEN_MODE_PICKER, "View", "Select Document Mode\xE2\x80\xA6", "", OS_KEY_NONE, 0, CMD_F_PALETTE | CMD_F_NEEDS_TAB },
 
     /* Wave 12: Filetype Run Tasks & Diagnostics */
-    { CMD_RUN_FILE_TASK, "Tools", "Run File Task", "Ctrl+F5", OS_KEY_F5, OS_MOD_CTRL,
+    { CMD_RUN_FILE_TASK, "Tools", "Run File Task", "Ctrl+F5 / Shift+F5", OS_KEY_F5, OS_MOD_CTRL,
       CMD_F_GLOBAL | CMD_F_PALETTE | CMD_F_TOOLS | CMD_F_HELP | CMD_F_NEEDS_TAB },
     { CMD_TOGGLE_CONSOLE, "Tools", "Output Console", "Ctrl+Shift+U", OS_KEY_U, OS_MOD_CTRL | OS_MOD_SHIFT,
       CMD_F_GLOBAL | CMD_F_PALETTE | CMD_F_TOOLS | CMD_F_HELP },
@@ -360,7 +360,8 @@ static const NoteCmdDef kNoteCommands[] = {
     { CMD_TOGGLE_MINIMAP, "View", "Minimap", "", OS_KEY_NONE, 0, CMD_F_PALETTE },
     { CMD_TOGGLE_DIR_BROWSER, "View", "Folder Sidebar", "Ctrl+Shift+B", OS_KEY_B, OS_MOD_CTRL | OS_MOD_SHIFT,
       CMD_F_GLOBAL | CMD_F_PALETTE | CMD_F_HELP },
-    { CMD_TOGGLE_VISUAL_PREVIEW, "View", "Visual Preview", "", OS_KEY_NONE, 0, CMD_F_PALETTE | CMD_F_NEEDS_TAB },
+    { CMD_TOGGLE_VISUAL_PREVIEW, "View", "Visual / 3D Preview", "Ctrl+Shift+Y", OS_KEY_Y, OS_MOD_CTRL | OS_MOD_SHIFT,
+      CMD_F_GLOBAL | CMD_F_PALETTE | CMD_F_HELP | CMD_F_NEEDS_TAB },
     { CMD_TOGGLE_BIN_VIEW, "View", "Binary Inspector", "", OS_KEY_NONE, 0, CMD_F_PALETTE | CMD_F_NEEDS_TAB },
     { CMD_DEFAULT_APPS_SETUP, "Help", "Default Apps & Setup\xE2\x80\xA6", "", OS_KEY_NONE, 0, CMD_F_PALETTE },
     { CMD_ABOUT, "Help", "About NoteDesk", "", OS_KEY_NONE, 0, CMD_F_PALETTE },
@@ -456,6 +457,7 @@ NoteCmdId note_cmd_match_key_app(const NoteApp *app, OS_Key key, u32 mods, NoteF
     }
     if (key == OS_KEY_PAGE_DOWN && m == OS_MOD_CTRL && !note_cmd_has_override(app, CMD_NEXT_TAB)) return CMD_NEXT_TAB;
     if (key == OS_KEY_PAGE_UP && m == OS_MOD_CTRL && !note_cmd_has_override(app, CMD_PREV_TAB)) return CMD_PREV_TAB;
+    if (key == OS_KEY_F5 && m == OS_MOD_SHIFT && !note_cmd_has_override(app, CMD_RUN_FILE_TASK)) return CMD_RUN_FILE_TASK;
     if (key == OS_KEY_BACK_NAV && m == 0 && !note_cmd_has_override(app, CMD_NAV_BACK)) return CMD_NAV_BACK;
     if (key == OS_KEY_FWD_NAV && m == 0 && !note_cmd_has_override(app, CMD_NAV_FORWARD)) return CMD_NAV_FORWARD;
     return CMD_NONE;
@@ -505,7 +507,12 @@ void note_app_open_palette(NoteApp *app) {
 void note_app_toggle_md_wysiwyg(NoteApp *app) {
     if (!app) return;
     NoteTab *tab = note_app_active_tab(app);
-    if (!tab || tab->is_diff || !syn_lang_has_wysiwyg(tab->lang)) return;
+    if (!tab || tab->is_diff) return;
+    if (!syn_lang_has_wysiwyg(tab->lang)) {
+        if (note_tab_supports_visual_preview(tab)) (void)note_cmd_exec(app, CMD_TOGGLE_VISUAL_PREVIEW, app->last_time_sec);
+        else note_app_set_status(app, "WYSIWYG mode is not available for this file type");
+        return;
+    }
     if (tab->lang == SYN_LANG_HTML || tab->codec_id == CODEC_ID_HTML) {
         note_html_wysiwyg_toggle(app);
         return;
@@ -518,8 +525,10 @@ void note_app_toggle_md_wysiwyg(NoteApp *app) {
         tab->table->editing = 0;
         textbox_clear(&tab->table->edit_box);
     }
+    NoteViewId prev_v = tab->view_id;
     tab->md_wysiwyg = !tab->md_wysiwyg;
     note_tab_sync_view_id(tab);
+    if (tab->view_id != prev_v) note_tab_hist_record_view(tab, (u32)prev_v, (u32)tab->view_id);
     app->fast_paint.valid = 0;
     note_app_save_file_pref(app, tab, FPREF_WYSIWYG);
     note_app_mark_config_dirty(app, 0, app->last_time_sec);
@@ -627,7 +636,8 @@ static b32 note_cmd_exec_edit(NoteApp *app, NoteTab *tab, NoteCmdId id, f64 now_
         return 0;
     }
     if (id == CMD_TOGGLE_COMMENT) {
-        Str pfx = syn_line_comment_prefix(tab->lang);
+        Str cpfx = (tab->custom_lang_id > 0) ? note_data_lang_comment_prefix(app, tab->custom_lang_id) : STR_EMPTY;
+        Str pfx = (cpfx.len > 0) ? cpfx : syn_line_comment_prefix(tab->lang);
         if (pfx.len == 0) pfx = STR("//");
         if (doc_toggle_line_comment(&tab->doc, pfx, now_sec)) {
             note_cmd_mark_tab_edited(app, tab, now_sec);
@@ -817,6 +827,7 @@ b32 note_cmd_exec_ex(NoteApp *app, NoteCmdId id, f64 now_sec, b32 is_repeat) {
                 tab->scroll_vel_px = 0.0f;
                 tab->scroll_x = 0;
             }
+            if (tab && !tab->is_diff && tab->path[0]) note_app_save_file_pref(app, tab, FPREF_WRAP);
             note_app_mark_config_dirty(app, 0, now_sec);
             return 1;
         case CMD_TOGGLE_LINE_NUMBERS:
@@ -826,6 +837,7 @@ b32 note_cmd_exec_ex(NoteApp *app, NoteCmdId id, f64 now_sec, b32 is_repeat) {
             return 1;
         case CMD_TOGGLE_WHITESPACE:
             app->show_whitespace = !app->show_whitespace;
+            if (tab && !tab->is_diff && tab->path[0]) note_app_save_file_pref(app, tab, FPREF_WHITESPACE);
             note_app_mark_config_dirty(app, 0, now_sec);
             return 1;
         case CMD_TOGGLE_SYNTAX:

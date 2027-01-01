@@ -158,9 +158,28 @@ static inline b32 nlk_is_web_url(Str s) {
     return (nlk_is_http_url(s) || nlk_is_bare_www(s)) ? 1 : 0;
 }
 
+static inline b32 nlk_is_settings_uri(Str s) {
+    return (str_starts_with_nocase(s, STR("settings:")) && nlk_has_no_ctrl_or_space(s)) ? 1 : 0;
+}
+
 static inline b32 nlk_is_help_uri(Str s) {
-    return (str_starts_with_nocase(s, STR("help://")) && s.len >= NLK_HELP_SCHEME_LEN &&
+    if (nlk_is_settings_uri(s)) return 1;
+    return (str_starts_with_nocase(s, STR("help://")) && s.len > NLK_HELP_SCHEME_LEN &&
             nlk_has_no_ctrl_or_space(s)) ? 1 : 0;
+}
+
+static b32 nlk_in_backtick_span(Str line, isize col) {
+    if (!line.data || col < 0 || col >= line.len) return 0;
+    b32 inside = 0;
+    for (isize i = 0; i < line.len; ++i) {
+        if (line.data[i] == '`') {
+            if (i == col) return 1;
+            inside = !inside;
+        } else if (i == col) {
+            return inside;
+        }
+    }
+    return 0;
 }
 
 static isize nlk_scheme_colon(Str s) {
@@ -228,10 +247,17 @@ static void nlk_sb_trunc(StrBuf *sb, Str s, isize max_len) {
     }
 }
 
-static b32 nlk_format_help_tooltip(Str s, char *out, isize cap) {
+static b32 nlk_format_help_tooltip(Str s, b32 direct_click, char *out, isize cap) {
     StrBuf sb = sb_from_buf(out, cap);
     nlk_sb_trunc(&sb, s, NLK_URL_TIP_MAX);
-    sb_cstr(&sb, " \xC2\xB7 Ctrl+Click to open Help");
+    const char *act = direct_click ? "Click" : "Ctrl+Click";
+    if (nlk_is_settings_uri(s)) {
+        Str tail = str_slice(s, (isize)sizeof("settings:") - 1, s.len);
+        const char *dst = str_eq_nocase(tail, STR("diagnostics")) ? "Diagnostics" : "Settings";
+        sb_fmt(&sb, " \xC2\xB7 %s to open %s", act, dst);
+    } else {
+        sb_fmt(&sb, " \xC2\xB7 %s to open Help", act);
+    }
     return sb.len > 0;
 }
 

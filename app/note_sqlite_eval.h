@@ -959,7 +959,10 @@ static void nsql_draw_sql_console_polished(NoteUi *ui, NoteSqliteState *sv, Rect
     if (hrow.w >= hrow.h) {
         Rect cr = rect_cut_right(&hrow, hrow.h);
         UiBtnResult cres = ui_icon_button(&ui->f, cr, DRAW_ICON_CLOSE, 1, 0, 0, 1);
-        if (cres.hovered) note_set_hover_tooltip(ui->app, STR("Close SQL console"), cr.x + cr.w / 2, cr.y + cr.h, 1, ui->now_sec);
+        if (cres.hovered) {
+            ui->app->anchors.hit_tooltip = 1;
+            note_set_hover_tooltip(ui->app, STR("Close SQL console"), cr.x + cr.w / 2, cr.y + cr.h, 1, ui->now_sec);
+        }
         if (cres.clicked) {
             sv->show_sql = 0;
             if (sv->sub_focus == NSQL_FOCUS_SQL) sv->sub_focus = NSQL_FOCUS_GRID;

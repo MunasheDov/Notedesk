@@ -21,27 +21,26 @@ typedef b32 (*BaseMimeResolveFn)(const char *key, char *out_name, isize cap);
 typedef struct { b32 used, found; u64 last_use; char key[BASE_MIME_KEY_CAP], name[BASE_MIME_NAME_CAP]; } BaseMimeCacheSlot;
 typedef struct { BaseMimeCacheSlot slots[BASE_MIME_CACHE_SLOTS]; u64 clock; } BaseMimeAppCache;
 
-static const BaseMimeExtEntry kBaseMimeExts[] = {
-    { ".png", "image/png" }, { ".jpg", "image/jpeg" }, { ".jpeg", "image/jpeg" }, { ".webp", "image/webp" },
-    { ".gif", "image/gif" }, { ".bmp", "image/bmp" }, { ".svg", "image/svg+xml" }, { ".ico", "image/x-icon" },
-    { ".tif", "image/tiff" }, { ".tiff", "image/tiff" }, { ".avif", "image/avif" }, { ".pdf", "application/pdf" },
-    { ".mp4", "video/mp4" }, { ".m4v", "video/mp4" }, { ".mkv", "video/x-matroska" }, { ".webm", "video/webm" },
-    { ".avi", "video/x-msvideo" }, { ".mov", "video/quicktime" }, { ".mp3", "audio/mpeg" }, { ".wav", "audio/wav" },
-    { ".flac", "audio/flac" }, { ".ogg", "audio/ogg" }, { ".oga", "audio/ogg" }, { ".opus", "audio/opus" },
-    { ".m4a", "audio/mp4" }, { ".zip", "application/zip" }, { ".tar", "application/x-tar" }, { ".gz", "application/gzip" },
-    { ".bz2", "application/x-bzip2" }, { ".xz", "application/x-xz" }, { ".7z", "application/x-7z-compressed" },
-    { ".rar", "application/vnd.rar" }, { ".html", "text/html" }, { ".htm", "text/html" }, { ".txt", "text/plain" },
-    { ".log", "text/plain" }, { ".md", "text/markdown" }, { ".csv", "text/csv" }, { ".json", "application/json" },
-    { ".xml", "application/xml" }, { ".doc", "application/msword" },
-    { ".docx", "application/vnd.openxmlformats-officedocument.wordprocessingml.document" },
-    { ".xls", "application/vnd.ms-excel" },
-    { ".xlsx", "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" },
-    { ".ppt", "application/vnd.ms-powerpoint" },
-    { ".pptx", "application/vnd.openxmlformats-officedocument.presentationml.presentation" },
-    { ".odt", "application/vnd.oasis.opendocument.text" },
-    { ".ods", "application/vnd.oasis.opendocument.spreadsheet" },
-    { ".epub", "application/epub+zip" },
-};
+static const char kBaseMimeExtPairs[] =
+    ".png\0image/png\0.jpg\0image/jpeg\0.jpeg\0image/jpeg\0.webp\0image/webp\0"
+    ".gif\0image/gif\0.bmp\0image/bmp\0.svg\0image/svg+xml\0.ico\0image/x-icon\0"
+    ".tif\0image/tiff\0.tiff\0image/tiff\0.avif\0image/avif\0.pdf\0application/pdf\0"
+    ".mp4\0video/mp4\0.m4v\0video/mp4\0.mkv\0video/x-matroska\0.webm\0video/webm\0"
+    ".avi\0video/x-msvideo\0.mov\0video/quicktime\0.mp3\0audio/mpeg\0.wav\0audio/wav\0"
+    ".flac\0audio/flac\0.ogg\0audio/ogg\0.oga\0audio/ogg\0.opus\0audio/opus\0"
+    ".m4a\0audio/mp4\0.zip\0application/zip\0.tar\0application/x-tar\0.gz\0application/gzip\0"
+    ".bz2\0application/x-bzip2\0.xz\0application/x-xz\0.7z\0application/x-7z-compressed\0"
+    ".rar\0application/vnd.rar\0.html\0text/html\0.htm\0text/html\0.txt\0text/plain\0"
+    ".log\0text/plain\0.md\0text/markdown\0.csv\0text/csv\0.json\0application/json\0"
+    ".xml\0application/xml\0.doc\0application/msword\0"
+    ".docx\0application/vnd.openxmlformats-officedocument.wordprocessingml.document\0"
+    ".xls\0application/vnd.ms-excel\0"
+    ".xlsx\0application/vnd.openxmlformats-officedocument.spreadsheetml.sheet\0"
+    ".ppt\0application/vnd.ms-powerpoint\0"
+    ".pptx\0application/vnd.openxmlformats-officedocument.presentationml.presentation\0"
+    ".odt\0application/vnd.oasis.opendocument.text\0"
+    ".ods\0application/vnd.oasis.opendocument.spreadsheet\0"
+    ".epub\0application/epub+zip\0";
 
 static b32 base_mime_extract_scheme(Str s, char *out, isize cap) {
     if (!s.data || s.len < BASE_MIME_SCHEME_MIN + 1 || !ascii_is_alpha(s.data[0])) return 0;
@@ -105,8 +104,15 @@ static BaseMimeTargetKind base_mime_classify_target(const char *target, char *ou
 
 static const char *base_mime_type_for_ext(Str ext) {
     if (!ext.data || ext.len <= 1) return 0;
-    for (isize i = 0; i < countof(kBaseMimeExts); ++i) {
-        if (str_eq_nocase(ext, str_from_cstr(kBaseMimeExts[i].ext))) return kBaseMimeExts[i].mime;
+    const char *p = kBaseMimeExtPairs;
+    const char *end = kBaseMimeExtPairs + (sizeof(kBaseMimeExtPairs) - 1u);
+    while (p < end && *p) {
+        isize elen = cstr_len(p);
+        const char *mime = p + elen + 1;
+        if (mime >= end) break;
+        isize mlen = cstr_len(mime);
+        if (str_eq_nocase(ext, str_make((const u8 *)p, elen))) return mime;
+        p = mime + mlen + 1;
     }
     return 0;
 }

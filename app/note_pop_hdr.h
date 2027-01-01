@@ -220,14 +220,28 @@ static void note_pop_hdr_title(NoteApp *app, SwCanvas *c, const ThemePalette *th
     draw_text(c, OS_FONT_BOLD, font_px, tr.x, tr.y + (tr.h - fm.line_height) / 2, fit, th->text);
 }
 
+static b32 note_pop_fast_paint_supported(NotePopoverKind kind) {
+    if (kind == POP_KEYBINDS || kind == POP_CHANGELOG || kind == POP_HELP ||
+        kind == POP_SETTINGS || kind == POP_PALETTE || kind == POP_THEME_STUDIO ||
+        kind == POP_UPDATER || kind == POP_COMPARE || kind == POP_LANG ||
+        kind == POP_EOL || kind == POP_INDENT || kind == POP_MODE ||
+        kind == POP_MARGIN || kind == POP_CONTEXT) return 1;
+    return (kind == POP_MENU_FILE || kind == POP_MENU_EDIT || kind == POP_MENU_VIEW ||
+            kind == POP_TOOLS || kind == POP_MENU_HELP) ? 1 : 0;
+}
+
+static b32 note_pop_fast_paint_allows_keys(NotePopoverKind kind) {
+    return (kind == POP_PALETTE || kind == POP_KEYBINDS || kind == POP_THEME_STUDIO ||
+            kind == POP_SETTINGS || kind == POP_UPDATER || kind == POP_CHANGELOG) ? 1 : 0;
+}
+
 static void note_pop_fast_paint_capture_kind(NoteApp *app, const OS_Input *inp, const SwCanvas *c,
                                              NotePopoverKind kind, Rect pop_rect, b32 hit_tooltip) {
     if (!app) return;
     NotePopFastPaint *pfp = &app->pop_fast_paint;
     mem_zero(pfp, sizeof(*pfp));
     if (!inp || !c || hit_tooltip || inp->drag_hovering) return;
-    if (kind != POP_KEYBINDS && kind != POP_CHANGELOG && kind != POP_HELP &&
-        kind != POP_SETTINGS && kind != POP_PALETTE) return;
+    if (!note_pop_fast_paint_supported(kind)) return;
     if (kind == POP_SETTINGS && (app->settings_sub_open != SETTINGS_SUB_NONE ||
                                  app->preview_kind != PREVIEW_NONE ||
                                  app->font_preview_due_sec > 0.0 || app->settings_show_diag)) return;
@@ -250,8 +264,7 @@ static void note_pop_fast_paint_capture_kind(NoteApp *app, const OS_Input *inp, 
 static void note_pop_fast_paint_capture(NoteApp *app, const OS_Input *inp, const SwCanvas *c,
                                         Rect pop_rect, b32 hit_tooltip) {
     if (!app) return;
-    if (app->popover != POP_KEYBINDS && app->popover != POP_CHANGELOG &&
-        app->popover != POP_SETTINGS && app->popover != POP_PALETTE) {
+    if (!note_pop_fast_paint_supported(app->popover) || app->popover == POP_HELP) {
         mem_zero(&app->pop_fast_paint, sizeof(app->pop_fast_paint));
         return;
     }
@@ -278,7 +291,13 @@ static b32 note_pop_fast_paint_match(const NoteApp *app, const OS_Input *inp,
     if (inp->focused != pfp->focused || app->updater.stage != pfp->updater_stage) return 0;
     if (app->save_toast.active || pfp->had_save_toast != (app->save_toast.active ? 1 : 0)) return 0;
     if (app->status_msg[0] || pfp->had_status_msg || app->hover_tooltip.visible_now) return 0;
-    if (inp->key_count > 0 || inp->text_len > 0) return 0;
+    if (!note_pop_fast_paint_allows_keys(expected)) {
+        if (inp->key_count > 0 || inp->text_len > 0) return 0;
+    } else {
+        for (isize ki = 0; ki < inp->key_count; ++ki) {
+            if (inp->keys[ki].key == OS_KEY_ESCAPE || inp->keys[ki].key == OS_KEY_RETURN) return 0;
+        }
+    }
     for (i32 i = 0; i < OS_MBTN_COUNT; ++i) {
         if (inp->btn_pressed[i] || inp->btn_released[i]) return 0;
     }
@@ -291,8 +310,7 @@ static b32 note_pop_fast_paint_match(const NoteApp *app, const OS_Input *inp,
 static b32 note_pop_fast_paint_eligible(const NoteApp *app, const OS_Input *inp,
                                         const SwCanvas *c, Rect pop_rect) {
     if (!app) return 0;
-    if (app->popover != POP_KEYBINDS && app->popover != POP_CHANGELOG &&
-        app->popover != POP_SETTINGS && app->popover != POP_PALETTE) return 0;
+    if (!note_pop_fast_paint_supported(app->popover) || app->popover == POP_HELP) return 0;
     if (app->popover == POP_SETTINGS && (app->settings_sub_open != SETTINGS_SUB_NONE ||
                                          app->preview_kind != PREVIEW_NONE ||
                                          app->font_preview_due_sec > 0.0 || app->settings_show_diag)) return 0;

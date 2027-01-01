@@ -603,6 +603,14 @@ u32 *os_window_pixels(i32 *out_w, i32 *out_h) {
 
     x11_drain_shm_completions(0);
     i32 last = g_win.fb_last_presented;
+    if (last >= 0 && g_win.fb[last].ximg && g_win.fb[last].using_shm &&
+        g_win.fb[last].in_flight && !g_win.fb_last_was_full) {
+        struct pollfd pfd;
+        pfd.fd = g_x11.connection_number(g_win.dpy);
+        pfd.events = POLLIN;
+        pfd.revents = 0;
+        if (poll(&pfd, 1, 2) > 0) x11_drain_shm_completions(0);
+    }
     if (last >= 0 && g_win.fb[last].ximg &&
         g_win.fb[last].img_w == g_win.fb_w && g_win.fb[last].img_h == g_win.fb_h &&
         (!g_win.fb[last].using_shm || !g_win.fb[last].in_flight)) {
@@ -826,6 +834,7 @@ void os_window_present_rects(const OS_Rect *rects, isize count) {
         g_x11.flush(g_win.dpy);
     }
     if (full) g_win.fb_dirty_full = 0;
+    g_win.fb_last_was_full = full;
     g_win.fb_last_presented = idx;
     if (g_win.fb[1].ximg) g_win.fb_cur = 1 - idx;
     g_win.last_frame_mono = x11_mono_sec();

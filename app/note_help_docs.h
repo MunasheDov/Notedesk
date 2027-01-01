@@ -8,7 +8,35 @@
  */
 
 #include "app/note_ui.h"
+#include "base/base_inflate.h"
 #include "gen/help_docs.h"
+
+static Str note_help_doc_body(const NoteHelpDoc *hd) {
+    static u8 *s_help_raw = 0;
+    static b32 s_help_init = 0;
+    if (!hd || hd->len == 0u) return STR_EMPTY;
+    if (!s_help_init) {
+        s_help_init = 1;
+        isize rlen = (isize)NOTE_HELP_DOCS_RAW_LEN;
+        if (rlen > 0) {
+            u8 *raw = (u8 *)os_mem_alloc((usize)rlen + 1u);
+            if (raw) {
+                ArenaTemp sc = scratch_begin(0, 0);
+                isize got = zlib_decompress(kNoteHelpDocsZlib, (isize)NOTE_HELP_DOCS_ZLIB_LEN,
+                                            raw, rlen, sc.arena);
+                scratch_end(sc);
+                if (got == rlen) {
+                    raw[rlen] = 0;
+                    s_help_raw = raw;
+                } else {
+                    os_mem_free(raw);
+                }
+            }
+        }
+    }
+    if (!s_help_raw || (isize)hd->off + (isize)hd->len > (isize)NOTE_HELP_DOCS_RAW_LEN) return STR_EMPTY;
+    return str_make(s_help_raw + hd->off, (isize)hd->len);
+}
 
 enum {
     NHELP_SCHEME_LEN    = 7,
@@ -27,6 +55,19 @@ static const NoteHelpDoc *note_help_find_doc(Str slug) {
         }
     }
     return 0;
+}
+
+b32 note_help_lookup_uri(Str uri, Str *out_title, Str *out_body) {
+    if (!str_starts_with_nocase(uri, STR("help://"))) return 0;
+    Str rest = str_slice(uri, NHELP_SCHEME_LEN, uri.len);
+    Cut hc = str_cut(rest, '#');
+    Str slug = str_trim(hc.ok ? hc.head : rest);
+    if (slug.len <= 0) slug = STR("index");
+    const NoteHelpDoc *hd = note_help_find_doc(slug);
+    if (!hd) return 0;
+    if (out_title) *out_title = str_from_cstr(hd->title);
+    if (out_body) *out_body = note_help_doc_body(hd);
+    return 1;
 }
 
 static Str note_help_slugify(Str text, char *out, isize cap) {
@@ -209,6 +250,9 @@ b32 note_help_open_uri(NoteApp *app, Str uri, b32 new_tab) {
                       (cur->is_scratch && !cur->doc.dirty && cur->doc.total_bytes == 0))) ? 1 : 0;
     if (can_reuse) {
         tab = cur;
+        if (tab->is_virtual_doc && tab->virtual_uri[0]) {
+            note_tab_hist_push(tab, tab->virtual_uri, tab->doc.cursor, tab->top_line);
+        }
     } else {
         i32 ti = note_app_new_scratch_tab(app, 1);
         if (ti < 0 || ti >= app->tab_count) return 0;
@@ -216,7 +260,8 @@ b32 note_help_open_uri(NoteApp *app, Str uri, b32 new_tab) {
     }
 
     note_help_reset_tab_caches(tab);
-    doc_set_text_mem(&tab->doc, str_make(hd->md, hd->len));
+    Str md_body = note_help_doc_body(hd);
+    doc_set_text_mem(&tab->doc, md_body);
     tab->is_virtual_doc = 1;
     tab->is_scratch = 0;
     tab->scratch_has_file = 0;

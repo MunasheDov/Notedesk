@@ -117,6 +117,16 @@ typedef struct {
     u32                pending_fmt_flags;
     i64                pending_fmt_cursor;
     u64                pending_fmt_gen;
+    b32                disk_stat_init;
+    i64                disk_size;
+    i32                disk_mtime_nsec;
+    u64                disk_dev_id;
+    u64                disk_file_id;
+    b32                disk_readonly;
+    b32                disk_readonly_dismissed;
+    b32                disk_renamed;
+    char               disk_renamed_path[PATH_CAP];
+    b32                heal_perm_denied;
 } NoteTabV3Ext;
 
 typedef struct {
@@ -166,7 +176,41 @@ typedef struct {
     f64               margin_last_click_t;
     b32               margin_pop_preview_active;
     NoteMarginMode    margin_pop_saved_mode;
+    u8                pop_sel_target;
+    u64               pop_sel_hash;
+    isize             pop_sel_anchor;
+    isize             pop_sel_cursor;
+    b32               pop_sel_dragging;
+    i32               pop_sel_clicks;
+    f64               pop_sel_click_t;
+    i32               pop_sel_click_x;
+    i32               pop_sel_click_y;
+    isize             pop_sel_anchor_lo;
+    isize             pop_sel_anchor_hi;
+    i32               pop_sel_status_scroll_x;
+    b32               hist_suppress_view;
+    void             *nav_hist_pop;
+    i32               nav_hold_dir;
+    f64               nav_hold_since_sec;
+    u64               nav_hold_tab_uid;
+    b32               nav_hold_opened;
 } NoteAppV3State;
+
+static inline b32 note_path_is_app_scratch(const NoteApp *app, const char *path) {
+    if (!app || !app->scratch_dir[0] || !path || !path[0]) return 0;
+    Str dir = str_from_cstr(app->scratch_dir);
+    while (dir.len > 1 && (dir.data[dir.len - 1] == '/' || dir.data[dir.len - 1] == '\\')) dir.len--;
+    Str p = str_from_cstr(path);
+    if (p.len <= dir.len + 1) return 0;
+    if (!str_starts_with_nocase(p, dir)) return 0;
+    u8 sep = p.data[dir.len];
+    if (sep != '/' && sep != '\\') return 0;
+    Str tail = str_slice(p, dir.len + 1, p.len);
+    for (isize i = 0; i < tail.len; ++i) {
+        if (tail.data[i] == '/' || tail.data[i] == '\\') return 0;
+    }
+    return str_starts_with_nocase(tail, STR("scratch_")) ? 1 : 0;
+}
 
 static inline NoteTabV3Ext *note_tab_v3_ensure(NoteTab *tab) {
     if (!tab) return 0;

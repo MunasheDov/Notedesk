@@ -401,7 +401,7 @@ b32 doc_open_file(NoteDoc *d, const char *path, char *err, isize err_cap) {
     }
     OS_FileMap fm = {0};
     if (!os_fs_mmap_ro(path, &fm)) {
-        if (err && err_cap > 0) cstr_fmt(err, err_cap, "Could not open file: %s", path);
+        if (err && err_cap > 0) cstr_fmt(err, err_cap, "%s: %s", os_fs_err_str(os_fs_last_error()), path);
         return 0;
     }
     if (fm.size > 0) {

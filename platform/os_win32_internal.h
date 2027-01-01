@@ -82,3 +82,5 @@ void win32_mkdir_p_w(const wchar_t *path);
 void win32_net_shutdown(void);
 b32  win32_http_get_range(const char *url, i64 range_start, i64 range_end, isize max_bytes,
                           u8 **out_body, isize *out_len, i32 *out_status);
+void win32_fs_set_err(OS_FsErr err);
+void win32_fs_set_gle(DWORD gle);

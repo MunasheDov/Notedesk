@@ -319,6 +319,61 @@ static inline void note_prev_extract_preview(const u8 *data, i64 len, char *dst,
     dst[out] = 0;
 }
 
+static inline void note_prev_probe_file_meta(const char *path, i64 live_mtime, NoteRecentMeta *meta) {
+    mem_zero(meta, sizeof(*meta));
+    cstr_copy_cstr(meta->path, (isize)sizeof(meta->path), path ? path : "");
+    meta->mtime_sec = live_mtime;
+    meta->loaded = 1;
+
+    OS_FileMap fm = {0};
+    u8 *heap_buf = 0;
+    const u8 *data = 0;
+    i64 total_size = 0;
+    i64 sample_len = 0;
+    b32 got_file = 0;
+    if (path && path[0] && os_fs_mmap_ro(path, &fm)) {
+        got_file = 1;
+        data = fm.data;
+        total_size = fm.size;
+        sample_len = i64_min(fm.size, (i64)NPREV_MMAP_SAMPLE_BYTES);
+    } else if (path && path[0]) {
+        isize rlen = 0;
+        if (os_fs_read_file(path, (isize)NPREV_MMAP_SAMPLE_BYTES, &heap_buf, &rlen)) {
+            got_file = 1;
+            data = heap_buf;
+            total_size = (i64)rlen;
+            sample_len = (i64)rlen;
+        }
+    }
+    if (!got_file) {
+        meta->missing = 1;
+        return;
+    }
+    meta->size_bytes = total_size;
+    if (path && path[0] &&
+        note_codec_probe_preview(path, &meta->line_count, &meta->line_approx,
+                                 &meta->is_binary, meta->preview, (isize)sizeof(meta->preview))) {
+        /* Decoded preview supplied by format codec */
+    } else if (total_size > 0 && data) {
+        i64 bin_scan = i64_min(sample_len, (i64)NPREV_KILO_BIN);
+        for (i64 bi = 0; bi < bin_scan && !meta->is_binary; ++bi) {
+            if (data[bi] == 0u) meta->is_binary = 1;
+        }
+        if (total_size <= (i64)NPREV_MMAP_SAMPLE_BYTES) {
+            i64 lf = note_prev_count_lf(data, sample_len);
+            meta->line_count = lf + ((sample_len > 0 && data[sample_len - 1] != '\n') ? 1 : 0);
+        } else {
+            i64 head_len = i64_min(sample_len, (i64)NPREV_EST_SAMPLE_BYTES);
+            i64 head_lf = note_prev_count_lf(data, head_len);
+            meta->line_count = (head_lf > 0) ? i64_max(head_lf, (total_size * head_lf) / head_len) : 1;
+            meta->line_approx = 1;
+        }
+        if (!meta->is_binary) note_prev_extract_preview(data, sample_len, meta->preview, (isize)sizeof(meta->preview));
+    }
+    if (fm.mapped || fm.data) os_fs_munmap(&fm);
+    if (heap_buf) os_mem_free(heap_buf);
+}
+
 static inline const NoteRecentMeta *note_recent_ensure_meta(NoteApp *app, i32 idx) {
     static const NoteApp *s_stat_app = 0;
     static f64 s_stat_sec[NOTE_MAX_RECENT];
@@ -341,59 +396,7 @@ static inline const NoteRecentMeta *note_recent_ensure_meta(NoteApp *app, i32 id
     i64 live_mtime = item->path[0] ? os_fs_mtime_sec(item->path) : 0;
     s_stat_sec[idx] = now;
     if (meta->loaded && cstr_eq(meta->path, item->path) && meta->mtime_sec == live_mtime) return meta;
-
-    mem_zero(meta, sizeof(*meta));
-    cstr_copy_cstr(meta->path, (isize)sizeof(meta->path), item->path);
-    meta->mtime_sec = live_mtime;
-    meta->loaded = 1;
-
-    OS_FileMap fm = {0};
-    u8 *heap_buf = 0;
-    const u8 *data = 0;
-    i64 total_size = 0;
-    i64 sample_len = 0;
-    b32 got_file = 0;
-    if (item->path[0] && os_fs_mmap_ro(item->path, &fm)) {
-        got_file = 1;
-        data = fm.data;
-        total_size = fm.size;
-        sample_len = i64_min(fm.size, (i64)NPREV_MMAP_SAMPLE_BYTES);
-    } else if (item->path[0]) {
-        isize rlen = 0;
-        if (os_fs_read_file(item->path, (isize)NPREV_MMAP_SAMPLE_BYTES, &heap_buf, &rlen)) {
-            got_file = 1;
-            data = heap_buf;
-            total_size = (i64)rlen;
-            sample_len = (i64)rlen;
-        }
-    }
-    if (!got_file) {
-        meta->missing = 1;
-        return meta;
-    }
-    meta->size_bytes = total_size;
-    if (item->path[0] &&
-        note_codec_probe_preview(item->path, &meta->line_count, &meta->line_approx,
-                                 &meta->is_binary, meta->preview, (isize)sizeof(meta->preview))) {
-        /* Decoded preview supplied by format codec */
-    } else if (total_size > 0 && data) {
-        i64 bin_scan = i64_min(sample_len, (i64)NPREV_KILO_BIN);
-        for (i64 bi = 0; bi < bin_scan && !meta->is_binary; ++bi) {
-            if (data[bi] == 0u) meta->is_binary = 1;
-        }
-        if (total_size <= (i64)NPREV_MMAP_SAMPLE_BYTES) {
-            i64 lf = note_prev_count_lf(data, sample_len);
-            meta->line_count = lf + ((sample_len > 0 && data[sample_len - 1] != '\n') ? 1 : 0);
-        } else {
-            i64 head_len = i64_min(sample_len, (i64)NPREV_EST_SAMPLE_BYTES);
-            i64 head_lf = note_prev_count_lf(data, head_len);
-            meta->line_count = (head_lf > 0) ? i64_max(head_lf, (total_size * head_lf) / head_len) : 1;
-            meta->line_approx = 1;
-        }
-        if (!meta->is_binary) note_prev_extract_preview(data, sample_len, meta->preview, (isize)sizeof(meta->preview));
-    }
-    if (fm.mapped || fm.data) os_fs_munmap(&fm);
-    if (heap_buf) os_mem_free(heap_buf);
+    note_prev_probe_file_meta(item->path, live_mtime, meta);
     return meta;
 }
 
@@ -618,7 +621,8 @@ static inline void note_draw_tab_preview_card(NoteUi *ui) {
                             raw_title, NPREV_TITLE_CLEAN_CAP, th->text);
     (void)rect_cut_top(&body, m.row_gap);
     Str raw_sub = tab->is_scratch ? (tab->scratch_has_file ? STR("Auto-saved scratch") : STR("Unsaved scratch"))
-                                  : (tab->path[0] ? str_from_cstr(tab->path) : STR("Unsaved file"));
+                                  : (tab->is_virtual_doc && tab->virtual_uri[0] ? str_from_cstr(tab->virtual_uri)
+                                     : (tab->path[0] ? str_from_cstr(tab->path) : STR("Unsaved file")));
     note_prev_draw_text_row(c, &app->frame, rect_cut_top(&body, m.lh11), OS_FONT_REGULAR, m.f11,
                             raw_sub, PATH_CAP, th->muted_text);
 
@@ -658,12 +662,13 @@ static inline void note_draw_tab_preview_card(NoteUi *ui) {
     }
     NotePrevMode pmode = note_prev_resolve_tab_mode(tab);
     Str mode_b = note_prev_mode_badge(pmode, tab);
+    const char *tail_s = dt_buf[0] ? dt_buf : (tab->is_virtual_doc ? "Built-in" : "Unsaved");
     Str meta_s = (mode_b.len > 0)
                      ? str_fmt(&app->frame, "%.*s (%.*s) · %lld %s · %s · %s",
                                (i32)lang_s.len, lang_s.cdata, (i32)mode_b.len, mode_b.cdata,
-                               tot_lines, (tot_lines == 1) ? "line" : "lines", sz_buf, dt_buf[0] ? dt_buf : "Unsaved")
+                               tot_lines, (tot_lines == 1) ? "line" : "lines", sz_buf, tail_s)
                      : str_fmt(&app->frame, "%.*s · %lld %s · %s · %s", (i32)lang_s.len, lang_s.cdata,
-                               tot_lines, (tot_lines == 1) ? "line" : "lines", sz_buf, dt_buf[0] ? dt_buf : "Unsaved");
+                               tot_lines, (tot_lines == 1) ? "line" : "lines", sz_buf, tail_s);
     Rect meta_r = rect_cut_top(&body, m.lh11);
     draw_text(c, OS_FONT_REGULAR, m.f11, meta_r.x, meta_r.y,
               note_prev_ellipsize(&app->frame, OS_FONT_REGULAR, m.f11, meta_s, meta_r.w), th->muted_text);

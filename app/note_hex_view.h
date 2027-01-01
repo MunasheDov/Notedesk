@@ -316,7 +316,8 @@ static void nhex_vbar_update_and_draw(NoteUi *ui, NoteTab *tab, const NoteHexGeo
     note_vscrollbar_end(c);
 }
 
-static void nhex_draw_header(NoteUi *ui, const NoteTab *tab, const NoteHexGeom *g) {
+static void nhex_draw_header(NoteUi *ui, NoteTab *tab, const NoteHexGeom *g) {
+    NoteApp *app = ui->app;
     SwCanvas *c = ui->f.c;
     const ThemePalette *th = ui->th;
     OS_FontMetrics fm = os_font_metrics(OS_FONT_MONO, g->fpx);
@@ -325,7 +326,38 @@ static void nhex_draw_header(NoteUi *ui, const NoteTab *tab, const NoteHexGeom *
     draw_rect_fill(c, g->hdr_r, th->gutter_bg);
     draw_rect_fill(c, rect_get_bottom(g->hdr_r, 1), th->bar_border);
 
-    canvas_push_clip(c, g->hdr_r);
+    i32 right_limit = g->hdr_r.x + g->hdr_r.w - g->pad_x;
+    i32 btn_fpx = ui_font_px(ui->f.scale, app->tw.font_ui_xs);
+    i32 btn_pad_x = i32_max(g->pad_x, ui_sc(ui->f.scale, (f32)NHEX_PAD_X, NHEX_VBAR_MIN_W));
+    i32 btn_h = i32_max(1, g->hdr_r.h - NHEX_LINE_PAD_Y);
+    i32 btn_y = g->hdr_r.y + (g->hdr_r.h - btn_h) / 2;
+    i32 ascii_hdr_end = g->ascii_x + os_text_width(OS_FONT_MONO, g->fpx, STR("ASCII")) + g->cw * 2;
+
+    Str act_lbl = STR_EMPTY;
+    NoteViewId act_view = VIEW_RAW;
+    if (note_tab_supports_visual_preview(tab)) {
+        act_lbl = note_tab_vis_toggle_label(tab);
+        act_view = VIEW_VISUAL_PREVIEW;
+    } else if (note_tab_can_view(tab, VIEW_BIN_INFO)) {
+        act_lbl = STR("Inspector");
+        act_view = VIEW_BIN_INFO;
+    } else if (!tab->doc.is_binary) {
+        act_lbl = STR("Raw Text");
+        act_view = VIEW_RAW;
+    }
+    if (act_lbl.len > 0) {
+        i32 bw = os_text_width(OS_FONT_REGULAR, btn_fpx, act_lbl) + btn_pad_x * 2;
+        if (right_limit - bw > ascii_hdr_end + g->cw) {
+            Rect br = rect_make(right_limit - bw, btn_y, bw, btn_h);
+            if (ui_button(&ui->f, br, act_lbl, btn_fpx, 1, 0, act_view == VIEW_VISUAL_PREVIEW, 0).clicked) {
+                (void)note_tab_set_view(app, tab, act_view);
+                if (ui->f.needs_redraw) *ui->f.needs_redraw = 1;
+            }
+            right_limit = br.x - g->pad_x;
+        }
+    }
+
+    canvas_push_clip(c, rect_make(g->hdr_r.x, g->hdr_r.y, i32_max(0, right_limit - g->hdr_r.x), g->hdr_r.h));
     draw_text(c, OS_FONT_MONO, g->fpx, g->off_x, ty, STR("Offset"), th->muted_text);
 
     i32 sel_col = (g->total_bytes > 0) ? (i32)(tab->hex_sel_off % NHEX_COLS) : IDX_NONE;
@@ -354,14 +386,13 @@ static void nhex_draw_header(NoteUi *ui, const NoteTab *tab, const NoteHexGeom *
     }
 
     Str badge = str_from_cstr(badge_buf);
-    i32 ascii_hdr_end = g->ascii_x + os_text_width(OS_FONT_MONO, g->fpx, STR("ASCII")) + g->cw * 2;
-    i32 max_badge_w = (g->hdr_r.x + g->hdr_r.w - g->pad_x) - ascii_hdr_end;
+    i32 max_badge_w = right_limit - ascii_hdr_end;
     if (max_badge_w > g->cw * NHEX_HALF_COLS) {
         char ell_buf[NHEX_BADGE_CAP];
         Str show = ui_ellipsize_text(badge, OS_FONT_MONO, g->fpx, max_badge_w, ell_buf, (isize)sizeof(ell_buf));
         if (show.len > 0) {
             i32 bw = os_text_width(OS_FONT_MONO, g->fpx, show);
-            i32 bx = g->hdr_r.x + g->hdr_r.w - g->pad_x - bw;
+            i32 bx = right_limit - bw;
             draw_text(c, OS_FONT_MONO, g->fpx, bx, ty, show, th->text);
         }
     }
@@ -461,6 +492,12 @@ void note_hex_toggle(NoteApp *app) {
     NoteTab *tab = note_app_active_tab(app);
     if (!tab || tab->is_diff) return;
 
+    NoteViewId prev_v = tab->view_id;
+    if (tab->hex_mode && tab->doc.is_binary && note_tab_supports_visual_preview(tab)) {
+        (void)note_tab_set_view(app, tab, VIEW_VISUAL_PREVIEW);
+        note_app_set_status(app, note_path_is_3d_model(tab->path) ? "3D Preview: On" : "Visual Preview: On");
+        return;
+    }
     tab->hex_mode = !tab->hex_mode;
     tab->hex_dragging_vbar = 0;
     if (tab->hex_mode) {
@@ -476,6 +513,8 @@ void note_hex_toggle(NoteApp *app) {
         note_app_center_cursor(app, tab);
         note_app_set_status(app, "Hex view disabled");
     }
+    note_tab_sync_view_id(tab);
+    if (tab->view_id != prev_v) note_tab_hist_record_view(tab, (u32)prev_v, (u32)tab->view_id);
     app->fast_paint.valid = 0;
     app->immediate_redraw = 1;
 }

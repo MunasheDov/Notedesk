@@ -142,7 +142,10 @@ typedef struct {
     u8   *data;
     isize len;
     i64   mtime_sec;
+    i32   mtime_nsec;
     i64   fake_size;
+    u64   file_id;
+    b32   is_readonly;
 } MockVfsFile;
 
 typedef struct {
@@ -200,9 +203,15 @@ static MockVfsFile *mock_vfs_find(const char *path) {
     return 0;
 }
 
+static u64         g_mock_next_file_id      = 100;
+static OS_FsErr    g_mock_fs_err            = OS_FS_OK;
+static b32         g_mock_font_ready        = 1;
+static i32         g_mock_fatal_dlg_count   = 0;
+
 static b32 mock_vfs_put_ex(const char *path, const u8 *data, isize len, i64 mtime_sec, i64 fake_size) {
     if (!path || !path[0] || len < 0) return 0;
     MockVfsFile *slot = mock_vfs_find(path);
+    b32 is_new = (slot == 0) ? 1 : 0;
     if (!slot) {
         for (isize i = 0; i < MOCK_VFS_MAX_FILES; ++i) {
             if (!g_mock_vfs[i].used) {
@@ -226,6 +235,7 @@ static b32 mock_vfs_put_ex(const char *path, const u8 *data, isize len, i64 mtim
     slot->len = len;
     slot->mtime_sec = mtime_sec > 0 ? mtime_sec : g_mock_unix_time;
     slot->fake_size = fake_size;
+    if (is_new || slot->file_id == 0) slot->file_id = ++g_mock_next_file_id;
     return 1;
 }
 
@@ -869,4 +879,85 @@ b32 os_subproc_is_alive(OS_Subproc *p, i32 *out_exit_code) {
 
 void os_subproc_kill(OS_Subproc *p) {
     if (p) mem_zero(p, sizeof(*p));
+}
+
+OS_FsErr os_fs_last_error(void) { return g_mock_fs_err; }
+
+b32 os_fs_stat_ex(const char *path, OS_FileInfo *out) {
+    if (out) mem_zero(out, sizeof(*out));
+    MockVfsFile *f = mock_vfs_find(path);
+    if (!f || !out) {
+        g_mock_fs_err = OS_FS_NOT_FOUND;
+        return 0;
+    }
+    out->size = (f->fake_size > 0) ? f->fake_size : (i64)f->len;
+    out->mtime_sec = f->mtime_sec;
+    out->mtime_nsec = f->mtime_nsec;
+    out->dev_id = 1;
+    out->file_id = f->file_id;
+    out->is_regular = 1;
+    out->is_readonly = f->is_readonly;
+    g_mock_fs_err = OS_FS_OK;
+    return 1;
+}
+
+b32 os_fs_find_by_id(const char *dir_path, u64 dev_id, u64 file_id, char *out_path, isize out_cap) {
+    (void)dev_id;
+    if (!dir_path || !dir_path[0] || file_id == 0 || !out_path || out_cap <= 1) return 0;
+    out_path[0] = 0;
+    Str d = str_from_cstr(dir_path);
+    while (d.len > 1 && (d.data[d.len - 1] == '/' || d.data[d.len - 1] == '\\')) d.len--;
+    for (isize i = 0; i < MOCK_VFS_MAX_FILES; ++i) {
+        if (!g_mock_vfs[i].used || g_mock_vfs[i].file_id != file_id) continue;
+        Str p = str_from_cstr(g_mock_vfs[i].path);
+        if (str_starts_with(p, d)) {
+            cstr_copy_cstr(out_path, out_cap, g_mock_vfs[i].path);
+            return 1;
+        }
+    }
+    return 0;
+}
+
+b32  os_font_is_ready(void) { return g_mock_font_ready; }
+void os_crash_init(const char *app_name, const char *version, const char *crash_dir) {
+    (void)app_name;
+    (void)version;
+    (void)crash_dir;
+}
+void os_crash_set_context(const char *context_utf8) { (void)context_utf8; }
+b32  os_crash_maybe_run_viewer(int argc, char **argv) {
+    (void)argc;
+    (void)argv;
+    return 0;
+}
+void os_show_fatal_dialog(const char *title, const char *summary, const char *details, const char *log_path) {
+    (void)title;
+    (void)summary;
+    (void)details;
+    (void)log_path;
+    g_mock_fatal_dlg_count++;
+}
+void os_reveal_in_file_manager(const char *file_path) { (void)file_path; }
+u64  os_window_fb_bytes(i32 *out_buf_count, i32 *out_w, i32 *out_h) {
+    if (out_buf_count) *out_buf_count = 0;
+    if (out_w) *out_w = 0;
+    if (out_h) *out_h = 0;
+    return 0;
+}
+b32  os_mem_info(OS_MemInfo *out) {
+    if (!out) return 0;
+    mem_zero(out, sizeof(*out));
+    out->rss_bytes = MB(16);
+    out->private_bytes = MB(12);
+    out->shared_bytes = MB(4);
+    out->peak_rss_bytes = MB(16);
+    out->has_split = 1;
+    return 1;
+}
+f64  os_rss_mb(void) { return 16.0; }
+void os_mem_trim(void) {}
+isize os_font_atlas_stats(OS_FontAtlasStat *out, isize cap) {
+    (void)out;
+    (void)cap;
+    return 0;
 }

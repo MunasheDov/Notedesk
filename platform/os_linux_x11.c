@@ -100,7 +100,7 @@ static struct {
     int             shm_completion_type;
 
     X11FrameBuf     fb[2];
-    b32             fb1_tried, fb_dirty_full, title_applied;
+    b32             fb1_tried, fb_dirty_full, fb_last_was_full, title_applied;
     i32             fb_cur;
     i32             fb_last_presented;
     u32            *fb_pixels;
@@ -699,7 +699,30 @@ void os_window_set_extra_wait_handle(void *handle) {
 }
 
 void os_window_wait_event(i32 timeout_ms) {
+    enum { X11_PACE_COALESCE_MAX_MS = 25 };
+    static const f64 kMsPerSec = 1000.0;
+    static const f64 kPaceEpsSec = 0.0002;
     if (!g_win.dpy || timeout_ms == 0) return;
+    if (timeout_ms > 0 && timeout_ms <= X11_PACE_COALESCE_MAX_MS &&
+        g_x11.check_typed_event && g_x11.put_back_event) {
+        f64 deadline = x11_mono_sec() + (f64)timeout_ms / kMsPerSec;
+        b32 has_motion = 0;
+        XEvent last_motion = {0};
+        for (;;) {
+            if (x11_vsync_drain_events(g_win.dpy, x11_drain_shm_completions, 0,
+                                       &has_motion, &last_motion)) break;
+            f64 rem = deadline - x11_mono_sec();
+            if (rem <= kPaceEpsSec) break;
+            struct pollfd fds[X11_WAIT_FD_CAP];
+            nfds_t nfds = x11_build_wait_fds(fds);
+            i32 ms = i32_max(1, (i32)(rem * kMsPerSec + 0.5));
+            if (poll(fds, nfds, (int)ms) <= 0) break;
+            if (x11_vsync_poll_has_input(g_win.dpy, fds, nfds, x11_drain_shm_completions, 0,
+                                         &has_motion, &last_motion)) break;
+        }
+        x11_vsync_restore_motion(g_win.dpy, has_motion, &last_motion);
+        return;
+    }
     if (g_x11.pending(g_win.dpy) == 0) {
         struct pollfd fds[X11_WAIT_FD_CAP];
         nfds_t nfds = x11_build_wait_fds(fds);

@@ -735,9 +735,14 @@ static inline i32 nps_btn_w(f32 z, i32 fpx, Str lbl) {
 }
 
 static void nps_flag_toggle(NoteUi *ui, NoteProjSearch *ps, Rect *io_row,
-                            i32 f12, i32 gap_s, Str lbl, b32 *ps_flag, b32 *app_flag) {
+                            i32 f12, i32 gap_s, Str lbl, Str tip, b32 *ps_flag, b32 *app_flag) {
     Rect br = rect_cut_left(io_row, nps_btn_w(ui->f.scale, f12, lbl));
-    if (ui_button(&ui->f, br, lbl, f12, 1, *ps_flag, 1, 0).clicked) {
+    UiBtnResult res = ui_button(&ui->f, br, lbl, f12, 1, *ps_flag, 1, 0);
+    if (res.hovered && tip.len > 0) {
+        ui->app->anchors.hit_tooltip = 1;
+        note_set_hover_tooltip(ui->app, tip, br.x + br.w / 2, br.y + br.h, 1, ui->now_sec);
+    }
+    if (res.clicked) {
         *ps_flag = !(*ps_flag);
         *app_flag = *ps_flag;
         nps_start_scan(ui->app, ps);
@@ -804,9 +809,9 @@ static void nps_draw_header(NoteUi *ui, NoteProjSearch *ps, Rect hdr_r, i32 f12,
         (void)rect_cut_left(&row, gap_s);
     }
 
-    nps_flag_toggle(ui, ps, &row, f12, gap_s, STR("Aa"), &ps->case_sens, &app->find_case_sensitive);
-    nps_flag_toggle(ui, ps, &row, f12, gap_s, STR("Word"), &ps->whole_word, &app->find_whole_word);
-    nps_flag_toggle(ui, ps, &row, f12, 0, STR(".*"), &ps->regex, &app->find_regex);
+    nps_flag_toggle(ui, ps, &row, f12, gap_s, STR("Aa"), STR("Match Case"), &ps->case_sens, &app->find_case_sensitive);
+    nps_flag_toggle(ui, ps, &row, f12, gap_s, STR("W"), STR("Match Whole Word"), &ps->whole_word, &app->find_whole_word);
+    nps_flag_toggle(ui, ps, &row, f12, 0, STR(".*"), STR("Regular Expression"), &ps->regex, &app->find_regex);
 
     Rect cls_r = rect_cut_right(&row, row.h);
     if (ui_icon_button(&ui->f, cls_r, DRAW_ICON_CLOSE, 1, 0, 0, 1).clicked) {

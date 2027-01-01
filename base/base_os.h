@@ -33,6 +33,7 @@ enum {
     OS_KEY_F7,
     OS_KEY_F10,
     OS_KEY_F11,
+    OS_KEY_F12,
     OS_KEY_PLUS,
     OS_KEY_MINUS,
     OS_KEY_ZERO,
@@ -46,6 +47,9 @@ enum {
     OS_KEY_8,
     OS_KEY_9,
     OS_KEY_SLASH,
+    OS_KEY_BACKSLASH,
+    OS_KEY_COMMA,
+    OS_KEY_PERIOD,
     OS_KEY_LBRACKET,
     OS_KEY_RBRACKET,
     OS_KEY_A,
@@ -357,6 +361,7 @@ typedef struct {
     u64 rss_bytes;
     u64 private_bytes;
     u64 shared_bytes;
+    u64 peak_rss_bytes;
     b32 has_split;
 } OS_MemInfo;
 
@@ -938,3 +943,46 @@ void           os_video_set_loop(OS_VideoHandle h, b32 loop);
 void           os_video_seek(OS_VideoHandle h, f64 seconds, b32 accurate);
 void           os_video_close(OS_VideoHandle h);
 u64            os_video_ram_bytes(i32 *out_active_count);
+
+/* ---- Rich Filesystem Metadata, Errors & Crash/Fatal Dialogs ---- */
+typedef u32 OS_FsErr;
+enum {
+    OS_FS_OK = 0, OS_FS_NOT_FOUND = 1, OS_FS_ACCESS_DENIED = 2, OS_FS_IS_DIR = 3,
+    OS_FS_READONLY = 4, OS_FS_DISK_FULL = 5, OS_FS_SHARING_VIOLATION = 6,
+    OS_FS_NAME_TOO_LONG = 7, OS_FS_TOO_LARGE = 8, OS_FS_IO_ERROR = 9,
+};
+typedef struct {
+    i64 size;
+    i64 mtime_sec;
+    i32 mtime_nsec;
+    u64 dev_id;
+    u64 file_id;
+    u32 posix_mode;
+    b32 is_dir;
+    b32 is_symlink;
+    b32 is_readonly;
+    b32 is_regular;
+} OS_FileInfo;
+static inline const char *os_fs_err_str(OS_FsErr err) {
+    switch (err) {
+        case OS_FS_NOT_FOUND:         return "File not found";
+        case OS_FS_ACCESS_DENIED:     return "Permission denied";
+        case OS_FS_IS_DIR:            return "Path is a directory";
+        case OS_FS_READONLY:          return "File or filesystem is read-only";
+        case OS_FS_DISK_FULL:         return "Disk is full";
+        case OS_FS_SHARING_VIOLATION: return "File is in use by another program";
+        case OS_FS_NAME_TOO_LONG:     return "Path or filename is too long";
+        case OS_FS_TOO_LARGE:         return "File is too large";
+        case OS_FS_IO_ERROR:          return "I/O error";
+        default:                      return "Unknown error";
+    }
+}
+b32      os_fs_stat_ex(const char *path, OS_FileInfo *out);
+OS_FsErr os_fs_last_error(void);
+b32      os_fs_find_by_id(const char *dir_path, u64 dev_id, u64 file_id, char *out_path, isize out_cap);
+b32      os_font_is_ready(void);
+void     os_crash_init(const char *app_name, const char *version, const char *crash_dir);
+void     os_crash_set_context(const char *context_utf8);
+b32      os_crash_maybe_run_viewer(int argc, char **argv);
+void     os_show_fatal_dialog(const char *title, const char *summary, const char *details, const char *log_path);
+void     os_reveal_in_file_manager(const char *file_path);

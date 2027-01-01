@@ -34,9 +34,10 @@ typedef struct {
     b32 is_prose_heavy, is_prose_like;
 } SynProseStats;
 
+enum { SYN_EXT_STR_CAP = 16 };
 typedef struct {
-    const char *ext;
-    SynLang     lang;
+    char    ext[SYN_EXT_STR_CAP];
+    SynLang lang;
 } SynExtEntry;
 
 static const SynExtEntry kSynExtTable[] = {
@@ -84,7 +85,7 @@ static const SynExtEntry kSynTagAliases[] = {
 /* ---- Bounded Detector Lookup & Classification Helpers ---- */
 
 #define SYN_IN_LIST(arr, w, wlen, nc) \
-    syn_wlist_contains((SynWordList){ (arr), (i32)countof(arr) }, (w), (wlen), (nc))
+    syn_wlist_contains((SynWordList){ (arr), (i32)(sizeof(arr) - 1u) }, (w), (wlen), (nc))
 
 static void syn_add_struct(i32 scores[SYN_LANG_COUNT], u8 structural[SYN_LANG_COUNT], SynLang lang, i32 w) {
     scores[lang] += w;
@@ -110,62 +111,53 @@ static i32 syn_lookup_detect_word(const u8 *w, i32 wlen) {
 }
 
 static b32 syn_is_ambiguous_detect_word(const u8 *w, i32 wlen) {
-    static const char *const kAmbWords[] = {
-        "chan", "curl", "defer", "deriving", "echo", "fi", "from", "function",
-        "git", "implements", "lambda", "none", "package", "select", "template", "undefined", "where",
-    };
+    static const char kAmbWords[] =
+        "chan curl defer deriving echo fi from function git implements lambda none package select"
+        " template undefined where";
     return SYN_IN_LIST(kAmbWords, w, wlen, 1);
 }
 
 static b32 syn_is_english_stopword(const u8 *w, i32 wlen) {
-    static const char *const kStop[] = {
-        "a", "an", "and", "are", "be", "can", "do", "for", "have", "her", "his", "in", "is", "it",
-        "its", "my", "of", "on", "or", "our", "should", "that", "the", "their", "them", "these",
-        "they", "this", "those", "to", "was", "we", "were", "will", "with", "you", "your",
-    };
+    static const char kStop[] =
+        "a an and are be can do for have her his in is it its my of on or our should that the"
+        " their them these they this those to was we were will with you your";
     return SYN_IN_LIST(kStop, w, wlen, 1);
 }
 
 static b32 syn_is_c_prim_word(const u8 *w, i32 wlen) {
-    static const char *const kCPrims[] = {
-        "char", "const", "double", "float", "int", "long", "short", "signed", "struct", "unsigned", "void",
-    };
+    static const char kCPrims[] =
+        "char const double float int long short signed struct unsigned void";
     return SYN_IN_LIST(kCPrims, w, wlen, 0);
 }
 
 static b32 syn_is_c_qual_word(const u8 *w, i32 wlen) {
-    static const char *const kCQuals[] = {
-        "const", "extern", "inline", "signed", "static", "unsigned", "volatile",
-    };
+    static const char kCQuals[] =
+        "const extern inline signed static unsigned volatile";
     return SYN_IN_LIST(kCQuals, w, wlen, 0);
 }
 
 static b32 syn_is_sql_clause_kw(const u8 *w, i32 wlen) {
-    static const char *const kSqlClause[] = {
-        "as", "cross", "for", "full", "group", "having", "inner", "join", "left", "limit",
-        "offset", "on", "order", "outer", "right", "set", "union", "using", "where",
-    };
+    static const char kSqlClause[] =
+        "as cross for full group having inner join left limit offset on order outer right set"
+        " union using where";
     return SYN_IN_LIST(kSqlClause, w, wlen, 1);
 }
 
 static b32 syn_is_sql_sel_mod(const u8 *w, i32 wlen) {
-    static const char *const kSqlMod[] = {
-        "all", "as", "case", "cast", "distinct", "else", "end", "false", "null", "then", "top", "true", "when",
-    };
+    static const char kSqlMod[] =
+        "all as case cast distinct else end false null then top true when";
     return SYN_IN_LIST(kSqlMod, w, wlen, 1);
 }
 
 static b32 syn_is_ts_prim_type(const u8 *w, i32 wlen) {
-    static const char *const kTsTypes[] = { "any", "boolean", "never", "number", "string", "unknown" };
+    static const char kTsTypes[] = "any boolean never number string unknown";
     return SYN_IN_LIST(kTsTypes, w, wlen, 0);
 }
 
 static b32 syn_is_css_prop_word(const u8 *w, i32 wlen) {
-    static const char *const kCssProps[] = {
-        "align-items", "background", "background-color", "border", "color", "display", "flex",
-        "font-family", "font-size", "height", "justify-content", "margin", "opacity", "padding",
-        "position", "width", "z-index",
-    };
+    static const char kCssProps[] =
+        "align-items background background-color border color display flex font-family font-size"
+        " height justify-content margin opacity padding position width z-index";
     return SYN_IN_LIST(kCssProps, w, wlen, 0);
 }
 

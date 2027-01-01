@@ -488,7 +488,7 @@ static b32 note_codec_is_readonly(NoteCodecId id) {
 
 i32 note_app_open_path_ex(NoteApp *app, const char *path, b32 is_scratch, b32 replace_current) {
     if (!app || !app->tabs || !path || !path[0]) return IDX_NONE;
-
+    if (!is_scratch && note_path_is_app_scratch(app, path)) is_scratch = 1;
     for (i32 i = 0; i < app->tab_count; ++i) {
         if (!app->tabs[i].is_diff && cstr_eq(app->tabs[i].path, path)) {
             if (app->tabs[i].missing_file) (void)note_tab_heal_missing_file(app, i);

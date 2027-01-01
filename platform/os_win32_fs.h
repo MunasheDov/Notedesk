@@ -97,70 +97,10 @@ b32 os_dialog_save_file(const char *title, const char *initial_dir, const char *
     return win32_dialog_file_common(1, title, initial_dir, default_name, out_path, out_cap);
 }
 
-b32 os_fs_mmap_ro(const char *path, OS_FileMap *out) {
-    if (!path || !path[0] || !out) return 0;
-    mem_zero(out, sizeof(*out));
-    ArenaTemp scratch = scratch_begin(0, 0);
-    wchar_t *wpath = arena_push(scratch.arena, wchar_t, WIN32_PATH_CAP);
-    win32_utf8_to_wide(path, cstr_len(path), wpath, WIN32_PATH_CAP);
-    HANDLE hf = CreateFileW(wpath, GENERIC_READ,
-                            FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
-                            0, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, 0);
-    scratch_end(scratch);
-    if (hf == INVALID_HANDLE_VALUE) return 0;
-
-    LARGE_INTEGER fsz = {0};
-    if (!GetFileSizeEx(hf, &fsz) || fsz.QuadPart < 0) {
-        CloseHandle(hf);
-        return 0;
-    }
-    if (fsz.QuadPart == 0) {
-        CloseHandle(hf);
-        out->data = 0;
-        out->size = 0;
-        out->mapped = 1;
-        return 1;
-    }
-    HANDLE hmap = CreateFileMappingW(hf, 0, PAGE_READONLY, 0, 0, 0);
-    if (!hmap) {
-        CloseHandle(hf);
-        return 0;
-    }
-    const void *view = MapViewOfFile(hmap, FILE_MAP_READ, 0, 0, 0);
-    if (!view) {
-        CloseHandle(hmap);
-        CloseHandle(hf);
-        return 0;
-    }
-    out->data = (const u8 *)view;
-    out->size = (i64)fsz.QuadPart;
-    out->h1 = (void *)hf;
-    out->h2 = (void *)hmap;
-    out->mapped = 1;
-    return 1;
-}
-
-void os_fs_munmap(OS_FileMap *m) {
-    if (!m) return;
-    if (m->mapped && m->data) UnmapViewOfFile(m->data);
-    if (m->h2) CloseHandle((HANDLE)m->h2);
-    if (m->h1) CloseHandle((HANDLE)m->h1);
-    mem_zero(m, sizeof(*m));
-}
-
-void os_fs_mmap_prefetch(const OS_FileMap *m, i64 offset, i64 len) {
-    if (!m || !m->mapped || !m->data || m->size <= 0 || len <= 0) return;
-    if (offset < 0) offset = 0;
-    if (offset >= m->size) return;
-    if (offset + len > m->size) len = m->size - offset;
-    static const i64 kPageStep = 4096;
-    volatile u8 sink = 0;
-    for (i64 p = offset; p < offset + len; p += kPageStep) {
-        sink ^= m->data[p];
-    }
-    sink ^= m->data[offset + len - 1];
-    (void)sink;
-}
+enum {
+    WIN32_COMMIT_RETRIES  = 5,
+    WIN32_COMMIT_SLEEP_MS = 20,
+};
 
 b32 os_fs_stat(const char *path, i64 *out_size, i64 *out_mtime, b32 *out_is_dir) {
     if (out_size) *out_size = 0;
@@ -262,6 +202,7 @@ b32 os_fs_writer_commit(OS_FileWriter *w) {
     if (!w || !w->open) return 0;
     HANDLE hf = (HANDLE)w->h;
     b32 ok = !w->failed;
+    if (ok && !FlushFileBuffers(hf)) win32_fs_set_gle(GetLastError());
     if (!CloseHandle(hf)) ok = 0;
     w->open = 0;
     w->h = 0;
@@ -276,8 +217,30 @@ b32 os_fs_writer_commit(OS_FileWriter *w) {
         scratch_end(scratch);
         return 0;
     }
-    b32 moved = MoveFileExW(wtmp, wdst, MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH) ? 1 : 0;
-    if (!moved) DeleteFileW(wtmp);
+    DWORD dattr = GetFileAttributesW(wdst);
+    if (dattr != INVALID_FILE_ATTRIBUTES && (dattr & FILE_ATTRIBUTE_READONLY) != 0) {
+        DeleteFileW(wtmp);
+        scratch_end(scratch);
+        win32_fs_set_err(OS_FS_READONLY);
+        return 0;
+    }
+    b32 moved = 0;
+    DWORD gle = ERROR_SUCCESS;
+    for (i32 tries = 0; tries < WIN32_COMMIT_RETRIES; ++tries) {
+        if (MoveFileExW(wtmp, wdst, MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH)) {
+            moved = 1;
+            break;
+        }
+        gle = GetLastError();
+        if (gle != ERROR_SHARING_VIOLATION && gle != ERROR_ACCESS_DENIED) break;
+        Sleep(WIN32_COMMIT_SLEEP_MS);
+    }
+    if (!moved) {
+        win32_fs_set_gle(gle);
+        DeleteFileW(wtmp);
+    } else {
+        win32_fs_set_err(OS_FS_OK);
+    }
     scratch_end(scratch);
     return moved;
 }

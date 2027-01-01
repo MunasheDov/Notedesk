@@ -211,14 +211,32 @@ static void note_draw_keybinds_popover(NoteUi *ui, UiFrame *puf, ChromeAnchors *
 
     isize cmd_count = 0;
     const NoteCmdDef *table = note_commands_table(&cmd_count);
-    i32 *matched = arena_push_raw(&app->frame, i32, cmd_count);
     Str q = str_trim(textbox_str(&app->keybind_search_box));
-    i32 match_count = 0;
-    for (isize i = 0; i < cmd_count; ++i) {
-        if (note_kb_matches_filter(app, &table[i], q)) {
-            matched[match_count++] = (i32)i;
+    u64 q_hash = hash64_str(q);
+    u64 ovr_hash = hash64_bytes(app->keybinds, (usize)app->keybind_count * sizeof(NoteKeybindOverride));
+    static u64 s_kb_qh = 0, s_kb_oh = 0;
+    static i32 s_kb_ovr_n = IDX_NONE, s_kb_match_n = 0;
+    static i32 s_kb_matched[CMD_COUNT];
+    static i32 s_kb_conf[CMD_COUNT];
+    static u32 s_kb_other[CMD_COUNT];
+    if (s_kb_ovr_n != app->keybind_count || s_kb_oh != ovr_hash || s_kb_qh != q_hash) {
+        s_kb_match_n = 0;
+        for (isize i = 0; i < cmd_count && i < (isize)CMD_COUNT; ++i) {
+            if (note_kb_matches_filter(app, &table[i], q)) s_kb_matched[s_kb_match_n++] = (i32)i;
         }
+        if (s_kb_ovr_n != app->keybind_count || s_kb_oh != ovr_hash) {
+            for (isize i = 0; i < cmd_count && i < (isize)CMD_COUNT; ++i) {
+                u32 oid = CMD_NONE;
+                s_kb_conf[i] = note_keybinds_conflict_count(app, table[i].id, &oid);
+                s_kb_other[i] = oid;
+            }
+        }
+        s_kb_qh = q_hash;
+        s_kb_oh = ovr_hash;
+        s_kb_ovr_n = app->keybind_count;
     }
+    const i32 *matched = s_kb_matched;
+    i32 match_count = s_kb_match_n;
 
     if (match_count <= 0) {
         draw_text(c, OS_FONT_REGULAR, f12, client.x + pad,
@@ -264,14 +282,15 @@ static void note_draw_keybinds_popover(NoteUi *ui, UiFrame *puf, ChromeAnchors *
         Rect rr = rect_cut_top(&row_rem, row_h);
         if (rr.y + rr.h <= list_r.y || rr.y >= list_r.y + list_r.h) continue;
 
-        const NoteCmdDef *cmd = &table[matched[mi]];
+        i32 tidx = matched[mi];
+        const NoteCmdDef *cmd = &table[tidx];
         OS_Key ek = cmd->key;
         u32 em = cmd->mods;
         b32 unb = 0;
         b32 has_ovr = note_keybinds_get(app, cmd->id, &ek, &em, &unb);
         b32 is_rec = (app->keybind_rec_cmd == cmd->id);
-        u32 other_id = CMD_NONE;
-        i32 conflicts = note_keybinds_conflict_count(app, cmd->id, &other_id);
+        u32 other_id = (tidx >= 0 && tidx < (i32)CMD_COUNT) ? s_kb_other[tidx] : CMD_NONE;
+        i32 conflicts = (tidx >= 0 && tidx < (i32)CMD_COUNT) ? s_kb_conf[tidx] : 0;
         b32 has_conflict = (conflicts > 0);
 
         if (has_conflict) {

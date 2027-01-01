@@ -41,6 +41,7 @@ static const f32 N3D_SEL_WIRE_A = 0.74f, N3D_SEL_BRACKET_A = 0.95f, N3D_SEL_BRAC
 static const f32 N3D_SEL_PAD_MIN = 0.012f, N3D_SEL_PAD_FRAC = 0.03f;
 static const f32 N3D_SEL_LEG_MIN = 0.035f, N3D_SEL_LEG_FRAC = 0.24f, N3D_SEL_LEG_MAX_FRAC = 0.45f;
 static const f32 N3D_KEY_LX = 0.495f, N3D_KEY_LY = 0.715f, N3D_KEY_LZ = 0.493f;
+static const f32 N3D_HALF_LX = 0.2864912f, N3D_HALF_LY = 0.4138206f, N3D_HALF_LZ = 0.8641037f;
 static const f32 N3D_KEY_TR = 1.00f, N3D_KEY_TG = 0.97f, N3D_KEY_TB = 0.92f;
 static const f32 N3D_FILL_LX = -0.650f, N3D_FILL_LY = 0.180f, N3D_FILL_LZ = 0.738f;
 static const f32 N3D_FILL_TR = 0.74f, N3D_FILL_TG = 0.86f, N3D_FILL_TB = 1.00f;
@@ -112,6 +113,7 @@ struct N3dPool {
     u32               job_gen;
     i32               job_kind, active_workers, next_chunk, chunk_count, chunk_grain;
     i32               x_min, x_max, y_min, y_max, tri_count, tri_cap, bin_cap, vcache_cap;
+    i32               vp_x, vp_y, vp_w, vp_h;
     SwCanvas         *dst;
     f32              *zbuf;
     u32              *norm_buf;
@@ -158,8 +160,7 @@ static inline u32 n3d_shade_unit(Note3dShadingMode mode, f32 nx, f32 ny, f32 nz,
     f32 d1 = nx * N3D_KEY_LX + ny * N3D_KEY_LY + nz * N3D_KEY_LZ;
     f32 d2 = f32_max(0.0f, nx * N3D_FILL_LX + ny * N3D_FILL_LY + nz * N3D_FILL_LZ);
     f32 ndotv = f32_clamp(0.0f, nz, 1.0f);
-    f32 hx = N3D_KEY_LX, hy = N3D_KEY_LY, hz = N3D_KEY_LZ + 1.0f;
-    f32 ndoth = f32_clamp(0.0f, (nx * hx + ny * hy + nz * hz) / draw_f32_sqrt(hx * hx + hy * hy + hz * hz), 1.0f);
+    f32 ndoth = f32_clamp(0.0f, nx * N3D_HALF_LX + ny * N3D_HALF_LY + nz * N3D_HALF_LZ, 1.0f);
 
     if (mode == N3D_SHADE_CEL) {
         f32 k = (d1 > N3D_CEL_HI_CUT) ? N3D_CEL_HI_K : ((d1 > N3D_CEL_MID_CUT) ? N3D_CEL_MID_K : N3D_CEL_LO_K);
@@ -201,7 +202,7 @@ static void n3d_raster_strip(const N3dPool *p, i32 sy0, i32 sy1, i32 chunk) {
     f32 *zbuf = p->zbuf;
     u32 *norm_buf = p->norm_buf;
     u8 *fg_buf = p->fg_buf;
-    i32 w = dst->w;
+    i32 w = p->vp_w, ox = p->vp_x, oy = p->vp_y, stride = dst->w;
     Note3dShadingMode mode = p->mode;
     b32 store_cel = (mode == N3D_SHADE_CEL && norm_buf && fg_buf) ? 1 : 0;
     i32 b_start = (chunk >= 0) ? p->bin_off[chunk] : 0;
@@ -221,7 +222,8 @@ static void n3d_raster_strip(const N3dPool *p, i32 sy0, i32 sy1, i32 chunk) {
         for (i32 py = py0; py <= py1; ++py) {
             usize ro = (usize)py * (usize)w;
             f32 *zr = zbuf + ro;
-            u32 *pr = dst->pixels + ro, *nr = store_cel ? (norm_buf + ro) : 0;
+            u32 *pr = dst->pixels + (usize)(oy + py) * (usize)stride + (usize)ox;
+            u32 *nr = store_cel ? (norm_buf + ro) : 0;
             u8 *fr = store_cel ? (fg_buf + ro) : 0;
             f32 e0 = e0_r, e1 = e1_r, e2 = e2_r, iz = iz_r, nx = nx_r, ny = ny_r, nz = nz_r;
             for (i32 px = t->x0; px <= t->x1; ++px) {
@@ -273,7 +275,7 @@ static void n3d_outline_strip(const N3dPool *p, i32 sy0, i32 sy1) {
     const u32 *norm_buf = p->norm_buf;
     const u8 *fg_buf = p->fg_buf;
     if (!dst || !zbuf || !norm_buf || !fg_buf) return;
-    i32 w = dst->w, h = dst->h;
+    i32 w = p->vp_w, h = p->vp_h, ox = p->vp_x, oy = p->vp_y, stride = dst->w;
     sy0 = i32_max(1, sy0);
     sy1 = i32_min(h - 2, sy1);
     i32 x_start = i32_max(1, p->x_min), x_end = i32_min(w - 2, p->x_max);
@@ -282,6 +284,7 @@ static void n3d_outline_strip(const N3dPool *p, i32 sy0, i32 sy1) {
 
     for (i32 y = sy0; y <= sy1; ++y) {
         usize row = (usize)y * (usize)w;
+        u32 *prow = dst->pixels + (usize)(oy + y) * (usize)stride + (usize)ox;
         for (i32 x = x_start; x <= x_end; ++x) {
             usize idx = row + (usize)x;
             if (!fg_buf[idx]) continue;
@@ -304,8 +307,8 @@ static void n3d_outline_strip(const N3dPool *p, i32 sy0, i32 sy1) {
                 i32 nnz = (i32)(nnp & (u32)BYTE_MASK) - N3D_NORM_PACK_BIAS;
                 if (nx * nnx + ny * nny + nz * nnz < N3D_INK_DOT_THRESH) crease_edge = 1;
             }
-            if (hard_edge) dst->pixels[idx] = ink;
-            else if (crease_edge) dst->pixels[idx] = n3d_blend_rgb_u32(dst->pixels[idx], ink, N3D_INK_CREASE_A);
+            if (hard_edge) prow[x] = ink;
+            else if (crease_edge) prow[x] = n3d_blend_rgb_u32(prow[x], ink, N3D_INK_CREASE_A);
         }
     }
 }
@@ -478,16 +481,22 @@ static void n3d_pool_dispatch(N3dPool *p, i32 job_kind, i32 x0, i32 x1, i32 y0, 
 
 /* ---- View Transform, Z-Tested Lines, Ground Grid & Axis Gizmo ---- */
 
-static void n3d_draw_bg_gradient(SwCanvas *dst, b32 dark_theme) {
+typedef struct {
+    SwCanvas *dst;
+    i32       ox, oy, w, h;
+} N3dTarget;
+
+static void n3d_draw_bg_gradient(const N3dTarget *tg, b32 dark_theme) {
     Color top = rgb_hex(dark_theme ? N3D_BG_TOP_DARK : N3D_BG_TOP_LIGHT);
     Color bot = rgb_hex(dark_theme ? N3D_BG_BOT_DARK : N3D_BG_BOT_LIGHT);
-    f32 inv_h = (dst->h > 1) ? (1.0f / (f32)(dst->h - 1)) : 0.0f;
-    for (i32 y = 0; y < dst->h; ++y) {
+    f32 inv_h = (tg->h > 1) ? (1.0f / (f32)(tg->h - 1)) : 0.0f;
+    for (i32 y = 0; y < tg->h; ++y) {
         f32 t = (f32)y * inv_h;
         u8 r = (u8)((f32)top.r + ((f32)bot.r - (f32)top.r) * t + VIS_ROUND_HALF);
         u8 g = (u8)((f32)top.g + ((f32)bot.g - (f32)top.g) * t + VIS_ROUND_HALF);
         u8 b = (u8)((f32)top.b + ((f32)bot.b - (f32)top.b) * t + VIS_ROUND_HALF);
-        fill_u32_span(dst->pixels + (usize)y * (usize)dst->w, (usize)dst->w, color_pack_xrgb(rgba(r, g, b, RGBA_MAX)));
+        u32 *row = tg->dst->pixels + (usize)(tg->oy + y) * (usize)tg->dst->w + (usize)tg->ox;
+        fill_u32_span(row, (usize)tg->w, color_pack_xrgb(rgba(r, g, b, RGBA_MAX)));
     }
 }
 
@@ -518,19 +527,23 @@ static b32 n3d_clip_line_2d(f32 *x0, f32 *y0, f32 *iz0, f32 *x1, f32 *y1, f32 *i
     return 1;
 }
 
-static void n3d_draw_line_z(SwCanvas *dst, const f32 *zbuf,
+static void n3d_draw_line_z(const N3dTarget *tg, const f32 *zbuf,
                             f32 x0, f32 y0, f32 iz0, f32 x1, f32 y1, f32 iz1,
                             u32 rgb, f32 alpha, f32 bias, b32 test_z) {
-    if (!n3d_clip_line_2d(&x0, &y0, &iz0, &x1, &y1, &iz1, (f32)(dst->w - 1), (f32)(dst->h - 1))) return;
+    if (!n3d_clip_line_2d(&x0, &y0, &iz0, &x1, &y1, &iz1, (f32)(tg->w - 1), (f32)(tg->h - 1))) return;
     i32 steps = i32_max(i32_abs((i32)x1 - (i32)x0), i32_abs((i32)y1 - (i32)y0));
     if (steps <= 0) return;
     f32 inv_s = 1.0f / (f32)steps, sx = (x1 - x0) * inv_s, sy = (y1 - y0) * inv_s, sz = (iz1 - iz0) * inv_s;
     f32 fx = x0 + VIS_ROUND_HALF, fy = y0 + VIS_ROUND_HALF, fiz = iz0;
+    i32 stride = tg->dst->w;
     for (i32 i = 0; i <= steps; ++i) {
         i32 px = (i32)fx, py = (i32)fy;
-        if (px >= 0 && px < dst->w && py >= 0 && py < dst->h) {
-            usize idx = (usize)py * (usize)dst->w + (usize)px;
-            if (!test_z || (fiz + bias) >= zbuf[idx]) dst->pixels[idx] = n3d_blend_rgb_u32(dst->pixels[idx], rgb, alpha);
+        if (px >= 0 && px < tg->w && py >= 0 && py < tg->h) {
+            usize zidx = (usize)py * (usize)tg->w + (usize)px;
+            if (!test_z || (fiz + bias) >= zbuf[zidx]) {
+                usize pidx = (usize)(tg->oy + py) * (usize)stride + (usize)(tg->ox + px);
+                tg->dst->pixels[pidx] = n3d_blend_rgb_u32(tg->dst->pixels[pidx], rgb, alpha);
+            }
         }
         fx += sx;
         fy += sy;
@@ -538,15 +551,15 @@ static void n3d_draw_line_z(SwCanvas *dst, const f32 *zbuf,
     }
 }
 
-static void n3d_draw_tri_wire(SwCanvas *dst, const f32 *zbuf,
+static void n3d_draw_tri_wire(const N3dTarget *tg, const f32 *zbuf,
                               const f32 sx[N3D_TRI_V_N], const f32 sy[N3D_TRI_V_N], const f32 iz[N3D_TRI_V_N],
                               u32 rgb, f32 alpha, f32 bias, b32 test_z) {
-    n3d_draw_line_z(dst, zbuf, sx[0], sy[0], iz[0], sx[1], sy[1], iz[1], rgb, alpha, bias, test_z);
-    n3d_draw_line_z(dst, zbuf, sx[1], sy[1], iz[1], sx[2], sy[2], iz[2], rgb, alpha, bias, test_z);
-    n3d_draw_line_z(dst, zbuf, sx[2], sy[2], iz[2], sx[0], sy[0], iz[0], rgb, alpha, bias, test_z);
+    n3d_draw_line_z(tg, zbuf, sx[0], sy[0], iz[0], sx[1], sy[1], iz[1], rgb, alpha, bias, test_z);
+    n3d_draw_line_z(tg, zbuf, sx[1], sy[1], iz[1], sx[2], sy[2], iz[2], rgb, alpha, bias, test_z);
+    n3d_draw_line_z(tg, zbuf, sx[2], sy[2], iz[2], sx[0], sy[0], iz[0], rgb, alpha, bias, test_z);
 }
 
-static void n3d_draw_seg_3d(SwCanvas *dst, const f32 *zbuf, N3dVec3 a, N3dVec3 b,
+static void n3d_draw_seg_3d(const N3dTarget *tg, const f32 *zbuf, N3dVec3 a, N3dVec3 b,
                             f32 sy, f32 cy, f32 sp, f32 cp,
                             const Note3dRenderOpts *opt, f32 focal, u32 rgb, f32 alpha, b32 test_z) {
     N3dVec3 ta = n3d_v3(a.x - opt->target[0], a.y - opt->target[1], a.z - opt->target[2]);
@@ -564,14 +577,14 @@ static void n3d_draw_seg_3d(SwCanvas *dst, const f32 *zbuf, N3dVec3 a, N3dVec3 b
         zb = N3D_NEAR_CLIP;
     }
     f32 iza = 1.0f / za, izb = 1.0f / zb;
-    f32 hw = (f32)dst->w * VIS_ROUND_HALF, hh = (f32)dst->h * VIS_ROUND_HALF;
-    n3d_draw_line_z(dst, zbuf,
+    f32 hw = (f32)tg->w * VIS_ROUND_HALF, hh = (f32)tg->h * VIS_ROUND_HALF;
+    n3d_draw_line_z(tg, zbuf,
                     hw + (pa.x + opt->pan_x) * focal * iza, hh - (pa.y + opt->pan_y) * focal * iza, iza,
                     hw + (pb.x + opt->pan_x) * focal * izb, hh - (pb.y + opt->pan_y) * focal * izb, izb,
                     rgb, alpha, N3D_GRID_Z_BIAS, test_z);
 }
 
-static void n3d_draw_ground_grid(SwCanvas *dst, const f32 *zbuf, f32 grid_y,
+static void n3d_draw_ground_grid(const N3dTarget *tg, const f32 *zbuf, f32 grid_y,
                                  f32 sy, f32 cy, f32 sp, f32 cp,
                                  const Note3dRenderOpts *opt, f32 focal, b32 test_z) {
     f32 ext = (f32)N3D_GRID_HALF_N * N3D_GRID_STEP;
@@ -580,14 +593,14 @@ static void n3d_draw_ground_grid(SwCanvas *dst, const f32 *zbuf, f32 grid_y,
         f32 c = (f32)i * N3D_GRID_STEP;
         f32 fade = 1.0f - ((f32)i32_abs(i) / (f32)(N3D_GRID_HALF_N + 2)) * VIS_ROUND_HALF;
         f32 al = (i == 0) ? N3D_GRID_AXIS_ALPHA : (N3D_GRID_ALPHA_BASE * fade);
-        n3d_draw_seg_3d(dst, zbuf, n3d_v3(-ext, grid_y, c), n3d_v3(ext, grid_y, c),
+        n3d_draw_seg_3d(tg, zbuf, n3d_v3(-ext, grid_y, c), n3d_v3(ext, grid_y, c),
                         sy, cy, sp, cp, opt, focal, (i == 0) ? (u32)N3D_AXIS_X_COL : gcol, al, test_z);
-        n3d_draw_seg_3d(dst, zbuf, n3d_v3(c, grid_y, -ext), n3d_v3(c, grid_y, ext),
+        n3d_draw_seg_3d(tg, zbuf, n3d_v3(c, grid_y, -ext), n3d_v3(c, grid_y, ext),
                         sy, cy, sp, cp, opt, focal, (i == 0) ? (u32)N3D_AXIS_Z_COL : gcol, al, test_z);
     }
 }
 
-static void n3d_draw_sel_brackets(SwCanvas *dst, const f32 *zbuf, const Note3dMesh *m, i32 sel_idx,
+static void n3d_draw_sel_brackets(const N3dTarget *tg, const f32 *zbuf, const Note3dMesh *m, i32 sel_idx,
                                   f32 sy, f32 cy, f32 sp, f32 cp, const Note3dRenderOpts *opt, f32 focal) {
     if (!m || sel_idx < 0 || sel_idx >= m->obj_count) return;
     const Note3dObj *ob = &m->objs[sel_idx];
@@ -609,18 +622,18 @@ static void n3d_draw_sel_brackets(SwCanvas *dst, const f32 *zbuf, const Note3dMe
                 for (i32 iz = 0; iz <= 1; ++iz) {
                     N3dVec3 p = n3d_v3(ix ? hi[0] : lo[0], iy ? hi[1] : lo[1], iz ? hi[2] : lo[2]);
                     f32 dx = ix ? -leg[0] : leg[0], dy = iy ? -leg[1] : leg[1], dz = iz ? -leg[2] : leg[2];
-                    n3d_draw_seg_3d(dst, zbuf, p, n3d_v3(p.x + dx, p.y, p.z), sy, cy, sp, cp, opt, focal, col, al, tz);
-                    n3d_draw_seg_3d(dst, zbuf, p, n3d_v3(p.x, p.y + dy, p.z), sy, cy, sp, cp, opt, focal, col, al, tz);
-                    n3d_draw_seg_3d(dst, zbuf, p, n3d_v3(p.x, p.y, p.z + dz), sy, cy, sp, cp, opt, focal, col, al, tz);
+                    n3d_draw_seg_3d(tg, zbuf, p, n3d_v3(p.x + dx, p.y, p.z), sy, cy, sp, cp, opt, focal, col, al, tz);
+                    n3d_draw_seg_3d(tg, zbuf, p, n3d_v3(p.x, p.y + dy, p.z), sy, cy, sp, cp, opt, focal, col, al, tz);
+                    n3d_draw_seg_3d(tg, zbuf, p, n3d_v3(p.x, p.y, p.z + dz), sy, cy, sp, cp, opt, focal, col, al, tz);
                 }
             }
         }
     }
 }
 
-static void n3d_draw_axis_gizmo(SwCanvas *dst, f32 sy, f32 cy, f32 sp, f32 cp) {
-    if (dst->w < N3D_GIZMO_MIN_DIM || dst->h < N3D_GIZMO_MIN_DIM) return;
-    f32 cx = (f32)(dst->w - N3D_GIZMO_PAD), cy_p = (f32)(dst->h - N3D_GIZMO_PAD);
+static void n3d_draw_axis_gizmo(const N3dTarget *tg, f32 sy, f32 cy, f32 sp, f32 cp) {
+    if (tg->w < N3D_GIZMO_MIN_DIM || tg->h < N3D_GIZMO_MIN_DIM) return;
+    f32 cx = (f32)(tg->ox + tg->w - N3D_GIZMO_PAD), cy_p = (f32)(tg->oy + tg->h - N3D_GIZMO_PAD);
     N3dVec3 axes[N3D_RGB_N] = { n3d_v3(1.0f, 0.0f, 0.0f), n3d_v3(0.0f, 1.0f, 0.0f), n3d_v3(0.0f, 0.0f, 1.0f) };
     u32 cols[N3D_RGB_N] = { (u32)N3D_AXIS_X_COL, (u32)N3D_AXIS_Y_COL, (u32)N3D_AXIS_Z_COL };
     const char *lbls[N3D_RGB_N] = { "X", "Y", "Z" };
@@ -636,15 +649,17 @@ static void n3d_draw_axis_gizmo(SwCanvas *dst, f32 sy, f32 cy, f32 sp, f32 cp) {
             }
         }
     }
+    canvas_push_clip(tg->dst, rect_make(tg->ox, tg->oy, tg->w, tg->h));
     for (i32 k = 0; k < N3D_RGB_N; ++k) {
         i32 i = ord[k];
         Color col = rgb_hex(cols[i]);
-        vis_draw_line_fast(dst, cx, cy_p, cx + rot[i].x * (f32)N3D_GIZMO_RAD,
+        vis_draw_line_fast(tg->dst, cx, cy_p, cx + rot[i].x * (f32)N3D_GIZMO_RAD,
                            cy_p - rot[i].y * (f32)N3D_GIZMO_RAD, VIS_TWO, col);
         i32 lx = (i32)(cx + rot[i].x * (f32)(N3D_GIZMO_RAD + N3D_GIZMO_LBL_OFF)) - N3D_BYTE_3;
         i32 ly = (i32)(cy_p - rot[i].y * (f32)(N3D_GIZMO_RAD + N3D_GIZMO_LBL_OFF)) - N3D_BYTE_5;
-        draw_text(dst, OS_FONT_BOLD, N3D_GIZMO_FONT_PX, lx, ly, str_from_cstr(lbls[i]), col);
+        draw_text(tg->dst, OS_FONT_BOLD, N3D_GIZMO_FONT_PX, lx, ly, str_from_cstr(lbls[i]), col);
     }
+    canvas_pop_clip(tg->dst);
 }
 
 /* ---- Near-Plane Clipping, Triangle Queueing & Main Render ---- */
@@ -702,7 +717,8 @@ static void n3d_queue_tri(N3dPool *p, const Note3dMesh *m, const Note3dRenderOpt
         u32 wc = is_sel ? (opt->dark_theme ? (u32)N3D_SEL_DARK_COL : (u32)N3D_SEL_LIGHT_COL)
                         : (opt->dark_theme ? (u32)N3D_WIRE_DARK : (u32)N3D_WIRE_LIGHT);
         f32 wa = is_sel ? N3D_WIRE_NEAR_A : (N3D_WIRE_FAR_A + (N3D_WIRE_NEAR_A - N3D_WIRE_FAR_A) * dt);
-        n3d_draw_tri_wire(p->dst, p->zbuf, sx, sy, iz, wc, wa, 0.0f, 0);
+        N3dTarget tg = { p->dst, p->vp_x, p->vp_y, p->vp_w, p->vp_h };
+        n3d_draw_tri_wire(&tg, p->zbuf, sx, sy, iz, wc, wa, 0.0f, 0);
         return;
     }
 
@@ -712,14 +728,14 @@ static void n3d_queue_tri(N3dPool *p, const Note3dMesh *m, const Note3dRenderOpt
     if (area > 0.0f) area = -area;
     f32 min_xf = f32_min(sx[0], f32_min(sx[1], sx[2])), max_xf = f32_max(sx[0], f32_max(sx[1], sx[2]));
     f32 min_yf = f32_min(sy[0], f32_min(sy[1], sy[2])), max_yf = f32_max(sy[0], f32_max(sy[1], sy[2]));
-    if (max_xf < 0.0f || min_xf >= (f32)p->dst->w || max_yf < 0.0f || min_yf >= (f32)p->dst->h) return;
+    if (max_xf < 0.0f || min_xf >= (f32)p->vp_w || max_yf < 0.0f || min_yf >= (f32)p->vp_h) return;
 
     if (!n3d_grow_arr((void **)&p->tris, &p->tri_cap, p->tri_count + 1, N3D_MAX_TRIS * 2, sizeof(N3dProjTri))) return;
     N3dProjTri *t = &p->tris[p->tri_count++];
-    t->x0 = i32_clamp(0, (i32)f32_floor(min_xf), p->dst->w - 1);
-    t->x1 = i32_clamp(0, (i32)f32_ceil(max_xf), p->dst->w - 1);
-    t->y0 = i32_clamp(0, (i32)f32_floor(min_yf), p->dst->h - 1);
-    t->y1 = i32_clamp(0, (i32)f32_ceil(max_yf), p->dst->h - 1);
+    t->x0 = i32_clamp(0, (i32)f32_floor(min_xf), p->vp_w - 1);
+    t->x1 = i32_clamp(0, (i32)f32_ceil(max_xf), p->vp_w - 1);
+    t->y0 = i32_clamp(0, (i32)f32_floor(min_yf), p->vp_h - 1);
+    t->y1 = i32_clamp(0, (i32)f32_ceil(max_yf), p->vp_h - 1);
     *fg_x0 = i32_min(*fg_x0, t->x0);
     *fg_y0 = i32_min(*fg_y0, t->y0);
     *fg_x1 = i32_max(*fg_x1, t->x1);
@@ -790,24 +806,28 @@ static void n3d_queue_tri(N3dPool *p, const Note3dMesh *m, const Note3dRenderOpt
     }
 }
 
-static void note_3d_render(const Note3dMesh *m, SwCanvas *dst, f32 *zbuf, const Note3dRenderOpts *opt) {
+static void note_3d_render_rect(const Note3dMesh *m, SwCanvas *dst, Rect vp_r,
+                                f32 *zbuf, const Note3dRenderOpts *opt) {
     if (!dst || !dst->pixels || dst->w <= 0 || dst->h <= 0 || !opt) return;
-    n3d_draw_bg_gradient(dst, opt->dark_theme);
+    Rect vr = rect_intersect(vp_r, rect_make(0, 0, dst->w, dst->h));
+    if (vr.w <= 0 || vr.h <= 0) return;
+    N3dTarget tg = { dst, vr.x, vr.y, vr.w, vr.h };
+    n3d_draw_bg_gradient(&tg, opt->dark_theme);
 
     f32 sy = 0.0f, cy = 1.0f, sp = 0.0f, cp = 1.0f;
     vis_sincos(opt->yaw, &sy, &cy);
     vis_sincos(opt->pitch, &sp, &cp);
-    f32 focal = (f32)i32_min(dst->w, dst->h) * N3D_FOV_SCALE;
-    f32 hw = (f32)dst->w * VIS_ROUND_HALF, hh = (f32)dst->h * VIS_ROUND_HALF;
+    f32 focal = (f32)i32_min(tg.w, tg.h) * N3D_FOV_SCALE;
+    f32 hw = (f32)tg.w * VIS_ROUND_HALF, hh = (f32)tg.h * VIS_ROUND_HALF;
     f32 grid_y = (m && m->vert_count > 0) ? ((m->bmin[1] - m->center[1]) * m->inv_radius) : N3D_DEF_GRID_Y;
 
     if (!m || m->vert_count <= 0 || m->tri_count <= 0 || !zbuf || !n3d_pool_ensure()) {
-        if (opt->show_grid) n3d_draw_ground_grid(dst, zbuf, grid_y, sy, cy, sp, cp, opt, focal, 0);
-        n3d_draw_axis_gizmo(dst, sy, cy, sp, cp);
+        if (opt->show_grid) n3d_draw_ground_grid(&tg, zbuf, grid_y, sy, cy, sp, cp, opt, focal, 0);
+        n3d_draw_axis_gizmo(&tg, sy, cy, sp, cp);
         return;
     }
     N3dPool *p = &g_n3d_pool;
-    usize npix = (usize)dst->w * (usize)dst->h;
+    usize npix = (usize)tg.w * (usize)tg.h;
     mem_zero(zbuf, npix * sizeof(f32));
     if (opt->mode == N3D_SHADE_CEL) {
         if (npix > p->aux_cap) {
@@ -823,7 +843,7 @@ static void note_3d_render(const Note3dMesh *m, SwCanvas *dst, f32 *zbuf, const 
     }
     if (!n3d_grow_arr((void **)&p->vcache, &p->vcache_cap, m->vert_count, N3D_MAX_VERTS, sizeof(N3dXformVert))) return;
     if (opt->show_grid && opt->mode == N3D_SHADE_WIRE) {
-        n3d_draw_ground_grid(dst, zbuf, grid_y, sy, cy, sp, cp, opt, focal, 0);
+        n3d_draw_ground_grid(&tg, zbuf, grid_y, sy, cy, sp, cp, opt, focal, 0);
     }
 
     N3dXformVert *vc = p->vcache;
@@ -842,11 +862,15 @@ static void note_3d_render(const Note3dMesh *m, SwCanvas *dst, f32 *zbuf, const 
     i32 raw_sel = note_3d_opts_sel_idx(opt);
     i32 sel_idx = (raw_sel >= 0 && raw_sel < m->obj_count) ? raw_sel : IDX_NONE;
     p->dst = dst;
+    p->vp_x = tg.ox;
+    p->vp_y = tg.oy;
+    p->vp_w = tg.w;
+    p->vp_h = tg.h;
     p->zbuf = zbuf;
     p->mode = (opt->mode == N3D_SHADE_WIRE_SOLID) ? N3D_SHADE_LIT : opt->mode;
     p->dark_theme = opt->dark_theme;
     p->tri_count = 0;
-    i32 fg_x0 = dst->w, fg_y0 = dst->h, fg_x1 = IDX_NONE, fg_y1 = IDX_NONE;
+    i32 fg_x0 = tg.w, fg_y0 = tg.h, fg_x1 = IDX_NONE, fg_y1 = IDX_NONE;
 
     for (i32 i = 0; i < m->tri_count; ++i) {
         const Note3dTri *t = &m->tris[i];
@@ -889,14 +913,19 @@ static void note_3d_render(const Note3dMesh *m, SwCanvas *dst, f32 *zbuf, const 
             f32 sy_p[N3D_TRI_V_N] = { hh - (a->vpos.y + opt->pan_y) * focal * iz[0],
                                       hh - (b->vpos.y + opt->pan_y) * focal * iz[1],
                                       hh - (c->vpos.y + opt->pan_y) * focal * iz[2] };
-            n3d_draw_tri_wire(dst, zbuf, sx, sy_p, iz, is_sel ? sc : wc,
+            n3d_draw_tri_wire(&tg, zbuf, sx, sy_p, iz, is_sel ? sc : wc,
                               is_sel ? N3D_SEL_WIRE_A : N3D_WIRESOL_ALPHA, N3D_WIRE_BIAS, 1);
         }
     }
 
     if (opt->show_grid && opt->mode != N3D_SHADE_WIRE) {
-        n3d_draw_ground_grid(dst, zbuf, grid_y, sy, cy, sp, cp, opt, focal, 1);
+        n3d_draw_ground_grid(&tg, zbuf, grid_y, sy, cy, sp, cp, opt, focal, 1);
     }
-    if (sel_idx >= 0) n3d_draw_sel_brackets(dst, zbuf, m, sel_idx, sy, cy, sp, cp, opt, focal);
-    n3d_draw_axis_gizmo(dst, sy, cy, sp, cp);
+    if (sel_idx >= 0) n3d_draw_sel_brackets(&tg, zbuf, m, sel_idx, sy, cy, sp, cp, opt, focal);
+    n3d_draw_axis_gizmo(&tg, sy, cy, sp, cp);
+}
+
+static void note_3d_render(const Note3dMesh *m, SwCanvas *dst, f32 *zbuf, const Note3dRenderOpts *opt) {
+    if (!dst) return;
+    note_3d_render_rect(m, dst, rect_make(0, 0, dst->w, dst->h), zbuf, opt);
 }

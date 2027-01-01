@@ -271,6 +271,8 @@ static const AgentCmdSpec kAgentCmds[] = {
     { "SET", "PUT_SETTING", "settings", NOTE_AGENT_ARG_THREE, agent_cmd_app, "SET <key> <val>", "Change setting (alias: PUT_SETTING)", "SET theme light", "OK SET <key>" },
     { "CMD", 0, "settings", 2, agent_cmd_app, "CMD <id|label>", "Execute built-in command by id or label", "CMD \"Toggle Word Wrap\"", "OK CMD id=<id>" },
     { "HELP", 0, "settings", 1, agent_cmd_help, "HELP [category|command]", "Show progressive command help", "HELP edit", "help text + OK HELP" },
+    { "GET_MEM", 0, "read", 1, agent_cmd_get_ext, "GET_MEM", "Report live OS RSS/Private/Peak RAM and per-subsystem memory breakdown", "GET_MEM", "key=val lines + OK GET_MEM rss_bytes=<R> private_bytes=<P> peak_rss_bytes=<H>" },
+    { "MEM_TRIM", 0, "settings", 1, agent_cmd_get_ext, "MEM_TRIM", "Release unused heap arenas back to the OS and report RSS before/after", "MEM_TRIM", "OK MEM_TRIM before=<B> after=<A>" },
     { "QUIT", 0, "settings", 1, agent_cmd_app, "QUIT", "Request NoteDesk exit", "QUIT", "OK QUIT" },
 };
 

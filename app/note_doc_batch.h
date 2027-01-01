@@ -88,7 +88,7 @@ b32 doc_save_file(NoteDoc *d, const char *path, char *err, isize err_cap) {
     ArenaTemp scratch = scratch_begin(0, 0);
     OS_FileWriter *w = arena_new(scratch.arena, OS_FileWriter);
     if (!os_fs_writer_open(w, path)) {
-        if (err && err_cap > 0) cstr_fmt(err, err_cap, "Could not create temp file: %s", path);
+        if (err && err_cap > 0) cstr_fmt(err, err_cap, "%s: %s", os_fs_err_str(os_fs_last_error()), path);
         scratch_end(scratch);
         return 0;
     }
@@ -142,8 +142,9 @@ b32 doc_save_file(NoteDoc *d, const char *path, char *err, isize err_cap) {
     doc_stream_flush(&st);
 
     if (!st.ok) {
+        OS_FsErr werr = os_fs_last_error();
         os_fs_writer_abort(w);
-        if (err && err_cap > 0) cstr_fmt(err, err_cap, "Write failed: %s", path);
+        if (err && err_cap > 0) cstr_fmt(err, err_cap, "Write failed (%s): %s", os_fs_err_str(werr), path);
         scratch_end(scratch);
         return 0;
     }
@@ -158,11 +159,12 @@ b32 doc_save_file(NoteDoc *d, const char *path, char *err, isize err_cap) {
 #endif
 
     if (!os_fs_writer_commit(w)) {
+        OS_FsErr cerr = os_fs_last_error();
         if (pre_unmapped) {
             if (!os_fs_mmap_ro(d->orig_path, &d->orig_map)) os_fs_munmap(&d->orig_map);
             doc_validate_orig_pieces(d);
         }
-        if (err && err_cap > 0) cstr_fmt(err, err_cap, "Commit failed: %s", path);
+        if (err && err_cap > 0) cstr_fmt(err, err_cap, "Save failed (%s): %s", os_fs_err_str(cerr), path);
         scratch_end(scratch);
         return 0;
     }

@@ -63,29 +63,13 @@ static struct {
 } g_fc;
 
 enum {
-    FT_FALLBACK_MAX      = 18,
-    FONT_PATH_CAP        = 512,
-    FONT_CANDIDATE_MAX   = 3,
-    FONT_PX_MIN          = 8,
-    FONT_PX_MAX          = 72,
-    FONT_PX_RANGE        = FONT_PX_MAX - FONT_PX_MIN + 1,
-    FT_FIXED_HALF        = 32,
-    FT_FIXED_SHIFT       = 6,
-    FONT_ASC_NUM         = 4,
-    FONT_ASC_DEN         = 5,
-    FONT_FALLBACK_LH_ADD = 3,
-    GLYPH_MAX_DIM        = 512,
-    FC_WEIGHT_REGULAR_V  = 80,
-    FC_WEIGHT_BOLD_V     = 200,
-    FC_SLANT_ROMAN_V     = 0,
-    FC_SLANT_ITALIC_V    = 100,
-    FT_LCD_FILTER_DEF    = 1,
-    FT_LIN_ADV_HALF      = 512,
-    FT_LIN_ADV_SHIFT     = 10,
-    FT_CJK_INIT_MB       = 8,
-    FT_CJK_MAX_MB        = 16,
-    FT_OBLIQUE_ONE       = 0x10000L,
-    FT_OBLIQUE_SHEAR     = 0x0366AL,
+    FT_FALLBACK_MAX = 18, FONT_PATH_CAP = 512, FONT_CANDIDATE_MAX = 3,
+    FONT_PX_MIN = 8, FONT_PX_MAX = 72, FONT_PX_RANGE = FONT_PX_MAX - FONT_PX_MIN + 1,
+    FT_FIXED_HALF = 32, FT_FIXED_SHIFT = 6, FONT_ASC_NUM = 4, FONT_ASC_DEN = 5,
+    FONT_FALLBACK_LH_ADD = 3, GLYPH_MAX_DIM = 512,
+    FC_WEIGHT_REGULAR_V = 80, FC_WEIGHT_BOLD_V = 200, FC_SLANT_ROMAN_V = 0, FC_SLANT_ITALIC_V = 100,
+    FT_LCD_FILTER_DEF = 1, FT_LIN_ADV_HALF = 512, FT_LIN_ADV_SHIFT = 10,
+    FT_CJK_INIT_MB = 8, FT_CJK_MAX_MB = 16, FT_OBLIQUE_ONE = 0x10000L, FT_OBLIQUE_SHEAR = 0x0366AL,
 };
 
 typedef struct {
@@ -124,43 +108,67 @@ void os_font_set_embedded_cjk(const u8 *data, usize len) {
     g_embedded_cjk_len = len;
 }
 
+static i32 ft_build_bundled_paths(const char *filename, char out[FONT_CANDIDATE_MAX][FONT_PATH_CAP]) {
+    i32 nc = 0;
+    cstr_fmt(out[nc++], FONT_PATH_CAP, "assets/fonts/%s", filename);
+    if (g_exe_dir[0]) {
+        cstr_fmt(out[nc++], FONT_PATH_CAP, "%s/../assets/fonts/%s", g_exe_dir, filename);
+        cstr_fmt(out[nc++], FONT_PATH_CAP, "%s/assets/fonts/%s", g_exe_dir, filename);
+    }
+    return nc;
+}
+
 static FT_Face ft_ensure_embedded_cjk(void) {
     if (g_ft_embedded_cjk_tried) return g_ft_embedded_cjk;
     g_ft_embedded_cjk_tried = 1;
-    if (!g_ft.ok || !g_ft_lib || !g_ft.new_memory_face ||
-        !g_embedded_cjk_data || g_embedded_cjk_len == 0) {
-        return 0;
+    if (!g_ft.ok || !g_ft_lib || !g_ft.new_memory_face) return 0;
+    const u8 *src_ptr = g_embedded_cjk_data;
+    usize src_len = g_embedded_cjk_len;
+    u8 *disk_buf = 0;
+    if (!src_ptr || src_len == 0) {
+        char cands[FONT_CANDIDATE_MAX][FONT_PATH_CAP];
+        i32 nc = ft_build_bundled_paths("DroidSansFallbackFull.ttf.z", cands);
+        for (i32 ci = 0; ci < nc && !disk_buf; ++ci) {
+            isize dlen = 0;
+            if (os_fs_read_file(cands[ci], MB(FT_CJK_MAX_MB), &disk_buf, &dlen) && disk_buf && dlen > 0) {
+                src_ptr = disk_buf;
+                src_len = (usize)dlen;
+            }
+        }
     }
-    const u8 *font_ptr = g_embedded_cjk_data;
-    usize font_len = g_embedded_cjk_len;
-    if (zlib_is_header(g_embedded_cjk_data, (isize)g_embedded_cjk_len)) {
+    if (!src_ptr || src_len == 0) return 0;
+    const u8 *font_ptr = src_ptr;
+    usize font_len = src_len;
+    if (zlib_is_header(src_ptr, (isize)src_len)) {
         ArenaTemp sc = scratch_begin(0, 0);
         u8 *raw = 0;
         isize dec = IDX_NONE;
         for (isize cap = MB(FT_CJK_INIT_MB); cap <= MB(FT_CJK_MAX_MB) && dec <= 0; cap *= 2) {
             raw = (u8 *)os_mem_alloc((usize)cap);
             if (!raw) break;
-            dec = zlib_decompress(g_embedded_cjk_data, (isize)g_embedded_cjk_len, raw, cap, sc.arena);
+            dec = zlib_decompress(src_ptr, (isize)src_len, raw, cap, sc.arena);
             if (dec <= 0) {
                 os_mem_free(raw);
                 raw = 0;
             }
         }
         scratch_end(sc);
+        os_mem_free(disk_buf);
+        disk_buf = 0;
         if (!raw || dec <= 0) return 0;
         u8 *shrunk = (u8 *)os_mem_realloc(raw, (usize)dec);
         if (shrunk) raw = shrunk;
         g_ft_embedded_cjk_buf = raw;
         font_ptr = raw;
         font_len = (usize)dec;
+    } else if (disk_buf) {
+        g_ft_embedded_cjk_buf = disk_buf;
     }
     if (g_ft.new_memory_face(g_ft_lib, (const FT_Byte *)font_ptr,
                              (FT_Long)font_len, 0, &g_ft_embedded_cjk) != 0) {
         g_ft_embedded_cjk = 0;
-        if (g_ft_embedded_cjk_buf) {
-            os_mem_free(g_ft_embedded_cjk_buf);
-            g_ft_embedded_cjk_buf = 0;
-        }
+        os_mem_free(g_ft_embedded_cjk_buf);
+        g_ft_embedded_cjk_buf = 0;
     }
     return g_ft_embedded_cjk;
 }
@@ -262,22 +270,11 @@ static b32 fc_find_font(const char *family, char *out_path, isize out_cap) {
 static b32 ft_open_bundled_face(const char *filename, FT_Face *out_face,
                                 char *out_path, isize path_cap) {
     if (!g_ft.ok || !g_ft_lib || !filename || !filename[0] || !out_face) return 0;
-    const char *candidates[FONT_CANDIDATE_MAX];
-    i32 nc = 0;
-    char c0[FONT_PATH_CAP];
-    char c1[FONT_PATH_CAP];
-    char c2[FONT_PATH_CAP];
-    cstr_fmt(c0, (isize)sizeof(c0), "assets/fonts/%s", filename);
-    candidates[nc++] = c0;
-    if (g_exe_dir[0]) {
-        cstr_fmt(c1, (isize)sizeof(c1), "%s/../assets/fonts/%s", g_exe_dir, filename);
-        candidates[nc++] = c1;
-        cstr_fmt(c2, (isize)sizeof(c2), "%s/assets/fonts/%s", g_exe_dir, filename);
-        candidates[nc++] = c2;
-    }
+    char cands[FONT_CANDIDATE_MAX][FONT_PATH_CAP];
+    i32 nc = ft_build_bundled_paths(filename, cands);
     for (i32 ci = 0; ci < nc; ++ci) {
-        if (g_ft.new_face(g_ft_lib, candidates[ci], 0, out_face) == 0) {
-            if (out_path && path_cap > 0) cstr_copy_cstr(out_path, path_cap, candidates[ci]);
+        if (g_ft.new_face(g_ft_lib, cands[ci], 0, out_face) == 0) {
+            if (out_path && path_cap > 0) cstr_copy_cstr(out_path, path_cap, cands[ci]);
             return 1;
         }
     }
@@ -988,6 +985,10 @@ isize os_font_atlas_stats(OS_FontAtlasStat *out, isize cap) {
         }
     }
     return count;
+}
+
+b32 os_font_is_ready(void) {
+    return (g_ft.ok && (g_ft_faces[OS_FONT_REGULAR] != 0 || g_ft_faces[OS_FONT_MONO] != 0)) ? 1 : 0;
 }
 
 i32 os_text_width(OS_FontStyle style, i32 px, Str text) {

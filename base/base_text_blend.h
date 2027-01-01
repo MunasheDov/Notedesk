@@ -32,7 +32,16 @@ enum {
 
 static const u64 kTextDiv255Magic = 0x80808081ULL;
 
+#if defined(BASE_TEXT_BLEND_EXTERN) && !defined(BASE_TEXT_BLEND_IMPL)
+extern const u16 kTextSrgbToLin12[TEXT_SRGB_SIZE];
+extern const u8  kTextLin12ToSrgb[TEXT_LIN12_SIZE];
+extern const u8  kTextContrastLut[TEXT_CONTRAST_TIERS][TEXT_SRGB_SIZE];
+#else
+#if defined(BASE_TEXT_BLEND_IMPL)
+const u16 kTextSrgbToLin12[TEXT_SRGB_SIZE] = {
+#else
 static const u16 kTextSrgbToLin12[TEXT_SRGB_SIZE] = {
+#endif
     0, 1, 2, 4, 5, 6, 7, 9, 10, 11, 12, 14, 15, 16, 18, 20,
     21, 23, 25, 27, 29, 31, 33, 35, 37, 40, 42, 45, 48, 50, 53, 56,
     59, 62, 66, 69, 72, 76, 79, 83, 87, 91, 95, 99, 103, 107, 112, 116,
@@ -51,7 +60,11 @@ static const u16 kTextSrgbToLin12[TEXT_SRGB_SIZE] = {
     3568, 3602, 3636, 3670, 3705, 3739, 3774, 3809, 3844, 3879, 3915, 3950, 3986, 4022, 4059, 4095,
 };
 
+#if defined(BASE_TEXT_BLEND_IMPL)
+const u8 kTextLin12ToSrgb[TEXT_LIN12_SIZE] = {
+#else
 static const u8 kTextLin12ToSrgb[TEXT_LIN12_SIZE] = {
+#endif
     0, 1, 2, 2, 3, 4, 5, 6, 6, 7, 8, 9, 10, 10, 11, 12, 13, 13, 14, 15, 15, 16, 16, 17, 18, 18, 19, 19, 20, 20, 21, 21,
     22, 22, 23, 23, 23, 24, 24, 25, 25, 25, 26, 26, 27, 27, 27, 28, 28, 29, 29, 29, 30, 30, 30, 31, 31, 31, 32, 32, 32, 33, 33, 33,
     34, 34, 34, 34, 35, 35, 35, 36, 36, 36, 37, 37, 37, 37, 38, 38, 38, 38, 39, 39, 39, 40, 40, 40, 40, 41, 41, 41, 41, 42, 42, 42,
@@ -182,7 +195,11 @@ static const u8 kTextLin12ToSrgb[TEXT_LIN12_SIZE] = {
     254, 254, 254, 254, 254, 254, 254, 254, 254, 254, 254, 254, 254, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255,
 };
 
+#if defined(BASE_TEXT_BLEND_IMPL)
+const u8 kTextContrastLut[TEXT_CONTRAST_TIERS][TEXT_SRGB_SIZE] = {
+#else
 static const u8 kTextContrastLut[TEXT_CONTRAST_TIERS][TEXT_SRGB_SIZE] = {
+#endif
     {
         0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31,
         32, 33, 34, 35, 36, 37, 38, 39, 40, 41, 42, 43, 44, 45, 46, 47, 48, 49, 50, 51, 52, 53, 54, 55, 56, 57, 58, 59, 60, 61, 62, 63,
@@ -224,6 +241,7 @@ static const u8 kTextContrastLut[TEXT_CONTRAST_TIERS][TEXT_SRGB_SIZE] = {
         233, 234, 234, 235, 236, 236, 237, 238, 239, 239, 240, 241, 242, 242, 243, 244, 244, 245, 246, 247, 247, 248, 249, 249, 250, 251, 252, 252, 253, 254, 254, 255,
     },
 };
+#endif
 
 static inline const u8 *text_select_contrast_lut(Color col) {
     u32 lum = (kTextSrgbToLin12[col.r] * TEXT_LUM_R +
@@ -297,7 +315,14 @@ typedef struct {
     u32 gray[TEXT_LUT_SIZE];
 } TextBlendPairLut;
 
+#if defined(BASE_TEXT_BLEND_EXTERN) && !defined(BASE_TEXT_BLEND_IMPL)
+const TextBlendPairLut *text_blend_lut_get(Color col, u32 bg_px, const u8 *clut);
+#else
+#if defined(BASE_TEXT_BLEND_IMPL)
+const TextBlendPairLut *text_blend_lut_get(Color col, u32 bg_px, const u8 *clut) {
+#else
 static inline const TextBlendPairLut *text_blend_lut_get(Color col, u32 bg_px, const u8 *clut) {
+#endif
     static TextBlendPairLut s_cache[TEXT_BLEND_CACHE_CAP];
     static u8 s_victim[TEXT_BLEND_SETS];
     u32 col_u32 = ((u32)col.a << TEXT_COL_A_SHIFT) | ((u32)col.r << TEXT_RGB_R_SHIFT) |
@@ -355,6 +380,7 @@ static inline const TextBlendPairLut *text_blend_lut_get(Color col, u32 bg_px, c
     e->valid   = 1;
     return e;
 }
+#endif
 
 static inline void text_blit_gray_px(u32 *dst, u32 a, u32 cached_bg, const u32 *lgray,
                                      const u8 *clut, b32 opaque, u32 alpha,

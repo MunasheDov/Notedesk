@@ -84,6 +84,17 @@ static NshMemoSlot *nsh_memo_prepare(const NoteDoc *doc, u8 delim, b32 has_heade
     return g_nsh_memo.slots;
 }
 
+static void nsh_cache_release_for_doc(const NoteDoc *doc) {
+    if (g_nsh_memo.slots && (!doc || g_nsh_memo.doc == doc)) {
+        os_mem_free(g_nsh_memo.slots);
+        mem_zero(&g_nsh_memo, sizeof(g_nsh_memo));
+    }
+    if (g_nsh_hdr_cache && (!doc || g_nsh_hdr_cache->doc == doc)) {
+        os_mem_free(g_nsh_hdr_cache);
+        g_nsh_hdr_cache = 0;
+    }
+}
+
 static const NshMemoSlot *nsh_memo_lookup(const NoteDoc *doc, u8 delim, b32 has_header,
                                           i64 row, i32 col, Str raw_text) {
     if (!doc || row < 0 || col < 0 || raw_text.len <= 0) return 0;

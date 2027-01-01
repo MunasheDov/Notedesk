@@ -37,7 +37,7 @@ b32 note_app_switch_tab(NoteApp *app, i32 idx, f64 now_sec) {
 static b32 note_cmd_exec_w5_tbl_col(NoteApp *app, NoteTab *tab, NoteCmdId id, f64 now_sec) {
     if (!tab || tab->is_diff || !syn_lang_is_table(tab->lang) || tab->doc.is_binary) {
         note_app_set_status(app, "Column tools require a CSV or TSV file");
-        return 0;
+        return 1;
     }
     NoteTableState *ts = note_tab_ensure_table_state(tab);
     if (!ts) return 0;
@@ -250,6 +250,10 @@ static b32 note_cmd_exec_w4(NoteApp *app, NoteTab *tab, i32 target_tab, NoteCmdI
             return 1;
         case CMD_CLEAR_FORMATTING:
             if (!tab || tab->is_diff) return 0;
+            if (syn_lang_is_code(tab->lang) && !tab->word_mode) {
+                note_app_set_status(app, "Formatting requires a Markdown, Word, or plain text document");
+                return 1;
+            }
             if (!note_gdocs_clear_formatting(app, now_sec)) return 0;
             note_cmd_mark_tab_edited(app, tab, now_sec);
             return 1;
@@ -330,10 +334,14 @@ static b32 note_cmd_exec_w4(NoteApp *app, NoteTab *tab, i32 target_tab, NoteCmdI
         case CMD_TOGGLE_CONSOLE:
             note_console_toggle(app);
             return 1;
-        case CMD_FORMAT_DOC:
+        case CMD_FORMAT_DOC: {
             if (!tab || tab->is_diff) return 0;
-            if (note_format_document(app, tab, now_sec, 0)) note_cmd_mark_tab_edited(app, tab, now_sec);
+            u64 before_gen = tab->doc.edit_gen;
+            if (note_format_document(app, tab, now_sec, 0) && tab->doc.edit_gen != before_gen) {
+                note_cmd_mark_tab_edited(app, tab, now_sec);
+            }
             return 1;
+        }
         case CMD_PRINT:
             if (!tab || tab->is_diff) return 0;
             note_print_active_tab(app, now_sec);
@@ -356,14 +364,18 @@ static b32 note_cmd_exec_w4(NoteApp *app, NoteTab *tab, i32 target_tab, NoteCmdI
             note_app_set_status(app, app->show_dir_browser ? "Folder sidebar: On" : "Folder sidebar: Off");
             return 1;
         case CMD_TOGGLE_VISUAL_PREVIEW: {
-            if (!tab || tab->is_diff || tab->doc.is_binary) return 0;
+            if (!tab || tab->is_diff) return 0;
             if (tab->view_id != VIEW_VISUAL_PREVIEW && !note_tab_supports_visual_preview(tab)) {
-                note_app_set_status(app, "Visual Preview requires an SVG, DOT, OBJ, or MTL file");
-                return 0;
+                note_app_set_status(app, "Visual Preview requires an SVG, DOT, OBJ, MTL, GLB, GLTF, STL, or PLY file");
+                return 1;
             }
-            NoteViewId next_v = (tab->view_id == VIEW_VISUAL_PREVIEW) ? VIEW_RAW : VIEW_VISUAL_PREVIEW;
-            if (!note_tab_set_view(app, tab, next_v)) return 0;
-            note_app_set_status(app, next_v == VIEW_VISUAL_PREVIEW ? "Visual Preview: On" : "Visual Preview: Off");
+            NoteViewId off_v = tab->doc.is_binary ? VIEW_HEX : VIEW_RAW;
+            NoteViewId next_v = (tab->view_id == VIEW_VISUAL_PREVIEW) ? off_v : VIEW_VISUAL_PREVIEW;
+            if (!note_tab_set_view(app, tab, next_v)) return 1;
+            b32 is_3d = note_path_is_3d_model(tab->path);
+            note_app_set_status(app, next_v == VIEW_VISUAL_PREVIEW
+                                         ? (is_3d ? "3D Preview: On" : "Visual Preview: On")
+                                         : (tab->doc.is_binary ? "Hex View" : "Code Only"));
             return 1;
         }
         case CMD_TOGGLE_BIN_VIEW: {
@@ -371,10 +383,10 @@ static b32 note_cmd_exec_w4(NoteApp *app, NoteTab *tab, i32 target_tab, NoteCmdI
             if (!tab->doc.is_binary && tab->codec_id != CODEC_ID_BIN &&
                 tab->view_id != VIEW_BIN_INFO && tab->view_id != VIEW_HEX) {
                 note_app_set_status(app, "Binary Inspector requires a binary file");
-                return 0;
+                return 1;
             }
             NoteViewId next_v = (tab->view_id == VIEW_BIN_INFO) ? VIEW_HEX : VIEW_BIN_INFO;
-            if (!note_tab_set_view(app, tab, next_v)) return 0;
+            if (!note_tab_set_view(app, tab, next_v)) return 1;
             note_app_set_status(app, next_v == VIEW_BIN_INFO ? "Binary Inspector" : "Hex View");
             return 1;
         }

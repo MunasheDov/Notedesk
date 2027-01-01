@@ -391,6 +391,419 @@ static void test_w27_preview_wysiwyg_resolution(void) {
     os_mem_free(app);
 }
 
+static void test_w27_updater_highlight_copy(void) {
+    enum {
+        UPD_TST_W       = 1000,
+        UPD_TST_H       = 700,
+        UPD_TST_DRAG_DX = 90,
+    };
+    NoteApp *app = (NoteApp *)os_mem_calloc(1, sizeof(NoteApp));
+    CHECK(app != 0);
+    note_app_init_opts(app, 0, 1);
+    app->skip_bg_in_render = 1;
+
+    NoteTab *tab = note_app_active_tab(app);
+    CHECK(tab != 0);
+    if (tab) {
+        doc_insert_text(&tab->doc, STR("BACKGROUND_EDITOR_TEXT"), 1.0, 0);
+        doc_select_all(&tab->doc);
+    }
+
+    u32 *px = (u32 *)os_mem_calloc((usize)(UPD_TST_W * UPD_TST_H), sizeof(u32));
+    CHECK(px != 0);
+    SwCanvas c = {0};
+    canvas_init(&c, px, UPD_TST_W, UPD_TST_H);
+    OS_Input inp = {0};
+    inp.win_w = UPD_TST_W;
+    inp.win_h = UPD_TST_H;
+    inp.focused = 1;
+
+    /* Initial frame to populate ChromeAnchors (including updater_btn) */
+    (void)note_app_update_and_render(app, &inp, &c, 1.0);
+
+    /* Open updater popover with custom changelog and a long error message */
+    note_app_toggle_popover(app, POP_UPDATER);
+    app->updater.stage = UPD_STAGE_ERROR;
+    cstr_copy_cstr(app->updater.error, (isize)sizeof(app->updater.error),
+                   "Manifest fetch failed: HTTP 503 Service Unavailable from update mirror endpoint");
+    cstr_copy_cstr(app->updater.changelog, (isize)sizeof(app->updater.changelog),
+                   "# Changelog\n\n## 0.3.7 - 2027-01-01\n- Highlightable release notes text\n- Selectable error banner\n");
+    (void)note_app_update_and_render(app, &inp, &c, 1.1);
+
+    /* Ctrl+C with error stage & no selection copies full error (not background editor text) */
+    OS_Input k_copy = inp;
+    k_copy.key_count = 1;
+    k_copy.keys[0].key = OS_KEY_C;
+    k_copy.keys[0].mods = OS_MOD_CTRL;
+    (void)note_app_update_and_render(app, &k_copy, &c, 1.2);
+    {
+        ArenaTemp sc = scratch_begin(0, 0);
+        Str clip = os_clipboard_get(sc.arena);
+        CHECK(str_find(clip, STR("HTTP 503 Service Unavailable")) >= 0);
+        CHECK(str_find(clip, STR("BACKGROUND_EDITOR_TEXT")) < 0);
+        scratch_end(sc);
+    }
+
+    /* Ctrl+A then Ctrl+C selects and copies full changelog text */
+    OS_Input k_all = inp;
+    k_all.key_count = 1;
+    k_all.keys[0].key = OS_KEY_A;
+    k_all.keys[0].mods = OS_MOD_CTRL;
+    (void)note_app_update_and_render(app, &k_all, &c, 1.3);
+    (void)note_app_update_and_render(app, &k_copy, &c, 1.4);
+    {
+        ArenaTemp sc = scratch_begin(0, 0);
+        Str clip = os_clipboard_get(sc.arena);
+        CHECK(str_find(clip, STR("0.3.7 - 2027-01-01")) >= 0);
+        CHECK(str_find(clip, STR("Highlightable release notes text")) >= 0);
+        CHECK(str_find(clip, STR("Selectable error banner")) >= 0);
+        CHECK(str_find(clip, STR("BACKGROUND_EDITOR_TEXT")) < 0);
+        scratch_end(sc);
+    }
+
+    /* Locate updater popover rect via updater_btn anchor and drag-select inside changelog box */
+    const NoteAppV3State *v3 = note_app_v3_get(app);
+    CHECK(v3 != 0);
+    i32 pop_x = i32_clamp(6, app->anchors.updater_btn.x, UPD_TST_W - 446);
+    i32 pop_y = i32_max(6, UPD_TST_H - app->anchors.status_h - 380);
+    i32 cl_x0 = pop_x + 24;
+    i32 cl_y0 = pop_y + 92;
+
+    OS_Input m_dn = inp;
+    m_dn.mouse_x = cl_x0;
+    m_dn.mouse_y = cl_y0;
+    m_dn.btn_pressed[OS_MBTN_LEFT] = 1;
+    m_dn.btn_down[OS_MBTN_LEFT] = 1;
+    (void)note_app_update_and_render(app, &m_dn, &c, 2.0);
+
+    OS_Input m_dr = inp;
+    m_dr.mouse_x = cl_x0 + UPD_TST_DRAG_DX;
+    m_dr.mouse_y = cl_y0 + 22;
+    m_dr.btn_down[OS_MBTN_LEFT] = 1;
+    (void)note_app_update_and_render(app, &m_dr, &c, 2.1);
+
+    OS_Input m_up = inp;
+    m_up.mouse_x = m_dr.mouse_x;
+    m_up.mouse_y = m_dr.mouse_y;
+    m_up.btn_released[OS_MBTN_LEFT] = 1;
+    (void)note_app_update_and_render(app, &m_up, &c, 2.2);
+
+    CHECK(v3 && v3->pop_sel_target == 2);
+    CHECK(v3 && v3->pop_sel_anchor != v3->pop_sel_cursor);
+    (void)note_app_update_and_render(app, &k_copy, &c, 2.3);
+    {
+        ArenaTemp sc = scratch_begin(0, 0);
+        Str clip = os_clipboard_get(sc.arena);
+        CHECK(clip.len > 0);
+        CHECK(str_find(clip, STR("BACKGROUND_EDITOR_TEXT")) < 0);
+        scratch_end(sc);
+    }
+
+    /* Closing popover clears selection cleanly */
+    note_app_close_popover(app, 0);
+    CHECK(v3 && v3->pop_sel_target == 0 && v3->pop_sel_anchor == 0 && v3->pop_sel_cursor == 0);
+
+    /* Changelog modal also supports Ctrl+A + Ctrl+C */
+    note_app_toggle_popover(app, POP_CHANGELOG);
+    (void)note_app_update_and_render(app, &inp, &c, 3.0);
+    (void)note_app_update_and_render(app, &k_all, &c, 3.1);
+    (void)note_app_update_and_render(app, &k_copy, &c, 3.2);
+    {
+        ArenaTemp sc = scratch_begin(0, 0);
+        Str clip = os_clipboard_get(sc.arena);
+        CHECK(str_find(clip, STR("Highlightable release notes text")) >= 0);
+        scratch_end(sc);
+    }
+
+    /* First-click-and-drag works on unfocused TextBox (e.g. Update source URL box) */
+    TextBox tb = {0};
+    textbox_set(&tb, STR("https://example.com/manifest.ini"));
+    UiStyle ust = {0};
+    OS_Input t_inp = inp;
+    t_inp.mouse_x = 20;
+    t_inp.mouse_y = 14;
+    t_inp.btn_pressed[OS_MBTN_LEFT] = 1;
+    t_inp.btn_down[OS_MBTN_LEFT] = 1;
+    b32 tb_redraw = 0;
+    UiFrame tuf = { .c = &c, .inp = &t_inp, .style = &ust, .scale = 1.0f, .allow_input = 1, .needs_redraw = &tb_redraw };
+    Rect tbr = rect_make(10, 4, 240, 24);
+    CHECK(ui_textbox(&tuf, tbr, &tb, STR("URL"), 0) == 1);
+    CHECK(tb.dragging == 1);
+    t_inp.btn_pressed[OS_MBTN_LEFT] = 0;
+    t_inp.mouse_x = 120;
+    (void)ui_textbox(&tuf, tbr, &tb, STR("URL"), 1);
+    CHECK(tb.has_sel == 1 && tb.cursor > tb.sel_anchor);
+
+    os_mem_free(px);
+    note_app_shutdown(app);
+    os_mem_free(app);
+}
+
+static void test_w27_format_c_document(void) {
+    mock_vfs_reset();
+    NoteApp *app = (NoteApp *)os_mem_calloc(1, sizeof(NoteApp));
+    CHECK(app != 0);
+    if (!app) return;
+    note_app_init_opts(app, 0, 1);
+    app->use_spaces = 1;
+    app->tab_width = 4;
+
+    NoteTab *tab = note_app_active_tab(app);
+    CHECK(tab != 0);
+    if (tab) {
+        tab->lang = SYN_LANG_C;
+        tab->lang_manual = 1;
+        const char *messy =
+            "   #include <stdio.h>   \n"
+            "\n\n\n"
+            "int main(void) {\n"
+            "printf(\"brace { inside string }\");  \n"
+            "switch (1) {\n"
+            "case 1:\n"
+            "if (1) {\n"
+            "/*\n"
+            "* block comment\n"
+            "*/\n"
+            "return 0;\n"
+            "}\n"
+            "break;\n"
+            "default:\n"
+            "return 1;\n"
+            "}\n"
+            "}\n";
+        doc_set_text_mem(&tab->doc, str_from_cstr(messy));
+        u64 g0 = tab->doc.edit_gen;
+        CHECK(note_cmd_exec(app, CMD_FORMAT_DOC, 10.0) == 1);
+        CHECK(tab->doc.edit_gen > g0);
+
+        char out[1024] = {0};
+        i64 got = doc_read_bytes(&tab->doc, 0, (u8 *)out, (i64)sizeof(out) - 1);
+        Str res = str_make((const u8 *)out, (isize)got);
+        const char *want =
+            "#include <stdio.h>\n"
+            "\n"
+            "int main(void) {\n"
+            "    printf(\"brace { inside string }\");\n"
+            "    switch (1) {\n"
+            "        case 1:\n"
+            "            if (1) {\n"
+            "                /*\n"
+            "                 * block comment\n"
+            "                 */\n"
+            "                return 0;\n"
+            "            }\n"
+            "            break;\n"
+            "        default:\n"
+            "            return 1;\n"
+            "    }\n"
+            "}\n";
+        CHECK(str_eq(res, str_from_cstr(want)));
+
+        /* Running Format Document again is idempotent and does not bump edit_gen */
+        u64 g1 = tab->doc.edit_gen;
+        CHECK(note_cmd_exec(app, CMD_FORMAT_DOC, 11.0) == 1);
+        CHECK(tab->doc.edit_gen == g1);
+    }
+
+    note_app_shutdown(app);
+    os_mem_free(app);
+}
+
+static void test_w27_scratch_self_heal_and_hist(void) {
+    mock_vfs_reset();
+    NoteApp *app = (NoteApp *)os_mem_calloc(1, sizeof(NoteApp));
+    CHECK(app != 0);
+    if (!app) return;
+    note_app_init_opts(app, 0, 1);
+    cstr_copy_cstr(app->scratch_dir, PATH_CAP, "/mock_cfg/scratches");
+    os_fs_mkdir_p(app->scratch_dir);
+
+    const char *spath = "/mock_cfg/scratches/scratch_999001.txt";
+    const char *other = "/mock_cfg/other.txt";
+    Str scont = STR("My important quick note\nSecond line\n");
+    CHECK(os_fs_write_file_atomic(spath, scont.data, scont.len));
+    CHECK(os_fs_write_file_atomic(other, (const u8 *)"Other file\n", 11));
+
+    /* Opening a scratch path with is_scratch=0 must self-heal to scratch title + autosave */
+    i32 si = note_app_open_path_ex(app, spath, 0, 1);
+    CHECK(si >= 0);
+    NoteTab *t = note_app_active_tab(app);
+    CHECK(t != 0 && t->is_scratch == 1);
+    CHECK(str_eq(str_from_cstr(t->display_title), STR("My important quick note")));
+
+    /* Replace current tab with another file, then navigate Back -> must keep is_scratch == 1 */
+    i32 oi = note_app_open_path_ex(app, other, 0, 1);
+    CHECK(oi >= 0);
+    t = note_app_active_tab(app);
+    CHECK(t != 0 && t->is_scratch == 0);
+    CHECK(note_tab_hist_can_back(t) == 1);
+    CHECK(note_tab_hist_go(app, t, -1) == 1);
+    t = note_app_active_tab(app);
+    CHECK(t != 0 && t->is_scratch == 1);
+    CHECK(str_eq(str_from_cstr(t->display_title), STR("My important quick note")));
+
+    /* Editing scratch tab marks it dirty and flush autosaves it back to disk */
+    doc_move_cursor(&t->doc, t->doc.total_bytes, 0);
+    CHECK(doc_insert_text(&t->doc, STR("Edited line\n"), 2.0, 0));
+    t->scratch_dirty_since = 2.0;
+    note_app_flush_scratches_and_undo(app, 10.0, 1);
+    CHECK(t->doc.dirty == 0);
+    u8 *disk = 0;
+    isize dlen = 0;
+    CHECK(os_fs_read_file(spath, 4096, &disk, &dlen) && disk != 0);
+    CHECK(str_find(str_make(disk, dlen), STR("Edited line")) >= 0);
+    os_mem_free(disk);
+
+    note_app_shutdown(app);
+    os_mem_free(app);
+}
+
+static void test_w27_3d_preview_ux_and_tab_history(void) {
+    mock_vfs_reset();
+    NoteApp *app = (NoteApp *)os_mem_calloc(1, sizeof(NoteApp));
+    CHECK(app != 0);
+    if (!app) return;
+    note_app_init_opts(app, 0, 1);
+    app->default_wysiwyg = 1;
+
+    /* 1. Binary 3D model (.glb): enters 3D preview, toggles to Hex & back, and Back/Forward works */
+    const char *glb_path = "/mock_3d/cube.glb";
+    u8 glb_hdr[24] = { 'g', 'l', 'T', 'F', 2, 0, 0, 0, 24, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0 };
+    CHECK(os_fs_write_file_atomic(glb_path, glb_hdr, (isize)sizeof(glb_hdr)));
+
+    i32 gi = note_app_open_path_ex(app, glb_path, 0, 1);
+    CHECK(gi >= 0);
+    NoteTab *t = note_app_active_tab(app);
+    CHECK(t != 0 && t->doc.is_binary == 1);
+    CHECK(t->view_id == VIEW_VISUAL_PREVIEW);
+    CHECK(note_tab_supports_visual_preview(t) == 1);
+    CHECK(str_eq(note_tab_vis_toggle_label(t), STR("3D Preview")));
+    CHECK(note_tab_hist_can_back(t) == 0);
+
+    /* Leave 3D preview via CMD_TOGGLE_VISUAL_PREVIEW -> enters VIEW_HEX & pushes history */
+    CHECK(note_cmd_exec(app, CMD_TOGGLE_VISUAL_PREVIEW, 5.0) == 1);
+    CHECK(t->view_id == VIEW_HEX);
+    CHECK(note_tab_hist_can_back(t) == 1);
+
+    /* Browser-like Back returns straight into 3D preview, Forward returns to Hex */
+    CHECK(note_tab_hist_go(app, t, -1) == 1);
+    CHECK(t->view_id == VIEW_VISUAL_PREVIEW);
+    CHECK(note_tab_hist_can_forward(t) == 1);
+    CHECK(note_tab_hist_go(app, t, 1) == 1);
+    CHECK(t->view_id == VIEW_HEX);
+
+    /* CMD_TOGGLE_VISUAL_PREVIEW from Hex returns to 3D preview even on binary .glb */
+    CHECK(note_cmd_exec(app, CMD_TOGGLE_VISUAL_PREVIEW, 6.0) == 1);
+    CHECK(t->view_id == VIEW_VISUAL_PREVIEW);
+
+    /* 2. Text 3D model (.obj): Code Only <-> 3D Preview history + cross-file Back restores 3D Preview */
+    const char *obj_path = "/mock_3d/tri.obj";
+    const char *txt_path = "/mock_3d/readme.txt";
+    Str obj_s = STR("v 0 0 0\nv 1 0 0\nv 0 1 0\nf 1 2 3\n");
+    CHECK(os_fs_write_file_atomic(obj_path, obj_s.data, obj_s.len));
+    CHECK(os_fs_write_file_atomic(txt_path, (const u8 *)"notes\n", 6));
+
+    CHECK(note_app_open_path_ex(app, obj_path, 0, 1) >= 0);
+    t = note_app_active_tab(app);
+    CHECK(t != 0 && t->view_id == VIEW_VISUAL_PREVIEW);
+    CHECK(note_cmd_exec(app, CMD_TOGGLE_VISUAL_PREVIEW, 7.0) == 1);
+    CHECK(t->view_id == VIEW_RAW);
+    CHECK(note_tab_hist_go(app, t, -1) == 1);
+    CHECK(t->view_id == VIEW_VISUAL_PREVIEW);
+
+    /* Open another file in same tab, then go Back -> returns to tri.obj IN 3D Preview */
+    CHECK(note_app_open_path_ex(app, txt_path, 0, 1) >= 0);
+    t = note_app_active_tab(app);
+    CHECK(t != 0 && cstr_eq(t->path, txt_path));
+    CHECK(note_tab_hist_go(app, t, -1) == 1);
+    t = note_app_active_tab(app);
+    CHECK(t != 0 && cstr_eq(t->path, obj_path) && t->view_id == VIEW_VISUAL_PREVIEW);
+
+    note_app_shutdown(app);
+    os_mem_free(app);
+}
+
+static void test_w27_docs_links_and_md_changelog(void) {
+    mock_vfs_reset();
+    NoteApp *app = (NoteApp *)os_mem_calloc(1, sizeof(NoteApp));
+    CHECK(app != 0);
+    if (!app) return;
+    note_app_init_opts(app, 0, 1);
+
+    /* 1. Compressed bundled assets inflate cleanly */
+    isize ic_cnt = 0;
+    const OS_IconImage *icons = note_window_icons(&ic_cnt);
+    CHECK(icons != 0 && ic_cnt == 3 && icons[0].w == 16 && icons[1].w == 32 && icons[2].w == 48);
+    Str bcl = note_bundled_changelog();
+    CHECK(bcl.len > 1000 && str_find(bcl, STR("## 0.3.")) >= 0);
+
+    /* 2. All 8 built-in help pages inflate and open cleanly */
+    static const char *const kHelpUris[] = {
+        "help://index", "help://modes", "help://formats", "help://plugins",
+        "help://plan9", "help://settings", "help://shortcuts", "help://spreadsheet",
+    };
+    for (isize i = 0; i < countof(kHelpUris); ++i) {
+        CHECK(note_help_open_uri(app, str_from_cstr(kHelpUris[i]), 0) == 1);
+        NoteTab *ht = note_app_active_tab(app);
+        CHECK(ht != 0 && ht->is_virtual_doc == 1 && ht->doc.total_bytes > 100);
+    }
+
+    /* 3. settings: links classify as NLK_KIND_HELP, format proper tooltips, and open Settings */
+    NoteTab *ht = note_app_active_tab(app);
+    CHECK(ht != 0 && ht->is_virtual_doc == 1);
+    char tip[NOTE_TIP_CAP] = {0};
+    CHECK(note_links_format_tooltip(app, ht, STR("settings:"), tip, NOTE_TIP_CAP) == 1);
+    CHECK(str_find(str_from_cstr(tip), STR("Click to open Settings")) >= 0);
+    CHECK(str_find(str_from_cstr(tip), STR("File not found")) < 0);
+
+    CHECK(note_links_format_tooltip(app, ht, STR("settings:diagnostics"), tip, NOTE_TIP_CAP) == 1);
+    CHECK(str_find(str_from_cstr(tip), STR("Click to open Diagnostics")) >= 0);
+    CHECK(str_find(str_from_cstr(tip), STR("File not found")) < 0);
+
+    CHECK(note_links_format_tooltip(app, ht, STR("settings:Editor#word_wrap"), tip, NOTE_TIP_CAP) == 1);
+    CHECK(str_find(str_from_cstr(tip), STR("Click to open Settings")) >= 0);
+    CHECK(str_find(str_from_cstr(tip), STR("File not found")) < 0);
+
+    CHECK(note_links_format_tooltip(app, ht, STR("help://modes"), tip, NOTE_TIP_CAP) == 1);
+    CHECK(str_find(str_from_cstr(tip), STR("Click to open Help")) >= 0);
+    CHECK(str_find(str_from_cstr(tip), STR("Ctrl+Click")) < 0);
+
+    /* Clicking a settings: link opens POP_SETTINGS instead of failing with File not found */
+    CHECK(note_links_open_target(app, ht, STR("settings:Editor#word_wrap")) == 1);
+    CHECK(app->popover == POP_SETTINGS);
+    CHECK(cstr_eq(app->settings_jump_key, "word_wrap"));
+    note_app_close_popover(app, 0);
+
+    /* 4. Updater changelog strips raw Markdown markers cleanly on Ctrl+A + Ctrl+C */
+    note_app_toggle_popover(app, POP_UPDATER);
+    cstr_copy_cstr(app->updater.changelog, (isize)sizeof(app->updater.changelog),
+                   "# Changelog\n\n## 0.3.7\n### Highlights\n- **Bold Title**: Press `Ctrl+F5` with *italic* [docs](help://index)\n");
+    OS_Input k_all = {0};
+    k_all.key_count = 1;
+    k_all.keys[0].key = OS_KEY_A;
+    k_all.keys[0].mods = OS_MOD_CTRL;
+    OS_Input k_copy = {0};
+    k_copy.key_count = 1;
+    k_copy.keys[0].key = OS_KEY_C;
+    k_copy.keys[0].mods = OS_MOD_CTRL;
+    b32 rd = 0;
+    CHECK(note_handle_popover_keys(app, &k_all, 1.0, &rd) == 1);
+    CHECK(note_handle_popover_keys(app, &k_copy, 1.1, &rd) == 1);
+    {
+        ArenaTemp sc = scratch_begin(0, 0);
+        Str clip = os_clipboard_get(sc.arena);
+        CHECK(str_find(clip, STR("Bold Title: Press Ctrl+F5 with italic docs")) >= 0);
+        CHECK(str_find(clip, STR("Highlights")) >= 0);
+        CHECK(str_find(clip, STR("**")) < 0);
+        CHECK(str_find(clip, STR("`")) < 0);
+        CHECK(str_find(clip, STR("###")) < 0);
+        scratch_end(sc);
+    }
+
+    note_app_shutdown(app);
+    os_mem_free(app);
+}
+
 static void run_w27_ux_tests(void) {
     test_w27_align_center_undo_cursor();
     test_w27_multiline_blockquote();
@@ -399,4 +812,9 @@ static void run_w27_ux_tests(void) {
     test_w27_sheet_live_rules_and_heatmap();
     test_w27_sheet_style_undo_and_align();
     test_w27_preview_wysiwyg_resolution();
+    test_w27_updater_highlight_copy();
+    test_w27_format_c_document();
+    test_w27_scratch_self_heal_and_hist();
+    test_w27_3d_preview_ux_and_tab_history();
+    test_w27_docs_links_and_md_changelog();
 }

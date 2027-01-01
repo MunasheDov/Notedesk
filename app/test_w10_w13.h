@@ -563,7 +563,30 @@ static void test_w11_w12_help_html_plan9_and_errors(void) {
     CHECK(app->overlays[0].line == 2 && app->overlays[0].col_start == 4);
     CHECK(cstr_eq(app->overlays[0].label, "custom check failed"));
 
-    /* 5) Run File Task feedback & Configure File Tasks (tasks.ini starter creation + live open) */
+    /* 5) Run File Task shortcuts (Ctrl+F5 + Shift+F5 alias), dirty auto-save, feedback & Configure File Tasks */
+    CHECK(note_cmd_match_key(OS_KEY_F5, OS_MOD_CTRL, FOCUS_EDITOR) == CMD_RUN_FILE_TASK);
+    CHECK(note_cmd_match_key(OS_KEY_F5, OS_MOD_SHIFT, FOCUS_EDITOR) == CMD_RUN_FILE_TASK);
+    {
+        const char *hello_p = "/mock/hello.c";
+        Str old_src = STR("int main(void) { return 0; }\n");
+        Str new_src = STR("#include <stdio.h>\nint main(void) { printf(\"Hello!\\n\"); return 0; }\n");
+        CHECK(os_fs_write_file_atomic(hello_p, old_src.data, old_src.len));
+        i32 hi = note_app_new_scratch_tab(app, 1);
+        NoteTab *htab = &app->tabs[hi];
+        htab->is_scratch = 0;
+        cstr_copy_cstr(htab->path, PATH_CAP, hello_p);
+        doc_set_text_mem(&htab->doc, new_src);
+        htab->doc.dirty = 1;
+        CHECK(note_cmd_exec(app, CMD_RUN_FILE_TASK, 19.0));
+        /* Built-in [c] rule matched & auto-saved dirty file before spawn attempt (mock subproc returns 0) */
+        u8 *saved_b = 0;
+        isize saved_n = 0;
+        CHECK(os_fs_read_file(hello_p, KB(16), &saved_b, &saved_n));
+        CHECK(str_eq(str_make(saved_b, saved_n), new_src));
+        os_mem_free(saved_b);
+        CHECK(!htab->doc.dirty);
+        CHECK(str_contains_nocase(str_from_cstr(app->status_msg), STR("spawn shell")));
+    }
     i32 md_i = note_app_new_scratch_tab(app, 1);
     NoteTab *md_tab = &app->tabs[md_i];
     md_tab->is_scratch = 0;

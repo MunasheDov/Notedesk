@@ -29,15 +29,15 @@ static const char *const kAppUiSrcs[] = { "app/note_views.c", "app/note_popovers
 static const char *const kAppRuntimeSrcs[] = { "app/note_jobs.c", "app/note_main.c" };
 static const char *const kLinuxOsSrcs[] = {
     "platform/os_linux_font.c", "platform/os_linux_x11.c", "platform/os_linux_net.c",
-    "platform/os_linux_sys.c", "platform/os_linux_img.c",
+    "platform/os_linux_sys.c", "platform/os_linux_img.c", "platform/os_linux_crash.c",
 };
 static const char *const kWinOsSrcs[] = {
     "platform/os_win32_window.c", "platform/os_win32_font.c",
-    "platform/os_win32_net.c", "platform/os_win32_img.c",
+    "platform/os_win32_net.c", "platform/os_win32_img.c", "platform/os_win32_crash.c",
 };
 #ifndef _WIN32
 static const char *const kLinuxHeadlessOsSrcs[] = {
-    "platform/os_linux_font.c", "platform/os_linux_sys.c",
+    "platform/os_linux_font.c", "platform/os_linux_sys.c", "platform/os_linux_crash.c",
 };
 #endif
 
@@ -140,9 +140,11 @@ static void append_common_cc_flags(NobCmd *cmd, TargetOS os, BuildCfg cfg, b32 i
     } else if (cfg == CFG_TEST) {
         nob_cmd_add(cmd, "-O1", "-DNDEBUG");
     } else {
-        nob_cmd_add(cmd, "-Os", "-DNDEBUG", "-flto=auto", "-fno-asynchronous-unwind-tables",
-                    "-fno-unwind-tables", "-fno-stack-protector", "-ffunction-sections", "-fdata-sections");
+        nob_cmd_add(cmd, "-Os", "-DNDEBUG", "-flto=auto",
+                    "-fno-stack-protector", "-ffunction-sections", "-fdata-sections",
+                    "-fmerge-all-constants", "-fno-ident");
         if (os == TARGET_LINUX) nob_cmd_add(cmd, "-fvisibility=hidden");
+        if (os == TARGET_WIN32) nob_cmd_add(cmd, "-fno-omit-frame-pointer");
     }
 }
 
@@ -332,7 +334,8 @@ static b32 link_binary(const char *cc, TargetOS os, BuildCfg cfg, const char *ou
     if (cfg == CFG_DEBUG) {
         if (os == TARGET_LINUX) nob_cmd_add(&cmd, "-fsanitize=address,undefined");
     } else if (cfg == CFG_RELEASE || cfg == CFG_PROFILE) {
-        nob_cmd_add(&cmd, "-Os", "-flto=auto", "-Wl,--gc-sections", "-s");
+        nob_cmd_add(&cmd, "-Os", "-flto=auto", "-flto-partition=one", "-Wl,--gc-sections", "-s");
+        if (os == TARGET_LINUX) nob_cmd_add(&cmd, "-Wl,--build-id=none");
     }
     if (os == TARGET_WIN32) {
         if (is_app) {
@@ -493,19 +496,6 @@ static b32 build_target(TargetOS os, BuildCfg cfg, b32 build_app, b32 build_test
     if (!nob_pool_finish(&pool)) return 0;
 
     if (build_app) {
-        char cjk_obj[512];
-        cstr_fmt(cjk_obj, (isize)sizeof(cjk_obj), "%s/cjk_font_embed.o", obj_dir);
-        const char *cjk_deps[] = {
-            "assets/cjk_font_embed.S",
-            "assets/fonts/DroidSansFallbackFull.ttf.z",
-        };
-        if (nob_needs_rebuild(cjk_obj, cjk_deps, countof(cjk_deps))) {
-            NobCmd acmd = {0};
-            nob_cmd_add(&acmd, cc, "-c", "assets/cjk_font_embed.S", "-o", cjk_obj);
-            char albl[256];
-            cstr_fmt(albl, (isize)sizeof(albl), "[AS %s] assets/cjk_font_embed.S", tag);
-            if (!run_cmd_free(&acmd, albl)) return 0;
-        }
         char res_obj[512];
         res_obj[0] = 0;
         if (os == TARGET_WIN32) {
@@ -538,7 +528,6 @@ static b32 build_target(TargetOS os, BuildCfg cfg, b32 build_app, b32 build_test
         isize n_app = 0;
         for (isize i = 0; i < n_core; ++i) app_link[n_app++] = all_objs[i];
         for (isize i = app_start; i < app_end; ++i) app_link[n_app++] = all_objs[i];
-        app_link[n_app++] = cjk_obj;
         if (res_obj[0]) app_link[n_app++] = res_obj;
         if (!link_binary(cc, os, cfg, out_bin, app_link, n_app, stamp_path, 0, 1)) return 0;
     }
@@ -646,8 +635,8 @@ static b32 run_dist(i32 jobs) {
     }
 
     static const char *const kFonts[] = {
-        "Arimo-Bold.ttf", "Arimo-Regular.ttf", "JetBrainsMono-Regular.ttf",
-        "Roboto-Bold.ttf", "Roboto-Regular.ttf",
+        "Arimo-Bold.ttf", "Arimo-Regular.ttf", "DroidSansFallbackFull.ttf.z",
+        "JetBrainsMono-Regular.ttf", "Roboto-Bold.ttf", "Roboto-Regular.ttf",
     };
     for (isize i = 0; i < countof(kFonts); ++i) {
         char src[256];
@@ -867,10 +856,26 @@ static b32 run_qa_agent(i32 jobs, char **extra_argv, i32 extra_argc) {
     return run_cmd_free(&cmd, "[QA-AGENT] tools/qa_agent_runner.py");
 }
 
+static b32 run_ram_sweep(i32 jobs, char **extra_argv, i32 extra_argc) {
+#ifdef _WIN32
+    (void)jobs;
+    (void)extra_argv;
+    (void)extra_argc;
+    nob_print("[RAM] ram-sweep is Linux-only; skipping\n");
+    return 1;
+#else
+    if (!build_target(TARGET_LINUX, CFG_RELEASE, 1, 0, jobs)) return 0;
+    char *args[32] = { "--ram-only", "--live" };
+    i32 n = 2;
+    for (i32 i = 0; i < extra_argc && n < 32; ++i) args[n++] = extra_argv[i];
+    return run_bench_check(jobs, args, n);
+#endif
+}
+
 enum {
     OPT_CLEAN = 0, OPT_GEN, OPT_LINT, OPT_LINT_STRICT, OPT_NO_LINT,
     OPT_DEV, OPT_DEBUG, OPT_PROF, OPT_RELEASE, OPT_TEST, OPT_TEST_CORE, OPT_VERIFY_UI, OPT_FUZZ_MCTS,
-    OPT_BENCH_CHECK, OPT_QA_AGENT, OPT_WIN, OPT_WIN_TEST, OPT_DIST, OPT_NDPATCH,
+    OPT_BENCH_CHECK, OPT_RAM_SWEEP, OPT_QA_AGENT, OPT_WIN, OPT_WIN_TEST, OPT_DIST, OPT_NDPATCH,
     OPT_INSTALL, OPT_KIT_CHECK, OPT_ALL, OPT_COUNT
 };
 
@@ -889,7 +894,7 @@ int main(int argc, char **argv) {
         { "dev", OPT_DEV }, { "debug", OPT_DEBUG }, { "prof", OPT_PROF },
         { "release", OPT_RELEASE }, { "build", OPT_RELEASE }, { "test", OPT_TEST },
         { "test-core", OPT_TEST_CORE }, { "verify-ui", OPT_VERIFY_UI }, { "fuzz-mcts", OPT_FUZZ_MCTS },
-        { "bench-check", OPT_BENCH_CHECK }, { "qa-agent", OPT_QA_AGENT }, { "win", OPT_WIN }, { "windows", OPT_WIN },
+        { "bench-check", OPT_BENCH_CHECK }, { "ram-sweep", OPT_RAM_SWEEP }, { "qa-agent", OPT_QA_AGENT }, { "win", OPT_WIN }, { "windows", OPT_WIN },
         { "win-test", OPT_WIN_TEST }, { "dist", OPT_DIST }, { "ndpatch", OPT_NDPATCH },
         { "install", OPT_INSTALL }, { "kit-check", OPT_KIT_CHECK }, { "all", OPT_ALL },
     };
@@ -911,7 +916,7 @@ int main(int argc, char **argv) {
             continue;
         }
         if (cstr_eq(a, "-h") || cstr_eq(a, "--help")) {
-            nob_print("Usage: %s [release|build|dev|debug|prof|test|test-core|verify-ui|fuzz-mcts|bench-check|qa-agent|gen|lint|lint-strict|win|win-test|dist|ndpatch|install|kit-check|all|clean] [-v] [-jN] [--no-lint] [-- <tool-args>]\n", argv[0]);
+            nob_print("Usage: %s [release|build|dev|debug|prof|test|test-core|verify-ui|fuzz-mcts|bench-check|ram-sweep|qa-agent|gen|lint|lint-strict|win|win-test|dist|ndpatch|install|kit-check|all|clean] [-v] [-jN] [--no-lint] [-- <tool-args>]\n", argv[0]);
             return 0;
         }
         b32 matched = 0;
@@ -934,13 +939,10 @@ int main(int argc, char **argv) {
         nob_rm_rf("bin");
         if (!opt[OPT_GEN] && !opt[OPT_LINT] && !opt[OPT_LINT_STRICT] && !has_build_cmd) return 0;
     }
-
     if (!run_codegen(jobs)) return 1;
     if (opt[OPT_GEN] && !opt[OPT_LINT] && !opt[OPT_LINT_STRICT] && !has_build_cmd) return 0;
-
     if (!opt[OPT_NO_LINT] && !run_clint(opt[OPT_LINT] || opt[OPT_LINT_STRICT], opt[OPT_LINT_STRICT])) return 1;
     if ((opt[OPT_LINT] || opt[OPT_LINT_STRICT]) && !has_build_cmd) return 0;
-
     if (opt[OPT_NDPATCH] && !build_ndpatch()) return 1;
     if (opt[OPT_DIST]) return run_dist(jobs) ? 0 : 1;
     if (opt[OPT_INSTALL]) return run_install(jobs) ? 0 : 1;
@@ -986,6 +988,7 @@ int main(int argc, char **argv) {
     }
 
     if (opt[OPT_BENCH_CHECK] && !run_bench_check(jobs, extra_argv, extra_argc)) return 1;
+    if (opt[OPT_RAM_SWEEP] && !run_ram_sweep(jobs, extra_argv, extra_argc)) return 1;
 
     if (opt[OPT_WIN] || opt[OPT_WIN_TEST]) {
         if (!build_target(TARGET_WIN32, CFG_RELEASE, opt[OPT_WIN], opt[OPT_WIN_TEST], jobs)) return 1;

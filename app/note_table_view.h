@@ -13,6 +13,7 @@ extern void doc_begin_frame_budget(i32 max_pieces);
 static NoteDoc       *note_tbl_log_doc(NoteTab *tab, NoteTableState *ts);
 static const NoteDoc *note_tbl_log_doc_const(const NoteTab *tab);
 static void           note_tbl_log_free(NoteTab *tab);
+static void           nsh_cache_release_for_doc(const NoteDoc *doc);
 static void           note_tbl_autofit_col(const NoteDoc *doc, u8 delim, NoteTableState *ts, i32 col, i32 fpx, f32 dpi);
 static void           note_tbl_begin_edit(NoteApp *app, NoteTab *tab, NoteTableState *ts, i64 row, i32 col, Str replace_text, b32 use_replace);
 
@@ -56,6 +57,7 @@ void note_tab_free_table_state(NoteTab *tab) {
     note_tab_free_md_caches(tab);
     note_tab_free_json_tree(tab);
     note_tbl_log_free(tab);
+    if (tab && (tab->table || tab->sheets || syn_lang_is_table(tab->lang))) nsh_cache_release_for_doc(0);
     if (!tab || !tab->table) return;
     if (tab->table->local_styles && tab->table->free_local_styles) {
         tab->table->free_local_styles(tab->table->local_styles);

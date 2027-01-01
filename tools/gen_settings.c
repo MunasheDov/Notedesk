@@ -71,15 +71,6 @@ static const char *widget_enum_name(GenWidgetKind w) {
     return (w < countof(kNames)) ? kNames[w] : "SETTING_W_TOGGLE";
 }
 
-static void sb_c_escaped(StrBuf *sb, const char *s) {
-    sb_char(sb, '"');
-    for (const char *p = s; p && *p; ++p) {
-        if (*p == '\\' || *p == '"') sb_char(sb, '\\');
-        sb_char(sb, *p);
-    }
-    sb_char(sb, '"');
-}
-
 static b32 split_pipe_cols(Str line, Str *cols, i32 want) {
     Str rem = line;
     for (i32 i = 0; i < want - 1; ++i) {
@@ -184,36 +175,55 @@ static void emit_settings_header(StrBuf *sb, const char *in_path, const SettingR
     sb_fmt(sb, "};\n\n");
 
     sb_fmt(sb, "typedef struct {\n");
-    sb_fmt(sb, "    const char           *id;\n");
-    sb_fmt(sb, "    const char           *section;\n");
-    sb_fmt(sb, "    const char           *key;\n");
-    sb_fmt(sb, "    const char           *label;\n");
-    sb_fmt(sb, "    const char           *help;\n");
+    sb_fmt(sb, "    u16                   id_off;\n");
+    sb_fmt(sb, "    u16                   sec_off;\n");
+    sb_fmt(sb, "    u16                   key_off;\n");
+    sb_fmt(sb, "    u16                   lbl_off;\n");
+    sb_fmt(sb, "    u16                   help_off;\n");
+    sb_fmt(sb, "    u16                   def_off;\n");
     sb_fmt(sb, "    NoteSettingWidgetKind widget_kind;\n");
     sb_fmt(sb, "    i32                   def_i32;\n");
     sb_fmt(sb, "    f32                   def_f32;\n");
     sb_fmt(sb, "    f32                   min_f32;\n");
     sb_fmt(sb, "    f32                   max_f32;\n");
-    sb_fmt(sb, "    const char           *def_str;\n");
     sb_fmt(sb, "} NoteSettingMeta;\n\n");
 
+    u16 offs[GSET_MAX_ROWS][6];
+    char *pool = (char *)os_mem_alloc(GSET_OUT_CAP);
+    isize plen = 0;
+    pool[plen++] = 0;
+    for (i32 i = 0; i < count; ++i) {
+        const SettingRow *r = &rows[i];
+        const char *fields[6] = { r->id, r->section, r->key, r->label, r->help, r->def_str };
+        for (i32 f = 0; f < 6; ++f) {
+            isize flen = fields[f] ? cstr_len(fields[f]) : 0;
+            if (flen <= 0) {
+                offs[i][f] = 0u;
+            } else {
+                offs[i][f] = (u16)plen;
+                mem_copy(pool + plen, fields[f], (usize)flen);
+                plen += flen;
+                pool[plen++] = 0;
+            }
+        }
+    }
+    sb_fmt(sb, "static const char kNoteSettingsPool[%lld] = {\n", (i64)plen);
+    for (isize pi = 0; pi < plen; ++pi) {
+        if ((pi & 15) == 0) sb_cstr(sb, "    ");
+        sb_fmt(sb, "%d,", (i32)(signed char)pool[pi]);
+        sb_cstr(sb, ((pi & 15) == 15 || pi + 1 == plen) ? "\n" : " ");
+    }
+    sb_cstr(sb, "};\n\n");
+    os_mem_free(pool);
+
+    sb_cstr(sb, "static inline const char *note_set_str(u16 off) { return kNoteSettingsPool + off; }\n\n");
     sb_fmt(sb, "static const NoteSettingMeta kNoteSettingsMeta[NOTE_SETTINGS_META_COUNT] = {\n");
     for (i32 i = 0; i < count; ++i) {
         const SettingRow *r = &rows[i];
-        sb_cstr(sb, "    { ");
-        sb_c_escaped(sb, r->id);
-        sb_cstr(sb, ", ");
-        sb_c_escaped(sb, r->section);
-        sb_cstr(sb, ", ");
-        sb_c_escaped(sb, r->key);
-        sb_cstr(sb, ", ");
-        sb_c_escaped(sb, r->label);
-        sb_cstr(sb, ", ");
-        sb_c_escaped(sb, r->help);
-        sb_fmt(sb, ", %s, %d, %.4ff, %.4ff, %.4ff, ",
+        sb_fmt(sb, "    { %uu, %uu, %uu, %uu, %uu, %uu, %s, %d, %.4ff, %.4ff, %.4ff },\n",
+               (u32)offs[i][0], (u32)offs[i][1], (u32)offs[i][2],
+               (u32)offs[i][3], (u32)offs[i][4], (u32)offs[i][5],
                widget_enum_name(r->widget), r->def_i32, r->def_f64, r->min_f64, r->max_f64);
-        sb_c_escaped(sb, r->def_str);
-        sb_cstr(sb, " },\n");
     }
     sb_fmt(sb, "};\n\n");
 
@@ -223,7 +233,7 @@ static void emit_settings_header(StrBuf *sb, const char *in_path, const SettingR
 
     sb_fmt(sb, "static inline const NoteSettingMeta *note_setting_meta_by_key(Str key) {\n");
     sb_fmt(sb, "    for (i32 i = 0; i < NOTE_SETTINGS_META_COUNT; ++i) {\n");
-    sb_fmt(sb, "        if (str_eq_nocase(key, str_from_cstr(kNoteSettingsMeta[i].key))) {\n");
+    sb_fmt(sb, "        if (str_eq_nocase(key, str_from_cstr(note_set_str(kNoteSettingsMeta[i].key_off)))) {\n");
     sb_fmt(sb, "            return &kNoteSettingsMeta[i];\n");
     sb_fmt(sb, "        }\n");
     sb_fmt(sb, "    }\n");

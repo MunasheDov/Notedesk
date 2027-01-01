@@ -827,6 +827,8 @@ static b32 fmt_format_markdown(Str src, FmtBuf *out) {
     return !out->oom;
 }
 
+#include "app/note_format_c.h"
+
 /* ---- 7. Generic Code Whitespace Normalization & [format.<ext>] Pipe ---- */
 
 static b32 fmt_format_trim_ws_eol(Str src, FmtBuf *out) {
@@ -837,67 +839,6 @@ static b32 fmt_format_trim_ws_eol(Str src, FmtBuf *out) {
         fmt_buf_ch(out, '\n');
     }
     return !out->oom;
-}
-static Str fmt_ext_from_tab(const NoteTab *tab) {
-    if (tab && tab->path[0]) {
-        Str p = str_from_cstr(tab->path);
-        isize sep = IDX_NONE, dot = IDX_NONE;
-        for (isize i = p.len - 1; i >= 0; --i) {
-            if (p.data[i] == '/' || p.data[i] == '\\') {
-                sep = i;
-                break;
-            }
-            if (dot == IDX_NONE && p.data[i] == '.') dot = i;
-        }
-        if (dot > sep + 1 && dot + 1 < p.len) return str_slice(p, dot + 1, p.len);
-    }
-    static const struct { SynLang l; const char *e; } kMap[] = {
-        { SYN_LANG_C, "c" },         { SYN_LANG_CPP, "cpp" },   { SYN_LANG_PYTHON, "py" },
-        { SYN_LANG_RUST, "rs" },     { SYN_LANG_JS, "js" },     { SYN_LANG_SHELL, "sh" },
-        { SYN_LANG_GO, "go" },       { SYN_LANG_JAVA, "java" }, { SYN_LANG_CSHARP, "cs" },
-        { SYN_LANG_LUA, "lua" },     { SYN_LANG_ZIG, "zig" },   { SYN_LANG_ODIN, "odin" },
-        { SYN_LANG_TOML, "toml" },   { SYN_LANG_INI, "ini" },   { SYN_LANG_GDSCRIPT, "gd" },
-        { SYN_LANG_HASKELL, "hs" },
-    };
-    for (isize i = 0; tab && i < countof(kMap); ++i) if (kMap[i].l == tab->lang) return str_from_cstr(kMap[i].e);
-    return STR_EMPTY;
-}
-static b32 fmt_find_external_cmd(const NoteApp *app, Str ext, char *out_cmd, isize cmd_cap) {
-    if (!app || app->no_config || !app->config_dir[0] || ext.len <= 0 || !out_cmd || cmd_cap <= 0) return 0;
-    out_cmd[0] = 0;
-    ArenaTemp sc = scratch_begin(0, 0);
-    char *path = arena_push_raw(sc.arena, char, PATH_CAP);
-    cstr_fmt(path, PATH_CAP, "%s%stasks.ini", app->config_dir,
-             cstr_find_last_char(app->config_dir, '\\') ? "\\" : "/");
-    u8 *data = 0;
-    isize len = 0;
-    b32 found = 0;
-    if (os_fs_read_file(path, FMT_INI_MAX_BYTES, &data, &len) && data && len > 0) {
-        char want[FMT_EXT_CAP];
-        cstr_fmt(want, (isize)sizeof(want), "format.%.*s", (i32)ext.len, ext.cdata);
-        Str want_s = str_from_cstr(want);
-        b32 in_match = 0;
-        for (Str rem = str_make(data, len); rem.len > 0;) {
-            Cut lc = str_cut(rem, '\n');
-            Str line = str_trim(lc.head);
-            rem = lc.ok ? lc.tail : STR_EMPTY;
-            if (line.len == 0 || line.data[0] == '#' || line.data[0] == ';') continue;
-            if (line.data[0] == '[' && line.data[line.len - 1] == ']') {
-                in_match = str_eq_nocase(str_trim(str_slice(line, 1, line.len - 1)), want_s) ? 1 : 0;
-                continue;
-            }
-            if (!in_match) continue;
-            Cut kv = str_cut(line, '=');
-            if (kv.ok && str_eq_nocase(str_trim(kv.head), STR("cmd"))) {
-                cstr_copy(out_cmd, cmd_cap, str_trim(kv.tail));
-                found = (out_cmd[0] != 0) ? 1 : 0;
-                break;
-            }
-        }
-    }
-    os_mem_free(data);
-    scratch_end(sc);
-    return found;
 }
 
 /* ---- EOL Normalization & Public Entry Point ---- */
@@ -954,13 +895,20 @@ b32 note_format_document(NoteApp *app, NoteTab *tab, f64 now_sec, b32 quiet) {
     } else {
         ArenaTemp sc = scratch_begin(0, 0);
         char *ext_cmd = arena_push_raw(sc.arena, char, FMT_CMD_CAP);
-        if (fmt_find_external_cmd(app, fmt_ext_from_tab(tab), ext_cmd, FMT_CMD_CAP)) {
+        Str ext = fmt_ext_from_tab(tab);
+        b32 has_ext = fmt_find_external_cmd(app, ext, ext_cmd, FMT_CMD_CAP);
+        if (!has_ext && (str_eq_nocase(ext, STR("h")) || str_eq_nocase(ext, STR("hpp")))) {
+            has_ext = fmt_find_external_cmd(app, str_eq_nocase(ext, STR("h")) ? STR("c") : STR("cpp"), ext_cmd, FMT_CMD_CAP);
+        }
+        if (has_ext) {
             Str piped = STR_EMPTY;
             char *err = arena_push_raw(sc.arena, char, ERR_CAP);
             err[0] = 0;
             ok = note_tasks_external_pipe(app, str_from_cstr(ext_cmd), src, sc.arena, &piped, err, ERR_CAP);
             if (ok) fmt_buf_str(&lf_out, piped);
             else if (!quiet) note_app_set_status_fmt(app, "External formatter failed%s%s", err[0] ? ": " : "", err[0] ? err : "");
+        } else if (fmt_lang_is_clike(tab->lang)) {
+            ok = fmt_format_clike(src, use_spaces, indent_w, &lf_out);
         } else {
             ok = fmt_format_trim_ws_eol(src, &lf_out);
         }

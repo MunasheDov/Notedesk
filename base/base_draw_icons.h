@@ -94,8 +94,15 @@ static inline Str draw_icon_label(DrawIconId icon) {
 }
 
 enum {
-    DRAW_ICON_MAX_PX = 64,
-    DRAW_GEAR_TEETH  = 8,
+    DRAW_ICON_MAX_PX      = 64,
+    DRAW_GEAR_TEETH       = 8,
+    DRAW_ICON_CACHE_MAX_D = 32,
+    DRAW_ICON_CACHE_SLOTS = 64,
+    DRAW_ICON_CACHE_MASK  = DRAW_ICON_CACHE_SLOTS - 1,
+    DRAW_ICON_HASH_MUL    = 31u,
+    DRAW_ICON_HASH_W      = 7u,
+    DRAW_ICON_KEY_SH1     = 12,
+    DRAW_ICON_KEY_SH2     = 6,
 };
 
 static const f32 DRAW_ICON_SW_BASE   = 0.115f;
@@ -275,6 +282,11 @@ static inline f32 draw_sdf_icon(f32 u, f32 v, DrawIconId icon, f32 sw) {
     }
 }
 
+typedef struct {
+    u32 key;
+    u8  cov[DRAW_ICON_CACHE_MAX_D * DRAW_ICON_CACHE_MAX_D];
+} DrawIconCacheSlot;
+
 static inline void draw_icon_aa(SwCanvas *c, Rect r, DrawIconId icon, Color col) {
     if (!c || !c->pixels || icon == DRAW_ICON_NONE || col.a == 0 || r.w <= 2 || r.h <= 2) return;
     i32 rw = i32_min(r.w, DRAW_ICON_MAX_PX);
@@ -290,6 +302,42 @@ static inline void draw_icon_aa(SwCanvas *c, Rect r, DrawIconId icon, Color col)
     if (x0 >= x1 || y0 >= y1) return;
     canvas_note_dirty_y(c, y0);
     UI_VERIFY_STAMP_R(c, rect_make(x0, y0, x1 - x0, y1 - y0));
+
+    if (rw <= DRAW_ICON_CACHE_MAX_D && rh <= DRAW_ICON_CACHE_MAX_D) {
+        static DrawIconCacheSlot s_ico_cache[DRAW_ICON_CACHE_SLOTS];
+        u32 key = ((u32)icon << DRAW_ICON_KEY_SH1) | ((u32)rw << DRAW_ICON_KEY_SH2) | (u32)rh;
+        u32 slot_i = ((u32)icon * DRAW_ICON_HASH_MUL + (u32)rw * DRAW_ICON_HASH_W + (u32)rh) & (u32)DRAW_ICON_CACHE_MASK;
+        DrawIconCacheSlot *sl = &s_ico_cache[slot_i];
+        if (sl->key != key) {
+            f32 inv_hs = 1.0f / half_s;
+            f32 ccx = (f32)rw * DRAW_AA_HALF;
+            f32 ccy = (f32)rh * DRAW_AA_HALF;
+            f32 sw = f32_clamp(DRAW_ICON_SW_BASE, DRAW_ICON_SW_MINPX * inv_hs, DRAW_ICON_SW_MAX);
+            for (i32 py = 0; py < rh; ++py) {
+                f32 v = ((f32)py + DRAW_AA_HALF - ccy) * inv_hs;
+                u8 *dst = sl->cov + (usize)py * (usize)rw;
+                for (i32 px = 0; px < rw; ++px) {
+                    f32 u = ((f32)px + DRAW_AA_HALF - ccx) * inv_hs;
+                    f32 d = draw_sdf_icon(u, v, icon, sw);
+                    f32 cov = f32_clamp(0.0f, DRAW_AA_HALF - d * half_s, 1.0f);
+                    dst[px] = (u8)(cov * (f32)RGBA_MAX + DRAW_AA_HALF);
+                }
+            }
+            sl->key = key;
+        }
+        for (i32 y = y0; y < y1; ++y) {
+            const u8 *src = sl->cov + (usize)(y - r.y) * (usize)rw + (usize)(x0 - r.x);
+            u32 *row = c->pixels + (usize)y * (usize)c->w;
+            for (i32 x = x0; x < x1; ++x) {
+                u32 a = (u32)*src++;
+                if (a > 0u) {
+                    u32 eff = (a * (u32)col.a + SWAR_ROUND) >> SSE2_BLEND_SHIFT;
+                    if (eff > 0u) row[x] = blend_xrgb(row[x], col.r, col.g, col.b, eff);
+                }
+            }
+        }
+        return;
+    }
 
     f32 inv_hs = 1.0f / half_s;
     f32 ccx = (f32)r.x + (f32)rw * DRAW_AA_HALF;

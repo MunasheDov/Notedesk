@@ -603,6 +603,7 @@ static void bg_bench_simple(BenchResult *res, const char *name, const char *titl
 }
 
 #include "app/bench_gate_ext.h"
+#include "app/bench_gate_ram.h"
 
 static void bg_run_layer_b(Str c_10k, Str md_doc, const char *path_5mb,
                            f64 *out_t_sol, BenchResult results[BG_BENCH_COUNT]) {
@@ -883,24 +884,19 @@ static i32 bg_run_live_ttu(const char *tmp_root) {
 }
 
 int main(int argc, char **argv) {
-    const char *save_path = 0;
-    const char *cmp_path = 0;
-    b32 run_live = 0;
-    for (i32 i = 1; i < argc; ++i) {
-        if (cstr_eq(argv[i], "-h") || cstr_eq(argv[i], "--help")) {
-            printf("Usage: %s [--save-baseline <path>] [--compare <path>] [--live]\n", argv[0]);
-            return 0;
-        } else if (cstr_eq(argv[i], "--save-baseline") && i + 1 < argc) {
-            save_path = argv[++i];
-        } else if (cstr_eq(argv[i], "--compare") && i + 1 < argc) {
-            cmp_path = argv[++i];
-        } else if (cstr_eq(argv[i], "--live")) {
-            run_live = 1;
-        } else {
-            fprintf(stderr, "ERR unknown option '%s'\n", argv[i]);
-            return 2;
-        }
+    BenchCliArgs cli;
+    if (!bgr_parse_cli(argc, argv, &cli)) return 2;
+    if (cli.show_help) {
+        printf("Usage: %s [--save-baseline <p>] [--compare <p>] [--live] [--ram] [--ram-only] [--save-ram <p>] [--compare-ram <p>]\n", argv[0]);
+        return 0;
     }
+    const char *save_path = cli.save_path;
+    const char *cmp_path = cli.cmp_path;
+    const char *save_ram = cli.save_ram;
+    const char *cmp_ram = cli.cmp_ram;
+    b32 run_live = cli.run_live;
+    b32 run_ram = cli.run_ram;
+    b32 ram_only = cli.ram_only;
 
     char tmp_root[128];
     char cfg_dir[160];
@@ -941,31 +937,35 @@ int main(int argc, char **argv) {
         return 1;
     }
 
-    i32 total_fails = bg_run_layer_a(str_make(c_buf, c_len), str_make(md_buf, md_len));
+    i32 total_fails = 0;
+    if (!ram_only) {
+        total_fails += bg_run_layer_a(str_make(c_buf, c_len), str_make(md_buf, md_len));
 
-    f64 t_sol = 1.0;
-    BenchResult results[BG_BENCH_COUNT];
-    mem_zero(results, sizeof(results));
-    bg_run_layer_b(str_make(c_buf, c_len), str_make(md_buf, md_len), path_5mb, &t_sol, results);
+        f64 t_sol = 1.0;
+        BenchResult results[BG_BENCH_COUNT];
+        mem_zero(results, sizeof(results));
+        bg_run_layer_b(str_make(c_buf, c_len), str_make(md_buf, md_len), path_5mb, &t_sol, results);
 
-    printf("\n=== Layer B: Hardware-Normalized Timing Matrix (T_sol = %.3f ms, N = %d) ===\n",
-           t_sol, BG_TIMED_RUNS);
-    printf("%-22s | %7s | %7s | %7s | %7s | %16s | %s\n",
-           "name", "P50 ms", "P95 ms", "Max ms", "T/T_sol", "limit", "status");
-    printf("-----------------------+---------+---------+---------+---------+------------------+-------\n");
-    for (i32 i = 0; i < BG_BENCH_COUNT; ++i) {
-        const BenchResult *r = &results[i];
-        char lim[32];
-        cstr_fmt(lim, (isize)sizeof(lim), "<=%.1fms/%.1fx", r->hard_ms, r->max_ratio);
-        printf("%-22s | %7.3f | %7.3f | %7.3f | %6.2fx | %16s | %s\n",
-               r->name, r->p50_ms, r->p95_ms, r->max_ms, r->sol_ratio, lim,
-               r->passed ? "PASS" : "FAIL");
-        if (!r->passed) total_fails++;
+        printf("\n=== Layer B: Hardware-Normalized Timing Matrix (T_sol = %.3f ms, N = %d) ===\n",
+               t_sol, BG_TIMED_RUNS);
+        printf("%-22s | %7s | %7s | %7s | %7s | %16s | %s\n",
+               "name", "P50 ms", "P95 ms", "Max ms", "T/T_sol", "limit", "status");
+        printf("-----------------------+---------+---------+---------+---------+------------------+-------\n");
+        for (i32 i = 0; i < BG_BENCH_COUNT; ++i) {
+            const BenchResult *r = &results[i];
+            char lim[32];
+            cstr_fmt(lim, (isize)sizeof(lim), "<=%.1fms/%.1fx", r->hard_ms, r->max_ratio);
+            printf("%-22s | %7.3f | %7.3f | %7.3f | %6.2fx | %16s | %s\n",
+                   r->name, r->p50_ms, r->p95_ms, r->max_ms, r->sol_ratio, lim,
+                   r->passed ? "PASS" : "FAIL");
+            if (!r->passed) total_fails++;
+        }
+
+        if (save_path && !bg_save_baseline(save_path, t_sol, results, BG_BENCH_COUNT)) total_fails++;
+        if (cmp_path) total_fails += bg_compare_baseline(cmp_path, results, BG_BENCH_COUNT);
+        if (run_live) total_fails += bg_run_live_ttu(tmp_root);
     }
-
-    if (save_path && !bg_save_baseline(save_path, t_sol, results, BG_BENCH_COUNT)) total_fails++;
-    if (cmp_path) total_fails += bg_compare_baseline(cmp_path, results, BG_BENCH_COUNT);
-    if (run_live) total_fails += bg_run_live_ttu(tmp_root);
+    if (run_ram) total_fails += bg_run_ram_sweeps(tmp_root, file_dir, path_5mb, run_live, save_ram, cmp_ram);
 
     printf("\nBENCH_GATE_SUMMARY failures=%d status=%s\n",
            total_fails, total_fails == 0 ? "PASS" : "FAIL");

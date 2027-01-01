@@ -215,6 +215,11 @@ static void nvd_vis_preview_on_enter(NoteApp *app, NoteTab *tab) {
 
 /* ---- Static View Driver Table ---- */
 
+static void nvd_vis_preview_on_leave(NoteApp *app, NoteTab *tab) {
+    (void)app;
+    note_tab_trim_vis_preview(tab);
+}
+
 static const NoteViewDriver kNoteViewDrivers[VIEW_COUNT] = {
     [VIEW_RAW] = {
         .id          = VIEW_RAW,
@@ -317,7 +322,7 @@ static const NoteViewDriver kNoteViewDrivers[VIEW_COUNT] = {
         .flags       = VIEW_F_ALLOWS_FIND | VIEW_F_ALLOWS_OUTLINE | VIEW_F_PERSIST_PREF,
         .can_display = nvd_vis_preview_can_display,
         .on_enter    = nvd_vis_preview_on_enter,
-        .on_leave    = 0,
+        .on_leave    = nvd_vis_preview_on_leave,
     },
 };
 
@@ -429,6 +434,10 @@ b32 note_tab_set_view(NoteApp *app, NoteTab *tab, NoteViewId next_id) {
 
     NoteViewId cur_id = tab->view_id;
     if (cur_id != next_id) {
+        const NoteAppV3State *v3 = note_app_v3_get(app);
+        if (app && (!v3 || !v3->hist_suppress_view)) {
+            note_tab_hist_record_view(tab, (u32)cur_id, (u32)next_id);
+        }
         const NoteViewDriver *prev_drv = note_view_driver(cur_id);
         if (prev_drv->on_leave) prev_drv->on_leave(app, tab);
         tab->prev_view_id = cur_id;

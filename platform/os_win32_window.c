@@ -474,49 +474,6 @@ static void win32_fb_ensure(i32 w, i32 h) {
 
 static u32 win32_mods(void) { return win32_mods_query(); }
 
-static OS_Key win32_translate_vk(WPARAM vk) {
-    switch (vk) {
-        case VK_BACK:            return OS_KEY_BACKSPACE;
-        case VK_DELETE:          return OS_KEY_DELETE;
-        case VK_RETURN:          return OS_KEY_RETURN;
-        case VK_ESCAPE:          return OS_KEY_ESCAPE;
-        case VK_TAB:             return OS_KEY_TAB;
-        case VK_SPACE:           return OS_KEY_SPACE;
-        case VK_LEFT:            return OS_KEY_LEFT;
-        case VK_RIGHT:           return OS_KEY_RIGHT;
-        case VK_UP:              return OS_KEY_UP;
-        case VK_DOWN:            return OS_KEY_DOWN;
-        case VK_HOME:            return OS_KEY_HOME;
-        case VK_END:             return OS_KEY_END;
-        case VK_PRIOR:           return OS_KEY_PAGE_UP;
-        case VK_NEXT:            return OS_KEY_PAGE_DOWN;
-        case VK_F1:              return OS_KEY_F1;
-        case VK_F2:              return OS_KEY_F2;
-        case VK_F3:              return OS_KEY_F3;
-        case VK_F5:              return OS_KEY_F5;
-        case VK_F7:              return OS_KEY_F7;
-        case VK_F10:             return OS_KEY_F10;
-        case VK_F11:             return OS_KEY_F11;
-        case VK_OEM_PLUS:
-        case VK_ADD:             return OS_KEY_PLUS;
-        case VK_OEM_MINUS:
-        case VK_SUBTRACT:        return OS_KEY_MINUS;
-        case '0':
-        case VK_NUMPAD0:         return OS_KEY_ZERO;
-        case VK_OEM_2:
-        case VK_DIVIDE:          return OS_KEY_SLASH;
-        case VK_OEM_4:           return OS_KEY_LBRACKET;
-        case VK_OEM_6:           return OS_KEY_RBRACKET;
-        case VK_BROWSER_BACK:    return OS_KEY_BACK_NAV;
-        case VK_BROWSER_FORWARD: return OS_KEY_FWD_NAV;
-        default:
-            if (vk >= '1' && vk <= '9') return (OS_Key)(OS_KEY_1 + (OS_Key)(vk - '1'));
-            if (vk >= VK_NUMPAD1 && vk <= VK_NUMPAD9) return (OS_Key)(OS_KEY_1 + (OS_Key)(vk - VK_NUMPAD1));
-            if (vk >= 'A' && vk <= 'Z') return (OS_Key)(OS_KEY_A + (OS_Key)(vk - 'A'));
-            return OS_KEY_NONE;
-    }
-}
-
 static void win32_push_utf8_cp(OS_Input *inp, u32 cp) {
     if (!inp || cp < ASCII_SPACE || cp == ASCII_DEL) return;
     u8 buf[WIN32_UTF8_CP_MAX];

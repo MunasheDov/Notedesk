@@ -591,6 +591,7 @@ b32 os_mem_info(OS_MemInfo *out) {
         out->rss_bytes = rss;
         out->private_bytes = priv_ws;
         out->shared_bytes = rss > priv_ws ? (rss - priv_ws) : 0;
+        out->peak_rss_bytes = (u64)pmc.PeakWorkingSetSize;
         out->has_split = 1;
         return 1;
     }

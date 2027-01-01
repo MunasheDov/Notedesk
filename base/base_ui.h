@@ -637,10 +637,10 @@ static inline b32 ui_textbox_impl(const UiFrame *ui, Rect r, TextBox *tb, Str pl
                 tb->sel_anchor = hit_pos;
                 tb->has_sel = 0;
             }
-            tb->dragging = focused ? 1 : 0;
+            tb->dragging = 1;
         }
     }
-    if (!focused || !ui->inp->btn_down[OS_MBTN_LEFT]) {
+    if ((!focused && !clicked) || !ui->inp->btn_down[OS_MBTN_LEFT]) {
         tb->dragging = 0;
     } else if (tb->dragging) {
         isize drag_pos = textbox_pos_from_x(tb, px, ui->inp->mouse_x - (r.x + pad_x) + tb->scroll_x);

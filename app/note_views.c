@@ -3,6 +3,7 @@
  * Zero libc headers, zero OS headers.
  */
 
+#define BASE_TEXT_BLEND_IMPL
 #include "base/base_prof.h"
 #include "app/note_ui.h"
 #include "app/note_commands.h"
@@ -267,24 +268,24 @@ static void note_handle_editor_keys(NoteApp *app, NoteTab *tab, const OS_Input *
             doc_clear_sel(&tab->doc);
             tab->preferred_x_px = IDX_NONE;
             moved = 1;
-        } else if (alt && (k == OS_KEY_UP || k == OS_KEY_DOWN)) {
+        } else if (alt && !shift && !ctrl && (k == OS_KEY_UP || k == OS_KEY_DOWN)) {
             if (doc_move_lines(&tab->doc, k == OS_KEY_UP ? -1 : 1, now_sec)) edited = 1;
-        } else if (ctrl && k == OS_KEY_A) {
+        } else if (ctrl && !shift && !alt && k == OS_KEY_A) {
             doc_select_all(&tab->doc);
             tab->preferred_x_px = IDX_NONE;
             moved = 1;
-        } else if (ctrl && k == OS_KEY_L) {
+        } else if (ctrl && shift && !alt && k == OS_KEY_L) {
             doc_select_line(&tab->doc);
             tab->preferred_x_px = IDX_NONE;
             moved = 1;
-        } else if (ctrl && (k == OS_KEY_C || k == OS_KEY_X)) {
+        } else if (ctrl && !shift && !alt && (k == OS_KEY_C || k == OS_KEY_X)) {
             if (note_cmd_exec(app, k == OS_KEY_X ? CMD_CUT : CMD_COPY, now_sec) && k == OS_KEY_X) edited = 1;
-        } else if (ctrl && k == OS_KEY_V) {
+        } else if (ctrl && !shift && !alt && k == OS_KEY_V) {
             Str clip = os_clipboard_get(&app->frame);
             if (clip.len > 0 && doc_paste_text(&tab->doc, clip, now_sec)) edited = 1;
-        } else if (ctrl && shift && k == OS_KEY_K) {
+        } else if (ctrl && shift && !alt && k == OS_KEY_K) {
             if (doc_delete_line(&tab->doc, now_sec)) edited = 1;
-        } else if (ctrl && k == OS_KEY_SLASH) {
+        } else if (ctrl && !shift && !alt && k == OS_KEY_SLASH) {
             Str cpfx = (tab->custom_lang_id > 0) ? note_data_lang_comment_prefix(app, tab->custom_lang_id) : STR_EMPTY;
             Str pfx = (cpfx.len > 0) ? cpfx : syn_line_comment_prefix(tab->lang);
             if (doc_toggle_line_comment(&tab->doc, pfx, now_sec)) edited = 1;
@@ -417,6 +418,10 @@ static b32 note_handle_global_shortcuts(NoteApp *app, NoteTab *tab, const OS_Inp
         }
         NoteCmdId cid = note_cmd_match_key_app(app, k, m, app->focus);
         if (app->focus == FOCUS_EDITOR && note_views_w4_f2_table_guard(tab, cid, k, m)) continue;
+        if ((app->popover == POP_UPDATER || app->popover == POP_CHANGELOG) &&
+            (cid == CMD_COPY || cid == CMD_SELECT_ALL)) {
+            continue;
+        }
         if (cid != CMD_NONE) {
             if (note_cmd_exec_ex(app, cid, now_sec, inp->keys[i].is_repeat)) *out_redraw = 1;
             consumed = 1;
@@ -470,7 +475,7 @@ static b32 note_try_wheel_switch_tab(NoteApp *app, const ChromeAnchors *ca,
     return 1;
 }
 
-static b32 note_try_fast_paint(NoteUi *ui, NoteTab *tab, ChromeAnchors *ca) {
+static b32 note_try_fast_paint(NoteUi *ui, NoteTab *tab, ChromeAnchors *ca, b32 caret_flipped) {
     NoteApp *app = ui->app;
     SwCanvas *c = ui->f.c;
     const OS_Input *inp = ui->f.inp;
@@ -485,6 +490,15 @@ static b32 note_try_fast_paint(NoteUi *ui, NoteTab *tab, ChromeAnchors *ca) {
     }
 
     NoteFastPaint *fp = &app->fast_paint;
+    if (!caret_flipped && tab->doc.cursor == fp->cursor && tab->doc.edit_gen == fp->edit_gen &&
+        inp->key_count == 0 && inp->text_len == 0 && !app->hover_tooltip.active &&
+        (inp->mouse_x != fp->mouse_x || inp->mouse_y != fp->mouse_y)) {
+        fp->mouse_x = inp->mouse_x;
+        fp->mouse_y = inp->mouse_y;
+        app->present_rect_count = IDX_NONE;
+        if (ui->f.cursor) *ui->f.cursor = fp->last_cursor;
+        return 1;
+    }
     i64 cur_ln = doc_line_from_offset(&tab->doc, tab->doc.cursor);
     if (cur_ln != fp->cur_line) return 0;
 
@@ -740,6 +754,7 @@ b32 note_app_update_and_render(NoteApp *app, const OS_Input *inp, SwCanvas *canv
     }
 
     /* Caret blink phase */
+    b32 prev_caret_vis = app->caret_visible;
     if ((app->focus == FOCUS_EDITOR || app->focus == FOCUS_CONSOLE) && inp->focused) {
         f64 elapsed = now_sec - app->caret_blink_epoch;
         if (elapsed < 0.0) elapsed = 0.0;
@@ -747,6 +762,7 @@ b32 note_app_update_and_render(NoteApp *app, const OS_Input *inp, SwCanvas *canv
     } else {
         app->caret_visible = 0;
     }
+    b32 caret_flipped = (app->caret_visible != prev_caret_vis) ? 1 : 0;
 
     /* Keyboard handling (runs BEFORE rendering so Frame 0 already reflects the keystroke) */
     u64 pre_edit_gen = tab ? tab->doc.edit_gen : 0;
@@ -797,10 +813,19 @@ b32 note_app_update_and_render(NoteApp *app, const OS_Input *inp, SwCanvas *canv
             b32 submit = 0;
             if (textbox_handle_input(&app->replace_box, inp, &app->frame, &submit)) pre_redraw = 1;
             if (submit && tab) {
-                (void)doc_replace_current_ex(&tab->doc, textbox_str(&app->find_box), textbox_str(&app->replace_box),
-                                             app->find_case_sensitive, app->find_whole_word, now_sec);
-                chrome_find_step(app, tab, 0);
-                note_mark_scratch_edited(app, tab, now_sec);
+                b32 bad_re = 0;
+                Str fq = textbox_str(&app->find_box);
+                Str rq = textbox_str(&app->replace_box);
+                b32 ok = app->find_regex
+                    ? doc_replace_current_regex(&tab->doc, fq, rq, app->find_case_sensitive, now_sec, &bad_re)
+                    : doc_replace_current_ex(&tab->doc, fq, rq, app->find_case_sensitive, app->find_whole_word, now_sec);
+                app->find_regex_err = app->find_regex ? bad_re : 0;
+                if (ok) {
+                    chrome_find_step(app, tab, 0);
+                    note_mark_scratch_edited(app, tab, now_sec);
+                } else if (bad_re) {
+                    note_app_set_status(app, note_tr_c(app, "Invalid regular expression"));
+                }
                 pre_redraw = 1;
             }
         } else if (app->focus == FOCUS_GOTO && app->goto_open) {
@@ -884,10 +909,11 @@ b32 note_app_update_and_render(NoteApp *app, const OS_Input *inp, SwCanvas *canv
     app->hover_tooltip.active = 0;
     app->hover_tooltip.visible_now = 0;
     PROF_BEGIN("note_fast_paint");
-    b32 fast_hit = !inp->drag_hovering && app->overlay_count <= 0 && !note_diff_is_active(app) &&
+    b32 ed_ok = (app->overlay_count <= 0 && !note_diff_is_active(app)) ? 1 : 0;
+    b32 fast_hit = !inp->drag_hovering &&
                    (help_open
-                        ? note_try_help_float_fast_paint(&ui, ca)
-                        : ((!note_polish_fast_paint_blocked(app, tab) && note_try_fast_paint(&ui, tab, ca)) ||
+                        ? (ed_ok && note_try_help_float_fast_paint(&ui, ca))
+                        : ((ed_ok && !note_polish_fast_paint_blocked(app, tab) && note_try_fast_paint(&ui, tab, ca, caret_flipped)) ||
                            note_try_popover_fast_paint(&ui, ca)));
     PROF_END();
     if (fast_hit) {
@@ -963,3 +989,5 @@ b32 note_app_update_and_render(NoteApp *app, const OS_Input *inp, SwCanvas *canv
     note_a11y_frame_publish(app, canvas->w, canvas->h);
     return app->animating;
 }
+
+#include "app/note_mem_prof.h"

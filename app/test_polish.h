@@ -12,7 +12,6 @@
 #include "base/base_regex.h"
 #include "app/note_menu.h"
 #include "app/note_updater_guard.h"
-#include "gen/changelog_data.h"
 
 static void test_polish_whole_word_and_brackets(void) {
     mock_vfs_reset();
@@ -632,7 +631,7 @@ static void test_polish_deflate_delta_ed25519_and_help_menu(void) {
     CHECK(!note_upd_pending_load("/mock/ucache", &pend));
 
     /* 5. Help dropdown (Alt+H), 5-menu cycling, bundled changelog & CMD_OPEN_CHANGELOG */
-    CHECK(kNoteBundledChangelogLen > 0);
+    CHECK(note_bundled_changelog().len > 0);
     NoteApp *app = (NoteApp *)os_mem_calloc(1, sizeof(NoteApp));
     CHECK(app != 0);
     note_app_init(app);

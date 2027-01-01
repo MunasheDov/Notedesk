@@ -324,3 +324,51 @@ static void win32_mods_on_focus(b32 focused) {
     g_win.mod_suppressed = 0u;
     g_win.mod_down = focused ? win32_sync_mods() : 0u;
 }
+
+static OS_Key win32_translate_vk(WPARAM vk) {
+    switch (vk) {
+        case VK_BACK:            return OS_KEY_BACKSPACE;
+        case VK_DELETE:          return OS_KEY_DELETE;
+        case VK_RETURN:          return OS_KEY_RETURN;
+        case VK_ESCAPE:          return OS_KEY_ESCAPE;
+        case VK_TAB:             return OS_KEY_TAB;
+        case VK_SPACE:           return OS_KEY_SPACE;
+        case VK_LEFT:            return OS_KEY_LEFT;
+        case VK_RIGHT:           return OS_KEY_RIGHT;
+        case VK_UP:              return OS_KEY_UP;
+        case VK_DOWN:            return OS_KEY_DOWN;
+        case VK_HOME:            return OS_KEY_HOME;
+        case VK_END:             return OS_KEY_END;
+        case VK_PRIOR:           return OS_KEY_PAGE_UP;
+        case VK_NEXT:            return OS_KEY_PAGE_DOWN;
+        case VK_F1:              return OS_KEY_F1;
+        case VK_F2:              return OS_KEY_F2;
+        case VK_F3:              return OS_KEY_F3;
+        case VK_F5:              return OS_KEY_F5;
+        case VK_F7:              return OS_KEY_F7;
+        case VK_F10:             return OS_KEY_F10;
+        case VK_F11:             return OS_KEY_F11;
+        case VK_F12:             return OS_KEY_F12;
+        case VK_OEM_PLUS:
+        case VK_ADD:             return OS_KEY_PLUS;
+        case VK_OEM_MINUS:
+        case VK_SUBTRACT:        return OS_KEY_MINUS;
+        case '0':
+        case VK_NUMPAD0:         return OS_KEY_ZERO;
+        case VK_OEM_2:
+        case VK_DIVIDE:          return OS_KEY_SLASH;
+        case VK_OEM_5:           return OS_KEY_BACKSLASH;
+        case VK_OEM_COMMA:       return OS_KEY_COMMA;
+        case VK_OEM_PERIOD:
+        case VK_DECIMAL:         return OS_KEY_PERIOD;
+        case VK_OEM_4:           return OS_KEY_LBRACKET;
+        case VK_OEM_6:           return OS_KEY_RBRACKET;
+        case VK_BROWSER_BACK:    return OS_KEY_BACK_NAV;
+        case VK_BROWSER_FORWARD: return OS_KEY_FWD_NAV;
+        default:
+            if (vk >= '1' && vk <= '9') return (OS_Key)(OS_KEY_1 + (OS_Key)(vk - '1'));
+            if (vk >= VK_NUMPAD1 && vk <= VK_NUMPAD9) return (OS_Key)(OS_KEY_1 + (OS_Key)(vk - VK_NUMPAD1));
+            if (vk >= 'A' && vk <= 'Z') return (OS_Key)(OS_KEY_A + (OS_Key)(vk - 'A'));
+            return OS_KEY_NONE;
+    }
+}

@@ -186,6 +186,7 @@ void note_app_free_v3_app(NoteApp *app) {
     note_spell_free(v3);
     note_proj_search_free(v3);
     note_console_free(app);
+    note_nav_hist_pop_free(app);
     os_mem_free(v3);
     app->v3_app = 0;
 }

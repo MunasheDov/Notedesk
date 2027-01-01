@@ -25,9 +25,7 @@ static const f32 NDIFF_ICON_DP = 10.0f, NDIFF_DIV_W_DP = 26.0f, NDIFF_DIV_DUAL_W
 static const f32 NDIFF_PILL_PAD_DP = 7.0f, NDIFF_PILL_GAP_DP = 6.0f, NDIFF_SPLIT_MIN = 0.22f, NDIFF_SPLIT_MAX = 0.78f;
 static const f32 NDIFF_SPLIT_DEF = 0.5f, NDIFF_HALF = 0.5f;
 
-typedef struct {
-    Color ins_bg, ins_em, del_bg, del_em, ins_solid, del_solid, mod_solid, hatch;
-} NoteDiffPalette;
+typedef struct { Color ins_bg, ins_em, del_bg, del_em, ins_solid, del_solid, mod_solid, hatch; } NoteDiffPalette;
 typedef struct {
     Rect hdr_r, body_r, vbar_r, hbar_r, left_pane, div_r, right_pane;
     Rect left_gut, left_txt, right_gut, right_txt, uni_old_gut, uni_new_gut, uni_sign_r, uni_txt;
@@ -35,11 +33,7 @@ typedef struct {
     i32  vis_rows, max_scroll_row, pane_text_w, max_scroll_x;
     b32  show_hbar, can_l2r, can_r2l;
 } NoteDiffGeom;
-typedef struct {
-    SynSpan *spans;
-    i32      span_count;
-    i32     *row_syn_off;
-} NoteDiffSideSyn;
+typedef struct { SynSpan *spans; i32 span_count; i32 *row_syn_off; } NoteDiffSideSyn;
 typedef struct {
     i32 apply_hunk, toggle_fold, jump_line;
     u64 jump_tab_uid;
@@ -229,7 +223,14 @@ static void note_diff_handle_keys(NoteApp *app, const OS_Input *inp, f64 now_sec
     if (changed && out_redraw) *out_redraw = 1;
 }
 
-/* ---- Compare Header Bar ---- */
+static UiBtnResult note_diff_hdr_icon(NoteUi *ui, Rect r, DrawIconId ico, b32 enabled,
+                                      b32 left_div, b32 right_div, Str tip) {
+    UiBtnResult res = ui_icon_button(&ui->f, r, ico, enabled, 0, 0, 1);
+    if (left_div) draw_rect_fill(ui->f.c, rect_make(r.x, r.y, 1, r.h), ui->th->bar_border);
+    if (right_div) draw_rect_fill(ui->f.c, rect_make(r.x + r.w - 1, r.y, 1, r.h), ui->th->bar_border);
+    if (res.hovered && tip.len > 0) note_chrome_set_tooltip(ui, &ui->app->anchors, r, tip, 1);
+    return res;
+}
 
 static UiBtnResult note_diff_hdr_btn(NoteUi *ui, Rect r, Str lbl, i32 fpx, b32 enabled,
                                      b32 active_bar, b32 left_div, b32 right_div, Str tip) {
@@ -319,13 +320,13 @@ static void note_diff_draw_header(NoteUi *ui, NoteDiffView *dv, const NoteDiffPa
     }
     if (rem.w >= nav_w * 2 + min_keep) {
         b32 has_h = (dv->hunk_count > 0) ? 1 : 0;
-        if (note_diff_hdr_btn(ui, rect_cut_right(&rem, nav_w), STR("\xE2\x86\x93"), fpx, has_h, 0, 1, 0,
-                              STR("Next Difference (F7 / Alt+Down)")).clicked) {
+        if (note_diff_hdr_icon(ui, rect_cut_right(&rem, nav_w), DRAW_ICON_ARROW_DOWN, has_h, 1, 0,
+                               STR("Next Difference (F7 / Alt+Down)")).clicked) {
             (void)note_diff_step_hunk(app, 1);
             *ui->f.needs_redraw = 1;
         }
-        if (note_diff_hdr_btn(ui, rect_cut_right(&rem, nav_w), STR("\xE2\x86\x91"), fpx, has_h, 0, 1, 0,
-                              STR("Previous Difference (Shift+F7 / Alt+Up)")).clicked) {
+        if (note_diff_hdr_icon(ui, rect_cut_right(&rem, nav_w), DRAW_ICON_ARROW_UP, has_h, 1, 0,
+                               STR("Previous Difference (Shift+F7 / Alt+Up)")).clicked) {
             (void)note_diff_step_hunk(app, -1);
             *ui->f.needs_redraw = 1;
         }
@@ -366,8 +367,8 @@ static void note_diff_draw_header(NoteUi *ui, NoteDiffView *dv, const NoteDiffPa
     }
     note_diff_draw_side_btn(ui, &rem, lw, l_raw, fpx, bpad, 0, STR("Choose Left compare source"));
     if (swap_w > 0 && rem.w >= swap_w &&
-        note_diff_hdr_btn(ui, rect_cut_left(&rem, swap_w), STR("\xE2\x87\x84"), fpx, 1, 0, 0, 1,
-                          STR("Swap Left and Right sides")).clicked) {
+        note_diff_hdr_icon(ui, rect_cut_left(&rem, swap_w), DRAW_ICON_REFRESH, 1, 0, 1,
+                           STR("Swap Left and Right sides")).clicked) {
         note_diff_swap_sides(app);
         *ui->f.needs_redraw = 1;
     }

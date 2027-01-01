@@ -347,6 +347,7 @@ static b32 linux_parse_proc_kb_line(Str line, Str key, u64 *out_kb) {
 b32 os_mem_info(OS_MemInfo *out) {
     if (!out) return 0;
     mem_zero(out, sizeof(*out));
+    out->peak_rss_bytes = linux_peak_rss_bytes();
     int fd = open("/proc/self/smaps_rollup", O_RDONLY | O_CLOEXEC);
     if (fd >= 0) {
         char buf[LINUX_CONFIG_BUF_CAP];

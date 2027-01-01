@@ -398,6 +398,7 @@ static void note_ini_parse_recent(NoteApp *app, Str key, Str val) {
         mem_zero(it, sizeof(*it));
         return;
     }
+    if (!it->is_scratch && note_path_is_app_scratch(app, it->path)) it->is_scratch = 1;
     isize llen = note_cstr_unescape_field(it->label, (isize)sizeof(it->label), f[NOTE_REC_F_LABEL]);
     if (llen <= 0) cstr_copy_cstr(it->label, (isize)sizeof(it->label), "Untitled");
     app->recent_count++;
@@ -772,18 +773,16 @@ i32 note_app_open_path_ex(NoteApp *app, const char *path, b32 is_scratch, b32 re
     NoteTab *prev = note_app_active_tab(app);
     i32 prev_idx = app ? app->active_tab : IDX_NONE;
     u64 prev_uid = prev ? prev->tab_uid : 0;
-    void *prev_hist = prev ? prev->nav_hist : 0;
-    void *prev_sql = prev ? prev->sqlite_view : 0;
-    b32 prev_empty = note_tab_is_empty_untouched_scratch(prev);
-    i64 prev_cur = prev ? prev->doc.cursor : 0;
-    i64 prev_top = prev ? prev->top_line : 0;
+    void *prev_hist = prev ? prev->nav_hist : 0, *prev_sql = prev ? prev->sqlite_view : 0;
+    b32 prev_empty = note_tab_is_empty_untouched_scratch(prev), prev_scr = prev ? prev->is_scratch : 0;
+    i64 prev_cur = prev ? prev->doc.cursor : 0, prev_top = prev ? prev->top_line : 0;
+    u32 prev_view = prev ? (u32)prev->view_id : (u32)VIEW_RAW;
     ArenaTemp sc = scratch_begin(0, 0);
     char *prev_uri = arena_push(sc.arena, char, PATH_CAP);
     if (prev && !prev->is_diff && !prev_empty) {
         const char *u = (prev->is_virtual_doc && prev->virtual_uri[0]) ? prev->virtual_uri : prev->path;
         if (u && u[0]) cstr_copy_cstr(prev_uri, PATH_CAP, u);
     }
-
     i32 idx = note_app_open_path_ex_inner(app, path, is_scratch, replace_current);
     if (idx >= 0 && app && app->tabs && idx < app->tab_count) {
         NoteTab *t = &app->tabs[idx];
@@ -794,9 +793,9 @@ i32 note_app_open_path_ex(NoteApp *app, const char *path, b32 is_scratch, b32 re
                 note_tab_free_sqlite(dt);
             }
             t->nav_hist = prev_hist;
-            if (prev_uri[0]) note_tab_hist_push(t, prev_uri, prev_cur, prev_top);
+            if (prev_uri[0]) note_tab_hist_push_ex(t, prev_uri, prev_cur, prev_top, prev_view, 1, prev_scr);
         }
-        if (t->path[0]) note_tab_hist_push(t, t->path, t->doc.cursor, t->top_line);
+        if (t->path[0]) note_tab_hist_push_ex(t, t->path, t->doc.cursor, t->top_line, (u32)t->view_id, 1, t->is_scratch);
         note_doc_mode_sync(t);
     }
     scratch_end(sc);

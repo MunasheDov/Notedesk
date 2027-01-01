@@ -45,6 +45,7 @@ static const char *agent_popover_name(NotePopoverKind pk) {
         [POP_LINK] = "link", [POP_COMMENT] = "comment", [POP_HISTORY] = "history",
         [POP_PLUGINS] = "plugins", [POP_THEME_STUDIO] = "theme_studio",
         [POP_MODE] = "mode", [POP_SESSIONS] = "sessions", [POP_MARGIN] = "margin",
+        [POP_NAV_HIST] = "nav_hist",
     };
     return (pk < (NotePopoverKind)countof(kNames) && kNames[pk]) ? kNames[pk] : "unknown";
 }
@@ -171,6 +172,23 @@ static void agent_build_widget_tree(const NoteApp *app, const NoteTab *tab, StrB
 
 static i32 agent_cmd_get_ext(AgentCtx *c, NoteTab *tab) {
     Str cmd = c->argv[0];
+    if (agent_is(cmd, "GET_MEM")) {
+        NoteMemSnapshot ms = {0};
+        note_mem_snapshot(c->app, &ms);
+        note_mem_format_kv(&ms, c->out);
+        sb_fmt(c->out, "OK GET_MEM rss_bytes=%llu private_bytes=%llu peak_rss_bytes=%llu\n",
+               ms.os_rss_bytes, ms.os_private_bytes, ms.os_peak_rss_bytes);
+        return 1;
+    }
+    if (agent_is(cmd, "MEM_TRIM")) {
+        OS_MemInfo before = {0};
+        OS_MemInfo after = {0};
+        (void)os_mem_info(&before);
+        os_mem_trim();
+        (void)os_mem_info(&after);
+        sb_fmt(c->out, "OK MEM_TRIM before=%llu after=%llu\n", before.rss_bytes, after.rss_bytes);
+        return 1;
+    }
     if (agent_is(cmd, "GET_FRAME")) {
         if (c->argc < 2 || c->argv[1].len <= 0) return agent_err(c->out, "GET_FRAME", "missing path");
         const char *path = str_to_cstr(c->a, c->argv[1]);

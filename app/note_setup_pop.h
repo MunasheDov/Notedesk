@@ -7,8 +7,6 @@
  * Zero libc/POSIX headers, kit scalar types only, Win64 -Wstack-usage=4096 safe.
  */
 
-#include "gen/icon_data.h"
-
 enum {
     SETUP_MIN_W      = 360,
     SETUP_MIN_H      = 210,
@@ -56,8 +54,10 @@ static b32 note_default_apps_register_ex(NoteApp *app, b32 register_types, b32 a
 
     u8 *png = 0;
     isize png_len = 0;
-    const OS_IconImage *ic = &kNoteWindowIcons[countof(kNoteWindowIcons) - 1];
-    if (ic->argb && ic->w > 0 && ic->h > 0) {
+    isize ic_cnt = 0;
+    const OS_IconImage *icons = note_window_icons(&ic_cnt);
+    const OS_IconImage *ic = (icons && ic_cnt > 0) ? &icons[ic_cnt - 1] : 0;
+    if (ic && ic->argb && ic->w > 0 && ic->h > 0) {
         if (!os_encode_png(ic->argb, ic->w, ic->h, &png, &png_len)) {
             os_mem_free(png);
             png = 0;

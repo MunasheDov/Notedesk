@@ -47,34 +47,60 @@ static b32 syn_is_word_boundary(const u8 *d, i32 len, i32 s, i32 e) {
     return 1;
 }
 
-static i32 syn_cmp_word(const u8 *w, i32 wlen, const char *lit, b32 nocase) {
-    i32 lim = i32_min(wlen, SYN_MAX_IDENT_LEN);
+static i32 syn_cmp_word_n(const u8 *w, i32 wlen, const char *lit, i32 llen, b32 nocase) {
+    i32 lim = i32_min(wlen, llen);
     for (i32 k = 0; k < lim; ++k) {
-        u8 b = (u8)lit[k];
-        if (b == 0u) return 1;
         u8 a = nocase ? ascii_lower(w[k]) : w[k];
+        u8 b = (u8)lit[k];
         if (a != b) return (i32)a - (i32)b;
     }
-    return (lit[lim] == 0) ? 0 : -1;
+    return wlen - llen;
+}
+
+static i32 syn_cmp_word(const u8 *w, i32 wlen, const char *lit, b32 nocase) {
+    return syn_cmp_word_n(w, wlen, lit, (i32)cstr_len(lit), nocase);
 }
 
 static b32 syn_wlist_contains(SynWordList wl, const u8 *w, i32 wlen, b32 nocase) {
-    if (!wl.items || wl.count <= 0 || wlen <= 0 || wlen > SYN_MAX_IDENT_LEN) return 0;
+    if (!wl.words || wl.byte_len <= 0 || wlen <= 0 || wlen > SYN_MAX_IDENT_LEN) return 0;
     i32 lo = 0;
-    i32 hi = wl.count;
+    i32 hi = wl.byte_len;
     for (i32 step = 0; step < SYN_MAX_KW_STEPS && lo < hi; ++step) {
         i32 mid = lo + (hi - lo) / 2;
-        i32 cmp = syn_cmp_word(w, wlen, wl.items[mid], nocase);
+        i32 ws = mid;
+        while (ws > 0 && wl.words[ws - 1] != ' ') ws--;
+        i32 we = mid;
+        while (we < wl.byte_len && wl.words[we] != ' ') we++;
+        i32 cmp = syn_cmp_word_n(w, wlen, wl.words + ws, we - ws, nocase);
         if (cmp == 0) return 1;
-        if (cmp < 0) hi = mid;
-        else lo = mid + 1;
+        if (cmp < 0) {
+            if (ws <= lo) break;
+            hi = ws - 1;
+        } else {
+            if (we >= hi) break;
+            lo = we + 1;
+        }
     }
     return 0;
 }
 
 static b32 syn_list_is_sorted(SynWordList wl) {
-    for (i32 i = 1; i < wl.count; ++i) {
-        if (cstr_cmp(wl.items[i - 1], wl.items[i]) >= 0) return 0;
+    if (!wl.words || wl.byte_len <= 0) return 1;
+    i32 prev_s = IDX_NONE;
+    i32 prev_l = 0;
+    i32 pos = 0;
+    while (pos < wl.byte_len) {
+        i32 ws = pos;
+        while (pos < wl.byte_len && wl.words[pos] != ' ') pos++;
+        i32 wlen = pos - ws;
+        if (wlen <= 0) return 0;
+        if (prev_s >= 0 && syn_cmp_word_n((const u8 *)(wl.words + prev_s), prev_l,
+                                          wl.words + ws, wlen, 0) >= 0) {
+            return 0;
+        }
+        prev_s = ws;
+        prev_l = wlen;
+        if (pos < wl.byte_len && wl.words[pos] == ' ') pos++;
     }
     return 1;
 }
@@ -408,10 +434,8 @@ static i32 syn_tokenize_delim_table(const u8 *d, i32 len, u8 delim, SynSpan *out
 static i32 syn_tokenize_extra_markup(const u8 *d, i32 len, SynLang lang, SynSpan *out, i32 max_spans);
 
 static i32 syn_tokenize_latex(const u8 *d, i32 len, SynSpan *out, i32 max_spans) {
-    static const char *const kTexFuncs[] = {
-        "chapter", "part", "section", "subsection", "subsubsection", "title",
-    };
-    SynWordList fn_wl = { kTexFuncs, (i32)countof(kTexFuncs) };
+    static const char kTexFuncs[] = "chapter part section subsection subsubsection title";
+    SynWordList fn_wl = { kTexFuncs, (i32)(sizeof(kTexFuncs) - 1u) };
     i32 out_n = 0;
     i32 i = 0;
     for (i32 iter = 0; iter < len && i < len && out_n < max_spans; ++iter) {
@@ -751,7 +775,7 @@ static void syn_score_punct(const u8 *d, i32 len, i32 i,
         }
     } else if (c == ':') {
         if (SYN_AT(d, len, i, "::")) {
-            static const char *const kOdinDecl[] = { "bit_field", "bit_set", "distinct", "enum", "struct", "union" };
+            static const char kOdinDecl[] = "bit_field bit_set distinct enum struct union";
             i32 p = syn_skip_hws(d, len, i + 2);
             if (p < len && d[p] == '#') p = syn_skip_hws(d, len, syn_scan_ident(d, len, p + 1));
             if (p < len && syn_is_ident_start(d[p])) {

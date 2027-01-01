@@ -609,6 +609,7 @@ static void note_dir_browser_draw(NoteUi *ui, Rect r) {
     i32 btn_w = i32_max(hdr.h, ui_sc(z, NDB_BTN_W_DP, NDB_BTN_W_MIN));
     if (ndb_hdr_icon_btn(ui, &hdr, btn_w, DRAW_ICON_CLOSE, 1, note_tr(app, STR("Close Folder Sidebar")))) {
         app->show_dir_browser = 0;
+        note_app_mark_config_dirty(app, 0, ui->now_sec);
     }
     if (ndb_hdr_icon_btn(ui, &hdr, btn_w, DRAW_ICON_REFRESH, 1, note_tr(app, STR("Refresh Folder")))) {
         ndb_reload_root(db);

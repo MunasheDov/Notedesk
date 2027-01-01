@@ -708,7 +708,13 @@ static i32 md_draw_inline_runs(SwCanvas *c, const ThemePalette *th, Str seg, i32
                                           ? OS_FONT_BOLD_ITALIC
                                           : ((rd == 2) ? OS_FONT_BOLD
                                                        : ((base_style == OS_FONT_BOLD) ? OS_FONT_BOLD_ITALIC : OS_FONT_ITALIC));
-                    md_run_or_hit(c, st, px, &pen_26_6, &prev_cp, text_y, seg, pos + (isize)rd, ed,
+                    isize i0 = pos + (isize)rd, i1 = ed;
+                    if (i1 - i0 >= MD_INLINE_DELIM_TRIPLE && seg.data[i0] == '`' && seg.data[i1 - 1] == '`') {
+                        st = OS_FONT_CODE;
+                        i0++;
+                        i1--;
+                    }
+                    md_run_or_hit(c, st, px, &pen_26_6, &prev_cp, text_y, seg, i0, i1,
                                   base_col, base_deco, has_bg, bg_px, tab_w, base_26_6, out_link);
                     pos = ed + (isize)rd;
                     continue;
@@ -854,11 +860,13 @@ static b32 md_handle_interactions(NoteUi *ui, NoteTab *tab, VisRowInfo *rows, co
             MdLinkHit lh_hit = {0};
             i32 cy = vr->y + vr->md_pad_top, ch = i32_max(1, vr->row_h - vr->md_pad_top - vr->md_pad_bot);
             (void)md_draw_inline_runs(0, ui->th, seg, tx, cy, cy, ch, st, use_px, dpi, eff_tab_w, ui->th->text, DECO_NONE, 0, 0u, inp, &lh_hit);
-            if (!lh_hit.hit && inp->mouse_x >= tx) {
+            if (!lh_hit.hit && !tab->is_virtual_doc && inp->mouse_x >= tx) {
                 MdLinkHit q = { .want_offset = 1, .target_x_26_6 = inp->mouse_x * (1 << OS_FONT_ADV_SHIFT) };
                 (void)md_draw_inline_runs(0, 0, seg, tx, cy, cy, ch, st, use_px, dpi, eff_tab_w, rgba(0, 0, 0, 0), DECO_NONE, 0, 0u, 0, &q);
                 NoteLinkSpan sp;
-                if (q.found_offset && nlk_find_confirmed_at_col(app, tab, ui->now_sec, row_lines[ri], vr->seg_start, vr->seg_end, vr->seg_start + (i32)q.hit_byte, &sp)) {
+                i32 hit_col = vr->seg_start + (i32)q.hit_byte;
+                if (q.found_offset && !nlk_in_backtick_span(row_lines[ri], hit_col) &&
+                    nlk_find_confirmed_at_col(app, tab, ui->now_sec, row_lines[ri], vr->seg_start, vr->seg_end, hit_col, &sp)) {
                     MdLinkHit sqh = { .span_q = { .active = 1, .q_lo = i32_max(0, sp.byte_s - vr->seg_start), .q_hi = i32_min(vr->seg_end - vr->seg_start, sp.byte_e - vr->seg_start) } };
                     (void)md_draw_inline_runs(0, 0, seg, tx, cy, cy, ch, st, use_px, dpi, eff_tab_w, rgba(0, 0, 0, 0), DECO_NONE, 0, 0u, 0, &sqh);
                     Rect lr = rect_make(sqh.span_q.x0, cy, i32_max(1, sqh.span_q.x1 - sqh.span_q.x0), ch);
@@ -870,9 +878,9 @@ static b32 md_handle_interactions(NoteUi *ui, NoteTab *tab, VisRowInfo *rows, co
                 }
             }
             if (lh_hit.hit && note_links_handle_hit(ui, tab, lh_hit.url, lh_hit.rect, 1)) return 1;
-            if (lh_hit.hit && tab->is_virtual_doc) {
+            if (lh_hit.hit && tab->is_virtual_doc && note_help_is_uri(nlk_strip_angle_trim(lh_hit.url))) {
                 if (ui->f.cursor) *ui->f.cursor = OS_CURSOR_HAND;
-                if (clicked && note_help_is_uri(nlk_strip_angle_trim(lh_hit.url))) {
+                if (clicked) {
                     note_app_close_popover(app, 1);
                     app->focus = FOCUS_EDITOR;
                     (void)note_links_open_target(app, tab, lh_hit.url);

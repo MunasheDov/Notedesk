@@ -450,6 +450,13 @@ static void draw_tool_bar(NoteUi *ui, NoteTab *tab, ChromeAnchors *ca) {
             (void)note_table_exec_cmd(app, CMD_TABLE_TOGGLE_HEADER, ui->now_sec);
             *ui->f.needs_redraw = 1;
         }
+    } else if (has_text && note_tab_supports_visual_preview(tab)) {
+        Str vlbl = note_tab_vis_toggle_label(tab);
+        Str vtip = note_cmd_fmt_tip(app, note_path_is_3d_model(tab->path) ? "Toggle 3D Preview" : "Toggle Visual Preview", CMD_TOGGLE_VISUAL_PREVIEW);
+        if (chrome_tool_slot(ui, ca, &row, 1, f12, vlbl, vtip, 1, tab->view_id == VIEW_VISUAL_PREVIEW, 0, CMD_TOGGLE_VISUAL_PREVIEW)) {
+            (void)note_cmd_exec(app, CMD_TOGGLE_VISUAL_PREVIEW, ui->now_sec);
+            *ui->f.needs_redraw = 1;
+        }
     }
     /* Left file group (flush to left edge, zero dead gap within group) */
     if (chrome_tool_slot(ui, ca, &row, 0, f12, note_tr(app, STR("New")), note_cmd_fmt_tip(app, note_tr_c(app, "New Scratch"), CMD_NEW_SCRATCH), 1, 0, 0, CMD_NEW_SCRATCH)) {
@@ -494,16 +501,12 @@ static void draw_tool_bar(NoteUi *ui, NoteTab *tab, ChromeAnchors *ca) {
     if (row.w >= chrome_btn_w(z, f12, undo_lbl) + sep_w) {
         chrome_draw_group_sep(c, th, rect_cut_left(&row, sep_w));
         if (chrome_tool_slot(ui, ca, &row, 0, f12, undo_lbl, note_cmd_fmt_tip(app, note_tr_c(app, "Undo"), CMD_UNDO), can_undo, 0, 0, CMD_UNDO) &&
-            has_text && note_tab_undo(tab)) {
-            note_app_ensure_cursor_visible(app, tab);
-            note_app_refresh_tab_meta(app, tab);
+            has_text && note_cmd_exec(app, CMD_UNDO, ui->now_sec)) {
             *ui->f.needs_redraw = 1;
         }
     }
     if (chrome_tool_slot(ui, ca, &row, 0, f12, note_tr(app, STR("Redo")), note_cmd_fmt_tip(app, note_tr_c(app, "Redo"), CMD_REDO), can_redo, 0, 0, CMD_REDO) &&
-        has_text && note_tab_redo(tab)) {
-        note_app_ensure_cursor_visible(app, tab);
-        note_app_refresh_tab_meta(app, tab);
+        has_text && note_cmd_exec(app, CMD_REDO, ui->now_sec)) {
         *ui->f.needs_redraw = 1;
     }
     if (chrome_tool_slot(ui, ca, &row, 0, f12, note_tr(app, STR("Find")),
@@ -576,8 +579,10 @@ static void chrome_goto_submit(NoteApp *app, NoteTab *tab) {
     doc_line_bounds(&tab->doc, line_no - 1, &ls, &le, 0);
     i64 off = ls;
     for (i64 c_i = 1; c_i < col_no && off < le; ++c_i) off = doc_step_right(&tab->doc, off);
+    i64 prev_cur = tab->doc.cursor, prev_top = tab->top_line;
     doc_move_cursor(&tab->doc, off, 0);
     note_app_center_cursor(app, tab);
+    note_tab_hist_record_jump(tab, prev_cur, prev_top, tab->doc.cursor, tab->top_line);
     app->goto_open = 0;
     app->focus = FOCUS_EDITOR;
 }

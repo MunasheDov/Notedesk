@@ -864,6 +864,7 @@ static b32 word_fmt_apply_align(NoteTab *tab, NoteWordFmtCmd cmd, f64 now_sec) {
 void note_word_toggle_mode(NoteApp *app) {
     NoteTab *tab = note_app_active_tab(app);
     if (!tab || tab->is_diff || tab->doc.is_binary) return;
+    NoteViewId prev_v = tab->view_id;
     tab->word_mode = !tab->word_mode;
     if (tab->word_mode) {
         tab->md_wysiwyg = 1;
@@ -874,6 +875,8 @@ void note_word_toggle_mode(NoteApp *app) {
     } else {
         note_app_set_status(app, "Word Processing Mode OFF");
     }
+    note_tab_sync_view_id(tab);
+    if (tab->view_id != prev_v) note_tab_hist_record_view(tab, (u32)prev_v, (u32)tab->view_id);
     tab->max_scroll_valid = 0;
     app->fast_paint.valid = 0;
     note_app_refresh_tab_meta(app, tab);
@@ -914,6 +917,10 @@ void note_word_toggle_outline(NoteApp *app) {
 b32 note_word_exec_fmt(NoteApp *app, NoteWordFmtCmd cmd, f64 now_sec) {
     NoteTab *tab = note_app_active_tab(app);
     if (!tab || tab->is_diff || tab->doc.is_binary) return 0;
+    if (syn_lang_is_code(tab->lang) && !tab->word_mode) {
+        note_app_set_status(app, "Formatting requires a Markdown, Word, or plain text document");
+        return 1;
+    }
 
     u64 before_gen = tab->doc.edit_gen;
     b32 ok = 0;

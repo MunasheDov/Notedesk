@@ -12,14 +12,25 @@
 enum {
     NHIST_MAX_ENTRIES = 64, NHIST_VERSION = 1u, NHIST_HDR_BYTES = 16, NHIST_HDR_LEN_OFF = 8,
     NHIST_HDR_CRC_OFF = 12, NHIST_MAGIC_LEN = 4, NHIST_MAGIC_B3 = 3, NHIST_MAX_FILE_BYTES = 512 * 1024,
-    NHIST_WRITE_BUF_CAP = 256 * 1024, NHIST_F_VIRTUAL = 1u << 0, NHIST_MAX_DIR_LIST = 128,
-    NHIST_NAV_MIN_W = 22, NHIST_ADDR_MIN_W = 140, NHIST_ADDR_PAD_Y_MIN = 2, NHIST_ADDR_GAP_MIN = 4,
-    NHIST_SEP_MIN_W = 5, NHIST_FILE_PFX_LEN = 7, NHIST_SCRATCH_PFX_N = 10,
+    NHIST_WRITE_BUF_CAP = 256 * 1024, NHIST_F_VIRTUAL = 1u << 0, NHIST_F_SCRATCH = 1u << 1,
+    NHIST_F_HAS_VIEW = 1u << 2, NHIST_VIEW_SHIFT = 8u, NHIST_VIEW_MASK = 0xFFu, NHIST_JUMP_MIN_LINES = 8,
+    NHIST_MAX_DIR_LIST = 128, NHIST_NAV_MIN_W = 22, NHIST_ADDR_MIN_W = 140, NHIST_ADDR_PAD_Y_MIN = 2,
+    NHIST_ADDR_GAP_MIN = 4, NHIST_SEP_MIN_W = 5, NHIST_FILE_PFX_LEN = 7, NHIST_SCRATCH_PFX_N = 10,
     NHIST_MOD_MASK = OS_MOD_SHIFT | OS_MOD_CTRL | OS_MOD_ALT,
 };
 
 static const f32 NHIST_NAV_W_DP = 26.0f, NHIST_ADDR_MIN_DP = 140.0f, NHIST_ADDR_PAD_Y_DP = 3.0f, NHIST_ADDR_GAP_DP = 4.0f, NHIST_SEP_W_DP = 7.0f;
-typedef struct { char uri[PATH_CAP]; i64 cursor; i64 top_line; b32 is_virtual; } NoteHistEntry;
+typedef struct {
+    char uri[PATH_CAP];
+    i64  cursor;
+    i64  top_line;
+    i64  hex_sel_off;
+    i64  hex_scroll_row;
+    u32  view_id;
+    b32  has_view_id;
+    b32  is_virtual;
+    b32  is_scratch;
+} NoteHistEntry;
 typedef struct { NoteHistEntry entries[NHIST_MAX_ENTRIES]; i32 count; i32 cur_idx; b32 navigating; } NoteTabHistory;
 typedef struct { const char *uri; const char *label; } NoteAddrPreset;
 
@@ -29,8 +40,9 @@ static const NoteAddrPreset kNoteHelpSuggs[] = {
     { "help://settings",  "help://settings — Configuration & Tweaks" },
     { "help://modes",     "help://modes — Document Modes Guide" },
     { "help://formats",   "help://formats — Supported File Formats" },
-    { "help://plugins",   "help://plugins — Hybrid Plugin System" },
-    { "help://plan9",     "help://plan9 — Plan 9 Pipe & Plumber" },
+    { "help://plugins",     "help://plugins — Customization & Plugins" },
+    { "help://plan9",       "help://plan9 — Address Bar, Links & Pipes" },
+    { "help://spreadsheet", "help://spreadsheet — Spreadsheet & Formula Reference" },
 };
 static const NoteAddrPreset kNotePipeSuggs[] = {
     { "|sort", "|sort — Sort lines" }, { "|uniq", "|uniq — Deduplicate lines" },
@@ -62,15 +74,8 @@ void note_tab_hist_free(NoteTab *tab) {
     tab->nav_hist = 0;
 }
 
-void note_tab_hist_push(NoteTab *tab, const char *uri_or_path, i64 cursor, i64 top_line) {
-    if (!tab || !uri_or_path || !uri_or_path[0]) return;
-    NoteTabHistory *h = nhist_ensure(tab);
-    if (!h || h->navigating) return;
-    if (h->cur_idx >= 0 && h->cur_idx < h->count && cstr_eq(h->entries[h->cur_idx].uri, uri_or_path)) {
-        h->entries[h->cur_idx].cursor = i64_max(0, cursor);
-        h->entries[h->cur_idx].top_line = i64_max(0, top_line);
-        return;
-    }
+static void nhist_append_entry(NoteTabHistory *h, const char *uri_or_path, i64 cursor, i64 top_line,
+                               i64 hex_off, i64 hex_row, u32 view_id, b32 has_view_id, b32 is_scratch) {
     if (h->cur_idx >= 0 && h->cur_idx + 1 < h->count) h->count = h->cur_idx + 1;
     if (h->count >= NHIST_MAX_ENTRIES) {
         mem_move(&h->entries[0], &h->entries[1], (usize)(NHIST_MAX_ENTRIES - 1) * sizeof(NoteHistEntry));
@@ -81,8 +86,85 @@ void note_tab_hist_push(NoteTab *tab, const char *uri_or_path, i64 cursor, i64 t
     cstr_copy_cstr(e->uri, (isize)sizeof(e->uri), uri_or_path);
     e->cursor = i64_max(0, cursor);
     e->top_line = i64_max(0, top_line);
+    e->hex_sel_off = i64_max(0, hex_off);
+    e->hex_scroll_row = i64_max(0, hex_row);
+    e->view_id = view_id;
+    e->has_view_id = has_view_id ? 1 : 0;
     e->is_virtual = note_help_is_uri(str_from_cstr(uri_or_path)) ? 1 : 0;
+    e->is_scratch = is_scratch ? 1 : 0;
     h->cur_idx = h->count++;
+}
+
+void note_tab_hist_push_ex(NoteTab *tab, const char *uri_or_path, i64 cursor, i64 top_line,
+                           u32 view_id, b32 has_view_id, b32 is_scratch) {
+    if (!tab || !uri_or_path || !uri_or_path[0]) return;
+    NoteTabHistory *h = nhist_ensure(tab);
+    if (!h || h->navigating) return;
+    if (h->cur_idx >= 0 && h->cur_idx < h->count && cstr_eq(h->entries[h->cur_idx].uri, uri_or_path)) {
+        NoteHistEntry *cur = &h->entries[h->cur_idx];
+        if (!has_view_id || !cur->has_view_id || cur->view_id == view_id) {
+            cur->cursor = i64_max(0, cursor);
+            cur->top_line = i64_max(0, top_line);
+            cur->hex_sel_off = i64_max(0, tab->hex_sel_off);
+            cur->hex_scroll_row = i64_max(0, tab->hex_scroll_row);
+            if (has_view_id) {
+                cur->view_id = view_id;
+                cur->has_view_id = 1;
+            }
+            if (is_scratch) cur->is_scratch = 1;
+            return;
+        }
+    }
+    nhist_append_entry(h, uri_or_path, cursor, top_line, tab->hex_sel_off, tab->hex_scroll_row,
+                       view_id, has_view_id, is_scratch);
+}
+
+void note_tab_hist_push(NoteTab *tab, const char *uri_or_path, i64 cursor, i64 top_line) {
+    if (!tab) return;
+    note_tab_hist_push_ex(tab, uri_or_path, cursor, top_line, (u32)tab->view_id, 1, tab->is_scratch);
+}
+
+void note_tab_hist_record_view(NoteTab *tab, u32 prev_view, u32 next_view) {
+    if (!tab || tab->is_diff || prev_view == next_view) return;
+    const char *key = nhist_tab_key(tab);
+    if (!key[0]) return;
+    NoteTabHistory *h = nhist_ensure(tab);
+    if (!h || h->navigating) return;
+    if (h->count == 0) {
+        nhist_append_entry(h, key, tab->doc.cursor, tab->top_line, tab->hex_sel_off,
+                           tab->hex_scroll_row, prev_view, 1, tab->is_scratch);
+    } else if (h->cur_idx >= 0 && h->cur_idx < h->count && cstr_eq(h->entries[h->cur_idx].uri, key)) {
+        NoteHistEntry *cur = &h->entries[h->cur_idx];
+        cur->cursor = i64_max(0, tab->doc.cursor);
+        cur->top_line = i64_max(0, tab->top_line);
+        cur->hex_sel_off = i64_max(0, tab->hex_sel_off);
+        cur->hex_scroll_row = i64_max(0, tab->hex_scroll_row);
+        if (!cur->has_view_id) {
+            cur->view_id = prev_view;
+            cur->has_view_id = 1;
+        }
+        if (tab->is_scratch) cur->is_scratch = 1;
+    }
+    nhist_append_entry(h, key, tab->doc.cursor, tab->top_line, tab->hex_sel_off,
+                       tab->hex_scroll_row, next_view, 1, tab->is_scratch);
+}
+
+void note_tab_hist_record_jump(NoteTab *tab, i64 prev_cur, i64 prev_top, i64 next_cur, i64 next_top) {
+    if (!tab || tab->is_diff) return;
+    if (i64_abs(next_top - prev_top) < (i64)NHIST_JUMP_MIN_LINES && i64_abs(next_cur - prev_cur) == 0) return;
+    const char *key = nhist_tab_key(tab);
+    if (!key[0]) return;
+    NoteTabHistory *h = nhist_ensure(tab);
+    if (!h || h->navigating) return;
+    if (h->count == 0) {
+        nhist_append_entry(h, key, prev_cur, prev_top, tab->hex_sel_off,
+                           tab->hex_scroll_row, (u32)tab->view_id, 1, tab->is_scratch);
+    } else if (h->cur_idx >= 0 && h->cur_idx < h->count && cstr_eq(h->entries[h->cur_idx].uri, key)) {
+        h->entries[h->cur_idx].cursor = i64_max(0, prev_cur);
+        h->entries[h->cur_idx].top_line = i64_max(0, prev_top);
+    }
+    nhist_append_entry(h, key, next_cur, next_top, tab->hex_sel_off,
+                       tab->hex_scroll_row, (u32)tab->view_id, 1, tab->is_scratch);
 }
 
 b32 note_tab_hist_can_back(const NoteTab *tab) {
@@ -93,21 +175,145 @@ b32 note_tab_hist_can_forward(const NoteTab *tab) {
     const NoteTabHistory *h = tab ? (const NoteTabHistory *)tab->nav_hist : 0;
     return (h && h->count > 1 && h->cur_idx >= 0 && h->cur_idx + 1 < h->count) ? 1 : 0;
 }
+Str note_view_label_pub(u32 view_id) {
+    return str_from_cstr(note_view_label((NoteViewId)view_id));
+}
+
+i32 note_tab_hist_count(const NoteTab *tab, i32 *out_cur_idx) {
+    const NoteTabHistory *h = tab ? (const NoteTabHistory *)tab->nav_hist : 0;
+    if (out_cur_idx) *out_cur_idx = h ? h->cur_idx : IDX_NONE;
+    return h ? h->count : 0;
+}
+
+b32 note_tab_hist_get(const NoteTab *tab, i32 idx, NoteTabHistItem *out) {
+    const NoteTabHistory *h = tab ? (const NoteTabHistory *)tab->nav_hist : 0;
+    if (!h || !out || idx < 0 || idx >= h->count) return 0;
+    const NoteHistEntry *e = &h->entries[idx];
+    cstr_copy_cstr(out->uri, PATH_CAP, e->uri);
+    out->cursor = e->cursor;
+    out->top_line = e->top_line;
+    out->view_id = e->view_id;
+    out->has_view_id = e->has_view_id;
+    out->is_virtual = e->is_virtual;
+    out->is_scratch = e->is_scratch;
+    return 1;
+}
+
+static void nhist_save_current(NoteTab *tab, NoteTabHistory *h) {
+    if (!tab || !h || h->cur_idx < 0 || h->cur_idx >= h->count) return;
+    NoteHistEntry *cur_e = &h->entries[h->cur_idx];
+    cur_e->cursor = i64_max(0, tab->doc.cursor);
+    cur_e->top_line = i64_max(0, tab->top_line);
+    cur_e->hex_sel_off = i64_max(0, tab->hex_sel_off);
+    cur_e->hex_scroll_row = i64_max(0, tab->hex_scroll_row);
+    cur_e->view_id = (u32)tab->view_id;
+    cur_e->has_view_id = 1;
+    if (tab->is_scratch) cur_e->is_scratch = 1;
+}
+
+static b32 nhist_apply_target(NoteApp *app, NoteTab *tab, NoteTabHistory *h, i32 target) {
+    if (!app || !tab || !h || target < 0 || target >= h->count) return 0;
+    const char *cur_key = nhist_tab_key(tab);
+    ArenaTemp sc = scratch_begin(0, 0);
+    char *target_uri = arena_push(sc.arena, char, PATH_CAP);
+    NoteHistEntry *dst = &h->entries[target];
+    cstr_copy_cstr(target_uri, PATH_CAP, dst->uri);
+    i64 target_cur = dst->cursor;
+    i64 target_top = dst->top_line;
+    i64 target_hex_off = dst->hex_sel_off;
+    i64 target_hex_row = dst->hex_scroll_row;
+    u32 target_view = dst->view_id;
+    b32 target_has_view = dst->has_view_id;
+    b32 target_virt = (dst->is_virtual || note_help_is_uri(str_from_cstr(target_uri))) ? 1 : 0;
+    b32 target_scr = (dst->is_scratch || note_path_is_app_scratch(app, target_uri)) ? 1 : 0;
+    b32 same_doc = (cur_key[0] && cstr_eq(cur_key, target_uri)) ? 1 : 0;
+    i32 old_idx = h->cur_idx;
+    h->cur_idx = target;
+    h->navigating = 1;
+    b32 ok = 0;
+    if (same_doc) {
+        ok = 1;
+        if (target_has_view && target_view < (u32)VIEW_COUNT && (NoteViewId)target_view != tab->view_id) {
+            (void)note_tab_set_view(app, tab, (NoteViewId)target_view);
+        }
+        doc_move_cursor(&tab->doc, i64_clamp(0, target_cur, tab->doc.total_bytes), 0);
+        tab->top_line = i64_clamp(0, target_top, i64_max(0, doc_total_lines(&tab->doc) - 1));
+        tab->hex_sel_off = i64_clamp(0, target_hex_off, i64_max(0, tab->doc.total_bytes - 1));
+        tab->hex_scroll_row = i64_max(0, target_hex_row);
+        tab->top_subrow = 0;
+        tab->scroll_px_off = tab->scroll_rem_px = tab->scroll_vel_px = 0.0f;
+        tab->preferred_x_px = IDX_NONE;
+        note_doc_mode_sync(tab);
+        app->fast_paint.valid = 0;
+        note_app_mark_config_dirty(app, 0, app->last_time_sec);
+    } else {
+        ok = target_virt ? note_help_open_uri(app, str_from_cstr(target_uri), 0)
+                         : (note_app_open_path_ex(app, target_uri, target_scr, 1) >= 0);
+        if (!ok) h->cur_idx = old_idx;
+        else {
+            NoteTab *act = note_app_active_tab(app);
+            if (act && !act->is_diff) {
+                if (target_has_view && target_view < (u32)VIEW_COUNT && (NoteViewId)target_view != act->view_id) {
+                    (void)note_tab_set_view(app, act, (NoteViewId)target_view);
+                }
+                doc_move_cursor(&act->doc, i64_clamp(0, target_cur, act->doc.total_bytes), 0);
+                act->top_line = i64_clamp(0, target_top, i64_max(0, doc_total_lines(&act->doc) - 1));
+                act->hex_sel_off = i64_clamp(0, target_hex_off, i64_max(0, act->doc.total_bytes - 1));
+                act->hex_scroll_row = i64_max(0, target_hex_row);
+                act->top_subrow = 0;
+                act->scroll_px_off = act->scroll_rem_px = act->scroll_vel_px = 0.0f;
+                act->preferred_x_px = IDX_NONE;
+                note_doc_mode_sync(act);
+            }
+            app->fast_paint.valid = 0;
+            note_app_mark_config_dirty(app, 0, app->last_time_sec);
+        }
+    }
+    h->navigating = 0;
+    scratch_end(sc);
+    return ok;
+}
+
+b32 note_tab_hist_go_idx(NoteApp *app, NoteTab *tab, i32 target_idx) {
+    if (!app || !tab || !tab->nav_hist) return 0;
+    NoteTabHistory *h = (NoteTabHistory *)tab->nav_hist;
+    if (h->count <= 0 || target_idx < 0 || target_idx >= h->count || target_idx == h->cur_idx) return 0;
+    nhist_save_current(tab, h);
+    const char *cur_key = nhist_tab_key(tab);
+    NoteHistEntry *e = &h->entries[target_idx];
+    b32 same_doc = (cur_key[0] && cstr_eq(cur_key, e->uri)) ? 1 : 0;
+    b32 is_virt = (e->is_virtual || note_help_is_uri(str_from_cstr(e->uri))) ? 1 : 0;
+    if (!same_doc && !is_virt && os_fs_mtime_sec(e->uri) <= 0) {
+        const char *sep = nhist_last_sep(e->uri);
+        const char *base = sep ? (sep + 1) : e->uri;
+        note_app_set_status_fmt(app, "Missing file removed from history: %s", base[0] ? base : e->uri);
+        i32 tail = h->count - target_idx - 1;
+        if (tail > 0) mem_move(&h->entries[target_idx], &h->entries[target_idx + 1], (usize)tail * sizeof(NoteHistEntry));
+        h->count--;
+        if (target_idx < h->cur_idx) h->cur_idx--;
+        return 0;
+    }
+    return nhist_apply_target(app, tab, h, target_idx);
+}
+
 b32 note_tab_hist_go(NoteApp *app, NoteTab *tab, i32 dir) {
     if (!app || !tab || !tab->nav_hist || dir == 0) return 0;
     NoteTabHistory *h = (NoteTabHistory *)tab->nav_hist;
     if (h->count <= 1 || h->cur_idx < 0 || h->cur_idx >= h->count) return 0;
     i32 step = (dir < 0) ? -1 : 1;
-    h->entries[h->cur_idx].cursor = i64_max(0, tab->doc.cursor);
-    h->entries[h->cur_idx].top_line = i64_max(0, tab->top_line);
+    nhist_save_current(tab, h);
+
+    const char *cur_key = nhist_tab_key(tab);
     ArenaTemp sc = scratch_begin(0, 0);
-    char *skipped = arena_push(sc.arena, char, NOTE_TITLE_CAP), *target_uri = arena_push(sc.arena, char, PATH_CAP);
+    char *skipped = arena_push(sc.arena, char, NOTE_TITLE_CAP);
     i32 target = h->cur_idx + step;
     while (target >= 0 && target < h->count) {
         NoteHistEntry *e = &h->entries[target];
+        b32 same_doc = (cur_key[0] && cstr_eq(cur_key, e->uri)) ? 1 : 0;
         b32 is_virt = (e->is_virtual || note_help_is_uri(str_from_cstr(e->uri))) ? 1 : 0;
-        if (!is_virt && os_fs_mtime_sec(e->uri) <= 0) {
-            const char *sep = nhist_last_sep(e->uri), *base = sep ? (sep + 1) : e->uri;
+        if (!same_doc && !is_virt && os_fs_mtime_sec(e->uri) <= 0) {
+            const char *sep = nhist_last_sep(e->uri);
+            const char *base = sep ? (sep + 1) : e->uri;
             cstr_copy_cstr(skipped, NOTE_TITLE_CAP, base[0] ? base : e->uri);
             i32 tail = h->count - target - 1;
             if (tail > 0) mem_move(&h->entries[target], &h->entries[target + 1], (usize)tail * sizeof(NoteHistEntry));
@@ -118,32 +324,7 @@ b32 note_tab_hist_go(NoteApp *app, NoteTab *tab, i32 dir) {
         }
         break;
     }
-    b32 ok = 0;
-    if (target >= 0 && target < h->count) {
-        NoteHistEntry *dst = &h->entries[target];
-        cstr_copy_cstr(target_uri, PATH_CAP, dst->uri);
-        i64 target_cur = dst->cursor, target_top = dst->top_line;
-        b32 target_virt = (dst->is_virtual || note_help_is_uri(str_from_cstr(target_uri))) ? 1 : 0;
-        i32 old_idx = h->cur_idx;
-        h->cur_idx = target;
-        h->navigating = 1;
-        ok = target_virt ? note_help_open_uri(app, str_from_cstr(target_uri), 0)
-                         : (note_app_open_path_ex(app, target_uri, 0, 1) >= 0);
-        h->navigating = 0;
-        if (!ok) h->cur_idx = old_idx;
-        else {
-            NoteTab *act = note_app_active_tab(app);
-            if (act && !act->is_diff) {
-                doc_move_cursor(&act->doc, i64_clamp(0, target_cur, act->doc.total_bytes), 0);
-                act->top_line = i64_clamp(0, target_top, i64_max(0, doc_total_lines(&act->doc) - 1));
-                act->top_subrow = 0;
-                act->scroll_px_off = act->scroll_rem_px = act->scroll_vel_px = 0.0f;
-                act->preferred_x_px = IDX_NONE;
-            }
-            app->fast_paint.valid = 0;
-            note_app_mark_config_dirty(app, 0, app->last_time_sec);
-        }
-    }
+    b32 ok = (target >= 0 && target < h->count) ? nhist_apply_target(app, tab, h, target) : 0;
     if (skipped[0]) note_app_set_status_fmt(app, "Skipped missing file: %s", skipped);
     scratch_end(sc);
     return ok;
@@ -189,7 +370,10 @@ b32 note_bincache_save_history(const NoteApp *app) {
             for (i32 j = 0; j < cnt; ++j) {
                 const NoteHistEntry *e = &h->entries[j];
                 isize ulen = isize_min(cstr_len(e->uri), (isize)PATH_CAP - 1);
-                ndbc_wr_u32(&w, e->is_virtual ? (u32)NHIST_F_VIRTUAL : 0u);
+                u32 efl = (e->is_virtual ? (u32)NHIST_F_VIRTUAL : 0u) |
+                          (e->is_scratch ? (u32)NHIST_F_SCRATCH : 0u) |
+                          (e->has_view_id ? ((u32)NHIST_F_HAS_VIEW | (((u32)e->view_id & (u32)NHIST_VIEW_MASK) << (u32)NHIST_VIEW_SHIFT)) : 0u);
+                ndbc_wr_u32(&w, efl);
                 ndbc_wr_u32(&w, (u32)ulen);
                 ndbc_wr_u64(&w, (u64)i64_max(0, e->cursor));
                 ndbc_wr_u64(&w, (u64)i64_max(0, e->top_line));
@@ -261,6 +445,9 @@ b32 note_bincache_load_history(NoteApp *app) {
                         e->cursor = i64_max(0, cur_pos);
                         e->top_line = i64_max(0, top_ln);
                         e->is_virtual = ((fl & (u32)NHIST_F_VIRTUAL) != 0u) ? 1 : 0;
+                        e->is_scratch = ((fl & (u32)NHIST_F_SCRATCH) != 0u || note_path_is_app_scratch(app, uri_buf)) ? 1 : 0;
+                        e->has_view_id = ((fl & (u32)NHIST_F_HAS_VIEW) != 0u) ? 1 : 0;
+                        e->view_id = e->has_view_id ? ((fl >> (u32)NHIST_VIEW_SHIFT) & (u32)NHIST_VIEW_MASK) : 0u;
                     }
                 }
                 if (h) h->cur_idx = (h->count > 0) ? i32_clamp(0, (i32)cur_idx, h->count - 1) : IDX_NONE;
@@ -521,32 +708,77 @@ static Rect note_chrome_menu_mid_rect(const NoteTab *tab, const ChromeAnchors *c
     for (isize i = 0; i < countof(mbs); ++i) if (mbs[i]->w > 0 && mbs[i]->x + mbs[i]->w > x0) x0 = mbs[i]->x + mbs[i]->w;
     return rect_make(x0, row.y, i32_max(0, (row.x + row.w) - x0), row.h);
 }
+static const f64 NHIST_HOLD_OPEN_SEC = 0.35;
+enum { NHIST_CLICK_SLOP_PX = 8 };
+
 static void nhist_draw_nav_btn(NoteUi *ui, NoteTab *tab, ChromeAnchors *ca, Rect r, DrawIconId icon, b32 enabled, i32 dir, Str tip, NoteCmdId cid) {
-    UiBtnResult res = ui_icon_button(&ui->f, r, icon, enabled, 0, 0, 1);
-    if (res.clicked && enabled) {
-        (void)note_tab_hist_go(ui->app, tab, dir);
+    NoteApp *app = ui->app;
+    const OS_Input *inp = ui->f.inp;
+    NoteAppV3State *v3 = note_app_v3_ensure(app);
+    b32 held_here = (v3 && v3->nav_hold_dir == dir && !v3->nav_hold_opened) ? 1 : 0;
+    UiBtnResult res = ui_icon_button(&ui->f, r, icon, enabled, held_here, 0, 1);
+
+    if (res.clicked && enabled && tab && v3) {
+        v3->nav_hold_dir = dir;
+        v3->nav_hold_since_sec = ui->now_sec;
+        v3->nav_hold_tab_uid = tab->tab_uid;
+        v3->nav_hold_opened = 0;
         *ui->f.needs_redraw = 1;
     }
+    if (v3 && v3->nav_hold_dir == dir && !v3->nav_hold_opened && inp) {
+        if (!enabled || !tab || tab->tab_uid != v3->nav_hold_tab_uid) {
+            v3->nav_hold_dir = 0;
+            v3->nav_hold_since_sec = 0.0;
+        } else if (inp->btn_down[OS_MBTN_LEFT]) {
+            if (ui->now_sec - v3->nav_hold_since_sec >= NHIST_HOLD_OPEN_SEC) {
+                v3->nav_hold_opened = 1;
+                note_nav_hist_pop_open(app, dir, 1);
+                ca->clicked_chrome_toggle = 1;
+                *ui->f.needs_redraw = 1;
+            }
+        } else {
+            Rect slop = rect_make(r.x - NHIST_CLICK_SLOP_PX, r.y - NHIST_CLICK_SLOP_PX,
+                                  r.w + NHIST_CLICK_SLOP_PX * 2, r.h + NHIST_CLICK_SLOP_PX * 2);
+            v3->nav_hold_dir = 0;
+            v3->nav_hold_since_sec = 0.0;
+            if (ui_region_contains(slop, inp->mouse_x, inp->mouse_y)) {
+                (void)note_tab_hist_go(app, tab, dir);
+            }
+            *ui->f.needs_redraw = 1;
+        }
+    }
+
     if (res.hovered) chrome_set_tooltip(ui, ca, r, tip, 1);
+    if (enabled && ui->f.allow_input && inp && inp->btn_pressed[OS_MBTN_RIGHT] &&
+        (inp->mods & OS_MOD_SHIFT) == 0u && ui_region_contains(r, inp->mouse_x, inp->mouse_y)) {
+        note_nav_hist_pop_open(app, dir, 0);
+        ca->clicked_chrome_toggle = 1;
+        *ui->f.needs_redraw = 1;
+        return;
+    }
     chrome_kbd_rclick(ui, r, cid);
 }
 
 static void note_chrome_draw_nav_addr(NoteUi *ui, NoteTab *tab, ChromeAnchors *ca, Rect mid, i32 f12) {
     NoteApp *app = ui->app;
     f32 z = ui->f.scale;
-    if ((app->classic_menus || app->toolbar_auto_folded) &&
-        tab && !tab->is_diff && syn_lang_has_wysiwyg(tab->lang) && mid.w > 0) {
+    if ((app->classic_menus || app->toolbar_auto_folded) && tab && !tab->is_diff && mid.w > 0) {
         i32 mmin = note_chrome_menus_min_w_tr(app, z, f12);
         i32 rem_w = (mid.x + mid.w) - ca->toolbar_rect.x;
-        b32 is_tbl = syn_lang_is_table(tab->lang);
-        i32 w1 = chrome_btn_w(z, f12, note_tr(app, is_tbl ? STR("Table") : STR("WYSIWYG")));
-        if (rem_w >= w1 + mmin) {
-            rem_w -= w1;
-            mid.w = i32_max(0, mid.w - w1);
-        }
-        if (is_tbl && tab->md_wysiwyg) {
-            i32 w2 = chrome_btn_w(z, f12, note_tr(app, STR("Header")));
-            if (rem_w >= w2 + mmin) mid.w = i32_max(0, mid.w - w2);
+        if (syn_lang_has_wysiwyg(tab->lang)) {
+            b32 is_tbl = syn_lang_is_table(tab->lang);
+            i32 w1 = chrome_btn_w(z, f12, note_tr(app, is_tbl ? STR("Table") : STR("WYSIWYG")));
+            if (rem_w >= w1 + mmin) {
+                rem_w -= w1;
+                mid.w = i32_max(0, mid.w - w1);
+            }
+            if (is_tbl && tab->md_wysiwyg) {
+                i32 w2 = chrome_btn_w(z, f12, note_tr(app, STR("Header")));
+                if (rem_w >= w2 + mmin) mid.w = i32_max(0, mid.w - w2);
+            }
+        } else if (note_tab_supports_visual_preview(tab)) {
+            i32 w1 = chrome_btn_w(z, f12, note_tab_vis_toggle_label(tab));
+            if (rem_w >= w1 + mmin) mid.w = i32_max(0, mid.w - w1);
         }
     }
     app->nav_back_btn = app->nav_fwd_btn = app->addr_bar_rect = rect_make(0, 0, 0, 0);
@@ -554,9 +786,9 @@ static void note_chrome_draw_nav_addr(NoteUi *ui, NoteTab *tab, ChromeAnchors *c
     if (mid.w < sep_w + nav_w * 2) return;
     chrome_draw_group_sep(ui->f.c, ui->th, rect_cut_left(&mid, sep_w));
     app->nav_back_btn = rect_cut_left(&mid, nav_w);
-    nhist_draw_nav_btn(ui, tab, ca, app->nav_back_btn, DRAW_ICON_ARROW_LEFT, note_tab_hist_can_back(tab), -1, STR("Back (Alt+Left)"), CMD_NAV_BACK);
+    nhist_draw_nav_btn(ui, tab, ca, app->nav_back_btn, DRAW_ICON_ARROW_LEFT, note_tab_hist_can_back(tab), -1, STR("Back (Alt+Left \xC2\xB7 Hold or right-click for history)"), CMD_NAV_BACK);
     app->nav_fwd_btn = rect_cut_left(&mid, nav_w);
-    nhist_draw_nav_btn(ui, tab, ca, app->nav_fwd_btn, DRAW_ICON_ARROW_RIGHT, note_tab_hist_can_forward(tab), 1, STR("Forward (Alt+Right)"), CMD_NAV_FORWARD);
+    nhist_draw_nav_btn(ui, tab, ca, app->nav_fwd_btn, DRAW_ICON_ARROW_RIGHT, note_tab_hist_can_forward(tab), 1, STR("Forward (Alt+Right \xC2\xB7 Hold or right-click for history)"), CMD_NAV_FORWARD);
     Rect addr_slot = rect_pad_xy(mid, ui_sc(z, NHIST_ADDR_GAP_DP, NHIST_ADDR_GAP_MIN), ui_sc(z, NHIST_ADDR_PAD_Y_DP, NHIST_ADDR_PAD_Y_MIN));
     WAddrBar *bar = (addr_slot.w >= ui_sc(z, NHIST_ADDR_MIN_DP, NHIST_ADDR_MIN_W) && addr_slot.h >= NC_MIN_BTN_H) ? naddr_ensure(app) : 0;
     if (!bar) return;

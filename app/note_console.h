@@ -424,7 +424,9 @@ static void ncon_draw_ansi_seg(SwCanvas *c, const ThemePalette *th, const NoteCo
             if ((act->flags & NCON_AF_UL) != 0u) has_ul = 1;
         }
 
-        i32 run_w = note_measure_span_px(lstr, cur, next_b, pen_x - base_x, OS_FONT_MONO, fpx, NCON_TAB_W);
+        i32 run_w = (has_bg || has_ul)
+                        ? note_measure_span_px(lstr, cur, next_b, pen_x - base_x, OS_FONT_MONO, fpx, NCON_TAB_W)
+                        : 0;
         if (has_bg && run_w > 0) {
             draw_rect_fill(c, rect_make(pen_x, row_y, run_w, lh), bg_c);
         }
@@ -450,7 +452,7 @@ static void ncon_draw_ansi_seg(SwCanvas *c, const ThemePalette *th, const NoteCo
         if (has_ul && run_w > 0) {
             draw_rect_fill(c, rect_make(pen_x, row_y + text_dy + ascent + 1, run_w, 1), fg);
         }
-        pen_x += run_w;
+        pen_x = (has_bg || has_ul) ? (pen_x + run_w) : tx;
         cur = next_b;
     }
 }
@@ -808,7 +810,7 @@ static void note_console_draw(NoteUi *ui, Rect dock_r) {
 
     if (con->doc.total_bytes == 0) {
         draw_text(c, OS_FONT_MONO, fpx, text_r.x, text_r.y + text_dy,
-                  STR("No output yet. Press Ctrl+F5 to run a file task (or type notes here)."), th->muted_text);
+                  STR("No output yet. Press Ctrl+F5 or Shift+F5 to run a file task (or type notes here)."), th->muted_text);
     }
 
     for (i32 ri = 0; ri < rcnt; ++ri) {

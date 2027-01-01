@@ -513,6 +513,10 @@ void note_app_locate_missing_tab(NoteApp *app, i32 idx);
 /* ---- Wave 11: Tab History, Hybrid Address Bar, Document Modes, Help, HTML WYSIWYG & Plan 9 ---- */
 
 void        note_tab_hist_push(NoteTab *tab, const char *uri_or_path, i64 cursor, i64 top_line);
+void        note_tab_hist_push_ex(NoteTab *tab, const char *uri_or_path, i64 cursor, i64 top_line,
+                                  u32 view_id, b32 has_view_id, b32 is_scratch);
+void        note_tab_hist_record_view(NoteTab *tab, u32 prev_view, u32 next_view);
+void        note_tab_hist_record_jump(NoteTab *tab, i64 prev_cur, i64 prev_top, i64 next_cur, i64 next_top);
 b32         note_tab_hist_can_back(const NoteTab *tab);
 b32         note_tab_hist_can_forward(const NoteTab *tab);
 b32         note_tab_hist_go(NoteApp *app, NoteTab *tab, i32 dir);
@@ -582,6 +586,7 @@ void        note_tab_apply_smart_defaults(NoteApp *app, NoteTab *tab);
 
 void        note_tab_free_bin_view(NoteTab *tab);
 void        note_tab_free_vis_preview(NoteTab *tab);
+void        note_tab_trim_vis_preview(NoteTab *tab);
 void        note_bin_draw_viewport(NoteUi *ui, NoteTab *tab, Rect pane_r);
 void        note_vis_preview_draw_pane(NoteUi *ui, NoteTab *tab, Rect preview_r);
 b32         note_vis_preview_wants_keys(const NoteTab *tab, const OS_Input *inp);
@@ -616,6 +621,10 @@ void        note_spell_toggle(NoteApp *app);
 void        note_spell_add_personal(NoteApp *app, Str word);
 void        note_spell_ignore_session(NoteApp *app, Str word);
 const u8   *note_spell_dict_zlib(isize *out_zlen, isize *out_raw_len);
+const OS_IconImage *note_window_icons(isize *out_count);
+Str         note_bundled_changelog(void);
+b32         note_links_format_tooltip(NoteApp *app, const NoteTab *tab, Str raw_target, char *out, isize cap);
+b32         note_links_open_target(NoteApp *app, NoteTab *tab, Str raw_target);
 
 static const f32 NOTE_SIDEBAR_DIV_DP     = 5.0f;
 static const f64 NOTE_SIDEBAR_DBLCLK_SEC = 0.42;
@@ -830,3 +839,87 @@ static inline b32 note_ratio_split_h(NoteUi *ui, Rect pane_r, NoteRatioSplit *rs
     note_surface_end(c);
     return (rs->dragging || did_commit) ? 1 : 0;
 }
+
+static inline b32 note_path_is_3d_model(const char *path) {
+    if (!path || !path[0]) return 0;
+    Str p = str_from_cstr(path);
+    return (str_ends_with_nocase(p, STR(".obj")) ||
+            str_ends_with_nocase(p, STR(".glb")) ||
+            str_ends_with_nocase(p, STR(".gltf")) ||
+            str_ends_with_nocase(p, STR(".stl")) ||
+            str_ends_with_nocase(p, STR(".ply"))) ? 1 : 0;
+}
+
+static inline b32 note_path_is_auto_3d_preview(const char *path) {
+    if (!path || !path[0]) return 0;
+    Str p = str_from_cstr(path);
+    return (str_ends_with_nocase(p, STR(".glb")) ||
+            str_ends_with_nocase(p, STR(".gltf")) ||
+            str_ends_with_nocase(p, STR(".stl")) ||
+            str_ends_with_nocase(p, STR(".ply"))) ? 1 : 0;
+}
+
+static inline b32 note_tab_supports_visual_preview(const NoteTab *tab) {
+    if (!tab || tab->is_diff) return 0;
+    if (note_path_is_3d_model(tab->path)) return 1;
+    if (tab->doc.is_binary) return 0;
+    if (tab->view_id == VIEW_VISUAL_PREVIEW) return 1;
+    if (tab->lang == SYN_LANG_DOT || tab->lang == SYN_LANG_OBJ) return 1;
+    if (!tab->path[0]) return 0;
+    Str p = str_from_cstr(tab->path);
+    return (str_ends_with_nocase(p, STR(".svg")) ||
+            str_ends_with_nocase(p, STR(".dot")) ||
+            str_ends_with_nocase(p, STR(".gv")) ||
+            str_ends_with_nocase(p, STR(".mtl"))) ? 1 : 0;
+}
+
+static inline Str note_tab_vis_toggle_label(const NoteTab *tab) {
+    return (tab && note_path_is_3d_model(tab->path)) ? STR("3D Preview") : STR("Preview");
+}
+
+typedef struct {
+    char uri[PATH_CAP];
+    i64  cursor;
+    i64  top_line;
+    u32  view_id;
+    b32  has_view_id;
+    b32  is_virtual;
+    b32  is_scratch;
+} NoteTabHistItem;
+
+i32  note_tab_hist_count(const NoteTab *tab, i32 *out_cur_idx);
+b32  note_tab_hist_get(const NoteTab *tab, i32 idx, NoteTabHistItem *out);
+b32  note_tab_hist_go_idx(NoteApp *app, NoteTab *tab, i32 target_idx);
+void note_nav_hist_pop_open(NoteApp *app, i32 dir, b32 from_hold);
+void note_nav_hist_pop_free(NoteApp *app);
+f64  note_nav_hist_next_due_sec(const NoteApp *app);
+b32  note_help_lookup_uri(Str uri, Str *out_title, Str *out_body);
+Str  note_view_label_pub(u32 view_id);
+b32  note_tab_follow_rename(NoteApp *app, NoteTab *tab);
+
+typedef struct {
+    u64 os_rss_bytes;
+    u64 os_private_bytes;
+    u64 os_shared_bytes;
+    u64 os_peak_rss_bytes;
+    b32 os_has_split;
+    u64 fb_bytes;
+    u64 font_atlas_bytes;
+    u64 font_atlas_used_bytes;
+    i32 font_atlas_buckets;
+    u64 core_bytes;
+    u64 doc_orig_heap_bytes;
+    u64 doc_orig_mmap_bytes;
+    u64 doc_edit_bytes;
+    u64 undo_bytes;
+    u64 table_bytes;
+    u64 views_bytes;
+    u64 accounted_bytes;
+    u64 unaccounted_bytes;
+    i32 tab_count;
+    i64 total_doc_bytes;
+} NoteMemSnapshot;
+
+void note_mem_snapshot(const NoteApp *app, NoteMemSnapshot *out);
+void note_mem_format_kv(const NoteMemSnapshot *s, StrBuf *out);
+u64  note_vis_and_bin_ram_bytes(const NoteTab *tab);

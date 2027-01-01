@@ -77,30 +77,87 @@ b32 os_dialog_open_file(const char *title, const char *initial_dir,
     return 0;
 }
 
+enum {
+    LINUX_MMAP_COPY_MAX   = 64 * 1024 * 1024,
+    LINUX_VFS_READ_MAX    = 1 * 1024 * 1024,
+    LINUX_POSIX_MODE_MASK = 07777,
+};
+
 b32 os_fs_mmap_ro(const char *path, OS_FileMap *out) {
-    if (!path || !path[0] || !out) return 0;
+    if (!path || !path[0] || !out) {
+        linux_fs_set_err(OS_FS_NOT_FOUND);
+        return 0;
+    }
     mem_zero(out, sizeof(*out));
     int fd = open(path, O_RDONLY | O_CLOEXEC);
-    if (fd < 0) return 0;
+    if (fd < 0) {
+        linux_fs_set_errno(errno);
+        return 0;
+    }
     struct stat st;
-    if (fstat(fd, &st) != 0 || !S_ISREG(st.st_mode) || st.st_size < 0) {
+    if (fstat(fd, &st) != 0) {
+        linux_fs_set_errno(errno);
+        close(fd);
+        return 0;
+    }
+    if (S_ISDIR(st.st_mode)) {
+        linux_fs_set_err(OS_FS_IS_DIR);
+        close(fd);
+        return 0;
+    }
+    if (!S_ISREG(st.st_mode) || st.st_size < 0) {
+        linux_fs_set_err(OS_FS_IO_ERROR);
         close(fd);
         return 0;
     }
     i64 sz = (i64)st.st_size;
     if (sz == 0) {
+        /* Try reading virtual files (e.g. /proc) that report st_size == 0 */
+        u8 *vbuf = (u8 *)os_mem_alloc((usize)LINUX_VFS_READ_MAX);
+        isize got = vbuf ? linux_read_all(fd, vbuf, LINUX_VFS_READ_MAX) : 0;
         close(fd);
-        out->data = 0;
-        out->size = 0;
-        out->mapped = 1;
+        if (got > 0) {
+            out->data = vbuf;
+            out->size = (i64)got;
+            out->mapped = 0;
+        } else {
+            if (vbuf) os_mem_free(vbuf);
+            out->data = 0;
+            out->size = 0;
+            out->mapped = 0;
+        }
+        linux_fs_set_err(OS_FS_OK);
         return 1;
     }
+    /* Copy files <= 64 MB into heap RAM and close fd immediately: eliminates SIGBUS on external truncation */
+    if (sz <= (i64)LINUX_MMAP_COPY_MAX) {
+        u8 *buf = (u8 *)os_mem_alloc((usize)sz);
+        if (buf) {
+            isize got = linux_read_all(fd, buf, (isize)sz);
+            close(fd);
+            if (got >= 0) {
+                out->data = buf;
+                out->size = (i64)got;
+                out->mapped = 0;
+                linux_fs_set_err(OS_FS_OK);
+                return 1;
+            }
+            os_mem_free(buf);
+            linux_fs_set_errno(errno);
+            return 0;
+        }
+    }
     void *p = mmap(0, (usize)sz, PROT_READ, MAP_PRIVATE, fd, 0);
+    int saved_err = errno;
     close(fd);
-    if (p == MAP_FAILED) return 0;
+    if (p == MAP_FAILED) {
+        linux_fs_set_errno(saved_err);
+        return 0;
+    }
     out->data = (const u8 *)p;
     out->size = sz;
     out->mapped = 1;
+    linux_fs_set_err(OS_FS_OK);
     return 1;
 }
 
@@ -108,6 +165,8 @@ void os_fs_munmap(OS_FileMap *m) {
     if (!m) return;
     if (m->mapped && m->data && m->size > 0) {
         munmap((void *)(uptr)m->data, (usize)m->size);
+    } else if (!m->mapped && m->data) {
+        os_mem_free((void *)(uptr)m->data);
     }
     mem_zero(m, sizeof(*m));
 }
@@ -123,38 +182,82 @@ void os_fs_mmap_prefetch(const OS_FileMap *m, i64 offset, i64 len) {
 }
 
 b32 os_fs_writer_open(OS_FileWriter *w, const char *dst_path) {
-    if (!w || !dst_path || !dst_path[0]) return 0;
-    if (cstr_len(dst_path) + LINUX_WRITER_SUFFIX_RESERVE >= (isize)sizeof(w->tmp_path)) {
+    if (!w || !dst_path || !dst_path[0]) {
+        linux_fs_set_err(OS_FS_NOT_FOUND);
         return 0;
     }
     mem_zero(w, sizeof(*w));
-    cstr_copy_cstr(w->dst_path, (isize)sizeof(w->dst_path), dst_path);
 
-    const char *slash = cstr_find_last_char(dst_path, '/');
-    if (slash && slash > dst_path) {
+    /* Resolve symlink target so atomic rename updates the target instead of replacing the symlink */
+    char resolved[LINUX_FS_PATH_CAP];
+    const char *eff_dst = dst_path;
+    struct stat lst;
+    if (lstat(dst_path, &lst) == 0 && S_ISLNK(lst.st_mode)) {
+        char *rp = realpath(dst_path, 0);
+        if (rp) {
+            if (rp[0]) {
+                cstr_copy_cstr(resolved, (isize)sizeof(resolved), rp);
+                eff_dst = resolved;
+            }
+            free(rp);
+        }
+    }
+
+    if (cstr_len(eff_dst) + LINUX_WRITER_SUFFIX_RESERVE >= (isize)sizeof(w->tmp_path)) {
+        linux_fs_set_err(OS_FS_NAME_TOO_LONG);
+        return 0;
+    }
+
+    /* Preserve existing POSIX permissions and refuse silent overwrite of read-only files */
+    mode_t want_mode = (mode_t)LINUX_FILE_MODE;
+    b32 had_existing = 0;
+    struct stat dst_st;
+    if (stat(eff_dst, &dst_st) == 0) {
+        if (S_ISDIR(dst_st.st_mode)) {
+            linux_fs_set_err(OS_FS_IS_DIR);
+            return 0;
+        }
+        if (access(eff_dst, W_OK) != 0 && (errno == EACCES || errno == EROFS)) {
+            linux_fs_set_err(OS_FS_READONLY);
+            return 0;
+        }
+        want_mode = (mode_t)(dst_st.st_mode & (mode_t)LINUX_POSIX_MODE_MASK);
+        had_existing = 1;
+    }
+
+    cstr_copy_cstr(w->dst_path, (isize)sizeof(w->dst_path), eff_dst);
+
+    const char *slash = cstr_find_last_char(eff_dst, '/');
+    if (slash && slash > eff_dst) {
         char parent[LINUX_FS_PATH_CAP];
-        isize plen = isize_min((isize)(slash - dst_path), (isize)sizeof(parent) - 1);
-        mem_copy(parent, dst_path, (usize)plen);
+        isize plen = isize_min((isize)(slash - eff_dst), (isize)sizeof(parent) - 1);
+        mem_copy(parent, eff_dst, (usize)plen);
         parent[plen] = 0;
         os_fs_mkdir_p(parent);
     }
 
     static u32 s_writer_seq = 0;
     int fd = -1;
+    int last_err = 0;
     for (i32 tries = 0; tries < LINUX_ATOMIC_WRITE_TRIES; ++tries) {
         u32 seq = __atomic_add_fetch(&s_writer_seq, 1u, __ATOMIC_RELAXED);
         cstr_fmt(w->tmp_path, (isize)sizeof(w->tmp_path), "%s.tmp.%u.%u",
-                 dst_path, (u32)getpid(), seq);
-        fd = open(w->tmp_path, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, LINUX_FILE_MODE);
-        if (fd >= 0 || errno != EEXIST) break;
+                 eff_dst, (u32)getpid(), seq);
+        fd = open(w->tmp_path, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, want_mode);
+        if (fd >= 0) break;
+        last_err = errno;
+        if (last_err != EEXIST) break;
     }
     if (fd < 0) {
+        linux_fs_set_errno(last_err);
         mem_zero(w, sizeof(*w));
         return 0;
     }
+    if (had_existing) (void)fchmod(fd, want_mode);
     w->h = (void *)(isize)(fd + 1);
     w->open = 1;
     w->failed = 0;
+    linux_fs_set_err(OS_FS_OK);
     return 1;
 }
 
@@ -167,6 +270,7 @@ b32 os_fs_writer_write(OS_FileWriter *w, const u8 *data, isize len) {
     }
     int fd = (int)((isize)w->h - 1);
     if (!linux_write_all(fd, data, len)) {
+        linux_fs_set_errno(errno);
         w->failed = 1;
         return 0;
     }
@@ -177,7 +281,14 @@ b32 os_fs_writer_commit(OS_FileWriter *w) {
     if (!w || !w->open) return 0;
     int fd = (int)((isize)w->h - 1);
     b32 ok = !w->failed;
-    if (close(fd) != 0) ok = 0;
+    if (ok && fsync(fd) != 0 && errno != EINVAL && errno != EROFS) {
+        linux_fs_set_errno(errno);
+        ok = 0;
+    }
+    if (close(fd) != 0 && ok) {
+        linux_fs_set_errno(errno);
+        ok = 0;
+    }
     w->open = 0;
     w->h = 0;
     if (!ok) {
@@ -185,9 +296,11 @@ b32 os_fs_writer_commit(OS_FileWriter *w) {
         return 0;
     }
     if (rename(w->tmp_path, w->dst_path) != 0) {
+        linux_fs_set_errno(errno);
         unlink(w->tmp_path);
         return 0;
     }
+    linux_fs_set_err(OS_FS_OK);
     return 1;
 }
 

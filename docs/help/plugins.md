@@ -9,17 +9,17 @@ You can tailor NoteDesk to your workflow through plain settings files, safe add-
 Every file in your NoteDesk settings folder reloads as soon as you save it:
 
 - **`config.ini`**: Your preferences and custom keyboard shortcuts (see [Settings Reference](help://settings)).
-- **`tasks.ini`**: Per-filetype run commands (`Ctrl+F5`) and external formatters (`Shift+Alt+F`). Open anytime via **`Tools > Configure File Tasks…`**.
+- **`tasks.ini`**: Per-filetype run commands (`Ctrl+F5` / `Shift+F5`) and external formatters (`Shift+Alt+F`). Open anytime via **`Tools > Configure File Tasks…`**.
 - **`themes/*.ini`**: Custom color schemes, also editable live in **Theme Studio** (`View > Theme Studio…`).
 - **`langs/*.ini`**: Custom keywords, comments, and heading rules for extra languages.
 - **`menus.ini`**: Hide menu entries you do not use or add your own commands and plugin actions.
 - **`tweaks.ini`**: Fine-tune spacing, UI text sizes, and timing.
 
-## File Tasks (`Ctrl+F5`)
+## File Tasks (`Ctrl+F5` / `Shift+F5`)
 
-Press **`Ctrl+F5`** (or **`Tools > Run File Task`**) to run a command for the current file's extension.
+Press **`Ctrl+F5`** or **`Shift+F5`** (or **`Tools > Run File Task`**) to compile/run a command for the current file's extension. (`Shift+F5` is provided as a conflict-free alias for Linux desktops such as XFCE/KDE where the window manager grabs `Ctrl+F5` for workspace switching; you can also right-click **`Tools > Run File Task`** to assign any shortcut.)
 
-- **Built-in defaults**: `.c`, `.cpp`/`.cc`/`.cxx`, `.py`, `.sh`, `.js`/`.mjs`, `.go`, and `.rs` work out of the box.
+- **Built-in defaults**: `.c`, `.cpp`/`.cc`/`.cxx`, `.rs` compile to a temporary executable and run automatically (cleaning up afterward), and `.py`, `.sh`, `.js`/`.mjs`, `.go` run directly out of the box. Unsaved changes in existing files are saved before running.
 - **Configure custom tasks**: Choose **`Tools > Configure File Tasks…`** (or run `Configure File Tasks…` in `Ctrl+P`) to create and open `tasks.ini` in your settings folder. Save the file to apply changes immediately.
 - **Section format**: Add `[<ext>]` (or `[default]` as a fallback) with `cmd = ...`, optional `error_format = $file:$line:$col: $sev: $msg`, and optional `timeout_ms = 10000`.
 - **Template variables**: `$filepath`, `$file`, `$filedir`, `$filestem`, `$fileext`, `$line`, `$col`, `$sel`.

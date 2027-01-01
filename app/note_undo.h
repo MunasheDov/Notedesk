@@ -82,6 +82,7 @@ void         note_undo_destroy(NoteUndoLog *u);
 void         note_undo_clear(NoteUndoLog *u);
 void         note_undo_mark_saved(NoteUndoLog *u);
 b32          note_undo_is_at_saved(const NoteUndoLog *u);
+u64          note_undo_ram_bytes(const NoteUndoLog *u);
 
 void         note_undo_begin_group(NoteDoc *d);
 void         note_undo_end_group(NoteDoc *d);

@@ -21,32 +21,14 @@ static const GUID kIID_IDWriteFactory = {
 typedef HRESULT (WINAPI *DWriteCreateFactoryFn)(DWRITE_FACTORY_TYPE, REFIID, IUnknown **);
 
 enum {
-    WIN_FALLBACK_MAX      = 10,
-    WIN_PRIV_FONT_MAX     = 9,
-    WIN_FONT_FILE_MAX_MB  = 16,
-    WIN_CJK_INIT_MB       = 8,
-    WIN_PRIV_FONT_FILES   = 5,
-    WIN_PRIV_IDX_ARIMO_B  = 1,
-    WIN_PRIV_IDX_ROBO_R   = 2,
-    WIN_PRIV_IDX_ROBO_B   = 3,
-    WIN_PRIV_IDX_JBMONO   = 4,
-    WIN_FONT_CAND_MAX     = 3,
-    WIN_FONT_PX_MIN       = 8,
-    WIN_FONT_PX_MAX       = 72,
-    WIN_FONT_PX_RANGE     = WIN_FONT_PX_MAX - WIN_FONT_PX_MIN + 1,
-    WIN_FACE_REF_PX       = 16,
-    WIN_ASCENT_NUM        = 4,
-    WIN_METRIC_DEN        = 5,
-    WIN_FALLBACK_LEADING  = 3,
-    WIN_BMP_CP_MAX        = 0xFFFFu,
-    WIN_GID_MISSING       = 0xFFFFu,
-    WIN_GLYPH_DIM_MAX     = 512,
-    WIN_STRIDE_ALIGN      = 3,
-    WIN_GRAY8_MAX         = 64u,
-    WIN_GRAY8_HALF        = 32u,
-    WIN_DW_SUBPX_CH       = 3,
-    WIN_DW_SCRATCH_SZ     = 2048,
-    WIN_OPENTYPE_GPOS_TAG = 0x534F5047u,
+    WIN_FALLBACK_MAX = 10, WIN_PRIV_FONT_MAX = 9, WIN_FONT_FILE_MAX_MB = 16, WIN_CJK_INIT_MB = 8,
+    WIN_PRIV_FONT_FILES = 5, WIN_PRIV_IDX_ARIMO_B = 1, WIN_PRIV_IDX_ROBO_R = 2,
+    WIN_PRIV_IDX_ROBO_B = 3, WIN_PRIV_IDX_JBMONO = 4, WIN_FONT_CAND_MAX = 3,
+    WIN_FONT_PX_MIN = 8, WIN_FONT_PX_MAX = 72, WIN_FONT_PX_RANGE = WIN_FONT_PX_MAX - WIN_FONT_PX_MIN + 1,
+    WIN_FACE_REF_PX = 16, WIN_ASCENT_NUM = 4, WIN_METRIC_DEN = 5, WIN_FALLBACK_LEADING = 3,
+    WIN_BMP_CP_MAX = 0xFFFFu, WIN_GID_MISSING = 0xFFFFu, WIN_GLYPH_DIM_MAX = 512,
+    WIN_STRIDE_ALIGN = 3, WIN_GRAY8_MAX = 64u, WIN_GRAY8_HALF = 32u,
+    WIN_DW_SUBPX_CH = 3, WIN_DW_SCRATCH_SZ = 2048, WIN_OPENTYPE_GPOS_TAG = 0x534F5047u,
 };
 
 typedef struct {
@@ -86,6 +68,8 @@ static OS_ScreenFontInfo   g_screen_info = { OS_FONT_RENDER_GRAYSCALE, OS_SCREEN
 static const u8           *g_embedded_cjk_data = 0;
 static usize               g_embedded_cjk_len = 0;
 static b32                 g_embedded_cjk_loaded = 0;
+static b32                 g_embedded_cjk_ok = 0;
+static wchar_t             g_exe_dir_w[WIN32_PATH_CAP] = {0};
 static IDWriteFontFace    *g_dw_embedded_cjk = 0;
 
 void os_font_set_embedded_cjk(const u8 *data, usize len) {
@@ -106,23 +90,20 @@ static const wchar_t *const kWinFallbackFamilies[WIN_FALLBACK_MAX] = {
     L"MS Gothic",
 };
 
-static b32 try_add_private_font_mem(const wchar_t *path) {
+static u8 *win_read_file_w(const wchar_t *path, DWORD *out_len) {
     HANDLE hf = CreateFileW(path, GENERIC_READ, FILE_SHARE_READ, 0, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, 0);
     if (hf == INVALID_HANDLE_VALUE) return 0;
-
     LARGE_INTEGER fsz = {0};
     if (!GetFileSizeEx(hf, &fsz) || fsz.QuadPart <= 0 || fsz.QuadPart > (LONGLONG)MB(WIN_FONT_FILE_MAX_MB)) {
         CloseHandle(hf);
         return 0;
     }
-
     DWORD len = (DWORD)fsz.QuadPart;
     u8 *buf = (u8 *)os_mem_alloc((usize)len);
     if (!buf) {
         CloseHandle(hf);
         return 0;
     }
-
     DWORD total = 0;
     while (total < len) {
         DWORD got = 0;
@@ -130,17 +111,48 @@ static b32 try_add_private_font_mem(const wchar_t *path) {
         total += got;
     }
     CloseHandle(hf);
+    if (total != len) {
+        os_mem_free(buf);
+        return 0;
+    }
+    if (out_len) *out_len = len;
+    return buf;
+}
 
+static u8 *win_read_bundled_font(const wchar_t *fname, DWORD *out_len) {
+    ArenaTemp sc = scratch_begin(0, 0);
+    wchar_t *cand = arena_push(sc.arena, wchar_t, WIN32_PATH_CAP);
+    wstr_copy(cand, WIN32_PATH_CAP, L"assets\\fonts\\");
+    wstr_append(cand, WIN32_PATH_CAP, fname);
+    u8 *buf = win_read_file_w(cand, out_len);
+    if (!buf && g_exe_dir_w[0]) {
+        wstr_copy(cand, WIN32_PATH_CAP, g_exe_dir_w);
+        wstr_append(cand, WIN32_PATH_CAP, L"\\..\\assets\\fonts\\");
+        wstr_append(cand, WIN32_PATH_CAP, fname);
+        buf = win_read_file_w(cand, out_len);
+    }
+    if (!buf && g_exe_dir_w[0]) {
+        wstr_copy(cand, WIN32_PATH_CAP, g_exe_dir_w);
+        wstr_append(cand, WIN32_PATH_CAP, L"\\assets\\fonts\\");
+        wstr_append(cand, WIN32_PATH_CAP, fname);
+        buf = win_read_file_w(cand, out_len);
+    }
+    scratch_end(sc);
+    return buf;
+}
+
+static b32 try_add_private_font_bundled(const wchar_t *fname) {
+    DWORD len = 0;
+    u8 *buf = win_read_bundled_font(fname, &len);
+    if (!buf) return 0;
     b32 ok = 0;
-    if (total == len) {
-        DWORD installed = 0;
-        HANDLE fh = AddFontMemResourceEx(buf, len, 0, &installed);
-        if (fh && installed > 0 && g_priv_font_count < WIN_PRIV_FONT_MAX) {
-            g_priv_font_handles[g_priv_font_count++] = fh;
-            ok = 1;
-        } else if (fh) {
-            RemoveFontMemResourceEx(fh);
-        }
+    DWORD installed = 0;
+    HANDLE fh = AddFontMemResourceEx(buf, len, 0, &installed);
+    if (fh && installed > 0 && g_priv_font_count < WIN_PRIV_FONT_MAX) {
+        g_priv_font_handles[g_priv_font_count++] = fh;
+        ok = 1;
+    } else if (fh) {
+        RemoveFontMemResourceEx(fh);
     }
     os_mem_free(buf);
     return ok;
@@ -175,46 +187,21 @@ static IDWriteFontFace *dw_face_from_hfont(HFONT hf) {
 void os_font_init(const char *exe_dir) {
     if (!g_font_dc) g_font_dc = CreateCompatibleDC(0);
     dw_ensure_init();
-
-    ArenaTemp scratch = scratch_begin(0, 0);
-    wchar_t *wexe = arena_push(scratch.arena, wchar_t, WIN32_PATH_CAP);
-    wchar_t *cand = arena_push(scratch.arena, wchar_t, WIN32_PATH_CAP);
+    g_exe_dir_w[0] = 0;
     if (exe_dir && exe_dir[0]) {
-        win32_utf8_to_wide(exe_dir, cstr_len(exe_dir), wexe, WIN32_PATH_CAP);
+        win32_utf8_to_wide(exe_dir, cstr_len(exe_dir), g_exe_dir_w, WIN32_PATH_CAP);
     }
-
     static const wchar_t *const kFiles[WIN_PRIV_FONT_FILES] = {
-        L"Arimo-Regular.ttf",
-        L"Arimo-Bold.ttf",
-        L"Roboto-Regular.ttf",
-        L"Roboto-Bold.ttf",
-        L"JetBrainsMono-Regular.ttf",
+        L"Arimo-Regular.ttf", L"Arimo-Bold.ttf", L"Roboto-Regular.ttf",
+        L"Roboto-Bold.ttf", L"JetBrainsMono-Regular.ttf",
     };
-
     for (i32 i = 0; i < WIN_PRIV_FONT_FILES; ++i) {
-        b32 loaded = 0;
-        wstr_copy(cand, WIN32_PATH_CAP, L"assets\\fonts\\");
-        wstr_append(cand, WIN32_PATH_CAP, kFiles[i]);
-        loaded = try_add_private_font_mem(cand);
-        if (!loaded && wexe[0]) {
-            wstr_copy(cand, WIN32_PATH_CAP, wexe);
-            wstr_append(cand, WIN32_PATH_CAP, L"\\..\\assets\\fonts\\");
-            wstr_append(cand, WIN32_PATH_CAP, kFiles[i]);
-            loaded = try_add_private_font_mem(cand);
-        }
-        if (!loaded && wexe[0]) {
-            wstr_copy(cand, WIN32_PATH_CAP, wexe);
-            wstr_append(cand, WIN32_PATH_CAP, L"\\assets\\fonts\\");
-            wstr_append(cand, WIN32_PATH_CAP, kFiles[i]);
-            loaded = try_add_private_font_mem(cand);
-        }
-        if (loaded) {
+        if (try_add_private_font_bundled(kFiles[i])) {
             if (i == 0 || i == WIN_PRIV_IDX_ARIMO_B) g_loaded_arimo = 1;
             if (i == WIN_PRIV_IDX_ROBO_R || i == WIN_PRIV_IDX_ROBO_B) g_loaded_roboto = 1;
             if (i == WIN_PRIV_IDX_JBMONO) g_loaded_jbmono = 1;
         }
     }
-    scratch_end(scratch);
     g_font_family_utf8[0] = 0;
     g_mono_family_utf8[0] = 0;
     g_code_family_utf8[0] = 0;
@@ -473,35 +460,50 @@ static HFONT create_font_w(const wchar_t *family, i32 px, b32 bold, b32 italic) 
 static void win_ensure_embedded_cjk(void) {
     if (g_embedded_cjk_loaded) return;
     g_embedded_cjk_loaded = 1;
-    if (!g_embedded_cjk_data || g_embedded_cjk_len == 0) return;
-    const u8 *fp = g_embedded_cjk_data;
-    usize fl = g_embedded_cjk_len;
+    const u8 *src = g_embedded_cjk_data;
+    usize slen = g_embedded_cjk_len;
+    u8 *disk = 0;
+    if (!src || slen == 0) {
+        DWORD dlen = 0;
+        disk = win_read_bundled_font(L"DroidSansFallbackFull.ttf.z", &dlen);
+        if (disk && dlen > 0) {
+            src = disk;
+            slen = (usize)dlen;
+        }
+    }
+    if (!src || slen == 0) return;
+    const u8 *fp = src;
+    usize fl = slen;
     u8 *raw = 0;
-    if (zlib_is_header(g_embedded_cjk_data, (isize)g_embedded_cjk_len)) {
+    if (zlib_is_header(src, (isize)slen)) {
         ArenaTemp sc = scratch_begin(0, 0);
         isize dec = IDX_NONE;
         for (isize cap = MB(WIN_CJK_INIT_MB); cap <= MB(WIN_FONT_FILE_MAX_MB) && dec <= 0; cap *= 2) {
             raw = (u8 *)os_mem_alloc((usize)cap);
             if (!raw) break;
-            dec = zlib_decompress(g_embedded_cjk_data, (isize)g_embedded_cjk_len, raw, cap, sc.arena);
+            dec = zlib_decompress(src, (isize)slen, raw, cap, sc.arena);
             if (dec <= 0) {
                 os_mem_free(raw);
                 raw = 0;
             }
         }
         scratch_end(sc);
+        os_mem_free(disk);
+        disk = 0;
         if (!raw || dec <= 0) return;
         fp = raw;
         fl = (usize)dec;
     }
     DWORD installed = 0;
     HANDLE fh = AddFontMemResourceEx((void *)fp, (DWORD)fl, 0, &installed);
-    if (raw) os_mem_free(raw);
+    os_mem_free(raw);
+    os_mem_free(disk);
     if (!fh || installed == 0 || g_priv_font_count >= WIN_PRIV_FONT_MAX) {
         if (fh) RemoveFontMemResourceEx(fh);
         return;
     }
     g_priv_font_handles[g_priv_font_count++] = fh;
+    g_embedded_cjk_ok = 1;
     HFONT hf = create_font_w(L"Droid Sans Fallback", WIN_FACE_REF_PX, 0, 0);
     if (hf) {
         g_dw_embedded_cjk = dw_face_from_hfont(hf);
@@ -825,7 +827,7 @@ static void win_rasterize_glyph(WinFontBucket *b, u32 cp, i32 phase, OS_GlyphSlo
         }
         if (!found) {
             win_ensure_embedded_cjk();
-            if (!b->cjk_fallback && g_embedded_cjk_data && g_embedded_cjk_len > 0) {
+            if (!b->cjk_fallback && g_embedded_cjk_ok) {
                 b->cjk_fallback = create_font_w(L"Droid Sans Fallback", b->px, 0, 0);
             }
             if (b->cjk_fallback && font_has_codepoint(b->cjk_fallback, cp, &gid)) {
@@ -992,6 +994,5 @@ isize os_font_atlas_stats(OS_FontAtlasStat *out, isize cap) {
     }
     return count;
 }
-i32 os_text_width(OS_FontStyle style, i32 px, Str text) {
-    return os_font_atlas_text_width(style, px, text);
-}
+b32 os_font_is_ready(void) { return (g_font_dc != 0) ? 1 : 0; }
+i32 os_text_width(OS_FontStyle style, i32 px, Str text) { return os_font_atlas_text_width(style, px, text); }

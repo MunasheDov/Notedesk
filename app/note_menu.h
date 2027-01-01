@@ -166,8 +166,8 @@ static b32 note_menu_rule_enabled(u8 rule, const NoteApp *app, const NoteTab *ta
         case NMEN_E_RELOAD:
         case NMEN_E_SAVED:  return is_text && tab->path[0] && !tab->is_scratch;
         case NMEN_E_REOPEN: return app && app->closed_tab_count > 0;
-        case NMEN_E_UNDO:   return is_text && note_doc_can_undo(&tab->doc);
-        case NMEN_E_REDO:   return is_text && note_doc_can_redo(&tab->doc);
+        case NMEN_E_UNDO:   return is_text && note_tab_can_undo(tab);
+        case NMEN_E_REDO:   return is_text && note_tab_can_redo(tab);
         default:            return 1;
     }
 }
@@ -209,11 +209,11 @@ static i32 note_menu_build_view(const NoteApp *app, const NoteTab *tab, NoteMenu
     note_menu_push(app, POP_MENU_VIEW, items, &n, "Document Mode\xE2\x80\xA6", CMD_OPEN_MODE_PICKER, 'K', 0, 0, is_text, NMENU_ACT_NONE, 0);
     note_menu_push_sep(items, &n);
     note_menu_push(app, POP_MENU_VIEW, items, &n, "Word Wrap", CMD_TOGGLE_WORD_WRAP, 'W', 1, app->word_wrap, 1, NMENU_ACT_NONE, 0);
-    note_menu_push(app, POP_MENU_VIEW, items, &n, "Line Numbers", CMD_TOGGLE_LINE_NUMBERS, 'L', 1, app->show_line_numbers, 1, NMENU_ACT_NONE, 0);
+    note_menu_push(app, POP_MENU_VIEW, items, &n, "Line Numbers", CMD_TOGGLE_LINE_NUMBERS, 'L', 1, note_tab_wants_line_numbers(app, tab), 1, NMENU_ACT_NONE, 0);
     note_menu_push(app, POP_MENU_VIEW, items, &n, "Show Whitespace", CMD_TOGGLE_WHITESPACE, 'S', 1, app->show_whitespace, 1, NMENU_ACT_NONE, 0);
     note_menu_push(app, POP_MENU_VIEW, items, &n, "Minimap", CMD_TOGGLE_MINIMAP, 'M', 1, app->show_minimap, 1, NMENU_ACT_NONE, 0);
     note_menu_push(app, POP_MENU_VIEW, items, &n, "Folder Sidebar", CMD_TOGGLE_DIR_BROWSER, 'R', 1, app->show_dir_browser, 1, NMENU_ACT_NONE, 0);
-    if (is_text && syn_lang_has_wysiwyg(tab->lang) && tab->lang != SYN_LANG_HTML) {
+    if (is_text && !tab->doc.is_binary && syn_lang_has_wysiwyg(tab->lang) && tab->lang != SYN_LANG_HTML) {
         b32 is_tbl = syn_lang_is_table(tab->lang);
         note_menu_push(app, POP_MENU_VIEW, items, &n, is_tbl ? "Table Grid" : "Markdown WYSIWYG", CMD_TOGGLE_MD_WYSIWYG, 'Y', 1, tab->md_wysiwyg, 1, NMENU_ACT_NONE, 0);
         if (is_tbl && tab->md_wysiwyg) {
@@ -223,11 +223,12 @@ static i32 note_menu_build_view(const NoteApp *app, const NoteTab *tab, NoteMenu
     if (is_text && (mbits & NMEN_M_HTML) != 0) {
         note_menu_push(app, POP_MENU_VIEW, items, &n, "HTML WYSIWYG", CMD_TOGGLE_HTML_WYSIWYG, 'H', 1, tab->view_id == VIEW_HTML_WYSIWYG, 1, NMENU_ACT_NONE, 0);
     }
-    if (is_text && !tab->doc.is_binary && note_tab_supports_visual_preview(tab)) {
-        note_menu_push(app, POP_MENU_VIEW, items, &n, "Visual Preview", CMD_TOGGLE_VISUAL_PREVIEW, 'V', 1, tab->view_id == VIEW_VISUAL_PREVIEW, 1, NMENU_ACT_NONE, 0);
+    if (is_text && note_tab_supports_visual_preview(tab)) {
+        const char *vl = note_path_is_3d_model(tab->path) ? "3D Preview" : "Visual Preview";
+        note_menu_push(app, POP_MENU_VIEW, items, &n, vl, CMD_TOGGLE_VISUAL_PREVIEW, 'V', 1, tab->view_id == VIEW_VISUAL_PREVIEW, 1, NMENU_ACT_NONE, 0);
     }
     if (is_text && (tab->doc.is_binary || tab->codec_id == CODEC_ID_BIN || tab->view_id == VIEW_BIN_INFO)) {
-        note_menu_push(app, POP_MENU_VIEW, items, &n, "Binary Inspector", CMD_TOGGLE_BIN_VIEW, 'I', 1, tab->view_id == VIEW_BIN_INFO, 1, NMENU_ACT_NONE, 0);
+        note_menu_push(app, POP_MENU_VIEW, items, &n, "Binary Inspector", CMD_TOGGLE_BIN_VIEW, 'Y', 1, tab->view_id == VIEW_BIN_INFO, 1, NMENU_ACT_NONE, 0);
     }
     note_menu_push_sep(items, &n);
     if (is_text && (mbits & NMEN_M_PROSE) != 0) {
@@ -260,10 +261,10 @@ static i32 note_menu_build_view(const NoteApp *app, const NoteTab *tab, NoteMenu
     note_menu_push_sep(items, &n);
     note_menu_push(app, POP_MENU_VIEW, items, &n, "Distraction-Free", CMD_TOGGLE_DISTRACTION_FREE, 'F', 1, app->distraction_free, 1, NMENU_ACT_NONE, 0);
     note_menu_push(app, POP_MENU_VIEW, items, &n, "Command Palette\xE2\x80\xA6", CMD_OPEN_PALETTE, 'P', 0, 0, 1, NMENU_ACT_NONE, 0);
-    note_menu_push(app, POP_MENU_VIEW, items, &n, "Theme Studio\xE2\x80\xA6", CMD_OPEN_THEME_STUDIO, 'Y', 0, 0, 1, NMENU_ACT_NONE, 0);
+    note_menu_push(app, POP_MENU_VIEW, items, &n, "Theme Studio\xE2\x80\xA6", CMD_OPEN_THEME_STUDIO, 'Z', 0, 0, 1, NMENU_ACT_NONE, 0);
     if (note_diff_is_active(app)) {
         note_menu_push_sep(items, &n);
-        note_menu_push(app, POP_MENU_VIEW, items, &n, "Close Diff Tab", CMD_DIFF_CLOSE, 'C', 0, 0, 1, NMENU_ACT_NONE, 0);
+        note_menu_push(app, POP_MENU_VIEW, items, &n, "Close Diff Tab", CMD_DIFF_CLOSE, 'X', 0, 0, 1, NMENU_ACT_NONE, 0);
     }
     return n;
 }
@@ -479,12 +480,12 @@ i32 note_menu_expanded_toolbar_min_w(const NoteApp *app, f32 z, i32 f12, i32 gea
     for (isize i = 0; i < countof(kExpLabels); ++i) {
         total += os_text_width(OS_FONT_BOLD, f12, note_tr_cat(app, str_from_cstr(kExpLabels[i]))) + pad;
     }
-    if (tab && !tab->is_diff && syn_lang_has_wysiwyg(tab->lang)) {
+    if (tab && !tab->is_diff && !tab->doc.is_binary && syn_lang_has_wysiwyg(tab->lang)) {
         b32 is_tbl = syn_lang_is_table(tab->lang);
         total += os_text_width(OS_FONT_BOLD, f12, note_tr(app, is_tbl ? STR("Table") : STR("WYSIWYG"))) + pad;
-        if (is_tbl && tab->md_wysiwyg) {
-            total += os_text_width(OS_FONT_BOLD, f12, note_tr(app, STR("Header"))) + pad;
-        }
+        if (is_tbl && tab->md_wysiwyg) total += os_text_width(OS_FONT_BOLD, f12, note_tr(app, STR("Header"))) + pad;
+    } else if (tab && !tab->is_diff && note_tab_supports_visual_preview(tab)) {
+        total += os_text_width(OS_FONT_BOLD, f12, note_tab_vis_toggle_label(tab)) + pad;
     }
     return total;
 }
@@ -500,38 +501,31 @@ static b32 note_menu_bar_toggle(NoteUi *ui, ChromeAnchors *ca, Rect *row, i32 mi
     return res.clicked;
 }
 
-void note_menu_draw_bar(NoteUi *ui, NoteTab *tab, ChromeAnchors *ca, Rect row, i32 f12) {
-    static const char *const kBarLabels[NMENU_BAR_COUNT] = { "File", "Edit", "View", "Tools", "Help" };
-    static const char *const kBarTips[NMENU_BAR_COUNT] = {
-        "File menu (Alt+F)",
-        "Edit menu (Alt+E)",
-        "View menu (Alt+V)",
-        "Tools & Utilities (Alt+T)",
-        "Help, Keybindings, Changelog & Updates (Alt+H)",
-    };
-    static const u8 kBarMnems[NMENU_BAR_COUNT] = { 'F', 'E', 'V', 'T', 'H' };
+static const char *const kNoteMenuBarLabels[NMENU_BAR_COUNT] = { "File", "Edit", "View", "Tools", "Help" };
+static const char *const kNoteMenuBarTips[NMENU_BAR_COUNT] = {
+    "File menu (Alt+F)", "Edit menu (Alt+E)", "View menu (Alt+V)",
+    "Tools & Utilities (Alt+T)", "Help, Keybindings, Changelog & Updates (Alt+H)",
+};
+static const u8 kNoteMenuBarMnems[NMENU_BAR_COUNT] = { 'F', 'E', 'V', 'T', 'H' };
 
+void note_menu_draw_bar(NoteUi *ui, NoteTab *tab, ChromeAnchors *ca, Rect row, i32 f12) {
     NoteApp *app = ui->app;
     SwCanvas *c = ui->f.c;
     const OS_Input *inp = ui->f.inp;
     const ThemePalette *th = ui->th;
     f32 z = ui->f.scale;
     i32 pad = ui_sc(z, NMENU_BTN_PAD_DP, NMENU_BTN_PAD_MIN);
-
-    b32 mouse_moved = (!app->menu_bar_prev_valid ||
-                       inp->mouse_x != app->menu_bar_prev_mx ||
+    b32 mouse_moved = (!app->menu_bar_prev_valid || inp->mouse_x != app->menu_bar_prev_mx ||
                        inp->mouse_y != app->menu_bar_prev_my) ? 1 : 0;
     app->menu_bar_prev_mx = inp->mouse_x;
     app->menu_bar_prev_my = inp->mouse_y;
     app->menu_bar_prev_valid = 1;
-
-    /* Reserve width for the top-level menus so optional right toggles never crowd them */
     i32 menus_min_w = 0;
     for (i32 bi = 0; bi < NMENU_BAR_COUNT; ++bi) {
-        menus_min_w += os_text_width(OS_FONT_BOLD, f12, note_tr_ctx(app, STR("menu"), str_from_cstr(kBarLabels[bi]))) + pad;
+        menus_min_w += os_text_width(OS_FONT_BOLD, f12, note_tr_ctx(app, STR("menu"), str_from_cstr(kNoteMenuBarLabels[bi]))) + pad;
     }
 
-    if (tab && !tab->is_diff && syn_lang_has_wysiwyg(tab->lang)) {
+    if (tab && !tab->is_diff && !tab->doc.is_binary && syn_lang_has_wysiwyg(tab->lang)) {
         b32 is_tbl = syn_lang_is_table(tab->lang);
         b32 is_html = (tab->lang == SYN_LANG_HTML || tab->codec_id == CODEC_ID_HTML) ? 1 : 0;
         b32 wy_on = is_html ? (tab->view_id == VIEW_HTML_WYSIWYG) : tab->md_wysiwyg;
@@ -542,13 +536,18 @@ void note_menu_draw_bar(NoteUi *ui, NoteTab *tab, ChromeAnchors *ca, Rect row, i
             note_app_toggle_md_wysiwyg(app);
             *ui->f.needs_redraw = 1;
         }
-        if (is_tbl && tab->md_wysiwyg) {
-            b32 hdr_on = tab->table ? tab->table->has_header : 1;
-            if (note_menu_bar_toggle(ui, ca, &row, menus_min_w, pad, f12,
-                                     note_tr(app, STR("Header")), hdr_on, note_tr(app, STR("Toggle Sticky Header Row")))) {
-                (void)note_table_exec_cmd(app, CMD_TABLE_TOGGLE_HEADER, ui->now_sec);
-                *ui->f.needs_redraw = 1;
-            }
+        if (is_tbl && tab->md_wysiwyg &&
+            note_menu_bar_toggle(ui, ca, &row, menus_min_w, pad, f12,
+                                 note_tr(app, STR("Header")), tab->table ? tab->table->has_header : 1,
+                                 note_tr(app, STR("Toggle Sticky Header Row")))) {
+            (void)note_table_exec_cmd(app, CMD_TABLE_TOGGLE_HEADER, ui->now_sec);
+            *ui->f.needs_redraw = 1;
+        }
+    } else if (tab && !tab->is_diff && note_tab_supports_visual_preview(tab)) {
+        Str vtip = note_cmd_fmt_tip(app, note_path_is_3d_model(tab->path) ? "Toggle 3D Preview" : "Toggle Visual Preview", CMD_TOGGLE_VISUAL_PREVIEW);
+        if (note_menu_bar_toggle(ui, ca, &row, menus_min_w, pad, f12, note_tab_vis_toggle_label(tab), tab->view_id == VIEW_VISUAL_PREVIEW, vtip)) {
+            (void)note_cmd_exec(app, CMD_TOGGLE_VISUAL_PREVIEW, ui->now_sec);
+            *ui->f.needs_redraw = 1;
         }
     }
 
@@ -560,7 +559,7 @@ void note_menu_draw_bar(NoteUi *ui, NoteTab *tab, ChromeAnchors *ca, Rect row, i
     Rect btn_rects[NMENU_BAR_COUNT];
     i32 btn_count = 0;
     for (i32 bi = 0; bi < NMENU_BAR_COUNT; ++bi) {
-        Str lbl = note_tr_ctx(app, STR("menu"), str_from_cstr(kBarLabels[bi]));
+        Str lbl = note_tr_ctx(app, STR("menu"), str_from_cstr(kNoteMenuBarLabels[bi]));
         i32 bw = os_text_width(OS_FONT_BOLD, f12, lbl) + pad;
         if (row.w < bw) break;
         btn_rects[bi] = rect_cut_left(&row, bw);
@@ -586,7 +585,7 @@ void note_menu_draw_bar(NoteUi *ui, NoteTab *tab, ChromeAnchors *ca, Rect row, i
     menu_f.allow_input = (ui->f.allow_input || menu_open) ? 1 : 0;
 
     for (i32 bi = 0; bi < btn_count; ++bi) {
-        Str lbl = note_tr_ctx(app, STR("menu"), str_from_cstr(kBarLabels[bi]));
+        Str lbl = note_tr_ctx(app, STR("menu"), str_from_cstr(kNoteMenuBarLabels[bi]));
         Rect br = btn_rects[bi];
         NotePopoverKind kind = kNoteMenuCycle[bi];
         b32 active = (app->popover == kind) ? 1 : 0;
@@ -603,7 +602,7 @@ void note_menu_draw_bar(NoteUi *ui, NoteTab *tab, ChromeAnchors *ca, Rect row, i
             canvas_push_clip(c, br);
             note_menu_draw_mnemonic_ul(c, fst, f12, tx, ty,
                                        br.y + br.h - NMENU_STRIPE_H - 1, lbl,
-                                       kBarMnems[bi], th->text);
+                                       kNoteMenuBarMnems[bi], th->text);
             canvas_pop_clip(c);
         }
         if (res.clicked) {
@@ -612,7 +611,7 @@ void note_menu_draw_bar(NoteUi *ui, NoteTab *tab, ChromeAnchors *ca, Rect row, i
             ca->clicked_chrome_toggle = 1;
             *ui->f.needs_redraw = 1;
         } else if (res.hovered && !menu_open && app->popover == POP_NONE) {
-            note_chrome_set_tooltip(ui, ca, br, note_tr_cstr(app, kBarTips[bi]), 1);
+            note_chrome_set_tooltip(ui, ca, br, note_tr_cstr(app, kNoteMenuBarTips[bi]), 1);
         }
     }
 }

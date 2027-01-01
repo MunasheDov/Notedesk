@@ -273,6 +273,13 @@ void note_undo_clear(NoteUndoLog *u) {
 }
 void note_undo_mark_saved(NoteUndoLog *u) { if (u) u->saved_cursor = u->cursor; }
 b32 note_undo_is_at_saved(const NoteUndoLog *u) { return (u && u->saved_cursor >= 0 && u->cursor == u->saved_cursor) ? 1 : 0; }
+u64 note_undo_ram_bytes(const NoteUndoLog *u) {
+    if (!u) return 0;
+    u64 bytes = (u64)sizeof(NoteUndoLog);
+    if (u->entries && u->cap > 0) bytes += (u64)u->cap * (u64)sizeof(NoteUndoEntry);
+    if (u->blob && u->blob_cap > 0) bytes += (u64)u->blob_cap;
+    return bytes;
+}
 void note_undo_begin_group(NoteDoc *d) {
     if (!d || !d->undo) return;
     NoteUndoLog *u = d->undo;

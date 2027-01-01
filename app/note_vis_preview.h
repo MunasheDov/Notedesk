@@ -230,6 +230,7 @@ static void nvp_fmt_commas(i64 val, char *out, isize cap) {
 }
 
 static b32 nvp_ensure_buffers(NoteVisPreview *vp, i32 w, i32 h, b32 need_zbuf) {
+    (void)need_zbuf;
     if (!vp || w <= 0 || h <= 0) return 0;
     usize need_px = (usize)w * (usize)h;
     if (need_px > vp->pix_cap) {
@@ -240,12 +241,6 @@ static b32 nvp_ensure_buffers(NoteVisPreview *vp, i32 w, i32 h, b32 need_zbuf) {
     }
     vp->pix_w = w;
     vp->pix_h = h;
-    if (need_zbuf && need_px > vp->zbuf_cap) {
-        f32 *nz = (f32 *)os_mem_realloc(vp->zbuf, need_px * sizeof(f32));
-        if (!nz) return 0;
-        vp->zbuf = nz;
-        vp->zbuf_cap = need_px;
-    }
     return 1;
 }
 
@@ -368,9 +363,9 @@ static void nvp_format_3d_stats(const Note3dMesh *m, char *out, isize cap) {
 static void nvp_rebuild_cache(NoteVisPreview *vp, const NoteTab *tab, NoteVisKind kind,
                               i32 rw, i32 rh, b32 dark_theme, u32 theme_px,
                               const Note3dRenderOpts *ro_3d, const NoteSvgViewOpts *svg_opt) {
-    if (!nvp_ensure_buffers(vp, rw, rh, kind == VIS_KIND_OBJ)) return;
-    SwCanvas *off = (SwCanvas *)os_mem_calloc(1, sizeof(SwCanvas));
-    if (!off) return;
+    if (!nvp_ensure_buffers(vp, rw, rh, 0)) return;
+    SwCanvas off_mem = {0};
+    SwCanvas *off = &off_mem;
     canvas_init(off, vp->pixels, rw, rh);
 
     vp->was_capped = 0;
@@ -403,13 +398,6 @@ static void nvp_rebuild_cache(NoteVisPreview *vp, const NoteTab *tab, NoteVisKin
         } else {
             cstr_fmt(vp->badge, NVP_BADGE_CAP, "%d nodes, %d edges", st.node_count, st.edge_count);
         }
-    } else if (kind == VIS_KIND_OBJ) {
-        nvp_sync_model(vp, tab, kind);
-        note_3d_render(vp->mesh_3d, off, vp->zbuf, ro_3d);
-        if (vp->mesh_3d) {
-            vp->was_capped = vp->mesh_3d->was_capped;
-            nvp_format_3d_stats(vp->mesh_3d, vp->badge, NVP_BADGE_CAP);
-        }
     } else if (kind == VIS_KIND_MTL) {
         nvp_sync_model(vp, tab, kind);
         vp->mtl_content_h = note_mtl_render_swatches(vp->mtl_lib, off, vp->mtl_scroll_y, dark_theme);
@@ -423,7 +411,6 @@ static void nvp_rebuild_cache(NoteVisPreview *vp, const NoteTab *tab, NoteVisKin
         }
     }
 
-    os_mem_free(off);
     vp->cache_valid = 1;
     vp->cache_kind = kind;
     vp->cache_edit_gen = tab->doc.edit_gen;
@@ -627,33 +614,29 @@ static void nvp_draw_header(NoteUi *ui, NoteTab *tab, NoteVisPreview *vp,
     vp->ctrl_btn_r = rect_make(0, 0, 0, 0);
     vp->view_btn_r = rect_make(0, 0, 0, 0);
     if (kind == VIS_KIND_OBJ) {
-        char clbl_buf[NVP_LBL_CAP];
-        cstr_fmt(clbl_buf, NVP_LBL_CAP, "%s \xE2\x96\xBE", kN3dCtrlNames[vp->cam.ctrl_preset]);
-        Str clbl = str_from_cstr(clbl_buf);
+        Str clbl = str_from_cstr(kN3dCtrlNames[vp->cam.ctrl_preset]);
         b32 ctrl_open = (vp->open_menu == NVP_MENU_CTRL) ? 1 : 0;
-        i32 cw = os_text_width(ctrl_open ? OS_FONT_BOLD : OS_FONT_REGULAR, f11, clbl) + bpad;
+        i32 cw = nvp_dropdown_btn_w(z, f11, ctrl_open, clbl, bpad);
         if (rem.w >= cw) {
             Rect br = rect_cut_right(&rem, cw);
             (void)rect_cut_right(&rem, gap);
             vp->ctrl_btn_r = br;
-            if (ui_button(&ui->f, br, clbl, f11, 1, ctrl_open, 0, 0).clicked) {
+            if (nvp_dropdown_btn(ui, br, clbl, f11, ctrl_open).clicked) {
                 vp->open_menu = ctrl_open ? (u8)NVP_MENU_NONE : (u8)NVP_MENU_CTRL;
                 vp->has_hover_shade = 0;
                 if (ui->f.needs_redraw) *ui->f.needs_redraw = 1;
             }
         }
 
-        char vlbl_buf[NVP_LBL_CAP];
         Note3dShadingMode show_m = vp->has_hover_shade ? vp->hover_shade_mode : vp->shade_mode;
-        cstr_fmt(vlbl_buf, NVP_LBL_CAP, "%s \xE2\x96\xBE", kN3dShadeNames[show_m]);
-        Str vlbl = str_from_cstr(vlbl_buf);
+        Str vlbl = str_from_cstr(kN3dShadeNames[show_m]);
         b32 view_open = (vp->open_menu == NVP_MENU_SHADE) ? 1 : 0;
-        i32 vw = os_text_width(view_open ? OS_FONT_BOLD : OS_FONT_REGULAR, f11, vlbl) + bpad;
+        i32 vw = nvp_dropdown_btn_w(z, f11, view_open, vlbl, bpad);
         if (rem.w >= vw) {
             Rect br = rect_cut_right(&rem, vw);
             (void)rect_cut_right(&rem, gap);
             vp->view_btn_r = br;
-            if (ui_button(&ui->f, br, vlbl, f11, 1, view_open, 0, 0).clicked) {
+            if (nvp_dropdown_btn(ui, br, vlbl, f11, view_open).clicked) {
                 vp->open_menu = view_open ? (u8)NVP_MENU_NONE : (u8)NVP_MENU_SHADE;
                 vp->has_hover_shade = 0;
                 if (ui->f.needs_redraw) *ui->f.needs_redraw = 1;
@@ -896,16 +879,47 @@ void note_vis_preview_draw_pane(NoteUi *ui, NoteTab *tab, Rect preview_r) {
                      vp->cache_svg_pan_y == svg_opt.pan_y &&
                      vp->cache_svg_bg_mode == svg_opt.bg_mode &&
                      vp->cache_svg_custom_rgb == svg_opt.custom_bg_rgb) ? 1 : 0;
-    if (!cache_hit && kind != VIS_KIND_NONE) {
+    if (kind != VIS_KIND_OBJ && !cache_hit && kind != VIS_KIND_NONE) {
         nvp_rebuild_cache(vp, tab, kind, rw, rh, dark_theme, theme_px, &ro_3d, &svg_opt);
     }
 
     UI_VERIFY_SCOPE_BEGIN(c, NOTE_WT_VIS_PREVIEW, UI_WK_INTERACTIVE, STR("vis_preview"),
                           body_r, UI_WF_ENABLED | UI_WF_ALLOW_TEXT_CLIP,
                           "app/note_widget_reg.h", __FILE__, __LINE__);
-    if (kind != VIS_KIND_NONE && vp->pixels && vp->pix_w > 0 && vp->pix_h > 0) {
+    if (kind == VIS_KIND_OBJ) {
+        if (vp->pixels) {
+            os_mem_free(vp->pixels);
+            vp->pixels = 0;
+            vp->pix_cap = 0;
+            vp->pix_w = vp->pix_h = 0;
+        }
+        nvp_sync_model(vp, tab, kind);
+        Rect dr = rect_intersect(body_r, rect_make(0, 0, c->w, c->h));
+        usize need_z = (dr.w > 0 && dr.h > 0) ? ((usize)dr.w * (usize)dr.h) : 0;
+        if (need_z > 0 && need_z > vp->zbuf_cap) {
+            f32 *nz = (f32 *)os_mem_realloc(vp->zbuf, need_z * sizeof(f32));
+            if (nz) {
+                vp->zbuf = nz;
+                vp->zbuf_cap = need_z;
+            }
+        }
+        if (dr.w > 0 && dr.h > 0 && vp->zbuf && vp->zbuf_cap >= need_z) {
+            canvas_note_dirty_y(c, dr.y);
+            UI_VERIFY_STAMP_R(c, dr);
+            note_3d_render_rect(vp->mesh_3d, c, dr, vp->zbuf, &ro_3d);
+        }
+        if (vp->mesh_3d) {
+            vp->was_capped = vp->mesh_3d->was_capped;
+            nvp_format_3d_stats(vp->mesh_3d, vp->badge, NVP_BADGE_CAP);
+        }
+        if (vp->cam.drag_mode == N3D_DRAG_NONE && !vp->cam.spin_active && vp->zbuf) {
+            os_mem_free(vp->zbuf);
+            vp->zbuf = 0;
+            vp->zbuf_cap = 0;
+        }
+        nvp_draw_3d_stats_pill(ui, vp, body_r, dark_theme);
+    } else if (kind != VIS_KIND_NONE && vp->pixels && vp->pix_w > 0 && vp->pix_h > 0) {
         draw_image_scaled_uncached(c, vp->pixels, vp->pix_w, vp->pix_h, body_r);
-        if (kind == VIS_KIND_OBJ) nvp_draw_3d_stats_pill(ui, vp, body_r, dark_theme);
     } else {
         draw_rect_fill(c, body_r, th->bg);
         i32 f12 = ui_font_px(z, app->tw.font_ui_sm);

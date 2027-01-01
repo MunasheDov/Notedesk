@@ -131,3 +131,15 @@ static void note_draw_about_popover(NoteUi *ui) {
     }
     note_surface_end(c);
 }
+
+static b32 note_about_handle_keys(NoteApp *app, const OS_Input *inp, b32 *out_redraw) {
+    if (!app || app->popover != POP_ABOUT || !inp) return 0;
+    for (isize i = 0; i < inp->key_count; ++i) {
+        if (inp->keys[i].key == OS_KEY_ESCAPE || inp->keys[i].key == OS_KEY_RETURN) {
+            note_app_close_popover(app, 0);
+            if (out_redraw) *out_redraw = 1;
+            return 1;
+        }
+    }
+    return 0;
+}
