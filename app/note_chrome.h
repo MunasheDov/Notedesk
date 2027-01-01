@@ -424,8 +424,8 @@ static void draw_tool_bar(NoteUi *ui, NoteTab *tab, ChromeAnchors *ca) {
         note_app_mark_config_dirty(app, 0, ui->now_sec);
         *ui->f.needs_redraw = 1;
     }
-    if (chrome_tool_slot(ui, ca, &row, 1, f12, note_tr(app, STR("Lines")), note_tr(app, STR("Toggle Line Numbers")), 1, app->show_line_numbers, 0, CMD_TOGGLE_LINE_NUMBERS)) {
-        app->show_line_numbers = !app->show_line_numbers;
+    if (chrome_tool_slot(ui, ca, &row, 1, f12, note_tr(app, STR("Lines")), note_tr(app, STR("Toggle Line Numbers")), 1, note_tab_wants_line_numbers(app, tab), 0, CMD_TOGGLE_LINE_NUMBERS)) {
+        note_tab_toggle_line_numbers(app, tab);
         if (has_text && tab->path[0]) note_app_save_file_pref(app, tab, FPREF_LINE_NUMS);
         note_app_mark_config_dirty(app, 0, ui->now_sec);
         *ui->f.needs_redraw = 1;

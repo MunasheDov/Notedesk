@@ -817,7 +817,7 @@ b32 note_cmd_exec_ex(NoteApp *app, NoteCmdId id, f64 now_sec, b32 is_repeat) {
             note_app_mark_config_dirty(app, 0, now_sec);
             return 1;
         case CMD_TOGGLE_LINE_NUMBERS:
-            app->show_line_numbers = !app->show_line_numbers;
+            note_tab_toggle_line_numbers(app, tab);
             if (tab && !tab->is_diff && tab->path[0]) note_app_save_file_pref(app, tab, FPREF_LINE_NUMS);
             note_app_mark_config_dirty(app, 0, now_sec);
             return 1;
@@ -852,8 +852,12 @@ b32 note_cmd_exec_ex(NoteApp *app, NoteCmdId id, f64 now_sec, b32 is_repeat) {
             return 1;
         case CMD_OPEN_HELP: {
             b32 is_sheet = (tab && (tab->view_id == VIEW_TABLE || tab->doc_mode == NOTE_MODE_SPREADSHEET)) ? 1 : 0;
-            app->help_sheet_tab = is_sheet;
-            note_app_toggle_popover(app, POP_HELP);
+            if (note_help_float_is_open(app)) {
+                note_help_float_set_open(app, 0, is_sheet);
+            } else {
+                if (app->popover != POP_NONE && app->popover != POP_HELP) note_app_close_popover(app, 1);
+                note_help_float_set_open(app, 1, is_sheet);
+            }
             return 1;
         }
         case CMD_OPEN_CHANGELOG:

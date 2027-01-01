@@ -18,8 +18,10 @@ enum {
     NSH_POP_PAD_DP = 8, NSH_POP_PAD_MIN = 6, NSH_POP_CLR_H_DP = 22, NSH_POP_CLR_MIN_H = 18,
     NSH_POP_SHAD_LAY = 4, NSH_POP_SHAD_A = 44, NSH_FX_MIN_W_DP = 60, NSH_SUM_MIN_REM_DP = 140,
     NSH_SUM_MAX_CELLS = 2048, NSH_SHEET_ADD_W_DP = 24, NSH_SHEET_ADD_MIN_W = 20,
-    NSH_BADGE_CAP = 40, NSH_FX_TEXT_CAP = 256,
+    NSH_BADGE_CAP = 40, NSH_FX_TEXT_CAP = 256, NSH_ICON_BTN_MIN_W = 20,
 };
+
+static const f32 NSH_ICON_BTN_W_DP = 24.0f;
 
 static const u32 kNshFillRgb[NSH_FILL_COUNT] = {
     0xFFF2CCu, 0xD9EAD3u, 0xCFE2F3u, 0xF4CCCCu, 0xD9D2E9u, 0xFCE5CDu,
@@ -225,6 +227,21 @@ static b32 nsh_bar_btn(NoteUi *ui, Rect *row, i32 gap, i32 f11, Str lbl, Str tip
     return res.clicked;
 }
 
+static b32 nsh_bar_icon_btn(NoteUi *ui, Rect *row, i32 gap, DrawIconId icon, Str tip, b32 active) {
+    i32 bw = i32_max(row->h, ui_sc(ui->f.scale, NSH_ICON_BTN_W_DP, NSH_ICON_BTN_MIN_W));
+    if (row->w < bw) return 0;
+    Rect r = rect_cut_left(row, bw);
+    UiBtnResult res = ui_icon_button(&ui->f, r, icon, 1, active, 0, 1);
+    if (active && r.w > 2) draw_rect_fill(ui->f.c, rect_get_bottom(r, NTBL_STRIPE_H), ui->th->accent_bg);
+    if (res.hovered && tip.len > 0) chrome_set_tooltip(ui, &ui->app->anchors, r, tip, 1);
+    if (row->w >= gap) (void)rect_cut_left(row, gap);
+    if (res.clicked) {
+        *ui->f.needs_redraw = 1;
+        ui->app->immediate_redraw = 1;
+    }
+    return res.clicked;
+}
+
 static void nsh_bar_sep(SwCanvas *c, const ThemePalette *th, Rect *row, i32 sep_w) {
     if (row->w < sep_w) return;
     Rect sr = rect_cut_left(row, sep_w);
@@ -344,12 +361,12 @@ static void note_sheet_draw_formula_bar(NoteUi *ui, NoteTab *tab, NoteTableState
     }
     nsh_bar_sep(c, th, &row, sep_w);
 
-    static const char *const kAlBtns[] = { "L", "C", "R" };
+    static const DrawIconId kAlIcons[] = { DRAW_ICON_ALIGN_LEFT, DRAW_ICON_ALIGN_CENTER, DRAW_ICON_ALIGN_RIGHT };
     static const char *const kAlTips[] = { "Align left", "Align center", "Align right" };
     static const u8 kAlVals[] = { (u8)NCELL_ALIGN_LEFT, (u8)NCELL_ALIGN_CENTER, (u8)NCELL_ALIGN_RIGHT };
     for (i32 ai = 0; ai < (i32)countof(kAlVals); ++ai) {
-        if (nsh_bar_btn(ui, &row, gap, f11, str_from_cstr(kAlBtns[ai]), str_from_cstr(kAlTips[ai]),
-                        act_cs.align == kAlVals[ai])) {
+        if (nsh_bar_icon_btn(ui, &row, gap, kAlIcons[ai], str_from_cstr(kAlTips[ai]),
+                             act_cs.align == kAlVals[ai])) {
             (void)note_sheet_apply_style_range(app, tab, r0, c0, r1, c1, NSH_OP_SET_ALIGN, (u32)kAlVals[ai]);
         }
     }
@@ -375,7 +392,7 @@ static void note_sheet_draw_formula_bar(NoteUi *ui, NoteTab *tab, NoteTableState
 
     const NoteDoc *doc = note_tbl_doc_const(tab);
     u8 delim = note_tbl_delim(tab->lang);
-    b32 sheet_help_open = (app->popover == POP_HELP && app->help_sheet_tab) ? 1 : 0;
+    b32 sheet_help_open = (note_help_float_is_open(app) && app->help_sheet_tab) ? 1 : 0;
     {
         i32 qbw = os_text_width(OS_FONT_BOLD, f11, STR("?")) + ui_sc(z, (f32)NSH_BTN_PAD_DP, NSH_BTN_PAD_MIN);
         if (row.w >= qbw + ui_sc(z, (f32)NSH_FX_MIN_W_DP, NSH_FX_MIN_W_DP)) {

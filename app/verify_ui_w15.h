@@ -16,6 +16,10 @@ static const char *const kW15ScenNames[] = {
     "w17_visual_previews",
     "w17_log_table",
     "sheet_help_and_formulas",
+    "floating_help_drag_resize_nonmodal",
+    "word_vector_icons_and_no_ln",
+    "true_wysiwyg_md_table_and_html_links",
+    "sqlite_ac_and_blob_ui",
 };
 
 static i32 vui_w15_hover_widget(VuiSession *s, const char *name, Str label, f64 dwell_sec) {
@@ -840,6 +844,8 @@ static i32 vui_scen_sheet_help_and_formulas(VuiSession *s, const char *name) {
     return viols;
 }
 
+#include "app/verify_ui_w26.h"
+
 static i32 vui_run_w15_scenario(VuiSession *s, const char *name, b32 *out_matched) {
     *out_matched = 1;
     if (cstr_eq(name, "w15_about_and_first_run"))     return vui_scen_w15_about_and_first_run(s, name);
@@ -851,6 +857,5 @@ static i32 vui_run_w15_scenario(VuiSession *s, const char *name, b32 *out_matche
     if (cstr_eq(name, "w17_visual_previews"))         return vui_scen_w17_visual_previews(s, name);
     if (cstr_eq(name, "w17_log_table"))               return vui_scen_w17_log_table(s, name);
     if (cstr_eq(name, "sheet_help_and_formulas"))     return vui_scen_sheet_help_and_formulas(s, name);
-    *out_matched = 0;
-    return 0;
+    return vui_run_w26_scenario(s, name, out_matched);
 }

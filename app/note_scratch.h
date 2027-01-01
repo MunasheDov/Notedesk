@@ -701,6 +701,8 @@ b32 note_app_save_tab(NoteApp *app, i32 idx, b32 force_save_as) {
     if (!app || !app->tabs || idx < 0 || idx >= app->tab_count) return 0;
     NoteTab *t = &app->tabs[idx];
     if (t->is_diff) return 0;
+    const NoteTabV3Ext *bv3 = note_tab_v3_get(t);
+    if (!force_save_as && bv3 && bv3->blob_link.active) return note_sqlite_save_blob_tab(app, t);
     ArenaTemp scratch = scratch_begin(0, 0);
     char *err = arena_push(scratch.arena, char, ERR_CAP);
     if (t->is_scratch && !force_save_as) {

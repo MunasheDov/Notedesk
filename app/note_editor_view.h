@@ -163,6 +163,7 @@ static void editor_line_visual_metrics(NoteApp *app, const NoteTab *tab, i64 lin
     i32 base_h = i32_max(1, lh);
     i32 pad_top = 0;
     i32 pad_bot = 0;
+    (void)active_ln;
     b32 md_wy = (tab && tab->lang == SYN_LANG_MARKDOWN && tab->md_wysiwyg) ? 1 : 0;
     if (md_wy) {
         ArenaTemp scratch = scratch_begin(0, 0);
@@ -170,14 +171,9 @@ static void editor_line_visual_metrics(NoteApp *app, const NoteTab *tab, i64 lin
         NoteWrapSeg *segs = arena_push_raw(scratch.arena, NoteWrapSeg, NOTE_WRAP_MAX_SEGS);
         MdFenceState fs;
         md_scan_fence_state_before(&tab->doc, line_idx, &fs);
-        i64 lstart = 0;
-        i64 lread = doc_read_line(&tab->doc, line_idx, lbuf, NOTE_LINE_READ_CAP, &lstart, 0);
+        i64 lread = doc_read_line(&tab->doc, line_idx, lbuf, NOTE_LINE_READ_CAP, 0, 0);
         Str ls = str_make(lbuf, (isize)lread);
-        i64 sel_lo = 0;
-        i64 sel_hi = 0;
-        b32 has_sel = doc_sel_range(&tab->doc, &sel_lo, &sel_hi);
-        b32 is_act = (line_idx == active_ln) || (has_sel && sel_lo <= lstart + lread && sel_hi > lstart);
-        MdLineInfo inf = md_classify_line(app, tab, line_idx, ls, is_act, &fs, lh, fpx, dpi, wrap_w);
+        MdLineInfo inf = md_classify_line(app, tab, line_idx, ls, 0, &fs, lh, fpx, dpi, wrap_w);
         nseg = md_wrap_and_pad_line(&tab->doc, line_idx, ls, &inf, app->word_wrap, fpx, dpi,
                                     tab_w, wrap_w, segs, NOTE_WRAP_MAX_SEGS);
         base_h = i32_max(1, inf.row_h);
@@ -239,11 +235,12 @@ static void editor_walk_back_px(NoteApp *app, const NoteTab *tab,
     md_fence_state_reset(&fs);
     md_scan_fence_state_before(&tab->doc, scan_lo, &fs);
 
+    (void)active_ln;
     for (i32 i = 0; i < count; ++i) {
         i64 li = scan_lo + (i64)i;
         i64 lr = doc_read_line(&tab->doc, li, lbuf, NOTE_LINE_READ_CAP, 0, 0);
         Str ls = str_make(lbuf, (isize)lr);
-        MdLineInfo inf = md_classify_line(app, tab, li, ls, li == active_ln, &fs,
+        MdLineInfo inf = md_classify_line(app, tab, li, ls, 0, &fs,
                                           lh, fpx, dpi, wrap_w);
         nsegs[i] = md_wrap_and_pad_line(&tab->doc, li, ls, &inf, app->word_wrap, fpx, dpi,
                                         eff_tw, wrap_w, segs, NOTE_WRAP_MAX_SEGS);
@@ -312,6 +309,10 @@ static i32 editor_collect_vis_rows(NoteApp *app, const NoteTab *tab, const Edito
                                    b32 has_sel, i64 sel_lo, i64 sel_hi,
                                    VisRowInfo *rows, Str *row_lines,
                                    i32 *out_syn_len, i32 *out_vis_max_px) {
+    (void)cur_line;
+    (void)has_sel;
+    (void)sel_lo;
+    (void)sel_hi;
     MdFenceState run_fs = *start_fs;
     i32 syn_len = 0;
     i32 vis_max_px = 0;
@@ -357,9 +358,7 @@ static i32 editor_collect_vis_rows(NoteApp *app, const NoteTab *tab, const Edito
         md_inf.row_h = vc->lh;
         i32 nseg = 1;
         if (vc->md_wy) {
-            b32 is_active = (li == cur_line) ||
-                            (has_sel && sel_lo <= lstart + lread && sel_hi > lstart);
-            md_inf = md_classify_line(app, tab, li, lstr, is_active, &run_fs,
+            md_inf = md_classify_line(app, tab, li, lstr, 0, &run_fs,
                                       vc->lh, vc->fpx, vc->dpi, vc->wrap_w);
             nseg = md_wrap_and_pad_line(&tab->doc, li, lstr, &md_inf, app->word_wrap,
                                         vc->fpx, vc->dpi, vc->eff_tab_w, vc->wrap_w,
@@ -840,6 +839,10 @@ static void draw_editor_viewport(NoteUi *ui, NoteTab *tab, Rect er) {
             i32 md_end_x = md_draw_row(ui, tab, vr, lstr, text_r, base_x, text_pad_x, lh, fpx,
                                        dpi, eff_tab_w, hot, spans, span_count, find_q,
                                        sel_lo, sel_hi, has_sel, bg_norm_px);
+            if (is_cur_ln) {
+                md_wy_draw_caret(app, tab, c, th, inp, vr, lstr, text_r, base_x, text_pad_x,
+                                 lh, fpx, dpi, eff_tab_w, caret_w);
+            }
             if (vr->is_last_subrow) {
                 note_v3_draw_fold_pill_at(c, th, inp, hot, tab, vr->line_idx, md_end_x, content_y, content_h, fpx, dpi);
             }

@@ -13,6 +13,9 @@
 
 typedef u8 MdTblAlign;
 enum { MD_TBL_ALIGN_DEF = 0, MD_TBL_ALIGN_LEFT = 1, MD_TBL_ALIGN_CENTER = 2, MD_TBL_ALIGN_RIGHT = 3 };
+static i32 md_tbl_measure_cell_rich(Str txt, OS_FontStyle base_st, i32 fpx, f32 dpi, b32 is_hdr);
+static void md_tbl_draw_cell_rich(SwCanvas *c, const ThemePalette *th, Str txt, Str fit_plain, OS_FontStyle base_st, i32 fh, i32 fpx, f32 dpi, Rect cr, Rect clip_r, i32 pad_x, i32 rextra, i32 plain_tx, MdTblAlign al, b32 is_hdr, b32 hot, const OS_Input *inp);
+static b32 md_tbl_try_toggle_checkbox(NoteUi *ui, NoteTab *tab, const VisRowInfo *vr, Str lstr, i32 col, i32 ncols, Rect cr, MdTblAlign al, i32 pad_x, i32 fpx, f32 dpi, b32 clicked);
 
 enum {
     MD_TBL_MAX_COLS        = 32,  MD_TBL_SCAN_LIMIT      = 64,
@@ -372,7 +375,7 @@ static i32 md_tbl_compute_col_widths(const NoteDoc *doc, i64 start_ln, i64 end_l
             if (txt.len <= 0) continue;
             OS_FontStyle st = is_hdr ? OS_FONT_BOLD
                                      : (note_tbl_str_is_numeric(txt, 0) ? OS_FONT_MONO : OS_FONT_REGULAR);
-            i32 w = os_text_width(st, fpx, txt) + pad_x * 2 + (is_hdr ? sort_w : 0);
+            i32 w = md_tbl_measure_cell_rich(txt, st, fpx, dpi, is_hdr) + pad_x * 2 + (is_hdr ? sort_w : 0);
             if (w > out_widths[c]) out_widths[c] = w;
         }
         arena_temp_end(rt);
@@ -710,11 +713,7 @@ static i32 md_tbl_draw_row(NoteUi *ui, const NoteTab *tab, const VisRowInfo *vr,
         Rect clip_r = rect_intersect(text_r, rect_pad(cr, 1));
         md_hl_md_tbl_cell(app, c, th, vr, spans, nc, ncols, col, txt, fit, st, fpx, dpi,
                           tx, cr, clip_r, find_q, sel_lo, sel_hi, has_sel);
-        if (fit.len > 0 && clip_r.w > 0 && clip_r.h > 0) {
-            canvas_push_clip(c, clip_r);
-            draw_text(c, st, fpx, tx, cr.y + (cr.h - fh) / 2, fit, th->text);
-            canvas_pop_clip(c);
-        }
+        md_tbl_draw_cell_rich(c, th, txt, fit, st, fh, fpx, dpi, cr, clip_r, pad_x, rextra, tx, al, is_hdr, hot, ui->f.inp);
         if (is_sorted && cr.w > sort_w + pad_x) {
             note_tbl_common_draw_sort_tri(c, cr.x + cr.w - sort_w / 2 - pad_x / 2, cr.y + cr.h / 2, ed->sort_desc, th->accent_bg);
         }
@@ -727,12 +726,13 @@ static i32 md_tbl_draw_row(NoteUi *ui, const NoteTab *tab, const VisRowInfo *vr,
 
 static b32 md_tbl_handle_mouse(NoteUi *ui, NoteTab *tab, const VisRowInfo *vr, Str lstr,
                                i32 card_x, i32 card_w, i32 fpx, f32 dpi, b32 clicked) {
-    (void)lstr;
     NoteApp *app = ui->app;
     const OS_Input *inp = ui->f.inp;
     i64 start_ln = 0, end_ln = 0;
     i32 ncols = 0;
-    if (!md_tbl_find_block_cached(tab, vr->line_idx, &start_ln, &end_ln, 0, &ncols)) return 0;
+    MdTblAlign aligns[MD_TBL_MAX_COLS];
+    mem_zero(aligns, sizeof(aligns));
+    if (!md_tbl_find_block_cached(tab, vr->line_idx, &start_ln, &end_ln, aligns, &ncols)) return 0;
 
     i32 col_w[MD_TBL_MAX_COLS];
     (void)md_tbl_compute_col_widths_cached(tab, start_ln, end_ln, ncols, card_w, fpx, dpi, col_w);
@@ -747,6 +747,13 @@ static b32 md_tbl_handle_mouse(NoteUi *ui, NoteTab *tab, const VisRowInfo *vr, S
     NoteMdTblEdit *ed_cur = md_tbl_get_edit(tab);
     b32 on_edit = (ed_cur && ed_cur->active && ed_cur->editing &&
                    ed_cur->cur_row == vr->line_idx && ed_cur->cur_col == hc);
+    if (!on_edit && vr->md_kind == MD_ROW_TABLE_ROW) {
+        Rect cell_r = rect_make(cell_x, vr->y, col_w[hc], vr->row_h);
+        i32 cpad_x = ui_sc(dpi, (f32)MD_TBL_CELL_PAD_X_DP, MD_TBL_CELL_PAD_MIN);
+        if (md_tbl_try_toggle_checkbox(ui, tab, vr, lstr, hc, ncols, cell_r, aligns[hc], cpad_x, fpx, dpi, clicked)) {
+            return 1;
+        }
+    }
     if (ui->f.cursor) {
         *ui->f.cursor = on_edit ? OS_CURSOR_IBEAM : ((vr->md_kind == MD_ROW_TABLE_HDR) ? OS_CURSOR_HAND : OS_CURSOR_ARROW);
     }

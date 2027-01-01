@@ -47,10 +47,48 @@ static inline b32 note_tab_supports_visual_preview(const NoteTab *tab) {
             str_ends_with_nocase(p, STR(".mtl"))) ? 1 : 0;
 }
 
+static inline b32 note_tab_is_prose_doc_view(const NoteTab *tab) {
+    if (!tab) return 0;
+    return (tab->word_mode || tab->doc_mode == NOTE_MODE_DOCUMENT ||
+            tab->codec_id == CODEC_ID_DOCX || tab->codec_id == CODEC_ID_ODT ||
+            tab->codec_id == CODEC_ID_DOC || tab->codec_id == CODEC_ID_EPUB ||
+            tab->codec_id == CODEC_ID_MOBI || tab->codec_id == CODEC_ID_PDF ||
+            tab->codec_id == CODEC_ID_RTF || tab->codec_id == CODEC_ID_DJVU ||
+            (tab->doc_mode == NOTE_MODE_HTML && tab->md_wysiwyg)) ? 1 : 0;
+}
+
 static inline b32 note_tab_wants_line_numbers(const NoteApp *app, const NoteTab *tab) {
     if (!app || !tab) return 0;
-    if (app->show_line_numbers) return 1;
-    return (app->code_line_numbers && tab->doc_mode == NOTE_MODE_CODE) ? 1 : 0;
+    const NoteTabV3Ext *v3 = note_tab_v3_get(tab);
+    if (v3 && v3->ln_manual) return v3->ln_override ? 1 : 0;
+    if (note_tab_is_prose_doc_view(tab)) return 0;
+    if (tab->doc_mode == NOTE_MODE_CODE) {
+        return (app->show_line_numbers || app->code_line_numbers) ? 1 : 0;
+    }
+    return app->show_line_numbers ? 1 : 0;
+}
+
+static inline void note_tab_toggle_line_numbers(NoteApp *app, NoteTab *tab) {
+    if (!app) return;
+    b32 next = !note_tab_wants_line_numbers(app, tab);
+    if (tab && !tab->is_diff && note_tab_is_prose_doc_view(tab)) {
+        NoteTabV3Ext *v3 = note_tab_v3_ensure(tab);
+        if (v3) {
+            v3->ln_manual = 1;
+            v3->ln_override = next ? 1 : 0;
+        }
+        app->fast_paint.valid = 0;
+        return;
+    }
+    app->show_line_numbers = next ? 1 : 0;
+    if (tab && !tab->is_diff) {
+        NoteTabV3Ext *v3 = note_tab_v3_ensure(tab);
+        if (v3) {
+            v3->ln_manual = 1;
+            v3->ln_override = next ? 1 : 0;
+        }
+    }
+    app->fast_paint.valid = 0;
 }
 
 #ifdef NOTE_MODES_IMPL
@@ -278,7 +316,6 @@ void note_tab_apply_smart_defaults(NoteApp *app, NoteTab *tab) {
                                  ? nmode_find_file_pref(app, tab->path)
                                  : 0;
     b32 has_view_pref = (fp && (fp->mask & (u32)FPREF_WYSIWYG) != 0u) ? 1 : 0;
-    b32 has_ln_pref = (fp && (fp->mask & (u32)FPREF_LINE_NUMS) != 0u) ? 1 : 0;
 
     if (tab->codec_id == CODEC_ID_SQLITE || nmode_path_is_sqlite(tab->path)) {
         if (!has_view_pref && tab->view_id != VIEW_SQLITE) {
@@ -317,6 +354,10 @@ void note_tab_apply_smart_defaults(NoteApp *app, NoteTab *tab) {
             if (tab->view_id != VIEW_WORD && tab->view_id != VIEW_MD_HYBRID) {
                 (void)note_tab_set_view(app, tab, VIEW_MD_HYBRID);
             }
+            if ((tab->codec_id == CODEC_ID_EPUB || tab->codec_id == CODEC_ID_MOBI) &&
+                tab->assets && note_asset_store_find(tab->assets, STR("__notedesk_toc__.tsv"))) {
+                app->show_outline = 1;
+            }
         } else if (tab->lang == SYN_LANG_HTML || tab->codec_id == CODEC_ID_HTML) {
             (void)note_tab_set_view(app, tab, VIEW_HTML_WYSIWYG);
         } else if (tab->lang == SYN_LANG_MARKDOWN) {
@@ -335,10 +376,6 @@ void note_tab_apply_smart_defaults(NoteApp *app, NoteTab *tab) {
     }
 
     note_doc_mode_sync(tab);
-
-    if (!has_ln_pref && app->code_line_numbers && note_doc_mode_derive(tab) == NOTE_MODE_CODE) {
-        app->show_line_numbers = 1;
-    }
 }
 
 /* ---- Chrome Row-2 Compact Mode Pill ---- */

@@ -20,6 +20,31 @@ typedef enum {
     DRAW_ICON_CHECK,
     DRAW_ICON_CHEVRON_DOWN,
     DRAW_ICON_CHEVRON_RIGHT,
+    DRAW_ICON_ALIGN_LEFT,
+    DRAW_ICON_ALIGN_CENTER,
+    DRAW_ICON_ALIGN_RIGHT,
+    DRAW_ICON_ALIGN_JUSTIFY,
+    DRAW_ICON_LIST_BULLET,
+    DRAW_ICON_LIST_NUMBER,
+    DRAW_ICON_LIST_CHECK,
+    DRAW_ICON_QUOTE,
+    DRAW_ICON_HIGHLIGHT,
+    DRAW_ICON_CLEAR_FMT,
+    DRAW_ICON_PAINT_FMT,
+    DRAW_ICON_LINK,
+    DRAW_ICON_IMAGE,
+    DRAW_ICON_TABLE,
+    DRAW_ICON_OUTLINE,
+    DRAW_ICON_CODE,
+    DRAW_ICON_UNDO,
+    DRAW_ICON_REDO,
+    DRAW_ICON_SEARCH,
+    DRAW_ICON_SAVE,
+    DRAW_ICON_FILE_NEW,
+    DRAW_ICON_FOLDER_OPEN,
+    DRAW_ICON_WRAP,
+    DRAW_ICON_STRIKE,
+    DRAW_ICON_UNDERLINE,
 } DrawIconId;
 
 static inline Str draw_icon_label(DrawIconId icon) {
@@ -37,6 +62,31 @@ static inline Str draw_icon_label(DrawIconId icon) {
         case DRAW_ICON_CHECK:         return STR("check");
         case DRAW_ICON_CHEVRON_DOWN:  return STR("chevron_down");
         case DRAW_ICON_CHEVRON_RIGHT: return STR("chevron_right");
+        case DRAW_ICON_ALIGN_LEFT:    return STR("align_left");
+        case DRAW_ICON_ALIGN_CENTER:  return STR("align_center");
+        case DRAW_ICON_ALIGN_RIGHT:   return STR("align_right");
+        case DRAW_ICON_ALIGN_JUSTIFY: return STR("align_justify");
+        case DRAW_ICON_LIST_BULLET:   return STR("list_bullet");
+        case DRAW_ICON_LIST_NUMBER:   return STR("list_number");
+        case DRAW_ICON_LIST_CHECK:    return STR("list_check");
+        case DRAW_ICON_QUOTE:         return STR("quote");
+        case DRAW_ICON_HIGHLIGHT:     return STR("highlight");
+        case DRAW_ICON_CLEAR_FMT:     return STR("clear_fmt");
+        case DRAW_ICON_PAINT_FMT:     return STR("paint_fmt");
+        case DRAW_ICON_LINK:          return STR("link");
+        case DRAW_ICON_IMAGE:         return STR("image");
+        case DRAW_ICON_TABLE:         return STR("table");
+        case DRAW_ICON_OUTLINE:       return STR("outline");
+        case DRAW_ICON_CODE:          return STR("code");
+        case DRAW_ICON_UNDO:          return STR("undo");
+        case DRAW_ICON_REDO:          return STR("redo");
+        case DRAW_ICON_SEARCH:        return STR("search");
+        case DRAW_ICON_SAVE:          return STR("save");
+        case DRAW_ICON_FILE_NEW:      return STR("file_new");
+        case DRAW_ICON_FOLDER_OPEN:   return STR("folder_open");
+        case DRAW_ICON_WRAP:          return STR("wrap");
+        case DRAW_ICON_STRIKE:        return STR("strike");
+        case DRAW_ICON_UNDERLINE:     return STR("underline");
         default:                      return STR("icon");
     }
 }
@@ -135,6 +185,8 @@ static inline f32 draw_sdf_chevron_down(f32 u, f32 v, f32 sw) {
     return f32_min(d0, d1) - sw;
 }
 
+#include "base/base_draw_icons_ext.h"
+
 static inline f32 draw_sdf_icon(f32 u, f32 v, DrawIconId icon, f32 sw) {
     switch (icon) {
         case DRAW_ICON_ARROW_LEFT:  return draw_sdf_arrow_left(u, v, sw);
@@ -217,7 +269,7 @@ static inline f32 draw_sdf_icon(f32 u, f32 v, DrawIconId icon, f32 sw) {
         }
         case DRAW_ICON_CHEVRON_DOWN:  return draw_sdf_chevron_down(u, v, sw);
         case DRAW_ICON_CHEVRON_RIGHT: return draw_sdf_chevron_down(v, u, sw);
-        default: return 1.0f;
+        default: return draw_sdf_icon_ext(u, v, icon, sw);
     }
 }
 

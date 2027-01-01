@@ -428,8 +428,8 @@ static void note_tbl_measure_layout(const NoteDoc *doc, u8 delim, NoteTableState
                 if (ts->col_manual[c] || best_w[c] >= max_w) continue;
                 Str txt = str_make(text_buf + cells[c].text_off, cells[c].text_len);
                 if (!(r == 0 && ts->has_header) && txt.len >= 2 && txt.data[0] == '=') {
-                    Str ev = note_sheet_eval_cell_pub(doc, delim, txt, ev_buf, (isize)NOTE_TBL_EVAL_CAP);
-                    if (ev.len > 0) txt = ev;
+                    Str ev = note_sheet_eval_cell_at_pub(doc, delim, txt, r, c, ts->has_header, ev_buf, (isize)NOTE_TBL_EVAL_CAP);
+                    if (ev.len > 0) txt = note_sheet_format_eval_pub(ev, ts->col_fmt[c], ev_buf, (isize)NOTE_TBL_EVAL_CAP);
                 }
                 i32 tw = (fpx > 0 && txt.len > 0) ? os_text_width(fs, fpx, txt) : 0;
                 if (tw + pad_x + extra > best_w[c]) best_w[c] = tw + pad_x + extra;
@@ -961,9 +961,12 @@ static b32 note_tbl_transform_col_doc(NoteDoc *doc, u8 delim, i32 col, b32 is_fm
                 rewrite = 1;
             }
         } else if (col < nc && cur.len > 0) {
-            next = is_fmt ? note_tbl_fmt_cell_val(scratch.arena, cur, (NoteColFmt)mode)
-                          : ((mode <= NOTE_TBL_RULE_TITLE) ? note_tbl_case_cell_val(scratch.arena, cur, mode) : STR_EMPTY);
-            if ((next.len > 0 && !str_eq(next, cur)) || (!is_fmt && mode == NOTE_TBL_RULE_TRIM && next.len == 0)) rewrite = 1;
+            Str tcur = str_trim(cur);
+            if (!(is_fmt && tcur.len > 0 && tcur.data[0] == '=')) {
+                next = is_fmt ? note_tbl_fmt_cell_val(scratch.arena, cur, (NoteColFmt)mode)
+                              : ((mode <= NOTE_TBL_RULE_TITLE) ? note_tbl_case_cell_val(scratch.arena, cur, mode) : STR_EMPTY);
+                if ((next.len > 0 && !str_eq(next, cur)) || (!is_fmt && mode == NOTE_TBL_RULE_TRIM && next.len == 0)) rewrite = 1;
+            }
         }
         if (rewrite) {
             affected++;

@@ -12,12 +12,18 @@
 #include "app/note_syntax.h"
 
 enum {
-    SYN_ST_TRIPLE_LEN    = 3,
-    SYN_ST_HTML_OPEN_LEN = 4,
-    SYN_ST_LUA_OPEN_LEN  = 4,
-    SYN_ST_TOML_EXTRA_Q  = 2,
-    SYN_ST_MAX_DEPTH     = 255,
-    SYN_ST_RUST_CHAR_MAX = 12,
+    SYN_ST_TRIPLE_LEN      = 3,
+    SYN_ST_HTML_OPEN_LEN   = 4,
+    SYN_ST_LUA_OPEN_LEN    = 4,
+    SYN_ST_TOML_EXTRA_Q    = 2,
+    SYN_ST_MAX_DEPTH       = 255,
+    SYN_ST_RUST_CHAR_MAX   = 12,
+    SYN_ST_HTML_STYLE_LEN  = 5,
+    SYN_ST_HTML_SCRIPT_LEN = 6,
+    SYN_ST_HTML_CLOSE_ST   = 7,
+    SYN_ST_HTML_CLOSE_SC   = 8,
+    SYN_ST_HTML_TYPE_LEN   = 4,
+    SYN_ST_HTML_JSON_DEPTH = 2,
 };
 
 static inline i32 syn_scan_rust_char_lit(const u8 *d, i32 len, i32 start) {
@@ -107,6 +113,19 @@ static i32 syn_scan_init_state(const u8 *d, i32 len, SynLang lang, NoteSynState 
         b32 allow_esc = (lang == SYN_LANG_JS);
         for (i32 i = 0; i < len; ) {
             if (allow_esc && d[i] == '\\' && i + 1 < len) i += 2;
+            else if (d[i] == '`') return i + 1;
+            else i++;
+        }
+        return len;
+    }
+    if (st.mode == SYN_ST_HTML_STYLE_CMT || st.mode == SYN_ST_HTML_SCRIPT_CMT) {
+        if (out_kind) *out_kind = SYN_COMMENT;
+        return syn_scan_delim2(d, len, 0, '*', '/');
+    }
+    if (st.mode == SYN_ST_HTML_SCRIPT_BT) {
+        if (out_kind) *out_kind = SYN_STRING;
+        for (i32 i = 0; i < len; ) {
+            if (d[i] == '\\' && i + 1 < len) i += 2;
             else if (d[i] == '`') return i + 1;
             else i++;
         }
@@ -411,11 +430,170 @@ static i32 syn_scan_buf_triple_simd(const u8 *d, i32 lim, i32 buf_len, b32 is_to
     return i;
 }
 
+static b32 syn_st_match_ci(const u8 *d, i32 len, i32 pos, const char *lit, i32 lit_len) {
+    if (pos < 0 || pos + lit_len > len) return 0;
+    for (i32 k = 0; k < lit_len; ++k) {
+        if (ascii_lower(d[pos + k]) != (u8)lit[k]) return 0;
+    }
+    return 1;
+}
+
+static b32 syn_st_html_is_close(const u8 *d, i32 buf_len, i32 pos, b32 is_script) {
+    i32 need = is_script ? SYN_ST_HTML_CLOSE_SC : SYN_ST_HTML_CLOSE_ST;
+    if (pos + need > buf_len || d[pos] != '<' || d[pos + 1] != '/') return 0;
+    b32 ok = is_script ? syn_st_match_ci(d, buf_len, pos + 2, "script", SYN_ST_HTML_SCRIPT_LEN)
+                       : syn_st_match_ci(d, buf_len, pos + 2, "style", SYN_ST_HTML_STYLE_LEN);
+    if (!ok) return 0;
+    return (pos + need == buf_len || d[pos + need] == '>' || ascii_is_space(d[pos + need])) ? 1 : 0;
+}
+
+static i32 syn_st_html_scan_open_tag(const u8 *d, i32 buf_len, i32 tag_start, i32 after_name,
+                                     b32 is_script, i32 *io_i, SynScanCursor *sc) {
+    i32 p = after_name;
+    u8 quote = 0u;
+    b32 expect_type = 0;
+    b32 is_json = 0;
+    b32 self_close = 0;
+    i32 q_start = IDX_NONE;
+
+    while (p < buf_len) {
+        u8 c = d[p];
+        if (c == '\n' || c == '\r') {
+            if (syn_step_eol(d, buf_len, &p, sc)) {
+                *io_i = p;
+                return 1;
+            }
+            continue;
+        }
+        if (quote != 0u) {
+            if (c == quote) {
+                if (expect_type && is_script && q_start >= 0 && p > q_start) {
+                    if (str_contains_nocase(str_make(d + q_start, p - q_start), STR("json"))) {
+                        is_json = 1;
+                    }
+                }
+                quote = 0u;
+                expect_type = 0;
+                q_start = IDX_NONE;
+            }
+            p++;
+            continue;
+        }
+        if (c == '"' || c == '\'') {
+            quote = c;
+            q_start = p + 1;
+            p++;
+        } else if (c == '/' && p + 1 < buf_len && d[p + 1] == '>') {
+            self_close = 1;
+            p += 2;
+            *io_i = p;
+            return 0;
+        } else if (c == '>') {
+            if (!self_close) {
+                sc->st = is_script
+                         ? (NoteSynState){ SYN_ST_HTML_SCRIPT, is_json ? (u8)SYN_ST_HTML_JSON_DEPTH : 1u }
+                         : (NoteSynState){ SYN_ST_HTML_STYLE, 1u };
+            }
+            *io_i = p + 1;
+            return 0;
+        } else if (is_script && (ascii_is_alpha(c) || c == '_')) {
+            i32 a0 = p;
+            while (p < buf_len && (ascii_is_alnum(d[p]) || d[p] == '-' || d[p] == '_' || d[p] == ':')) p++;
+            expect_type = (p - a0 == SYN_ST_HTML_TYPE_LEN &&
+                           syn_st_match_ci(d, buf_len, a0, "type", SYN_ST_HTML_TYPE_LEN)) ? 1 : 0;
+        } else {
+            if (c != '=' && !ascii_is_space(c)) expect_type = 0;
+            p++;
+        }
+    }
+    if (tag_start > 0) {
+        *io_i = tag_start;
+        return 1;
+    }
+    *io_i = after_name;
+    return 0;
+}
+
 static i32 syn_scan_buf_html_simd(const u8 *d, i32 lim, i32 buf_len, SynScanCursor *sc) {
     i32 i = 0;
     while (i < lim && sc->cur_line < sc->target_line) {
         if (sc->st.mode == SYN_ST_BLOCK_CMT) {
             if (syn_step_block_cmt(d, lim, buf_len, 0u, 0u, '-', '-', '>', 0, &i, sc)) break;
+            continue;
+        }
+        if (sc->st.mode == SYN_ST_HTML_STYLE_CMT || sc->st.mode == SYN_ST_HTML_SCRIPT_CMT) {
+            i = syn_sse2_scan_4(d, i, lim, '*', '*');
+            if (i >= lim) break;
+            if (d[i] == '\n' || d[i] == '\r') {
+                if (syn_step_eol(d, buf_len, &i, sc)) break;
+            } else if (d[i] == '*' && i + 1 < buf_len && d[i + 1] == '/') {
+                sc->st.mode = (sc->st.mode == SYN_ST_HTML_STYLE_CMT)
+                              ? SYN_ST_HTML_STYLE : SYN_ST_HTML_SCRIPT;
+                i += 2;
+            } else {
+                i++;
+            }
+            continue;
+        }
+        if (sc->st.mode == SYN_ST_HTML_SCRIPT_BT) {
+            if (sc->esc) {
+                sc->esc = 0u;
+                if (d[i] == '\n' || d[i] == '\r') {
+                    if (syn_step_eol(d, buf_len, &i, sc)) break;
+                } else {
+                    i++;
+                }
+                continue;
+            }
+            i = syn_sse2_scan_4(d, i, lim, '`', '\\');
+            if (i >= lim) break;
+            if (d[i] == '\n' || d[i] == '\r') {
+                if (syn_step_eol(d, buf_len, &i, sc)) break;
+            } else if (d[i] == '\\') {
+                sc->esc = 1u;
+                i++;
+            } else if (d[i] == '`') {
+                sc->st.mode = SYN_ST_HTML_SCRIPT;
+                i++;
+            } else {
+                i++;
+            }
+            continue;
+        }
+        if (sc->st.mode == SYN_ST_HTML_STYLE || sc->st.mode == SYN_ST_HTML_SCRIPT) {
+            if (sc->sub != SYN_SUB_NONE) {
+                if (syn_step_sub_state(d, lim, buf_len, 1, &i, sc)) break;
+                continue;
+            }
+            b32 is_script = (sc->st.mode == SYN_ST_HTML_SCRIPT) ? 1 : 0;
+            b32 is_json = (is_script && sc->st.depth == SYN_ST_HTML_JSON_DEPTH) ? 1 : 0;
+            u8 bt = (is_script && !is_json) ? '`' : '<';
+            i = syn_sse2_scan_eol5(d, i, lim, '<', '/', '"', '\'', bt);
+            if (i >= lim) break;
+            u8 c = d[i];
+            if (c == '\n' || c == '\r') {
+                if (syn_step_eol(d, buf_len, &i, sc)) break;
+            } else if (c == '<' && syn_st_html_is_close(d, buf_len, i, is_script)) {
+                i += is_script ? SYN_ST_HTML_CLOSE_SC : SYN_ST_HTML_CLOSE_ST;
+                while (i < buf_len && (d[i] == ' ' || d[i] == '\t')) i++;
+                if (i < buf_len && d[i] == '>') i++;
+                sc->st = (NoteSynState){ SYN_ST_NONE, 0u };
+            } else if (!is_json && c == '/' && i + 1 < buf_len && d[i + 1] == '*') {
+                sc->st.mode = is_script ? SYN_ST_HTML_SCRIPT_CMT : SYN_ST_HTML_STYLE_CMT;
+                i += 2;
+            } else if (is_script && !is_json && c == '/' && i + 1 < buf_len && d[i + 1] == '/') {
+                sc->sub = SYN_SUB_LINE_CMT;
+                i += 2;
+            } else if (c == '"' || (!is_json && c == '\'')) {
+                syn_enter_sub_quote(sc, c);
+                i++;
+            } else if (is_script && !is_json && c == '`') {
+                sc->st.mode = SYN_ST_HTML_SCRIPT_BT;
+                sc->esc = 0u;
+                i++;
+            } else {
+                i++;
+            }
             continue;
         }
         i = syn_sse2_scan_4(d, i, lim, '<', '<');
@@ -426,7 +604,21 @@ static i32 syn_scan_buf_html_simd(const u8 *d, i32 lim, i32 buf_len, SynScanCurs
                    d[i + 1] == '!' && d[i + 2] == '-' && d[i + SYN_ST_TRIPLE_LEN] == '-') {
             sc->st = (NoteSynState){ SYN_ST_BLOCK_CMT, 1u };
             i += SYN_ST_HTML_OPEN_LEN;
-        } else i++;
+        } else if (d[i] == '<' && i + 1 + SYN_ST_HTML_STYLE_LEN < buf_len &&
+                   syn_st_match_ci(d, buf_len, i + 1, "style", SYN_ST_HTML_STYLE_LEN) &&
+                   (d[i + 1 + SYN_ST_HTML_STYLE_LEN] == '>' ||
+                    d[i + 1 + SYN_ST_HTML_STYLE_LEN] == '/' ||
+                    ascii_is_space(d[i + 1 + SYN_ST_HTML_STYLE_LEN]))) {
+            if (syn_st_html_scan_open_tag(d, buf_len, i, i + 1 + SYN_ST_HTML_STYLE_LEN, 0, &i, sc)) break;
+        } else if (d[i] == '<' && i + 1 + SYN_ST_HTML_SCRIPT_LEN < buf_len &&
+                   syn_st_match_ci(d, buf_len, i + 1, "script", SYN_ST_HTML_SCRIPT_LEN) &&
+                   (d[i + 1 + SYN_ST_HTML_SCRIPT_LEN] == '>' ||
+                    d[i + 1 + SYN_ST_HTML_SCRIPT_LEN] == '/' ||
+                    ascii_is_space(d[i + 1 + SYN_ST_HTML_SCRIPT_LEN]))) {
+            if (syn_st_html_scan_open_tag(d, buf_len, i, i + 1 + SYN_ST_HTML_SCRIPT_LEN, 1, &i, sc)) break;
+        } else {
+            i++;
+        }
     }
     return i;
 }
@@ -558,6 +750,7 @@ static void syn_cache_sync_invalidation(NoteSynCache *c, const NoteDoc *doc, Syn
     }
 }
 
+#ifndef NOTE_SYN_STATE_NO_IMPL
 void note_tab_free_syn_cache(NoteTab *tab) {
     if (!tab || !tab->syn_cache) return;
     NoteSynCache *c = (NoteSynCache *)tab->syn_cache;
@@ -565,6 +758,7 @@ void note_tab_free_syn_cache(NoteTab *tab) {
     os_mem_free(c);
     tab->syn_cache = 0;
 }
+#endif
 
 static NoteSynState note_syn_state_at_line(NoteApp *app, NoteTab *tab, i64 target_line) {
     NoteSynState none = { SYN_ST_NONE, 0u };

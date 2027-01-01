@@ -12,6 +12,7 @@
 enum {
     WBAR_MIN_BTN_H    = 18,
     WBAR_PAD_MIN      = 8,
+    WBAR_ICON_MIN_W   = 22,
     WBAR_SEP_MIN      = 5,
     WBAR_SEP_PAD_DIV  = 4,
     WBAR_SEP_PAD_MIN  = 4,
@@ -24,6 +25,7 @@ enum {
 };
 
 static const f32 WBAR_BTN_PAD_DP = 14.0f;
+static const f32 WBAR_ICON_W_DP  = 26.0f;
 static const f32 WBAR_SEP_W_DP   = 7.0f;
 static const f64 WBAR_DBLCLK_SEC = 0.45;
 
@@ -32,37 +34,39 @@ static f64 g_wbar_fmt_click_t = 0.0;
 typedef struct {
     const char    *label;
     const char    *tip;
+    DrawIconId     icon;
+    OS_FontStyle   font_style;
     NoteWordFmtCmd cmd;
     u32            flag;
 } WordBarCmdSpec;
 
 static const WordBarCmdSpec kWordBarStyles[WBAR_STYLE_COUNT] = {
-    { "P",  "Normal Paragraph",  NOTE_WFMT_NORMAL, WORD_FMT_NORMAL },
-    { "H1", "Heading 1",         NOTE_WFMT_H1,     WORD_FMT_H1 },
-    { "H2", "Heading 2",         NOTE_WFMT_H2,     WORD_FMT_H2 },
-    { "H3", "Heading 3",         NOTE_WFMT_H3,     WORD_FMT_H3 },
+    { "P",  "Normal Paragraph", DRAW_ICON_NONE, OS_FONT_REGULAR, NOTE_WFMT_NORMAL, WORD_FMT_NORMAL },
+    { "H1", "Heading 1",        DRAW_ICON_NONE, OS_FONT_REGULAR, NOTE_WFMT_H1,     WORD_FMT_H1 },
+    { "H2", "Heading 2",        DRAW_ICON_NONE, OS_FONT_REGULAR, NOTE_WFMT_H2,     WORD_FMT_H2 },
+    { "H3", "Heading 3",        DRAW_ICON_NONE, OS_FONT_REGULAR, NOTE_WFMT_H3,     WORD_FMT_H3 },
 };
 
 static const WordBarCmdSpec kWordBarInline[WBAR_INLINE_COUNT] = {
-    { "B",  "Bold (**text**) \xC2\xB7 Ctrl+B",           NOTE_WFMT_BOLD,      WORD_FMT_BOLD },
-    { "I",  "Italic (*text*) \xC2\xB7 Ctrl+I",           NOTE_WFMT_ITALIC,    WORD_FMT_ITALIC },
-    { "U",  "Underline (<u>text</u>) \xC2\xB7 Ctrl+U",   NOTE_WFMT_UNDERLINE, WORD_FMT_UNDERLINE },
-    { "S",  "Strikethrough (~~text~~)",                  NOTE_WFMT_STRIKE,    WORD_FMT_STRIKE },
-    { "Hl", "Highlight (==text==)",                      NOTE_WFMT_HIGHLIGHT, WORD_FMT_HIGHLIGHT },
+    { "B", "Bold (**text**) \xC2\xB7 Ctrl+B",         DRAW_ICON_NONE,      OS_FONT_BOLD,    NOTE_WFMT_BOLD,      WORD_FMT_BOLD },
+    { "I", "Italic (*text*) \xC2\xB7 Ctrl+I",         DRAW_ICON_NONE,      OS_FONT_ITALIC,  NOTE_WFMT_ITALIC,    WORD_FMT_ITALIC },
+    { "U", "Underline (<u>text</u>) \xC2\xB7 Ctrl+U", DRAW_ICON_UNDERLINE, OS_FONT_REGULAR, NOTE_WFMT_UNDERLINE, WORD_FMT_UNDERLINE },
+    { "S", "Strikethrough (~~text~~)",                DRAW_ICON_STRIKE,    OS_FONT_REGULAR, NOTE_WFMT_STRIKE,    WORD_FMT_STRIKE },
+    { "H", "Highlight (==text==)",                    DRAW_ICON_HIGHLIGHT, OS_FONT_REGULAR, NOTE_WFMT_HIGHLIGHT, WORD_FMT_HIGHLIGHT },
 };
 
 static const WordBarCmdSpec kWordBarAlign[WBAR_ALIGN_COUNT] = {
-    { "L", "Align Left",      NOTE_WFMT_ALIGN_LEFT,   WORD_FMT_ALIGN_LEFT },
-    { "C", "Align Center",    NOTE_WFMT_ALIGN_CENTER, WORD_FMT_ALIGN_CENTER },
-    { "R", "Align Right",     NOTE_WFMT_ALIGN_RIGHT,  WORD_FMT_ALIGN_RIGHT },
-    { "J", "Justify",         NOTE_WFMT_ALIGN_JUST,   WORD_FMT_ALIGN_JUST },
+    { "L", "Align Left",   DRAW_ICON_ALIGN_LEFT,    OS_FONT_REGULAR, NOTE_WFMT_ALIGN_LEFT,   WORD_FMT_ALIGN_LEFT },
+    { "C", "Align Center", DRAW_ICON_ALIGN_CENTER,  OS_FONT_REGULAR, NOTE_WFMT_ALIGN_CENTER, WORD_FMT_ALIGN_CENTER },
+    { "R", "Align Right",  DRAW_ICON_ALIGN_RIGHT,   OS_FONT_REGULAR, NOTE_WFMT_ALIGN_RIGHT,  WORD_FMT_ALIGN_RIGHT },
+    { "J", "Justify",      DRAW_ICON_ALIGN_JUSTIFY, OS_FONT_REGULAR, NOTE_WFMT_ALIGN_JUST,   WORD_FMT_ALIGN_JUST },
 };
 
 static const WordBarCmdSpec kWordBarBlocks[WBAR_BLOCK_COUNT] = {
-    { "\xE2\x80\xA2", "Bullet List (- )",           NOTE_WFMT_BULLET,   WORD_FMT_BULLET },
-    { "1.",           "Numbered List (1. )",        NOTE_WFMT_NUMBERED, WORD_FMT_NUMBERED },
-    { "\xE2\x98\x91", "Task Checkbox (- [ ] )",     NOTE_WFMT_CHECKBOX, WORD_FMT_CHECKBOX },
-    { "\"",           "Blockquote (> )",            NOTE_WFMT_QUOTE,    WORD_FMT_QUOTE },
+    { "-",  "Bullet List (- )",       DRAW_ICON_LIST_BULLET, OS_FONT_REGULAR, NOTE_WFMT_BULLET,   WORD_FMT_BULLET },
+    { "1.", "Numbered List (1. )",    DRAW_ICON_LIST_NUMBER, OS_FONT_REGULAR, NOTE_WFMT_NUMBERED, WORD_FMT_NUMBERED },
+    { "x",  "Task Checkbox (- [ ] )", DRAW_ICON_LIST_CHECK,  OS_FONT_REGULAR, NOTE_WFMT_CHECKBOX, WORD_FMT_CHECKBOX },
+    { ">",  "Blockquote (> )",        DRAW_ICON_QUOTE,       OS_FONT_REGULAR, NOTE_WFMT_QUOTE,    WORD_FMT_QUOTE },
 };
 
 typedef struct {
@@ -105,13 +109,62 @@ static b32 word_bar_slot(NoteUi *ui, Rect *row, i32 fpx, Str lbl, Str tip,
     return res.clicked;
 }
 
+static b32 word_bar_icon_slot(NoteUi *ui, Rect *row, DrawIconId icon, Str tip,
+                              b32 enabled, b32 active) {
+    i32 w = i32_max(row->h, ui_sc(ui->f.scale, WBAR_ICON_W_DP, WBAR_ICON_MIN_W));
+    if (row->w < w) return 0;
+    Rect r = rect_cut_left(row, w);
+    UiBtnResult res = ui_icon_button(&ui->f, r, icon, enabled, active, 0, 1);
+    if (active && r.w > 2) {
+        draw_rect_fill(ui->f.c, rect_get_bottom(r, WBAR_STRIPE_H), ui->th->accent_bg);
+    }
+    if (res.hovered && tip.len > 0) {
+        note_set_hover_tooltip(ui->app, tip, r.x + r.w / 2, r.y + r.h, 1, ui->now_sec);
+        ui->app->anchors.hit_tooltip = 1;
+    }
+    return res.clicked;
+}
+
+static b32 word_bar_styled_slot(NoteUi *ui, Rect *row, i32 fpx, OS_FontStyle fst,
+                                Str lbl, Str tip, b32 enabled, b32 active) {
+    i32 w = i32_max(row->h, ui_sc(ui->f.scale, WBAR_ICON_W_DP, WBAR_ICON_MIN_W));
+    if (row->w < w) return 0;
+    Rect r = rect_cut_left(row, w);
+    UiBtnResult res = ui_button(&ui->f, r, STR_EMPTY, fpx, enabled, active, 0, 1);
+    OS_FontMetrics fm = os_font_metrics(fst, fpx);
+    i32 tw = os_text_width(fst, fpx, lbl);
+    Color fg = ui->th->text;
+    if (!enabled) fg.a = UI_BTN_DISABLED_A;
+    canvas_push_clip(ui->f.c, r);
+    draw_text(ui->f.c, fst, fpx, r.x + (r.w - tw) / 2, r.y + (r.h - fm.line_height) / 2, lbl, fg);
+    canvas_pop_clip(ui->f.c);
+    if (active && r.w > 2) {
+        draw_rect_fill(ui->f.c, rect_get_bottom(r, WBAR_STRIPE_H), ui->th->accent_bg);
+    }
+    if (res.hovered && tip.len > 0) {
+        note_set_hover_tooltip(ui->app, tip, r.x + r.w / 2, r.y + r.h, 1, ui->now_sec);
+        ui->app->anchors.hit_tooltip = 1;
+    }
+    return res.clicked;
+}
+
 static void word_bar_draw_cmd_group(NoteUi *ui, Rect *row, i32 fpx,
                                     const WordBarCmdSpec *specs, i32 count,
                                     b32 enabled, u32 fmt_flags) {
     for (i32 i = 0; i < count; ++i) {
         b32 act = ((fmt_flags & specs[i].flag) != 0u) ? 1 : 0;
-        if (word_bar_slot(ui, row, fpx, str_from_cstr(specs[i].label),
-                          str_from_cstr(specs[i].tip), enabled, act)) {
+        b32 clicked = 0;
+        if (specs[i].icon != DRAW_ICON_NONE) {
+            clicked = word_bar_icon_slot(ui, row, specs[i].icon, str_from_cstr(specs[i].tip), enabled, act);
+        } else if (specs[i].font_style != OS_FONT_REGULAR) {
+            clicked = word_bar_styled_slot(ui, row, fpx, specs[i].font_style,
+                                           str_from_cstr(specs[i].label),
+                                           str_from_cstr(specs[i].tip), enabled, act);
+        } else {
+            clicked = word_bar_slot(ui, row, fpx, str_from_cstr(specs[i].label),
+                                    str_from_cstr(specs[i].tip), enabled, act);
+        }
+        if (clicked) {
             if (note_word_exec_fmt(ui->app, specs[i].cmd, ui->now_sec)) {
                 ui->app->focus = FOCUS_EDITOR;
                 *ui->f.needs_redraw = 1;
@@ -123,8 +176,8 @@ static void word_bar_draw_cmd_group(NoteUi *ui, Rect *row, i32 fpx,
 static void word_bar_draw_gdocs_group(NoteUi *ui, Rect *row, i32 fpx,
                                       NoteTab *tab, b32 can_edit) {
     NoteApp *app = ui->app;
-    if (word_bar_slot(ui, row, fpx, STR("Tx"),
-                      STR("Clear Formatting (Ctrl+\\)"), can_edit, 0) && can_edit) {
+    if (word_bar_icon_slot(ui, row, DRAW_ICON_CLEAR_FMT,
+                           STR("Clear Formatting (Ctrl+\\)"), can_edit, 0) && can_edit) {
         if (note_gdocs_clear_formatting(app, ui->now_sec)) {
             app->focus = FOCUS_EDITOR;
             *ui->f.needs_redraw = 1;
@@ -136,7 +189,7 @@ static void word_bar_draw_gdocs_group(NoteUi *ui, Rect *row, i32 fpx,
                       : (app->paint_fmt_active
                              ? STR("Paint Format Active (Ctrl+Alt+V to apply, double-click to lock)")
                              : STR("Paint Format (Ctrl+Alt+C to copy, double-click to lock)"));
-    if (word_bar_slot(ui, row, fpx, STR("Fmt"), fmt_tip, can_edit, app->paint_fmt_active) && can_edit) {
+    if (word_bar_icon_slot(ui, row, DRAW_ICON_PAINT_FMT, fmt_tip, can_edit, app->paint_fmt_active) && can_edit) {
         f64 dt = ui->now_sec - g_wbar_fmt_click_t;
         b32 is_dbl = (g_wbar_fmt_click_t > 0.0 && dt >= 0.0 && dt <= WBAR_DBLCLK_SEC) ? 1 : 0;
         if (app->paint_fmt_active && !app->paint_fmt_locked && is_dbl) {
@@ -164,8 +217,8 @@ static void word_bar_draw_gdocs_group(NoteUi *ui, Rect *row, i32 fpx,
         *ui->f.needs_redraw = 1;
     }
 
-    if (word_bar_slot(ui, row, fpx, STR("Link"),
-                      STR("Insert Link (Ctrl+K)"), can_edit, app->popover == POP_LINK) && can_edit) {
+    if (word_bar_icon_slot(ui, row, DRAW_ICON_LINK,
+                           STR("Insert Link (Ctrl+K)"), can_edit, app->popover == POP_LINK) && can_edit) {
         note_gdocs_open_link_popover(app);
         app->anchors.clicked_chrome_toggle = 1;
         *ui->f.needs_redraw = 1;
@@ -246,15 +299,15 @@ void note_word_draw_format_bar(NoteUi *ui, Rect bar_r) {
                                                     : "Paper Size: US Letter (8.5x11in)");
         *ui->f.needs_redraw = 1;
     }
-    if (word_bar_slot(ui, &row, f12, STR("Codes"),
-                      STR("Toggle WordPerfect Reveal Codes (Alt+F3)"),
-                      1, app->show_reveal_codes)) {
+    if (word_bar_icon_slot(ui, &row, DRAW_ICON_CODE,
+                           STR("Toggle WordPerfect Reveal Codes (Alt+F3)"),
+                           1, app->show_reveal_codes)) {
         note_word_toggle_reveal_codes(app);
         *ui->f.needs_redraw = 1;
     }
-    if (word_bar_slot(ui, &row, f12, STR("Map"),
-                      STR("Toggle Document Map / Outline (Ctrl+Shift+O)"),
-                      1, app->show_outline)) {
+    if (word_bar_icon_slot(ui, &row, DRAW_ICON_OUTLINE,
+                           STR("Toggle Document Map / Outline (Ctrl+Shift+O)"),
+                           1, app->show_outline)) {
         note_word_toggle_outline(app);
         *ui->f.needs_redraw = 1;
     }

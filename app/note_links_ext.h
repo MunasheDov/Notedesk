@@ -341,6 +341,28 @@ static b32 nlk_parse_md_link_at(Str line, isize pos, Str *out_label, Str *out_de
     return 1;
 }
 
+static b32 nlk_find_md_link_at_col(Str line, i32 byte_col, NoteLinkSpan *out) {
+    if (!line.data || line.len < NLK_MD_MIN_LEN) return 0;
+    for (isize i = 0; i < line.len; ++i) {
+        if (line.data[i] == '\\' && i + 1 < line.len) {
+            i++;
+            continue;
+        }
+        if (line.data[i] != '[') continue;
+        isize start = (i > 0 && line.data[i - 1] == '!') ? (i - 1) : i;
+        Str dest = STR_EMPTY;
+        isize rp = IDX_NONE;
+        if (!nlk_parse_md_link_at(line, i, 0, &dest, &rp)) continue;
+        if ((isize)byte_col >= start && (isize)byte_col <= rp) {
+            NoteLinkKind kind = nlk_classify_target(dest);
+            if (kind == NLK_KIND_NONE) return 0;
+            return nlk_set_span(out, start, rp + 1, dest, kind, 1);
+        }
+        i = rp;
+    }
+    return 0;
+}
+
 /* ---- Path Leaf, :line[:col] & #L123 Suffix Parsing + Native Codec Support ---- */
 
 static inline isize nlk_last_sep(Str s) {

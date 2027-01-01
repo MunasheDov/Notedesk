@@ -227,11 +227,34 @@ static b32 note_tbl_commit_edit(NoteApp *app, NoteTab *tab, NoteTableState *ts, 
     i32 ecol = ts->edit_col;
     ts->editing = 0;
     ts->editing_in_fx = 0;
+    u8 delim = note_tbl_delim(tab->lang);
     ArenaTemp scratch = scratch_begin(0, 0);
+    Str old_hdr = STR_EMPTY;
+    if (ts->has_header && erow == 0) {
+        u8 *lb = arena_push_raw(scratch.arena, u8, NOTE_LINE_READ_CAP);
+        u8 *tb = arena_push_raw(scratch.arena, u8, NOTE_TBL_CELL_TEXT_CAP);
+        NoteTblCell *cs = arena_push_raw(scratch.arena, NoteTblCell, NOTE_TBL_MAX_COLS);
+        i32 nc = note_tbl_read_parse(&tab->doc, 0, delim, lb, cs, tb);
+        if (ecol >= 0 && ecol < nc && cs[ecol].text_len > 0) {
+            old_hdr = str_trim(str_make(tb + cs[ecol].text_off, cs[ecol].text_len));
+        }
+    }
     val = note_tbl_format_committed_val(scratch.arena, ts, erow, ecol, val);
-    b32 changed = note_tbl_set_cell(&tab->doc, note_tbl_delim(tab->lang), erow, ecol, val, now_sec);
+    b32 changed = note_tbl_set_cell(&tab->doc, delim, erow, ecol, val, now_sec);
+    i32 renamed = 0;
+    if (changed && ts->has_header && erow == 0 && old_hdr.len > 0) {
+        Str new_hdr = str_trim(val);
+        if (new_hdr.len > 0 && !str_eq(old_hdr, new_hdr)) {
+            renamed = note_sheet_rename_header_refs_pub(&tab->doc, delim, ecol, old_hdr, new_hdr, now_sec);
+        }
+    }
     scratch_end(scratch);
-    if (changed) note_tbl_after_mut(app, tab, ts, 1, 0, now_sec);
+    if (changed) {
+        note_tbl_after_mut(app, tab, ts, 1, 0, now_sec);
+        if (renamed > 0 && app) {
+            note_app_set_status_fmt(app, "Updated %d formula%s for renamed header", renamed, renamed == 1 ? "" : "s");
+        }
+    }
     return changed;
 }
 static void note_tbl_shift_cols(NoteTableState *ts, i32 at_col, b32 is_ins) {
@@ -278,6 +301,7 @@ b32 note_tbl_apply_col_fmt(NoteApp *app, NoteTab *tab, i32 col, NoteColFmt fmt, 
     static const char *const kFmtNames[] = { "Auto", "Text", "Number", "Currency", "Percent", "Date" };
     const char *fname = (fmt <= COL_FMT_DATE) ? kFmtNames[fmt] : "Auto";
     ts->col_fmt[col] = fmt;
+    ts->layout_gen = 0;
     i32 changed = 0;
     if (fmt != COL_FMT_AUTO && fmt != COL_FMT_TEXT && !note_tbl_exec_col_xform(app, tab, ts, col, 1, (u32)fmt, now_sec, &changed)) return 0;
     if (app) {
@@ -835,7 +859,7 @@ static void note_table_draw_viewport(NoteUi *ui, NoteTab *tab, Rect ed_r) {
             char hev_buf[NSH_EVAL_BUF_CAP];
             Str lbl = (ts->has_header && col < hdr_ncells) ? str_make(tbuf + cells[col].text_off, cells[col].text_len) : note_tbl_col_alpha_label(col, alpha_buf, (isize)sizeof(alpha_buf));
             if (ts->has_header && doc && lbl.len >= 2 && lbl.data[0] == '=') {
-                Str ev = note_sheet_eval_cell(doc, delim, lbl, hev_buf, (isize)sizeof(hev_buf));
+                Str ev = note_sheet_eval_cell_at_pub(doc, delim, lbl, 0, col, ts->has_header, hev_buf, (isize)sizeof(hev_buf));
                 if (ev.len > 0) lbl = ev;
             }
             OS_FontStyle hfst = note_sheet_cell_font(has_hcs ? &hcs : 0, 1);
@@ -904,8 +928,8 @@ static void note_table_draw_viewport(NoteUi *ui, NoteTab *tab, Rect ed_r) {
                 char ev_buf[NSH_EVAL_BUF_CAP];
                 Str cs = (col < nc && cells[col].text_len > 0) ? str_make(tbuf + cells[col].text_off, cells[col].text_len) : STR_EMPTY;
                 if (doc && cs.len >= 2 && cs.data[0] == '=') {
-                    Str ev = note_sheet_eval_cell(doc, delim, cs, ev_buf, (isize)sizeof(ev_buf));
-                    if (ev.len > 0) cs = ev;
+                    Str ev = note_sheet_eval_cell_at_pub(doc, delim, cs, row_idx, col, ts->has_header, ev_buf, (isize)sizeof(ev_buf));
+                    if (ev.len > 0) cs = note_sheet_format_eval_pub(ev, ts->col_fmt[col], ev_buf, (isize)sizeof(ev_buf));
                 }
                 OS_FontStyle cfst = note_sheet_cell_font(has_cs ? &cstyle : 0, 0);
                 OS_FontMetrics cfm = (cfst == OS_FONT_MONO) ? fm_mono : os_font_metrics(cfst, g.fpx);

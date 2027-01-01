@@ -169,6 +169,23 @@ static void nhw_flush_sp(NhwCtx *c) {
     } else if (!c->at_line_start && c->out.len > 0 &&
                c->out.data[c->out.len - 1] != '\n' && c->out.data[c->out.len - 1] != ' ') nhw_out_ch(c, ' ');
 }
+static void nhw_inline_escaped(NhwCtx *c, Str s) {
+    if (c->capped || c->oom || s.len <= 0) return;
+    if (c->pre_depth > 0 || c->code_depth > 0) {
+        nhw_inline(c, s);
+        return;
+    }
+    isize run0 = 0;
+    for (isize i = 0; i < s.len && !c->capped && !c->oom; ++i) {
+        u8 ch = s.data[i];
+        if (ch == '[' || ch == ']') {
+            if (i > run0) nhw_inline(c, str_slice(s, run0, i));
+            nhw_inline(c, (ch == '[') ? STR("\\[") : STR("\\]"));
+            run0 = i + 1;
+        }
+    }
+    if (run0 < s.len) nhw_inline(c, str_slice(s, run0, s.len));
+}
 static void nhw_text(NhwCtx *c, Str text) {
     if (c->capped || c->oom || text.len <= 0) return;
     if (c->pre_depth > 0 && !c->in_cell) {
@@ -185,7 +202,7 @@ static void nhw_text(NhwCtx *c, Str text) {
         isize s = i;
         while (i < text.len && !ascii_is_space(text.data[i])) i++;
         nhw_flush_sp(c);
-        nhw_inline(c, str_make(text.data + s, i - s));
+        nhw_inline_escaped(c, str_make(text.data + s, i - s));
     }
 }
 static void nhw_tbl_end_cell(NhwCtx *c) {
@@ -529,6 +546,7 @@ static NoteHtmlWyCache *nhw_sync_cache(NoteTab *tab) {
     hc->doc_ready = pt->lang_manual = pt->md_wysiwyg = 1;
     pt->tab_uid = tab->tab_uid;
     pt->lang = SYN_LANG_MARKDOWN;
+    pt->doc_mode = NOTE_MODE_HTML;
     pt->is_scratch = tab->is_scratch;
     pt->preferred_x_px = IDX_NONE;
     cstr_copy_cstr(pt->path, PATH_CAP, tab->path);
@@ -604,10 +622,26 @@ static void note_html_wy_draw_viewport(NoteUi *ui, NoteTab *tab, Rect ed_r) {
     }
     NoteHtmlWyCache *hc = nhw_sync_cache(tab);
     if (!hc) return;
-    b32 prev_ln = app->show_line_numbers;
-    app->show_line_numbers = 0;
+    if (app->focus == FOCUS_EDITOR && app->popover == POP_NONE && ui->f.inp && hc->preview_tab.doc.has_sel) {
+        const OS_Input *inp = ui->f.inp;
+        for (isize ki = 0; ki < inp->key_count; ++ki) {
+            if (inp->keys[ki].key == OS_KEY_C && (inp->keys[ki].mods & OS_MOD_CTRL) != 0u &&
+                (inp->keys[ki].mods & (OS_MOD_ALT | OS_MOD_SHIFT)) == 0u) {
+                i64 slo = 0, shi = 0;
+                if (doc_sel_range(&hc->preview_tab.doc, &slo, &shi) && shi > slo) {
+                    i64 clen = i64_min(shi - slo, (i64)NHW_MAX_OUT_BYTES);
+                    u8 *cbuf = (u8 *)os_mem_alloc((usize)clen);
+                    if (cbuf) {
+                        i64 got = doc_read_bytes(&hc->preview_tab.doc, slo, cbuf, clen);
+                        if (got > 0) os_clipboard_set(str_make(cbuf, (isize)got));
+                        os_mem_free(cbuf);
+                    }
+                }
+                break;
+            }
+        }
+    }
     draw_editor_viewport(ui, &hc->preview_tab, ed_r);
-    app->show_line_numbers = prev_ln;
     app->fast_paint.valid = 0;
 }
 

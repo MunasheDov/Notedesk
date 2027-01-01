@@ -42,6 +42,12 @@ typedef struct {
 } NoteSqliteState;
 static void nsql_eval_free(void *ptr);
 static void nsql_eval_push_history(NoteSqliteState *sv, Str sql);
+static b32  nsql_ac_blocks_mouse(const NoteSqliteState *sv, i32 mx, i32 my);
+static b32  nsql_ac_handle_sql_input(NoteApp *app, NoteSqliteState *sv, const OS_Input *inp, b32 *out_redraw);
+static void nsql_ac_draw(NoteUi *ui, NoteSqliteState *sv, Rect pane_r);
+static b32  nsql_cell_is_blob(const NoteSqliteState *sv, i64 row, i32 col);
+static b32  nsql_open_active_blob(NoteApp *app, NoteSqliteState *sv, i64 row, i32 col);
+static b32  nsql_blob_on_grid_click(NoteApp *app, NoteSqliteState *sv, i64 row, i32 col, b32 rc);
 typedef struct { NoteApp *app; NoteSqliteState *sv; } NoteSqliteGridCtx;
 typedef struct { b32 is_hdr; i32 obj_idx; const char *hdr_label; } NoteSqliteSideRow;
 typedef struct { i32 f11, f12, pad, gap, hdr_h; } NoteSqliteMetrics;
@@ -591,8 +597,8 @@ static Str nsql_gm_cell(void *ctx, i64 row, i32 col, Arena *a, b32 *is_n, b32 *i
     return nsql_effective_cell(((const NoteSqliteGridCtx *)ctx)->sv, row, col, is_n, is_d);
 }
 static b32 nsql_gm_edit_ok(void *ctx, i64 row, i32 col) {
-    (void)(row + (i64)col);
-    return nsql_can_edit_table(((const NoteSqliteGridCtx *)ctx)->sv);
+    const NoteSqliteState *sv = ((const NoteSqliteGridCtx *)ctx)->sv;
+    return (nsql_can_edit_table(sv) && !nsql_cell_is_blob(sv, row, col)) ? 1 : 0;
 }
 static b32 nsql_gm_commit(void *ctx, i64 row, i32 col, Str val) {
     NoteSqliteGridCtx *gc = (NoteSqliteGridCtx *)ctx;
@@ -608,10 +614,10 @@ static void nsql_gm_sort(void *ctx, i32 col, b32 desc) {
     (void)nsql_load_table(gc->app, gc->sv);
 }
 static void nsql_gm_click(void *ctx, i64 row, i32 col, b32 rc) {
-    (void)(row + (i64)col + (i64)rc);
     NoteSqliteGridCtx *gc = (NoteSqliteGridCtx *)ctx;
     gc->sv->sub_focus = NSQL_FOCUS_GRID;
     if (gc->app) gc->app->focus = FOCUS_EDITOR;
+    (void)nsql_blob_on_grid_click(gc->app, gc->sv, row, col, rc);
 }
 static WGridModel nsql_make_grid_model(NoteSqliteGridCtx *gc) {
     return (WGridModel){ gc, nsql_gm_rows, nsql_gm_cols, nsql_gm_cname, 0, nsql_gm_pk, nsql_gm_cell, nsql_gm_edit_ok, nsql_gm_commit, nsql_gm_sort, nsql_gm_click };
@@ -787,6 +793,7 @@ static void nsql_draw_top_bar(NoteUi *ui, NoteTab *tab, NoteSqliteState *sv, Rec
             note_app_set_status(ui->app, "Rolled back staged edits");
         }
     }
+    if (nsql_cell_is_blob(sv, sv->grid.cur_row, sv->grid.cur_col) && nsql_bar_btn(ui, &row, m.gap, m.f11, STR("Open BLOB"), 1, 0, 1, "Inspect or edit active BLOB cell in a new tab")) (void)nsql_open_active_blob(ui->app, sv, sv->grid.cur_row, sv->grid.cur_col);
     if (nsql_bar_btn(ui, &row, m.gap, m.f11, STR("DDL"), sv->sel_obj >= 0, sv->show_ddl, 0, "Toggle CREATE SQL schema definition view")) sv->show_ddl = !sv->show_ddl;
     if (nsql_bar_btn(ui, &row, m.gap, m.f11, STR("SQL"), 1, sv->show_sql, 0, "Toggle SQL query & live expression console")) {
         sv->show_sql = !sv->show_sql;
@@ -909,47 +916,44 @@ void note_sqlite_draw_viewport(NoteUi *ui, NoteTab *tab, Rect pane_r) {
         }
     }
     if (sv->sql_resize.dragging || sql_commit) main_ui.f.allow_input = 0;
-    if (rem.w <= 0 || rem.h <= 0) return;
-    if (sv->show_ddl) nsql_draw_ddl_view(&main_ui, sv, rem);
-    else {
-        if (main_ui.f.allow_input && main_ui.f.inp->btn_pressed[OS_MBTN_LEFT] && ui_region_contains(rem, main_ui.f.inp->mouse_x, main_ui.f.inp->mouse_y)) {
-            sv->sub_focus = NSQL_FOCUS_GRID;
-            ui->app->focus = FOCUS_EDITOR;
+    if (main_ui.f.inp && nsql_ac_blocks_mouse(sv, main_ui.f.inp->mouse_x, main_ui.f.inp->mouse_y)) main_ui.f.allow_input = 0;
+    if (rem.w > 0 && rem.h > 0) {
+        if (sv->show_ddl) nsql_draw_ddl_view(&main_ui, sv, rem);
+        else {
+            if (main_ui.f.allow_input && main_ui.f.inp->btn_pressed[OS_MBTN_LEFT] && ui_region_contains(rem, main_ui.f.inp->mouse_x, main_ui.f.inp->mouse_y)) {
+                sv->sub_focus = NSQL_FOCUS_GRID;
+                ui->app->focus = FOCUS_EDITOR;
+            }
+            NoteSqliteGridCtx gc = { ui->app, sv };
+            WGridModel model = nsql_make_grid_model(&gc);
+            UiStyle st = note_make_ui_style(ui->th);
+            w_grid_draw(&main_ui.f, &st, &model, &sv->grid, rem, &ui->app->frame);
         }
-        NoteSqliteGridCtx gc = { ui->app, sv };
-        WGridModel model = nsql_make_grid_model(&gc);
-        UiStyle st = note_make_ui_style(ui->th);
-        w_grid_draw(&main_ui.f, &st, &model, &sv->grid, rem, &ui->app->frame);
     }
+    nsql_ac_draw(ui, sv, pane_r);
     ui->app->fast_paint.valid = 0;
 }
 b32 note_sqlite_handle_input(NoteApp *app, NoteTab *tab, const OS_Input *inp, b32 *out_redraw) {
     if (!app || !tab || !inp || tab->view_id != VIEW_SQLITE || tab->is_diff) return 0;
     NoteSqliteState *sv = nsql_ensure_state(app, tab);
     if (!sv) return 1;
-    b32 is_tb = (sv->sub_focus == NSQL_FOCUS_FILTER || sv->sub_focus == NSQL_FOCUS_SQL) ? 1 : 0, is_sql = (sv->sub_focus == NSQL_FOCUS_SQL) ? 1 : 0;
+    if (sv->sub_focus == NSQL_FOCUS_SQL) return nsql_ac_handle_sql_input(app, sv, inp, out_redraw);
     for (isize i = 0; !inp->ime_active && i < inp->key_count; ++i) {
         OS_Key k = inp->keys[i].key;
-        if ((is_tb && k == OS_KEY_ESCAPE) || (k == OS_KEY_RETURN && (inp->keys[i].mods & OS_MOD_CTRL) != 0u && (is_sql || sv->show_sql))) {
+        if ((sv->sub_focus == NSQL_FOCUS_FILTER && k == OS_KEY_ESCAPE) || (k == OS_KEY_RETURN && (inp->keys[i].mods & OS_MOD_CTRL) != 0u && sv->show_sql)) {
             if (k == OS_KEY_ESCAPE) sv->sub_focus = NSQL_FOCUS_GRID;
             else nsql_run_sql(app, sv);
             if (out_redraw) *out_redraw = 1;
             return 1;
         }
-        if (is_sql && (k == OS_KEY_UP || k == OS_KEY_DOWN) &&
-            nsql_eval_step_history(sv, (k == OS_KEY_UP) ? -1 : 1, app->last_time_sec)) {
-            if (out_redraw) *out_redraw = 1;
+        if (sv->sub_focus == NSQL_FOCUS_GRID && !sv->grid.editing && k == OS_KEY_RETURN && nsql_cell_is_blob(sv, sv->grid.cur_row, sv->grid.cur_col)) {
+            if (nsql_open_active_blob(app, sv, sv->grid.cur_row, sv->grid.cur_col) && out_redraw) *out_redraw = 1;
             return 1;
         }
     }
-    if (is_tb) {
-        b32 submit = 0, ch = textbox_handle_input(is_sql ? &sv->sql_box : &sv->filter_box, inp, &app->frame, &submit);
-        if (is_sql && ch) {
-            sv->err_msg[0] = 0;
-            nsql_eval_mark_dirty(sv, app->last_time_sec);
-        }
-        if (is_sql && submit) nsql_run_sql(app, sv);
-        else if (!is_sql && (ch || submit) && (submit || hash64_str(str_trim(textbox_str(&sv->filter_box))) != sv->filter_hash)) (void)nsql_load_table(app, sv);
+    if (sv->sub_focus == NSQL_FOCUS_FILTER) {
+        b32 submit = 0, ch = textbox_handle_input(&sv->filter_box, inp, &app->frame, &submit);
+        if ((ch || submit) && (submit || hash64_str(str_trim(textbox_str(&sv->filter_box))) != sv->filter_hash)) (void)nsql_load_table(app, sv);
         if ((ch || submit) && out_redraw) *out_redraw = 1;
         return 1;
     }

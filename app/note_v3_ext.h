@@ -15,9 +15,37 @@ enum {
     NOTE_SIDEBAR_DIV_MIN   = 4,
     NOTE_SIDEBAR_W_MIN     = 120,
     NOTE_SIDEBAR_W_MAX     = 560,
-    NOTE_TAB_DRAG_MAX_SIBS = 16,
+    NOTE_TAB_DRAG_MAX_SIBS  = 16,
     NOTE_TAB_DRAG_TITLE_CAP = 64,
+    NSQL_BLOB_NAME_CAP      = 128,
+    NSQL_BLOB_PK_CAP        = 256,
 };
+
+typedef struct {
+    b32  active;
+    b32  is_readonly;
+    b32  is_hex_bin;
+    b32  has_rowid;
+    i64  rowid;
+    char db_path[PATH_CAP];
+    char table[NSQL_BLOB_NAME_CAP];
+    char column[NSQL_BLOB_NAME_CAP];
+    char pk_col[NSQL_BLOB_NAME_CAP];
+    char pk_val[NSQL_BLOB_PK_CAP];
+} NoteSqliteBlobLink;
+
+typedef struct {
+    b32  open;
+    b32  has_rect;
+    Rect rect;
+    b32  dragging;
+    i32  drag_dx;
+    i32  drag_dy;
+    u8   resize_edges; /* 1=L, 2=R, 4=T, 8=B */
+    i32  res_start_x;
+    i32  res_start_y;
+    Rect res_start_rect;
+} NoteHelpFloatWin;
 
 typedef struct {
     u32  pid;
@@ -80,8 +108,11 @@ typedef struct {
     b32             disk_deleted;
     f64             last_rec_write_sec;
     u64             last_rec_gen;
-    i64             recovery_base_mtime;
-    char            recovery_path[PATH_CAP];
+    i64                recovery_base_mtime;
+    char               recovery_path[PATH_CAP];
+    NoteSqliteBlobLink blob_link;
+    b32                ln_manual;
+    b32                ln_override;
 } NoteTabV3Ext;
 
 typedef struct {
@@ -122,6 +153,7 @@ typedef struct {
     i32               incoming_tab_rel_x;
     f64               incoming_tab_until_sec;
     char              incoming_tab_title[NOTE_TAB_DRAG_TITLE_CAP];
+    NoteHelpFloatWin  help_win;
 } NoteAppV3State;
 
 static inline NoteTabV3Ext *note_tab_v3_ensure(NoteTab *tab) {

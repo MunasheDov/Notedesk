@@ -294,12 +294,11 @@ static b32 note_cmd_exec_w4(NoteApp *app, NoteTab *tab, i32 target_tab, NoteCmdI
         case CMD_OPEN_HELP_DOCS:
             return note_help_open_uri(app, STR("help://index"), 0);
         case CMD_SPREADSHEET_HELP:
-            if (app->popover == POP_HELP && app->help_sheet_tab) {
-                note_app_close_popover(app, 0);
+            if (note_help_float_is_open(app) && app->help_sheet_tab) {
+                note_help_float_set_open(app, 0, 1);
             } else {
-                app->help_sheet_tab = 1;
-                if (app->popover != POP_HELP) note_app_toggle_popover(app, POP_HELP);
-                app->fast_paint.valid = 0;
+                if (app->popover != POP_NONE && app->popover != POP_HELP) note_app_close_popover(app, 1);
+                note_help_float_set_open(app, 1, 1);
             }
             return 1;
         case CMD_TOGGLE_HTML_WYSIWYG:

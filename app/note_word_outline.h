@@ -35,6 +35,7 @@ enum {
     WOUT_RST_LVL_TILDE = 3,
     WOUT_RST_LVL_CARET = 4,
     WOUT_RST_LVL_OTHER = 5,
+    WOUT_DEC_BASE      = 10,
 };
 
 static const f32 WOUT_HDR_H_DP    = 26.0f;
@@ -56,6 +57,8 @@ typedef struct {
     i32             custom_lang_id;
     u64             data_lang_gen;
     b32             word_mode;
+    b32             has_toc_asset;
+    u64             toc_asset_hash;
     i32             count;
     WordOutlineItem items[WOUT_MAX_ITEMS];
 } WordOutlineCache;
@@ -265,6 +268,57 @@ static b32 word_outline_match_latex_head(Str line, Str *out_title, u8 *out_lvl) 
     return 0;
 }
 
+static b32 word_outline_is_book_tab(const NoteTab *tab) {
+    if (!tab) return 0;
+    if (tab->codec_id == CODEC_ID_EPUB || tab->codec_id == CODEC_ID_MOBI ||
+        tab->codec_id == CODEC_ID_DOCX || tab->codec_id == CODEC_ID_ODT ||
+        tab->codec_id == CODEC_ID_PDF || tab->codec_id == CODEC_ID_DJVU) {
+        return 1;
+    }
+    return (tab->assets && note_asset_store_find(tab->assets, STR("__notedesk_toc__.tsv")) != 0) ? 1 : 0;
+}
+
+static b32 word_outline_parse_u64_dec(Str s, i64 *out_val) {
+    Str t = str_trim(s);
+    if (t.len <= 0) return 0;
+    i64 v = 0;
+    for (isize i = 0; i < t.len; ++i) {
+        if (!ascii_is_digit(t.data[i])) return 0;
+        if (v > (I64_MAX - (i64)(t.data[i] - '0')) / (i64)WOUT_DEC_BASE) return 0;
+        v = v * (i64)WOUT_DEC_BASE + (i64)(t.data[i] - '0');
+    }
+    if (out_val) *out_val = v;
+    return 1;
+}
+
+static b32 word_outline_load_toc_asset(WordOutlineCache *oc, const NoteAsset *a, i64 total_lines) {
+    if (!oc || !a || !a->bytes || a->len <= 0) return 0;
+    Str raw = str_make(a->bytes, a->len);
+    i64 max_ln = i64_max(0, total_lines - 1);
+    isize pos = 0;
+    while (pos < raw.len && oc->count < WOUT_MAX_ITEMS) {
+        isize ls = pos;
+        while (pos < raw.len && raw.data[pos] != '\n') pos++;
+        isize le = (pos > ls && raw.data[pos - 1] == '\r') ? (pos - 1) : pos;
+        if (pos < raw.len && raw.data[pos] == '\n') pos++;
+        if (le <= ls) continue;
+
+        Str row = str_slice(raw, ls, le);
+        Cut c1 = str_cut(row, '\t');
+        if (!c1.ok) continue;
+        Cut c2 = str_cut(c1.tail, '\t');
+        if (!c2.ok) continue;
+        i64 lvl = 1;
+        i64 ln = 0;
+        if (!word_outline_parse_u64_dec(c1.head, &lvl)) continue;
+        if (!word_outline_parse_u64_dec(c2.head, &ln)) continue;
+        u8 clvl = (u8)i32_clamp(1, (i32)lvl, WOUT_MAX_HEAD_LVL);
+        i64 cln = i64_clamp(0, ln, max_ln);
+        word_outline_push(oc, cln, clvl, c2.tail);
+    }
+    return (oc->count > 0) ? 1 : 0;
+}
+
 static WordOutlineCache *word_outline_sync(const NoteApp *app, const NoteTab *tab) {
     if (!tab || tab->is_diff || tab->doc.is_binary) return 0;
     if (!g_word_outline_cache) {
@@ -276,10 +330,15 @@ static WordOutlineCache *word_outline_sync(const NoteApp *app, const NoteTab *ta
         custom_id = note_data_lang_find_by_path(app, tab->path);
     }
     u64 lang_gen = note_data_langs_gen(app);
+    const NoteAsset *toc_asset = tab->assets ? note_asset_store_find(tab->assets, STR("__notedesk_toc__.tsv")) : 0;
+    b32 has_toc = (toc_asset != 0) ? 1 : 0;
+    u64 toc_hash = toc_asset ? toc_asset->content_hash : 0u;
+
     WordOutlineCache *oc = g_word_outline_cache;
     if (oc->tab_uid == tab->tab_uid && oc->edit_gen == tab->doc.edit_gen &&
         oc->lang == tab->lang && oc->custom_lang_id == custom_id &&
-        oc->data_lang_gen == lang_gen && oc->word_mode == tab->word_mode) {
+        oc->data_lang_gen == lang_gen && oc->word_mode == tab->word_mode &&
+        oc->has_toc_asset == has_toc && oc->toc_asset_hash == toc_hash) {
         return oc;
     }
 
@@ -289,7 +348,13 @@ static WordOutlineCache *word_outline_sync(const NoteApp *app, const NoteTab *ta
     oc->custom_lang_id = custom_id;
     oc->data_lang_gen = lang_gen;
     oc->word_mode = tab->word_mode;
+    oc->has_toc_asset = has_toc;
+    oc->toc_asset_hash = toc_hash;
     oc->count = 0;
+
+    if (toc_asset && word_outline_load_toc_asset(oc, toc_asset, doc_total_lines(&tab->doc))) {
+        return oc;
+    }
 
     Str custom_hp = (custom_id > 0) ? note_data_lang_heading_prefix(app, custom_id) : STR_EMPTY;
     b32 is_md = (custom_hp.len <= 0 && (tab->lang == SYN_LANG_MARKDOWN || tab->word_mode)) ? 1 : 0;
@@ -401,10 +466,12 @@ void note_word_draw_outline(NoteUi *ui, Rect side_r) {
     i32 f12 = ui_font_px(z, app->tw.font_ui_sm);
     i32 pad_x = ui_sc(z, WOUT_PAD_X_DP, WOUT_PAD_X_MIN);
     OS_FontMetrics fm12 = os_font_metrics(OS_FONT_BOLD, f12);
+    b32 is_book = word_outline_is_book_tab(tab);
+    Str hdr_title = is_book ? note_tr(app, STR("Table of Contents")) : note_tr(app, STR("Outline"));
     if (hdr.w > pad_x * 2) {
         canvas_push_clip(c, rect_pad_xy(hdr, pad_x, 0));
         draw_text(c, OS_FONT_BOLD, f12, hdr.x + pad_x, hdr.y + (hdr.h - fm12.line_height) / 2,
-                  note_tr(app, STR("Outline")), th->text);
+                  hdr_title, th->text);
         canvas_pop_clip(c);
     }
 
@@ -476,9 +543,17 @@ void note_word_draw_outline(NoteUi *ui, Rect side_r) {
             draw_rect_fill(c, rect_make(rr.x, rr.y, lv_ind, rr.h), th->accent_bg);
         }
         if (res.clicked) {
-            i64 off = doc_offset_from_line(&tab->doc, it->line);
+            i64 total_ln = doc_total_lines(&tab->doc);
+            i64 target = i64_clamp(0, it->line, i64_max(0, total_ln - 1));
+            i64 off = doc_offset_from_line(&tab->doc, target);
             doc_move_cursor(&tab->doc, off, 0);
-            note_app_center_cursor(app, tab);
+            note_fold_reveal_line(tab, target);
+            tab->top_line = target;
+            tab->top_subrow = 0;
+            tab->scroll_px_off = 0.0f;
+            tab->scroll_rem_px = 0.0f;
+            tab->scroll_vel_px = 0.0f;
+            tab->preferred_x_px = IDX_NONE;
             app->focus = FOCUS_EDITOR;
             app->fast_paint.valid = 0;
             *ui->f.needs_redraw = 1;

@@ -270,52 +270,7 @@ static i32 syn_tokenize_ini(const u8 *d, i32 len, SynSpan *out, i32 max_spans) {
     return out_n;
 }
 
-static i32 syn_tokenize_html(const u8 *d, i32 len, SynSpan *out, i32 max_spans) {
-    i32 out_n = 0;
-    i32 i = 0;
-    for (i32 iter = 0; iter < len && i < len && out_n < max_spans; ++iter) {
-        i32 prev = i;
-        if (d[i] == '<') {
-            if (i + SYN_MIN_HTML_CMT_LEN <= len &&
-                d[i + 1] == '!' && d[i + 2] == '-' && d[i + SYN_MIN_TRIPLE_LEN] == '-') {
-                i32 c0 = i;
-                i = syn_scan_delim3(d, len, i + SYN_MIN_HTML_CMT_LEN, '-', '-', '>');
-                syn_push_span(out, &out_n, max_spans, c0, i, SYN_COMMENT, len);
-            } else {
-                i32 t0 = i;
-                i++;
-                if (i < len && (d[i] == '/' || d[i] == '!')) i++;
-                i32 n0 = i;
-                for (i32 s = 0; s < len && i < len && (ascii_is_alnum(d[i]) || d[i] == '-' || d[i] == ':'); ++s) i++;
-                syn_push_span(out, &out_n, max_spans, t0, i, (n0 > t0 + 1 && d[t0 + 1] == '!') ? SYN_PREPROC : SYN_KEYWORD, len);
-                for (i32 s = 0; s < len && i < len && d[i] != '>' && out_n < max_spans; ++s) {
-                    if (d[i] == '"' || d[i] == '\'') {
-                        i32 s0 = i;
-                        i = syn_scan_quoted(d, len, i, d[i], 0, 1);
-                        syn_push_span(out, &out_n, max_spans, s0, i, SYN_STRING, len);
-                    } else if (syn_is_ident_start(d[i])) {
-                        i32 a0 = i;
-                        for (i32 k = 0; k < len && i < len && (ascii_is_alnum(d[i]) || d[i] == '-' || d[i] == '_' || d[i] == ':'); ++k) i++;
-                        syn_push_span(out, &out_n, max_spans, a0, i, SYN_TYPE, len);
-                    } else {
-                        i++;
-                    }
-                }
-                if (i < len && d[i] == '/' && i + 1 < len && d[i + 1] == '>') {
-                    syn_push_span(out, &out_n, max_spans, i, i + 2, SYN_KEYWORD, len);
-                    i += 2;
-                } else if (i < len && d[i] == '>') {
-                    syn_push_span(out, &out_n, max_spans, i, i + 1, SYN_KEYWORD, len);
-                    i++;
-                }
-            }
-        } else {
-            i++;
-        }
-        if (i <= prev) i = prev + 1;
-    }
-    return out_n;
-}
+#include "app/note_syn_html.h"
 
 /* ---- Main Table-Driven Bounded Lexer ---- */
 
@@ -520,6 +475,7 @@ i32 syn_tokenize_ex(Str src, SynLang lang, NoteSynState init_state, SynSpan *out
     if (lang >= SYN_LANG_ORG && lang <= SYN_LANG_RST) {
         return syn_tokenize_extra_markup(d, len, lang, out_spans, cap);
     }
+    if (lang == SYN_LANG_HTML) return syn_tokenize_html_ex(d, len, init_state, out_spans, cap);
     i32 v2_n = syn_v2_tokenize(d, len, lang, init_state, out_spans, cap);
     if (v2_n >= 0) return v2_n;
     i32 out_n = 0;
@@ -530,10 +486,8 @@ i32 syn_tokenize_ex(Str src, SynLang lang, NoteSynState init_state, SynSpan *out
         syn_push_span(out_spans, &out_n, cap, 0, i, ik, len);
         if (i >= len || out_n >= cap) return out_n;
     }
-    if (lang == SYN_LANG_HTML || lang == SYN_LANG_TOML) {
-        i32 rem_n = (lang == SYN_LANG_HTML)
-                        ? syn_tokenize_html(d + i, len - i, out_spans + out_n, cap - out_n)
-                        : syn_tokenize_toml(d + i, len - i, out_spans + out_n, cap - out_n);
+    if (lang == SYN_LANG_TOML) {
+        i32 rem_n = syn_tokenize_toml(d + i, len - i, out_spans + out_n, cap - out_n);
         syn_shift_spans(out_spans + out_n, rem_n, i);
         return out_n + rem_n;
     }

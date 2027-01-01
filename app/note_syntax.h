@@ -95,11 +95,16 @@ enum {
 
 typedef u8 SynStateMode;
 enum {
-    SYN_ST_NONE      = 0,
-    SYN_ST_BLOCK_CMT = 1, /* C/C++/JS/Go/Rust/Java/C#/SQL/CSS/Odin/HTML/Lua/Haskell block comments */
-    SYN_ST_TRIPLE_DQ = 2, /* Python/TOML """ ... """ */
-    SYN_ST_TRIPLE_SQ = 3, /* Python/TOML ''' ... ''' */
-    SYN_ST_BACKTICK  = 4, /* Go/JS/Odin ` ... ` */
+    SYN_ST_NONE            = 0,
+    SYN_ST_BLOCK_CMT       = 1, /* C/C++/JS/Go/Rust/Java/C#/SQL/CSS/Odin/HTML/Lua/Haskell block comments */
+    SYN_ST_TRIPLE_DQ       = 2, /* Python/TOML """ ... """ */
+    SYN_ST_TRIPLE_SQ       = 3, /* Python/TOML ''' ... ''' */
+    SYN_ST_BACKTICK        = 4, /* Go/JS/Odin ` ... ` */
+    SYN_ST_HTML_STYLE      = 5, /* Embedded CSS inside HTML <style> ... </style> */
+    SYN_ST_HTML_SCRIPT     = 6, /* Embedded JS inside HTML <script> ... </script> */
+    SYN_ST_HTML_STYLE_CMT  = 7, /* Block comment inside HTML <style> */
+    SYN_ST_HTML_SCRIPT_CMT = 8, /* Block comment inside HTML <script> */
+    SYN_ST_HTML_SCRIPT_BT  = 9, /* Template literal `...` inside HTML <script> */
 };
 
 typedef struct {

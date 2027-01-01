@@ -288,7 +288,7 @@ static i32 vui_scen_md_codeblock_images_and_checkbox(VuiSession *s, const char *
     i32 fpx = app->editor_font_size;
     i32 lh = os_font_metrics(OS_FONT_MONO, fpx).line_height + 4;
     i32 base_x = er.x + vui_ed_gutter_w(app, tab) + 8;
-    i32 chk_x = base_x + os_text_width(OS_FONT_MONO, fpx, STR("- ["));
+    i32 chk_x = base_x + 6;
     viols += vui_click(s, name, chk_x, er.y + 6 + lh / 2, OS_MBTN_LEFT);
     viols += vui_expect_line(&tab->doc, 0, STR("- [x] active task"), name, "active_chk");
 

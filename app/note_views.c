@@ -18,6 +18,8 @@
 #define NOTE_VIEW_DRV_IMPL
 #include "app/note_polish.h"
 static void note_v3_draw_find_match_badge(NoteUi *ui, NoteTab *tab, Rect *io_r1, i32 f12, i32 lh12, i32 gap_m);
+static inline b32  note_tab_wants_line_numbers(const NoteApp *app, const NoteTab *tab);
+static inline void note_tab_toggle_line_numbers(NoteApp *app, NoteTab *tab);
 #include "app/note_chrome.h"
 #include "app/note_fast_paint.h"
 #include "app/note_ime.h"
@@ -380,7 +382,11 @@ static b32 note_handle_global_shortcuts(NoteApp *app, NoteTab *tab, const OS_Inp
             *out_redraw = 1;
         }
         if (k == OS_KEY_ESCAPE && app->popover != POP_NONE) {
-            note_app_close_popover(app, 1);
+            if (app->popover == POP_HELP) {
+                note_help_float_set_open(app, 0, app->help_sheet_tab);
+            } else {
+                note_app_close_popover(app, 1);
+            }
             *out_redraw = 1;
             consumed = 1;
             continue;
@@ -394,6 +400,13 @@ static b32 note_handle_global_shortcuts(NoteApp *app, NoteTab *tab, const OS_Inp
             app->replace_open = 0;
             app->goto_open = 0;
             app->focus = FOCUS_EDITOR;
+            *out_redraw = 1;
+            consumed = 1;
+            continue;
+        }
+        if (k == OS_KEY_ESCAPE && note_help_float_is_open(app) &&
+            !(tab && tab->table && tab->table->editing)) {
+            note_help_float_set_open(app, 0, app->help_sheet_tab);
             *out_redraw = 1;
             consumed = 1;
             continue;
@@ -853,10 +866,13 @@ b32 note_app_update_and_render(NoteApp *app, const OS_Input *inp, SwCanvas *canv
     }
 
     b32 mid_redraw = 0;
+    b32 help_open = note_help_float_is_open(app);
+    b32 help_blocks = help_open && note_help_float_blocks_point(app, canvas->w, canvas->h, z, inp->mouse_x, inp->mouse_y);
     NoteUi ui = {
         .app = app, .th = th, .now_sec = now_sec,
         .f = { .c = canvas, .inp = inp, .style = &uist, .scale = z, .dt = frame_dt,
-               .allow_input = (app->popover == POP_NONE && !ca->autoscroll_swallow &&
+               .allow_input = ((app->popover == POP_NONE || app->popover == POP_HELP) &&
+                               !help_blocks && !ca->autoscroll_swallow &&
                                app->autoscroll.mode == NOTE_AUTOSCROLL_IDLE) ? 1 : 0,
                .cursor = &cursor, .needs_redraw = &mid_redraw },
     };
@@ -864,7 +880,7 @@ b32 note_app_update_and_render(NoteApp *app, const OS_Input *inp, SwCanvas *canv
     app->hover_tooltip.active = 0;
     app->hover_tooltip.visible_now = 0;
     PROF_BEGIN("note_fast_paint");
-    b32 fast_hit = !inp->drag_hovering && app->overlay_count <= 0 && !note_diff_is_active(app) &&
+    b32 fast_hit = !help_open && !inp->drag_hovering && app->overlay_count <= 0 && !note_diff_is_active(app) &&
                    ((!note_polish_fast_paint_blocked(app, tab) && note_try_fast_paint(&ui, tab, ca)) ||
                     note_try_popover_fast_paint(&ui, ca));
     PROF_END();
@@ -897,6 +913,11 @@ b32 note_app_update_and_render(NoteApp *app, const OS_Input *inp, SwCanvas *canv
     if (app->popover != POP_NONE) {
         ui.f.allow_input = 1;
         note_draw_popovers(&ui, ca);
+        app->fast_paint.valid = 0;
+    }
+    if (note_help_float_is_open(app)) {
+        ui.f.allow_input = 1;
+        note_help_float_draw(&ui, ca);
         app->fast_paint.valid = 0;
     }
     note_toast_tick_and_draw(app, canvas, th, now_sec);

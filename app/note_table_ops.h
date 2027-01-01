@@ -266,6 +266,16 @@ static Str note_tbl_shift_formula(Arena *a, Str formula, i64 drow, i32 dcol) {
             p++;
             continue;
         }
+        if (ch == '[' && !(p + 1 < formula.len && formula.data[p + 1] == '.')) {
+            isize q = p + 1;
+            while (q < formula.len && formula.data[q] != ']' &&
+                   formula.data[q] != '\r' && formula.data[q] != '\n') q++;
+            if (q < formula.len && formula.data[q] == ']') {
+                sb_str(&sb, str_slice(formula, p, q + 1));
+                p = q + 1;
+                continue;
+            }
+        }
         b32 prev_ok = (p == 0 || (!ascii_is_alnum(formula.data[p - 1]) && formula.data[p - 1] != '_'));
         if (prev_ok && (ch == '$' || ascii_is_alpha(ch))) {
             isize q = p;

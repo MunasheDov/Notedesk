@@ -69,24 +69,6 @@ static NoteLinkMetaCache *nlk_cache_ensure(NoteApp *app) {
 
 /* ---- Link & File Path Detection at Byte Column ---- */
 
-static b32 nlk_find_md_link_at_col(Str line, i32 byte_col, NoteLinkSpan *out) {
-    if (!line.data || line.len < NLK_MD_MIN_LEN) return 0;
-    for (isize i = 0; i < line.len; ++i) {
-        if (line.data[i] != '[') continue;
-        isize start = (i > 0 && line.data[i - 1] == '!') ? (i - 1) : i;
-        Str dest = STR_EMPTY;
-        isize rp = IDX_NONE;
-        if (!nlk_parse_md_link_at(line, i, 0, &dest, &rp)) continue;
-        if ((isize)byte_col >= start && (isize)byte_col <= rp) {
-            NoteLinkKind kind = nlk_classify_target(dest);
-            if (kind == NLK_KIND_NONE) return 0;
-            return nlk_set_span(out, start, rp + 1, dest, kind, 1);
-        }
-        i = rp;
-    }
-    return 0;
-}
-
 static inline b32 nlk_is_tok_stop(u8 c) {
     return (ascii_is_space(c) || c == '"' || c == '\'' || c == '`' ||
             c == '<' || c == '>' || c == '{' || c == '}' || c == '|') ? 1 : 0;
@@ -712,7 +694,8 @@ static b32 note_links_handle_hit(NoteUi *ui, NoteTab *tab, Str target, Rect rect
     char *tbuf = arena_push_raw(&app->frame, char, NOTE_TIP_CAP);
     if (!note_links_format_tooltip(app, tab, target, tbuf, NOTE_TIP_CAP)) return 0;
     note_links_set_hover_tip(ui, rect, str_from_cstr(tbuf), tip_below);
-    if ((inp->mods & OS_MOD_CTRL) == 0u) return 0;
+    b32 direct_anchor = (tip_below && nlk_classify_target(nlk_strip_angle_trim(target)) == NLK_KIND_ANCHOR) ? 1 : 0;
+    if (!direct_anchor && (inp->mods & OS_MOD_CTRL) == 0u) return 0;
     if (ui->f.cursor) *ui->f.cursor = OS_CURSOR_HAND;
     if (!inp->btn_pressed[OS_MBTN_LEFT]) return 0;
     note_app_close_popover(app, 1);

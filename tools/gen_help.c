@@ -389,6 +389,8 @@ static b32 ghelp_build_spreadsheet_md(const char *eval_path, const char *cmd_pat
     sb_cstr(&sb, "| --- | --- | --- |\n");
     sb_cstr(&sb, "| `A1` | Single cell (col A..ZZ, 1-based row) | `=B2 * 1.1` |\n");
     sb_cstr(&sb, "| `A1:C10` | Rectangular range (inclusive) | `=SUM(B2:B10)` |\n");
+    sb_cstr(&sb, "| `A:A`, `$A`, `A2:A` | Whole column (skips header & self) | `=SUM($C)` / `=SUM(C:C)` |\n");
+    sb_cstr(&sb, "| `[Header]`, `Qty` | Column by header (auto-renames live) | `=SUM([Subtotal])` |\n");
     sb_cstr(&sb, "| `B2:B5, D2` | Multiple ranges or cells (, or ;) | `=AVG(B2:B5, D2)` |\n");
     sb_cstr(&sb, "| `$A$1`, `$A1` | Lock col/row on fill (Ctrl+D / Ctrl+R) | `=B2 * $C$1` |\n");
     sb_cstr(&sb, "| `=` prefix | Evaluate formula (chaining supported) | `=SUM(D2:D5) / 4` |\n");

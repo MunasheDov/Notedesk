@@ -11,3 +11,5 @@
 #include "widgets/w_grid.h"
 #include "app/note_sqlite_btree.h"
 #include "app/note_sqlite_view.h"
+#include "app/note_sqlite_ac.h"
+#include "app/note_sqlite_blob.h"

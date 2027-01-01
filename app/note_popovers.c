@@ -272,6 +272,12 @@ void note_app_close_popover(NoteApp *app, b32 revert_preview) {
 
 void note_app_toggle_popover(NoteApp *app, NotePopoverKind kind) {
     if (!app) return;
+    if (kind == POP_HELP) {
+        b32 open = !note_help_float_is_open(app);
+        if (open && app->popover != POP_NONE && app->popover != POP_HELP) note_app_close_popover(app, 1);
+        note_help_float_set_open(app, open, app->help_sheet_tab);
+        return;
+    }
     if (app->popover == kind) {
         note_app_close_popover(app, 1);
         return;
@@ -286,14 +292,12 @@ void note_app_toggle_popover(NoteApp *app, NotePopoverKind kind) {
         app->menu_prev_my = app->last_mouse_y;
         app->menu_prev_valid = 1;
     }
-    if (kind == POP_SETTINGS) {
-        app->settings_sub_open = SETTINGS_SUB_NONE;
-    } else if (kind == POP_RECENT) {
+    if (kind == POP_SETTINGS) app->settings_sub_open = SETTINGS_SUB_NONE;
+    else if (kind == POP_RECENT) {
         note_app_prune_missing_recent(app);
         mem_zero(&app->recent_pop_scroll, sizeof(app->recent_pop_scroll));
-    } else if (kind == POP_LANG || kind == POP_COMPARE) {
-        mem_zero(&app->lang_pop_scroll, sizeof(app->lang_pop_scroll));
-    } else if (kind == POP_UPDATER) {
+    } else if (kind == POP_LANG || kind == POP_COMPARE) mem_zero(&app->lang_pop_scroll, sizeof(app->lang_pop_scroll));
+    else if (kind == POP_UPDATER) {
         mem_zero(&app->updater_pop_scroll, sizeof(app->updater_pop_scroll));
         const char *ref = app->update_url[0] ? app->update_url : NOTE_DEFAULT_UPDATE_URL;
         textbox_set(&app->updater_url_box, str_from_cstr(ref));
@@ -306,22 +310,16 @@ void note_app_toggle_popover(NoteApp *app, NotePopoverKind kind) {
             app->updater.error[0] = 0;
             note_jobs_start_update_check(app);
         }
-    } else if (kind == POP_CHANGELOG) {
-        mem_zero(&app->changelog_scroll, sizeof(app->changelog_scroll));
-    } else if (kind == POP_KEYBINDS) {
+    } else if (kind == POP_CHANGELOG) mem_zero(&app->changelog_scroll, sizeof(app->changelog_scroll));
+    else if (kind == POP_KEYBINDS) {
         app->keybind_rec_cmd = 0;
         textbox_clear(&app->keybind_search_box);
         mem_zero(&app->keybind_scroll, sizeof(app->keybind_scroll));
         app->focus = FOCUS_KEYBIND_SEARCH;
-    } else if (kind == POP_THEME_STUDIO) {
-        (void)note_ts_ensure(app);
-    } else if (kind == POP_PLUGINS) {
-        mem_zero(&app->plugins_scroll, sizeof(app->plugins_scroll));
-    } else if (kind == POP_FIRST_RUN) {
-        note_setup_pop_on_open();
-    } else if (kind == POP_SESSIONS) {
-        note_sessions_pop_on_open(app);
-    }
+    } else if (kind == POP_THEME_STUDIO) (void)note_ts_ensure(app);
+    else if (kind == POP_PLUGINS) mem_zero(&app->plugins_scroll, sizeof(app->plugins_scroll));
+    else if (kind == POP_FIRST_RUN) note_setup_pop_on_open();
+    else if (kind == POP_SESSIONS) note_sessions_pop_on_open(app);
 }
 void note_app_open_context_menu(NoteApp *app, NoteContextKind kind, i32 x, i32 y, i32 tab_idx) {
     if (!app || kind == CTX_NONE) return;
@@ -745,6 +743,7 @@ b32 note_handle_popover_keys_inner(NoteApp *app, const OS_Input *inp, f64 now_se
 #include "app/note_sheet_help.h"
 #include "app/note_ctx_pop.h"
 #undef note_handle_popover_keys
+#include "app/note_help_float.h"
 
 b32 note_handle_popover_keys(NoteApp *app, const OS_Input *inp, f64 now_sec, b32 *out_redraw) {
     if (note_kbd_assign_handle_key(app, inp, out_redraw)) return 1;
@@ -868,6 +867,7 @@ static b32 note_draw_standalone_popover(NoteUi *ui) {
 }
 static void note_draw_popovers_body(NoteUi *ui, ChromeAnchors *ca) {
     NoteApp *app = ui->app;
+    if (app->popover == POP_HELP) return;
     if (note_draw_standalone_popover(ui)) return;
     SwCanvas *c = ui->f.c;
     const OS_Input *inp = ui->f.inp;
@@ -908,7 +908,7 @@ static void note_draw_popovers_body(NoteUi *ui, ChromeAnchors *ca) {
     puf.allow_input = pop_allow_click;
 
     UI_VERIFY_LAYER(c, UI_LAYER_POPOVER);
-    b32 is_modal = (app->popover == POP_CONFIRM_CLOSE || app->popover == POP_HELP ||
+    b32 is_modal = (app->popover == POP_CONFIRM_CLOSE ||
                     app->popover == POP_CHANGELOG || app->popover == POP_PALETTE ||
                     app->popover == POP_KEYBINDS || app->popover == POP_COMPARE ||
                     app->popover == POP_THEME_STUDIO);
@@ -945,7 +945,6 @@ static void note_draw_popovers_body(NoteUi *ui, ChromeAnchors *ca) {
             note_app_save_file_pref(app, itab, FPREF_INDENT);
         }
     }
-    else if (drawn_pop == POP_HELP) note_draw_help_popover(ui, &puf, pop_rect);
     else if (drawn_pop == POP_CHANGELOG) note_draw_changelog_popover(ui, &puf, pop_rect);
     else if (drawn_pop == POP_PALETTE) note_draw_palette_popover(ui, &puf, pop_rect, pop_allow_click);
     else if (drawn_pop == POP_KEYBINDS) note_draw_keybinds_popover(ui, &puf, ca, pop_rect, pop_allow_click);

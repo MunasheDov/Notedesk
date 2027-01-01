@@ -32,6 +32,7 @@ enum {
     EPUB_TAIL_TWO         = 2,
     EPUB_ASSET_SAFE_MAX   = 112,
     EPUB_ENT_MAX_SCAN     = 16,
+    EPUB_MD_PARTS         = 3,
 };
 
 static const u8 kEpubZipLocalSig[EPUB_SIG_LEN] = { 'P', 'K', 0x03u, 0x04u };
@@ -53,6 +54,7 @@ typedef struct {
     Str id;
     Str href;
     Str media_type;
+    Str properties;
 } EpubManifestItem;
 
 typedef struct {
@@ -61,6 +63,7 @@ typedef struct {
     Str              *spine_ids;
     i32               spine_count;
     Str               title;
+    Str               spine_toc_id;
 } EpubPackage;
 
 typedef u32 EpubPendingTag;
@@ -267,11 +270,13 @@ static void epub_parse_opf(Arena *a, Str opf_xml, EpubPackage *pkg) {
     b32 in_title = 0;
     b32 in_man = 0;
     b32 in_spine = 0;
+    b32 cur_spine = 0;
     b32 cur_item = 0;
     b32 cur_ref = 0;
     Str i_id = STR_EMPTY;
     Str i_href = STR_EMPTY;
     Str i_mime = STR_EMPTY;
+    Str i_props = STR_EMPTY;
     Str r_idref = STR_EMPTY;
     XmlBuf tbuf;
     mem_zero(&tbuf, sizeof(tbuf));
@@ -279,34 +284,40 @@ static void epub_parse_opf(Arena *a, Str opf_xml, EpubPackage *pkg) {
     while (xml_next(&r, &tok)) {
         if (tok.kind != XML_ATTR) {
             if (cur_item && i_id.len > 0 && i_href.len > 0 && pkg->count < EPUB_MAX_MANIFEST) {
-                pkg->items[pkg->count++] = (EpubManifestItem){ i_id, i_href, i_mime };
+                pkg->items[pkg->count++] = (EpubManifestItem){ i_id, i_href, i_mime, i_props };
             }
             if (cur_ref && r_idref.len > 0 && pkg->spine_count < EPUB_MAX_SPINE) {
                 pkg->spine_ids[pkg->spine_count++] = r_idref;
             }
-            cur_item = 0;
-            cur_ref  = 0;
+            cur_spine = 0;
+            cur_item  = 0;
+            cur_ref   = 0;
         }
         if (tok.kind == XML_OPEN_TAG || tok.kind == XML_SELF_CLOSE_TAG) {
             b32 open = (tok.kind == XML_OPEN_TAG);
             if (str_eq_nocase(tok.name, STR("metadata")) && open) in_meta = 1;
             else if (str_eq_nocase(tok.name, STR("manifest")) && open) in_man = 1;
-            else if (str_eq_nocase(tok.name, STR("spine")) && open) in_spine = 1;
-            else if (in_meta && str_eq_nocase(tok.name, STR("title")) && open && pkg->title.len == 0) {
+            else if (str_eq_nocase(tok.name, STR("spine")) && open) {
+                in_spine = 1;
+                cur_spine = 1;
+            } else if (in_meta && str_eq_nocase(tok.name, STR("title")) && open && pkg->title.len == 0) {
                 in_title = 1;
             } else if (in_man && str_eq_nocase(tok.name, STR("item"))) {
                 cur_item = 1;
                 i_id = STR_EMPTY;
                 i_href = STR_EMPTY;
                 i_mime = STR_EMPTY;
+                i_props = STR_EMPTY;
             } else if (in_spine && str_eq_nocase(tok.name, STR("itemref"))) {
                 cur_ref = 1;
                 r_idref = STR_EMPTY;
             }
         } else if (tok.kind == XML_ATTR) {
-            if (cur_item && str_eq_nocase(tok.name, STR("id"))) i_id = xml_unescape(a, tok.value);
+            if (cur_spine && str_eq_nocase(tok.name, STR("toc"))) pkg->spine_toc_id = xml_unescape(a, tok.value);
+            else if (cur_item && str_eq_nocase(tok.name, STR("id"))) i_id = xml_unescape(a, tok.value);
             else if (cur_item && str_eq_nocase(tok.name, STR("href"))) i_href = xml_unescape(a, tok.value);
             else if (cur_item && str_eq_nocase(tok.name, STR("media-type"))) i_mime = xml_unescape(a, tok.value);
+            else if (cur_item && str_eq_nocase(tok.name, STR("properties"))) i_props = xml_unescape(a, tok.value);
             else if (cur_ref && str_eq_nocase(tok.name, STR("idref"))) r_idref = xml_unescape(a, tok.value);
         } else if (tok.kind == XML_CLOSE_TAG) {
             if (str_eq_nocase(tok.name, STR("metadata"))) {
@@ -328,7 +339,7 @@ static void epub_parse_opf(Arena *a, Str opf_xml, EpubPackage *pkg) {
         }
     }
     if (cur_item && i_id.len > 0 && i_href.len > 0 && pkg->count < EPUB_MAX_MANIFEST) {
-        pkg->items[pkg->count++] = (EpubManifestItem){ i_id, i_href, i_mime };
+        pkg->items[pkg->count++] = (EpubManifestItem){ i_id, i_href, i_mime, i_props };
     }
     if (cur_ref && r_idref.len > 0 && pkg->spine_count < EPUB_MAX_SPINE) {
         pkg->spine_ids[pkg->spine_count++] = r_idref;
@@ -357,6 +368,8 @@ static Str epub_find_mime_by_path(const EpubPackage *pkg, Arena *a, Str opf_dir,
     return epub_mime_from_path(target);
 }
 
+#include "app/note_codec_epub_toc.h"
+
 /* ---- Streaming XHTML-to-Markdown Converter ---- */
 
 typedef struct {
@@ -366,6 +379,8 @@ typedef struct {
     i32            quote_depth;
     i32            bold_depth;
     i32            ital_depth;
+    i32            in_heading_lvl;
+    i64            heading_line;
     b32            at_line_start;
     b32            pending_space;
     b32            emitted_any;
@@ -382,10 +397,16 @@ typedef struct {
     const EpubPackage *pkg;
     NoteAssetStore   **assets;
     Arena             *scratch;
+    Arena             *persist;
     Str                opf_dir;
     Str                ch_dir;
+    Str                ch_path;
     XmlBuf            *out;
     XmlBuf             link_text;
+    XmlBuf             heading_text;
+    EpubAnchorTable   *anchors;
+    EpubHeadingList   *headings;
+    i64                cur_line;
     isize              max_out_bytes;
     b32                capped;
     b32                oom;
@@ -398,7 +419,13 @@ static inline void epub_out_raw(EpubXhtmlCtx *st, Str s) {
         st->capped = 1;
         return;
     }
-    if (!xml_buf_append_raw(st->out, s)) st->oom = 1;
+    if (!xml_buf_append_raw(st->out, s)) {
+        st->oom = 1;
+        return;
+    }
+    for (isize i = 0; i < s.len; ++i) {
+        if (s.data[i] == '\n') st->cur_line++;
+    }
 }
 
 static inline void epub_out_cstr(EpubXhtmlCtx *st, const char *s) {
@@ -470,8 +497,13 @@ static void epub_emit_text(EpubXhtmlCtx *st, Str text) {
         }
         isize start = i;
         while (i < text.len && !ascii_is_space(text.data[i])) i++;
+        Str word = str_make(text.data + start, i - start);
+        if (st->ch.in_heading_lvl > 0) {
+            if (st->heading_text.len > 0) (void)xml_buf_append_raw(&st->heading_text, STR(" "));
+            (void)xml_buf_append_raw(&st->heading_text, word);
+        }
         epub_flush_space(st);
-        epub_emit_inline(st, str_make(text.data + start, i - start));
+        epub_emit_inline(st, word);
     }
 }
 
@@ -544,6 +576,9 @@ static void epub_on_open_tag(EpubXhtmlCtx *st, Str name, b32 self_close) {
     i32 h = epub_heading_level(name);
     if (h > 0 && !self_close) {
         epub_ensure_nl(st, 1);
+        st->ch.heading_line   = st->cur_line;
+        st->ch.in_heading_lvl = h;
+        st->heading_text.len  = 0;
         epub_begin_line(st);
         for (i32 i = 0; i < h; ++i) epub_out_char(st, '#');
         epub_out_char(st, ' ');
@@ -569,6 +604,7 @@ static void epub_on_open_tag(EpubXhtmlCtx *st, Str name, b32 self_close) {
     if (self_close) return;
 
     if (str_eq_nocase(name, STR("p")) || str_eq_nocase(name, STR("div")) ||
+        str_eq_nocase(name, STR("section")) || str_eq_nocase(name, STR("article")) ||
         str_eq_nocase(name, STR("ul")) || str_eq_nocase(name, STR("ol"))) {
         epub_ensure_nl(st, 1);
     } else if (str_eq_nocase(name, STR("blockquote"))) {
@@ -615,9 +651,17 @@ static void epub_on_close_tag(EpubXhtmlCtx *st, Str name) {
     }
     if (st->ch.skip_depth > 0) return;
 
-    if (epub_heading_level(name) > 0 || str_eq_nocase(name, STR("p")) ||
-        str_eq_nocase(name, STR("div")) || str_eq_nocase(name, STR("ul")) ||
-        str_eq_nocase(name, STR("ol"))) {
+    if (epub_heading_level(name) > 0) {
+        if (st->ch.in_heading_lvl > 0 && st->heading_text.len > 0 && st->headings && st->persist) {
+            epub_heading_push(st->headings, st->persist, st->ch.heading_line, st->ch.in_heading_lvl,
+                              str_make(st->heading_text.data, st->heading_text.len));
+        }
+        st->ch.in_heading_lvl = 0;
+        st->heading_text.len  = 0;
+        epub_ensure_nl(st, 1);
+    } else if (str_eq_nocase(name, STR("p")) || str_eq_nocase(name, STR("div")) ||
+               str_eq_nocase(name, STR("section")) || str_eq_nocase(name, STR("article")) ||
+               str_eq_nocase(name, STR("ul")) || str_eq_nocase(name, STR("ol"))) {
         epub_ensure_nl(st, 1);
     } else if (str_eq_nocase(name, STR("blockquote"))) {
         if (st->ch.quote_depth > 0) st->ch.quote_depth--;
@@ -675,6 +719,13 @@ static void epub_convert_chapter(EpubXhtmlCtx *st, Str xhtml) {
         } else if (tok.kind == XML_CLOSE_TAG) {
             epub_on_close_tag(st, tok.name);
         } else if (tok.kind == XML_ATTR) {
+            if (st->ch.skip_depth == 0 && st->anchors && st->persist &&
+                (str_eq_nocase(tok.name, STR("id")) || str_eq_nocase(tok.name, STR("name")))) {
+                Str idv = epub_unescape_text(st->scratch, tok.value);
+                if (idv.len > 0) {
+                    epub_anchor_push(st->anchors, st->persist, st->ch_path, idv, st->cur_line);
+                }
+            }
             if (st->ch.pending_tag == EPUB_TAG_A && str_eq_nocase(tok.name, STR("href"))) {
                 st->ch.attr_href = epub_unescape_text(st->scratch, tok.value);
             } else if (st->ch.pending_tag == EPUB_TAG_IMG) {
@@ -730,46 +781,118 @@ static b32 epub_extract_markdown(Arena *scratch, Str raw, NoteAssetStore **asset
     epub_parse_opf(scratch, opf_xml, &pkg);
     Str opf_dir = epub_dir_of(opf_path);
 
-    XmlBuf md_buf;
-    mem_zero(&md_buf, sizeof(md_buf));
+    EpubTocList toc = {
+        arena_push(scratch, EpubTocEntry, EPUB_TOC_MAX_ENTRIES), 0, EPUB_TOC_MAX_ENTRIES,
+    };
+    EpubAnchorTable anchors = {
+        arena_push(scratch, EpubAnchor, EPUB_TOC_MAX_ANCHORS), 0, EPUB_TOC_MAX_ANCHORS,
+    };
+    EpubHeadingList headings = {
+        arena_push(scratch, EpubHeadingRec, EPUB_TOC_MAX_HEADINGS), 0, EPUB_TOC_MAX_HEADINGS,
+    };
+    ArenaTemp toc_tmp = scratch_begin(&scratch, 1);
+    epub_load_toc(&z, &pkg, scratch, toc_tmp.arena, opf_dir, &toc);
+    scratch_end(toc_tmp);
+
+    XmlBuf head_buf;
+    XmlBuf toc_buf;
+    XmlBuf body_buf;
+    mem_zero(&head_buf, sizeof(head_buf));
+    mem_zero(&toc_buf, sizeof(toc_buf));
+    mem_zero(&body_buf, sizeof(body_buf));
+    if (pkg.title.len > 0) {
+        (void)xml_buf_append_raw(&head_buf, STR("# "));
+        (void)xml_buf_append_raw(&head_buf, pkg.title);
+        (void)xml_buf_append_raw(&head_buf, STR("\n\n"));
+    }
+
     EpubXhtmlCtx xctx;
     mem_zero(&xctx, sizeof(xctx));
     xctx.zip           = &z;
     xctx.pkg           = &pkg;
     xctx.assets        = assets;
-    xctx.scratch       = scratch;
+    xctx.persist       = scratch;
     xctx.opf_dir       = opf_dir;
-    xctx.out           = &md_buf;
+    xctx.out           = &body_buf;
+    xctx.anchors       = &anchors;
+    xctx.headings      = &headings;
     xctx.max_out_bytes = (max_out_bytes > 0) ? max_out_bytes : EPUB_MAX_OUT_BYTES;
-
-    if (pkg.title.len > 0) {
-        epub_out_cstr(&xctx, "# ");
-        epub_out_raw(&xctx, pkg.title);
-        epub_out_cstr(&xctx, "\n\n");
-    }
 
     i32 emitted_chapters = 0;
     for (i32 i = 0; i < pkg.spine_count && !xctx.capped && !xctx.oom; ++i) {
         const EpubManifestItem *it = epub_find_manifest(&pkg, pkg.spine_ids[i]);
         if (!it || it->href.len <= 0) continue;
 
-        ArenaTemp ch_tmp = arena_temp_begin(scratch);
         Str ch_path = epub_resolve_path(scratch, opf_dir, it->href);
         const ZipEntry *ch_ent = (ch_path.len > 0) ? zip_find(&z, ch_path) : 0;
+        ArenaTemp ch_tmp = scratch_begin(&scratch, 1);
         Str ch_xml = STR_EMPTY;
-        if (ch_ent && zip_extract(&z, ch_ent, scratch, scratch, EPUB_MAX_XML_BYTES, &ch_xml)) {
+        if (ch_ent && zip_extract(&z, ch_ent, ch_tmp.arena, ch_tmp.arena, EPUB_MAX_XML_BYTES, &ch_xml)) {
             if (emitted_chapters > 0) {
                 epub_ensure_nl(&xctx, 1);
                 epub_out_cstr(&xctx, "<!-- pagebreak -->\n\n");
             }
-            xctx.ch_dir = epub_dir_of(ch_path);
+            i64 ch_start_line = xctx.cur_line;
+            epub_anchor_push(&anchors, scratch, ch_path, STR_EMPTY, ch_start_line);
+
+            b32 synth_head = 0;
+            Str toc_title = epub_toc_title_for_chapter(&toc, ch_path);
+            if (toc_title.len > 0 && !epub_xhtml_has_heading(ch_xml)) {
+                epub_out_cstr(&xctx, "## ");
+                epub_out_raw(&xctx, toc_title);
+                epub_out_cstr(&xctx, "\n\n");
+                epub_heading_push(&headings, scratch, ch_start_line, EPUB_TOC_H2_LVL, toc_title);
+                synth_head = 1;
+            }
+            xctx.scratch = ch_tmp.arena;
+            xctx.ch_dir  = epub_dir_of(ch_path);
+            xctx.ch_path = ch_path;
             epub_convert_chapter(&xctx, ch_xml);
-            if (xctx.ch.emitted_any) emitted_chapters++;
+            if (xctx.ch.emitted_any || synth_head) emitted_chapters++;
         }
-        arena_temp_end(ch_tmp);
+        scratch_end(ch_tmp);
     }
 
     xml_buf_free(&xctx.link_text);
+    xml_buf_free(&xctx.heading_text);
+    if (xctx.oom) {
+        xml_buf_free(&head_buf);
+        xml_buf_free(&toc_buf);
+        xml_buf_free(&body_buf);
+        epub_set_err(err, err_cap, "Out of memory decoding EPUB");
+        return 0;
+    }
+
+    epub_toc_resolve_or_synthesize(&toc, scratch, &anchors, &headings);
+    i64 head_lines = epub_count_newlines(str_make(head_buf.data, head_buf.len));
+    i64 toc_lines = 0;
+    if (xctx.max_out_bytes > EPUB_PREVIEW_OUT_CAP && toc.count >= EPUB_TOC_MIN_BLOCK_N) {
+        (void)epub_build_toc_markdown(&toc, &headings, &toc_buf, &toc_lines);
+    }
+
+    XmlBuf md_buf;
+    mem_zero(&md_buf, sizeof(md_buf));
+    isize cap_bytes = xctx.max_out_bytes;
+    Str parts[EPUB_MD_PARTS] = {
+        str_make(head_buf.data, head_buf.len),
+        str_make(toc_buf.data, toc_buf.len),
+        str_make(body_buf.data, body_buf.len),
+    };
+    for (i32 pi = 0; pi < (i32)countof(parts); ++pi) {
+        if (parts[pi].len <= 0) continue;
+        isize take = parts[pi].len;
+        if (cap_bytes > 0 && md_buf.len + take > cap_bytes) {
+            take = isize_max(0, cap_bytes - md_buf.len);
+            xctx.capped = 1;
+        }
+        if (take > 0 && !xml_buf_append_raw(&md_buf, str_make(parts[pi].data, take))) {
+            xctx.oom = 1;
+            break;
+        }
+    }
+    xml_buf_free(&head_buf);
+    xml_buf_free(&toc_buf);
+    xml_buf_free(&body_buf);
     if (xctx.oom) {
         xml_buf_free(&md_buf);
         epub_set_err(err, err_cap, "Out of memory decoding EPUB");
@@ -779,6 +902,11 @@ static b32 epub_extract_markdown(Arena *scratch, Str raw, NoteAssetStore **asset
     while (md_buf.len > 0 && ascii_is_space(md_buf.data[md_buf.len - 1])) {
         md_buf.len--;
         md_buf.data[md_buf.len] = 0u;
+    }
+
+    if (assets && toc.count > 0) {
+        i64 total_ln = epub_count_newlines(str_make(md_buf.data, md_buf.len)) + 1;
+        epub_store_toc_asset(assets, &toc, head_lines + toc_lines, i64_max(0, total_ln - 1));
     }
 
     Str cloned = (md_buf.len > 0) ? str_clone(scratch, str_make(md_buf.data, md_buf.len)) : STR_EMPTY;

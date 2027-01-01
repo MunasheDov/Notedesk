@@ -33,18 +33,28 @@ typedef struct {
     char cells[NSQLE_PREV_MAX_ROWS][NSQLE_PREV_MAX_COLS][NSQLE_CELL_CAP];
     u8   cell_null[NSQLE_PREV_MAX_ROWS][NSQLE_PREV_MAX_COLS];
     char msg[NSQLE_ERR_CAP], hist[NSQLE_HIST_CAP][BASE_TEXTBOX_CAP], draft[BASE_TEXTBOX_CAP];
+    void *ac_state;
+    Rect last_tb_rect;
+    i64  blob_click_row;
+    i32  blob_click_col;
+    f64  blob_click_t;
 } NoteSqlEval;
 
 static NoteSqlEval *nsql_eval_ensure(NoteSqliteState *sv) {
     if (!sv) return 0;
     if (!sv->eval_state) {
         NoteSqlEval *ev = (NoteSqlEval *)os_mem_calloc(1u, sizeof(*ev));
-        if (ev) ev->hist_cursor = IDX_NONE;
+        if (ev) ev->hist_cursor = ev->blob_click_col = IDX_NONE;
+        if (ev) ev->blob_click_row = IDX_NONE;
         sv->eval_state = ev;
     }
     return (NoteSqlEval *)sv->eval_state;
 }
-static void nsql_eval_free(void *ptr) { os_mem_free(ptr); }
+static void nsql_eval_free(void *ptr) {
+    NoteSqlEval *ev = (NoteSqlEval *)ptr;
+    if (ev) os_mem_free(ev->ac_state);
+    os_mem_free(ev);
+}
 static void nsql_eval_reset_preview(NoteSqlEval *ev) {
     if (!ev) return;
     ev->prev_kind = NSQLE_KIND_EMPTY;
@@ -801,6 +811,8 @@ static void nsql_eval_tick(NoteApp *app, NoteSqliteState *sv, f64 now_sec) {
 /* ---- Syntax-Highlighted Single-Line SQL TextBox & Preview Strip ---- */
 
 static void nsql_draw_syn_sql_box(NoteUi *ui, NoteSqliteState *sv, Rect tb_r, b32 focused) {
+    NoteSqlEval *ev = nsql_eval_ensure(sv);
+    if (ev) ev->last_tb_rect = tb_r;
     TextBox *tb = &sv->sql_box;
     SwCanvas *c = ui->f.c;
     const ThemePalette *th = ui->th;

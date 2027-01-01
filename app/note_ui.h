@@ -189,6 +189,17 @@ typedef struct {
 const NoteSheetFnSpec *note_sheet_fn_specs(isize *out_count);
 const NoteSheetFnSpec *note_sheet_fn_find(Str name);
 Str  note_sheet_eval_cell_pub(const NoteDoc *doc, u8 delim, Str raw_text, char *out_buf, isize out_cap);
+Str  note_sheet_eval_cell_at_pub(const NoteDoc *doc, u8 delim, Str raw_text, i64 cur_row, i32 cur_col,
+                                 b32 has_header, char *out_buf, isize out_cap);
+Str  note_sheet_format_eval_pub(Str raw_val, u8 col_fmt, char *out_buf, isize out_cap);
+i32  note_sheet_rename_header_refs_pub(NoteDoc *doc, u8 delim, i32 col, Str old_hdr, Str new_hdr, f64 now_sec);
+b32  note_sqlite_open_blob_tab(NoteApp *app, const char *db_path, Str table, Str col, i64 rowid,
+                               b32 has_rowid, Str pk_col, Str pk_val, const u8 *bytes, isize len, b32 is_readonly);
+b32  note_sqlite_save_blob_tab(NoteApp *app, NoteTab *tab);
+b32  note_help_float_is_open(const NoteApp *app);
+b32  note_help_float_blocks_point(const NoteApp *app, i32 win_w, i32 win_h, f32 z, i32 mx, i32 my);
+void note_help_float_set_open(NoteApp *app, b32 open, b32 sheet_tab);
+void note_help_float_draw(NoteUi *ui, ChromeAnchors *ca);
 void note_diff_free(NoteApp *app);
 b32  note_diff_is_active(const NoteApp *app);
 b32  note_diff_open_tabs(NoteApp *app, i32 left_tab, i32 right_tab);

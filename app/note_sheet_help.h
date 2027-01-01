@@ -21,9 +21,10 @@ enum {
     SHLP_SYN_PAD_X  = 8,
     SHLP_SYN_PAD_Y  = 5,
     SHLP_TITLE_MIN  = 110,
-    SHLP_SYN_COL_PC = 46,
-    SHLP_PCT_DIV    = 100,
-    SHLP_SB_MIN_W   = 8,
+    SHLP_SYN_COL_PC     = 46,
+    SHLP_PCT_DIV        = 100,
+    SHLP_SB_MIN_W       = 8,
+    SHLP_SINGLE_COL_MIN = 460,
 };
 
 static const f32 SHLP_W_DP          = 780.0f;
@@ -38,6 +39,9 @@ static const f32 SHLP_SYN_H_DP      = 46.0f;
 static const f32 SHLP_WHEEL_DP      = 44.0f;
 static const f32 SHLP_ROUND_HALF    = 0.5f;
 static const f32 SHLP_KEY_STEP_ROWS = 2.0f;
+static const f32 SHLP_SINGLE_COL_DP = 520.0f;
+
+static Rect g_help_float_hdr_r = {0};
 
 typedef struct {
     const char *action;
@@ -82,7 +86,7 @@ static i32 note_sheet_help_collect_cats(const NoteSheetFnSpec *specs, isize fn_c
     return n;
 }
 
-static i32 note_sheet_help_content_h(f32 z) {
+static i32 note_sheet_help_content_h(f32 z, b32 single_col) {
     i32 sec_h = ui_sc(z, SHLP_SEC_H_DP, SHLP_SEC_MIN);
     i32 row_h = ui_sc(z, SHLP_ROW_H_DP, SHLP_ROW_MIN);
     i32 sec_gap = ui_sc(z, SHLP_SEC_GAP_DP, SHLP_GAP_MIN);
@@ -100,7 +104,7 @@ static i32 note_sheet_help_content_h(f32 z) {
         if (cstr_eq(cmds[i].category, "Table")) tbl_cmds++;
     }
     i32 right_h = sec_h + (i32)countof(kSheetHelpGridKeys) * row_h + sec_gap + sec_h + tbl_cmds * row_h;
-    return i32_max(left_h, right_h);
+    return single_col ? (left_h + sec_gap + right_h) : i32_max(left_h, right_h);
 }
 
 static i32 note_sheet_help_max_scroll(Rect pop_rect, f32 z, i32 *out_view_h) {
@@ -111,10 +115,11 @@ static i32 note_sheet_help_max_scroll(Rect pop_rect, f32 z, i32 *out_view_h) {
     Rect client = rect_pad(pop_rect, 1);
     (void)rect_cut_top(&client, hdr_h + 1);
     Rect body = rect_pad(client, pad);
+    b32 single_col = (body.w < ui_sc(z, SHLP_SINGLE_COL_DP, SHLP_SINGLE_COL_MIN)) ? 1 : 0;
     if (body.h > syn_h + gap + SHLP_SEC_MIN * 2) (void)rect_cut_top(&body, syn_h + gap);
     i32 view_h = i32_max(1, body.h);
     if (out_view_h) *out_view_h = view_h;
-    return i32_max(0, note_sheet_help_content_h(z) - view_h);
+    return i32_max(0, note_sheet_help_content_h(z, single_col) - view_h);
 }
 
 static void note_draw_sheet_help_popover(NoteUi *ui, UiFrame *puf, Rect pop_rect) {
@@ -137,7 +142,10 @@ static void note_draw_sheet_help_popover(NoteUi *ui, UiFrame *puf, Rect pop_rect
 
     Rect client = {0};
     Rect hdr_r = {0};
-    if (!note_pop_clipped_hdr_begin(ui, puf, pop_rect, z, &hdr_r, &client)) return;
+    if (!note_pop_clipped_hdr_begin(ui, puf, pop_rect, z, &hdr_r, &client)) {
+        note_help_float_set_open(app, 0, app->help_sheet_tab);
+        return;
+    }
     if (note_pop_hdr_btn(puf, th, &hdr_r, note_tr(app, STR("Shortcuts")), pf.f11, 1, SHLP_TITLE_MIN)) {
         app->help_sheet_tab = 0;
         puf->allow_input = 0;
@@ -146,14 +154,17 @@ static void note_draw_sheet_help_popover(NoteUi *ui, UiFrame *puf, Rect pop_rect
     }
     if (note_pop_hdr_btn(puf, th, &hdr_r, note_tr(app, STR("Full Guide")), pf.f11, 1, SHLP_TITLE_MIN)) {
         (void)note_help_open_uri(app, STR("help://spreadsheet"), 0);
+        note_help_float_set_open(app, 0, app->help_sheet_tab);
         puf->allow_input = 0;
         *ui->f.needs_redraw = 1;
         app->immediate_redraw = 1;
     }
+    g_help_float_hdr_r = hdr_r;
     Str raw_title = str_fmt(&app->frame, "NoteDesk v%s \xE2\x80\x94 Spreadsheets & Formulas", NOTE_VERSION_STR);
     note_pop_hdr_title(app, c, th, hdr_r, z, pf.f13, raw_title);
 
     Rect body = rect_pad(client, pad);
+    b32 single_col = (body.w < ui_sc(z, SHLP_SINGLE_COL_DP, SHLP_SINGLE_COL_MIN)) ? 1 : 0;
     if (body.h > syn_h + gap + sec_h * 2) {
         Rect syn_r = rect_cut_top(&body, syn_h);
         (void)rect_cut_top(&body, gap);
@@ -164,10 +175,10 @@ static void note_draw_sheet_help_popover(NoteUi *ui, UiFrame *puf, Rect pop_rect
                             i32_max(1, syn_r.h - SHLP_SYN_PAD_Y * 2));
         i32 lh_top = si.h / 2;
         Str l1 = note_pop_ellipsize(&app->frame, OS_FONT_MONO, pf.f11,
-                                    STR("Ranges: A1 cell  \xC2\xB7  A1:C10 rect  \xC2\xB7  $A$1 lock  \xC2\xB7  B2:B10, D2 list  \xC2\xB7  =2^8  \xC2\xB7  =150*20%"),
+                                    STR("Refs: A1 \xC2\xB7 A1:C10 \xC2\xB7 $A$1 \xC2\xB7 A:A / $A \xC2\xB7 [Header] \xC2\xB7 =2^8 \xC2\xB7 =150*20%"),
                                     si.w);
         Str l2 = note_pop_ellipsize(&app->frame, OS_FONT_REGULAR, pf.f11,
-                                    STR("Comparisons (= <> < <= > >=) return 1/0  \xC2\xB7  =IF(A1>=10, B1*0.9, B1)  \xC2\xB7  =SUMIF(A2:A10, \">0\", B2:B10)"),
+                                    STR("Ops (= <> < <= > >=) return 1/0 \xC2\xB7 =IF(A1>=10, B1*0.9, B1) \xC2\xB7 =SUMIF(A:A, \">0\", B:B)"),
                                     si.w);
         canvas_push_clip(c, si);
         draw_text(c, OS_FONT_MONO, pf.f11, si.x, si.y + (lh_top - fm11_m.line_height) / 2, l1, th->text);
@@ -176,7 +187,7 @@ static void note_draw_sheet_help_popover(NoteUi *ui, UiFrame *puf, Rect pop_rect
         canvas_pop_clip(c);
     }
 
-    i32 content_h = note_sheet_help_content_h(z);
+    i32 content_h = note_sheet_help_content_h(z, single_col);
     i32 view_h = i32_max(1, body.h);
     i32 max_scroll = i32_max(0, content_h - view_h);
     b32 need_sb = (max_scroll > 0) ? 1 : 0;
@@ -188,10 +199,14 @@ static void note_draw_sheet_help_popover(NoteUi *ui, UiFrame *puf, Rect pop_rect
                             SHLP_WHEEL_DP, puf->allow_input, &app->sheet_help_scroll);
     i32 sy = i32_clamp(0, (i32)f32_floor(app->sheet_help_scroll.cur_y + SHLP_ROUND_HALF), max_scroll);
 
-    i32 col_w = i32_max(POP_ROW_MIN_SZ, (body.w - col_gap) / 2);
-    Rect left_clip = rect_cut_left(&body, col_w);
-    (void)rect_cut_left(&body, col_gap);
+    Rect left_clip = body;
     Rect right_clip = body;
+    if (!single_col) {
+        i32 col_w = i32_max(POP_ROW_MIN_SZ, (body.w - col_gap) / 2);
+        left_clip = rect_cut_left(&body, col_w);
+        (void)rect_cut_left(&body, col_gap);
+        right_clip = body;
+    }
 
     /* Left column: Auto-populated formula reference from kNoteSheetFnSpecs[] */
     isize fn_cnt = 0;
@@ -239,7 +254,7 @@ static void note_draw_sheet_help_popover(NoteUi *ui, UiFrame *puf, Rect pop_rect
 
     /* Right column: Grid shortcuts + live Table commands from kNoteCommands[] */
     canvas_push_clip(c, right_clip);
-    i32 ry = right_clip.y - sy;
+    i32 ry = single_col ? (ly + sec_gap) : (right_clip.y - sy);
     if (ry + sec_h > right_clip.y && ry < right_clip.y + right_clip.h) {
         draw_text(c, OS_FONT_BOLD, pf.f12, right_clip.x, ry + (sec_h - fm12_b.line_height) / 2,
                   STR("Grid Shortcuts & Mouse"), th->text);
