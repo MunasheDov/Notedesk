@@ -1,6 +1,17 @@
+<p align="center">
+  <strong>English</strong> ·
+  <a href="README.ja.md">日本語</a> ·
+  <a href="README.zh.md">简体中文</a> ·
+  <a href="README.ko.md">한국어</a> ·
+  <a href="README.de.md">Deutsch</a> ·
+  <a href="README.es.md">Español</a> ·
+  <a href="README.ru.md">Русский</a> ·
+  <a href="README.fr.md">Français</a>
+</p>
+
 # NoteDesk
 
-A lightweight text editor for Linux and Windows.
+A fast, single-executable text, document, spreadsheet, code, and data editor for Linux and Windows.
 
 ![Markdown WYSIWYG](docs/screenshots/markdown_wysiwyg.png)
 
@@ -14,18 +25,11 @@ A lightweight text editor for Linux and Windows.
 
 ## Features
 
-- Multi-tab editing with draggable tabs, tab hover previews, reopen closed tab (`Ctrl+Shift+T`), and optional session restore
-- Auto-saved scratch notes with tabular Recent Files list (`Name`, `Location`, `Lines`, `Modified`) and hover previews
-- Side-by-side and unified Diff/Compare tabs (`Ctrl+Shift+D`, `F7`/`Shift+F7`, `--diff A B`) with Patience+Myers diffing, intra-line highlights, collapsible unchanged regions, overview minimap, and one-click undoable hunk merging
-- Handles very large files and binary files without locking up (mmap piece table, SIMD line indexing, incremental syntax cache)
-- Persistent per-file undo and redo history across restarts with exact clean-state detection
-- External file change detection (auto-reloads unmodified files, prompts to reload modified ones with `Ctrl+R`)
-- Four themes (Dark, Light, Midnight, High Contrast) with live hover preview and HiDPI scaling
-- Wide-monitor reading margins and fullscreen distraction-free mode (`F11` / `Alt+Enter`)
-- Syntax highlighting and language detection for 26 languages including C, C++, Odin, Rust, Go, Python, JavaScript/TypeScript, TOML, JSON, SQL, Markdown, CSV, and TSV
-- Markdown live-preview mode (`Ctrl+Shift+M`) with headings, inline formatting, task checkboxes, code blocks with Copy, inline sortable/editable tables, and centered local images with hover details
-- CSV and TSV table view (`Ctrl+Shift+M`) with sticky header toggle, resizable columns, numeric-aware sorting, in-cell editing, spreadsheet copy/paste, and color-coded columns in raw text mode
-- Find and Replace (`Ctrl+F` / `Ctrl+H`) with case-sensitive and whole-word matching, Go To Line (`Ctrl+G`), bracket match highlighting, smart selection wrapping, auto-indent, block indent, move/duplicate/comment/sort lines, trim whitespace, case conversion, line ending conversion (`LF`/`CRLF`/`CR`), show whitespace, and selection word/character counts
-- `Ctrl+Click` file and URL links with hover details (opens unsupported files in the OS default app) and drag-and-drop in and out of the window
-- CJK font fallback, IME input, and CJK-aware word wrapping
-- Command palette (`Ctrl+P`), editable keybindings with conflict detection, `F1` shortcut sheet, live-reloading `config.ini`, OS "Open With" registration (`--register` / `--unregister`), CLI/agent control (`--ctl`, `--agent`, author-tagged margin annotations, checkpoints, `GET_IDLE`), and built-in updater
+- **Instant startup & single executable**: one standalone binary per OS with zero external runtime dependencies
+- **Multi-tab & split editing**: draggable tabs with hover previews, per-tab Back/Forward history, address bar, split view, auto-saved scratch notes, and session restore
+- **Documents & Markdown**: live formatted Markdown preview (`Ctrl+Shift+M`) with headings, checklists, code blocks, editable tables, inline images (drag-drop & right-click copy), plus Word (`.docx`, `.doc`), OpenDocument (`.odt`), RTF, HTML, EPUB (read & edit), PDF (read & export), MOBI, and DjVu
+- **Spreadsheets & Databases**: CSV, TSV, Excel (`.xlsx`), and Calc (`.ods`) table view with sorting, column rules, and multi-sheet tabs; built-in SQLite workbench with live SQL syntax highlighting and read-only expression previews
+- **Code & Formatting**: syntax highlighting for 35+ languages (including C, C++, Rust, Go, Python, JS/TS, Odin, GDScript, Godot `.tscn`, XML/XAML/CSPROJ, Makefile, `.log` table view, DOT, OBJ/MTL), built-in Pretty Print / Format on Save, file minimap, folder sidebar, outline, and side-by-side Diff/Compare tabs
+- **Visual & Binary Inspection**: side-by-side SVG preview, Graphviz DOT graph layout, interactive 3D viewer (`.obj`/`.mtl`, `.glb`/`.gltf`, `.stl`, `.ply`) with shading modes, orbit presets (Standard, Blender, Maya, CAD), and turntable spin, plus a PE (`.dll`/`.exe`) and ELF binary inspector
+- **Search, Navigation & Editing**: fast Find & Replace (`Ctrl+F` / `Ctrl+H`) with regex, whole-word, case-sensitive, and repeat wrap-lock; Go To Line (`Ctrl+G`), bookmarks, macros, persistent undo/redo across restarts, and huge-file support
+- **Themes, Languages & Accessibility**: live-preview themes with an Oklab Theme Studio, 8 UI languages with OS auto-detection, CJK font fallback and IME support, wide-screen reading margins, distraction-free fullscreen (`F11`), screen reader support (Windows UI Automation & Linux AT-SPI2), editable hotkeys, and built-in updater

@@ -197,24 +197,26 @@ typedef struct {
     const char *flag;
     const char *in_file;
     const char *out_file;
+    const char *out_file2;
 } GenTool;
 
 static b32 run_codegen(i32 jobs) {
     if (!nob_mkdir_p("build/tools") || !nob_mkdir_p("gen")) return 0;
     const char *cc = pick_cc(HOST_OS);
     static const GenTool kGens[] = {
-        { "tools/gen_containers.c", "build/tools/gen_containers" HOST_EXE, 0,       "app/containers.def", "gen/containers.h" },
-        { "tools/gen_tweaks.c",     "build/tools/gen_tweaks" HOST_EXE,     0,       "app/tweaks.def",     "gen/tweaks.h" },
-        { "tools/gen_settings.c",   "build/tools/gen_settings" HOST_EXE,   0,       "app/settings.def",   "gen/settings_meta.h" },
-        { "tools/gen_changelog.c",  "build/tools/gen_changelog" HOST_EXE,  0,       "CHANGELOG.md",       "gen/changelog_data.h" },
-        { "tools/gen_help.c",       "build/tools/gen_help" HOST_EXE,       0,       "docs/help/index.md", "gen/help_docs.h" },
-        { "tools/gen_icon.c",       "build/tools/gen_icon" HOST_EXE,       ICON_LM, 0,                    0 },
+        { "tools/gen_containers.c", "build/tools/gen_containers" HOST_EXE, 0,       "app/containers.def",           "gen/containers.h",     0 },
+        { "tools/gen_tweaks.c",     "build/tools/gen_tweaks" HOST_EXE,     0,       "app/tweaks.def",               "gen/tweaks.h",         0 },
+        { "tools/gen_settings.c",   "build/tools/gen_settings" HOST_EXE,   0,       "app/settings.def",             "gen/settings_meta.h",  0 },
+        { "tools/gen_changelog.c",  "build/tools/gen_changelog" HOST_EXE,  0,       "CHANGELOG.md",                 "gen/changelog_data.h", 0 },
+        { "tools/gen_help.c",       "build/tools/gen_help" HOST_EXE,       0,       "docs/help/index.md",           "gen/help_docs.h",      0 },
+        { "tools/gen_i18n.c",       "build/tools/gen_i18n" HOST_EXE,       0,       "assets/i18n/translations.csv", "gen/i18n_ids.h",       "gen/i18n_blob.h" },
+        { "tools/gen_icon.c",       "build/tools/gen_icon" HOST_EXE,       ICON_LM, 0,                              0,                      0 },
     };
 
     NobPool pool;
     nob_pool_init(&pool, jobs);
     for (isize i = 0; i < countof(kGens); ++i) {
-        const char *bdeps[] = { kGens[i].src, "base/nob.h", "base/base.h", "base/base_str.h" };
+        const char *bdeps[] = { kGens[i].src, "base/nob.h", "base/base.h", "base/base_str.h", "base/base_i18n.h", "base/base_inflate.h" };
         if (!nob_needs_rebuild(kGens[i].bin, bdeps, countof(bdeps))) continue;
         NobCmd cmd = {0};
         nob_cmd_push(&cmd, cc);
@@ -232,10 +234,12 @@ static b32 run_codegen(i32 jobs) {
         if (kGens[i].in_file && kGens[i].out_file) {
             const char *rdeps[] = { kGens[i].in_file, kGens[i].bin };
             static const char *const kHDeps[] = { "docs/help/modes.md", "docs/help/formats.md", "docs/help/plugins.md", "docs/help/plan9.md", "app/settings.def", "app/note_commands.h" };
-            b32 dirty = nob_needs_rebuild(kGens[i].out_file, rdeps, countof(rdeps)) || (cstr_eq(kGens[i].out_file, "gen/help_docs.h") && nob_needs_rebuild(kGens[i].out_file, kHDeps, countof(kHDeps)));
+            b32 dirty = nob_needs_rebuild(kGens[i].out_file, rdeps, countof(rdeps)) ||
+                        (kGens[i].out_file2 && nob_needs_rebuild(kGens[i].out_file2, rdeps, countof(rdeps))) ||
+                        (cstr_eq(kGens[i].out_file, "gen/help_docs.h") && nob_needs_rebuild(kGens[i].out_file, kHDeps, countof(kHDeps)));
             if (!dirty) continue;
-            char *args[2] = { (char *)kGens[i].in_file, (char *)kGens[i].out_file };
-            if (!run_bin_args(kGens[i].bin, args, 2, 0)) return 0;
+            char *args[3] = { (char *)kGens[i].in_file, (char *)kGens[i].out_file, (char *)kGens[i].out_file2 };
+            if (!run_bin_args(kGens[i].bin, args, kGens[i].out_file2 ? 3 : 2, 0)) return 0;
         } else {
             const char *ic_deps[] = { kGens[i].src, kGens[i].bin };
             if (nob_needs_rebuild("assets/notedesk.ico", ic_deps, countof(ic_deps)) ||

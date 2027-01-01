@@ -1,0 +1,549 @@
+key,context,en,ja,zh,ko,de,es,ru,fr
+@lang_en,,English,Japanese,Simplified Chinese,Korean,German,Spanish (Spain),Russian,French
+@lang_native,,English,日本語,简体中文,한국어,Deutsch,Español (España),Русский,Français
+# ---- Top Menu Bar & Tooltips ----
+menu_file,menu,File,ファイル,文件,파일,Datei,Archivo,Файл,Fichier
+menu_edit,menu,Edit,編集,编辑,편집,Bearbeiten,Editar,Правка,Édition
+menu_view,menu,View,表示,查看,보기,Ansicht,Ver,Вид,Affichage
+menu_tools,menu,Tools,ツール,工具,도구,Werkzeuge,Herramientas,Инструменты,Outils
+menu_help,menu,Help,ヘルプ,帮助,도움말,Hilfe,Ayuda,Справка,Aide
+tip_menu_file,,File menu (Alt+F),ファイルメニュー (Alt+F),文件菜单 (Alt+F),파일 메뉴 (Alt+F),Dateimenü (Alt+F),Menú Archivo (Alt+F),Меню «Файл» (Alt+F),Menu Fichier (Alt+F)
+tip_menu_edit,,Edit menu (Alt+E),編集メニュー (Alt+E),编辑菜单 (Alt+E),편집 메뉴 (Alt+E),Bearbeiten-Menü (Alt+E),Menú Editar (Alt+E),Меню «Правка» (Alt+E),Menu Édition (Alt+E)
+tip_menu_view,,View menu (Alt+V),表示メニュー (Alt+V),查看菜单 (Alt+V),보기 메뉴 (Alt+V),Ansichtsmenü (Alt+V),Menú Ver (Alt+V),Меню «Вид» (Alt+V),Menu Affichage (Alt+V)
+tip_menu_tools,,Tools & Utilities (Alt+T),ツールとユーティリティ (Alt+T),工具与实用功能 (Alt+T),도구 및 유틸리티 (Alt+T),Werkzeuge & Hilfsprogramme (Alt+T),Herramientas y utilidades (Alt+T),Инструменты и утилиты (Alt+T),Outils et utilitaires (Alt+T)
+tip_menu_help,,"Help, Keybindings, Changelog & Updates (Alt+H)",ヘルプ、キー割り当て、更新履歴、アップデート (Alt+H),帮助、快捷键、更新日志与更新 (Alt+H),"도움말, 단축키, 변경 기록 및 업데이트 (Alt+H)","Hilfe, Tastenkürzel, Änderungsprotokoll & Updates (Alt+H)","Ayuda, atajos, historial de cambios y actualizaciones (Alt+H)","Справка, горячие клавиши, список изменений и обновления (Alt+H)","Aide, raccourcis, journal des modifications et mises à jour (Alt+H)"
+# ---- File Menu & Commands ----
+cmd_new_scratch,,New Scratch,新規メモ,新建草稿,새 메모,Neue Notiz,Nuevo borrador,Новый черновик,Nouveau brouillon
+cmd_new_scratch_tab,,New Scratch Tab,新規メモタブ,新建草稿标签页,새 메모 탭,Neuer Notiz-Tab,Nueva pestaña de borrador,Новая вкладка-черновик,Nouvel onglet brouillon
+btn_new,,New,新規,新建,새 메모,Neu,Nuevo,Новый,Nouveau
+cmd_open,,Open…,開く…,打开…,열기…,Öffnen…,Abrir…,Открыть…,Ouvrir…
+cmd_open_file,,Open File…,ファイルを開く…,打开文件…,파일 열기…,Datei öffnen…,Abrir archivo…,Открыть файл…,Ouvrir un fichier…
+btn_open,,Open,開く,打开,열기,Öffnen,Abrir,Открыть,Ouvrir
+cmd_recent_files_ellipsis,,Recent Files…,最近使ったファイル…,最近的文件…,최근 파일…,Zuletzt verwendet…,Archivos recientes…,Недавние файлы…,Fichiers récents…
+cmd_recent_files,,Recent Files,最近使ったファイル,最近的文件,최근 파일,Zuletzt verwendet,Archivos recientes,Недавние файлы,Fichiers récents
+btn_recent,,Recent,履歴,最近,최근,Zuletzt,Recientes,Недавние,Récents
+cmd_open_scratch_folder,,Open Scratches Folder,メモフォルダーを開く,打开草稿文件夹,메모 폴더 열기,Notizen-Ordner öffnen,Abrir carpeta de borradores,Открыть папку черновиков,Ouvrir le dossier des brouillons
+cmd_save,,Save,保存,保存,저장,Speichern,Guardar,Сохранить,Enregistrer
+cmd_save_as_ellipsis,,Save As…,名前を付けて保存…,另存为…,다른 이름으로 저장…,Speichern unter…,Guardar como…,Сохранить как…,Enregistrer sous…
+btn_save_as,,Save As,名前を付けて保存,另存为,다른 이름으로 저장,Speichern unter,Guardar como,Сохранить как,Enregistrer sous
+cmd_reload_disk,,Reload from Disk,ディスクから再読み込み,从磁盘重新加载,디스크에서 다시 불러오기,Vom Datenträger neu laden,Recargar desde el disco,Перезагрузить с диска,Recharger depuis le disque
+cmd_export_ellipsis,,Export…,エクスポート…,导出…,내보내기…,Exportieren…,Exportar…,Экспорт…,Exporter…
+cmd_export_pdf,,Export PDF…,PDF としてエクスポート…,导出 PDF…,PDF로 내보내기…,Als PDF exportieren…,Exportar a PDF…,Экспорт в PDF…,Exporter en PDF…
+cmd_export_rtf,,Export RTF…,RTF としてエクスポート…,导出 RTF…,RTF로 내보내기…,Als RTF exportieren…,Exportar a RTF…,Экспорт в RTF…,Exporter en RTF…
+cmd_export_html,,Export HTML…,HTML としてエクスポート…,导出 HTML…,HTML로 내보내기…,Als HTML exportieren…,Exportar a HTML…,Экспорт в HTML…,Exporter en HTML…
+cmd_export_docx,,Export as Word (.docx)…,Word (.docx) としてエクスポート…,导出为 Word (.docx)…,Word(.docx)로 내보내기…,Als Word (.docx) exportieren…,Exportar como Word (.docx)…,Экспорт в Word (.docx)…,Exporter en Word (.docx)…
+cmd_export_odt,,Export as OpenDocument (.odt)…,OpenDocument (.odt) としてエクスポート…,导出为 OpenDocument (.odt)…,OpenDocument(.odt)로 내보내기…,Als OpenDocument (.odt) exportieren…,Exportar como OpenDocument (.odt)…,Экспорт в OpenDocument (.odt)…,Exporter en OpenDocument (.odt)…
+cmd_print,,Print…,印刷…,打印…,인쇄…,Drucken…,Imprimir…,Печать…,Imprimer…
+cmd_close_tab,,Close Tab,タブを閉じる,关闭标签页,탭 닫기,Tab schließen,Cerrar pestaña,Закрыть вкладку,Fermer l'onglet
+cmd_close_other_tabs,,Close Other Tabs,他のタブを閉じる,关闭其他标签页,다른 탭 닫기,Andere Tabs schließen,Cerrar otras pestañas,Закрыть другие вкладки,Fermer les autres onglets
+cmd_reopen_closed_tab,,Reopen Closed Tab,閉じたタブを再度開く,重新打开已关闭的标签页,닫은 탭 다시 열기,Geschlossenen Tab wiederherstellen,Volver a abrir pestaña cerrada,Открыть закрытую вкладку,Rouvrir l'onglet fermé
+cmd_next_tab,,Next Tab,次のタブ,下一个标签页,다음 탭,Nächster Tab,Pestaña siguiente,Следующая вкладка,Onglet suivant
+cmd_prev_tab,,Previous Tab,前のタブ,上一个标签页,이전 탭,Vorheriger Tab,Pestaña anterior,Предыдущая вкладка,Onglet précédent
+cmd_exit,,Exit,終了,退出,끝내기,Beenden,Salir,Выход,Quitter
+# ---- Edit Menu & Commands ----
+cmd_undo,,Undo,元に戻す,撤销,실행 취소,Rückgängig,Deshacer,Отменить,Annuler
+cmd_redo,,Redo,やり直し,重做,다시 실행,Wiederholen,Rehacer,Повторить,Rétablir
+cmd_cut,,Cut,切り取り,剪切,잘라내기,Ausschneiden,Cortar,Вырезать,Couper
+cmd_copy,,Copy,コピー,复制,복사,Kopieren,Copiar,Копировать,Copier
+cmd_paste,,Paste,貼り付け,粘贴,붙여넣기,Einfügen,Pegar,Вставить,Coller
+cmd_paste_plain,,Paste Plain,プレーンテキストとして貼り付け,粘贴为纯文本,일반 텍스트로 붙여넣기,Unformatiert einfügen,Pegar sin formato,Вставить как текст,Coller en texte brut
+cmd_paste_no_fmt,,Paste Without Formatting,書式なしで貼り付け,无格式粘贴,서식 없이 붙여넣기,Ohne Formatierung einfügen,Pegar sin formato,Вставить без форматирования,Coller sans mise en forme
+cmd_select_all,,Select All,すべて選択,全选,모두 선택,Alles auswählen,Seleccionar todo,Выделить всё,Tout sélectionner
+cmd_select_line,,Select Line,行を選択,选择当前行,줄 선택,Zeile auswählen,Seleccionar línea,Выделить строку,Sélectionner la ligne
+cmd_duplicate_line,,Duplicate Line,行を複製,复制当前行,줄 복제,Zeile duplizieren,Duplicar línea,Дублировать строку,Dupliquer la ligne
+cmd_delete_line,,Delete Line,行を削除,删除当前行,줄 삭제,Zeile löschen,Eliminar línea,Удалить строку,Supprimer la ligne
+cmd_move_line_up,,Move Line Up,行を上に移動,上移行,줄 위로 이동,Zeile nach oben,Mover línea arriba,Переместить строку вверх,Déplacer la ligne vers le haut
+cmd_move_line_down,,Move Line Down,行を下に移動,下移行,줄 아래로 이동,Zeile nach unten,Mover línea abajo,Переместить строку вниз,Déplacer la ligne vers le bas
+cmd_toggle_comment,,Toggle Line Comment,行コメントを切り替え,切换行注释,줄 주석 전환,Zeilenkommentar umschalten,Alternar comentario de línea,Закомментировать строку,Commenter / décommenter la ligne
+cmd_clear_formatting,,Clear Formatting,書式をクリア,清除格式,서식 지우기,Formatierung entfernen,Borrar formato,Очистить форматирование,Effacer la mise en forme
+cmd_copy_formatting,,Copy Formatting,書式をコピー,复制格式,서식 복사,Formatierung kopieren,Copiar formato,Копировать форматирование,Copier la mise en forme
+cmd_apply_formatting,,Apply Formatting,書式を適用,应用格式,서식 적용,Formatierung anwenden,Aplicar formato,Применить форматирование,Appliquer la mise en forme
+cmd_insert_link,,Insert Link…,リンクを挿入…,插入链接…,링크 삽입…,Link einfügen…,Insertar enlace…,Вставить ссылку…,Insérer un lien…
+cmd_add_comment,,Add Comment…,コメントを追加…,添加批注…,댓글 추가…,Kommentar hinzufügen…,Añadir comentario…,Добавить комментарий…,Ajouter un commentaire…
+cmd_version_history,,Version History…,バージョン履歴…,版本历史…,버전 기록…,Versionsverlauf…,Historial de versiones…,История версий…,Historique des versions…
+cmd_toggle_bookmark,,Toggle Bookmark,ブックマークを切り替え,切换书签,북마크 전환,Lesezeichen umschalten,Alternar marcador,Поставить/снять закладку,Activer/désactiver le signet
+cmd_next_bookmark,,Next Bookmark,次のブックマーク,下一个书签,다음 북마크,Nächstes Lesezeichen,Marcador siguiente,Следующая закладка,Signet suivant
+cmd_prev_bookmark,,Previous Bookmark,前のブックマーク,上一个书签,이전 북마크,Vorheriges Lesezeichen,Marcador anterior,Предыдущая закладка,Signet précédent
+cmd_clear_bookmarks,,Clear All Bookmarks,すべてのブックマークをクリア,清除所有书签,모든 북마크 지우기,Alle Lesezeichen löschen,Borrar todos los marcadores,Удалить все закладки,Effacer tous les signets
+cmd_join_lines,,Join Lines,行を結合,合并行,줄 합치기,Zeilen zusammenführen,Unir líneas,Объединить строки,Joindre les lignes
+cmd_reflow_paragraph,,Reflow Paragraph,段落を再整形,重排段落,단락 줄 맞춤,Absatz neu umbrechen,Reajustar párrafo,Переформатировать абзац,Réajuster le paragraphe
+cmd_insert_datetime,,Insert Date/Time,日時を挿入,插入日期/时间,날짜/시간 삽입,Datum/Uhrzeit einfügen,Insertar fecha y hora,Вставить дату и время,Insérer la date et l'heure
+cmd_settings_ellipsis,,Settings…,設定…,设置…,설정…,Einstellungen…,Ajustes…,Настройки…,Paramètres…
+# ---- Search, Find, Replace & Go To Line ----
+cmd_command_palette,,Command Palette,コマンドパレット,命令面板,명령 팔레트,Befehlspalette,Paleta de comandos,Палитра команд,Palette de commandes
+cmd_command_palette_ellipsis,,Command Palette…,コマンドパレット…,命令面板…,명령 팔레트…,Befehlspalette…,Paleta de comandos…,Палитра команд…,Palette de commandes…
+cmd_find_ellipsis,,Find…,検索…,查找…,찾기…,Suchen…,Buscar…,Найти…,Rechercher…
+btn_find,,Find,検索,查找,찾기,Suchen,Buscar,Найти,Rechercher
+cmd_find_replace,,Find & Replace,検索と置換,查找和替换,찾기 및 바꾸기,Suchen & Ersetzen,Buscar y reemplazar,Найти и заменить,Rechercher et remplacer
+cmd_find_next,,Find Next Match,次を検索,查找下一个匹配项,다음 일치 항목 찾기,Weitersuchen,Buscar coincidencia siguiente,Найти далее,Occurrence suivante
+cmd_find_prev,,Find Previous Match,前を検索,查找上一个匹配项,이전 일치 항목 찾기,Rückwärts suchen,Buscar coincidencia anterior,Найти ранее,Occurrence précédente
+cmd_find_in_tabs,,Find in Open Tabs…,開いているタブから検索…,在已打开的标签页中查找…,열린 탭에서 찾기…,In offenen Tabs suchen…,Buscar en pestañas abiertas…,Найти в открытых вкладках…,Rechercher dans les onglets ouverts…
+cmd_goto_line,,Go To Line…,行へ移動…,转到行…,줄 이동…,Gehe zu Zeile…,Ir a la línea…,Перейти к строке…,Aller à la ligne…
+find_goto_ellipsis,,Go to line…,行へ移動…,转到行…,줄 이동…,Gehe zu Zeile…,Ir a la línea…,Перейти к строке…,Aller à la ligne…
+find_goto_label,,Go to line:,移動先の行:,转到行：,이동할 줄:,Gehe zu Zeile:,Ir a la línea:,Строка:,Aller à la ligne :
+find_goto_placeholder,,line or line:col,行 または 行:列,行号 或 行:列,줄 또는 줄:열,Zeile oder Zeile:Spalte,línea o línea:col,строка или строка:столбец,ligne ou ligne:col
+btn_go,,Go,移動,转到,이동,Los,Ir,Перейти,Aller
+find_replace_ellipsis,,Replace…,置換…,替换…,바꾸기…,Ersetzen…,Reemplazar…,Заменить…,Remplacer…
+find_replace_with,,Replace with…,置換後の文字列…,替换为…,바꿀 내용…,Ersetzen durch…,Reemplazar por…,Заменить на…,Remplacer par…
+btn_replace,,Replace,置換,替换,바꾸기,Ersetzen,Reemplazar,Заменить,Remplacer
+btn_replace_all,,Replace All,すべて置換,全部替换,모두 바꾸기,Alle ersetzen,Reemplazar todo,Заменить все,Tout remplacer
+btn_all,,All,すべて,全部,모두,Alle,Todo,Все,Tout
+btn_next,,Next,次へ,下一个,다음,Weiter,Sig.,Далее,Suiv.
+btn_prev,,Prev,前へ,上一个,이전,Zurück,Ant.,Назад,Préc.
+find_case,,Case,大小区別,大小写,대/소문자,Groß/Klein,Mayús.,Регистр,Casse
+find_word,find,Word,単語単位,全字,단어,Wort,Palabra,Слово,Mot
+find_regex,,Regex,正規表現,正则,정규식,Regex,Regex,Regex,Regex
+tip_match_case,,Match Case,大文字と小文字を区別,区分大小写,대/소문자 구분,Groß-/Kleinschreibung beachten,Coincidir mayúsculas y minúsculas,С учётом регистра,Respecter la casse
+tip_match_whole_word,,Match Whole Word,単語単位で検索,全字匹配,단어 단위로 일치,Nur ganzes Wort suchen,Solo palabra completa,Слово целиком,Mot entier uniquement
+tip_regex,,Regular Expression,正規表現を使用,正则表达式,정규식,Regulärer Ausdruck,Expresión regular,Регулярное выражение,Expression régulière
+btn_clear,,Clear,クリア,清除,지우기,Leeren,Limpiar,Очистить,Effacer
+find_no_matches,,No matches,一致なし,无匹配,일치 항목 없음,Keine Treffer,Sin coincidencias,Нет совпадений,Aucun résultat
+find_no_matches_found,,No matches found,一致する項目がありません,未找到匹配项,일치하는 항목을 찾을 수 없음,Keine Treffer gefunden,No se encontraron coincidencias,Совпадения не найдены,Aucun résultat trouvé
+find_bad_regex,,Bad regex,正規表現エラー,正则无效,잘못된 정규식,Ungültiger Regex,Regex no válida,Ошибка regex,Regex invalide
+find_invalid_regex,,Invalid regular expression,無効な正規表現です,无效的正则表达式,유효하지 않은 정규식입니다,Ungültiger regulärer Ausdruck,Expresión regular no válida,Некорректное регулярное выражение,Expression régulière invalide
+find_match_one,plural_one,{0} match,{0} 件一致,{0} 个匹配,{0}개 일치,{0} Treffer,{0} coincidencia,{0} совпадение,{0} résultat
+find_match_few,plural_few,{0} matches,{0} 件一致,{0} 个匹配,{0}개 일치,{0} Treffer,{0} coincidencias,{0} совпадения,{0} résultats
+find_match_many,plural_many,{0} matches,{0} 件一致,{0} 个匹配,{0}개 일치,{0} Treffer,{0} coincidencias,{0} совпадений,{0} résultats
+find_match_capped,,{0}+ matches,{0}+ 件一致,{0}+ 个匹配,{0}+개 일치,{0}+ Treffer,{0}+ coincidencias,{0}+ совпадений,{0}+ résultats
+find_replaced_one,plural_one,Replaced {0} occurrence,{0} 件置換しました,已替换 {0} 处,{0}개 항목 바꿈,{0} Stelle ersetzt,{0} coincidencia reemplazada,Заменено {0} совпадение,{0} occurrence remplacée
+find_replaced_few,plural_few,Replaced {0} occurrences,{0} 件置換しました,已替换 {0} 处,{0}개 항목 바꿈,{0} Stellen ersetzt,{0} coincidencias reemplazadas,Заменено {0} совпадения,{0} occurrences remplacées
+find_replaced_many,plural_many,Replaced {0} occurrences,{0} 件置換しました,已替换 {0} 处,{0}개 항목 바꿈,{0} Stellen ersetzt,{0} coincidencias reemplazadas,Заменено {0} совпадений,{0} occurrences remplacées
+find_wrap_eof,,End of file — press again to wrap,ファイルの末尾です — もう一度押すと先頭へ戻ります,已到文件末尾 — 再按一次从头查找,파일 끝 — 처음부터 계속 찾으려면 다시 누르세요,Dateiende — erneut drücken für Neustart ab Anfang,Final del archivo — pulsa de nuevo para volver al inicio,Конец файла — нажмите ещё раз для перехода в начало,Fin du fichier — appuyez à nouveau pour revenir au début
+find_wrap_sof,,Start of file — press again to wrap,ファイルの先頭です — もう一度押すと末尾へ移動します,已到文件开头 — 再按一次从尾查找,파일 처음 — 끝부터 계속 찾으려면 다시 누르세요,Dateianfang — erneut drücken für Neustart ab Ende,Inicio del archivo — pulsa de nuevo para ir al final,Начало файла — нажмите ещё раз для перехода в конец,Début du fichier — appuyez à nouveau pour aller à la fin
+# ---- View Menu & Document Modes ----
+cmd_back,,Back,戻る,后退,뒤로,Zurück,Atrás,Назад,Précédent
+cmd_forward,,Forward,進む,前进,앞으로,Vorwärts,Adelante,Вперёд,Suivant
+cmd_nav_back,,Navigate Back,前に戻る,向后导航,뒤로 이동,Zurück navigieren,Navegar atrás,Перейти назад,Reculer
+cmd_nav_forward,,Navigate Forward,次に進む,向前导航,앞으로 이동,Vorwärts navigieren,Navegar adelante,Перейти вперёд,Avancer
+cmd_address_bar,,Address Bar,アドレスバー,地址栏,주소 표시줄,Adressleiste,Barra de direcciones,Адресная строка,Barre d'adresse
+cmd_focus_address,,Focus Address Bar,アドレスバーにフォーカス,聚焦地址栏,주소 표시줄로 포커스 이동,Adressleiste fokussieren,Enfocar barra de direcciones,Перейти к адресной строке,Activer la barre d'adresse
+cmd_doc_mode,,Document Mode…,ドキュメントモード…,文档模式…,문서 모드…,Dokumentmodus…,Modo de documento…,Режим документа…,Mode de document…
+cmd_select_doc_mode,,Select Document Mode…,ドキュメントモードを選択…,选择文档模式…,문서 모드 선택…,Dokumentmodus wählen…,Seleccionar modo de documento…,Выбрать режим документа…,Choisir le mode de document…
+cmd_word_wrap,,Word Wrap,右端で折り返す,自动换行,자동 줄 바꿈,Zeilenumbruch,Ajuste de línea,Перенос строк,Retour à la ligne
+cmd_toggle_word_wrap,,Toggle Word Wrap,右端での折り返しを切り替え,切换自动换行,자동 줄 바꿈 전환,Zeilenumbruch umschalten,Alternar ajuste de línea,Переключить перенос строк,Activer/désactiver le retour à la ligne
+btn_wrap,,Wrap,折り返し,换行,줄 바꿈,Umbruch,Ajuste,Перенос,Renvoi
+cmd_line_numbers,,Line Numbers,行番号,行号,줄 번호,Zeilennummern,Números de línea,Номера строк,Numéros de ligne
+cmd_toggle_line_numbers,,Toggle Line Numbers,行番号の表示を切り替え,切换行号,줄 번호 전환,Zeilennummern umschalten,Alternar números de línea,Переключить номера строк,Afficher/masquer les numéros de ligne
+btn_lines,,Lines,行番号,行号,줄 번호,Zeilen,Líneas,Строки,Lignes
+cmd_show_whitespace,,Show Whitespace,空白文字を表示,显示空白字符,공백 문자 표시,Leerzeichen anzeigen,Mostrar espacios en blanco,Показывать пробелы,Afficher les espaces
+cmd_toggle_whitespace,,Toggle Whitespace,空白文字の表示を切り替え,切换空白字符显示,공백 문자 표시 전환,Leerzeichen umschalten,Alternar espacios en blanco,Переключить отображение пробелов,Afficher/masquer les espaces
+btn_space,,Space,空白,空白,공백,Leerz.,Espacios,Пробелы,Espaces
+cmd_minimap,,Minimap,ミニマップ,缩略图,미니맵,Minimap,Minimapa,Миникарта,Minimap
+cmd_folder_sidebar,,Folder Sidebar,フォルダーサイドバー,文件夹侧边栏,폴더 사이드바,Ordner-Seitenleiste,Panel de carpetas,Боковая панель папок,Panneau des dossiers
+cmd_table_grid,,Table Grid,テーブルグリッド,表格网格,표 격자,Tabellenraster,Cuadrícula de tabla,Табличная сетка,Grille de tableau
+btn_table,,Table,表,表格,표,Tabelle,Tabla,Таблица,Tableau
+cmd_md_wysiwyg,,Markdown WYSIWYG,Markdown WYSIWYG,Markdown 所见即所得,Markdown WYSIWYG,Markdown-WYSIWYG,Markdown WYSIWYG,Markdown WYSIWYG,Markdown WYSIWYG
+cmd_toggle_md_wysiwyg,,Toggle Markdown WYSIWYG,Markdown WYSIWYG を切り替え,切换 Markdown 所见即所得,Markdown WYSIWYG 전환,Markdown-WYSIWYG umschalten,Alternar Markdown WYSIWYG,Переключить Markdown WYSIWYG,Activer/désactiver Markdown WYSIWYG
+btn_wysiwyg,,WYSIWYG,WYSIWYG,所见即所得,WYSIWYG,WYSIWYG,WYSIWYG,WYSIWYG,WYSIWYG
+cmd_sticky_header,,Sticky Header Row,見出し行を固定,固定表头行,머리글 행 고정,Fixierte Kopfzeile,Fila de encabezado fija,Закрепить строку заголовка,Ligne d'en-tête figée
+cmd_toggle_sticky_header,,Toggle Sticky Header Row,見出し行の固定を切り替え,切换固定表头行,머리글 행 고정 전환,Fixierte Kopfzeile umschalten,Alternar fila de encabezado fija,Переключить закрепление заголовка,Activer/désactiver l'en-tête figé
+btn_header,,Header,見出し,表头,머리글,Kopfzeile,Encabezado,Заголовок,En-tête
+cmd_html_wysiwyg,,HTML WYSIWYG,HTML WYSIWYG,HTML 所见即所得,HTML WYSIWYG,HTML-WYSIWYG,HTML WYSIWYG,HTML WYSIWYG,HTML WYSIWYG
+cmd_toggle_html_wysiwyg,,Toggle HTML WYSIWYG,HTML WYSIWYG を切り替え,切换 HTML 所见即所得,HTML WYSIWYG 전환,HTML-WYSIWYG umschalten,Alternar HTML WYSIWYG,Переключить HTML WYSIWYG,Activer/désactiver HTML WYSIWYG
+cmd_visual_preview,,Visual Preview,ビジュアルプレビュー,可视化预览,시각 미리 보기,Visuelle Vorschau,Vista previa visual,Визуальный просмотр,Aperçu visuel
+cmd_binary_inspector,,Binary Inspector,バイナリインスペクター,二进制检查器,바이너리 검사기,Binär-Inspektor,Inspector binario,Инспектор бинарных файлов,Inspecteur binaire
+cmd_word_mode,,Word Processing Mode,文書作成モード,文字处理模式,워드 프로세서 모드,Textverarbeitungsmodus,Modo de procesador de textos,Режим текстового процессора,Mode traitement de texte
+cmd_page_layout,,Page Layout,ページレイアウト,页面布局,페이지 레이아웃,Seitenlayout,Diseño de página,Разметка страницы,Mise en page
+cmd_toggle_page_layout,,Toggle Page Layout,ページレイアウトを切り替え,切换页面布局,페이지 레이아웃 전환,Seitenlayout umschalten,Alternar diseño de página,Переключить разметку страницы,Activer/désactiver la mise en page
+cmd_reveal_codes,,Reveal Codes,編集記号を表示,显示格式标记,서식 코드 표시,Steuerzeichen anzeigen,Mostrar códigos,Показать коды разметки,Afficher les codes
+cmd_toggle_reveal_codes,,Toggle Reveal Codes,編集記号の表示を切り替え,切换显示格式标记,서식 코드 표시 전환,Steuerzeichen umschalten,Alternar mostrar códigos,Переключить коды разметки,Afficher/masquer les codes
+cmd_doc_outline,,Document Outline,ドキュメントアウトライン,文档大纲,문서 개요,Dokumentgliederung,Esquema del documento,Структура документа,Plan du document
+cmd_toggle_doc_outline,,Toggle Document Outline,ドキュメントアウトラインの表示を切り替え,切换文档大纲,문서 개요 전환,Dokumentgliederung umschalten,Alternar esquema del documento,Переключить структуру документа,Afficher/masquer le plan du document
+cmd_insert_page_break,,Insert Page Break,改ページを挿入,插入分页符,페이지 나누기 삽입,Seitenumbruch einfügen,Insertar salto de página,Вставить разрыв страницы,Insérer un saut de page
+cmd_bold,,Bold,太字,粗体,굵게,Fett,Negrita,Полужирный,Gras
+cmd_italic,,Italic,斜体,斜体,기울임꼴,Kursiv,Cursiva,Курсив,Italique
+cmd_underline,,Underline,下線,下划线,밑줄,Unterstrichen,Subrayado,Подчёркнутый,Souligné
+cmd_highlight,,Highlight,ハイライト,高亮,강조 표시,Hervorheben,Resaltar,Выделение цветом,Surligner
+cmd_hex_view,,Hex View,16進数ビュー,十六进制视图,16진수 보기,Hex-Ansicht,Vista hexadecimal,Hex-просмотр,Vue hexadécimale
+cmd_toggle_hex_view,,Toggle Hex View,16進数ビューを切り替え,切换十六进制视图,16진수 보기 전환,Hex-Ansicht umschalten,Alternar vista hexadecimal,Переключить Hex-просмотр,Activer/désactiver la vue hexadécimale
+cmd_json_tree,,JSON Tree View,JSON ツリービュー,JSON 树形视图,JSON 트리 보기,JSON-Baumansicht,Vista de árbol JSON,Дерево JSON,Arborescence JSON
+cmd_toggle_json_tree,,Toggle JSON Tree View,JSON ツリービューを切り替え,切换 JSON 树形视图,JSON 트리 보기 전환,JSON-Baumansicht umschalten,Alternar vista de árbol JSON,Переключить дерево JSON,Activer/désactiver l'arborescence JSON
+cmd_split_editor,,Split Editor,エディターを分割,拆分编辑器,편집기 분할,Editor teilen,Dividir editor,Разделить редактор,Fractionner l'éditeur
+cmd_split_same_file,,Split Same File,同じファイルを分割表示,拆分当前文件,같은 파일 분할 보기,Gleiche Datei teilen,Dividir el mismo archivo,Разделить текущий файл,Fractionner le même fichier
+cmd_split_switch_pane,,Switch Split Pane,分割ペインを切り替え,切换拆分窗格,분할 창 전환,Geteilten Bereich wechseln,Cambiar de panel dividido,Переключить панель,Changer de volet
+cmd_split_close,,Close Split View,分割表示を閉じる,关闭拆分视图,분할 보기 닫기,Geteilte Ansicht schließen,Cerrar vista dividida,Закрыть разделённый вид,Fermer la vue fractionnée
+cmd_word_count,,Word Count,文字数カウント,字数统计,단어 수,Wortanzahl,Recuento de palabras,Подсчёт слов,Nombre de mots
+cmd_toggle_word_count,,Toggle Word Count,文字数カウントの表示を切り替え,切换字数统计,단어 수 표시 전환,Wortanzahl umschalten,Alternar recuento de palabras,Переключить подсчёт слов,Afficher/masquer le nombre de mots
+cmd_zoom_in,,Zoom In,拡大,放大,확대,Vergrößern,Acercar,Увеличить масштаб,Zoom avant
+cmd_zoom_out,,Zoom Out,縮小,缩小,축소,Verkleinern,Alejar,Уменьшить масштаб,Zoom arrière
+cmd_reset_zoom,,Reset Zoom,拡大率をリセット,重置缩放,확대/축소 재설정,Zoom zurücksetzen,Restablecer zoom,Сбросить масштаб,Réinitialiser le zoom
+cmd_font_inc,,Increase Font Size,フォントサイズを大きく,增大字号,글꼴 크기 키우기,Schrift vergrößern,Aumentar tamaño de fuente,Увеличить шрифт,Agrandir la police
+cmd_font_dec,,Decrease Font Size,フォントサイズを小さく,减小字号,글꼴 크기 줄이기,Schrift verkleinern,Reducir tamaño de fuente,Уменьшить шрифт,Réduire la police
+cmd_font_reset,,Reset Font Size,フォントサイズをリセット,重置字号,글꼴 크기 재설정,Schriftgröße zurücksetzen,Restablecer tamaño de fuente,Сбросить размер шрифта,Réinitialiser la taille de police
+cmd_distraction_free,,Distraction-Free,集中モード,免打扰,집중 모드,Ablenkungsfrei,Sin distracciones,Без отвлечений,Sans distraction
+cmd_distraction_free_mode,,Distraction-Free Mode,集中モード,免打扰模式,집중 모드,Ablenkungsfreier Modus,Modo sin distracciones,Режим без отвлечений,Mode sans distraction
+cmd_close_diff_tab,,Close Diff Tab,差分タブを閉じる,关闭对比标签页,비교 탭 닫기,Diff-Tab schließen,Cerrar pestaña de diferencias,Закрыть вкладку сравнения,Fermer l'onglet de comparaison
+cmd_toggle_checkbox,,Toggle Task Checkbox,タスクのチェックボックスを切り替え,切换任务复选框,할 일 체크박스 전환,Kontrollkästchen umschalten,Alternar casilla de tarea,Переключить флажок задачи,Cocher/décocher la case
+cmd_toggle_syntax,,Toggle Syntax Highlighting,シンタックスハイライトを切り替え,切换语法高亮,구문 강조 전환,Syntaxhervorhebung umschalten,Alternar resaltado de sintaxis,Переключить подсветку синтаксиса,Activer/désactiver la coloration syntaxique
+cmd_toggle_auto_indent,,Toggle Auto-Indent,自動インデントを切り替え,切换自动缩进,자동 들여쓰기 전환,Autom. Einrückung umschalten,Alternar sangría automática,Переключить автоотступ,Activer/désactiver l'indentation automatique
+cmd_toggle_smart_wrap,,Toggle Selection Wrapping,選択範囲の自動囲みを切り替え,切换选中文本自动包裹,선택 영역 감싸기 전환,Auswahl-Umschließung umschalten,Alternar rodear selección,Переключить обёртку выделения,Activer/désactiver l'encadrement automatique
+cmd_toggle_smooth_scroll,,Toggle Smooth Scrolling,スムーズスクロールを切り替え,切换平滑滚动,부드러운 스크롤 전환,Sanftes Scrollen umschalten,Alternar desplazamiento suave,Переключить плавную прокрутку,Activer/désactiver le défilement fluide
+# ---- Tools Menu & Text Transforms ----
+cmd_format_doc,,Format Document,ドキュメントを整形,格式化文档,문서 서식 지정,Dokument formatieren,Formatear documento,Форматировать документ,Formater le document
+cmd_trim_whitespace,,Trim Trailing Whitespace,行末の空白を削除,清除行尾空白,후행 공백 제거,Leerzeichen am Zeilenende entfernen,Recortar espacios al final de línea,Удалить конечные пробелы,Supprimer les espaces en fin de ligne
+cmd_sort_asc,,Sort Lines (A → Z),行を昇順で並べ替え (A → Z),按行升序排列 (A → Z),줄 정렬 (A → Z),Zeilen sortieren (A → Z),Ordenar líneas (A → Z),Сортировать строки (A → Z),Trier les lignes (A → Z)
+cmd_sort_desc,,Sort Lines (Z → A),行を降順で並べ替え (Z → A),按行降序排列 (Z → A),줄 정렬 (Z → A),Zeilen sortieren (Z → A),Ordenar líneas (Z → A),Сортировать строки (Z → A),Trier les lignes (Z → A)
+cmd_dedupe_lines,,Deduplicate Lines,重複行を削除,去除重复行,중복 줄 제거,Doppelte Zeilen entfernen,Eliminar líneas duplicadas,Удалить дубликаты строк,Supprimer les lignes en double
+cmd_remove_blank_lines,,Remove Blank Lines,空行を削除,删除空行,빈 줄 제거,Leerzeilen entfernen,Eliminar líneas vacías,Удалить пустые строки,Supprimer les lignes vides
+cmd_reverse_lines,,Reverse Lines,行の順序を反転,反转行顺序,줄 순서 뒤집기,Zeilen umkehren,Invertir orden de líneas,Перевернуть порядок строк,Inverser l'ordre des lignes
+cmd_number_lines,,Number Lines,行番号を付与,添加行号,줄 번호 매기기,Zeilen nummerieren,Numerar líneas,Пронумеровать строки,Numéroter les lignes
+cmd_case_upper,,UPPERCASE,大文字に変換,转为大写,대문자로 변환,GROSSBUCHSTABEN,MAYÚSCULAS,ВЕРХНИЙ РЕГИСТР,MAJUSCULES
+cmd_case_lower,,lowercase,小文字に変換,转为小写,소문자로 변환,kleinbuchstaben,minúsculas,нижний регистр,minuscules
+cmd_case_title,,Title Case,タイトルケースに変換,首字母大写,단어 첫 글자 대문자,Anfangsbuchstaben Groß,Tipo Título,С Заглавных Букв,Casse Titre
+cmd_eol_lf,,Line Endings → LF (\n),改行コード → LF (\n),换行符 → LF (\n),줄 끝 문자 → LF (\n),Zeilenenden → LF (\n),Saltos de línea → LF (\n),Концы строк → LF (\n),Fins de ligne → LF (\n)
+cmd_eol_crlf,,Line Endings → CRLF (\r\n),改行コード → CRLF (\r\n),换行符 → CRLF (\r\n),줄 끝 문자 → CRLF (\r\n),Zeilenenden → CRLF (\r\n),Saltos de línea → CRLF (\r\n),Концы строк → CRLF (\r\n),Fins de ligne → CRLF (\r\n)
+cmd_eol_cr,,Line Endings → CR (\r),改行コード → CR (\r),换行符 → CR (\r),줄 끝 문자 → CR (\r),Zeilenenden → CR (\r),Saltos de línea → CR (\r),Концы строк → CR (\r),Fins de ligne → CR (\r)
+cmd_compare_files,,Compare Files…,ファイルを比較…,比较文件…,파일 비교…,Dateien vergleichen…,Comparar archivos…,Сравнить файлы…,Comparer des fichiers…
+cmd_compare_saved,,Compare with Saved,保存済みと比較,与已保存版本比较,저장된 파일과 비교,Mit gespeicherter Version vergleichen,Comparar con lo guardado,Сравнить с сохранённым,Comparer avec la version enregistrée
+cmd_compare_saved_disk,,Compare with Saved on Disk,ディスク上の保存済みファイルと比較,与磁盘上的已保存版本比较,디스크에 저장된 파일과 비교,Mit Datei auf Datenträger vergleichen,Comparar con lo guardado en disco,Сравнить с версией на диске,Comparer avec la version sur le disque
+cmd_compare_clipboard,,Compare with Clipboard,クリップボードと比較,与剪贴板比较,클립보드와 비교,Mit Zwischenablage vergleichen,Comparar con el portapapeles,Сравнить с буфером обмена,Comparer avec le presse-papiers
+cmd_diff_next,,Next Diff Change,次の差分へ,下一处差异,다음 변경 사항,Nächster Unterschied,Siguiente diferencia,Следующее отличие,Différence suivante
+cmd_diff_prev,,Previous Diff Change,前の差分へ,上一处差异,이전 변경 사항,Vorheriger Unterschied,Diferencia anterior,Предыдущее отличие,Différence précédente
+cmd_diff_unified,,Toggle Split / Unified Diff,差分の分割 / 統合表示を切り替え,切换并排 / 统一差异视图,분할 / 통합 비교 전환,Geteilten / Einheitlichen Diff umschalten,Alternar diferencias divididas / unificadas,Раздельный / единый вид сравнения,Basculer diff côte à côte / unifié
+cmd_pipe_selection,,Pipe Selection…,選択範囲をパイプ処理…,将选中内容传入命令…,선택 영역 파이프…,Auswahl weiterleiten…,Canalizar selección…,Передать выделение в команду…,Passer la sélection à une commande…
+cmd_run_file_task,,Run File Task,ファイルタスクを実行,运行文件任务,파일 작업 실행,Dateiaufgabe ausführen,Ejecutar tarea del archivo,Запустить задачу файла,Exécuter la tâche du fichier
+cmd_task_output,,Task Output,タスク出力,任务输出,작업 출력,Aufgabenausgabe,Salida de la tarea,Вывод задачи,Sortie de la tâche
+cmd_record_macro,,Record Macro,マクロを記録,录制宏,매크로 기록,Makro aufzeichnen,Grabar macro,Записать макрос,Enregistrer une macro
+cmd_record_stop_macro,,Record / Stop Macro,マクロの記録 / 停止,录制 / 停止宏,매크로 기록 / 중지,Makro aufzeichnen / stoppen,Grabar / Detener macro,Записать / остановить макрос,Enregistrer / arrêter la macro
+cmd_play_macro,,Play Macro,マクロを再生,播放宏,매크로 재생,Makro abspielen,Reproducir macro,Воспроизвести макрос,Exécuter la macro
+cmd_plugins_diag,,Plugins & Diagnostics…,プラグインと診断…,插件与诊断…,플러그인 및 진단…,Plugins & Diagnose…,Complementos y diagnóstico…,Плагины и диагностика…,Extensions et diagnostic…
+# ---- Help Menu ----
+cmd_documentation,,Documentation…,ドキュメント…,文档…,문서…,Dokumentation…,Documentación…,Документация…,Documentation…
+cmd_shortcuts_ellipsis,,Keyboard Shortcuts…,キーボードショートカット…,键盘快捷键…,키보드 단축키…,Tastenkürzel…,Atajos de teclado…,Сочетания клавиш…,Raccourcis clavier…
+cmd_shortcuts,,Keyboard Shortcuts,キーボードショートカット,键盘快捷键,키보드 단축키,Tastenkürzel,Atajos de teclado,Сочетания клавиш,Raccourcis clavier
+cmd_keybindings_ellipsis,,Keybindings…,キー割り当て…,快捷键设置…,단축키 설정…,Tastenbelegung…,Combinaciones de teclas…,Горячие клавиши…,Touches de raccourci…
+cmd_keybindings,,Keybindings,キー割り当て,快捷键设置,단축키 설정,Tastenbelegung,Combinaciones de teclas,Горячие клавиши,Touches de raccourci
+cmd_default_apps_setup,,Default Apps & Setup…,既定のアプリと初期設定…,默认应用与系统集成…,기본 앱 및 설정…,Standard-Apps & Einrichtung…,Aplicaciones predeterminadas y configuración…,Приложения по умолчанию и настройка…,Applications par défaut et configuration…
+cmd_changelog_ellipsis,,Changelog…,更新履歴…,更新日志…,변경 기록…,Änderungsprotokoll…,Historial de cambios…,Список изменений…,Journal des modifications…
+cmd_changelog,,Changelog,更新履歴,更新日志,변경 기록,Änderungsprotokoll,Historial de cambios,Список изменений,Journal des modifications
+cmd_check_updates_ellipsis,,Check for Updates…,更新を確認…,检查更新…,업데이트 확인…,Nach Updates suchen…,Buscar actualizaciones…,Проверить обновления…,Rechercher des mises à jour…
+cmd_check_updates,,Check for Updates,更新を確認,检查更新,업데이트 확인,Nach Updates suchen,Buscar actualizaciones,Проверить обновления,Rechercher des mises à jour
+cmd_about,,About NoteDesk,NoteDesk について,关于 NoteDesk,NoteDesk 정보,Über NoteDesk,Acerca de NoteDesk,О программе,À propos de NoteDesk
+# ---- Settings Sections, Labels, Help & Options ----
+set_title,,Settings,設定,设置,설정,Einstellungen,Ajustes,Настройки,Paramètres
+set_sec_appearance,,Appearance,外観,外观,모양,Darstellung,Apariencia,Оформление,Apparence
+set_sec_editor,,Editor,エディター,编辑器,편집기,Editor,Editor,Редактор,Éditeur
+set_sec_updates,,Updates,アップデート,更新,업데이트,Updates,Actualizaciones,Обновления,Mises à jour
+set_sec_diagnostics,,Diagnostics,診断,诊断,진단,Diagnose,Diagnóstico,Диагностика,Diagnostic
+set_sec_diagnostics_alert,,Diagnostics (!),診断 (!),诊断 (!),진단 (!),Diagnose (!),Diagnóstico (!),Диагностика (!),Diagnostic (!)
+set_language,,Language,言語,语言,언어,Sprache,Idioma,Язык,Langue
+set_language_auto,,System Default (Auto),システムの既定 (自動),跟随系统 (自动),시스템 기본값 (자동),Systemstandard (Auto),Predeterminado del sistema (Auto),Системный (авто),Langue du système (Auto)
+set_language_help,,"Display language for menus, settings, and dialogs",メニュー、設定、ダイアログの表示言語,菜单、设置和对话框的显示语言,"메뉴, 설정 및 대화 상자의 표시 언어","Anzeigesprache für Menüs, Einstellungen und Dialoge","Idioma de la interfaz para menús, ajustes y cuadros de diálogo","Язык интерфейса для меню, настроек и диалогов","Langue d'affichage des menus, paramètres et boîtes de dialogue"
+set_theme,,Theme,テーマ,主题,테마,Farbschema,Tema,Тема,Thème
+set_theme_help,,Color theme for the window and editor,ウィンドウとエディターのカラーテーマ,窗口与编辑器的配色主题,창과 편집기의 색상 테마,Farbschema für Fenster und Editor,Tema de color para la ventana y el editor,Цветовая тема окна и редактора,Thème de couleurs de la fenêtre et de l'éditeur
+set_editor_font,,Editor Font,エディターフォント,编辑器字体,편집기 글꼴,Editor-Schriftart,Fuente del editor,Шрифт редактора,Police de l'éditeur
+set_editor_font_help,,Font used for writing and reading text,文章の読み書きに使用するフォント,用于正文写作与阅读的字体,텍스트를 작성하고 읽는 데 사용하는 글꼴,Schriftart zum Schreiben und Lesen von Text,Fuente usada para escribir y leer texto,Шрифт для набора и чтения текста,Police utilisée pour écrire et lire du texte
+set_code_font,,Code Font,コードフォント,代码字体,코드 글꼴,Code-Schriftart,Fuente de código,Шрифт кода,Police du code
+set_code_font_help,,Fixed-width font used for code files and code blocks,ソースコードやコードブロックに使用する等幅フォント,用于代码文件和代码块的等宽字体,코드 파일 및 코드 블록에 사용하는 고정폭 글꼴,Dicktengleiche Schriftart für Code-Dateien und Codeblöcke,Fuente monoespaciada usada en archivos y bloques de código,Моноширинный шрифт для файлов и блоков кода,Police à chasse fixe utilisée pour les fichiers et blocs de code
+set_font_size,,Font size,フォントサイズ,字号,글꼴 크기,Schriftgröße,Tamaño de fuente,Размер шрифта,Taille de police
+set_font_size_help,,Text size in the editor,エディター内の文字サイズ,编辑器中的文字大小,편집기의 텍스트 크기,Textgröße im Editor,Tamaño del texto en el editor,Размер текста в редакторе,Taille du texte dans l'éditeur
+set_font_smoothing,,Font smoothing,フォントスムージング,字体平滑,글꼴 다듬기,Schriftglättung,Suavizado de fuentes,Сглаживание шрифтов,Lissage des polices
+set_font_smoothing_help,,How text edges are smoothed on your screen,画面上の文字の輪郭を滑らかにする方式,屏幕上文字边缘的平滑渲染方式,화면에서 텍스트 가장자리를 부드럽게 표시하는 방식,Wie Textkanten auf Ihrem Bildschirm geglättet werden,Cómo se suavizan los bordes del texto en tu pantalla,Способ сглаживания контуров текста на экране,Méthode de lissage des contours du texte à l'écran
+set_zoom,,Interface zoom,UI の拡大率,界面缩放,인터페이스 확대/축소,Oberflächen-Zoom,Zoom de la interfaz,Масштаб интерфейса,Zoom de l'interface
+set_zoom_help,,"Overall size of menus, tabs, and controls",メニュー、タブ、ボタンなど画面全体のサイズ,菜单、标签页和控件的整体缩放比例,"메뉴, 탭 및 컨트롤의 전체 크기","Gesamtgröße von Menüs, Tabs und Steuerelementen","Tamaño general de menús, pestañas y controles","Общий размер меню, вкладок и элементов управления","Taille globale des menus, onglets et contrôles"
+set_page_width,,Page width,ページ幅,页面宽度,페이지 너비,Seitenbreite,Ancho de página,Ширина страницы,Largeur de page
+set_page_width_help,,Keep text centered to a comfortable reading width on wide screens,ワイド画面でも読みやすい幅に本文を中央揃えで表示します,在宽屏上将文本居中限制为舒适的阅读宽度,넓은 화면에서 읽기 편한 너비로 텍스트를 가운데 정렬,Text auf breiten Bildschirmen angenehm lesbar zentrieren,Mantener el texto centrado con un ancho de lectura cómodo en pantallas anchas,Центрировать текст для удобного чтения на широких экранах,Centrer le texte sur une largeur confortable sur les grands écrans
+set_line_numbers,,Line numbers,行番号,行号,줄 번호,Zeilennummern,Números de línea,Номера строк,Numéros de ligne
+set_line_numbers_help,,Show line numbers along the left edge,左端に行番号を表示します,在编辑器左侧显示行号,왼쪽 가장자리에 줄 번호 표시,Zeilennummern am linken Rand anzeigen,Mostrar los números de línea en el margen izquierdo,Показывать номера строк вдоль левого края,Afficher les numéros de ligne sur le bord gauche
+set_code_line_numbers,,Auto line numbers for code,コードで行番号を自動表示,代码文件自动显示行号,코드 파일 자동 줄 번호,Autom. Zeilennummern für Code,Números de línea automáticos en código,Автонумерация для кода,Numéros de ligne auto pour le code
+set_code_line_numbers_help,,Turn on line numbers automatically when opening code files,コードファイルを開いたときに行番号を自動で表示します,打开代码文件时自动开启行号显示,코드 파일을 열 때 줄 번호를 자동으로 켜기,Zeilennummern beim Öffnen von Code-Dateien automatisch aktivieren,Activar automáticamente los números de línea al abrir archivos de código,Автоматически включать номера строк при открытии файлов кода,Activer automatiquement les numéros de ligne pour les fichiers de code
+set_default_wysiwyg,,Open formatted files in preview,書式付きファイルをプレビューで開く,以预览模式打开富文本文件,서식 파일을 미리 보기로 열기,Formatierte Dateien in Vorschau öffnen,Abrir archivos con formato en vista previa,Открывать форматированные файлы в просмотре,Ouvrir les documents en aperçu
+set_default_wysiwyg_help,,"Open Markdown, Word, HTML, and e-books in formatted view by default",既定では Markdown、Word、HTML、電子書籍を書式付き表示で開きます,默认以排版视图打开 Markdown、Word、HTML 和电子书,"Markdown, Word, HTML 및 전자책을 기본적으로 서식 보기로 열기","Markdown, Word, HTML und E-Books standardmäßig formatiert öffnen","Abrir Markdown, Word, HTML y libros electrónicos en vista con formato de forma predeterminada","Открывать Markdown, Word, HTML и электронные книги в форматированном виде по умолчанию","Ouvrir Markdown, Word, HTML et les livres numériques en vue mise en forme par défaut"
+set_word_wrap,,Word wrap,右端で折り返す,自动换行,자동 줄 바꿈,Zeilenumbruch,Ajuste de línea,Перенос строк,Retour à la ligne
+set_word_wrap_help,,Wrap long lines to fit the window,長い行をウィンドウ幅に合わせて折り返します,将过长的行自动折行以适应窗口宽度,창 너비에 맞춰 긴 줄을 자동으로 줄 바꿈,Lange Zeilen an die Fensterbreite anpassen,Ajustar las líneas largas para que quepan en la ventana,Переносить длинные строки по ширине окна,Adapter les longues lignes à la largeur de la fenêtre
+set_show_whitespace,,Show spaces and tabs,スペースとタブを表示,显示空格和制表符,공백 및 탭 표시,Leerzeichen und Tabs anzeigen,Mostrar espacios y tabulaciones,Показывать пробелы и табуляции,Afficher les espaces et tabulations
+set_show_whitespace_help,,Draw faint marks for spaces and tab stops,スペースとタブ位置に薄い記号を表示します,用淡色标记显示空格与制表位,공백과 탭 위치에 연한 기호 표시,Dezente Markierungen für Leerzeichen und Tabulatoren anzeigen,Dibujar marcas tenues para los espacios y las tabulaciones,Отображать слабые метки для пробелов и символов табуляции,Afficher de légers repères pour les espaces et tabulations
+set_syntax_highlight,,Highlight syntax,シンタックスハイライト,语法高亮,구문 강조,Syntaxhervorhebung,Resaltado de sintaxis,Подсветка синтаксиса,Coloration syntaxique
+set_syntax_highlight_help,,"Color keywords, strings, and comments in code and markup",コードやマークアップのキーワード、文字列、コメントを色分けします,为代码和标记语言中的关键字、字符串和注释着色,"코드와 마크업의 키워드, 문자열 및 주석을 색상으로 강조","Schlüsselwörter, Zeichenketten und Kommentare farblich hervorheben","Colorear palabras clave, cadenas y comentarios en código y marcado","Выделять цветом ключевые слова, строки и комментарии в коде и разметке","Colorer les mots-clés, chaînes et commentaires dans le code et le balisage"
+set_auto_indent,,Auto-indent,自動インデント,自动缩进,자동 들여쓰기,Autom. Einrückung,Sangría automática,Автоотступ,Indentation automatique
+set_auto_indent_help,,Keep the current indentation on new lines,改行時に現在のインデントを維持します,换行时自动保持当前缩进,새 줄에서 현재 들여쓰기 유지,Aktuelle Einrückung bei neuen Zeilen beibehalten,Mantener la sangría actual en las líneas nuevas,Сохранять текущий отступ на новых строках,Conserver l'indentation actuelle sur les nouvelles lignes
+set_smart_wrap,,Wrap selection with quotes,選択範囲を引用符などで囲む,自动包裹选中文本,선택 영역을 따옴표로 감싸기,Auswahl umschließen,Rodear selección con comillas,Оборачивать выделение кавычками,Encadrer la sélection automatiquement
+set_smart_wrap_help,,"Surround selected text when typing quotes, brackets, or backticks",テキストを選択中に引用符、括弧、バッククォートを入力すると自動で囲みます,输入引号、括号或反引号时自动包裹选中的文本,"따옴표, 괄호 또는 백틱을 입력할 때 선택한 텍스트를 자동으로 감싸기","Markierten Text beim Tippen von Anführungszeichen, Klammern oder Backticks umschließen","Rodear el texto seleccionado al escribir comillas, corchetes o acentos graves","Окружать выделенный текст при вводе кавычек, скобок или обратных кавычек","Entourer le texte sélectionné en tapant des guillemets, crochets ou accents graves"
+set_use_spaces,,Indent with spaces,スペースでインデント,使用空格缩进,공백으로 들여쓰기,Mit Leerzeichen einrücken,Sangrar con espacios,Отступы пробелами,Indenter avec des espaces
+set_use_spaces_help,,Insert spaces instead of tab characters,タブ文字の代わりにスペースを挿入します,按 Tab 键时插入空格而非制表符,탭 문자 대신 공백 삽입,Leerzeichen statt Tabulatorzeichen einfügen,Insertar espacios en lugar de caracteres de tabulación,Вставлять пробелы вместо символов табуляции,Insérer des espaces au lieu de caractères de tabulation
+set_format_on_save,,Format on save,保存時に自動整形,保存时格式化,저장 시 서식 지정,Beim Speichern formatieren,Formatear al guardar,Форматировать при сохранении,Formater à l'enregistrement
+set_format_on_save_help,,Automatically tidy supported files when saving,対応するファイルを保存時に自動で整形します,保存受支持的文件时自动整理格式,저장할 때 지원하는 파일의 서식을 자동으로 정리,Unterstützte Dateien beim Speichern automatisch formatieren,Ordenar y formatear automáticamente los archivos compatibles al guardar,Автоматически форматировать поддерживаемые файлы при сохранении,Mettre en forme automatiquement les fichiers pris en charge lors de l'enregistrement
+set_scroll_smooth,,Smooth scrolling,スムーズスクロール,平滑滚动,부드러운 스크롤,Sanftes Scrollen,Desplazamiento suave,Плавная прокрутка,Défilement fluide
+set_scroll_smooth_help,,Glide smoothly when scrolling with the wheel,ホイール操作時に滑らかにスクロールします,使用鼠标滚轮时平滑过渡滚动,마우스 휠 스크롤 시 부드럽게 이동,Weich scrollen bei Verwendung des Mausrads,Deslizar suavemente al desplazarse con la rueda del ratón,Плавно прокручивать текст колёсиком мыши,Faire défiler en douceur avec la molette
+set_classic_menus,,Classic menu bar,クラシックメニューバー,经典菜单栏,클래식 메뉴 표시줄,Klassische Menüleiste,Barra de menús clásica,Классическая строка меню,Barre de menus classique
+set_classic_menus_help,,"Show the File, Edit, View, Tools, and Help menus",ファイル、編集、表示、ツール、ヘルプの各メニューを表示します,显示文件、编辑、查看、工具和帮助菜单栏,"파일, 편집, 보기, 도구 및 도움말 메뉴 표시","Menüs Datei, Bearbeiten, Ansicht, Werkzeuge und Hilfe anzeigen","Mostrar los menús Archivo, Editar, Ver, Herramientas y Ayuda","Показывать меню «Файл», «Правка», «Вид», «Инструменты» и «Справка»","Afficher les menus Fichier, Édition, Affichage, Outils et Aide"
+set_restore_session,,Restore open tabs on startup,起動時に前回のタブを復元,启动时恢复打开的标签页,시작 시 열린 탭 복원,Offene Tabs beim Start wiederherstellen,Restaurar pestañas abiertas al iniciar,Восстанавливать вкладки при запуске,Restaurer les onglets au démarrage
+set_restore_session_help,,Reopen your tabs from the last session,前回のセッションで開いていたタブを再度開きます,启动时重新打开上次会话的标签页,이전 세션에서 열어 둔 탭 다시 열기,Tabs der letzten Sitzung erneut öffnen,Volver a abrir las pestañas de la última sesión,Повторно открывать вкладки из прошлого сеанса,Rouvrir les onglets de la session précédente
+set_agent_ipc,,External automation,外部オートメーション,外部自动化,외부 자동화,Externe Automatisierung,Automatización externa,Внешняя автоматизация,Automatisation externe
+set_agent_ipc_help,,Allow local tools and assistants to read and edit open documents,開いているドキュメントをローカルツールやアシスタントから読み書きできるようにします,允许本地工具与助手读取和编辑已打开的文档,로컬 도구 및 어시스턴트가 열린 문서를 읽고 편집할 수 있도록 허용,Lokalen Tools und Assistenten das Lesen und Bearbeiten offener Dokumente erlauben,Permitir que herramientas locales y asistentes lean y editen documentos abiertos,Разрешить локальным инструментам и ассистентам читать и редактировать открытые документы,Autoriser les outils et assistants locaux à lire et modifier les documents ouverts
+set_tab_width,,Tab width,タブ幅,制表符宽度,탭 너비,Tabulatorbreite,Ancho de tabulación,Ширина табуляции,Largeur de tabulation
+set_tab_width_help,,Number of spaces per tab stop,タブ1つあたりのスペース数,每个制表位对应的空格数,탭 정지 위치당 공백 수,Anzahl der Leerzeichen pro Tabulator,Número de espacios por tabulación,Количество пробелов в одной табуляции,Nombre d'espaces par tabulation
+set_scroll_speed,,Scroll speed,スクロール速度,滚动速度,스크롤 속도,Scrollgeschwindigkeit,Velocidad de desplazamiento,Скорость прокрутки,Vitesse de défilement
+set_scroll_speed_help,,How far each wheel step scrolls,ホイール1目盛りあたりのスクロール量,每次滚轮滚动的距离,휠 한 단계당 스크롤되는 거리,Scrollweite pro Mausradschritt,Distancia de desplazamiento por cada paso de la rueda,Расстояние прокрутки за один шаг колёсика,Distance parcourue à chaque cran de molette
+set_minimap_help,,Show a scaled overview of the file along the right edge,右端にファイル全体の縮小プレビューを表示します,在右侧边缘显示文件的缩放概览,오른쪽 가장자리에 파일의 축소 개요 표시,Skalierte Dateiübersicht am rechten Rand anzeigen,Mostrar una vista general reducida del archivo en el borde derecho,Показывать уменьшенный обзор файла вдоль правого края,Afficher un aperçu réduit du fichier sur le bord droit
+set_folder_sidebar_lbl,,Folder sidebar,フォルダーサイドバー,文件夹侧边栏,폴더 사이드바,Ordner-Seitenleiste,Panel de carpetas,Боковая панель папок,Panneau des dossiers
+set_folder_sidebar_help,,Browse files in the current folder on the left,左側に現在のフォルダー内のファイル一覧を表示します,在左侧浏览当前文件夹中的文件,왼쪽에서 현재 폴더의 파일 탐색,Dateien im aktuellen Ordner links durchsuchen,Explorar los archivos de la carpeta actual a la izquierda,Просматривать файлы текущей папки на левой панели,Parcourir les fichiers du dossier actuel à gauche
+set_word_count_lbl,,Word count,文字数カウント,字数统计,단어 수,Wortanzahl,Recuento de palabras,Подсчёт слов,Nombre de mots
+set_word_count_help,,Show word and character totals in the bottom bar,下部バーに単語数と文字数を表示します,在底部状态栏显示词数和字符总数,하단 표시줄에 총 단어 수와 글자 수 표시,Wort- und Zeichenanzahl in der Statusleiste anzeigen,Mostrar los totales de palabras y caracteres en la barra inferior,Показывать число слов и символов в нижней панели,Afficher le total de mots et de caractères dans la barre inférieure
+set_auto_updates,,Check for updates automatically,更新を自動的に確認,自动检查更新,자동으로 업데이트 확인,Automatisch nach Updates suchen,Buscar actualizaciones automáticamente,Автоматически проверять обновления,Rechercher les mises à jour automatiquement
+set_auto_updates_help,,Check for new NoteDesk releases in the background,バックグラウンドで NoteDesk の新しいバージョンを確認します,在后台自动检查 NoteDesk 新版本,백그라운드에서 NoteDesk 새 버전 확인,Im Hintergrund nach neuen NoteDesk-Versionen suchen,Comprobar en segundo plano si hay nuevas versiones de NoteDesk,Проверять наличие новых версий NoteDesk в фоновом режиме,Rechercher les nouvelles versions de NoteDesk en arrière-plan
+theme_dark,,Dark,ダーク,深色,다크,Dunkel,Oscuro,Тёмная,Sombre
+theme_light,,Light,ライト,浅色,라이트,Hell,Claro,Светлая,Clair
+theme_midnight,,Midnight,ミッドナイト,午夜,미드나잇,Mitternacht,Medianoche,Полночная,Minuit
+theme_high_contrast,,High Contrast,ハイコントラスト,高对比度,고대비,Hoher Kontrast,Alto contraste,Высокая контрастность,Contraste élevé
+theme_cycle,,Cycle Color Theme,カラーテーマを切り替え,切换配色主题,색상 테마 순환,Farbschema wechseln,Cambiar tema de color,Переключить цветовую тему,Changer de thème de couleurs
+opt_off,,Off,オフ,关闭,끄기,Aus,Desactivado,Выкл.,Désactivé
+opt_auto,,Auto,自動,自动,자동,Auto,Auto,Авто,Auto
+opt_compact,,Compact,コンパクト,紧凑,좁게,Kompakt,Compacto,Компактно,Compact
+opt_balanced,,Balanced,標準,均衡,균형,Ausgewogen,Equilibrado,Сбалансированно,Équilibré
+opt_wide,,Wide,ワイド,宽幅,넓게,Breit,Ancho,Широко,Large
+opt_subpixel_rgb,,Subpixel RGB,サブピクセル RGB,次像素 RGB,서브픽셀 RGB,Subpixel-RGB,Subpíxel RGB,Субпиксельное RGB,Sous-pixel RVB
+opt_subpixel_bgr,,Subpixel BGR,サブピクセル BGR,次像素 BGR,서브픽셀 BGR,Subpixel-BGR,Subpíxel BGR,Субпиксельное BGR,Sous-pixel BVR
+opt_grayscale,,Grayscale,グレースケール,灰度,회색조,Graustufen,Escala de grises,Оттенки серого,Niveaux de gris
+opt_auto_rgb,,Auto (RGB),自動 (RGB),自动 (RGB),자동 (RGB),Auto (RGB),Auto (RGB),Авто (RGB),Auto (RVB)
+opt_auto_bgr,,Auto (BGR),自動 (BGR),自动 (BGR),자동 (BGR),Auto (BGR),Auto (BGR),Авто (BGR),Auto (BVR)
+opt_auto_oled,,Auto (OLED),自動 (OLED),自动 (OLED),자동 (OLED),Auto (OLED),Auto (OLED),Авто (OLED),Auto (OLED)
+opt_auto_hidpi,,Auto (HiDPI),自動 (HiDPI),自动 (HiDPI),자동 (HiDPI),Auto (HiDPI),Auto (HiDPI),Авто (HiDPI),Auto (HiDPI)
+opt_auto_rot,,Auto (Rot),自動 (回転),自动 (旋转),자동 (회전),Auto (Gedreht),Auto (Rot),Авто (поворот),Auto (Rot.)
+opt_auto_gray,,Auto (Gray),自動 (グレー),自动 (灰度),자동 (회색조),Auto (Grau),Auto (Grises),Авто (серый),Auto (Gris)
+margin_auto,,Auto (10 in / 25 cm),自動 (25 cm / 10 in),自动 (25 cm / 10 in),자동 (25 cm / 10 in),Auto (25 cm / 10 in),Auto (25 cm / 10 in),Авто (25 см / 10″),Auto (25 cm / 10 po)
+margin_compact,,Compact (7.5 in / 19 cm),コンパクト (19 cm / 7.5 in),紧凑 (19 cm / 7.5 in),좁게 (19 cm / 7.5 in),"Kompakt (19 cm / 7,5 in)","Compacto (19 cm / 7,5 in)","Компактно (19 см / 7,5″)","Compact (19 cm / 7,5 po)"
+margin_balanced,,Balanced (9.5 in / 24 cm),標準 (24 cm / 9.5 in),均衡 (24 cm / 9.5 in),균형 (24 cm / 9.5 in),"Ausgewogen (24 cm / 9,5 in)","Equilibrado (24 cm / 9,5 in)","Сбалансированно (24 см / 9,5″)","Équilibré (24 cm / 9,5 po)"
+margin_wide,,Wide (12 in / 30 cm),ワイド (30 cm / 12 in),宽幅 (30 cm / 12 in),넓게 (30 cm / 12 in),Breit (30 cm / 12 in),Ancho (30 cm / 12 in),Широко (30 см / 12″),Large (30 cm / 12 po)
+set_search_fonts,,Search fonts…,フォントを検索…,搜索字体…,글꼴 검색…,Schriftarten suchen…,Buscar fuentes…,Поиск шрифтов…,Rechercher une police…
+set_no_matching_fonts,,No matching fonts,一致するフォントがありません,没有匹配的字体,일치하는 글꼴 없음,Keine passenden Schriftarten,No hay fuentes coincidentes,Шрифты не найдены,Aucune police correspondante
+set_loading_fonts,,Loading system fonts…,システムフォントを読み込み中…,正在加载系统字体…,시스템 글꼴 불러오는 중…,Systemschriftarten werden geladen…,Cargando fuentes del sistema…,Загрузка системных шрифтов…,Chargement des polices système…
+diag_all_good,,Everything looks good.,問題は検出されませんでした。,一切正常。,모든 항목이 정상입니다.,Alles in Ordnung.,Todo parece estar bien.,Всё в порядке.,Tout semble fonctionner correctement.
+diag_plugins_ellipsis,,Plugins…,プラグイン…,插件…,플러그인…,Plugins…,Complementos…,Плагины…,Extensions…
+diag_clear_errors,,Clear Errors,エラーをクリア,清除错误,오류 지우기,Fehler löschen,Borrar errores,Очистить ошибки,Effacer les erreurs
+btn_reset,,Reset,リセット,重置,재설정,Zurücksetzen,Restablecer,Сбросить,Réinitialiser
+cmd_open_settings,,Open Settings,設定を開く,打开设置,설정 열기,Einstellungen öffnen,Abrir ajustes,Открыть настройки,Ouvrir les paramètres
+cmd_select_syntax_lang,,Select Syntax Language,シンタックス言語を選択,选择语法语言,구문 언어 선택,Syntaxsprache wählen,Seleccionar lenguaje de sintaxis,Выбрать язык синтаксиса,Choisir le langage syntaxique
+cmd_indent_settings,,Indentation Settings,インデント設定,缩进设置,들여쓰기 설정,Einrückungseinstellungen,Ajustes de sangría,Настройки отступов,Paramètres d'indentation
+opt_auto_detect,,Auto-detect,自動検出,自动检测,자동 감지,Automatisch erkennen,Detección automática,Автоопределение,Détection auto
+# ---- Modals: About, First-Run Setup, Confirm Close ----
+about_desc,,"A fast editor for plain text, documents, tables, code, and databases.",プレーンテキスト、文書、表、コード、データベースに対応する高速エディター。,快速轻量的纯文本、文档、表格、代码与数据库编辑器。,"일반 텍스트, 문서, 표, 코드 및 데이터베이스를 위한 빠른 편집기입니다.","Ein schneller Editor für Text, Dokumente, Tabellen, Code und Datenbanken.","Un editor rápido para texto plano, documentos, tablas, código y bases de datos.","Быстрый редактор текста, документов, таблиц, кода и баз данных.","Un éditeur rapide pour le texte brut, les documents, les tableaux, le code et les bases de données."
+about_hint,,Press F1 anytime for keyboard shortcuts and help.,キーボードショートカットとヘルプは、いつでも F1 キーで開けます。,随时按 F1 查看快捷键与帮助。,언제든지 F1 키를 눌러 단축키와 도움말을 확인할 수 있습니다.,Drücken Sie jederzeit F1 für Tastenkürzel und Hilfe.,Pulsa F1 en cualquier momento para ver los atajos de teclado y la ayuda.,"Нажмите F1 в любой момент, чтобы открыть сочетания клавиш и справку.",Appuyez sur F1 à tout moment pour les raccourcis clavier et l'aide.
+about_version,,Version {0},バージョン {0},版本 {0},버전 {0},Version {0},Versión {0},Версия {0},Version {0}
+btn_close,,Close,閉じる,关闭,닫기,Schließen,Cerrar,Закрыть,Fermer
+setup_welcome,,Welcome to NoteDesk,NoteDesk へようこそ,欢迎使用 NoteDesk,NoteDesk에 오신 것을 환영합니다,Willkommen bei NoteDesk,Te damos la bienvenida a NoteDesk,Добро пожаловать в NoteDesk,Bienvenue dans NoteDesk
+setup_heading,,Set up NoteDesk,NoteDesk の初期設定,设置 NoteDesk,NoteDesk 설정,NoteDesk einrichten,Configurar NoteDesk,Настройка NoteDesk,Configurer NoteDesk
+setup_intro,,Choose how NoteDesk integrates with your system. You can change these options anytime in Settings.,NoteDesk とシステムの連携方法を選択してください。これらの設定はいつでも「設定」から変更できます。,选择 NoteDesk 与系统的集成方式。您可以随时在“设置”中更改这些选项。,NoteDesk를 시스템과 통합하는 방식을 선택하세요. 이 옵션은 설정에서 언제든지 변경할 수 있습니다.,"Wählen Sie aus, wie sich NoteDesk in Ihr System integriert. Diese Optionen lassen sich jederzeit in den Einstellungen ändern.",Elige cómo se integra NoteDesk con tu sistema. Puedes cambiar estas opciones en cualquier momento en Ajustes.,"Выберите, как NoteDesk будет интегрирован с системой. Эти параметры можно изменить в любое время в Настройках.",Choisissez comment NoteDesk s'intègre à votre système. Vous pourrez modifier ces options à tout moment dans les Paramètres.
+setup_opt_ctx_menu,,"Add ""Edit with NoteDesk"" to the right-click menu",右クリックメニューに「NoteDesk で編集」を追加,将“使用 NoteDesk 编辑”添加到右键菜单,"우클릭 메뉴에 ""NoteDesk로 편집"" 추가",„Mit NoteDesk bearbeiten“ zum Kontextmenü hinzufügen,Añadir «Editar con NoteDesk» al menú contextual,Добавить «Изменить в NoteDesk» в контекстное меню,Ajouter « Modifier avec NoteDesk » au menu contextuel
+setup_opt_file_types,,Register supported file types with the system,対応するファイル形式をシステムに関連付ける,向系统注册支持的文件类型,지원하는 파일 형식을 시스템에 등록,Unterstützte Dateitypen im System registrieren,Registrar los tipos de archivo compatibles en el sistema,Зарегистрировать поддерживаемые типы файлов в системе,Associer les types de fichiers pris en charge au système
+setup_apply,,Apply Setup,設定を適用,应用设置,설정 적용,Einrichtung anwenden,Aplicar configuración,Применить,Appliquer
+setup_skip,,Skip for Now,後で設定する,暂时跳过,나중에 하기,Vorerst überspringen,Omitir por ahora,Пропустить,Ignorer pour l'instant
+setup_open_sys_apps,,Open System Default Apps…,システムの既定のアプリを開く…,打开系统默认应用设置…,시스템 기본 앱 열기…,System-Standard-Apps öffnen…,Abrir aplicaciones predeterminadas del sistema…,Открыть системные приложения по умолчанию…,Ouvrir les applications par défaut du système…
+setup_updated,,System setup updated,システム設定を更新しました,系统设置已更新,시스템 설정이 업데이트되었습니다,Systemeinrichtung aktualisiert,Configuración del sistema actualizada,Системная настройка обновлена,Configuration système mise à jour
+setup_saved,,Setup saved,設定を保存しました,设置已保存,설정이 저장되었습니다,Einrichtung gespeichert,Configuración guardada,Настройка сохранена,Configuration enregistrée
+confirm_unsaved_title,,Unsaved Changes,未保存の変更,未保存的更改,저장되지 않은 변경 사항,Ungespeicherte Änderungen,Cambios sin guardar,Несохранённые изменения,Modifications non enregistrées
+confirm_save_changes_to,,Save changes to {0}?,{0} への変更を保存しますか？,是否保存对 {0} 的更改？,{0}의 변경 사항을 저장하시겠습니까?,Änderungen an {0} speichern?,¿Guardar los cambios en {0}?,Сохранить изменения в «{0}»?,Enregistrer les modifications dans {0} ?
+confirm_close_body,,"Save changes before closing this tab, or discard them?",このタブを閉じる前に変更を保存しますか？保存しない場合は破棄されます。,是否在关闭此标签页前保存更改，或放弃更改？,"이 탭을 닫기 전에 변경 사항을 저장하시겠습니까, 아니면 버리시겠습니까?",Änderungen vor dem Schließen dieses Tabs speichern oder verwerfen?,¿Quieres guardar los cambios antes de cerrar esta pestaña o descartarlos?,Сохранить изменения перед закрытием этой вкладки или отменить их?,Enregistrer les modifications avant de fermer cet onglet ou les ignorer ?
+confirm_open_body,,"Save changes before opening another file, or discard them?",別のファイルを開く前に変更を保存しますか？保存しない場合は破棄されます。,是否在打开其他文件前保存更改，或放弃更改？,"다른 파일을 열기 전에 변경 사항을 저장하시겠습니까, 아니면 버리시겠습니까?",Änderungen vor dem Öffnen einer anderen Datei speichern oder verwerfen?,¿Quieres guardar los cambios antes de abrir otro archivo o descartarlos?,Сохранить изменения перед открытием другого файла или отменить их?,Enregistrer les modifications avant d'ouvrir un autre fichier ou les ignorer ?
+btn_discard,,Discard,破棄,放弃,버리기,Verwerfen,Descartar,Не сохранять,Ignorer
+btn_discard_changes,,Discard Changes,変更を破棄,放弃更改,변경 사항 버리기,Änderungen verwerfen,Descartar cambios,Отменить изменения,Ignorer les modifications
+btn_cancel,,Cancel,キャンセル,取消,취소,Abbrechen,Cancelar,Отмена,Annuler
+# ---- Export Popover & Compatibility Warnings ----
+export_title,,Export Document,ドキュメントをエクスポート,导出文档,문서 내보내기,Dokument exportieren,Exportar documento,Экспорт документа,Exporter le document
+export_hover_hint,,Hover a format to check compatibility with this file.,形式にカーソルを合わせると、このファイルとの互換性を確認できます。,将鼠标悬停在格式上以检查与此文件的兼容性。,형식에 마우스를 올리면 이 파일과의 호환성을 확인할 수 있습니다.,"Bewegen Sie den Mauszeiger über ein Format, um die Kompatibilität zu prüfen.",Pasa el cursor sobre un formato para comprobar su compatibilidad con este archivo.,"Наведите на формат, чтобы проверить совместимость с этим файлом.",Survolez un format pour vérifier sa compatibilité avec ce fichier.
+export_csv_sheet,,CSV Spreadsheet,CSV スプレッドシート,CSV 电子表格,CSV 스프레드시트,CSV-Tabelle,Hoja de cálculo CSV,Таблица CSV,Feuille de calcul CSV
+export_tsv_sheet,,TSV Spreadsheet,TSV スプレッドシート,TSV 电子表格,TSV 스프레드시트,TSV-Tabelle,Hoja de cálculo TSV,Таблица TSV,Feuille de calcul TSV
+export_xlsx,,Excel Workbook,Excel ブック,Excel 工作簿,Excel 통합 문서,Excel-Arbeitsmappe,Libro de Excel,Книга Excel,Classeur Excel
+export_ods,,OpenDocument Spreadsheet,OpenDocument スプレッドシート,OpenDocument 电子表格,OpenDocument 스프레드시트,OpenDocument-Tabelle,Hoja de cálculo OpenDocument,Таблица OpenDocument,Classeur OpenDocument
+export_html_table,,HTML Table,HTML テーブル,HTML 表格,HTML 표,HTML-Tabelle,Tabla HTML,Таблица HTML,Tableau HTML
+export_pdf,,PDF Document,PDF ドキュメント,PDF 文档,PDF 문서,PDF-Dokument,Documento PDF,Документ PDF,Document PDF
+export_txt,,Plain Text,プレーンテキスト,纯文本,일반 텍스트,Klartext,Texto plano,Обычный текст,Texte brut
+export_docx,,Word Document,Word 文書,Word 文档,Word 문서,Word-Dokument,Documento de Word,Документ Word,Document Word
+export_odt,,OpenDocument Text,OpenDocument テキスト,OpenDocument 文本文档,OpenDocument 텍스트,OpenDocument-Text,Texto OpenDocument,Текст OpenDocument,Texte OpenDocument
+export_html,,HTML Document,HTML ドキュメント,HTML 文档,HTML 문서,HTML-Dokument,Documento HTML,Документ HTML,Document HTML
+export_rtf,,Rich Text Format,リッチテキスト形式 (RTF),RTF 富文本格式,서식 있는 텍스트(RTF),Rich Text Format,Formato de texto enriquecido,Формат RTF,Texte enrichi (RTF)
+export_csv_table,,CSV Table,CSV テーブル,CSV 表格,CSV 표,CSV-Tabelle,Tabla CSV,Таблица CSV,Tableau CSV
+export_tip_txt_plain,,Plain unformatted text compatible with any editor.,どのエディターでも開ける書式なしのプレーンテキストです。,兼容任意编辑器的无格式纯文本。,모든 편집기와 호환되는 서식 없는 일반 텍스트입니다.,"Unformatierter Text, kompatibel mit jedem Editor.",Texto plano sin formato compatible con cualquier editor.,"Обычный текст без форматирования, совместимый с любым редактором.",Texte brut non mis en forme compatible avec tout éditeur.
+export_tip_pdf_plain,,Fixed-page document ready for sharing or printing.,共有や印刷に適した固定レイアウトの文書です。,适合分享或打印的固定版式文档。,공유하거나 인쇄하기 좋은 고정 페이지 문서입니다.,Dokument mit festem Seitenlayout zum Teilen oder Drucken.,Documento de páginas fijas listo para compartir o imprimir.,"Документ с фиксированной вёрсткой, готовый для отправки или печати.",Document à mise en page fixe prêt pour le partage ou l'impression.
+export_tip_docx_plain,,"Preserves headings, lists, and formatting.",見出し、箇条書き、書式を保持します。,保留标题、列表和文本格式。,"제목, 목록 및 서식을 유지합니다.","Behält Überschriften, Listen und Formatierungen bei.","Conserva encabezados, listas y formato.","Сохраняет заголовки, списки и форматирование.","Conserve les titres, les listes et la mise en forme."
+export_tip_docx_imgs,,"Preserves headings, lists, formatting, and embedded images.",見出し、箇条書き、書式、埋め込み画像を保持します。,保留标题、列表、文本格式及嵌入图片。,"제목, 목록, 서식 및 포함된 이미지를 유지합니다.","Behält Überschriften, Listen, Formatierungen und eingebettete Bilder bei.","Conserva encabezados, listas, formato e imágenes incrustadas.","Сохраняет заголовки, списки, форматирование и встроенные изображения.","Conserve les titres, les listes, la mise en forme et les images intégrées."
+export_tip_csv_multi,,Exports the active sheet only. Other sheets are not included.,アクティブなシートのみをエクスポートします。他のシートは含まれません。,仅导出当前工作表，不包含其他工作表。,활성 시트만 내보냅니다. 다른 시트는 포함되지 않습니다.,Exportiert nur das aktive Arbeitsblatt. Weitere Blätter sind nicht enthalten.,Exporta solo la hoja activa. No se incluyen las demás hojas.,Экспортируется только активный лист. Остальные листы не включаются.,Exporte uniquement la feuille active. Les autres feuilles ne sont pas incluses.
+export_tip_csv_multi_f,,Exports the active sheet only. Formulas are saved as their current values.,アクティブなシートのみをエクスポートします。数式は現在の計算結果として保存されます。,仅导出当前工作表，公式将保存为当前计算值。,활성 시트만 내보냅니다. 수식은 현재 값으로 저장됩니다.,Exportiert nur das aktive Arbeitsblatt. Formeln werden als aktuelle Werte gespeichert.,Exporta solo la hoja activa. Las fórmulas se guardan como sus valores actuales.,Экспортируется только активный лист. Формулы сохраняются как их текущие значения.,Exporte uniquement la feuille active. Les formules sont enregistrées avec leurs valeurs actuelles.
+export_tip_csv_formulas,,Formulas are saved as their current values without column formatting.,数式は列の書式を除き、現在の計算結果として保存されます。,公式将保存为当前计算值，且不保留列格式。,수식은 열 서식 없이 현재 값으로 저장됩니다.,Formeln werden als aktuelle Werte ohne Spaltenformatierung gespeichert.,Las fórmulas se guardan como sus valores actuales sin formato de columna.,Формулы сохраняются как их текущие значения без форматирования столбцов.,"Les formules sont enregistrées avec leurs valeurs actuelles, sans mise en forme de colonne."
+export_tip_rtf_imgs,,Rich text compatible with word processors. Embedded images are omitted.,ワープロソフトと互換性のあるリッチテキストです。埋め込み画像は除外されます。,兼容文字处理软件的富文本，不含嵌入图片。,워드 프로세서와 호환되는 서식 있는 텍스트입니다. 포함된 이미지는 제외됩니다.,Rich Text für Textverarbeitungsprogramme. Eingebettete Bilder werden weggelassen.,Texto enriquecido compatible con procesadores de textos. Se omiten las imágenes incrustadas.,"Форматированный текст, совместимый с текстовыми процессорами. Встроенные изображения пропускаются.",Texte enrichi compatible avec les traitements de texte. Les images intégrées sont omises.
+status_exported,,Exported {0},{0} をエクスポートしました,已导出 {0},{0} 내보내기 완료,{0} exportiert,Exportado: {0},Экспортировано: {0},Exporté : {0}
+# ---- Recent Files, Keybindings, Theme Studio, Plugins, Updater ----
+recent_title,,Recent Files & Scratches,最近使ったファイルとメモ,最近的文件与草稿,최근 파일 및 메모,Zuletzt verwendet & Notizen,Archivos recientes y borradores,Недавние файлы и черновики,Fichiers récents et brouillons
+recent_open_scratches,,Open Scratches,メモフォルダーを開く,打开草稿目录,메모 폴더 열기,Notizen öffnen,Abrir borradores,Открыть черновики,Ouvrir les brouillons
+recent_empty,,No recent files yet,最近使ったファイルはまだありません,暂无最近的文件,아직 최근 파일이 없습니다,Noch keine zuletzt verwendeten Dateien,Aún no hay archivos recientes,Недавних файлов пока нет,Aucun fichier récent pour l'instant
+col_name,,Name,名前,名称,이름,Name,Nombre,Имя,Nom
+col_location,,Location,場所,位置,위치,Speicherort,Ubicación,Расположение,Emplacement
+col_modified,,Modified,更新日時,修改时间,수정 날짜,Geändert,Modificado,Изменён,Modifié
+tab_scratch,,Scratch,メモ,草稿,메모,Notiz,Borrador,Черновик,Brouillon
+recent_autosaved,,Auto-saved,自動保存済み,自动保存,자동 저장됨,Automatisch gespeichert,Guardado automáticamente,Автосохранение,Enregistrement auto
+recent_footer_hint,,Left-click: replace tab · Middle-click: new tab,左クリック: 現在のタブで開く · 中クリック: 新しいタブで開く,左键：替换当前标签页 · 中键：在新标签页打开,좌클릭: 현재 탭 바꾸기 · 가운데 클릭: 새 탭,Linksklick: Tab ersetzen · Mittelklick: neuer Tab,Clic izquierdo: reemplazar pestaña · Clic central: pestaña nueva,ЛКМ: заменить вкладку · СКМ: новая вкладка,Clic gauche : remplacer l'onglet · Clic milieu : nouvel onglet
+kbd_reset_all,,Reset All,すべてリセット,全部重置,모두 재설정,Alle zurücksetzen,Restablecer todo,Сбросить все,Tout réinitialiser
+kbd_filter_cmds,,Filter commands…,コマンドを絞り込み…,筛选命令…,명령 필터링…,Befehle filtern…,Filtrar comandos…,Фильтр команд…,Filtrer les commandes…
+kbd_no_matching,,No matching commands,一致するコマンドがありません,没有匹配的命令,일치하는 명령 없음,Keine passenden Befehle,No hay comandos coincidentes,Подходящих команд нет,Aucune commande correspondante
+kbd_unbound,,Unbound,未割り当て,未绑定,지정 안 됨,Nicht belegt,Sin asignar,Не назначено,Non attribué
+kbd_press_keys,,Press keys…,キーを入力…,请按键…,키를 누르세요…,Tasten drücken…,Pulsa las teclas…,Нажмите клавиши…,Appuyez sur les touches…
+kbd_assign_ellipsis,,Assign Shortcut…,ショートカットを割り当て…,分配快捷键…,단축키 지정…,Kürzel zuweisen…,Asignar atajo…,Назначить сочетание…,Attribuer un raccourci…
+kbd_reset_default,,Reset to Default,既定値にリセット,恢复默认,기본값으로 재설정,Auf Standard zurücksetzen,Restablecer valor predeterminado,Сбросить по умолчанию,Rétablir par défaut
+kbd_clear_shortcut,,Clear Shortcut,ショートカットを解除,清除快捷键,단축키 지우기,Kürzel entfernen,Borrar atajo,Очистить сочетание,Effacer le raccourci
+kbd_press_new,,Press new shortcut… (Esc to cancel),新しいショートカットを入力… (Esc でキャンセル),请按下新快捷键… (按 Esc 取消),새 단축키를 누르세요… (Esc로 취소),Neues Tastenkürzel drücken… (Esc zum Abbrechen),Pulsa el nuevo atajo… (Esc para cancelar),Нажмите новое сочетание… (Esc для отмены),Appuyez sur le nouveau raccourci… (Échap pour annuler)
+kbd_conflicts_with,,Conflicts with: {0},競合: {0},与以下快捷键冲突：{0},충돌: {0},Konflikt mit: {0},Conflicto con: {0},Конфликт с: {0},Conflit avec : {0}
+theme_studio_ellipsis,,Theme Studio…,テーマスタジオ…,主题工作室…,테마 스튜디오…,Theme-Studio…,Estudio de temas…,Студия тем…,Studio de thèmes…
+theme_studio_title,,Theme Studio,テーマスタジオ,主题工作室,테마 스튜디오,Theme-Studio,Estudio de temas,Студия тем,Studio de thèmes
+theme_polarity,,Polarity,明暗,明暗基调,명암,Polarität,Polaridad,Тип темы,Polarité
+theme_name_ph,,Theme name…,テーマ名…,主题名称…,테마 이름…,Name des Farbschemas…,Nombre del tema…,Название темы…,Nom du thème…
+theme_save,,Save Theme,テーマを保存,保存主题,테마 저장,Farbschema speichern,Guardar tema,Сохранить тему,Enregistrer le thème
+theme_export_ini,,Export .ini…,.ini をエクスポート…,导出 .ini…,.ini 내보내기…,.ini exportieren…,Exportar .ini…,Экспорт .ini…,Exporter .ini…
+theme_import_ini,,Import .ini…,.ini をインポート…,导入 .ini…,.ini 가져오기…,.ini importieren…,Importar .ini…,Импорт .ini…,Importer .ini…
+plugins_installed,,Installed Plugins,インストール済みプラグイン,已安装插件,설치된 플러그인,Installierte Plugins,Complementos instalados,Установленные плагины,Extensions installées
+plugins_open_folder,,Open Folder,フォルダーを開く,打开文件夹,폴더 열기,Ordner öffnen,Abrir carpeta,Открыть папку,Ouvrir le dossier
+plugins_rescan,,Rescan,再スキャン,重新扫描,다시 검색,Neu einlesen,Volver a explorar,Обновить список,Réanalyser
+btn_enable,,Enable,有効化,启用,사용,Aktivieren,Activar,Включить,Activer
+btn_disable,,Disable,無効化,禁用,사용 안 함,Deaktivieren,Desactivar,Отключить,Désactiver
+btn_reload,,Reload,再読み込み,重新加载,다시 불러오기,Neu laden,Recargar,Перезагрузить,Recharger
+btn_unquarantine,,Unquarantine,隔離を解除,解除隔离,격리 해제,Freigeben,Sacar de cuarentena,Снять карантин,Lever la quarantaine
+plugins_copy_log,,Copy Log,ログをコピー,复制日志,로그 복사,Protokoll kopieren,Copiar registro,Копировать журнал,Copier le journal
+plugins_no_errors,,No plugin errors recorded.,プラグインのエラーは記録されていません。,未记录插件错误。,기록된 플러그인 오류가 없습니다.,Keine Plugin-Fehler protokolliert.,No se han registrado errores de complementos.,Ошибок плагинов не зафиксировано.,Aucune erreur d'extension enregistrée.
+upd_idle,,Idle,待機中,空闲,대기 중,Bereit,Inactivo,Ожидание,Inactif
+upd_checking,,Checking for updates…,更新を確認中…,正在检查更新…,업데이트 확인 중…,Suche nach Updates…,Buscando actualizaciones…,Проверка обновлений…,Recherche de mises à jour…
+upd_up_to_date,,Up to date,最新バージョンです,已是最新版本,최신 버전입니다,Auf dem neuesten Stand,Actualizado,Установлена последняя версия,À jour
+upd_downloading,,Downloading update…,更新をダウンロード中…,正在下载更新…,업데이트 다운로드 중…,Update wird heruntergeladen…,Descargando actualización…,Загрузка обновления…,Téléchargement de la mise à jour…
+upd_ready,,Ready — Restart to apply,準備完了 — 再起動して適用,已就绪 — 重启以应用更新,준비 완료 — 다시 시작하여 적용,Bereit — zum Anwenden neu starten,Listo — Reinicia para aplicar,Готово — перезапустите для применения,Prêt — Redémarrer pour appliquer
+upd_ready_delta,,Ready (delta applied) — Restart to apply,準備完了 (差分適用済み) — 再起動して適用,已就绪 (已应用增量包) — 重启以应用更新,준비 완료 (델타 적용됨) — 다시 시작하여 적용,Bereit (Delta angewendet) — zum Anwenden neu starten,Listo (parche diferencial aplicado) — Reinicia para aplicar,Готово (дельта применена) — перезапустите для установки,Prêt (delta appliqué) — Redémarrer pour appliquer
+upd_error,,Update error,更新エラー,更新出错,업데이트 오류,Update-Fehler,Error de actualización,Ошибка обновления,Erreur de mise à jour
+upd_auto_check,,Auto-check for updates,更新を自動的に確認,自动检查更新,자동으로 업데이트 확인,Automatisch nach Updates suchen,Buscar actualizaciones automáticamente,Автопроверка обновлений,Vérification auto des mises à jour
+upd_check_now,,Check Now,今すぐ確認,立即检查,지금 확인,Jetzt prüfen,Buscar ahora,Проверить сейчас,Vérifier maintenant
+upd_download,,Download,ダウンロード,下载,다운로드,Herunterladen,Descargar,Скачать,Télécharger
+upd_restart_update,,Restart & Update,再起動して更新,重启并更新,다시 시작 및 업데이트,Neu starten & aktualisieren,Reiniciar y actualizar,Перезапустить и обновить,Redémarrer et mettre à jour
+upd_restart_to_update,,Restart to Update,再起動して更新,重启以更新,다시 시작하여 업데이트,Zum Aktualisieren neu starten,Reiniciar para actualizar,Перезапустить для обновления,Redémarrer pour mettre à jour
+upd_available_badge,,Update v{0},更新 v{0},更新 v{0},업데이트 v{0},Update v{0},Actualización v{0},Обновление v{0},Mise à jour v{0}
+upd_tip_check,,Check for NoteDesk updates,NoteDesk の更新を確認,检查 NoteDesk 更新,NoteDesk 업데이트 확인,Nach NoteDesk-Updates suchen,Buscar actualizaciones de NoteDesk,Проверить обновления NoteDesk,Rechercher des mises à jour de NoteDesk
+# ---- Context Menus (Table, Image, Annotations) ----
+tbl_sort_asc,,Sort Column Ascending,列を昇順で並べ替え,按此列升序排列,열 오름차순 정렬,Spalte aufsteigend sortieren,Ordenar columna en orden ascendente,Сортировать столбец по возрастанию,Trier la colonne (croissant)
+tbl_sort_desc,,Sort Column Descending,列を降順で並べ替え,按此列降序排列,열 내림차순 정렬,Spalte absteigend sortieren,Ordenar columna en orden descendente,Сортировать столбец по убыванию,Trier la colonne (décroissant)
+tbl_ins_row_above,,Insert Row Above,上に行を挿入,在上方插入行,위에 행 삽입,Zeile darüber einfügen,Insertar fila encima,Вставить строку выше,Insérer une ligne au-dessus
+tbl_ins_row_below,,Insert Row Below,下に行を挿入,在下方插入行,아래에 행 삽입,Zeile darunter einfügen,Insertar fila debajo,Вставить строку ниже,Insérer une ligne en dessous
+tbl_del_row,,Delete Row,行を削除,删除行,행 삭제,Zeile löschen,Eliminar fila,Удалить строку,Supprimer la ligne
+tbl_ins_col_left,,Insert Column Left,左に列を挿入,在左侧插入列,왼쪽에 열 삽입,Spalte links einfügen,Insertar columna a la izquierda,Вставить столбец слева,Insérer une colonne à gauche
+tbl_ins_col_right,,Insert Column Right,右に列を挿入,在右侧插入列,오른쪽에 열 삽입,Spalte rechts einfügen,Insertar columna a la derecha,Вставить столбец справа,Insérer une colonne à droite
+tbl_del_col,,Delete Column,列を削除,删除列,열 삭제,Spalte löschen,Eliminar columna,Удалить столбец,Supprimer la colonne
+img_copy,,Copy Image,画像をコピー,复制图片,이미지 복사,Bild kopieren,Copiar imagen,Копировать изображение,Copier l'image
+img_copy_path,,Copy Image Path,画像のパスをコピー,复制图片路径,이미지 경로 복사,Bildpfad kopieren,Copiar ruta de la imagen,Копировать путь к изображению,Copier le chemin de l'image
+img_open,,Open Image,画像を開く,打开图片,이미지 열기,Bild öffnen,Abrir imagen,Открыть изображение,Ouvrir l'image
+status_copied_image,,Copied image to clipboard,画像をクリップボードにコピーしました,已将图片复制到剪贴板,이미지를 클립보드에 복사함,Bild in Zwischenablage kopiert,Imagen copiada al portapapeles,Изображение скопировано в буфер обмена,Image copiée dans le presse-papiers
+ctx_goto_annotation,,Go to Annotation,注釈へ移動,转到批注,주석으로 이동,Zur Anmerkung springen,Ir a la anotación,Перейти к аннотации,Aller à l'annotation
+ctx_dismiss_annotation,,Dismiss Annotation,注釈を閉じる,忽略批注,주석 숨기기,Anmerkung verwerfen,Descartar anotación,Скрыть аннотацию,Masquer l'annotation
+ctx_clear_annotations,,Clear All Annotations,すべての注釈をクリア,清除所有批注,모든 주석 지우기,Alle Anmerkungen löschen,Borrar todas las anotaciones,Очистить все аннотации,Effacer toutes les annotations
+help_quick_tips,,Quick Tips,クイックヒント,快捷提示,빠른 팁,Kurztipps,Consejos rápidos,Быстрые советы,Astuces rapides
+# ---- Status Bar & CLDR Plurals ----
+status_ln_col,,"Ln {0}, Col {1}",{0} 行、{1} 列,"行 {0}, 列 {1}","줄 {0}, 열 {1}","Z {0}, Sp {1}","Lín. {0}, Col. {1}","Стр {0}, Стлб {1}","Lig {0}, Col {1}"
+status_saved,,Saved,保存済み,已保存,저장됨,Gespeichert,Guardado,Сохранено,Enregistré
+status_binary,,Binary,バイナリ,二进制,바이너리,Binär,Binario,Бинарный,Binaire
+status_spaces,,Spaces: {0},スペース: {0},空格：{0},공백: {0},Leerzeichen: {0},Espacios: {0},Пробелы: {0},Espaces : {0}
+status_tabs,,Tabs: {0},タブ: {0},制表符：{0},탭: {0},Tabs: {0},Tabulaciones: {0},Табуляция: {0},Tabulations : {0}
+status_split,,Split,分割,分屏,분할,Geteilt,Dividido,Разделение,Fractionné
+status_hints,,Hints {0}/{1},ヒント {0}/{1},提示 {0}/{1},힌트 {0}/{1},Hinweise {0}/{1},Sugerencias {0}/{1},Подсказки {0}/{1},Indications {0}/{1}
+n_line_one,plural_one,{0} line,{0} 行,{0} 行,{0}줄,{0} Zeile,{0} línea,{0} строка,{0} ligne
+n_line_few,plural_few,{0} lines,{0} 行,{0} 行,{0}줄,{0} Zeilen,{0} líneas,{0} строки,{0} lignes
+n_line_many,plural_many,{0} lines,{0} 行,{0} 行,{0}줄,{0} Zeilen,{0} líneas,{0} строк,{0} lignes
+n_word_one,plural_one,{0} word,{0} 語,{0} 词,{0}단어,{0} Wort,{0} palabra,{0} слово,{0} mot
+n_word_few,plural_few,{0} words,{0} 語,{0} 词,{0}단어,{0} Wörter,{0} palabras,{0} слова,{0} mots
+n_word_many,plural_many,{0} words,{0} 語,{0} 词,{0}단어,{0} Wörter,{0} palabras,{0} слов,{0} mots
+n_char_one,plural_one,{0} char,{0} 文字,{0} 字符,{0}자,{0} Zeichen,{0} carácter,{0} символ,{0} car.
+n_char_few,plural_few,{0} chars,{0} 文字,{0} 字符,{0}자,{0} Zeichen,{0} caracteres,{0} символа,{0} car.
+n_char_many,plural_many,{0} chars,{0} 文字,{0} 字符,{0}자,{0} Zeichen,{0} caracteres,{0} символов,{0} car.
+n_tab_one,plural_one,{0} tab,{0} タブ,{0} 个标签页,탭 {0}개,{0} Tab,{0} pestaña,{0} вкладка,{0} onglet
+n_tab_few,plural_few,{0} tabs,{0} タブ,{0} 个标签页,탭 {0}개,{0} Tabs,{0} pestañas,{0} вкладки,{0} onglets
+n_tab_many,plural_many,{0} tabs,{0} タブ,{0} 个标签页,탭 {0}개,{0} Tabs,{0} pestañas,{0} вкладок,{0} onglets
+n_library_one,plural_one,{0} library,{0} ライブラリ,{0} 个库,라이브러리 {0}개,{0} Bibliothek,{0} biblioteca,{0} библиотека,{0} bibliothèque
+n_library_few,plural_few,{0} libraries,{0} ライブラリ,{0} 个库,라이브러리 {0}개,{0} Bibliotheken,{0} bibliotecas,{0} библиотеки,{0} bibliothèques
+n_library_many,plural_many,{0} libraries,{0} ライブラリ,{0} 个库,라이브러리 {0}개,{0} Bibliotheken,{0} bibliotecas,{0} библиотек,{0} bibliothèques
+n_section_one,plural_one,{0} section,{0} セクション,{0} 个区段,섹션 {0}개,{0} Abschnitt,{0} sección,{0} раздел,{0} section
+n_section_few,plural_few,{0} sections,{0} セクション,{0} 个区段,섹션 {0}개,{0} Abschnitte,{0} secciones,{0} раздела,{0} sections
+n_section_many,plural_many,{0} sections,{0} セクション,{0} 个区段,섹션 {0}개,{0} Abschnitte,{0} secciones,{0} разделов,{0} sections
+n_row_one,plural_one,{0} row,{0} 行,{0} 行,{0}행,{0} Zeile,{0} fila,{0} строка,{0} ligne
+n_row_few,plural_few,{0} rows,{0} 行,{0} 行,{0}행,{0} Zeilen,{0} filas,{0} строки,{0} lignes
+n_row_many,plural_many,{0} rows,{0} 行,{0} 行,{0}행,{0} Zeilen,{0} filas,{0} строк,{0} lignes
+n_import_one,plural_one,{0} import,{0} インポート,{0} 个导入,가져오기 {0}개,{0} Import,{0} importación,{0} импорт,{0} import
+n_import_few,plural_few,{0} imports,{0} インポート,{0} 个导入,가져오기 {0}개,{0} Importe,{0} importaciones,{0} импорта,{0} imports
+n_import_many,plural_many,{0} imports,{0} インポート,{0} 个导入,가져오기 {0}개,{0} Importe,{0} importaciones,{0} импортов,{0} imports
+n_item_one,plural_one,{0} item,{0} 項目,{0} 项,항목 {0}개,{0} Eintrag,{0} elemento,{0} элемент,{0} élément
+n_item_few,plural_few,{0} items,{0} 項目,{0} 项,항목 {0}개,{0} Einträge,{0} elementos,{0} элемента,{0} éléments
+n_item_many,plural_many,{0} items,{0} 項目,{0} 项,항목 {0}개,{0} Einträge,{0} elementos,{0} элементов,{0} éléments
+n_change_one,plural_one,{0} change,{0} 件の変更,{0} 处更改,변경 {0}개,{0} Änderung,{0} cambio,{0} изменение,{0} modification
+n_change_few,plural_few,{0} changes,{0} 件の変更,{0} 处更改,변경 {0}개,{0} Änderungen,{0} cambios,{0} изменения,{0} modifications
+n_change_many,plural_many,{0} changes,{0} 件の変更,{0} 处更改,변경 {0}개,{0} Änderungen,{0} cambios,{0} изменений,{0} modifications
+# ---- SQLite Workbench ----
+sql_schema,,Schema,スキーマ,架构,스키마,Schema,Esquema,Схема,Schéma
+sql_safe_mode,,[Safe Mode],[セーフモード],[安全模式],[안전 모드],[Sicherer Modus],[Modo seguro],[Безопасный режим],[Mode sécurisé]
+sql_read_only,,[Read-Only],[読み取り専用],[只读],[읽기 전용],[Schreibgeschützt],[Solo lectura],[Только чтение],[Lecture seule]
+sql_query,,Query,クエリ,查询,쿼리,Abfrage,Consulta,Запрос,Requête
+sql_no_table,,No table,テーブルなし,无数据表,테이블 없음,Keine Tabelle,Sin tabla,Нет таблицы,Aucune table
+sql_filter_rows,,Filter rows…,行を絞り込み…,筛选行…,행 필터링…,Zeilen filtern…,Filtrar filas…,Фильтр строк…,Filtrer les lignes…
+sql_refresh,,Refresh,更新,刷新,새로 고침,Aktualisieren,Actualizar,Обновить,Actualiser
+sql_add_row,,+ Row,+ 行追加,+ 行,+ 행,+ Zeile,+ Fila,+ Строка,+ Ligne
+sql_del_row,,Del Row,行削除,删除行,행 삭제,Zeile entf.,Elim. fila,Удал. строку,Suppr. ligne
+sql_pending,,Pending: {0},保留中: {0},待提交：{0},대기 중: {0},Ausstehend: {0},Pendientes: {0},Ожидает: {0},En attente : {0}
+sql_commit,,Commit,コミット,提交,커밋,Commit,Confirmar,Применить,Valider
+sql_rollback,,Rollback,ロールバック,回滚,롤백,Rollback,Revertir,Откатить,Annuler
+sql_ddl,,DDL,DDL,DDL,DDL,DDL,DDL,DDL,DDL
+sql_sql,,SQL,SQL,SQL,SQL,SQL,SQL,SQL,SQL
+sql_export_csv,,Export CSV,CSV エクスポート,导出 CSV,CSV 내보내기,CSV exportieren,Exportar CSV,Экспорт CSV,Exporter CSV
+sql_tables,,Tables,テーブル,表,테이블,Tabellen,Tablas,Таблицы,Tables
+sql_views,,Views,ビュー,视图,뷰,Ansichten,Vistas,Представления,Vues
+sql_indexes,,Indexes,インデックス,索引,인덱스,Indizes,Índices,Индексы,Index
+sql_triggers,,Triggers,トリガー,触发器,트리거,Trigger,Disparadores,Триггеры,Déclencheurs
+sql_no_schema,,No schema objects,スキーマオブジェクトがありません,无架构对象,스키마 개체 없음,Keine Schema-Objekte,Sin objetos de esquema,Нет объектов схемы,Aucun objet de schéma
+sql_copy_ddl,,Copy DDL,DDL をコピー,复制 DDL,DDL 복사,DDL kopieren,Copiar DDL,Копировать DDL,Copier DDL
+sql_data_grid,,Data Grid,データグリッド,数据网格,데이터 그리드,Datenraster,Cuadrícula de datos,Таблица данных,Grille de données
+sql_copied_ddl,,Copied DDL to clipboard,DDL をクリップボードにコピーしました,已将 DDL 复制到剪贴板,DDL을 클립보드에 복사함,DDL in Zwischenablage kopiert,DDL copiado al portapapeles,DDL скопирован в буфер обмена,DDL copié dans le presse-papiers
+sql_rolled_back,,Rolled back staged edits,保留中の編集をロールバックしました,已回滚暂存的编辑,대기 중인 편집 내용을 롤백함,Vorgemerkte Änderungen zurückgesetzt,Cambios pendientes revertidos,Неприменённые правки отменены,Modifications en attente annulées
+# ---- Binary Inspector ----
+bin_overview,,Overview,概要,概览,개요,Übersicht,Resumen,Обзор,Vue d'ensemble
+bin_libraries,,Libraries,ライブラリ,依赖库,라이브러리,Bibliotheken,Bibliotecas,Библиотеки,Bibliothèques
+bin_sections,,Sections,セクション,区段,섹션,Abschnitte,Secciones,Разделы,Sections
+bin_exports,,Exports,エクスポート,导出,내보내기,Exporte,Exportaciones,Экспорты,Exports
+bin_imports,,Imports,インポート,导入,가져오기,Importe,Importaciones,Импорты,Imports
+bin_strings,,Strings,文字列,字符串,문자열,Zeichenketten,Cadenas,Строки,Chaînes
+bin_copy_summary,,Copy Summary,概要をコピー,复制摘要,요약 복사,Übersicht kopieren,Copiar resumen,Копировать сводку,Copier le résumé
+bin_copied_summary,,Copied binary summary,バイナリ概要をコピーしました,已复制二进制摘要,바이너리 요약을 복사함,Binär-Übersicht kopiert,Resumen del binario copiado,Сводка бинарного файла скопирована,Résumé binaire copié
+bin_metadata,,Metadata,メタデータ,元数据,메타데이터,Metadaten,Metadatos,Метаданные,Métadonnées
+bin_security,,Security,セキュリティ,安全特性,보안,Sicherheit,Seguridad,Безопасность,Sécurité
+bin_format,,Format,形式,格式,형식,Format,Formato,Формат,Format
+bin_arch,,Architecture,アーキテクチャ,架构,아키텍처,Architektur,Arquitectura,Архитектура,Architecture
+bin_file_type,,File Type,ファイル種別,文件类型,파일 유형,Dateityp,Tipo de archivo,Тип файла,Type de fichier
+bin_linkage,,Linkage,リンク方式,链接方式,링크 방식,Bindung,Enlazado,Компоновка,Édition de liens
+bin_subsystem,,Subsystem,サブシステム,子系统,하위 시스템,Subsystem,Subsistema,Подсистема,Sous-système
+bin_interpreter,,Interpreter,インタプリター,解释器,인터프리터,Interpreter,Intérprete,Интерпретатор,Interpréteur
+bin_entry_point,,Entry Point,エントリーポイント,入口点,진입점,Einstiegspunkt,Punto de entrada,Точка входа,Point d'entrée
+bin_image_base,,Image Base,イメージベース,镜像基址,이미지 기준 주소,Image-Basis,Base de imagen,База образа,Adresse de base
+bin_file_size,,File Size,ファイルサイズ,文件大小,파일 크기,Dateigröße,Tamaño de archivo,Размер файла,Taille du fichier
+bin_none,,None,なし,无,없음,Keine,Ninguno,Нет,Aucun
+bin_unknown,,Unknown,不明,未知,알 수 없음,Unbekannt,Desconocido,Неизвестно,Inconnu
+bin_shared_lib,,Shared library,共有ライブラリ,共享库,공유 라이브러리,Gemeinsame Bibliothek,Biblioteca compartida,Разделяемая библиотека,Bibliothèque partagée
+bin_dyn_sym,,Dynamic symbol,動的シンボル,动态符号,동적 심볼,Dynamisches Symbol,Símbolo dinámico,Динамический символ,Symbole dynamique
+bin_filter,,Filter…,絞り込み…,筛选…,필터…,Filtern…,Filtrar…,Фильтр…,Filtrer…
+bin_copy_row,,Copy Row,行をコピー,复制行,행 복사,Zeile kopieren,Copiar fila,Копировать строку,Copier la ligne
+bin_copied_row,,Copied row,行をコピーしました,已复制行,행을 복사함,Zeile kopiert,Fila copiada,Строка скопирована,Ligne copiée
+bin_no_matches,,No matching entries,一致する項目がありません,无匹配条目,일치하는 항목 없음,Keine passenden Einträge,Sin entradas coincidentes,Совпадений не найдено,Aucune entrée correspondante
+bin_none_found,,None found in this binary,このバイナリには見つかりませんでした,此二进制文件中未找到相关项,이 바이너리에서 찾을 수 없음,Nichts in dieser Binärdatei gefunden,No se encontró ninguno en este binario,В этом бинарном файле не найдено,Aucun élément trouvé dans ce binaire
+bin_file,,Binary File,バイナリファイル,二进制文件,바이너리 파일,Binärdatei,Archivo binario,Бинарный файл,Fichier binaire
+bin_application,,Application,アプリケーション,应用程序,응용 프로그램,Anwendung,Aplicación,Приложение,Application
+bin_dyn_lib,,Dynamic Library,動的ライブラリ,动态库,동적 라이브러리,Dynamische Bibliothek,Biblioteca dinámica,Динамическая библиотека,Bibliothèque dynamique
+# ---- 3D & Visual Preview Controls ----
+vis_svg_preview,,SVG Preview,SVG プレビュー,SVG 预览,SVG 미리 보기,SVG-Vorschau,Vista previa SVG,Просмотр SVG,Aperçu SVG
+vis_graph_preview,,Graph Preview,グラフプレビュー,图形预览,그래프 미리 보기,Graph-Vorschau,Vista previa de grafo,Просмотр графа,Aperçu du graphe
+vis_3d_preview,,3D Model Preview,3D モデルプレビュー,3D 模型预览,3D 모델 미리 보기,3D-Modellvorschau,Vista previa de modelo 3D,Просмотр 3D-модели,Aperçu modèle 3D
+vis_mtl_preview,,Material Preview,マテリアルプレビュー,材质预览,재질 미리 보기,Materialvorschau,Vista previa de material,Просмотр материала,Aperçu des matériaux
+vis_code_only,,Code Only,コードのみ,仅显示代码,코드만 보기,Nur Code,Solo código,Только код,Code uniquement
+vis_view_mode,,View Mode,表示モード,视图模式,보기 모드,Ansichtsmodus,Modo de vista,Режим просмотра,Mode d'affichage
+vis_controls,,Controls,操作,控制,조작 방식,Steuerung,Controles,Управление,Contrôles
+vis_spin,,Spin,回転,旋转,회전,Drehen,Girar,Вращение,Rotation
+vis_grid,,Grid,グリッド,网格,격자,Raster,Cuadrícula,Сетка,Grille
+vis_lit_smooth,,Lit (Smooth),ライティング (スムーズ),平滑光照,조명 (부드럽게),Beleuchtet (Glatt),Iluminado (suave),Освещение (сглаж.),Éclairé (lissé)
+vis_flat,,Flat,フラット,平面着色,플랫,Flach,Plano,Плоский,Plat
+vis_clay,,Clay,クレイ,白模,클레이,Ton,Arcilla,Глина,Argile
+vis_normals,,Normals,法線,法线,노멀,Normalen,Normales,Нормали,Normales
+vis_cel_ink,,Cel + Ink,トゥーン + 輪郭線,卡通描边,셀 + 잉크,Cel + Kontur,Cel + Tinta,Сел + контур,Cel + Encre
+vis_wireframe,,Wireframe,ワイヤーフレーム,线框,와이어프레임,Drahtgitter,Alambre,Каркас,Fil de fer
+vis_wire_solid,,Wire + Solid,ワイヤー + ソリッド,线框 + 实体,와이어 + 솔리드,Draht + Fläche,Alambre + Sólido,Каркас + грани,Fil + Solide
+vis_standard,,Standard,標準,标准,표준,Standard,Estándar,Стандартный,Standard
+vis_blender,,Blender,Blender,Blender,Blender,Blender,Blender,Blender,Blender
+vis_maya,,Maya,Maya,Maya,Maya,Maya,Maya,Maya,Maya
+vis_cad,,CAD,CAD,CAD,CAD,CAD,CAD,CAD,CAO
+vis_simplified,,Simplified preview (complex file),簡易プレビュー (複雑なファイル),简化预览 (复杂文件),간략화된 미리 보기 (복잡한 파일),Vereinfachte Vorschau (komplexe Datei),Vista previa simplificada (archivo complejo),Упрощённый просмотр (сложный файл),Aperçu simplifié (fichier complexe)
+vis_simplified_mesh,,Simplified mesh preview,簡易メッシュプレビュー,简化网格预览,간략화된 메시 미리 보기,Vereinfachte Netzvorschau,Vista previa de malla simplificada,Упрощённый просмотр сетки,Aperçu du maillage simplifié
