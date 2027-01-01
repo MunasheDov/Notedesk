@@ -55,6 +55,8 @@ static inline b32 note_tab_wants_line_numbers(const NoteApp *app, const NoteTab 
 
 #ifdef NOTE_MODES_IMPL
 
+#include "app/note_i18n.h"
+
 enum {
     NMODE_POP_MIN_W      = 240,
     NMODE_POP_ROW_MIN_H  = 34,
@@ -265,7 +267,8 @@ void note_doc_mode_set(NoteApp *app, NoteTab *tab, NoteDocMode mode, b32 manual)
 
     if (app) {
         app->fast_paint.valid = 0;
-        note_app_set_status_fmt(app, "Mode: %s", kNoteModeMeta[mode].title);
+        Str ms = note_tr_fmt1(app, I18N_KEY_STATUS_MODE, note_tr_cstr(app, kNoteModeMeta[mode].title));
+        note_app_set_status_fmt(app, "%.*s", (i32)ms.len, ms.cdata);
     }
 }
 
@@ -347,7 +350,7 @@ static void note_chrome_draw_mode_pill(NoteUi *ui, NoteTab *tab, ChromeAnchors *
     if (!tab || tab->is_diff) return;
 
     note_doc_mode_sync(tab);
-    Str lbl = str_from_cstr(note_doc_mode_label(tab->doc_mode));
+    Str lbl = note_tr_cstr(app, note_doc_mode_label(tab->doc_mode));
     i32 pw = chrome_btn_w(ui->f.scale, f12, lbl);
     i32 gap = ui_sc(ui->f.scale, NMODE_PILL_GAP_DP, NMODE_PILL_GAP_MIN);
     if (row->w < pw + gap + min_rem_w) return;
@@ -364,7 +367,7 @@ static void note_chrome_draw_mode_pill(NoteUi *ui, NoteTab *tab, ChromeAnchors *
     if (res.clicked) chrome_toggle_pop(ui, ca, POP_MODE);
     if (res.hovered) {
         NoteDocMode m = (tab->doc_mode < NOTE_MODE_COUNT) ? tab->doc_mode : NOTE_MODE_PLAIN;
-        Str tip = str_fmt(&app->frame, "Document Mode: %s (click to switch)", kNoteModeMeta[m].title);
+        Str tip = note_tr_fmt1(app, I18N_KEY_TIP_DOC_MODE, note_tr_cstr(app, kNoteModeMeta[m].title));
         chrome_set_tooltip(ui, ca, pill_r, tip, 1);
     }
     chrome_kbd_rclick(ui, pill_r, CMD_OPEN_MODE_PICKER);
@@ -423,7 +426,8 @@ void note_mode_pop_draw(NoteUi *ui, UiFrame *puf, Rect pop_rect, b32 pop_allow_c
         b32 is_cur = (tab && cur_mode == (NoteDocMode)i) ? 1 : 0;
         b32 is_sel = (app->pop_kbd_idx >= 0) ? (app->pop_kbd_idx == i) : is_cur;
 
-        UiBtnResult rres = ui_list_row(&row_f, rr, str_from_cstr(kNoteModeMeta[i].title),
+        Str m_title = note_tr_cstr(app, kNoteModeMeta[i].title);
+        UiBtnResult rres = ui_list_row(&row_f, rr, m_title,
                                        STR_EMPTY, f12, is_sel, pop_allow_click);
         if (rres.clicked) chosen = i;
 
@@ -437,9 +441,9 @@ void note_mode_pop_draw(NoteUi *ui, UiFrame *puf, Rect pop_rect, b32 pop_allow_c
 
         canvas_push_clip(c, rr);
         draw_text(c, OS_FONT_BOLD, f12, rr.x + tpad, ty,
-                  str_from_cstr(kNoteModeMeta[i].title), fg);
+                  m_title, fg);
         Str fit_desc = note_prev_ellipsize(&app->frame, OS_FONT_REGULAR, f11,
-                                           str_from_cstr(kNoteModeMeta[i].desc), max_tw);
+                                           note_tr_cstr(app, kNoteModeMeta[i].desc), max_tw);
         draw_text(c, OS_FONT_REGULAR, f11, rr.x + tpad, ty + fm12.line_height, fit_desc, sub_fg);
         if (is_cur) {
             Rect ck_r = rect_make(rr.x + rr.w - tpad - chk_sz,

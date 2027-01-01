@@ -41,7 +41,7 @@ enum {
 static const f32 POP_PAD_DP          = 4.0f;
 static const f32 POP_EPS_TINY        = 0.001f;
 static const f32 POP_SPD_SNAP        = 20.0f;
-static const f32 POP_WHEEL_STEP_DP   = 56.0f;
+static const f32 POP_WHEEL_STEP_DP   = 96.0f;
 
 static const f32 POP_SET_PAD_X_DP    = 12.0f;
 static const f32 POP_SET_PAD_Y_DP    = 7.0f;
@@ -919,15 +919,16 @@ static void note_draw_popovers_body(NoteUi *ui, ChromeAnchors *ca) {
     draw_rect_fill(c, pop_rect, th->bar_bg);
     draw_rect_outline(c, pop_rect, th->bar_border, 1);
 
-    if (app->popover == POP_SETTINGS) note_draw_settings_popover(ui, ca, pop_rect, &puf, pop_allow_click);
-    else if (note_is_menu_popover(app->popover)) note_menu_draw(ui, &puf, pop_rect, pop_allow_click);
-    else if (app->popover == POP_RECENT) note_draw_recent_popover(ui, &puf, pop_rect, pop_allow_click);
-    else if (app->popover == POP_LANG) note_draw_lang_popover(ui, &puf, pop_rect, pop_allow_click);
-    else if (app->popover == POP_EOL) note_draw_eol_popover(ui, &puf, pop_rect, pop_allow_click);
-    else if (app->popover == POP_UPDATER) note_draw_updater_popover(ui, &puf, ca, pop_rect);
-    else if (app->popover == POP_CONFIRM_CLOSE) note_draw_confirm_close_popover(ui, &puf, pop_rect);
-    else if (app->popover == POP_CONTEXT) note_draw_context_popover(ui, &puf, pop_rect, pop_allow_click);
-    else if (app->popover == POP_INDENT) {
+    NotePopoverKind drawn_pop = app->popover;
+    if (drawn_pop == POP_SETTINGS) note_draw_settings_popover(ui, ca, pop_rect, &puf, pop_allow_click);
+    else if (note_is_menu_popover(drawn_pop)) note_menu_draw(ui, &puf, pop_rect, pop_allow_click);
+    else if (drawn_pop == POP_RECENT) note_draw_recent_popover(ui, &puf, pop_rect, pop_allow_click);
+    else if (drawn_pop == POP_LANG) note_draw_lang_popover(ui, &puf, pop_rect, pop_allow_click);
+    else if (drawn_pop == POP_EOL) note_draw_eol_popover(ui, &puf, pop_rect, pop_allow_click);
+    else if (drawn_pop == POP_UPDATER) note_draw_updater_popover(ui, &puf, ca, pop_rect);
+    else if (drawn_pop == POP_CONFIRM_CLOSE) note_draw_confirm_close_popover(ui, &puf, pop_rect);
+    else if (drawn_pop == POP_CONTEXT) note_draw_context_popover(ui, &puf, pop_rect, pop_allow_click);
+    else if (drawn_pop == POP_INDENT) {
         NoteTab *itab = note_app_active_tab(app);
         if (itab && !itab->indent_detected && !itab->indent_manual) {
             itab->tab_use_spaces = app->use_spaces;
@@ -942,17 +943,19 @@ static void note_draw_popovers_body(NoteUi *ui, ChromeAnchors *ca) {
             note_app_save_file_pref(app, itab, FPREF_INDENT);
         }
     }
-    else if (app->popover == POP_HELP) note_draw_help_popover(ui, &puf, pop_rect);
-    else if (app->popover == POP_CHANGELOG) note_draw_changelog_popover(ui, &puf, pop_rect);
-    else if (app->popover == POP_PALETTE) note_draw_palette_popover(ui, &puf, pop_rect, pop_allow_click);
-    else if (app->popover == POP_KEYBINDS) note_draw_keybinds_popover(ui, &puf, ca, pop_rect, pop_allow_click);
-    else if (app->popover == POP_COMPARE) note_draw_compare_popover(ui, &puf, pop_rect, pop_allow_click);
-    else if (app->popover == POP_THEME_STUDIO) note_draw_theme_studio_popover(ui, &puf, pop_rect, pop_allow_click);
-    else if (app->popover == POP_MODE) note_mode_pop_draw(ui, &puf, pop_rect, pop_allow_click);
+    else if (drawn_pop == POP_HELP) note_draw_help_popover(ui, &puf, pop_rect);
+    else if (drawn_pop == POP_CHANGELOG) note_draw_changelog_popover(ui, &puf, pop_rect);
+    else if (drawn_pop == POP_PALETTE) note_draw_palette_popover(ui, &puf, pop_rect, pop_allow_click);
+    else if (drawn_pop == POP_KEYBINDS) note_draw_keybinds_popover(ui, &puf, ca, pop_rect, pop_allow_click);
+    else if (drawn_pop == POP_COMPARE) note_draw_compare_popover(ui, &puf, pop_rect, pop_allow_click);
+    else if (drawn_pop == POP_THEME_STUDIO) note_draw_theme_studio_popover(ui, &puf, pop_rect, pop_allow_click);
+    else if (drawn_pop == POP_MODE) note_mode_pop_draw(ui, &puf, pop_rect, pop_allow_click);
     note_surface_end(c);
-    note_pop_fast_paint_capture(app, inp, c, pop_rect, ca->hit_tooltip);
+    if (app->popover == drawn_pop) {
+        note_pop_fast_paint_capture(app, inp, c, pop_rect, ca->hit_tooltip);
+    }
 
-    if (app->popover == POP_RECENT) {
+    if (drawn_pop == POP_RECENT && app->popover == POP_RECENT) {
         note_draw_recent_preview_card(ui);
     }
 }

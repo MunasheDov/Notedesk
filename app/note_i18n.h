@@ -31,9 +31,7 @@ static const f32 NOTE_I18N_SUB_GAP_DP   = 5.0f;
 static const f32 NOTE_I18N_SUB_ROW_DP   = 22.0f;
 static const f32 NOTE_I18N_SUB_SB_DP    = 8.0f;
 static const f32 NOTE_I18N_SUB_TPAD_DP  = 8.0f;
-static const f32 NOTE_I18N_SUB_WHEEL_DP = 56.0f;
-static const f32 NOTE_I18N_SCROLL_EPS   = 0.001f;
-static const f32 NOTE_I18N_SCROLL_MIN_M = 0.5f;
+static const f32 NOTE_I18N_SUB_WHEEL_DP = 84.0f;
 
 typedef struct {
     BaseI18n    cat;
@@ -423,17 +421,9 @@ static inline void note_i18n_draw_lang_submenu(NoteUi *ui, ChromeAnchors *ca, Re
     if (list_r.w < 1 || list_r.h < 1) return;
 
     f32 max_s = f32_max(0.0f, tot_h - (f32)list_r.h);
-    if (f32_abs(inp->scroll_y) > NOTE_I18N_SCROLL_EPS && ui_region_contains(list_r, inp->mouse_x, inp->mouse_y)) {
-        f32 mult = app->scroll_override ? app->scroll_speed : f32_max(NOTE_I18N_SCROLL_MIN_M, app->os_scroll_mult);
-        f32 step = inp->scroll_y * NOTE_I18N_SUB_WHEEL_DP * z * mult;
-        smooth_scroll_jump(&ext->lang_sel_scroll, ext->lang_sel_scroll.target_y + step,
-                           max_s, app->scroll_smooth);
-        *ui->f.needs_redraw = 1;
-    }
-    if (smooth_scroll_step(&ext->lang_sel_scroll, max_s, ui->f.dt, app->scroll_smooth)) {
-        app->animating = 1;
-        *ui->f.needs_redraw = 1;
-    }
+    (void)ui_scroll_wheel_step(&ext->lang_sel_scroll, inp, sub_r, max_s, NOTE_I18N_SUB_WHEEL_DP * z,
+                               note_effective_scroll_speed(app), ui->f.dt, app->scroll_smooth,
+                               1, &app->animating, ui->f.needs_redraw);
 
     b32 any_row_hot = ui_region_contains(list_r, inp->mouse_x, inp->mouse_y);
     UiFrame list_f = *puf;

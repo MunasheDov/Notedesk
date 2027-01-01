@@ -10,6 +10,7 @@
  */
 
 #include "app/note_ui.h"
+#include "app/note_i18n.h"
 #include "widgets/w_tree.h"
 
 enum {
@@ -18,8 +19,8 @@ enum {
     NDB_DIR_SCAN_CAP   = 512,
     NDB_MAX_DEPTH      = 64,
     NDB_MIN_MAIN_W_MIN = 640,
-    NDB_SIDEBAR_W_MIN  = 180,
-    NDB_MAX_WIDTH_DIV  = 3,
+    NDB_SIDEBAR_W_MIN  = 140,
+    NDB_EDITOR_MIN_W   = 280,
     NDB_HDR_H_MIN      = 24,
     NDB_BTN_W_MIN      = 22,
     NDB_PAD_X_MIN      = 6,
@@ -32,9 +33,11 @@ enum {
     NDB_SIZE_DEC_DIV   = 10,
 };
 
-static const f32 NDB_MIN_MAIN_W_DP = 640.0f;
-static const f32 NDB_SIDEBAR_W_DP  = 224.0f;
-static const f32 NDB_HDR_H_DP      = 28.0f;
+static const f32 NDB_MIN_MAIN_W_DP    = 640.0f;
+static const f32 NDB_SIDEBAR_W_DP     = 224.0f;
+static const f32 NDB_SIDEBAR_MIN_W_DP = 140.0f;
+static const f32 NDB_SIDEBAR_MAX_W_DP = 520.0f;
+static const f32 NDB_HDR_H_DP         = 28.0f;
 static const f32 NDB_BTN_W_DP      = 24.0f;
 static const f32 NDB_PAD_X_DP      = 8.0f;
 static const f32 NDB_TREE_FONT_DP  = 12.0f;
@@ -143,8 +146,8 @@ static b32 ndb_path_under_root(const char *path, const char *root) {
     return ndb_is_sep(path[rlen]) ? 1 : 0;
 }
 
-static Str ndb_dir_display_name(const char *dir) {
-    if (!dir || !dir[0]) return STR("Folder");
+static Str ndb_dir_display_name(const NoteApp *app, const char *dir) {
+    if (!dir || !dir[0]) return note_tr(app, STR("Folder"));
     isize n = ndb_trimmed_len(dir);
     isize last = ndb_last_sep_before(dir, n);
     if (last >= 0 && last + 1 < n) return str_make(dir + last + 1, n - last - 1);
@@ -433,7 +436,7 @@ static b32 ndb_model_row_info(void *ctx, i32 row, Arena *a, WTreeRow *out) {
         out->key = str_fmt(a, "%s/", nd->name);
         out->key_color = nd->is_hidden ? th->muted_text : th->syn[SYN_FUNC];
         if (nd->children_loaded && nd->first_child < 0) {
-            out->badge = STR("(empty)");
+            out->badge = note_tr(mc->app, STR("(empty)"));
             out->badge_color = th->muted_text;
         }
     } else {
@@ -528,13 +531,28 @@ void note_dir_browser_sync_root(NoteApp *app) {
     scratch_end(sc);
 }
 
-static i32 note_dir_browser_width(const NoteUi *ui, Rect main_r) {
-    if (!ui || !ui->app || !ui->app->show_dir_browser) return 0;
+static void note_dir_browser_draw(NoteUi *ui, Rect r);
+
+static b32 note_dir_browser_layout_and_draw(NoteUi *ui, Rect *io_ed_r) {
+    if (!ui || !ui->app || !io_ed_r || !ui->app->show_dir_browser || ui->app->distraction_free) return 0;
     f32 z = (ui->f.scale > 0.0f) ? ui->f.scale : 1.0f;
     i32 min_main = ui_sc(z, NDB_MIN_MAIN_W_DP, NDB_MIN_MAIN_W_MIN);
-    if (main_r.w < min_main) return 0;
-    i32 w = ui_sc(z, NDB_SIDEBAR_W_DP, NDB_SIDEBAR_W_MIN);
-    return i32_min(w, main_r.w / NDB_MAX_WIDTH_DIV);
+    if (io_ed_r->w < min_main) return 0;
+    NoteAppV3State *v3 = note_app_v3_ensure(ui->app);
+    if (!v3) return 0;
+    Rect db_r = {0};
+    b32 committed = 0;
+    if (!note_sidebar_cut_with_resize(ui, io_ed_r, &v3->dir_browser_resize,
+                                      STR("dir_browser_resize"),
+                                      NDB_SIDEBAR_W_DP, NDB_SIDEBAR_MIN_W_DP, NDB_SIDEBAR_MAX_W_DP,
+                                      NDB_SIDEBAR_W_MIN, NDB_EDITOR_MIN_W, &db_r, &committed)) {
+        return 0;
+    }
+    if (committed) note_app_mark_config_dirty(ui->app, 0, ui->now_sec);
+    NoteUi side_ui = *ui;
+    if (v3->dir_browser_resize.dragging || committed) side_ui.f.allow_input = 0;
+    note_dir_browser_draw(&side_ui, db_r);
+    return (v3->dir_browser_resize.dragging || committed) ? 1 : 0;
 }
 
 static b32 ndb_hdr_icon_btn(NoteUi *ui, Rect *io_hdr, i32 btn_w, DrawIconId icon, b32 enabled, Str tip) {
@@ -581,26 +599,25 @@ static void note_dir_browser_draw(NoteUi *ui, Rect r) {
 
     note_surface_begin(c, NOTE_WT_DOCK_PANEL, STR("dir_browser"), r, UI_WF_ALLOW_TEXT_CLIP);
     draw_rect_fill(c, r, th->bar_bg);
-    draw_rect_fill(c, rect_get_right(r, 1), th->bar_border);
 
-    Rect body = rect_make(r.x, r.y, i32_max(1, r.w - 1), r.h);
+    Rect body = r;
     i32 hdr_h = ui_sc(z, NDB_HDR_H_DP, NDB_HDR_H_MIN);
     Rect hdr = rect_cut_top(&body, hdr_h);
     draw_rect_fill(c, hdr, th->tab_bg);
     draw_rect_fill(c, rect_cut_top(&body, 1), th->bar_border);
 
     i32 btn_w = i32_max(hdr.h, ui_sc(z, NDB_BTN_W_DP, NDB_BTN_W_MIN));
-    if (ndb_hdr_icon_btn(ui, &hdr, btn_w, DRAW_ICON_CLOSE, 1, STR("Close Folder Sidebar"))) {
+    if (ndb_hdr_icon_btn(ui, &hdr, btn_w, DRAW_ICON_CLOSE, 1, note_tr(app, STR("Close Folder Sidebar")))) {
         app->show_dir_browser = 0;
     }
-    if (ndb_hdr_icon_btn(ui, &hdr, btn_w, DRAW_ICON_REFRESH, 1, STR("Refresh Folder"))) {
+    if (ndb_hdr_icon_btn(ui, &hdr, btn_w, DRAW_ICON_REFRESH, 1, note_tr(app, STR("Refresh Folder")))) {
         ndb_reload_root(db);
     }
 
     ArenaTemp psc = scratch_begin(0, 0);
     char *up_dir = arena_push_raw(psc.arena, char, PATH_CAP);
     b32 can_up = ndb_parent_dir(db->root_dir, up_dir, PATH_CAP);
-    if (ndb_hdr_icon_btn(ui, &hdr, btn_w, DRAW_ICON_ARROW_UP, can_up, STR("Parent Folder (..)"))) {
+    if (ndb_hdr_icon_btn(ui, &hdr, btn_w, DRAW_ICON_ARROW_UP, can_up, note_tr(app, STR("Parent Folder (..)")))) {
         cstr_copy_cstr(db->root_dir, PATH_CAP, up_dir);
         ndb_reload_root(db);
     }
@@ -613,7 +630,7 @@ static void note_dir_browser_draw(NoteUi *ui, Rect r) {
     Rect title_r = rect_pad_xy(hdr, pad_x, 0);
     if (title_r.w > 2) {
         char *tbuf = arena_push_raw(&app->frame, char, NOTE_TIP_CAP);
-        Str tname = ui_ellipsize_text(ndb_dir_display_name(db->root_dir), OS_FONT_BOLD, f12,
+        Str tname = ui_ellipsize_text(ndb_dir_display_name(app, db->root_dir), OS_FONT_BOLD, f12,
                                       title_r.w, tbuf, NOTE_TIP_CAP);
         if (tname.len > 0) {
             i32 ty = hdr.y + (hdr.h - fm12.line_height) / 2;
@@ -701,7 +718,7 @@ static void note_dir_browser_draw(NoteUi *ui, Rect r) {
     }
 
     if (db->vis_count == 0) {
-        Str empty_msg = STR("(Empty folder)");
+        Str empty_msg = note_tr(app, STR("(Empty folder)"));
         OS_FontMetrics efm = os_font_metrics(OS_FONT_REGULAR, f12);
         i32 ew = os_text_width(OS_FONT_REGULAR, f12, empty_msg);
         i32 ex = tree_body.x + i32_max(pad_x, (tree_body.w - ew) / 2);

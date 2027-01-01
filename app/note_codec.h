@@ -827,9 +827,11 @@ b32 note_codec_probe_preview(const char *path, i64 *out_lines, b32 *out_approx,
         }
     }
     b32 matched = (head.len > 0) ? codec_check_magic(cand, path, head) : 0;
-    if (fm.mapped || fm.data) os_fs_munmap(&fm);
-    if (heap_buf) os_mem_free(heap_buf);
-    if (!matched) return 0;
+    if (!matched) {
+        if (fm.mapped || fm.data) os_fs_munmap(&fm);
+        if (heap_buf) os_mem_free(heap_buf);
+        return 0;
+    }
 
     ArenaTemp scratch = scratch_begin(0, 0);
     NoteCodecMeta *meta = arena_new(scratch.arena, NoteCodecMeta);
@@ -837,6 +839,8 @@ b32 note_codec_probe_preview(const char *path, i64 *out_lines, b32 *out_approx,
     if (cand->probe_meta) {
         got = cand->probe_meta(path, head, meta);
     }
+    if (fm.mapped || fm.data) os_fs_munmap(&fm);
+    if (heap_buf) os_mem_free(heap_buf);
     if (!got) {
         const char *sn = note_codec_short_name(cand->id);
         cstr_copy_cstr(meta->badge, CODEC_BADGE_CAP, sn[0] ? sn : "DOC");

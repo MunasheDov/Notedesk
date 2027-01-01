@@ -58,7 +58,7 @@ static void note_exec_recent_action_ex(NoteApp *app, i32 idx, b32 replace_curren
     if (note_app_open_path_ex(app, open_path, is_scr, replace_current) < 0 &&
         os_fs_mtime_sec(open_path) <= 0) {
         note_app_prune_missing_recent(app);
-        note_app_set_status(app, "Removed missing file from Recent");
+        note_app_set_status(app, note_tr_c(app, "Removed missing file from Recent"));
     }
 }
 
@@ -143,19 +143,19 @@ static Str note_recent_ellipsize_loc(Arena *a, OS_FontStyle style, i32 px, Str s
     return str_fmt(a, "%.*s%.*s", (i32)pfx.len, pfx.cdata, (i32)tail.len, tail.cdata);
 }
 
-static void note_recent_format_lines(const NoteRecentMeta *meta, char *dst, isize cap,
-                                     b32 *out_missing) {
+static void note_recent_format_lines(const NoteApp *app, const NoteRecentMeta *meta,
+                                     char *dst, isize cap, b32 *out_missing) {
     if (out_missing) *out_missing = 0;
     if (!dst || cap <= 0) return;
     dst[0] = 0;
     if (!meta) return;
     if (meta->missing) {
         if (out_missing) *out_missing = 1;
-        cstr_copy_cstr(dst, cap, "Missing");
+        cstr_copy_cstr(dst, cap, note_tr_c(app, "Missing"));
         return;
     }
     if (meta->is_binary) {
-        cstr_copy_cstr(dst, cap, "Binary");
+        cstr_copy_cstr(dst, cap, note_tr_c(app, "Binary"));
         return;
     }
     if (!meta->loaded) return;
@@ -200,19 +200,19 @@ static void note_recent_draw_col_r(SwCanvas *c, i32 f11, i32 x, i32 w, i32 hy,
     if (w >= tw) draw_text(c, OS_FONT_BOLD, f11, x + w - tw, hy, lbl, col);
 }
 
-static void note_recent_draw_col_hdr(SwCanvas *c, const ThemePalette *th, Rect col_hdr_r,
-                                     Rect col_rule_r, const NoteRecentCols *cols,
+static void note_recent_draw_col_hdr(const NoteApp *app, SwCanvas *c, const ThemePalette *th,
+                                     Rect col_hdr_r, Rect col_rule_r, const NoteRecentCols *cols,
                                      i32 f11, OS_FontMetrics fm11) {
     draw_rect_fill(c, col_hdr_r, th->tab_bg);
     draw_rect_fill(c, col_rule_r, th->bar_border);
     i32 hy = col_hdr_r.y + (col_hdr_r.h - fm11.line_height) / 2;
     canvas_push_clip(c, col_hdr_r);
-    draw_text(c, OS_FONT_BOLD, f11, cols->name_x, hy, STR("Name"), th->muted_text);
+    draw_text(c, OS_FONT_BOLD, f11, cols->name_x, hy, note_tr(app, STR("Name")), th->muted_text);
     if (cols->show_loc && cols->loc_w > POP_ROW_MIN_SZ) {
-        draw_text(c, OS_FONT_BOLD, f11, cols->loc_x, hy, STR("Location"), th->muted_text);
+        draw_text(c, OS_FONT_BOLD, f11, cols->loc_x, hy, note_tr(app, STR("Location")), th->muted_text);
     }
-    note_recent_draw_col_r(c, f11, cols->lines_x, cols->lines_w, hy, STR("Lines"), th->muted_text);
-    note_recent_draw_col_r(c, f11, cols->mod_x, cols->mod_w, hy, STR("Modified"), th->muted_text);
+    note_recent_draw_col_r(c, f11, cols->lines_x, cols->lines_w, hy, note_tr_ctx(app, STR("col"), STR("Lines")), th->muted_text);
+    note_recent_draw_col_r(c, f11, cols->mod_x, cols->mod_w, hy, note_tr(app, STR("Modified")), th->muted_text);
     canvas_pop_clip(c);
 }
 
@@ -235,13 +235,13 @@ static void note_draw_recent_popover(NoteUi *ui, UiFrame *puf, Rect pop_rect, b3
     Rect client = {0};
     Rect hdr_r = note_pop_hdr_begin(c, th, pop_rect, z, &client);
     if (app->scratch_dir[0] &&
-        note_pop_hdr_btn(puf, th, &hdr_r, STR("Open Scratches"), pf.f11, 1, REC_POP_TITLE_MIN)) {
+        note_pop_hdr_btn(puf, th, &hdr_r, note_tr(app, STR("Open Scratches")), pf.f11, 1, REC_POP_TITLE_MIN)) {
         note_app_open_scratch_folder(app);
         note_app_close_popover(app, 0);
         *ui->f.needs_redraw = 1;
         return;
     }
-    note_pop_hdr_title(app, c, th, hdr_r, z, pf.f13, STR("Recent Files & Scratches"));
+    note_pop_hdr_title(app, c, th, hdr_r, z, pf.f13, note_tr(app, STR("Recent Files & Scratches")));
 
     if (app->recent_count <= 0) {
         Rect inner = rect_pad(client, pad);
@@ -249,7 +249,7 @@ static void note_draw_recent_popover(NoteUi *ui, UiFrame *puf, Rect pop_rect, b3
         app->recent_hover_since_sec = 0.0;
         draw_text(c, OS_FONT_REGULAR, pf.f12, inner.x + text_pad,
                   inner.y + (row_h - pf.fm12.line_height) / 2,
-                  STR("No recent files yet"), th->muted_text);
+                  note_tr(app, STR("No recent files yet")), th->muted_text);
         return;
     }
 
@@ -266,7 +266,7 @@ static void note_draw_recent_popover(NoteUi *ui, UiFrame *puf, Rect pop_rect, b3
         Rect ftr_r = rect_cut_bottom(&inner, ftr_h);
         draw_rect_fill(c, rect_cut_bottom(&inner, 1), th->bar_border);
         Str hint_s = note_pop_ellipsize(&app->frame, OS_FONT_REGULAR, pf.f11,
-                                        STR("Left-click: replace tab \xC2\xB7 Middle-click: new tab"),
+                                        note_tr(app, STR("Left-click: replace tab \xC2\xB7 Middle-click: new tab")),
                                         i32_max(1, ftr_r.w - POP_ROW_PAD_MIN * 2));
         canvas_push_clip(c, ftr_r);
         draw_text(c, OS_FONT_REGULAR, pf.f11, ftr_r.x + POP_ROW_PAD_MIN,
@@ -289,7 +289,7 @@ static void note_draw_recent_popover(NoteUi *ui, UiFrame *puf, Rect pop_rect, b3
     NoteRecentCols cols = {0};
     note_recent_cols_layout(list_r, z, text_pad, &cols);
     if (has_col_hdr) {
-        note_recent_draw_col_hdr(c, th, col_hdr_r, col_rule_r, &cols, pf.f11, pf.fm11);
+        note_recent_draw_col_hdr(app, c, th, col_hdr_r, col_rule_r, &cols, pf.f11, pf.fm11);
     }
 
     if (list_f.allow_input && app->pop_kbd_idx >= 0) {
@@ -307,7 +307,7 @@ static void note_draw_recent_popover(NoteUi *ui, UiFrame *puf, Rect pop_rect, b3
 
     i32 pill_pad_x = ui_sc(z, REC_PILL_PAD_X_DP, REC_PILL_PAD_X_MIN);
     i32 pill_gap = ui_sc(z, REC_PILL_GAP_DP, REC_PILL_GAP_MIN);
-    Str pill_lbl = STR("Scratch");
+    Str pill_lbl = note_tr(app, STR("Scratch"));
     i32 pill_w = os_text_width(OS_FONT_BOLD, pf.f11, pill_lbl) + pill_pad_x * 2;
     Color alt_bg = rgba(th->text.r, th->text.g, th->text.b, REC_ALT_ROW_ALPHA);
     i64 now_unix = os_unix_time_sec();
@@ -367,7 +367,7 @@ static void note_draw_recent_popover(NoteUi *ui, UiFrame *puf, Rect pop_rect, b3
 
         if (cols.show_loc && cols.loc_w > POP_ROW_MIN_SZ) {
             Str raw_loc = item->is_scratch
-                              ? STR("Auto-saved")
+                              ? note_tr(app, STR("Auto-saved"))
                               : note_recent_shorten_parent(&app->frame, path_s, home_s);
             Str fit_loc = note_recent_ellipsize_loc(&app->frame, OS_FONT_REGULAR, pf.f12,
                                                     raw_loc, cols.loc_w);
@@ -380,7 +380,7 @@ static void note_draw_recent_popover(NoteUi *ui, UiFrame *puf, Rect pop_rect, b3
 
         char ln_buf[NPREV_FMT_CAP];
         b32 is_missing = 0;
-        note_recent_format_lines(meta, ln_buf, (isize)sizeof(ln_buf), &is_missing);
+        note_recent_format_lines(app, meta, ln_buf, (isize)sizeof(ln_buf), &is_missing);
         Str fit_ln = note_pop_ellipsize(&app->frame, OS_FONT_REGULAR, pf.f12,
                                         str_from_cstr(ln_buf), cols.lines_w);
         if (fit_ln.len > 0) {

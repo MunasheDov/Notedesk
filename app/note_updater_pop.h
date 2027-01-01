@@ -38,7 +38,7 @@ static const f32 UPOP_SBAR_W_DP     = 10.0f;
 static const f32 UPOP_SRC_ROW_DP    = 18.0f;
 static const f32 UPOP_CHK_ROW_DP    = 20.0f;
 static const f32 UPOP_GAP_DP        = 6.0f;
-static const f32 UPOP_WHEEL_STEP    = 44.0f;
+static const f32 UPOP_WHEEL_STEP    = 84.0f;
 
 static b32 note_updater_source_visible(const NoteApp *app) {
     if (!app) return 0;

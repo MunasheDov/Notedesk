@@ -105,14 +105,14 @@ static inline void note_table_wheel_scroll(const NoteApp *app, const OS_Input *i
                                            i32 max_scroll_x, i64 *io_scroll_row,
                                            f32 *io_scroll_rem_px, i32 *io_scroll_x) {
     f32 speed = note_effective_scroll_speed(app);
-    if ((inp->mods & OS_MOD_SHIFT) != 0 || f32_abs(inp->scroll_x) > OS_SCROLL_EPS) {
-        f32 dx = (f32_abs(inp->scroll_x) > OS_SCROLL_EPS) ? inp->scroll_x : inp->scroll_y;
+    f32 h_axis = ui_wheel_horiz_axis(inp);
+    if (f32_abs(h_axis) > OS_SCROLL_EPS) {
         i32 hstep = ui_sc(dpi, (f32)hstep_dp, hstep_min);
-        *io_scroll_x = i32_clamp(0, *io_scroll_x + (i32)(dx * (f32)hstep * speed), max_scroll_x);
+        (void)ui_wheel_scroll_i32(io_scroll_x, max_scroll_x, h_axis, (f32)hstep, speed);
         return;
     }
     f32 step = inp->scroll_is_smooth ? (smooth_dp * dpi) : (f32)(row_h * wheel_rows);
-    *io_scroll_rem_px += inp->scroll_y * step * speed;
+    *io_scroll_rem_px += ui_wheel_step_px(inp->scroll_y, step, speed);
     i64 drows = (i64)(*io_scroll_rem_px / (f32)row_h);
     if (drows != 0) {
         i64 prev = *io_scroll_row;

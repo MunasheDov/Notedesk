@@ -12,7 +12,23 @@ enum {
     NOTE_FOLD_MAX_REGIONS  = 4096,
     NOTE_SPELL_MAX_SUGS    = 5,
     NOTE_SPELL_WORD_CAP    = 64,
+    NOTE_SIDEBAR_DIV_MIN   = 4,
+    NOTE_SIDEBAR_W_MIN     = 120,
+    NOTE_SIDEBAR_W_MAX     = 560,
 };
+
+typedef struct {
+    f32 width_dp;
+    b32 dragging;
+    i32 grab_dx;
+    f64 last_click_t;
+} NoteSidebarResize;
+
+typedef struct {
+    f32 ratio;
+    b32 dragging;
+    f64 last_click_t;
+} NoteRatioSplit;
 
 typedef struct {
     i64 cur;
@@ -65,8 +81,13 @@ typedef struct {
     i64             ctx_spell_lo;
     i64             ctx_spell_hi;
     char            ctx_spell_word[NOTE_SPELL_WORD_CAP];
-    char            ctx_spell_sugs[NOTE_SPELL_MAX_SUGS][NOTE_SPELL_WORD_CAP];
-    i32             ctx_spell_sug_count;
+    char              ctx_spell_sugs[NOTE_SPELL_MAX_SUGS][NOTE_SPELL_WORD_CAP];
+    i32               ctx_spell_sug_count;
+    NoteSidebarResize dir_browser_resize;
+    NoteSidebarResize outline_resize;
+    NoteSidebarResize search_dock_resize;
+    NoteSidebarResize codes_dock_resize;
+    NoteRatioSplit    vis_preview_split;
 } NoteAppV3State;
 
 static inline NoteTabV3Ext *note_tab_v3_ensure(NoteTab *tab) {
@@ -87,4 +108,41 @@ static inline NoteAppV3State *note_app_v3_ensure(NoteApp *app) {
 
 static inline const NoteAppV3State *note_app_v3_get(const NoteApp *app) {
     return app ? (const NoteAppV3State *)app->v3_app : 0;
+}
+
+static const f32 NOTE_VIS_SPLIT_MIN_R = 0.20f;
+static const f32 NOTE_VIS_SPLIT_MAX_R = 0.80f;
+
+static inline b32 note_v3_ini_apply_kv(NoteApp *app, Str key, Str val) {
+    f32 fv = 0.0f;
+    if (str_eq_nocase(key, STR("dir_browser_width")) && str_parse_f32(val, &fv)) {
+        NoteAppV3State *v3 = note_app_v3_ensure(app);
+        if (v3) v3->dir_browser_resize.width_dp = f32_clamp((f32)NOTE_SIDEBAR_W_MIN, fv, (f32)NOTE_SIDEBAR_W_MAX);
+        return 1;
+    }
+    if (str_eq_nocase(key, STR("outline_width")) && str_parse_f32(val, &fv)) {
+        NoteAppV3State *v3 = note_app_v3_ensure(app);
+        if (v3) v3->outline_resize.width_dp = f32_clamp((f32)NOTE_SIDEBAR_W_MIN, fv, (f32)NOTE_SIDEBAR_W_MAX);
+        return 1;
+    }
+    if (str_eq_nocase(key, STR("vis_split_ratio")) && str_parse_f32(val, &fv)) {
+        NoteAppV3State *v3 = note_app_v3_ensure(app);
+        if (v3) v3->vis_preview_split.ratio = f32_clamp(NOTE_VIS_SPLIT_MIN_R, fv, NOTE_VIS_SPLIT_MAX_R);
+        return 1;
+    }
+    return 0;
+}
+
+static inline void note_v3_ini_write(const NoteApp *app, StrBuf *sb) {
+    const NoteAppV3State *v3 = note_app_v3_get(app);
+    if (!v3 || !sb) return;
+    if (v3->dir_browser_resize.width_dp > 0.0f) {
+        sb_fmt(sb, "dir_browser_width = %.1f\n", (f64)v3->dir_browser_resize.width_dp);
+    }
+    if (v3->outline_resize.width_dp > 0.0f) {
+        sb_fmt(sb, "outline_width = %.1f\n", (f64)v3->outline_resize.width_dp);
+    }
+    if (v3->vis_preview_split.ratio > 0.0f) {
+        sb_fmt(sb, "vis_split_ratio = %.3f\n", (f64)v3->vis_preview_split.ratio);
+    }
 }

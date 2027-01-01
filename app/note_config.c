@@ -378,6 +378,8 @@ static void note_ini_apply_setting(NoteApp *app, Str key, Str val, b32 load_win,
         if (win_pos_mask) *win_pos_mask |= 2u;
     } else if (load_win && str_eq_nocase(key, STR("win_max")) && str_parse_i64(val, &iv)) {
         app->saved_win.maximized = (iv != 0);
+    } else {
+        (void)note_v3_ini_apply_kv(app, key, val);
     }
 }
 
@@ -548,6 +550,7 @@ b32 note_app_save_config(NoteApp *app) {
     if (app->saved_win.w > 0 && app->saved_win.h > 0) sb_fmt(&sb, "win_w = %d\nwin_h = %d\n", app->saved_win.w, app->saved_win.h);
     if (app->saved_win.has_pos) sb_fmt(&sb, "win_x = %d\nwin_y = %d\n", app->saved_win.x, app->saved_win.y);
     sb_fmt(&sb, "win_max = %d\n", app->saved_win.maximized ? 1 : 0);
+    note_v3_ini_write(app, &sb);
 
     note_tweaks_write_ini(&sb, note_data_tweaks_for_save(app));
 

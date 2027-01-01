@@ -878,13 +878,9 @@ static void note_proj_search_draw(NoteUi *ui, Rect panel_r) {
     f32 content_h = (f32)hit_cnt * (f32)row_h;
     f32 view_h = (f32)body_r.h;
     f32 max_y = f32_max(0.0f, content_h - view_h);
-    if (ui->f.allow_input && ui_region_contains(body_r, inp->mouse_x, inp->mouse_y) &&
-        f32_abs(inp->scroll_y) > OS_SCROLL_EPS && max_y > 0.0f) {
-        f32 step = -(inp->scroll_y) * (f32)(row_h * NPS_WHEEL_ROWS) * note_effective_scroll_speed(app);
-        ps->scroll.target_y = f32_clamp(0.0f, ps->scroll.target_y + step, max_y);
-        if (ui->f.needs_redraw) *ui->f.needs_redraw = 1;
-    }
-    if (smooth_scroll_step(&ps->scroll, max_y, ui->f.dt, app->scroll_smooth)) app->animating = 1;
+    (void)ui_scroll_wheel_step(&ps->scroll, inp, body_r, max_y, (f32)(row_h * NPS_WHEEL_ROWS),
+                               note_effective_scroll_speed(app), ui->f.dt, app->scroll_smooth,
+                               ui->f.allow_input, &app->animating, ui->f.needs_redraw);
 
     Rect sbar_r = rect_make(0, 0, 0, 0);
     Rect list_r = body_r;

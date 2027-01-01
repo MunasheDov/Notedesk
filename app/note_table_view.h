@@ -593,9 +593,9 @@ static void note_tbl_handle_mouse(NoteUi *ui, NoteTab *tab, NoteTableState *ts,
         ts->col_manual[rc_drag] = 1;
         return;
     }
-    if (hot && (f32_abs(inp->scroll_y) > OS_SCROLL_EPS || f32_abs(inp->scroll_x) > OS_SCROLL_EPS)) {
-        if ((inp->mods & OS_MOD_CTRL) != 0 && f32_abs(inp->scroll_y) > OS_SCROLL_EPS) {
-            note_app_set_editor_font_size(app, app->editor_font_size + (inp->scroll_y < 0.0f ? 1 : -1));
+    if (hot && (ui_wheel_has_y(inp) || ui_wheel_has_x(inp))) {
+        if ((inp->mods & OS_MOD_CTRL) != 0 && ui_wheel_has_y(inp)) {
+            note_app_set_editor_font_size(app, app->editor_font_size + ui_wheel_zoom_step(inp));
         } else {
             note_table_wheel_scroll(app, inp, dpi, NE_SCROLL_SMOOTH_STEP, g->row_h, NTBL_WHEEL_ROWS,
                                     NE_HSCROLL_STEP_PX, NTBL_HSCROLL_STEP_MIN, g->lay.max_scroll_row,

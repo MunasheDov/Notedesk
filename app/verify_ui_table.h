@@ -637,7 +637,7 @@ static i32 vui_check_json_tree(VuiSession *s, const char *name) {
     Rect er = app->anchors.editor_rect;
     s->inp.mouse_x = er.x + er.w / 2;
     s->inp.mouse_y = er.y + er.h / 2;
-    s->inp.scroll_y = -4.0f;
+    s->inp.scroll_y = 4.0f;
     viols += vui_step_frame(s, name);
 
     viols += vui_click(s, name, er.x + 80, er.y + 70, OS_MBTN_LEFT);

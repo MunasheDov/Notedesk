@@ -949,18 +949,19 @@ static void note_diff_draw_viewport(NoteUi *ui, Rect er) {
     note_diff_draw_hbar(ui, dv, &g);
 
     b32 hot = note_editor_canvas_begin(c, inp, ui->f.allow_input && !dv->dragging_vbar && !dv->dragging_hbar, g.body_r);
-    if (hot && (f32_abs(inp->scroll_y) > OS_SCROLL_EPS || f32_abs(inp->scroll_x) > OS_SCROLL_EPS)) {
+    if (hot && (ui_wheel_has_y(inp) || ui_wheel_has_x(inp))) {
         f32 dpi = editor_dpi(app), spd = note_effective_scroll_speed(app);
-        if ((inp->mods & OS_MOD_CTRL) != 0 && f32_abs(inp->scroll_y) > OS_SCROLL_EPS) {
-            note_app_set_editor_font_size(app, app->editor_font_size + (inp->scroll_y < 0.0f ? 1 : -1));
-        } else if ((inp->mods & OS_MOD_SHIFT) != 0 || f32_abs(inp->scroll_x) > OS_SCROLL_EPS) {
-            f32 dx = (f32_abs(inp->scroll_x) > OS_SCROLL_EPS) ? inp->scroll_x : inp->scroll_y;
+        f32 h_axis = ui_wheel_horiz_axis(inp);
+        if ((inp->mods & OS_MOD_CTRL) != 0 && ui_wheel_has_y(inp)) {
+            note_app_set_editor_font_size(app, app->editor_font_size + ui_wheel_zoom_step(inp));
+        } else if (f32_abs(h_axis) > OS_SCROLL_EPS) {
             i32 hstep = ui_sc(dpi, (f32)NE_HSCROLL_STEP_PX, NDIFF_HSCROLL_MIN);
-            dv->scroll_x = i32_clamp(0, dv->scroll_x + (i32)(dx * (f32)hstep * spd), g.max_scroll_x);
-        } else if (f32_abs(inp->scroll_y) > OS_SCROLL_EPS) {
+            (void)ui_wheel_scroll_i32(&dv->scroll_x, g.max_scroll_x, h_axis, (f32)hstep, spd);
+        } else if (ui_wheel_has_y(inp)) {
             f32 step = inp->scroll_is_smooth ? (NE_SCROLL_SMOOTH_STEP * dpi) : (f32)(g.lh * NDIFF_WHEEL_ROWS);
             dv->scroll_rem_px = f32_clamp(-(f32)NE_SCROLL_MAX_REM_PX,
-                                          dv->scroll_rem_px + inp->scroll_y * step * spd, (f32)NE_SCROLL_MAX_REM_PX);
+                                          dv->scroll_rem_px + ui_wheel_step_px(inp->scroll_y, step, spd),
+                                          (f32)NE_SCROLL_MAX_REM_PX);
         }
         *ui->f.needs_redraw = 1;
     }

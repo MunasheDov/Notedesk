@@ -260,13 +260,9 @@ static b32 nbv_cut_btn(NoteUi *ui, Rect *row, const NoteBinMetrics *m, Str lbl,
 
 static Rect nbv_step_scroll_pane(NoteUi *ui, ScrollState *sc, Rect box, f32 content_h, i32 row_h) {
     f32 max_s = f32_max(0.0f, content_h - (f32)box.h);
-    if (ui->f.allow_input && ui_region_contains(box, ui->f.inp->mouse_x, ui->f.inp->mouse_y) &&
-        f32_abs(ui->f.inp->scroll_y) > OS_SCROLL_EPS) {
-        f32 step = ui->f.inp->scroll_y * (f32)(row_h * NBV_WHEEL_ROWS) * note_effective_scroll_speed(ui->app);
-        sc->target_y = f32_clamp(0.0f, sc->target_y + step, max_s);
-        *ui->f.needs_redraw = 1;
-    }
-    if (smooth_scroll_step(sc, max_s, ui->f.dt, ui->app->scroll_smooth)) ui->app->animating = 1;
+    (void)ui_scroll_wheel_step(sc, ui->f.inp, box, max_s, (f32)(row_h * NBV_WHEEL_ROWS),
+                               note_effective_scroll_speed(ui->app), ui->f.dt, ui->app->scroll_smooth,
+                               ui->f.allow_input, &ui->app->animating, ui->f.needs_redraw);
     Rect view_r = box;
     i32 sb_w = ui_sc(ui->f.scale, ui->app->tw.sbar_w, NBV_SB_MIN_W);
     if (max_s > 1.0f) ui_scrollbar(&ui->f, rect_cut_right(&view_r, sb_w), content_h, (f32)view_r.h, sc);

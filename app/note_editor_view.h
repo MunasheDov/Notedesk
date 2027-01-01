@@ -537,21 +537,19 @@ static void draw_editor_viewport(NoteUi *ui, NoteTab *tab, Rect er) {
 
     /* Handle wheel scrolling (Chan-style critically-damped smooth spring) */
     f32 eff_spd = note_effective_scroll_speed(app);
-    if (hot && (f32_abs(inp->scroll_y) > OS_SCROLL_EPS || f32_abs(inp->scroll_x) > OS_SCROLL_EPS)) {
-        b32 shift = (inp->mods & OS_MOD_SHIFT) != 0;
+    if (hot && (ui_wheel_has_y(inp) || ui_wheel_has_x(inp))) {
         b32 ctrl = (inp->mods & OS_MOD_CTRL) != 0;
-        if (ctrl && f32_abs(inp->scroll_y) > OS_SCROLL_EPS) {
-            i32 delta = (inp->scroll_y < 0.0f) ? 1 : -1;
-            note_app_set_editor_font_size(app, app->editor_font_size + delta);
+        f32 h_axis = ui_wheel_horiz_axis(inp);
+        if (ctrl && ui_wheel_has_y(inp)) {
+            note_app_set_editor_font_size(app, app->editor_font_size + ui_wheel_zoom_step(inp));
             *ui->f.needs_redraw = 1;
-        } else if (!app->word_wrap && (shift || f32_abs(inp->scroll_x) > OS_SCROLL_EPS)) {
-            f32 dx = (f32_abs(inp->scroll_x) > OS_SCROLL_EPS) ? inp->scroll_x : inp->scroll_y;
+        } else if (!app->word_wrap && f32_abs(h_axis) > OS_SCROLL_EPS) {
             i32 hstep = ui_sc(dpi, (f32)NE_HSCROLL_STEP_PX, NE_HSCROLL_STEP_PX);
             i32 hlim = i32_max(tab->scroll_x, i32_max(0, tab->max_vis_line_px + text_pad_x - wrap_w));
-            tab->scroll_x = i32_clamp(0, tab->scroll_x + (i32)(dx * (f32)hstep * eff_spd), hlim);
-        } else if (f32_abs(inp->scroll_y) > OS_SCROLL_EPS) {
+            (void)ui_wheel_scroll_i32(&tab->scroll_x, hlim, h_axis, (f32)hstep, eff_spd);
+        } else if (ui_wheel_has_y(inp)) {
             f32 step = inp->scroll_is_smooth ? (NE_SCROLL_SMOOTH_STEP * dpi) : (app->tw.scroll_step_px * dpi);
-            f32 delta_px = inp->scroll_y * step * eff_spd;
+            f32 delta_px = ui_wheel_step_px(inp->scroll_y, step, eff_spd);
             b32 at_top_bound = (delta_px < 0.0f &&
                                 editor_at_top(tab->top_line, tab->top_subrow) &&
                                 tab->scroll_px_off <= 0.0f && tab->scroll_rem_px <= 0.0f);

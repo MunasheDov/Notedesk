@@ -801,14 +801,9 @@ void note_json_tree_draw_viewport(NoteUi *ui, NoteTab *tab, Rect ed_r) {
 
     b32 hot = note_json_tree_canvas_begin(c, inp, ui->f.allow_input, g.body_r);
     if (jt && hot) {
-        if (f32_abs(inp->scroll_y) > OS_SCROLL_EPS && g.max_scroll_row > 0) {
-            i32 delta = (i32)(-(inp->scroll_y) * (f32)NJT_WHEEL_ROWS * note_effective_scroll_speed(app));
-            if (delta == 0) delta = (inp->scroll_y > 0.0f) ? -1 : 1;
-            i32 next_sr = i32_clamp(0, jt->scroll_row + delta, g.max_scroll_row);
-            if (next_sr != jt->scroll_row) {
-                jt->scroll_row = next_sr;
-                if (ui->f.needs_redraw) *ui->f.needs_redraw = 1;
-            }
+        if (ui_wheel_scroll_i32(&jt->scroll_row, g.max_scroll_row, inp->scroll_y,
+                                (f32)NJT_WHEEL_ROWS, note_effective_scroll_speed(app))) {
+            if (ui->f.needs_redraw) *ui->f.needs_redraw = 1;
         }
         if (!jt->has_err && jt->vis_count > 0) {
             i32 vrow = jt->scroll_row + (inp->mouse_y - g.body_r.y) / g.lh;

@@ -377,7 +377,7 @@ static void note_grid_handle_mouse(NoteUi *ui, const NoteGridModel *m, NoteGridS
         gs->col_manual[rc_drag] = 1;
         return;
     }
-    if (hot && (f32_abs(inp->scroll_y) > OS_SCROLL_EPS || f32_abs(inp->scroll_x) > OS_SCROLL_EPS)) {
+    if (hot && (ui_wheel_has_y(inp) || ui_wheel_has_x(inp))) {
         note_table_wheel_scroll(app, inp, dpi, NGRID_SMOOTH_SCROLL_DP, g->row_h, NGRID_WHEEL_ROWS,
                                 NGRID_HSCROLL_STEP_DP, NGRID_HSCROLL_STEP_MIN, g->lay.max_scroll_row,
                                 g->lay.max_scroll_x, &gs->scroll_row, &gs->scroll_rem_px, &gs->scroll_x);

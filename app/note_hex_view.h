@@ -506,16 +506,9 @@ void note_hex_draw_viewport(NoteUi *ui, Rect ed_r) {
         nhex_handle_keys(app, tab, inp, &g, ui->f.needs_redraw);
 
         if (ui_region_contains(ed_r, inp->mouse_x, inp->mouse_y) &&
-            f32_abs(inp->scroll_y) > OS_SCROLL_EPS) {
-            f32 mult = note_effective_scroll_speed(app);
-            f32 raw_d = -(inp->scroll_y) * (f32)NHEX_WHEEL_ROWS * mult;
-            i64 delta = (i64)raw_d;
-            if (delta == 0) delta = (inp->scroll_y > 0.0f) ? -1 : 1;
-            i64 next_sr = i64_clamp(0, tab->hex_scroll_row + delta, g.max_scroll_row);
-            if (next_sr != tab->hex_scroll_row) {
-                tab->hex_scroll_row = next_sr;
-                if (ui->f.needs_redraw) *ui->f.needs_redraw = 1;
-            }
+            ui_wheel_scroll_i64(&tab->hex_scroll_row, g.max_scroll_row, inp,
+                                (f32)NHEX_WHEEL_ROWS, note_effective_scroll_speed(app))) {
+            if (ui->f.needs_redraw) *ui->f.needs_redraw = 1;
         }
 
         i64 hit_off = 0;

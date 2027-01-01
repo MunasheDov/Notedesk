@@ -37,21 +37,10 @@ static i32 note_pop_hdr_height(f32 z) {
 static void note_pop_step_scroll_ex(NoteUi *ui, Rect hit_r, f32 tot_h, f32 view_h,
                                     f32 wheel_dp, b32 allow_wheel, ScrollState *sc) {
     NoteApp *app = ui->app;
-    const OS_Input *inp = ui->f.inp;
     f32 max_s = f32_max(0.0f, tot_h - view_h);
-    if (allow_wheel && ui_region_contains(hit_r, inp->mouse_x, inp->mouse_y) &&
-        f32_abs(inp->scroll_y) > POP_EPS_TINY) {
-        f32 step = inp->scroll_y * wheel_dp * ui->f.scale * note_effective_scroll_speed(app);
-        f32 next_t = f32_clamp(0.0f, sc->target_y + step, max_s);
-        if (next_t == sc->target_y &&
-            ((next_t <= 0.0f && step < 0.0f) || (next_t >= max_s && step > 0.0f))) {
-            sc->vel_y = 0.0f;
-        }
-        sc->target_y = next_t;
-    }
-    if (smooth_scroll_step(sc, max_s, ui->f.dt, app->scroll_smooth)) {
-        app->animating = 1;
-    }
+    (void)ui_scroll_wheel_step(sc, ui->f.inp, hit_r, max_s, wheel_dp * ui->f.scale,
+                               note_effective_scroll_speed(app), ui->f.dt, app->scroll_smooth,
+                               allow_wheel, &app->animating, ui->f.needs_redraw);
 }
 
 static void note_pop_step_scroll(NoteUi *ui, Rect list_r, f32 tot_h, ScrollState *sc) {
@@ -90,9 +79,10 @@ static b32 note_pop_split_sb(Rect *inner, f32 tot_h, i32 sb_w, Rect *out_sb) {
 static b32 note_pop_begin_scroll_list(NoteUi *ui, const UiFrame *puf, Rect *io_inner, f32 tot_h,
                                       i32 sb_w, b32 pop_allow_click, ScrollState *sc,
                                       Rect *out_sb, b32 *out_need_sb, UiFrame *out_list_f) {
+    Rect wheel_r = *io_inner;
     *out_need_sb = note_pop_split_sb(io_inner, tot_h, sb_w, out_sb);
     if (io_inner->w < 1 || io_inner->h < 1) return 0;
-    note_pop_step_scroll(ui, *io_inner, tot_h, sc);
+    note_pop_step_scroll_ex(ui, wheel_r, tot_h, (f32)io_inner->h, POP_WHEEL_STEP_DP, pop_allow_click, sc);
     *out_list_f = *puf;
     out_list_f->allow_input = pop_allow_click &&
                               ui_region_contains(*io_inner, ui->f.inp->mouse_x, ui->f.inp->mouse_y);

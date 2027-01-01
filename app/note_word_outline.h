@@ -8,6 +8,7 @@
  */
 
 #include "app/note_word_shared.h"
+#include "app/note_i18n.h"
 
 enum {
     WOUT_MAX_ITEMS     = 512,
@@ -387,13 +388,12 @@ void note_word_draw_outline(NoteUi *ui, Rect side_r) {
 
     note_surface_begin(c, NOTE_WT_OUTLINE, STR("outline"), side_r, UI_WF_NONE);
     draw_rect_fill(c, side_r, th->bar_bg);
-    draw_rect_fill(c, rect_get_right(side_r, 1), th->bar_border);
 
-    Rect body = rect_make(side_r.x, side_r.y, i32_max(1, side_r.w - 1), side_r.h);
+    Rect body = side_r;
     Rect hdr = {0};
     if (note_word_draw_dock_hdr(ui, &body, WOUT_HDR_H_DP, WOUT_HDR_H_MIN,
                                 WOUT_CLOSE_W_DP, WOUT_CLOSE_W_MIN,
-                                STR("Close Document Map (Ctrl+Shift+O)"), 1, &hdr)) {
+                                note_tr(app, STR("Close Document Map (Ctrl+Shift+O)")), 1, &hdr)) {
         app->show_outline = 0;
     }
 
@@ -404,13 +404,13 @@ void note_word_draw_outline(NoteUi *ui, Rect side_r) {
     if (hdr.w > pad_x * 2) {
         canvas_push_clip(c, rect_pad_xy(hdr, pad_x, 0));
         draw_text(c, OS_FONT_BOLD, f12, hdr.x + pad_x, hdr.y + (hdr.h - fm12.line_height) / 2,
-                  STR("Outline"), th->text);
+                  note_tr(app, STR("Outline")), th->text);
         canvas_pop_clip(c);
     }
 
     WordOutlineCache *oc = word_outline_sync(app, tab);
     if (!oc || oc->count <= 0) {
-        Str empty = STR("No headings or symbols");
+        Str empty = note_tr(app, STR("No headings or symbols"));
         i32 ew = os_text_width(OS_FONT_REGULAR, f11, empty);
         canvas_push_clip(c, body);
         draw_text(c, OS_FONT_REGULAR, f11, body.x + i32_max(pad_x, (body.w - ew) / 2),
@@ -431,15 +431,10 @@ void note_word_draw_outline(NoteUi *ui, Rect side_r) {
     f32 content_h = (f32)(oc->count * row_h);
     f32 max_scroll = f32_max(0.0f, content_h - (f32)body.h);
 
-    if (ui->f.allow_input && ui_region_contains(body, inp->mouse_x, inp->mouse_y) &&
-        f32_abs(inp->scroll_y) > OS_SCROLL_EPS) {
-        f32 delta = inp->scroll_y * (f32)(row_h * WOUT_WHEEL_LINES) * note_effective_scroll_speed(app);
-        app->outline_scroll.target_y = f32_clamp(0.0f, app->outline_scroll.target_y + delta, max_scroll);
-        *ui->f.needs_redraw = 1;
-    }
-    if (smooth_scroll_step(&app->outline_scroll, max_scroll, ui->f.dt, app->scroll_smooth)) {
-        app->animating = 1;
-    }
+    (void)ui_scroll_wheel_step(&app->outline_scroll, inp, body, max_scroll,
+                               (f32)(row_h * WOUT_WHEEL_LINES), note_effective_scroll_speed(app),
+                               ui->f.dt, app->scroll_smooth, ui->f.allow_input,
+                               &app->animating, ui->f.needs_redraw);
 
     Rect list_r = body;
     if (max_scroll > 1.0f) {

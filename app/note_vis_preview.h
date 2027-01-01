@@ -796,13 +796,10 @@ void note_vis_preview_draw_pane(NoteUi *ui, NoteTab *tab, Rect preview_r) {
         if (spin_anim) app->animating = 1;
     } else if (kind == VIS_KIND_MTL) {
         vp->cam.drag_mode = N3D_DRAG_NONE;
-        if (in_body && f32_abs(inp->scroll_y) > OS_SCROLL_EPS) {
-            i32 max_s = i32_max(0, vp->mtl_content_h - body_r.h);
-            i32 next_s = i32_clamp(0, vp->mtl_scroll_y - (i32)(inp->scroll_y * (f32)NVP_MTL_SCROLL_STEP), max_s);
-            if (next_s != vp->mtl_scroll_y) {
-                vp->mtl_scroll_y = next_s;
-                if (ui->f.needs_redraw) *ui->f.needs_redraw = 1;
-            }
+        if (in_body && ui_wheel_scroll_i32(&vp->mtl_scroll_y, i32_max(0, vp->mtl_content_h - body_r.h),
+                                           inp->scroll_y, (f32)NVP_MTL_SCROLL_STEP,
+                                           note_effective_scroll_speed(app))) {
+            if (ui->f.needs_redraw) *ui->f.needs_redraw = 1;
         }
     } else {
         vp->cam.drag_mode = N3D_DRAG_NONE;

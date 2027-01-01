@@ -200,9 +200,8 @@ static void note_minimap_draw(NoteUi *ui, NoteTab *tab, Rect r) {
             b32 on_slider = (inp->mouse_y >= cur_slider_y && inp->mouse_y < cur_slider_y + slider_h) ? 1 : 0;
             g_minimap_grab_y = on_slider ? (inp->mouse_y - cur_slider_y) : (slider_h / 2);
         }
-        if (f32_abs(inp->scroll_y) > OS_SCROLL_EPS && max_top > 0) {
-            i64 step = (i64)(inp->scroll_y * (f32)NMM_WHEEL_LINES);
-            if (step == 0) step = (inp->scroll_y > 0.0f) ? 1 : -1;
+        if (ui_wheel_has_y(inp) && max_top > 0) {
+            i64 step = ui_wheel_step_rows(inp->scroll_y, (f32)NMM_WHEEL_LINES, note_effective_scroll_speed(app));
             nmm_jump_top_line(ui, tab, i64_clamp(0, tab->top_line + step, max_top));
         }
     }

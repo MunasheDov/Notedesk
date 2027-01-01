@@ -35,10 +35,12 @@ enum {
     NVD_WBAR_MIN_H       = 22,
     NVD_OUTLINE_MIN_W    = 140,
     NVD_OUTLINE_MIN_EDW  = 520,
+    NVD_OUTLINE_REM_W    = 240,
     NVD_CODES_MIN_H      = 72,
     NVD_CODES_MIN_EDH    = 240,
-    NVD_SEARCH_MIN_H     = 120,
+    NVD_SEARCH_MIN_H     = 100,
     NVD_SEARCH_MIN_EDH   = 280,
+    NVD_DOCK_REM_MIN_H   = 100,
     NVD_RULER_MIN_H      = 16,
     NVD_MIN_EDITOR_H     = 40,
     NVD_BMK_RAD_MIN      = 3,
@@ -51,8 +53,14 @@ enum {
 
 static const f32 NVD_WBAR_H_DP       = 28.0f;
 static const f32 NVD_OUTLINE_W_DP    = 200.0f;
+static const f32 NVD_OUTLINE_MIN_DP  = 140.0f;
+static const f32 NVD_OUTLINE_MAX_DP  = 480.0f;
 static const f32 NVD_CODES_H_DP      = 96.0f;
+static const f32 NVD_CODES_MIN_H_DP  = 72.0f;
+static const f32 NVD_CODES_MAX_H_DP  = 320.0f;
 static const f32 NVD_SEARCH_H_DP     = 180.0f;
+static const f32 NVD_SEARCH_MIN_H_DP = 100.0f;
+static const f32 NVD_SEARCH_MAX_H_DP = 460.0f;
 static const f32 NVD_RULER_H_DP      = 20.0f;
 static const f32 NVD_BMK_RAD_DP      = 3.5f;
 static const f32 NVD_BMK_X_DP        = 6.0f;
@@ -109,28 +117,43 @@ static void note_views_layout_and_draw_docks(NoteUi *ui, Rect *io_ed_r) {
         }
     }
 
-    /* 2. 200dp Document Outline sidebar on left when viewport >= 520px */
+    /* 2. Resizable Document Outline sidebar on left when viewport >= 520px */
     if (app->show_outline && io_ed_r->w >= NVD_OUTLINE_MIN_EDW) {
-        i32 side_w = i32_min(ui_sc(z, NVD_OUTLINE_W_DP, NVD_OUTLINE_MIN_W), io_ed_r->w / 2);
-        if (side_w >= NVD_OUTLINE_MIN_W) {
-            Rect side_r = rect_cut_left(io_ed_r, side_w);
-            note_word_draw_outline(ui, side_r);
+        NoteAppV3State *v3 = note_app_v3_ensure(app);
+        Rect side_r = {0};
+        b32 committed = 0;
+        if (v3 && note_sidebar_cut_with_resize(ui, io_ed_r, &v3->outline_resize,
+                                               STR("outline_resize"),
+                                               NVD_OUTLINE_W_DP, NVD_OUTLINE_MIN_DP, NVD_OUTLINE_MAX_DP,
+                                               NVD_OUTLINE_MIN_W, NVD_OUTLINE_REM_W, &side_r, &committed)) {
+            if (committed) note_app_mark_config_dirty(app, 0, ui->now_sec);
+            NoteUi side_ui = *ui;
+            if (v3->outline_resize.dragging || committed) side_ui.f.allow_input = 0;
+            note_word_draw_outline(&side_ui, side_r);
         }
     }
 
-    /* 3. Bottom dock: Reveal Codes (96dp) OR Search Panel (180dp) */
-    if (app->show_search_panel && app->focus == FOCUS_SEARCH_PANEL && io_ed_r->h >= NVD_SEARCH_MIN_EDH) {
-        i32 dh = i32_min(ui_sc(z, NVD_SEARCH_H_DP, NVD_SEARCH_MIN_H), io_ed_r->h / 2);
-        Rect dock_r = rect_cut_bottom(io_ed_r, dh);
-        note_search_panel_draw(ui, dock_r);
-    } else if (app->show_reveal_codes && io_ed_r->h >= NVD_CODES_MIN_EDH) {
-        i32 dh = i32_min(ui_sc(z, NVD_CODES_H_DP, NVD_CODES_MIN_H), io_ed_r->h / 2);
-        Rect dock_r = rect_cut_bottom(io_ed_r, dh);
-        note_word_draw_reveal_codes(ui, dock_r);
-    } else if (app->show_search_panel && io_ed_r->h >= NVD_SEARCH_MIN_EDH) {
-        i32 dh = i32_min(ui_sc(z, NVD_SEARCH_H_DP, NVD_SEARCH_MIN_H), io_ed_r->h / 2);
-        Rect dock_r = rect_cut_bottom(io_ed_r, dh);
-        note_search_panel_draw(ui, dock_r);
+    /* 3. Resizable bottom dock: Reveal Codes (96dp) OR Search Panel (180dp) */
+    b32 show_search = (app->show_search_panel && io_ed_r->h >= NVD_SEARCH_MIN_EDH) ? 1 : 0;
+    b32 show_codes = (app->show_reveal_codes && io_ed_r->h >= NVD_CODES_MIN_EDH) ? 1 : 0;
+    b32 pick_search = (show_search && (app->focus == FOCUS_SEARCH_PANEL || !show_codes)) ? 1 : 0;
+    if (pick_search || show_codes) {
+        NoteAppV3State *v3 = note_app_v3_ensure(app);
+        Rect dock_r = {0};
+        b32 dcommit = 0;
+        if (v3 && note_bottom_dock_cut_with_resize(ui, io_ed_r,
+                                                   pick_search ? &v3->search_dock_resize : &v3->codes_dock_resize,
+                                                   pick_search ? STR("search_dock_resize") : STR("codes_dock_resize"),
+                                                   pick_search ? NVD_SEARCH_H_DP : NVD_CODES_H_DP,
+                                                   pick_search ? NVD_SEARCH_MIN_H_DP : NVD_CODES_MIN_H_DP,
+                                                   pick_search ? NVD_SEARCH_MAX_H_DP : NVD_CODES_MAX_H_DP,
+                                                   pick_search ? NVD_SEARCH_MIN_H : NVD_CODES_MIN_H,
+                                                   NVD_DOCK_REM_MIN_H, &dock_r, &dcommit)) {
+            NoteUi dock_ui = *ui;
+            if ((pick_search ? v3->search_dock_resize.dragging : v3->codes_dock_resize.dragging) || dcommit) dock_ui.f.allow_input = 0;
+            if (pick_search) note_search_panel_draw(&dock_ui, dock_r);
+            else note_word_draw_reveal_codes(&dock_ui, dock_r);
+        }
     }
 
     /* 4. 20dp Horizontal Ruler directly above editor in Word Mode */

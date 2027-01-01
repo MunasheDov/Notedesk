@@ -690,20 +690,38 @@ static void note_views_ext_layout_docks(NoteUi *ui, Rect *io_ed_r) {
         }
     }
     if (app->show_outline && io_ed_r->w >= NVD_OUTLINE_MIN_EDW) {
-        i32 side_w = i32_min(ui_sc(z, NVD_OUTLINE_W_DP, NVD_OUTLINE_MIN_W), io_ed_r->w / 2);
-        if (side_w >= NVD_OUTLINE_MIN_W) {
-            note_word_draw_outline(ui, rect_cut_left(io_ed_r, side_w));
+        NoteAppV3State *v3 = note_app_v3_ensure(app);
+        Rect side_r = {0};
+        b32 committed = 0;
+        if (v3 && note_sidebar_cut_with_resize(ui, io_ed_r, &v3->outline_resize, STR("outline_resize"),
+                                               NVD_OUTLINE_W_DP, NVD_OUTLINE_MIN_DP, NVD_OUTLINE_MAX_DP,
+                                               NVD_OUTLINE_MIN_W, NVD_OUTLINE_REM_W, &side_r, &committed)) {
+            if (committed) note_app_mark_config_dirty(app, 0, ui->now_sec);
+            NoteUi side_ui = *ui;
+            if (v3->outline_resize.dragging || committed) side_ui.f.allow_input = 0;
+            note_word_draw_outline(&side_ui, side_r);
         }
     }
-    if (app->show_search_panel && app->focus == FOCUS_SEARCH_PANEL && io_ed_r->h >= NVD_SEARCH_MIN_EDH) {
-        i32 dh = i32_min(ui_sc(z, NVD_SEARCH_H_DP, NVD_SEARCH_MIN_H), io_ed_r->h / 2);
-        note_views_ext_draw_search_dock(ui, rect_cut_bottom(io_ed_r, dh));
-    } else if (app->show_reveal_codes && io_ed_r->h >= NVD_CODES_MIN_EDH) {
-        i32 dh = i32_min(ui_sc(z, NVD_CODES_H_DP, NVD_CODES_MIN_H), io_ed_r->h / 2);
-        note_word_draw_reveal_codes(ui, rect_cut_bottom(io_ed_r, dh));
-    } else if (app->show_search_panel && io_ed_r->h >= NVD_SEARCH_MIN_EDH) {
-        i32 dh = i32_min(ui_sc(z, NVD_SEARCH_H_DP, NVD_SEARCH_MIN_H), io_ed_r->h / 2);
-        note_views_ext_draw_search_dock(ui, rect_cut_bottom(io_ed_r, dh));
+    b32 show_search = (app->show_search_panel && io_ed_r->h >= NVD_SEARCH_MIN_EDH) ? 1 : 0;
+    b32 show_codes = (app->show_reveal_codes && io_ed_r->h >= NVD_CODES_MIN_EDH) ? 1 : 0;
+    b32 pick_search = (show_search && (app->focus == FOCUS_SEARCH_PANEL || !show_codes)) ? 1 : 0;
+    if (pick_search || show_codes) {
+        NoteAppV3State *v3 = note_app_v3_ensure(app);
+        Rect dock_r = {0};
+        b32 dcommit = 0;
+        if (v3 && note_bottom_dock_cut_with_resize(ui, io_ed_r,
+                                                   pick_search ? &v3->search_dock_resize : &v3->codes_dock_resize,
+                                                   pick_search ? STR("search_dock_resize") : STR("codes_dock_resize"),
+                                                   pick_search ? NVD_SEARCH_H_DP : NVD_CODES_H_DP,
+                                                   pick_search ? NVD_SEARCH_MIN_H_DP : NVD_CODES_MIN_H_DP,
+                                                   pick_search ? NVD_SEARCH_MAX_H_DP : NVD_CODES_MAX_H_DP,
+                                                   pick_search ? NVD_SEARCH_MIN_H : NVD_CODES_MIN_H,
+                                                   NVD_DOCK_REM_MIN_H, &dock_r, &dcommit)) {
+            NoteUi dock_ui = *ui;
+            if ((pick_search ? v3->search_dock_resize.dragging : v3->codes_dock_resize.dragging) || dcommit) dock_ui.f.allow_input = 0;
+            if (pick_search) note_views_ext_draw_search_dock(&dock_ui, dock_r);
+            else note_word_draw_reveal_codes(&dock_ui, dock_r);
+        }
     }
     tab = note_app_active_tab(app);
     if (tab && tab->word_mode && !tab->is_diff && !tab->hex_mode) {
@@ -736,14 +754,19 @@ static void note_views_ext_draw_single_pane(NoteUi *ui, Rect pane_r) {
         if (tab->doc.is_binary || pane_r.w < min_split_w) {
             note_vis_preview_draw_pane(ui, tab, pane_r);
         } else {
-            Rect rem = pane_r;
-            i32 left_w = (pane_r.w - 1) / 2;
-            Rect left_r = rect_cut_left(&rem, left_w);
-            Rect div_r = rect_cut_left(&rem, 1);
-            Rect right_r = rem;
-            draw_editor_viewport(ui, tab, left_r);
-            draw_rect_fill(ui->f.c, div_r, ui->th->bar_border);
-            note_vis_preview_draw_pane(ui, tab, right_r);
+            NoteAppV3State *v3 = note_app_v3_ensure(ui->app);
+            Rect left_r = {0};
+            Rect right_r = {0};
+            b32 committed = 0;
+            b32 dragging = v3 ? note_ratio_split_h(ui, pane_r, &v3->vis_preview_split,
+                                                   STR("vis_preview_split"),
+                                                   NSPLIT_RATIO_DEF, NSPLIT_RATIO_MIN, NSPLIT_RATIO_MAX,
+                                                   NSPLIT_MIN_PANE_W, &left_r, &right_r, &committed) : 0;
+            if (committed) note_app_mark_config_dirty(ui->app, 0, ui->now_sec);
+            NoteUi sub_ui = *ui;
+            if (dragging) sub_ui.f.allow_input = 0;
+            draw_editor_viewport(&sub_ui, tab, left_r);
+            note_vis_preview_draw_pane(&sub_ui, tab, right_r);
         }
         ui->app->fast_paint.valid = 0;
         return;
@@ -755,17 +778,15 @@ static void note_views_ext_render_editor_area(NoteUi *ui, NoteTab *tab, ChromeAn
     (void)note_views_render_editor_area;
     (void)tab;
     Rect ed_r = ca->editor_rect;
-    if (!ui->app->distraction_free) {
-        i32 db_w = note_dir_browser_width(ui, ed_r);
-        if (db_w > 0) {
-            Rect db_r = rect_cut_left(&ed_r, db_w);
-            note_dir_browser_draw(ui, db_r);
-        }
-    }
+    b32 resizing_side = note_dir_browser_layout_and_draw(ui, &ed_r);
     note_views_ext_layout_docks(ui, &ed_r);
+    const NoteAppV3State *v3 = note_app_v3_get(ui->app);
+    if (v3 && (v3->outline_resize.dragging || v3->search_dock_resize.dragging || v3->codes_dock_resize.dragging)) {
+        resizing_side = 1;
+    }
     ca->editor_rect = ed_r;
     NoteUi pane_ui = *ui;
-    if (note_addr_bar_dropdown_hit(ui->app, ui->f.inp->mouse_x, ui->f.inp->mouse_y)) {
+    if (resizing_side || note_addr_bar_dropdown_hit(ui->app, ui->f.inp->mouse_x, ui->f.inp->mouse_y)) {
         pane_ui.f.allow_input = 0;
     }
     (void)note_split_render_panes(&pane_ui, ed_r, note_views_ext_draw_single_pane);
