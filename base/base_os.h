@@ -99,6 +99,7 @@ enum {
 typedef struct {
     OS_Key key;
     u32    mods;
+    b32    is_repeat;
 } OS_KeyEvent;
 
 enum {
@@ -368,7 +369,16 @@ b32   os_self_replace_and_restart(const char *staged_path);
 b32   os_register_open_with(const char *app_name, const char *exe_path,
                             const char *const *exts, isize ext_count,
                             const u8 *icon_png, isize icon_png_len);
+b32   os_register_default_apps(const char *app_name, const char *exe_path,
+                               const char *const *exts, isize ext_count,
+                               b32 add_context_menu,
+                               const u8 *icon_png, isize icon_png_len);
+void  os_open_default_apps_ui(void);
 b32   os_unregister_open_with(const char *app_name, const char *const *exts, isize ext_count);
+b32   os_print_document(const char *title, const char *file_path, const char *pdf_path);
+void  os_attach_parent_console(void);
+u32   os_get_pid(void);
+b32   os_spawn_detached(const char *exe_path, const char *const *argv, isize argc);
 
 typedef struct {
     const u8 *data;

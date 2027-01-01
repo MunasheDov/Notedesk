@@ -5,13 +5,26 @@
  * Included by platform/os_win32_net.c (100% CRT-free, -Wstack-usage=4096 safe).
  */
 
+#include <shellapi.h>
+
 typedef BOOL (WINAPI *WinFileDlgWFn)(LPOPENFILENAMEW);
 typedef LPWSTR *(WINAPI *WinCmdLineToArgvWFn)(LPCWSTR, int *);
 
 enum {
-    WIN32_WRITER_TMP_MARGIN = 32,
-    WIN32_WRITER_MAX_TRIES  = 16,
+    WIN32_WRITER_TMP_MARGIN    = 32,
+    WIN32_WRITER_MAX_TRIES     = 16,
+    WIN32_SHELLEXEC_OK_MIN     = 32,
+    WIN32_DEFAPP_BUF_CAP       = 2048,
+    WIN32_DEFAPP_NAME_CAP      = 256,
+    WIN32_DEFAPP_EXT_CAP       = 64,
+    WIN32_DEFAPP_SHCNE_CHANGED = 0x08000000,
+    WIN32_DEFAPP_SHCNF_IDLIST  = 0x0000,
+    WIN32_DETACH_CMD_WCAP      = 16384,
+    WIN32_DETACH_ARG_WCAP      = 4096,
+    WIN32_DETACHED_PROC_FLAG   = 0x00000008,
 };
+
+static const u32 WIN32_ATTACH_PARENT_PROC = 0xFFFFFFFFu;
 
 static b32 win32_dialog_file_common(b32 is_save, const char *title, const char *initial_dir,
                                     const char *default_name, char *out_path, isize out_cap) {
@@ -450,4 +463,293 @@ isize os_get_cli_args(Arena *a, Str *out_args, isize max_args) {
     }
     FreeLibrary(sh);
     return count;
+}
+
+/* ---- Default Apps, Printing, Console & Detached Spawn (CRT-free, stack <= 4KB) ---- */
+
+typedef LONG (WINAPI *WinFsRegCreateKeyExWFn)(HKEY, LPCWSTR, DWORD, LPWSTR, DWORD, REGSAM,
+                                             const SECURITY_ATTRIBUTES *, PHKEY, LPDWORD);
+typedef LONG (WINAPI *WinFsRegSetValueExWFn)(HKEY, LPCWSTR, DWORD, DWORD, const BYTE *, DWORD);
+typedef LONG (WINAPI *WinFsRegCloseKeyFn)(HKEY);
+typedef void (WINAPI *WinFsSHChangeNotifyFn)(LONG, UINT, LPCVOID, LPCVOID);
+typedef BOOL (WINAPI *WinFsAttachConsoleFn)(DWORD);
+
+typedef struct {
+    WinFsRegCreateKeyExWFn create_key;
+    WinFsRegSetValueExWFn  set_value;
+    WinFsRegCloseKeyFn     close_key;
+} WinFsRegApi;
+
+static b32 win32_fs_reg_write_sz(const WinFsRegApi *api, const wchar_t *subkey,
+                                 const wchar_t *val_name, const wchar_t *val_str) {
+    HKEY hk = 0;
+    if (api->create_key(HKEY_CURRENT_USER, subkey, 0, 0,
+                        REG_OPTION_NON_VOLATILE, KEY_WRITE, 0, &hk, 0) != ERROR_SUCCESS) {
+        return 0;
+    }
+    DWORD cb = (DWORD)((wstr_len(val_str) + 1) * (isize)sizeof(wchar_t));
+    b32 ok = (api->set_value(hk, val_name, 0, REG_SZ, (const BYTE *)val_str, cb) == ERROR_SUCCESS) ? 1 : 0;
+    api->close_key(hk);
+    return ok;
+}
+
+static void win32_fs_alnum_token_w(const char *src, wchar_t *dst, isize cap) {
+    isize n = 0;
+    for (const char *p = src ? src : ""; *p && n + 1 < cap; ++p) {
+        u8 c = (u8)*p;
+        if (ascii_is_alnum(c)) dst[n++] = (wchar_t)c;
+    }
+    if (n == 0 && cap > 1) {
+        wstr_copy(dst, cap, L"App");
+    } else if (cap > 0) {
+        dst[n] = 0;
+    }
+}
+
+static b32 win32_fs_norm_ext_w(const char *ext, wchar_t *dst, isize cap) {
+    if (!ext || !ext[0] || !dst || cap <= 2) return 0;
+    isize n = 0;
+    if (ext[0] != '.') dst[n++] = L'.';
+    for (const char *p = ext; *p && n + 1 < cap; ++p) {
+        u8 c = (u8)*p;
+        if (c == '\\' || c == '/' || ascii_is_space(c)) return 0;
+        dst[n++] = (wchar_t)ascii_lower(c);
+    }
+    dst[n] = 0;
+    return n > 1;
+}
+
+b32 os_register_default_apps(const char *app_name, const char *exe_path,
+                             const char *const *exts, isize ext_count,
+                             b32 add_context_menu,
+                             const u8 *icon_png, isize icon_png_len) {
+    if (!app_name || !app_name[0]) return 0;
+    (void)os_register_open_with(app_name, exe_path, exts, ext_count, icon_png, icon_png_len);
+
+    HMODULE adv = LoadLibraryA("advapi32.dll");
+    if (!adv) return 0;
+    WinFsRegApi reg = {
+        (WinFsRegCreateKeyExWFn)(void *)GetProcAddress(adv, "RegCreateKeyExW"),
+        (WinFsRegSetValueExWFn)(void *)GetProcAddress(adv, "RegSetValueExW"),
+        (WinFsRegCloseKeyFn)(void *)GetProcAddress(adv, "RegCloseKey"),
+    };
+    if (!reg.create_key || !reg.set_value || !reg.close_key) {
+        FreeLibrary(adv);
+        return 0;
+    }
+
+    ArenaTemp scratch = scratch_begin(0, 0);
+    char    *exe_norm = arena_push(scratch.arena, char, WIN32_PATH_CAP);
+    wchar_t *wapp     = arena_push(scratch.arena, wchar_t, WIN32_DEFAPP_NAME_CAP);
+    wchar_t *wtok     = arena_push(scratch.arena, wchar_t, WIN32_DEFAPP_NAME_CAP);
+    wchar_t *wprogid  = arena_push(scratch.arena, wchar_t, WIN32_DEFAPP_NAME_CAP);
+    wchar_t *wexe     = arena_push(scratch.arena, wchar_t, WIN32_PATH_CAP);
+    wchar_t *wkey     = arena_push(scratch.arena, wchar_t, WIN32_DEFAPP_BUF_CAP);
+    wchar_t *wcap     = arena_push(scratch.arena, wchar_t, WIN32_DEFAPP_BUF_CAP);
+    wchar_t *wicon    = arena_push(scratch.arena, wchar_t, WIN32_DEFAPP_BUF_CAP);
+    wchar_t *wcmd     = arena_push(scratch.arena, wchar_t, WIN32_DEFAPP_BUF_CAP);
+    wchar_t *wval     = arena_push(scratch.arena, wchar_t, WIN32_DEFAPP_BUF_CAP);
+    wchar_t *wext     = arena_push(scratch.arena, wchar_t, WIN32_DEFAPP_EXT_CAP);
+
+    if (exe_path && exe_path[0]) {
+        cstr_copy_cstr(exe_norm, WIN32_PATH_CAP, exe_path);
+    } else if (!os_get_exe_path(exe_norm, WIN32_PATH_CAP)) {
+        scratch_end(scratch);
+        FreeLibrary(adv);
+        return 0;
+    }
+    for (char *p = exe_norm; *p; ++p) {
+        if (*p == '/') *p = '\\';
+    }
+
+    win32_utf8_to_wide(app_name, cstr_len(app_name), wapp, WIN32_DEFAPP_NAME_CAP);
+    win32_fs_alnum_token_w(app_name, wtok, WIN32_DEFAPP_NAME_CAP);
+    win32_utf8_to_wide(exe_norm, cstr_len(exe_norm), wexe, WIN32_PATH_CAP);
+
+    wstr_copy(wprogid, WIN32_DEFAPP_NAME_CAP, wapp);
+    wstr_append(wprogid, WIN32_DEFAPP_NAME_CAP, L".File");
+    wstr_copy(wcap, WIN32_DEFAPP_BUF_CAP, L"Software\\");
+    wstr_append(wcap, WIN32_DEFAPP_BUF_CAP, wapp);
+    wstr_append(wcap, WIN32_DEFAPP_BUF_CAP, L"\\Capabilities");
+
+    wstr_copy(wicon, WIN32_DEFAPP_BUF_CAP, L"\"");
+    wstr_append(wicon, WIN32_DEFAPP_BUF_CAP, wexe);
+    wstr_append(wicon, WIN32_DEFAPP_BUF_CAP, L"\",0");
+
+    wstr_copy(wcmd, WIN32_DEFAPP_BUF_CAP, L"\"");
+    wstr_append(wcmd, WIN32_DEFAPP_BUF_CAP, wexe);
+    wstr_append(wcmd, WIN32_DEFAPP_BUF_CAP, L"\" \"%1\"");
+
+    b32 ok = win32_fs_reg_write_sz(&reg, L"Software\\RegisteredApplications", wapp, wcap);
+    if (!win32_fs_reg_write_sz(&reg, wcap, L"ApplicationName", wapp)) ok = 0;
+    if (!win32_fs_reg_write_sz(&reg, wcap, L"ApplicationDescription",
+                               L"Fast text, document, and data editor")) ok = 0;
+
+    if (exts && ext_count > 0) {
+        wstr_copy(wkey, WIN32_DEFAPP_BUF_CAP, wcap);
+        wstr_append(wkey, WIN32_DEFAPP_BUF_CAP, L"\\FileAssociations");
+        HKEY hfa = 0;
+        if (reg.create_key(HKEY_CURRENT_USER, wkey, 0, 0,
+                           REG_OPTION_NON_VOLATILE, KEY_WRITE, 0, &hfa, 0) == ERROR_SUCCESS) {
+            DWORD pcb = (DWORD)((wstr_len(wprogid) + 1) * (isize)sizeof(wchar_t));
+            for (isize i = 0; i < ext_count; ++i) {
+                if (win32_fs_norm_ext_w(exts[i], wext, WIN32_DEFAPP_EXT_CAP)) {
+                    (void)reg.set_value(hfa, wext, 0, REG_SZ, (const BYTE *)wprogid, pcb);
+                }
+            }
+            reg.close_key(hfa);
+        }
+    }
+
+    wstr_copy(wkey, WIN32_DEFAPP_BUF_CAP, L"Software\\Classes\\");
+    wstr_append(wkey, WIN32_DEFAPP_BUF_CAP, wprogid);
+    wstr_copy(wval, WIN32_DEFAPP_BUF_CAP, wapp);
+    wstr_append(wval, WIN32_DEFAPP_BUF_CAP, L" File");
+    (void)win32_fs_reg_write_sz(&reg, wkey, 0, wval);
+
+    wstr_copy(wkey, WIN32_DEFAPP_BUF_CAP, L"Software\\Classes\\");
+    wstr_append(wkey, WIN32_DEFAPP_BUF_CAP, wprogid);
+    wstr_append(wkey, WIN32_DEFAPP_BUF_CAP, L"\\DefaultIcon");
+    if (!win32_fs_reg_write_sz(&reg, wkey, 0, wicon)) ok = 0;
+
+    wstr_copy(wkey, WIN32_DEFAPP_BUF_CAP, L"Software\\Classes\\");
+    wstr_append(wkey, WIN32_DEFAPP_BUF_CAP, wprogid);
+    wstr_append(wkey, WIN32_DEFAPP_BUF_CAP, L"\\shell\\open\\command");
+    if (!win32_fs_reg_write_sz(&reg, wkey, 0, wcmd)) ok = 0;
+
+    if (add_context_menu) {
+        wstr_copy(wkey, WIN32_DEFAPP_BUF_CAP, L"Software\\Classes\\*\\shell\\EditWith");
+        wstr_append(wkey, WIN32_DEFAPP_BUF_CAP, wtok);
+        wstr_copy(wval, WIN32_DEFAPP_BUF_CAP, L"Edit with ");
+        wstr_append(wval, WIN32_DEFAPP_BUF_CAP, wapp);
+        if (!win32_fs_reg_write_sz(&reg, wkey, 0, wval)) ok = 0;
+        (void)win32_fs_reg_write_sz(&reg, wkey, L"Icon", wicon);
+        wstr_append(wkey, WIN32_DEFAPP_BUF_CAP, L"\\command");
+        if (!win32_fs_reg_write_sz(&reg, wkey, 0, wcmd)) ok = 0;
+    }
+
+    HMODULE sh = LoadLibraryA("shell32.dll");
+    if (sh) {
+        WinFsSHChangeNotifyFn notify = (WinFsSHChangeNotifyFn)(void *)GetProcAddress(sh, "SHChangeNotify");
+        if (notify) notify(WIN32_DEFAPP_SHCNE_CHANGED, WIN32_DEFAPP_SHCNF_IDLIST, 0, 0);
+        FreeLibrary(sh);
+    }
+
+    scratch_end(scratch);
+    FreeLibrary(adv);
+    return ok ? 1 : 0;
+}
+
+void os_open_default_apps_ui(void) {
+    (void)ShellExecuteW(0, L"open", L"ms-settings:defaultapps", 0, 0, SW_SHOWNORMAL);
+}
+
+b32 os_print_document(const char *title, const char *file_path, const char *pdf_path) {
+    (void)title;
+    const char *target = (pdf_path && pdf_path[0]) ? pdf_path : file_path;
+    if (!target || !target[0]) return 0;
+
+    ArenaTemp scratch = scratch_begin(0, 0);
+    wchar_t *wpath = arena_push(scratch.arena, wchar_t, WIN32_PATH_CAP);
+    if (win32_utf8_to_wide(target, cstr_len(target), wpath, WIN32_PATH_CAP) <= 0 ||
+        GetFileAttributesW(wpath) == INVALID_FILE_ATTRIBUTES) {
+        scratch_end(scratch);
+        return 0;
+    }
+    HINSTANCE res = ShellExecuteW(0, L"print", wpath, 0, 0, SW_HIDE);
+    if ((isize)(uptr)res <= WIN32_SHELLEXEC_OK_MIN) {
+        res = ShellExecuteW(0, L"open", wpath, 0, 0, SW_SHOWNORMAL);
+    }
+    scratch_end(scratch);
+    return ((isize)(uptr)res > WIN32_SHELLEXEC_OK_MIN) ? 1 : 0;
+}
+
+void os_attach_parent_console(void) {
+    HMODULE k32 = GetModuleHandleA("kernel32.dll");
+    if (!k32) return;
+    WinFsAttachConsoleFn fn = (WinFsAttachConsoleFn)(void *)GetProcAddress(k32, "AttachConsole");
+    if (fn) {
+        (void)fn((DWORD)WIN32_ATTACH_PARENT_PROC);
+    }
+}
+
+u32 os_get_pid(void) {
+    return (u32)GetCurrentProcessId();
+}
+
+static void win32_fs_cmd_push(wchar_t *buf, isize *pos, isize cap, wchar_t ch) {
+    if (*pos + 1 < cap) {
+        buf[*pos] = ch;
+        *pos += 1;
+        buf[*pos] = 0;
+    }
+}
+
+static void win32_fs_cmd_quote_arg(wchar_t *buf, isize *pos, isize cap, const wchar_t *arg) {
+    if (*pos > 0) win32_fs_cmd_push(buf, pos, cap, L' ');
+    b32 quote = (!arg || !arg[0]) ? 1 : 0;
+    if (!quote) {
+        for (const wchar_t *p = arg; *p; ++p) {
+            if (*p == L' ' || *p == L'\t' || *p == L'"') {
+                quote = 1;
+                break;
+            }
+        }
+    }
+    if (!quote) {
+        for (const wchar_t *p = arg; *p; ++p) win32_fs_cmd_push(buf, pos, cap, *p);
+        return;
+    }
+    win32_fs_cmd_push(buf, pos, cap, L'"');
+    isize slashes = 0;
+    for (const wchar_t *p = arg ? arg : L""; *p; ++p) {
+        if (*p == L'\\') {
+            slashes++;
+            continue;
+        }
+        if (*p == L'"') {
+            for (isize k = 0; k < slashes * 2 + 1; ++k) win32_fs_cmd_push(buf, pos, cap, L'\\');
+            win32_fs_cmd_push(buf, pos, cap, L'"');
+            slashes = 0;
+            continue;
+        }
+        while (slashes-- > 0) win32_fs_cmd_push(buf, pos, cap, L'\\');
+        slashes = 0;
+        win32_fs_cmd_push(buf, pos, cap, *p);
+    }
+    for (isize k = 0; k < slashes * 2; ++k) win32_fs_cmd_push(buf, pos, cap, L'\\');
+    win32_fs_cmd_push(buf, pos, cap, L'"');
+}
+
+b32 os_spawn_detached(const char *exe_path, const char *const *argv, isize argc) {
+    if (!exe_path || !exe_path[0] || argc < 0 || (argc > 0 && !argv)) return 0;
+
+    ArenaTemp scratch = scratch_begin(0, 0);
+    wchar_t *wexe = arena_push(scratch.arena, wchar_t, WIN32_PATH_CAP);
+    wchar_t *wcmd = arena_push(scratch.arena, wchar_t, WIN32_DETACH_CMD_WCAP);
+    wchar_t *warg = arena_push(scratch.arena, wchar_t, WIN32_DETACH_ARG_WCAP);
+    if (win32_utf8_to_wide(exe_path, cstr_len(exe_path), wexe, WIN32_PATH_CAP) <= 0) {
+        scratch_end(scratch);
+        return 0;
+    }
+
+    isize pos = 0;
+    wcmd[0] = 0;
+    win32_fs_cmd_quote_arg(wcmd, &pos, WIN32_DETACH_CMD_WCAP, wexe);
+    for (isize i = 0; i < argc; ++i) {
+        const char *a = argv[i] ? argv[i] : "";
+        win32_utf8_to_wide(a, cstr_len(a), warg, WIN32_DETACH_ARG_WCAP);
+        win32_fs_cmd_quote_arg(wcmd, &pos, WIN32_DETACH_CMD_WCAP, warg);
+    }
+
+    STARTUPINFOW si = {0};
+    PROCESS_INFORMATION pi = {0};
+    si.cb = (DWORD)sizeof(si);
+    BOOL ok = CreateProcessW(wexe, wcmd, 0, 0, FALSE, (DWORD)WIN32_DETACHED_PROC_FLAG, 0, 0, &si, &pi);
+    if (ok) {
+        CloseHandle(pi.hThread);
+        CloseHandle(pi.hProcess);
+    }
+    scratch_end(scratch);
+    return ok ? 1 : 0;
 }

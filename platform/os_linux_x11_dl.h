@@ -88,6 +88,10 @@ enum {
     X11_ATOM_MOTIF_WM_HINTS   = 24,
     X11_ATOM_NET_WM_MOVERESIZE = 25,
     X11_CM_ATOM_CAP           = 32,
+    X11_KEY_BITS_WORDS        = 8,
+    X11_KEY_BITS_SHIFT        = 5,
+    X11_KEY_BITS_MASK         = 31,
+    X11_KEYCODE_MASK          = 255,
 };
 
 static const f32 X11_DEFAULT_REFRESH_HZ    = 60.0f;
@@ -170,6 +174,7 @@ static struct {
     Status   (*set_wm_protocols)(Display *, Window, Atom *, int);
     int      (*pending)(Display *);
     int      (*next_event)(Display *, XEvent *);
+    int      (*peek_event)(Display *, XEvent *);
     Bool     (*check_typed_event)(Display *, int, XEvent *);
     int      (*flush)(Display *);
     int      (*sync)(Display *, Bool);
@@ -279,6 +284,7 @@ static b32 x11_load_symbols(void) {
         DL_REQ_ENTRY(g_x11.set_wm_protocols,          "XSetWMProtocols"),
         DL_REQ_ENTRY(g_x11.pending,                   "XPending"),
         DL_REQ_ENTRY(g_x11.next_event,                "XNextEvent"),
+        DL_OPT_ENTRY(g_x11.peek_event,                "XPeekEvent"),
         DL_OPT_ENTRY(g_x11.check_typed_event,         "XCheckTypedEvent"),
         DL_REQ_ENTRY(g_x11.flush,                     "XFlush"),
         DL_REQ_ENTRY(g_x11.sync,                      "XSync"),

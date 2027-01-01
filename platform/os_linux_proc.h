@@ -78,6 +78,12 @@ static void linux_proc_set_nonblock(int fd) {
 b32 os_subproc_spawn_ex(const char *exe_path, const char *const *argv,
                         const char *cwd, OS_Subproc *out) {
     if (out) mem_zero(out, sizeof(*out));
+#if defined(OS_HEADLESS_NO_DESKTOP) && OS_HEADLESS_NO_DESKTOP
+    (void)exe_path;
+    (void)argv;
+    (void)cwd;
+    return 0;
+#endif
     if (!exe_path || !exe_path[0] || !out) return 0;
     linux_proc_ignore_sigpipe();
     int in_p[2] = { IDX_NONE, IDX_NONE };

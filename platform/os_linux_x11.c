@@ -112,6 +112,7 @@ static struct {
     int                wake_pipe[2];
     int                extra_wait_fd;
     b32                extra_wait_write;
+    u32                key_down_bits[X11_KEY_BITS_WORDS];
     b32                running, focused, mouse_in_window, mapped, minimized, occluded, exposed;
     b32                maximized, fullscreen, custom_chrome, shown, init_use_pos, init_want_max;
     i32                init_req_x, init_req_y, init_req_w, init_req_h;
@@ -485,6 +486,7 @@ b32 os_window_init(i32 w, i32 h, const char *title) {
     g_win.last_hz_query_t = os_now_sec();
     g_win.extra_wait_fd = -1;
     g_win.extra_wait_write = 0;
+    mem_zero(g_win.key_down_bits, sizeof(g_win.key_down_bits));
     return 1;
 }
 
@@ -527,6 +529,7 @@ void os_window_shutdown(void) {
     }
     g_win.extra_wait_fd = -1;
     g_win.extra_wait_write = 0;
+    mem_zero(g_win.key_down_bits, sizeof(g_win.key_down_bits));
     x11_clipboard_free_owned();
     x11_incr_reset();
     x11_clipboard_clear_pending();
@@ -766,6 +769,7 @@ void os_window_poll(OS_Input *inp) {
                 break;
             case FocusOut:
                 g_win.focused = 0;
+                mem_zero(g_win.key_down_bits, sizeof(g_win.key_down_bits));
                 if (g_win.xic && g_x11.unset_ic_focus) g_x11.unset_ic_focus(g_win.xic);
                 break;
             case ButtonPress: {
@@ -807,17 +811,50 @@ void os_window_poll(OS_Input *inp) {
                 }
                 break;
             }
+            case KeyRelease: {
+                if (!ev.xkey.send_event && ev.xkey.time != CurrentTime) {
+                    g_win.last_event_time = ev.xkey.time;
+                }
+                b32 is_auto_repeat = 0;
+                if (g_x11.pending(g_win.dpy) > 0) {
+                    XEvent next_ev = {0};
+                    b32 got_next = 0;
+                    if (g_x11.peek_event) {
+                        g_x11.peek_event(g_win.dpy, &next_ev);
+                        got_next = 1;
+                    } else if (g_x11.put_back_event) {
+                        g_x11.next_event(g_win.dpy, &next_ev);
+                        g_x11.put_back_event(g_win.dpy, &next_ev);
+                        got_next = 1;
+                    }
+                    if (got_next && next_ev.type == KeyPress &&
+                        next_ev.xkey.keycode == ev.xkey.keycode &&
+                        next_ev.xkey.time == ev.xkey.time) {
+                        is_auto_repeat = 1;
+                    }
+                }
+                if (!is_auto_repeat) {
+                    u32 kc = (u32)ev.xkey.keycode & (u32)X11_KEYCODE_MASK;
+                    g_win.key_down_bits[kc >> X11_KEY_BITS_SHIFT] &= ~(1u << (kc & X11_KEY_BITS_MASK));
+                }
+                break;
+            }
             case KeyPress: {
                 if (g_win.mapped && !g_win.minimized) g_win.occluded = 0;
                 if (!ev.xkey.send_event && ev.xkey.time != CurrentTime) {
                     g_win.last_event_time = ev.xkey.time;
                 }
+                u32 kc = (u32)ev.xkey.keycode & (u32)X11_KEYCODE_MASK;
+                u32 kword = kc >> X11_KEY_BITS_SHIFT;
+                u32 kbit = 1u << (kc & X11_KEY_BITS_MASK);
+                b32 is_repeat = (g_win.key_down_bits[kword] & kbit) ? 1 : 0;
+                g_win.key_down_bits[kword] |= kbit;
                 u32 mods = x11_mods(ev.xkey.state);
                 inp->mods = mods;
                 KeySym ks = g_x11.lookup_keysym(&ev.xkey, 0);
                 OS_Key k = x11_translate_key(ks);
                 if (k != OS_KEY_NONE && inp->key_count < countof(inp->keys)) {
-                    inp->keys[inp->key_count++] = (OS_KeyEvent){ k, mods };
+                    inp->keys[inp->key_count++] = (OS_KeyEvent){ k, mods, is_repeat };
                 }
                 if (!(mods & (OS_MOD_CTRL | OS_MOD_ALT))) {
                     x11_handle_key_text(&ev.xkey, inp);

@@ -497,6 +497,10 @@ static b32 linux_path_is_safe(const char *path) {
 }
 
 void os_open_url(const char *url) {
+#if defined(OS_HEADLESS_NO_DESKTOP) && OS_HEADLESS_NO_DESKTOP
+    (void)url;
+    return;
+#endif
     if (!linux_url_is_safe(url)) return;
     b32 is_http = str_url_is_http(url);
     pid_t pid = fork();
@@ -533,6 +537,10 @@ void os_open_url(const char *url) {
 }
 
 static void linux_spawn_open_path(const char *path) {
+#if defined(OS_HEADLESS_NO_DESKTOP) && OS_HEADLESS_NO_DESKTOP
+    (void)path;
+    return;
+#endif
     pid_t pid = fork();
     if (pid < 0) return;
     if (pid == 0) {
@@ -765,25 +773,17 @@ b32 os_fs_stat(const char *path, i64 *out_size, i64 *out_mtime, b32 *out_is_dir)
 }
 
 isize os_fs_list_dir(const char *dir, OS_DirEntry *out_entries, isize max_entries) {
-    if (!dir || !dir[0] || !out_entries || max_entries <= 0) {
-        return 0;
-    }
+    if (!dir || !dir[0] || !out_entries || max_entries <= 0) return 0;
     DIR *dp = opendir(dir);
-    if (!dp) {
-        return 0;
-    }
+    if (!dp) return 0;
     isize count = 0;
     struct dirent *de = 0;
     while (count < max_entries && (de = readdir(dp)) != 0) {
-        if (cstr_eq(de->d_name, ".") || cstr_eq(de->d_name, "..")) {
-            continue;
-        }
+        if (cstr_eq(de->d_name, ".") || cstr_eq(de->d_name, "..")) continue;
         char full[LINUX_FS_PATH_CAP];
         cstr_fmt(full, (isize)sizeof(full), "%s/%s", dir, de->d_name);
         struct stat st = {0};
-        if (stat(full, &st) != 0) {
-            continue;
-        }
+        if (stat(full, &st) != 0) continue;
         OS_DirEntry *e = &out_entries[count];
         mem_zero(e, sizeof(*e));
         cstr_copy_cstr(e->name, (isize)sizeof(e->name), de->d_name);
@@ -799,6 +799,11 @@ isize os_fs_list_dir(const char *dir, OS_DirEntry *out_entries, isize max_entrie
 static volatile pid_t g_linux_dialog_pid = 0;
 
 static i32 linux_run_dialog_cmd(const char *const *argv, char *out_path, isize out_cap) {
+#if defined(OS_HEADLESS_NO_DESKTOP) && OS_HEADLESS_NO_DESKTOP
+    (void)argv;
+    if (out_path && out_cap > 0) out_path[0] = 0;
+    return LINUX_DIALOG_EXIT_CANCEL;
+#endif
     int pipefd[2];
     if (pipe(pipefd) != 0) return IDX_NONE;
     fcntl(pipefd[0], F_SETFD, FD_CLOEXEC);
@@ -935,6 +940,10 @@ b32 os_get_exe_path(char *out, isize cap) {
 }
 
 b32 os_self_replace_and_restart(const char *staged_path) {
+#if defined(OS_HEADLESS_NO_DESKTOP) && OS_HEADLESS_NO_DESKTOP
+    (void)staged_path;
+    return 1;
+#endif
     if (!staged_path || !staged_path[0]) return 0;
     char exe_path[LINUX_FS_PATH_CAP];
     if (!os_get_exe_path(exe_path, (isize)sizeof(exe_path))) return 0;
@@ -966,11 +975,7 @@ b32 os_self_replace_and_restart(const char *staged_path) {
     if (ok && fchmod(fd, LINUX_DIR_MODE) != 0) ok = 0;
     if (ok && fsync(fd) != 0) ok = 0;
     if (close(fd) != 0) ok = 0;
-    if (!ok) {
-        unlink(tmp_path);
-        return 0;
-    }
-    if (rename(tmp_path, exe_path) != 0) {
+    if (!ok || rename(tmp_path, exe_path) != 0) {
         unlink(tmp_path);
         return 0;
     }
@@ -981,8 +986,8 @@ b32 os_self_replace_and_restart(const char *staged_path) {
     return 0;
 }
 
-#include "os_linux_fs_ext.h"
 #include "os_linux_ipc.h"
 #include "os_linux_assoc.h"
+#include "os_linux_fs_ext.h"
 #include "os_linux_mime.h"
 #include "platform/os_linux_proc.h"

@@ -282,3 +282,301 @@ isize os_get_cli_args(Arena *a, Str *out_args, isize max_args) {
     os_mem_free(buf);
     return count;
 }
+
+/* ---- Default Apps, Printing, Process Helpers (Zero app-domain refs) ---- */
+
+static void linux_redirect_stdio_devnull(void) {
+    int dn = open("/dev/null", O_RDWR | O_CLOEXEC);
+    if (dn >= 0) {
+        dup2(dn, STDIN_FILENO);
+        dup2(dn, STDOUT_FILENO);
+        dup2(dn, STDERR_FILENO);
+        if (dn > STDERR_FILENO) close(dn);
+    }
+}
+
+static b32 linux_exec_argv_sync(const char *const *argv) {
+    pid_t p = fork();
+    if (p < 0) return 0;
+    if (p == 0) {
+        execvp(argv[0], (char *const *)argv);
+        _exit(LINUX_EXIT_EXEC_FAIL);
+    }
+    int st = 0;
+    while (waitpid(p, &st, 0) < 0 && errno == EINTR) {}
+    return (WIFEXITED(st) && WEXITSTATUS(st) == 0) ? 1 : 0;
+}
+
+static void linux_update_desktop_db_async(const char *apps_dir) {
+    if (!apps_dir || !apps_dir[0]) return;
+    pid_t pid = fork();
+    if (pid < 0) return;
+    if (pid == 0) {
+        pid_t gc = fork();
+        if (gc != 0) _exit(0);
+        setsid();
+        linux_redirect_stdio_devnull();
+        linux_close_extra_fds();
+        execlp("update-desktop-database", "update-desktop-database", apps_dir, (char *)0);
+        _exit(LINUX_EXIT_EXEC_FAIL);
+    }
+    int st = 0;
+    while (waitpid(pid, &st, 0) < 0 && errno == EINTR) {}
+}
+
+static void linux_defapp_write_kio_menu(Arena *a, const char *data_home, const char *slug,
+                                        const char *app_name, const char *exec_esc) {
+    char *kio_dir = arena_push(a, char, LINUX_FS_PATH_CAP);
+    char *kio_srv = arena_push(a, char, LINUX_FS_PATH_CAP);
+    char *kio_file = arena_push(a, char, LINUX_FS_PATH_CAP);
+    char *kio_body = arena_push(a, char, LINUX_ASSOC_BODY_CAP);
+    cstr_fmt(kio_dir, LINUX_FS_PATH_CAP, "%s/kio", data_home);
+    cstr_fmt(kio_srv, LINUX_FS_PATH_CAP, "%s/kio/servicemenus", data_home);
+    struct stat ksb = {0};
+    if (stat(kio_srv, &ksb) != 0 && stat(kio_dir, &ksb) != 0) return;
+    os_fs_mkdir_p(kio_srv);
+    cstr_fmt(kio_file, LINUX_FS_PATH_CAP, "%s/%s.desktop", kio_srv, slug);
+    isize klen = cstr_fmt(
+        kio_body, LINUX_ASSOC_BODY_CAP,
+        "[Desktop Entry]\n"
+        "Type=Service\n"
+        "MimeType=all/allfiles;\n"
+        "Actions=edit;\n"
+        "X-KDE-Priority=TopLevel\n"
+        "\n"
+        "[Desktop Action edit]\n"
+        "Name=Edit with %s\n"
+        "Icon=%s\n"
+        "Exec=\"%s\" %%F\n",
+        app_name, slug, exec_esc);
+    if (klen > 0 && klen < LINUX_ASSOC_BODY_CAP &&
+        os_fs_write_file_atomic(kio_file, (const u8 *)kio_body, klen)) {
+        chmod(kio_file, LINUX_ASSOC_FILE_MODE);
+    }
+}
+
+b32 os_register_default_apps(const char *app_name, const char *exe_path,
+                             const char *const *exts, isize ext_count,
+                             b32 add_context_menu,
+                             const u8 *icon_png, isize icon_png_len) {
+    (void)exts;
+    (void)ext_count;
+#if defined(OS_HEADLESS_NO_DESKTOP) && OS_HEADLESS_NO_DESKTOP
+    (void)app_name;
+    (void)exe_path;
+    (void)add_context_menu;
+    (void)icon_png;
+    (void)icon_png_len;
+    return 1;
+#endif
+    if (!app_name || !app_name[0]) return 0;
+
+    ArenaTemp scratch = scratch_begin(0, 0);
+    char *data_home = arena_push(scratch.arena, char, LINUX_FS_PATH_CAP);
+    char *exe_buf = arena_push(scratch.arena, char, LINUX_FS_PATH_CAP);
+    if (!linux_assoc_data_home(data_home, LINUX_FS_PATH_CAP)) {
+        scratch_end(scratch);
+        return 0;
+    }
+    const char *exe = (exe_path && exe_path[0]) ? exe_path : 0;
+    if (!exe && (!os_get_exe_path(exe_buf, LINUX_FS_PATH_CAP) || !exe_buf[0])) {
+        scratch_end(scratch);
+        return 0;
+    }
+    if (!exe) exe = exe_buf;
+
+    char *slug = arena_push(scratch.arena, char, LINUX_ASSOC_SLUG_CAP);
+    char *exec_esc = arena_push(scratch.arena, char, LINUX_ASSOC_EXEC_CAP);
+    char *apps_dir = arena_push(scratch.arena, char, LINUX_FS_PATH_CAP);
+    char *file_path = arena_push(scratch.arena, char, LINUX_FS_PATH_CAP);
+    char *body = arena_push(scratch.arena, char, LINUX_ASSOC_BODY_CAP);
+    linux_assoc_build_slug(app_name, slug, LINUX_ASSOC_SLUG_CAP);
+    linux_assoc_escape_exec(exe, exec_esc, LINUX_ASSOC_EXEC_CAP);
+
+    if (icon_png && icon_png_len > 0) {
+        cstr_fmt(apps_dir, LINUX_FS_PATH_CAP, "%s/icons/hicolor/256x256/apps", data_home);
+        os_fs_mkdir_p(apps_dir);
+        cstr_fmt(file_path, LINUX_FS_PATH_CAP, "%s/%s.png", apps_dir, slug);
+        if (os_fs_write_file_atomic(file_path, icon_png, icon_png_len)) {
+            chmod(file_path, LINUX_ASSOC_FILE_MODE);
+        }
+    }
+
+    cstr_fmt(apps_dir, LINUX_FS_PATH_CAP, "%s/applications", data_home);
+    os_fs_mkdir_p(apps_dir);
+    cstr_fmt(file_path, LINUX_FS_PATH_CAP, "%s/%s.desktop", apps_dir, slug);
+
+    isize body_len = cstr_fmt(
+        body, LINUX_ASSOC_BODY_CAP,
+        "[Desktop Entry]\n"
+        "Type=Application\n"
+        "Name=%s\n"
+        "Comment=Fast text, document, and data editor\n"
+        "Exec=\"%s\" %%F\n"
+        "Icon=%s\n"
+        "NoDisplay=false\n"
+        "Terminal=false\n"
+        "Categories=Utility;TextEditor;Development;\n"
+        "MimeType=text/plain;text/markdown;text/csv;text/tab-separated-values;text/xml;"
+        "application/xml;application/toml;text/x-csrc;text/x-chdr;text/x-c++src;"
+        "text/x-python;application/json;text/html;text/css;application/javascript;"
+        "text/javascript;text/x-shellscript;application/x-yaml;text/yaml;text/x-patch;"
+        "text/x-log;text/x-ini;text/x-sql;text/x-makefile;text/x-cmake;text/rust;\n"
+        "StartupNotify=true\n",
+        app_name, exec_esc, slug);
+    if (add_context_menu && body_len > 0 && body_len < LINUX_ASSOC_BODY_CAP) {
+        isize extra = cstr_fmt(
+            body + body_len, LINUX_ASSOC_BODY_CAP - body_len,
+            "Actions=edit;\n"
+            "\n"
+            "[Desktop Action edit]\n"
+            "Name=Edit with %s\n"
+            "Exec=\"%s\" %%F\n",
+            app_name, exec_esc);
+        if (extra > 0) body_len += extra;
+    }
+
+    b32 ok = (body_len > 0 && body_len < LINUX_ASSOC_BODY_CAP &&
+              os_fs_write_file_atomic(file_path, (const u8 *)body, body_len));
+    if (ok) {
+        chmod(file_path, LINUX_ASSOC_FILE_MODE);
+        linux_update_desktop_db_async(apps_dir);
+        if (add_context_menu) {
+            linux_defapp_write_kio_menu(scratch.arena, data_home, slug, app_name, exec_esc);
+        }
+    }
+
+    scratch_end(scratch);
+    return ok ? 1 : 0;
+}
+
+void os_open_default_apps_ui(void) {
+#if defined(OS_HEADLESS_NO_DESKTOP) && OS_HEADLESS_NO_DESKTOP
+    return;
+#endif
+    ArenaTemp scratch = scratch_begin(0, 0);
+    char *data_home = arena_push(scratch.arena, char, LINUX_FS_PATH_CAP);
+    char *apps_dir = arena_push(scratch.arena, char, LINUX_FS_PATH_CAP);
+    apps_dir[0] = 0;
+    if (linux_assoc_data_home(data_home, LINUX_FS_PATH_CAP)) {
+        cstr_fmt(apps_dir, LINUX_FS_PATH_CAP, "%s/applications", data_home);
+    }
+
+    const char *desk = getenv("XDG_CURRENT_DESKTOP");
+    b32 prefer_kde = (desk && str_contains_nocase(str_from_cstr(desk), STR("KDE"))) ? 1 : 0;
+
+    pid_t pid = fork();
+    if (pid == 0) {
+        pid_t gc = fork();
+        if (gc != 0) _exit(0);
+        setsid();
+        linux_redirect_stdio_devnull();
+        linux_close_extra_fds();
+        if (prefer_kde) {
+            execlp("systemsettings", "systemsettings", "kcm_componentchooser", (char *)0);
+            execlp("systemsettings5", "systemsettings5", "kcm_componentchooser", (char *)0);
+            execlp("gnome-control-center", "gnome-control-center", "default-apps", (char *)0);
+        } else {
+            execlp("gnome-control-center", "gnome-control-center", "default-apps", (char *)0);
+            execlp("systemsettings", "systemsettings", "kcm_componentchooser", (char *)0);
+            execlp("systemsettings5", "systemsettings5", "kcm_componentchooser", (char *)0);
+        }
+        if (apps_dir[0]) {
+            if (run_url_helper_sync("gio", "open", "--", apps_dir)) _exit(0);
+            execlp("xdg-open", "xdg-open", apps_dir, (char *)0);
+        }
+        _exit(LINUX_EXIT_EXEC_FAIL);
+    }
+    if (pid > 0) {
+        int st = 0;
+        while (waitpid(pid, &st, 0) < 0 && errno == EINTR) {}
+    }
+    scratch_end(scratch);
+}
+
+b32 os_print_document(const char *title, const char *file_path, const char *pdf_path) {
+#if defined(OS_HEADLESS_NO_DESKTOP) && OS_HEADLESS_NO_DESKTOP
+    (void)title;
+    (void)file_path;
+    (void)pdf_path;
+    return 1;
+#endif
+    const char *target = (pdf_path && pdf_path[0]) ? pdf_path : file_path;
+    if (!linux_path_is_safe(target)) return 0;
+    struct stat sb = {0};
+    if (stat(target, &sb) != 0) return 0;
+    b32 has_title = (title && title[0] && linux_path_is_safe(title)) ? 1 : 0;
+
+    pid_t pid = fork();
+    if (pid < 0) return 0;
+    if (pid == 0) {
+        pid_t gc = fork();
+        if (gc != 0) _exit(0);
+        setsid();
+        linux_redirect_stdio_devnull();
+        linux_close_extra_fds();
+        if (has_title) {
+            const char *lp_argv[] = { "lp", "-t", title, "--", target, 0 };
+            if (linux_exec_argv_sync(lp_argv)) _exit(0);
+            const char *lpr_argv[] = { "lpr", "-T", title, target, 0 };
+            if (target[0] != '-' && linux_exec_argv_sync(lpr_argv)) _exit(0);
+        } else {
+            const char *lp_argv[] = { "lp", "--", target, 0 };
+            if (linux_exec_argv_sync(lp_argv)) _exit(0);
+            const char *lpr_argv[] = { "lpr", target, 0 };
+            if (target[0] != '-' && linux_exec_argv_sync(lpr_argv)) _exit(0);
+        }
+        if (run_url_helper_sync("gio", "open", "--", target)) _exit(0);
+        if (run_url_helper_sync("xdg-open", "--", target, 0)) _exit(0);
+        if (target[0] != '-' && run_url_helper_sync("xdg-open", target, 0, 0)) _exit(0);
+        _exit(LINUX_EXIT_EXEC_FAIL);
+    }
+    int st = 0;
+    while (waitpid(pid, &st, 0) < 0 && errno == EINTR) {}
+    return 1;
+}
+
+void os_attach_parent_console(void) {
+}
+
+u32 os_get_pid(void) {
+    return (u32)getpid();
+}
+
+b32 os_spawn_detached(const char *exe_path, const char *const *argv, isize argc) {
+#if defined(OS_HEADLESS_NO_DESKTOP) && OS_HEADLESS_NO_DESKTOP
+    (void)exe_path;
+    (void)argv;
+    (void)argc;
+    return 1;
+#endif
+    if (!exe_path || !exe_path[0] || argc < 0 || (argc > 0 && !argv)) return 0;
+    if (access(exe_path, X_OK) != 0) return 0;
+
+    ArenaTemp scratch = scratch_begin(0, 0);
+    char **exec_argv = arena_push(scratch.arena, char *, argc + 2);
+    exec_argv[0] = (char *)exe_path;
+    for (isize i = 0; i < argc; ++i) {
+        exec_argv[i + 1] = (char *)(argv[i] ? argv[i] : "");
+    }
+    exec_argv[argc + 1] = 0;
+
+    pid_t pid = fork();
+    if (pid < 0) {
+        scratch_end(scratch);
+        return 0;
+    }
+    if (pid == 0) {
+        pid_t gc = fork();
+        if (gc != 0) _exit(gc < 0 ? LINUX_EXIT_EXEC_FAIL : 0);
+        setsid();
+        linux_redirect_stdio_devnull();
+        linux_close_extra_fds();
+        execv(exe_path, exec_argv);
+        _exit(LINUX_EXIT_EXEC_FAIL);
+    }
+    int st = 0;
+    while (waitpid(pid, &st, 0) < 0 && errno == EINTR) {}
+    scratch_end(scratch);
+    return (WIFEXITED(st) && WEXITSTATUS(st) == 0) ? 1 : 0;
+}

@@ -40,6 +40,28 @@ b32  os_register_open_with(const char *app_name, const char *exe_path,
     g_mock_open_with_registered = 1;
     return 1;
 }
+b32  os_register_default_apps(const char *app_name, const char *exe_path,
+                              const char *const *exts, isize ext_count,
+                              b32 add_context_menu,
+                              const u8 *icon_png, isize icon_png_len) {
+    (void)add_context_menu;
+    return os_register_open_with(app_name, exe_path, exts, ext_count, icon_png, icon_png_len);
+}
+void os_open_default_apps_ui(void) {}
+b32  os_print_document(const char *title, const char *file_path, const char *pdf_path) {
+    (void)title;
+    (void)file_path;
+    (void)pdf_path;
+    return 1;
+}
+void os_attach_parent_console(void) {}
+u32  os_get_pid(void) { return 4242u; }
+b32  os_spawn_detached(const char *exe_path, const char *const *argv, isize argc) {
+    (void)exe_path;
+    (void)argv;
+    (void)argc;
+    return 1;
+}
 b32  os_unregister_open_with(const char *app_name, const char *const *exts, isize ext_count) {
     (void)app_name;
     (void)exts;

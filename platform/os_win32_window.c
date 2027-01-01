@@ -765,12 +765,12 @@ static LRESULT CALLBACK win32_wndproc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
         case WM_SYSKEYDOWN: {
             u32 mods = win32_mods();
             OS_Key k = win32_translate_vk(wp);
-            b32 is_repeat = ((lp & (1LL << WIN32_KEY_REPEAT_BIT)) != 0);
+            b32 is_repeat = ((lp & (1LL << WIN32_KEY_REPEAT_BIT)) != 0) ? 1 : 0;
             if (inp) {
                 inp->mods = mods;
                 if (k != OS_KEY_NONE && !(k == OS_KEY_F11 && is_repeat) &&
                     inp->key_count < countof(inp->keys)) {
-                    OS_KeyEvent ev = { k, mods };
+                    OS_KeyEvent ev = { k, mods, is_repeat };
                     inp->keys[inp->key_count++] = ev;
                 }
             }

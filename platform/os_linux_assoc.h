@@ -92,6 +92,13 @@ b32 os_register_open_with(const char *app_name, const char *exe_path,
                           const u8 *icon_png, isize icon_png_len) {
     (void)exts;
     (void)ext_count;
+#if defined(OS_HEADLESS_NO_DESKTOP) && OS_HEADLESS_NO_DESKTOP
+    (void)app_name;
+    (void)exe_path;
+    (void)icon_png;
+    (void)icon_png_len;
+    return 1;
+#endif
     if (!app_name || !app_name[0]) return 0;
 
     ArenaTemp scratch = scratch_begin(0, 0);
@@ -161,6 +168,10 @@ b32 os_register_open_with(const char *app_name, const char *exe_path,
 b32 os_unregister_open_with(const char *app_name, const char *const *exts, isize ext_count) {
     (void)exts;
     (void)ext_count;
+#if defined(OS_HEADLESS_NO_DESKTOP) && OS_HEADLESS_NO_DESKTOP
+    (void)app_name;
+    return 1;
+#endif
     if (!app_name || !app_name[0]) return 0;
 
     ArenaTemp scratch = scratch_begin(0, 0);
