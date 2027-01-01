@@ -212,20 +212,20 @@ static void test_3d_objects_pick_focus(void) {
         "f 5 6 7 8\n";
     Note3dMesh *m = note_3d_parse(str_from_cstr(obj_src), "panels.obj");
     CHECK(m != 0 && m->obj_count == 2);
-    CHECK(cstr_eq(m->objs[0].name, "LeftPanel") && m->objs[0].tri_count == 2);
-    CHECK(cstr_eq(m->objs[1].name, "RightPanel") && m->objs[1].tri_count == 2);
+    CHECK(cstr_eq(m->objs[1].name, "LeftPanel") && m->objs[1].tri_count == 2);
+    CHECK(cstr_eq(m->objs[2].name, "RightPanel") && m->objs[2].tri_count == 2);
 
     /* Front view (yaw=0, pitch=0): LeftPanel is on left side, RightPanel is on right side, center is gap */
     Note3dRenderOpts ro = {
         .yaw = 0.0f, .pitch = 0.0f, .dist = N3D_DEF_DIST,
         .mode = N3D_SHADE_LIT, .show_grid = 0, .dark_theme = 1,
     };
-    i32 hit_l = note_3d_pick_object(m, &ro, TVE_CANVAS_SZ, TVE_CANVAS_SZ, 44, TVE_CANVAS_SZ / 2);
-    i32 hit_c = note_3d_pick_object(m, &ro, TVE_CANVAS_SZ, TVE_CANVAS_SZ, TVE_CANVAS_SZ / 2, TVE_CANVAS_SZ / 2);
-    i32 hit_r = note_3d_pick_object(m, &ro, TVE_CANVAS_SZ, TVE_CANVAS_SZ, 116, TVE_CANVAS_SZ / 2);
-    CHECK(hit_l == 0);
-    CHECK(hit_c == IDX_NONE);
-    CHECK(hit_r == 1);
+    N3dObjH hit_l = note_3d_pick_object(m, &ro, TVE_CANVAS_SZ, TVE_CANVAS_SZ, 44, TVE_CANVAS_SZ / 2);
+    N3dObjH hit_c = note_3d_pick_object(m, &ro, TVE_CANVAS_SZ, TVE_CANVAS_SZ, TVE_CANVAS_SZ / 2, TVE_CANVAS_SZ / 2);
+    N3dObjH hit_r = note_3d_pick_object(m, &ro, TVE_CANVAS_SZ, TVE_CANVAS_SZ, 116, TVE_CANVAS_SZ / 2);
+    CHECK(n3d_obj_h_eq(hit_l, n3d_obj_h_make(1)));
+    CHECK(n3d_obj_h_is_nil(hit_c));
+    CHECK(n3d_obj_h_eq(hit_r, n3d_obj_h_make(2)));
 
     /* Focus camera onto RightPanel (obj 1) and tick smooth focus animation */
     Note3dCamState cam = {0};
@@ -245,7 +245,7 @@ static void test_3d_objects_pick_focus(void) {
     /* Now center pixel hits RightPanel because camera is focused squarely on it! */
     mem_copy(ro.target, cam.target, sizeof(ro.target));
     ro.dist = cam.dist;
-    CHECK(note_3d_pick_object(m, &ro, TVE_CANVAS_SZ, TVE_CANVAS_SZ, TVE_CANVAS_SZ / 2, TVE_CANVAS_SZ / 2) == 1);
+    CHECK(n3d_obj_h_eq(note_3d_pick_object(m, &ro, TVE_CANVAS_SZ, TVE_CANVAS_SZ, TVE_CANVAS_SZ / 2, TVE_CANVAS_SZ / 2), n3d_obj_h_make(2)));
 
     /* Selected highlight render produces distinct pixels from unselected */
     u32 *fb1 = (u32 *)os_mem_calloc((usize)TVE_CANVAS_SZ * (usize)TVE_CANVAS_SZ, sizeof(u32));

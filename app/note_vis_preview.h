@@ -76,7 +76,7 @@ typedef struct {
     f32               cache_pan_x;
     f32               cache_pan_y;
     f32               cache_target[N3D_RGB_N];
-    i32               cache_selected_obj;
+    N3dObjH           cache_selected_obj;
     Note3dShadingMode cache_shade;
     b32               cache_grid;
     i32               cache_scroll_y;
@@ -88,7 +88,7 @@ typedef struct {
     u32               cache_svg_custom_rgb;
 
     Note3dCamState    cam;
-    i32               selected_obj;
+    N3dObjH           selected_obj;
     Note3dShadingMode shade_mode;
     Note3dShadingMode prev_solid_mode;
     Note3dShadingMode hover_shade_mode;
@@ -154,7 +154,7 @@ static NoteVisPreview *nvp_ensure_state(NoteTab *tab) {
         NoteVisPreview *vp = (NoteVisPreview *)os_mem_calloc(1, sizeof(NoteVisPreview));
         if (!vp) return 0;
         note_3d_cam_init(&vp->cam);
-        vp->selected_obj = IDX_NONE;
+        vp->selected_obj = n3d_obj_h_nil();
         vp->shade_mode = N3D_SHADE_LIT;
         vp->prev_solid_mode = N3D_SHADE_LIT;
         vp->show_grid = 1;
@@ -311,8 +311,8 @@ static void nvp_sync_model(NoteVisPreview *vp, const NoteTab *tab, NoteVisKind k
             os_mem_free(buf);
         }
         if ((path_changed && !keep_restored) || !vp->mesh_3d ||
-            vp->selected_obj < 0 || vp->selected_obj >= vp->mesh_3d->obj_count) {
-            vp->selected_obj = IDX_NONE;
+            !BASE_HANDLE_VALID_IN(vp->selected_obj, vp->mesh_3d->obj_count)) {
+            vp->selected_obj = n3d_obj_h_nil();
         }
         if (path_changed && !keep_restored) {
             mem_zero(vp->cam.target, sizeof(vp->cam.target));
@@ -423,7 +423,7 @@ static void nvp_rebuild_cache(NoteVisPreview *vp, const NoteTab *tab, NoteVisKin
     vp->cache_pan_x = ro_3d->pan_x;
     vp->cache_pan_y = ro_3d->pan_y;
     mem_copy(vp->cache_target, ro_3d->target, sizeof(vp->cache_target));
-    vp->cache_selected_obj = note_3d_opts_sel_idx(ro_3d);
+    vp->cache_selected_obj = ro_3d ? ro_3d->selected_obj : n3d_obj_h_nil();
     vp->cache_shade = ro_3d->mode;
     vp->cache_grid = vp->show_grid;
     vp->cache_scroll_y = vp->mtl_scroll_y;
@@ -688,8 +688,8 @@ static void nvp_draw_3d_stats_pill(NoteUi *ui, const NoteVisPreview *vp, Rect bo
     char *raw1 = arena_push_raw(&ui->app->frame, char, NVP_BADGE_CAP);
     Str src1 = vp->badge[0] ? str_from_cstr(vp->badge) : STR("3D Viewport");
     Str src2 = str_from_cstr(kN3dCtrlHints[vp->cam.ctrl_preset]);
-    if (vp->mesh_3d && vp->selected_obj >= 0 && vp->selected_obj < vp->mesh_3d->obj_count) {
-        const Note3dObj *ob = &vp->mesh_3d->objs[vp->selected_obj];
+    if (vp->mesh_3d && BASE_HANDLE_VALID_IN(vp->selected_obj, vp->mesh_3d->obj_count)) {
+        const Note3dObj *ob = &vp->mesh_3d->objs[vp->selected_obj.v];
         char ob_tbuf[NVP_NUM_CAP];
         nvp_fmt_commas((i64)ob->tri_count, ob_tbuf, NVP_NUM_CAP);
         cstr_fmt(raw1, NVP_BADGE_CAP, "Selected: %s \xC2\xB7 %s tris",
@@ -812,7 +812,7 @@ void note_vis_preview_draw_pane(NoteUi *ui, NoteTab *tab, Rect preview_r) {
             .target = { vp->cam.target[0], vp->cam.target[1], vp->cam.target[2] },
             .mode = vp->shade_mode, .show_grid = vp->show_grid, .dark_theme = dark_theme,
         };
-        note_3d_opts_set_sel(&pre_ro, vp->selected_obj);
+        pre_ro.selected_obj = vp->selected_obj;
         b32 keys_in = (in_body || (allow_vp && vp->preview_focused)) ? 1 : 0;
         if (note_3d_handle_input_ex(&vp->cam, inp, body_r, allow_vp, in_body, ui->f.dt,
                                     vp->mesh_3d, &pre_ro, rw, rh, &vp->selected_obj,
@@ -845,7 +845,7 @@ void note_vis_preview_draw_pane(NoteUi *ui, NoteTab *tab, Rect preview_r) {
         .target = { vp->cam.target[0], vp->cam.target[1], vp->cam.target[2] },
         .mode = eff_shade, .show_grid = vp->show_grid, .dark_theme = dark_theme,
     };
-    note_3d_opts_set_sel(&ro_3d, vp->selected_obj);
+    ro_3d.selected_obj = vp->selected_obj;
     if (vp->has_hover_cam) {
         note_3d_cam_preset_apply(vp->hover_cam_preset, &ro_3d.yaw, &ro_3d.pitch,
                                  &ro_3d.dist, &ro_3d.pan_x, &ro_3d.pan_y);
@@ -873,7 +873,7 @@ void note_vis_preview_draw_pane(NoteUi *ui, NoteTab *tab, Rect preview_r) {
                      vp->cache_target[0] == ro_3d.target[0] &&
                      vp->cache_target[1] == ro_3d.target[1] &&
                      vp->cache_target[2] == ro_3d.target[2] &&
-                     vp->cache_selected_obj == vp->selected_obj &&
+                     n3d_obj_h_eq(vp->cache_selected_obj, vp->selected_obj) &&
                      vp->cache_svg_zoom == svg_opt.zoom &&
                      vp->cache_svg_pan_x == svg_opt.pan_x &&
                      vp->cache_svg_pan_y == svg_opt.pan_y &&
@@ -948,7 +948,7 @@ b32 note_vis_preview_get_snap(const NoteTab *tab, NoteVisViewSnap *out) {
         .yaw = vp->cam.yaw, .pitch = vp->cam.pitch, .dist = vp->cam.dist,
         .pan_x = vp->cam.pan_x, .pan_y = vp->cam.pan_y,
         .target_x = vp->cam.target[0], .target_y = vp->cam.target[1], .target_z = vp->cam.target[2],
-        .selected_obj = vp->selected_obj,
+        .selected_obj = n3d_obj_h_to_idx0(vp->selected_obj),
         .shade_mode = (u8)vp->shade_mode, .prev_solid_mode = (u8)vp->prev_solid_mode,
         .cam_preset = (u8)vp->cam.cam_preset, .ctrl_preset = (u8)vp->cam.ctrl_preset,
         .show_grid = vp->show_grid ? 1 : 0, .spin_active = vp->cam.spin_active ? 1 : 0,
@@ -975,7 +975,7 @@ void note_vis_preview_set_snap(NoteTab *tab, const NoteVisViewSnap *in) {
     vp->cam.ctrl_preset = (in->ctrl_preset < (u8)N3D_CTRL_COUNT) ? (Note3dCtrlPreset)in->ctrl_preset : N3D_CTRL_STANDARD;
     vp->cam.spin_active = in->spin_active ? 1 : 0;
     vp->cam.focus_anim = 0;
-    vp->selected_obj = (in->selected_obj >= 0) ? in->selected_obj : IDX_NONE;
+    vp->selected_obj = n3d_obj_h_from_idx0(in->selected_obj);
     vp->shade_mode = (in->shade_mode < (u8)N3D_SHADE_COUNT) ? (Note3dShadingMode)in->shade_mode : N3D_SHADE_LIT;
     vp->prev_solid_mode = (in->prev_solid_mode < (u8)N3D_SHADE_COUNT && in->prev_solid_mode != (u8)N3D_SHADE_WIRE)
                               ? (Note3dShadingMode)in->prev_solid_mode : N3D_SHADE_LIT;

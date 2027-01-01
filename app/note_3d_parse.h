@@ -10,10 +10,11 @@
 
 #include "base/base_ui.h"
 #include "app/note_svg_preview.h"
+#include "app/note_handles.h"
 
 enum {
-    N3D_MAX_VERTS = 65536, N3D_MAX_TRIS = 96000, N3D_MAX_INPUT = 32 * 1024 * 1024, N3D_MAX_MTLS = 64,
-    N3D_MAX_OBJS = 256, N3D_OBJ_NAME_CAP = 64,
+    N3D_MAX_VERTS = 65535, N3D_MAX_TRIS = 96000, N3D_MAX_INPUT = 32 * 1024 * 1024, N3D_MAX_MTLS = 64,
+    N3D_MAX_OBJS = 255, N3D_OBJ_NAME_CAP = 64,
     N3D_MAX_MTL_BYTES = 1024 * 1024, N3D_MTL_NAME_CAP = 64, N3D_FMT_LABEL_CAP = 16, N3D_INIT_CAP = 256,
     N3D_FACE_VERTS_CAP = 32, N3D_RGB_N = 3, N3D_RGBA_N = 4, N3D_TRI_V_N = 3, N3D_MAT4_N = 16,
     N3D_STL_HDR_BYTES = 80, N3D_STL_MIN_BIN = 84, N3D_STL_REC_BYTES = 50, N3D_STL_WELD_SLOTS = 131072,
@@ -25,7 +26,7 @@ enum {
     N3D_GLTF_MODE_FAN = 6, N3D_SHIFT_8 = 8, N3D_SHIFT_16 = 16, N3D_SHIFT_24 = 24,
     N3D_B64_SHIFT_A = 2, N3D_B64_SHIFT_B = 4, N3D_B64_SHIFT_C = 6, N3D_B64_LO4_MASK = 0x0Fu,
     N3D_B64_LO2_MASK = 0x03u, N3D_B64_ALPHA_OFF = 26, N3D_B64_DIGIT_OFF = 52, N3D_B64_PLUS_VAL = 62,
-    N3D_B64_SLASH_VAL = 63, N3D_WHITE_RGB = 0x00FFFFFFu, N3D_HASH_P1 = 73856093u, N3D_HASH_P2 = 19349663u,
+    N3D_B64_SLASH_VAL = 63, N3D_WHITE_RGB = 0x00FFFFFFu, N3D_VCOL_BIT = 0x01000000u, N3D_HASH_P1 = 73856093u, N3D_HASH_P2 = 19349663u,
     N3D_HASH_P3 = 83492791u, N3D_PLY_DT_NONE = 0, N3D_PLY_DT_I8 = 1, N3D_PLY_DT_U8 = 2,
     N3D_PLY_DT_I16 = 3, N3D_PLY_DT_U16 = 4, N3D_PLY_DT_I32 = 5, N3D_PLY_DT_U32 = 6,
     N3D_PLY_DT_F32 = 7, N3D_PLY_DT_F64 = 8, N3D_PLY_FMT_ASCII = 0, N3D_PLY_FMT_BIN_LE = 1,
@@ -41,8 +42,11 @@ static const f32 N3D_INV_U16 = 1.0f / 65535.0f, N3D_INV_U8 = 1.0f / 255.0f, N3D_
 
 typedef struct { f32 x, y, z; } N3dVec3;
 typedef struct { f32 m[N3D_MAT4_N]; } N3dMat4;
-typedef struct { f32 pos[N3D_RGB_N], norm[N3D_RGB_N]; u32 color_rgb; i16 mat_idx; u8 has_vcol, pad0; } Note3dVert;
-typedef struct { u32 i0, i1, i2; i16 mat_idx, obj_idx; } Note3dTri;
+typedef struct { f32 pos[N3D_RGB_N], norm[N3D_RGB_N]; u32 color_rgb; } Note3dVert;
+typedef struct { N3dVertH i0, i1, i2; N3dMatH mat_h; N3dObjH obj_h; } Note3dTri;
+BASE_STATIC_ASSERT(sizeof(Note3dVert) <= 28, "Note3dVert compact");
+BASE_STATIC_ASSERT(sizeof(Note3dTri) == 8, "Note3dTri compact");
+static inline b32 n3d_vert_has_vcol(const Note3dVert *v) { return (v->color_rgb & (u32)N3D_VCOL_BIT) != 0u; }
 typedef struct { char name[N3D_MTL_NAME_CAP]; f32 kd[N3D_RGB_N], ke[N3D_RGB_N], metallic, roughness; } Note3dMat;
 typedef struct {
     char name[N3D_OBJ_NAME_CAP];
@@ -57,15 +61,15 @@ typedef struct {
     i32         tri_count, tri_cap;
     Note3dObj  *objs;
     i32         obj_count, obj_cap;
-    Note3dMat   mats[N3D_MAX_MTLS];
+    Note3dMat   mats[N3D_MAX_MTLS + 1];
     i32         mat_count;
     f32         bmin[N3D_RGB_N], bmax[N3D_RGB_N], center[N3D_RGB_N], radius, inv_radius;
     b32         was_capped, has_normals, has_vcolors;
     char        fmt_label[N3D_FMT_LABEL_CAP];
 } Note3dMesh;
 
-static i16  n3d_add_obj(Note3dMesh *m, Str name);
-static i16  n3d_add_or_find_obj(Note3dMesh *m, Str name);
+static N3dObjH n3d_add_obj(Note3dMesh *m, Str name);
+static N3dObjH n3d_add_or_find_obj(Note3dMesh *m, Str name);
 static void n3d_finalize_mesh(Note3dMesh *m);
 
 /* ---- Scalar, Vector, Matrix & Endian Helpers ---- */
@@ -153,42 +157,44 @@ static void note_3d_mesh_free(Note3dMesh *m) {
 static b32 n3d_grow_arr(void **ptr, i32 *cap, i32 need, i32 max_n, usize elem_sz) {
     if (need <= *cap) return 1;
     if (need > max_n) return 0;
+    b32 was_empty = (*ptr == 0);
     i32 ncap = i32_min(max_n, i32_max(need, (*cap > 0) ? (*cap * 2) : N3D_INIT_CAP));
     void *nb = os_mem_realloc(*ptr, (usize)ncap * elem_sz);
     if (!nb) return 0;
+    if (was_empty) mem_zero(nb, elem_sz);
     *ptr = nb;
     *cap = ncap;
     return 1;
 }
-static i32 n3d_push_vert(Note3dMesh *m, N3dVec3 pos, N3dVec3 norm, u32 rgb, b32 has_vcol, i16 mat_idx) {
+static N3dVertH n3d_push_vert(Note3dMesh *m, N3dVec3 pos, N3dVec3 norm, u32 rgb, b32 has_vcol) {
     if (m->vert_count >= N3D_MAX_VERTS) {
         m->was_capped = 1;
-        return IDX_NONE;
+        return n3d_vert_h_nil();
     }
-    if (!n3d_grow_arr((void **)&m->verts, &m->vert_cap, m->vert_count + 1, N3D_MAX_VERTS, sizeof(Note3dVert))) return IDX_NONE;
-    i32 idx = m->vert_count++;
+    if (!n3d_grow_arr((void **)&m->verts, &m->vert_cap, m->vert_count + 2, N3D_MAX_VERTS + 1, sizeof(Note3dVert))) return n3d_vert_h_nil();
+    i32 idx = ++m->vert_count;
     m->verts[idx] = (Note3dVert){
         .pos = { n3d_sanitize_f32(pos.x), n3d_sanitize_f32(pos.y), n3d_sanitize_f32(pos.z) },
         .norm = { n3d_sanitize_f32(norm.x), n3d_sanitize_f32(norm.y), n3d_sanitize_f32(norm.z) },
-        .color_rgb = rgb, .mat_idx = mat_idx, .has_vcol = has_vcol ? 1u : 0u,
+        .color_rgb = (rgb & (u32)N3D_WHITE_RGB) | (has_vcol ? (u32)N3D_VCOL_BIT : 0u),
     };
     if (has_vcol) m->has_vcolors = 1;
-    return idx;
+    return n3d_vert_h_make((u16)idx);
 }
-static b32 n3d_push_tri(Note3dMesh *m, u32 i0, u32 i1, u32 i2, i16 mat_idx, i16 obj_idx) {
+static b32 n3d_push_tri(Note3dMesh *m, N3dVertH i0, N3dVertH i1, N3dVertH i2, N3dMatH mat_h, N3dObjH obj_h) {
     if (m->tri_count >= N3D_MAX_TRIS) {
         m->was_capped = 1;
         return 0;
     }
-    if ((i32)i0 < 0 || (i32)i1 < 0 || (i32)i2 < 0 ||
-        (i32)i0 >= m->vert_count || (i32)i1 >= m->vert_count || (i32)i2 >= m->vert_count) return 0;
+    if (!BASE_HANDLE_VALID_IN(i0, m->vert_count) || !BASE_HANDLE_VALID_IN(i1, m->vert_count) ||
+        !BASE_HANDLE_VALID_IN(i2, m->vert_count)) return 0;
     if (!n3d_grow_arr((void **)&m->tris, &m->tri_cap, m->tri_count + 1, N3D_MAX_TRIS, sizeof(Note3dTri))) return 0;
-    m->tris[m->tri_count++] = (Note3dTri){ i0, i1, i2, mat_idx, obj_idx };
+    m->tris[m->tri_count++] = (Note3dTri){ i0, i1, i2, mat_h, obj_h };
     return 1;
 }
-static i16 n3d_add_mat(Note3dMesh *m, Str name, f32 r, f32 g, f32 b, f32 metal, f32 rough) {
-    if (m->mat_count >= N3D_MAX_MTLS) return (i16)IDX_NONE;
-    i16 idx = (i16)m->mat_count++;
+static N3dMatH n3d_add_mat(Note3dMesh *m, Str name, f32 r, f32 g, f32 b, f32 metal, f32 rough) {
+    if (m->mat_count >= N3D_MAX_MTLS) return n3d_mat_h_nil();
+    i32 idx = ++m->mat_count;
     Note3dMat *mt = &m->mats[idx];
     mem_zero(mt, sizeof(*mt));
     cstr_copy(mt->name, N3D_MTL_NAME_CAP, name);
@@ -197,7 +203,7 @@ static i16 n3d_add_mat(Note3dMesh *m, Str name, f32 r, f32 g, f32 b, f32 metal, 
     mt->kd[2] = f32_clamp(0.0f, n3d_sanitize_f32(b), 1.0f);
     mt->metallic = f32_clamp(0.0f, n3d_sanitize_f32(metal), 1.0f);
     mt->roughness = f32_clamp(N3D_MIN_ROUGH, n3d_sanitize_f32(rough), 1.0f);
-    return idx;
+    return n3d_mat_h_make((u8)idx);
 }
 static Str n3d_next_ws_tok(Str *rem) {
     while (rem->len > 0 && ascii_is_space(rem->data[0])) {
@@ -248,8 +254,8 @@ static void n3d_parse_obj_mtl(Note3dMesh *m, Str src) {
         Str kw = n3d_next_ws_tok(&line);
         if (str_eq_nocase(kw, STR("newmtl"))) {
             Str nm = str_trim(line);
-            i16 idx = (nm.len > 0) ? n3d_add_mat(m, nm, N3D_CLAY_R, N3D_CLAY_G, N3D_CLAY_B, N3D_DEF_METAL, N3D_DEF_ROUGH) : (i16)IDX_NONE;
-            cur = (idx >= 0) ? &m->mats[idx] : 0;
+            N3dMatH mh = (nm.len > 0) ? n3d_add_mat(m, nm, N3D_CLAY_R, N3D_CLAY_G, N3D_CLAY_B, N3D_DEF_METAL, N3D_DEF_ROUGH) : n3d_mat_h_nil();
+            cur = n3d_mat_h_is_valid(mh) ? &m->mats[mh.v] : 0;
         } else if (cur && (str_eq_nocase(kw, STR("Kd")) || str_eq_nocase(kw, STR("Ks")) || str_eq_nocase(kw, STR("Ke")))) {
             f32 r = 0.0f, g = 0.0f, b = 0.0f;
             if (!n3d_parse_f32_tok(&line, &r)) continue;
@@ -292,7 +298,8 @@ static void n3d_parse_obj(Note3dMesh *m, Str src, const char *path) {
     cstr_copy_cstr(m->fmt_label, N3D_FMT_LABEL_CAP, "OBJ");
     N3dVec3 *norms = 0;
     i32 norm_count = 0, norm_cap = 0;
-    i16 cur_mtl = (i16)IDX_NONE, cur_obj = (i16)IDX_NONE;
+    N3dMatH cur_mtl = n3d_mat_h_nil();
+    N3dObjH cur_obj = n3d_obj_h_nil();
     Str rem = src;
     while (rem.len > 0) {
         Str line = n3d_next_line_trim(&rem);
@@ -303,7 +310,7 @@ static void n3d_parse_obj(Note3dMesh *m, Str src, const char *path) {
             if (n3d_parse_v3_tok(&line, &vp)) {
                 b32 has_c = n3d_parse_v3_tok(&line, &vc);
                 (void)n3d_push_vert(m, vp, n3d_v3(0.0f, 0.0f, 0.0f),
-                                    has_c ? n3d_pack_rgb_f32(vc.x, vc.y, vc.z) : (u32)N3D_WHITE_RGB, has_c, (i16)IDX_NONE);
+                                    has_c ? n3d_pack_rgb_f32(vc.x, vc.y, vc.z) : (u32)N3D_WHITE_RGB, has_c);
             }
         } else if (str_eq(kw, STR("vn"))) {
             N3dVec3 vn = {0};
@@ -318,13 +325,16 @@ static void n3d_parse_obj(Note3dMesh *m, Str src, const char *path) {
                 m->was_capped = 1;
                 continue;
             }
-            i32 fv[N3D_FACE_VERTS_CAP], fn[N3D_FACE_VERTS_CAP], fc = 0;
+            N3dVertH fv[N3D_FACE_VERTS_CAP];
+            i32 fn[N3D_FACE_VERTS_CAP], fc = 0;
             while (fc < N3D_FACE_VERTS_CAP) {
                 Str vt = n3d_next_ws_tok(&line);
                 if (vt.len <= 0) break;
-                if (!n3d_obj_face_idx(vt, m->vert_count, norm_count, &fv[fc], &fn[fc])) continue;
+                i32 v0 = IDX_NONE;
+                if (!n3d_obj_face_idx(vt, m->vert_count, norm_count, &v0, &fn[fc])) continue;
+                fv[fc] = n3d_vert_h_from_idx0(v0);
                 if (fn[fc] >= 0) {
-                    Note3dVert *vv = &m->verts[fv[fc]];
+                    Note3dVert *vv = &m->verts[fv[fc].v];
                     N3dVec3 n = norms[fn[fc]];
                     f32 l2 = vv->norm[0] * vv->norm[0] + vv->norm[1] * vv->norm[1] + vv->norm[2] * vv->norm[2];
                     if (l2 <= VIS_EPS) {
@@ -333,14 +343,14 @@ static void n3d_parse_obj(Note3dMesh *m, Str src, const char *path) {
                         vv->norm[2] = n.z;
                         m->has_normals = 1;
                     } else if (vv->norm[0] * n.x + vv->norm[1] * n.y + vv->norm[2] * n.z < N3D_SMOOTH_DOT_MIN && m->vert_count < N3D_MAX_VERTS) {
-                        i32 dup = n3d_push_vert(m, n3d_v3(vv->pos[0], vv->pos[1], vv->pos[2]), n, vv->color_rgb, vv->has_vcol, cur_mtl);
-                        if (dup >= 0) fv[fc] = dup;
+                        N3dVertH dup = n3d_push_vert(m, n3d_v3(vv->pos[0], vv->pos[1], vv->pos[2]), n, vv->color_rgb, n3d_vert_has_vcol(vv));
+                        if (n3d_vert_h_is_valid(dup)) fv[fc] = dup;
                     }
                 }
                 fc++;
             }
             for (i32 i = 1; i + 1 < fc; ++i) {
-                if (!n3d_push_tri(m, (u32)fv[0], (u32)fv[i], (u32)fv[i + 1], cur_mtl, cur_obj)) break;
+                if (!n3d_push_tri(m, fv[0], fv[i], fv[i + 1], cur_mtl, cur_obj)) break;
             }
         } else if (str_eq(kw, STR("mtllib"))) {
             u8 *mdata = 0;
@@ -351,8 +361,8 @@ static void n3d_parse_obj(Note3dMesh *m, Str src, const char *path) {
             }
         } else if (str_eq(kw, STR("usemtl"))) {
             Str nm = str_trim(line);
-            cur_mtl = (i16)IDX_NONE;
-            for (i32 i = 0; i < m->mat_count; ++i) if (str_eq_cstr(nm, m->mats[i].name)) cur_mtl = (i16)i;
+            cur_mtl = n3d_mat_h_nil();
+            for (i32 i = 1; i <= m->mat_count; ++i) if (str_eq_cstr(nm, m->mats[i].name)) cur_mtl = n3d_mat_h_make((u8)i);
         }
     }
     os_mem_free(norms);
@@ -365,21 +375,21 @@ static u32 n3d_f32_bits_clean(f32 v) {
     mem_copy(&b, &v, sizeof(b));
     return (b == (u32)N3D_SIGN_BIT_F32) ? 0u : b;
 }
-static i32 n3d_weld_vert(Note3dMesh *m, i32 *htbl, N3dVec3 p) {
+static N3dVertH n3d_weld_vert(Note3dMesh *m, N3dVertH *htbl, N3dVec3 p) {
     p = n3d_v3(n3d_sanitize_f32(p.x), n3d_sanitize_f32(p.y), n3d_sanitize_f32(p.z));
     u32 slot = ((n3d_f32_bits_clean(p.x) * (u32)N3D_HASH_P1) ^ (n3d_f32_bits_clean(p.y) * (u32)N3D_HASH_P2) ^
                 (n3d_f32_bits_clean(p.z) * (u32)N3D_HASH_P3)) & (u32)N3D_STL_WELD_MASK;
     for (i32 probe = 0; probe < N3D_STL_WELD_SLOTS; ++probe) {
-        i32 idx = htbl[slot];
-        if (idx < 0) {
-            i32 nv = n3d_push_vert(m, p, n3d_v3(0.0f, 0.0f, 0.0f), (u32)N3D_WHITE_RGB, 0, (i16)IDX_NONE);
-            if (nv >= 0) htbl[slot] = nv;
+        N3dVertH vh = htbl[slot];
+        if (n3d_vert_h_is_nil(vh)) {
+            N3dVertH nv = n3d_push_vert(m, p, n3d_v3(0.0f, 0.0f, 0.0f), (u32)N3D_WHITE_RGB, 0);
+            if (n3d_vert_h_is_valid(nv)) htbl[slot] = nv;
             return nv;
         }
-        if (m->verts[idx].pos[0] == p.x && m->verts[idx].pos[1] == p.y && m->verts[idx].pos[2] == p.z) return idx;
+        if (m->verts[vh.v].pos[0] == p.x && m->verts[vh.v].pos[1] == p.y && m->verts[vh.v].pos[2] == p.z) return vh;
         slot = (slot + 1u) & (u32)N3D_STL_WELD_MASK;
     }
-    return n3d_push_vert(m, p, n3d_v3(0.0f, 0.0f, 0.0f), (u32)N3D_WHITE_RGB, 0, (i16)IDX_NONE);
+    return n3d_push_vert(m, p, n3d_v3(0.0f, 0.0f, 0.0f), (u32)N3D_WHITE_RGB, 0);
 }
 static void n3d_parse_stl(Note3dMesh *m, Str src) {
     cstr_copy_cstr(m->fmt_label, N3D_FMT_LABEL_CAP, "STL");
@@ -393,36 +403,36 @@ static void n3d_parse_stl(Note3dMesh *m, Str src) {
             is_bin = 1;
         }
     }
-    i32 *htbl = (i32 *)os_mem_alloc((usize)N3D_STL_WELD_SLOTS * sizeof(i32));
+    N3dVertH *htbl = (N3dVertH *)os_mem_calloc((usize)N3D_STL_WELD_SLOTS, sizeof(N3dVertH));
     if (!htbl) return;
-    for (i32 i = 0; i < N3D_STL_WELD_SLOTS; ++i) htbl[i] = IDX_NONE;
     if (is_bin) {
         u32 n = (bin_tris > (u32)N3D_MAX_TRIS) ? (u32)N3D_MAX_TRIS : bin_tris;
         if (bin_tris > (u32)N3D_MAX_TRIS) m->was_capped = 1;
         const u8 *p = src.data + N3D_STL_MIN_BIN;
         for (u32 i = 0; i < n; ++i) {
             const u8 *r = p + (usize)i * (usize)N3D_STL_REC_BYTES;
-            i32 v0 = n3d_weld_vert(m, htbl, n3d_rd_v3_le(r + N3D_MAT4_C3));
-            i32 v1 = n3d_weld_vert(m, htbl, n3d_rd_v3_le(r + N3D_STL_V1_OFF));
-            i32 v2 = n3d_weld_vert(m, htbl, n3d_rd_v3_le(r + N3D_STL_V2_OFF));
-            if (v0 >= 0 && v1 >= 0 && v2 >= 0) (void)n3d_push_tri(m, (u32)v0, (u32)v1, (u32)v2, (i16)IDX_NONE, (i16)IDX_NONE);
+            N3dVertH v0 = n3d_weld_vert(m, htbl, n3d_rd_v3_le(r + N3D_MAT4_C3));
+            N3dVertH v1 = n3d_weld_vert(m, htbl, n3d_rd_v3_le(r + N3D_STL_V1_OFF));
+            N3dVertH v2 = n3d_weld_vert(m, htbl, n3d_rd_v3_le(r + N3D_STL_V2_OFF));
+            if (n3d_vert_h_is_valid(v0) && n3d_vert_h_is_valid(v1) && n3d_vert_h_is_valid(v2)) (void)n3d_push_tri(m, v0, v1, v2, n3d_mat_h_nil(), n3d_obj_h_nil());
         }
     } else {
         Str rem = src;
-        i32 fv[N3D_TRI_V_N], vc = 0;
-        i16 cur_obj = (i16)IDX_NONE;
+        N3dVertH fv[N3D_TRI_V_N];
+        i32 vc = 0;
+        N3dObjH cur_obj = n3d_obj_h_nil();
         while (rem.len > 0) {
             Str line = n3d_next_line_trim(&rem), kw = n3d_next_ws_tok(&line);
             if (str_eq_nocase(kw, STR("solid"))) {
                 cur_obj = n3d_add_obj(m, str_trim(line));
             } else if (str_eq_nocase(kw, STR("endsolid"))) {
-                cur_obj = (i16)IDX_NONE;
+                cur_obj = n3d_obj_h_nil();
             } else if (str_eq_nocase(kw, STR("vertex"))) {
                 N3dVec3 vp = {0};
                 if (n3d_parse_v3_tok(&line, &vp) && vc < N3D_TRI_V_N) fv[vc++] = n3d_weld_vert(m, htbl, vp);
             } else if (str_eq_nocase(kw, STR("endfacet"))) {
-                if (vc == N3D_TRI_V_N && fv[0] >= 0 && fv[1] >= 0 && fv[2] >= 0) {
-                    (void)n3d_push_tri(m, (u32)fv[0], (u32)fv[1], (u32)fv[2], (i16)IDX_NONE, cur_obj);
+                if (vc == N3D_TRI_V_N && n3d_vert_h_is_valid(fv[0]) && n3d_vert_h_is_valid(fv[1]) && n3d_vert_h_is_valid(fv[2])) {
+                    (void)n3d_push_tri(m, fv[0], fv[1], fv[2], n3d_mat_h_nil(), cur_obj);
                 }
                 vc = 0;
             }
@@ -470,16 +480,18 @@ static i32 n3d_ply_rd_i32(const u8 *p, u8 dt, b32 be) {
     f64 d = (f64)n3d_ply_rd_num(p, dt, be);
     return (d == d) ? (i32)f64_clamp(0.0, d, (f64)I32_MAX) : 0;
 }
-static i32 n3d_ply_push_vals(Note3dMesh *m, const f32 *vals, const i32 *role, b32 has_n, b32 has_c, f32 csc) {
+static N3dVertH n3d_ply_push_vals(Note3dMesh *m, const f32 *vals, const i32 *role, b32 has_n, b32 has_c, f32 csc) {
     N3dVec3 pos = n3d_v3(vals[role[0]], vals[role[1]], vals[role[2]]);
     N3dVec3 nrm = has_n ? n3d_v3_norm(n3d_v3(vals[role[N3D_BYTE_3]], vals[role[N3D_BYTE_4]], vals[role[N3D_BYTE_5]]))
                         : n3d_v3(0.0f, 0.0f, 0.0f);
     u32 rgb = has_c ? n3d_pack_rgb_f32(vals[role[N3D_BYTE_6]] * csc, vals[role[N3D_BYTE_7]] * csc, vals[role[N3D_BYTE_8]] * csc)
                     : (u32)N3D_WHITE_RGB;
-    return n3d_push_vert(m, pos, nrm, rgb, has_c, (i16)IDX_NONE);
+    return n3d_push_vert(m, pos, nrm, rgb, has_c);
 }
 static void n3d_ply_emit_face(Note3dMesh *m, const i32 *fv, i32 take) {
-    for (i32 k = 1; k + 1 < take; ++k) if (!n3d_push_tri(m, (u32)fv[0], (u32)fv[k], (u32)fv[k + 1], (i16)IDX_NONE, (i16)IDX_NONE)) break;
+    for (i32 k = 1; k + 1 < take; ++k) {
+        if (!n3d_push_tri(m, n3d_vert_h_from_idx0(fv[0]), n3d_vert_h_from_idx0(fv[k]), n3d_vert_h_from_idx0(fv[k + 1]), n3d_mat_h_nil(), n3d_obj_h_nil())) break;
+    }
 }
 static void n3d_parse_ply(Note3dMesh *m, Str src) {
     cstr_copy_cstr(m->fmt_label, N3D_FMT_LABEL_CAP, "PLY");
@@ -538,7 +550,7 @@ static void n3d_parse_ply(Note3dMesh *m, Str src) {
         for (i32 vi = 0; vi < v_count && rem.len > 0; ++vi) {
             Str line = n3d_next_line_trim(&rem);
             for (i32 p = 0; p < v_prop_n; ++p) vals[p] = n3d_parse_f32_tok(&line, &vals[p]) ? vals[p] : 0.0f;
-            if (n3d_ply_push_vals(m, vals, role, has_n, has_c, csc) < 0) break;
+            if (n3d_vert_h_is_nil(n3d_ply_push_vals(m, vals, role, has_n, has_c, csc))) break;
         }
         if (has_n) m->has_normals = 1;
         for (i32 fi = 0; fi < f_count && rem.len > 0; ++fi) {
@@ -556,7 +568,7 @@ static void n3d_parse_ply(Note3dMesh *m, Str src) {
     for (i32 vi = 0; vi < v_count && cur + v_stride <= end; ++vi) {
         for (i32 p = 0; p < v_prop_n; ++p) vals[p] = n3d_ply_rd_num(cur + v_off[p], v_dt[p], be);
         cur += v_stride;
-        if (n3d_ply_push_vals(m, vals, role, has_n, has_c, csc) < 0) {
+        if (n3d_vert_h_is_nil(n3d_ply_push_vals(m, vals, role, has_n, has_c, csc))) {
             usize skip = (usize)(v_count - 1 - vi) * (usize)v_stride;
             cur = (skip <= (usize)(end - cur)) ? (cur + skip) : end;
             break;
@@ -579,8 +591,9 @@ static void n3d_parse_ply(Note3dMesh *m, Str src) {
 /* ---- 4. Mini Iterative JSON Parser & Base64 Decoder (for glTF 2.0 / GLB) ---- */
 
 typedef u8 N3dJsonKind;
-enum { N3DJ_OBJ = 0, N3DJ_ARR = 1, N3DJ_STR = 2, N3DJ_NUM = 3, N3DJ_BOOL = 4, N3DJ_NULL = 5 };
-typedef struct { N3dJsonKind kind; u8 pad0[N3D_BYTE_3]; i32 first_child, last_child, next_sib, key_off, key_len, val_off, val_len; } N3dJsonNode;
+enum { N3DJ_NONE = 0, N3DJ_OBJ = 1, N3DJ_ARR = 2, N3DJ_STR = 3, N3DJ_NUM = 4, N3DJ_BOOL = 5, N3DJ_NULL = 6 };
+typedef struct { N3dJsonKind kind; u8 pad0; N3djNodeH first_child, last_child, next_sib; i32 key_off, key_len, val_off, val_len; } N3dJsonNode;
+BASE_STATIC_ASSERT(sizeof(N3dJsonNode) == 24, "N3dJsonNode compact");
 typedef struct { const u8 *src; i32 len, count, cap; N3dJsonNode *nodes; } N3dJson;
 
 static void n3dj_skip_ws(const u8 *d, i32 len, i32 *p) { while (*p < len && ascii_is_space(d[*p])) (*p)++; }
@@ -598,37 +611,39 @@ static b32 n3dj_scan_str(const u8 *d, i32 len, i32 *p, i32 *off, i32 *slen) {
     }
     return 0;
 }
-static i32 n3dj_add(N3dJson *j, N3dJsonKind k, i32 par, i32 ko, i32 kl, i32 vo, i32 vl) {
-    if (!n3d_grow_arr((void **)&j->nodes, &j->cap, j->count + 1, N3D_JSON_MAX_NODES, sizeof(N3dJsonNode))) return IDX_NONE;
-    i32 idx = j->count++;
+static N3djNodeH n3dj_add(N3dJson *j, N3dJsonKind k, N3djNodeH par, i32 ko, i32 kl, i32 vo, i32 vl) {
+    if (!n3d_grow_arr((void **)&j->nodes, &j->cap, j->count + 2, N3D_JSON_MAX_NODES, sizeof(N3dJsonNode))) return n3dj_node_h_nil();
+    i32 idx = ++j->count;
+    N3djNodeH h = n3dj_node_h_make((u16)idx);
     j->nodes[idx] = (N3dJsonNode){
-        .kind = k, .first_child = IDX_NONE, .last_child = IDX_NONE, .next_sib = IDX_NONE,
-        .key_off = ko, .key_len = kl, .val_off = vo, .val_len = vl,
+        .kind = k, .key_off = ko, .key_len = kl, .val_off = vo, .val_len = vl,
     };
-    if (par >= 0) {
-        N3dJsonNode *pn = &j->nodes[par];
-        if (pn->first_child < 0) pn->first_child = idx;
-        else j->nodes[pn->last_child].next_sib = idx;
-        pn->last_child = idx;
+    if (n3dj_node_h_is_valid(par)) {
+        N3dJsonNode *pn = &j->nodes[par.v];
+        if (n3dj_node_h_is_nil(pn->first_child)) pn->first_child = h;
+        else j->nodes[pn->last_child.v].next_sib = h;
+        pn->last_child = h;
     }
-    return idx;
+    return h;
 }
 static b32 n3dj_parse(N3dJson *j, Str src) {
     mem_zero(j, sizeof(*j));
     j->src = src.data;
     j->len = (i32)i64_min(src.len, (i64)N3D_MAX_INPUT);
-    i32 stk_idx[N3D_JSON_MAX_DEPTH], sp = 0, p = 0;
+    N3djNodeH stk_idx[N3D_JSON_MAX_DEPTH];
+    i32 sp = 0, p = 0;
     u8 stk_st[N3D_JSON_MAX_DEPTH];
     n3dj_skip_ws(j->src, j->len, &p);
     if (p >= j->len || (j->src[p] != '{' && j->src[p] != '[')) return 0;
-    i32 root = n3dj_add(j, (j->src[p] == '{') ? N3DJ_OBJ : N3DJ_ARR, IDX_NONE, 0, 0, p, 1);
-    if (root < 0) return 0;
+    N3djNodeH root = n3dj_add(j, (j->src[p] == '{') ? N3DJ_OBJ : N3DJ_ARR, n3dj_node_h_nil(), 0, 0, p, 1);
+    if (n3dj_node_h_is_nil(root)) return 0;
     stk_idx[0] = root;
     stk_st[sp++] = (j->src[p++] == '{') ? 2u : 0u;
     for (i32 iter = 0; iter < N3D_JSON_MAX_NODES * N3D_BYTE_4 && sp > 0 && p < j->len; ++iter) {
         n3dj_skip_ws(j->src, j->len, &p);
         if (p >= j->len) break;
-        i32 par = stk_idx[sp - 1], ko = 0, kl = 0;
+        N3djNodeH par = stk_idx[sp - 1];
+        i32 ko = 0, kl = 0;
         u8 st = stk_st[sp - 1], c = j->src[p];
         if ((st <= 1u && c == ']') || (st >= 2u && c == '}')) {
             p++;
@@ -651,57 +666,58 @@ static b32 n3dj_parse(N3dJson *j, Str src) {
         c = j->src[p];
         if (c == '{' || c == '[') {
             if (sp >= N3D_JSON_MAX_DEPTH) break;
-            i32 ni = n3dj_add(j, (c == '{') ? N3DJ_OBJ : N3DJ_ARR, par, ko, kl, p, 1);
-            if (ni < 0) break;
+            N3djNodeH ni = n3dj_add(j, (c == '{') ? N3DJ_OBJ : N3DJ_ARR, par, ko, kl, p, 1);
+            if (n3dj_node_h_is_nil(ni)) break;
             stk_idx[sp] = ni;
             stk_st[sp++] = (c == '{') ? 2u : 0u;
             p++;
         } else if (c == '"') {
             i32 vo = 0, vl = 0;
-            if (!n3dj_scan_str(j->src, j->len, &p, &vo, &vl) || n3dj_add(j, N3DJ_STR, par, ko, kl, vo, vl) < 0) break;
+            if (!n3dj_scan_str(j->src, j->len, &p, &vo, &vl) || n3dj_node_h_is_nil(n3dj_add(j, N3DJ_STR, par, ko, kl, vo, vl))) break;
         } else {
             i32 v0 = p;
             while (p < j->len && j->src[p] != ',' && j->src[p] != '}' && j->src[p] != ']' && !ascii_is_space(j->src[p])) p++;
             N3dJsonKind k = (c == 't' || c == 'f') ? N3DJ_BOOL : ((c == 'n') ? N3DJ_NULL : N3DJ_NUM);
-            if (n3dj_add(j, k, par, ko, kl, v0, p - v0) < 0) break;
+            if (n3dj_node_h_is_nil(n3dj_add(j, k, par, ko, kl, v0, p - v0))) break;
         }
     }
     return (j->count > 0) ? 1 : 0;
 }
-static i32 n3dj_get(const N3dJson *j, i32 obj, Str key) {
-    if (obj < 0 || obj >= j->count || j->nodes[obj].kind != N3DJ_OBJ) return IDX_NONE;
-    for (i32 ch = j->nodes[obj].first_child; ch >= 0; ch = j->nodes[ch].next_sib) {
-        if (str_eq(str_make(j->src + j->nodes[ch].key_off, j->nodes[ch].key_len), key)) return ch;
+static N3djNodeH n3dj_get(const N3dJson *j, N3djNodeH obj, Str key) {
+    if (!BASE_HANDLE_VALID_IN(obj, j->count) || j->nodes[obj.v].kind != N3DJ_OBJ) return n3dj_node_h_nil();
+    for (N3djNodeH ch = j->nodes[obj.v].first_child; n3dj_node_h_is_valid(ch); ch = j->nodes[ch.v].next_sib) {
+        if (str_eq(str_make(j->src + j->nodes[ch.v].key_off, j->nodes[ch.v].key_len), key)) return ch;
     }
-    return IDX_NONE;
+    return n3dj_node_h_nil();
 }
-static i32 n3dj_at(const N3dJson *j, i32 arr, i32 target) {
-    if (arr < 0 || arr >= j->count || j->nodes[arr].kind != N3DJ_ARR || target < 0) return IDX_NONE;
+static N3djNodeH n3dj_at(const N3dJson *j, N3djNodeH arr, i32 target) {
+    if (!BASE_HANDLE_VALID_IN(arr, j->count) || j->nodes[arr.v].kind != N3DJ_ARR || target < 0) return n3dj_node_h_nil();
     i32 idx = 0;
-    for (i32 ch = j->nodes[arr].first_child; ch >= 0; ch = j->nodes[ch].next_sib) {
+    for (N3djNodeH ch = j->nodes[arr.v].first_child; n3dj_node_h_is_valid(ch); ch = j->nodes[ch.v].next_sib) {
         if (idx++ == target) return ch;
     }
-    return IDX_NONE;
+    return n3dj_node_h_nil();
 }
-static Str n3dj_str(const N3dJson *j, i32 nd) {
-    return (nd >= 0 && nd < j->count) ? str_make(j->src + j->nodes[nd].val_off, j->nodes[nd].val_len) : STR_EMPTY;
+static Str n3dj_str(const N3dJson *j, N3djNodeH nd) {
+    return BASE_HANDLE_VALID_IN(nd, j->count) ? str_make(j->src + j->nodes[nd.v].val_off, j->nodes[nd.v].val_len) : STR_EMPTY;
 }
-static b32 n3dj_i32(const N3dJson *j, i32 nd, i32 *out) {
+static b32 n3dj_i32(const N3dJson *j, N3djNodeH nd, i32 *out) {
     i64 v = 0;
-    if (nd < 0 || nd >= j->count || j->nodes[nd].kind != N3DJ_NUM || !str_parse_i64(n3dj_str(j, nd), &v)) return 0;
+    if (!BASE_HANDLE_VALID_IN(nd, j->count) || j->nodes[nd.v].kind != N3DJ_NUM || !str_parse_i64(n3dj_str(j, nd), &v)) return 0;
     *out = (i32)i64_clamp((i64)I32_MIN, v, (i64)I32_MAX);
     return 1;
 }
-static b32 n3dj_f32(const N3dJson *j, i32 nd, f32 *out) {
+static b32 n3dj_f32(const N3dJson *j, N3djNodeH nd, f32 *out) {
     f32 v = 0.0f;
-    if (nd < 0 || nd >= j->count || j->nodes[nd].kind != N3DJ_NUM || !str_parse_f32(n3dj_str(j, nd), &v)) return 0;
+    if (!BASE_HANDLE_VALID_IN(nd, j->count) || j->nodes[nd.v].kind != N3DJ_NUM || !str_parse_f32(n3dj_str(j, nd), &v)) return 0;
     *out = n3d_sanitize_f32(v);
     return 1;
 }
-static b32 n3dj_f32_arr(const N3dJson *j, i32 obj, Str key, f32 *dst, i32 n) {
-    i32 arr = n3dj_get(j, obj, key), k = 0;
-    if (arr < 0 || j->nodes[arr].kind != N3DJ_ARR) return 0;
-    for (i32 ch = j->nodes[arr].first_child; ch >= 0 && k < n; ch = j->nodes[ch].next_sib) (void)n3dj_f32(j, ch, &dst[k++]);
+static b32 n3dj_f32_arr(const N3dJson *j, N3djNodeH obj, Str key, f32 *dst, i32 n) {
+    N3djNodeH arr = n3dj_get(j, obj, key);
+    i32 k = 0;
+    if (!BASE_HANDLE_VALID_IN(arr, j->count) || j->nodes[arr.v].kind != N3DJ_ARR) return 0;
+    for (N3djNodeH ch = j->nodes[arr.v].first_child; n3dj_node_h_is_valid(ch) && k < n; ch = j->nodes[ch.v].next_sib) (void)n3dj_f32(j, ch, &dst[k++]);
     return (k > 0) ? 1 : 0;
 }
 static u8 *n3d_decode_b64(Str b64, isize *out_len) {
@@ -738,18 +754,20 @@ typedef struct { const u8 *base; isize avail; i32 stride, count, comp_type, num_
 typedef struct { i32 node_idx, depth; N3dMat4 xf; } N3dNodeFrame;
 
 static b32 n3d_gltf_open_acc(const N3dJson *j, const N3dGltfBuf *bufs, i32 buf_cnt,
-                             i32 accs_arr, i32 bvs_arr, i32 acc_idx, N3dGltfAcc *out) {
+                             N3djNodeH accs_arr, N3djNodeH bvs_arr, i32 acc_idx, N3dGltfAcc *out) {
     mem_zero(out, sizeof(*out));
-    i32 acc = n3dj_at(j, accs_arr, acc_idx), bv_idx = IDX_NONE, ct = 0, cnt = 0, a_off = 0;
-    if (acc < 0 || !n3dj_i32(j, n3dj_get(j, acc, STR("bufferView")), &bv_idx) ||
+    N3djNodeH acc = n3dj_at(j, accs_arr, acc_idx);
+    i32 bv_idx = IDX_NONE, ct = 0, cnt = 0, a_off = 0;
+    if (n3dj_node_h_is_nil(acc) || !n3dj_i32(j, n3dj_get(j, acc, STR("bufferView")), &bv_idx) ||
         !n3dj_i32(j, n3dj_get(j, acc, STR("componentType")), &ct) ||
         !n3dj_i32(j, n3dj_get(j, acc, STR("count")), &cnt) || cnt <= 0) return 0;
     (void)n3dj_i32(j, n3dj_get(j, acc, STR("byteOffset")), &a_off);
     Str tp = n3dj_str(j, n3dj_get(j, acc, STR("type")));
     i32 nc = str_eq(tp, STR("VEC3")) ? N3D_RGB_N : (str_eq(tp, STR("VEC4")) ? N3D_RGBA_N : (str_eq(tp, STR("VEC2")) ? 2 : 1));
     i32 csz = (ct == N3D_GLTF_COMP_U8 || ct == N3D_GLTF_COMP_I8) ? 1 : ((ct == N3D_GLTF_COMP_U16 || ct == N3D_GLTF_COMP_I16) ? 2 : N3D_BYTE_4);
-    i32 bv = n3dj_at(j, bvs_arr, bv_idx), bi = 0, bv_off = 0, bv_len = 0, stride = 0;
-    if (bv < 0 || !n3dj_i32(j, n3dj_get(j, bv, STR("byteLength")), &bv_len)) return 0;
+    N3djNodeH bv = n3dj_at(j, bvs_arr, bv_idx);
+    i32 bi = 0, bv_off = 0, bv_len = 0, stride = 0;
+    if (n3dj_node_h_is_nil(bv) || !n3dj_i32(j, n3dj_get(j, bv, STR("byteLength")), &bv_len)) return 0;
     (void)n3dj_i32(j, n3dj_get(j, bv, STR("buffer")), &bi);
     (void)n3dj_i32(j, n3dj_get(j, bv, STR("byteOffset")), &bv_off);
     (void)n3dj_i32(j, n3dj_get(j, bv, STR("byteStride")), &stride);
@@ -782,20 +800,20 @@ static N3dVec3 n3d_gltf_rd_v3(const N3dGltfAcc *a, i32 elem) {
     return n3d_v3(n3d_gltf_rd_comp(a, elem, 0), n3d_gltf_rd_comp(a, elem, 1), n3d_gltf_rd_comp(a, elem, 2));
 }
 static void n3d_gltf_emit_mesh(Note3dMesh *m, const N3dJson *j, const N3dGltfBuf *bufs, i32 buf_cnt,
-                               i32 meshes_arr, i32 accs_arr, i32 bvs_arr, i32 mesh_idx, const N3dMat4 *xf, i16 obj_idx) {
-    i32 prims = n3dj_get(j, n3dj_at(j, meshes_arr, mesh_idx), STR("primitives"));
-    if (prims < 0) return;
-    for (i32 pr = j->nodes[prims].first_child; pr >= 0; pr = j->nodes[pr].next_sib) {
+                               N3djNodeH meshes_arr, N3djNodeH accs_arr, N3djNodeH bvs_arr, i32 mesh_idx, const N3dMat4 *xf, N3dObjH obj_h) {
+    N3djNodeH prims = n3dj_get(j, n3dj_at(j, meshes_arr, mesh_idx), STR("primitives"));
+    if (n3dj_node_h_is_nil(prims)) return;
+    for (N3djNodeH pr = j->nodes[prims.v].first_child; n3dj_node_h_is_valid(pr); pr = j->nodes[pr.v].next_sib) {
         i32 mode = N3D_GLTF_MODE_TRIS, pos_ai = IDX_NONE, nrm_ai = IDX_NONE, col_ai = IDX_NONE, mat_i = IDX_NONE, idx_ai = IDX_NONE;
         (void)n3dj_i32(j, n3dj_get(j, pr, STR("mode")), &mode);
         if (mode != N3D_GLTF_MODE_TRIS && mode != N3D_GLTF_MODE_STRIP && mode != N3D_GLTF_MODE_FAN) continue;
-        i32 attrs = n3dj_get(j, pr, STR("attributes"));
+        N3djNodeH attrs = n3dj_get(j, pr, STR("attributes"));
         N3dGltfAcc pos_a, nrm_a, col_a, idx_a;
         if (!n3dj_i32(j, n3dj_get(j, attrs, STR("POSITION")), &pos_ai) || !n3d_gltf_open_acc(j, bufs, buf_cnt, accs_arr, bvs_arr, pos_ai, &pos_a)) continue;
         b32 has_n = (n3dj_i32(j, n3dj_get(j, attrs, STR("NORMAL")), &nrm_ai) && n3d_gltf_open_acc(j, bufs, buf_cnt, accs_arr, bvs_arr, nrm_ai, &nrm_a)) ? 1 : 0;
         b32 has_c = (n3dj_i32(j, n3dj_get(j, attrs, STR("COLOR_0")), &col_ai) && n3d_gltf_open_acc(j, bufs, buf_cnt, accs_arr, bvs_arr, col_ai, &col_a)) ? 1 : 0;
         (void)n3dj_i32(j, n3dj_get(j, pr, STR("material")), &mat_i);
-        i16 mat_idx = (mat_i >= 0 && mat_i < m->mat_count) ? (i16)mat_i : (i16)IDX_NONE;
+        N3dMatH mat_h = (mat_i >= 0 && mat_i < m->mat_count) ? n3d_mat_h_from_idx0(mat_i) : n3d_mat_h_nil();
         i32 base_v = m->vert_count, rem_v = i32_max(0, N3D_MAX_VERTS - base_v);
         i32 vtake = (i32)i64_min((i64)pos_a.count, (i64)rem_v);
         if ((i64)pos_a.count > (i64)rem_v) m->was_capped = 1;
@@ -803,7 +821,7 @@ static void n3d_gltf_emit_mesh(Note3dMesh *m, const N3dJson *j, const N3dGltfBuf
             N3dVec3 wp = n3d_m4_xform_pt(xf, n3d_gltf_rd_v3(&pos_a, vi));
             N3dVec3 wn = (has_n && vi < nrm_a.count) ? n3d_m4_xform_norm(xf, n3d_gltf_rd_v3(&nrm_a, vi)) : n3d_v3(0.0f, 0.0f, 0.0f);
             N3dVec3 vc = (has_c && vi < col_a.count) ? n3d_gltf_rd_v3(&col_a, vi) : n3d_v3(1.0f, 1.0f, 1.0f);
-            (void)n3d_push_vert(m, wp, wn, has_c ? n3d_pack_rgb_f32(vc.x, vc.y, vc.z) : (u32)N3D_WHITE_RGB, has_c, mat_idx);
+            (void)n3d_push_vert(m, wp, wn, has_c ? n3d_pack_rgb_f32(vc.x, vc.y, vc.z) : (u32)N3D_WHITE_RGB, has_c);
         }
         if (has_n && vtake > 0) m->has_normals = 1;
         if (vtake <= 0) continue;
@@ -820,11 +838,12 @@ static void n3d_gltf_emit_mesh(Note3dMesh *m, const N3dJson *j, const N3dGltfBuf
                 b = c;
                 c = tmp;
             }
-            if ((i32)a < vtake && (i32)b < vtake && (i32)c < vtake && !n3d_push_tri(m, (u32)base_v + a, (u32)base_v + b, (u32)base_v + c, mat_idx, obj_idx)) break;
+            if ((i32)a < vtake && (i32)b < vtake && (i32)c < vtake &&
+                !n3d_push_tri(m, n3d_vert_h_from_idx0(base_v + (i32)a), n3d_vert_h_from_idx0(base_v + (i32)b), n3d_vert_h_from_idx0(base_v + (i32)c), mat_h, obj_h)) break;
         }
     }
 }
-static N3dMat4 n3d_gltf_node_local(const N3dJson *j, i32 nd) {
+static N3dMat4 n3d_gltf_node_local(const N3dJson *j, N3djNodeH nd) {
     N3dMat4 mat = n3d_m4_identity();
     if (n3dj_f32_arr(j, nd, STR("matrix"), mat.m, N3D_MAT4_N)) return mat;
     f32 tr[N3D_RGB_N] = { 0.0f, 0.0f, 0.0f }, rot[N3D_RGBA_N] = { 0.0f, 0.0f, 0.0f, 1.0f }, sc[N3D_RGB_N] = { 1.0f, 1.0f, 1.0f };
@@ -833,9 +852,9 @@ static N3dMat4 n3d_gltf_node_local(const N3dJson *j, i32 nd) {
     (void)n3dj_f32_arr(j, nd, STR("scale"), sc, N3D_RGB_N);
     return n3d_m4_trs(tr, rot, sc);
 }
-static void n3d_gltf_push_children(const N3dJson *j, i32 arr, N3dNodeFrame *nstk, i32 *sp, i32 depth, N3dMat4 xf) {
-    if (arr < 0 || depth >= N3D_MAX_NODE_DEPTH) return;
-    for (i32 ch = j->nodes[arr].first_child; ch >= 0 && *sp < N3D_GLTF_NODE_STK; ch = j->nodes[ch].next_sib) {
+static void n3d_gltf_push_children(const N3dJson *j, N3djNodeH arr, N3dNodeFrame *nstk, i32 *sp, i32 depth, N3dMat4 xf) {
+    if (n3dj_node_h_is_nil(arr) || depth >= N3D_MAX_NODE_DEPTH) return;
+    for (N3djNodeH ch = j->nodes[arr.v].first_child; n3dj_node_h_is_valid(ch) && *sp < N3D_GLTF_NODE_STK; ch = j->nodes[ch.v].next_sib) {
         i32 ci = IDX_NONE;
         if (n3dj_i32(j, ch, &ci) && ci >= 0) nstk[(*sp)++] = (N3dNodeFrame){ ci, depth, xf };
     }
@@ -851,11 +870,14 @@ static void n3d_parse_gltf_json(Note3dMesh *m, Str json_src, Str glb_bin, const 
     }
     N3dGltfBuf bufs[N3D_GLTF_MAX_BUFS];
     mem_zero(bufs, sizeof(bufs));
-    i32 buf_cnt = 0, bufs_arr = n3dj_get(j, 0, STR("buffers"));
-    for (i32 b = (bufs_arr >= 0) ? j->nodes[bufs_arr].first_child : IDX_NONE;
-         b >= 0 && buf_cnt < N3D_GLTF_MAX_BUFS; b = j->nodes[b].next_sib) {
-        i32 idx = buf_cnt++, uri_n = n3dj_get(j, b, STR("uri"));
-        if (uri_n < 0) {
+    N3djNodeH root = n3dj_node_h_make(1);
+    i32 buf_cnt = 0;
+    N3djNodeH bufs_arr = n3dj_get(j, root, STR("buffers"));
+    for (N3djNodeH b = n3dj_node_h_is_valid(bufs_arr) ? j->nodes[bufs_arr.v].first_child : n3dj_node_h_nil();
+         n3dj_node_h_is_valid(b) && buf_cnt < N3D_GLTF_MAX_BUFS; b = j->nodes[b.v].next_sib) {
+        i32 idx = buf_cnt++;
+        N3djNodeH uri_n = n3dj_get(j, b, STR("uri"));
+        if (n3dj_node_h_is_nil(uri_n)) {
             if (idx == 0 && glb_bin.data && glb_bin.len > 0) bufs[idx] = (N3dGltfBuf){ glb_bin.data, glb_bin.len, 0 };
             continue;
         }
@@ -869,25 +891,26 @@ static void n3d_parse_gltf_json(Note3dMesh *m, Str json_src, Str glb_bin, const 
         if (fdata && flen > 0) bufs[idx] = (N3dGltfBuf){ fdata, flen, 1 };
         else os_mem_free(fdata);
     }
-    i32 mats_arr = n3dj_get(j, 0, STR("materials"));
-    for (i32 mt = (mats_arr >= 0) ? j->nodes[mats_arr].first_child : IDX_NONE;
-         mt >= 0 && m->mat_count < N3D_MAX_MTLS; mt = j->nodes[mt].next_sib) {
+    N3djNodeH mats_arr = n3dj_get(j, root, STR("materials"));
+    for (N3djNodeH mt = n3dj_node_h_is_valid(mats_arr) ? j->nodes[mats_arr.v].first_child : n3dj_node_h_nil();
+         n3dj_node_h_is_valid(mt) && m->mat_count < N3D_MAX_MTLS; mt = j->nodes[mt.v].next_sib) {
         f32 col[N3D_RGB_N] = { N3D_CLAY_R, N3D_CLAY_G, N3D_CLAY_B }, metal = N3D_DEF_METAL, rough = N3D_DEF_ROUGH;
-        i32 pbr = n3dj_get(j, mt, STR("pbrMetallicRoughness"));
-        if (pbr >= 0) {
+        N3djNodeH pbr = n3dj_get(j, mt, STR("pbrMetallicRoughness"));
+        if (n3dj_node_h_is_valid(pbr)) {
             col[0] = col[1] = col[2] = 1.0f;
             (void)n3dj_f32_arr(j, pbr, STR("baseColorFactor"), col, N3D_RGB_N);
             (void)n3dj_f32(j, n3dj_get(j, pbr, STR("metallicFactor")), &metal);
             (void)n3dj_f32(j, n3dj_get(j, pbr, STR("roughnessFactor")), &rough);
         }
-        i16 mi = n3d_add_mat(m, n3dj_str(j, n3dj_get(j, mt, STR("name"))), col[0], col[1], col[2], metal, rough);
-        if (mi >= 0) (void)n3dj_f32_arr(j, mt, STR("emissiveFactor"), m->mats[mi].ke, N3D_RGB_N);
+        N3dMatH mh = n3d_add_mat(m, n3dj_str(j, n3dj_get(j, mt, STR("name"))), col[0], col[1], col[2], metal, rough);
+        if (n3d_mat_h_is_valid(mh)) (void)n3dj_f32_arr(j, mt, STR("emissiveFactor"), m->mats[mh.v].ke, N3D_RGB_N);
     }
-    i32 meshes_arr = n3dj_get(j, 0, STR("meshes")), accs_arr = n3dj_get(j, 0, STR("accessors"));
-    i32 bvs_arr = n3dj_get(j, 0, STR("bufferViews")), nodes_arr = n3dj_get(j, 0, STR("nodes"));
-    i32 scenes_arr = n3dj_get(j, 0, STR("scenes")), sp = 0, sc_i = 0;
-    if (nodes_arr >= 0 && scenes_arr >= 0) {
-        (void)n3dj_i32(j, n3dj_get(j, 0, STR("scene")), &sc_i);
+    N3djNodeH meshes_arr = n3dj_get(j, root, STR("meshes")), accs_arr = n3dj_get(j, root, STR("accessors"));
+    N3djNodeH bvs_arr = n3dj_get(j, root, STR("bufferViews")), nodes_arr = n3dj_get(j, root, STR("nodes"));
+    N3djNodeH scenes_arr = n3dj_get(j, root, STR("scenes"));
+    i32 sp = 0, sc_i = 0;
+    if (n3dj_node_h_is_valid(nodes_arr) && n3dj_node_h_is_valid(scenes_arr)) {
+        (void)n3dj_i32(j, n3dj_get(j, root, STR("scene")), &sc_i);
         n3d_gltf_push_children(j, n3dj_get(j, n3dj_at(j, scenes_arr, sc_i), STR("nodes")), nstk, &sp, 0, n3d_m4_identity());
     }
     if (sp > 0) {
@@ -900,22 +923,23 @@ static void n3d_parse_gltf_json(Note3dMesh *m, Str json_src, Str glb_bin, const 
             if (cyc) continue;
             anc[cur.depth] = cur.node_idx;
             visits++;
-            i32 nd = n3dj_at(j, nodes_arr, cur.node_idx), mi = IDX_NONE;
-            if (nd < 0) continue;
+            N3djNodeH nd = n3dj_at(j, nodes_arr, cur.node_idx);
+            i32 mi = IDX_NONE;
+            if (n3dj_node_h_is_nil(nd)) continue;
             N3dMat4 world = n3d_m4_mul(cur.xf, n3d_gltf_node_local(j, nd));
             if (n3dj_i32(j, n3dj_get(j, nd, STR("mesh")), &mi) && mi >= 0) {
                 Str onm = n3dj_str(j, n3dj_get(j, nd, STR("name")));
                 if (onm.len <= 0) onm = n3dj_str(j, n3dj_get(j, n3dj_at(j, meshes_arr, mi), STR("name")));
-                i16 oi = n3d_add_obj(m, onm);
+                N3dObjH oi = n3d_add_obj(m, onm);
                 n3d_gltf_emit_mesh(m, j, bufs, buf_cnt, meshes_arr, accs_arr, bvs_arr, mi, &world, oi);
             }
             n3d_gltf_push_children(j, n3dj_get(j, nd, STR("children")), nstk, &sp, cur.depth + 1, world);
         }
-    } else if (meshes_arr >= 0) {
+    } else if (n3dj_node_h_is_valid(meshes_arr)) {
         N3dMat4 id = n3d_m4_identity();
         i32 mi = 0;
-        for (i32 ch = j->nodes[meshes_arr].first_child; ch >= 0; ch = j->nodes[ch].next_sib) {
-            i16 oi = n3d_add_obj(m, n3dj_str(j, n3dj_get(j, ch, STR("name"))));
+        for (N3djNodeH ch = j->nodes[meshes_arr.v].first_child; n3dj_node_h_is_valid(ch); ch = j->nodes[ch.v].next_sib) {
+            N3dObjH oi = n3d_add_obj(m, n3dj_str(j, n3dj_get(j, ch, STR("name"))));
             n3d_gltf_emit_mesh(m, j, bufs, buf_cnt, meshes_arr, accs_arr, bvs_arr, mi++, &id, oi);
         }
     }
@@ -944,6 +968,7 @@ static void n3d_parse_glb(Note3dMesh *m, Str src, const char *path) {
 static Note3dMesh *note_3d_parse(Str src, const char *path) {
     Note3dMesh *m = (Note3dMesh *)os_mem_calloc(1, sizeof(Note3dMesh));
     if (!m) return 0;
+    m->mats[0] = (Note3dMat){ .kd = { N3D_CLAY_R, N3D_CLAY_G, N3D_CLAY_B }, .metallic = N3D_DEF_METAL, .roughness = N3D_DEF_ROUGH };
     isize use_len = src.len;
     if (use_len > N3D_MAX_INPUT) {
         use_len = N3D_MAX_INPUT;
