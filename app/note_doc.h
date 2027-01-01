@@ -22,6 +22,16 @@ enum {
     NOTE_EOL_COUNT = 3,
 };
 
+typedef u8 NoteEncoding;
+enum {
+    NOTE_ENC_UTF8     = 0,
+    NOTE_ENC_UTF8_BOM = 1,
+    NOTE_ENC_UTF16_LE = 2,
+    NOTE_ENC_UTF16_BE = 3,
+    NOTE_ENC_WIN1252  = 4,
+    NOTE_ENC_COUNT    = 5,
+};
+
 typedef u8 NotePieceSrc;
 enum {
     NOTE_SRC_ORIG = 0,
@@ -76,6 +86,7 @@ struct NoteDoc {
     b32          fully_indexed;
 
     NoteEol      eol;
+    NoteEncoding encoding;
     b32          has_bom;
     b32          is_binary;
     b32          dirty;
@@ -85,6 +96,7 @@ struct NoteDoc {
     i64          clean_bytes;
     b32          has_clean_hash;
     NoteEol      clean_eol;
+    NoteEncoding clean_encoding;
     b32          clean_bom;
     i64          min_dirty_off;
 
@@ -117,8 +129,14 @@ struct NoteDoc {
 void doc_init(NoteDoc *d);
 void doc_free(NoteDoc *d);
 void doc_set_text_mem(NoteDoc *d, Str text);
+b32  doc_open_mem(NoteDoc *d, Str bytes);
+void doc_set_text_mem_with_encoding(NoteDoc *d, Str bytes, NoteEncoding enc, b32 force_text);
 b32  doc_open_file(NoteDoc *d, const char *path, char *err, isize err_cap);
+b32  doc_open_file_with_encoding(NoteDoc *d, const char *path, NoteEncoding enc, b32 force_text,
+                                 char *err, isize err_cap);
 b32  doc_save_file(NoteDoc *d, const char *path, char *err, isize err_cap);
+b32  doc_set_encoding(NoteDoc *d, NoteEncoding enc);
+Str  doc_encoding_label(NoteEncoding enc);
 b32  doc_index_step(NoteDoc *d, i64 budget_bytes);
 u64  doc_content_signature(const NoteDoc *d);
 

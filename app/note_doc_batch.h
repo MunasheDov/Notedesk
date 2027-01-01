@@ -5,6 +5,8 @@
  * Included by app/note_doc_ops.h (within app/note_doc.c translation unit).
  */
 
+#include "app/note_doc_enc.h"
+
 enum {
     DOC_BATCH_MAX_BYTES    = 64 * 1024 * 1024,
     DOC_SORT_MAX_LINES     = 262144,
@@ -12,50 +14,6 @@ enum {
 };
 
 /* ---- Atomic Stream Save ---- */
-
-typedef struct {
-    OS_FileWriter *w;
-    u8            *buf;
-    isize          len;
-    b32            ok;
-} DocSaveStream;
-
-static void doc_stream_flush(DocSaveStream *s) {
-    if (!s->ok || s->len <= 0) return;
-    if (!os_fs_writer_write(s->w, s->buf, s->len)) s->ok = 0;
-    s->len = 0;
-}
-
-static void doc_stream_byte(DocSaveStream *s, u8 b) {
-    if (!s->ok) return;
-    if (s->len >= DOC_SAVE_CHUNK_BYTES) doc_stream_flush(s);
-    if (s->ok) s->buf[s->len++] = b;
-}
-
-static void doc_stream_bytes(DocSaveStream *s, const u8 *src, i64 len) {
-    if (!s->ok || len <= 0) return;
-    if (s->len > 0) doc_stream_flush(s);
-    i64 off = 0;
-    while (off < len && s->ok) {
-        isize chunk = (isize)i64_min(len - off, (i64)DOC_SAVE_CHUNK_BYTES);
-        if (!os_fs_writer_write(s->w, src + off, chunk)) s->ok = 0;
-        off += (i64)chunk;
-    }
-}
-
-static void doc_stream_eol(DocSaveStream *s, NoteEol eol) {
-    if (!s->ok) return;
-    if (s->len + DOC_EOL_MAX_LEN > DOC_SAVE_CHUNK_BYTES) doc_stream_flush(s);
-    if (!s->ok) return;
-    if (eol == NOTE_EOL_CRLF) {
-        s->buf[s->len++] = '\r';
-        s->buf[s->len++] = '\n';
-    } else if (eol == NOTE_EOL_CR) {
-        s->buf[s->len++] = '\r';
-    } else {
-        s->buf[s->len++] = '\n';
-    }
-}
 
 static void doc_validate_orig_pieces(NoteDoc *d) {
     for (i32 i = 0; i < d->piece_count; ++i) {
@@ -94,51 +52,8 @@ b32 doc_save_file(NoteDoc *d, const char *path, char *err, isize err_cap) {
     }
 
     DocSaveStream st = { w, arena_push_raw(scratch.arena, u8, DOC_SAVE_CHUNK_BYTES), 0, 1 };
-    if (d->has_bom) {
-        doc_stream_byte(&st, (u8)DOC_BOM_B0);
-        doc_stream_byte(&st, (u8)DOC_BOM_B1);
-        doc_stream_byte(&st, (u8)DOC_BOM_B2);
-    }
-
     b32 eol_changed = 0;
-    if (d->is_binary) {
-        for (i32 pi = 0; pi < d->piece_count && st.ok; ++pi) {
-            const NotePiece *p = &d->pieces[pi];
-            doc_stream_bytes(&st, doc_piece_ptr(d, p), p->len);
-        }
-    } else {
-        b32 pending_cr = 0;
-        for (i32 pi = 0; pi < d->piece_count && st.ok; ++pi) {
-            const NotePiece *p = &d->pieces[pi];
-            const u8 *src = doc_piece_ptr(d, p);
-            for (i64 k = 0; k < p->len && st.ok; ++k) {
-                u8 b = src[k];
-                if (b == '\r') {
-                    if (pending_cr) {
-                        if (d->eol != NOTE_EOL_CR) eol_changed = 1;
-                        doc_stream_eol(&st, d->eol);
-                    }
-                    pending_cr = 1;
-                } else if (b == '\n') {
-                    NoteEol orig_eol = pending_cr ? NOTE_EOL_CRLF : NOTE_EOL_LF;
-                    if (d->eol != orig_eol) eol_changed = 1;
-                    doc_stream_eol(&st, d->eol);
-                    pending_cr = 0;
-                } else {
-                    if (pending_cr) {
-                        if (d->eol != NOTE_EOL_CR) eol_changed = 1;
-                        doc_stream_eol(&st, d->eol);
-                        pending_cr = 0;
-                    }
-                    doc_stream_byte(&st, b);
-                }
-            }
-        }
-        if (pending_cr) {
-            if (d->eol != NOTE_EOL_CR) eol_changed = 1;
-            doc_stream_eol(&st, d->eol);
-        }
-    }
+    doc_enc_save_body(d, &st, &eol_changed);
     doc_stream_flush(&st);
 
     if (!st.ok) {
@@ -185,25 +100,17 @@ b32 doc_save_file(NoteDoc *d, const char *path, char *err, isize err_cap) {
     i64 saved_total = d->total_bytes;
 
     OS_FileMap old_map = d->orig_map;
-    d->orig_map = new_map;
-    i64 start_off = (d->has_bom && doc_has_utf8_bom(new_map.data, new_map.size))
-                    ? DOC_UTF8_BOM_LEN : 0;
-    if (!doc_build_chunk_pieces(d, NOTE_SRC_ORIG, new_map.data, start_off, new_map.size)) {
-        os_fs_munmap(&d->orig_map);
-        d->orig_map = old_map;
+    if (!doc_enc_remap_saved(d, &new_map, &old_map)) {
         if (pre_unmapped) doc_validate_orig_pieces(d);
         if (err && err_cap > 0) cstr_copy_cstr(err, err_cap, "Out of memory remapping saved file");
         scratch_end(scratch);
         return 0;
     }
-
-    os_fs_munmap(&old_map);
-    d->add_len = 0;
     doc_restore_sel(d, saved_cur, saved_anc, saved_sel);
     d->preferred_x = saved_pref;
     d->edit_gen = saved_gen;
     cstr_copy_cstr(d->orig_path, PATH_CAP, path);
-    if (eol_changed) {
+    if (eol_changed || d->total_bytes != saved_total) {
         if (d->undo) note_undo_clear(d->undo);
         if (d->on_edit && !d->suppress_edit_cb) {
             d->on_edit(d->on_edit_ctx, d, 0, saved_total, d->total_bytes);

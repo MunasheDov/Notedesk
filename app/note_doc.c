@@ -213,27 +213,6 @@ static i32 doc_find_piece_for_offset(const NoteDoc *d, i64 offset, i64 *out_piec
     return d->piece_count;
 }
 
-static b32 doc_has_utf8_bom(const u8 *data, i64 size) {
-    return data && size >= DOC_UTF8_BOM_LEN &&
-           data[0] == DOC_BOM_B0 && data[1] == DOC_BOM_B1 && data[2] == DOC_BOM_B2;
-}
-
-static b32 doc_detect_binary(const u8 *data, i64 len) {
-    if (!data || len <= 0) return 0;
-    i64 sample = i64_min(len, (i64)NOTE_SAMPLE_BYTES);
-    i64 ctrl_cnt = 0;
-    for (i64 i = 0; i < sample; ++i) {
-        u8 b = data[i];
-        if (b == 0) return 1;
-        if ((b < DOC_ASCII_CTRL_LIMIT &&
-             b != '\t' && b != '\n' && b != '\r' && b != '\f' && b != '\v') ||
-            b == DOC_ASCII_DEL) {
-            ctrl_cnt++;
-        }
-    }
-    return (ctrl_cnt * DOC_BIN_CTRL_RATIO_DIV) > sample;
-}
-
 static NoteEol doc_detect_eol_buf(const u8 *buf, i64 len) {
     if (!buf || len <= 0) return NOTE_EOL_LF;
     i64 sample = i64_min(len, (i64)NOTE_SAMPLE_BYTES);
@@ -324,6 +303,7 @@ static void doc_reset_buffers(NoteDoc *d, b32 clear_undo) {
     d->indexed_bytes = 0;
     d->fully_indexed = 1;
     d->eol = NOTE_EOL_LF;
+    d->encoding = NOTE_ENC_UTF8;
     d->has_bom = 0;
     d->is_binary = 0;
     d->dirty = 0;
@@ -333,6 +313,7 @@ static void doc_reset_buffers(NoteDoc *d, b32 clear_undo) {
     d->clean_bytes = 0;
     d->has_clean_hash = 0;
     d->clean_eol = NOTE_EOL_LF;
+    d->clean_encoding = NOTE_ENC_UTF8;
     d->clean_bom = 0;
     d->min_dirty_off = I64_MAX;
     d->cursor = 0;
@@ -371,68 +352,7 @@ void doc_free(NoteDoc *d) {
     mem_zero(d, sizeof(*d));
 }
 
-void doc_set_text_mem(NoteDoc *d, Str text) {
-    if (!d) return;
-    doc_reset_buffers(d, 1);
-    if (text.data && text.len > 0) {
-        i64 start_off = 0;
-        if (doc_has_utf8_bom(text.data, (i64)text.len)) {
-            d->has_bom = 1;
-            start_off = DOC_UTF8_BOM_LEN;
-        }
-        i64 logical_len = (i64)text.len - start_off;
-        d->is_binary = doc_detect_binary(text.data + start_off, logical_len);
-        d->eol = doc_detect_eol_buf(text.data + start_off, logical_len);
-        if (logical_len > 0) {
-            i64 add_off = doc_add_append(d, text.data + start_off, logical_len);
-            if (add_off >= 0 &&
-                !doc_build_chunk_pieces(d, NOTE_SRC_ADD, d->add_buf, add_off, add_off + logical_len)) {
-                d->add_len = 0;
-            }
-        }
-    }
-    doc_mark_clean(d);
-}
-
-b32 doc_open_file(NoteDoc *d, const char *path, char *err, isize err_cap) {
-    if (!d || !path || !path[0]) {
-        if (err && err_cap > 0) cstr_copy_cstr(err, err_cap, "Invalid file path");
-        return 0;
-    }
-    OS_FileMap fm = {0};
-    if (!os_fs_mmap_ro(path, &fm)) {
-        if (err && err_cap > 0) cstr_fmt(err, err_cap, "%s: %s", os_fs_err_str(os_fs_last_error()), path);
-        return 0;
-    }
-    if (fm.size > 0) {
-        os_fs_mmap_prefetch(&fm, 0, NOTE_PREFETCH_BYTES);
-        if (fm.size > NOTE_PREFETCH_BYTES) {
-            i64 tail = i64_max((i64)NOTE_PREFETCH_BYTES, fm.size - NOTE_PREFETCH_BYTES);
-            os_fs_mmap_prefetch(&fm, tail, fm.size - tail);
-        }
-    }
-
-    doc_reset_buffers(d, 1);
-    d->orig_map = fm;
-
-    i64 start_off = 0;
-    if (doc_has_utf8_bom(fm.data, fm.size)) {
-        d->has_bom = 1;
-        start_off = DOC_UTF8_BOM_LEN;
-    }
-    const u8 *head = fm.data ? (fm.data + start_off) : 0;
-    i64 logical_len = fm.size - start_off;
-    d->is_binary = doc_detect_binary(head, logical_len);
-    d->eol = doc_detect_eol_buf(head, logical_len);
-    if (!doc_build_chunk_pieces(d, NOTE_SRC_ORIG, fm.data, start_off, fm.size)) {
-        doc_reset_buffers(d, 1);
-        if (err && err_cap > 0) cstr_copy_cstr(err, err_cap, "Out of memory opening file");
-        return 0;
-    }
-    cstr_copy_cstr(d->orig_path, PATH_CAP, path);
-    doc_mark_clean(d);
-    return 1;
-}
+#include "app/note_doc_enc.h"
 
 static void doc_ensure_indexed_through_off(NoteDoc *d, i64 offset) {
     if (!d || d->fully_indexed) return;
@@ -962,6 +882,7 @@ void doc_mark_clean(NoteDoc *d) {
     d->saved_gen = d->edit_gen;
     d->clean_bytes = d->total_bytes;
     d->clean_eol = d->eol;
+    d->clean_encoding = d->encoding;
     d->clean_bom = d->has_bom;
     note_undo_mark_saved(d->undo);
     d->has_clean_hash = (d->total_bytes <= (i64)NOTE_CLEAN_HASH_MAX_BYTES) ? 1 : 0;
@@ -970,7 +891,8 @@ void doc_mark_clean(NoteDoc *d) {
 void doc_refresh_dirty(NoteDoc *d) {
     if (!d) return;
     if (d->total_bytes == d->clean_bytes &&
-        d->eol == d->clean_eol && d->has_bom == d->clean_bom) {
+        d->eol == d->clean_eol && d->has_bom == d->clean_bom &&
+        d->encoding == d->clean_encoding) {
         if (note_undo_is_at_saved(d->undo)) {
             d->dirty = 0;
             return;

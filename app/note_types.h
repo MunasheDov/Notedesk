@@ -149,9 +149,8 @@ enum {
     POP_FIRST_RUN     = 27,
     POP_SESSIONS      = 28,
     POP_MARGIN        = 29,
-    POP_NAV_HIST      = 30,
+    POP_NAV_HIST      = 30, POP_ENCODING = 31,
 };
-
 typedef u32 NoteContextKind;
 enum {
     CTX_NONE      = 0,
@@ -585,7 +584,7 @@ typedef struct {
     Rect menu_view_btn;
     Rect menu_help_btn;
     Rect lang_btn;
-    Rect eol_btn;
+    Rect eol_btn, enc_btn;
     Rect indent_btn;
     Rect updater_btn;
     Rect overlay_prev_btn;
@@ -996,3 +995,4 @@ typedef struct {
     char             active_session_name[NOTE_TITLE_CAP];
     f32              tab_wheel_accum;
 } NoteApp;
+b32 note_tab_reopen_with_encoding(NoteApp *app, NoteTab *tab, NoteEncoding enc);

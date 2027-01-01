@@ -199,8 +199,9 @@ static void draw_status_bar(NoteUi *ui, NoteTab *tab, ChromeAnchors *ca) {
     if (tab && !tab->is_diff) {
         note_tab_sync_view_id(tab);
         chrome_draw_status_sep(c, th, &row, gap_s);
-        Str enc_lbl = tab->doc.is_binary ? note_tr(app, STR("Binary")) : (tab->doc.has_bom ? STR("UTF-8 BOM") : STR("UTF-8"));
-        note_draw_status_muted(c, th, &row, gap_s, f11, fm11.line_height, NC_STAT_PILL_PAD, NC_STAT_MIN_LEFT_W, enc_lbl);
+        Str enc_lbl = tab->doc.is_binary ? note_tr(app, STR("Binary")) : doc_encoding_label(tab->doc.encoding);
+        chrome_status_pop_pill(ui, ca, &row, gap_s, f11, enc_lbl, POP_ENCODING,
+                               note_tr(app, STR("Text Encoding (Reopen / Save with Encoding)")), 0, &ca->enc_btn);
         chrome_draw_status_sep(c, th, &row, gap_s);
         Str lang_lbl = (tab->lang == SYN_LANG_PLAIN) ? note_tr(app, syn_lang_label(tab->lang)) : syn_lang_label(tab->lang);
         Str lang_tip = tab->lang_manual ? note_tr_fmt1(app, I18N_KEY_TIP_LANG_MANUAL, lang_lbl)

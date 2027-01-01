@@ -230,6 +230,7 @@ static i32 note_pop_two_btn_row(const UiFrame *puf, Rect *row, i32 f12, i32 gap,
 #include "app/note_export_pop.h"
 #include "app/note_sessions_pop.h"
 #include "app/note_margin_ui.h"
+#include "app/note_enc_pop.h"
 /* ---- Public Popover Lifecycle & Focused Text Input ---- */
 void note_app_close_popover(NoteApp *app, b32 revert_preview) {
     if (!app) return;
@@ -686,6 +687,7 @@ b32 note_handle_popover_keys(NoteApp *app, const OS_Input *inp, f64 now_sec, b32
     if (app && app->popover == POP_SESSIONS) return note_sessions_handle_keys(app, inp, out_redraw);
     if (app && app->popover == POP_CONFIRM_CLOSE) return note_confirm_pop_handle_keys(app, inp, out_redraw);
     if (app && app->popover == POP_MARGIN) return note_margin_pop_handle_keys(app, inp, now_sec, out_redraw);
+    if (app && app->popover == POP_ENCODING) return note_enc_pop_handle_keys(app, inp, out_redraw);
     if (app && app->popover == POP_NAV_HIST) return note_nav_hist_pop_handle_keys(app, inp, out_redraw);
     if (note_about_handle_keys(app, inp, out_redraw)) return 1;
     if (note_updater_handle_keys(app, inp, out_redraw)) return 1;
@@ -777,6 +779,8 @@ static Rect note_calc_popover_rect(const NoteApp *app, const ChromeAnchors *ca,
             return note_mode_pop_calc_rect(app, ca, win_w, win_h, z);
         case POP_MARGIN:
             return note_margin_pop_calc_rect(app, ca, win_w, win_h, z);
+        case POP_ENCODING:
+            return note_enc_pop_calc_rect(app, ca, win_w, win_h, z);
         default:
             return rect_make(0, 0, 0, 0);
     }
@@ -826,6 +830,7 @@ static void note_dispatch_popover_content(NoteUi *ui, ChromeAnchors *ca, UiFrame
     else if (dp == POP_THEME_STUDIO) note_draw_theme_studio_popover(ui, puf, pop_rect, allow_click);
     else if (dp == POP_MODE) note_mode_pop_draw(ui, puf, pop_rect, allow_click);
     else if (dp == POP_MARGIN) note_draw_margin_popover(ui, puf, pop_rect, allow_click);
+    else if (dp == POP_ENCODING) note_draw_enc_popover(ui, puf, pop_rect, allow_click);
 }
 static void note_draw_popovers_body(NoteUi *ui, ChromeAnchors *ca) {
     NoteApp *app = ui->app;
