@@ -87,15 +87,9 @@ static const char *const kNoteEolMenuLabels[NOTE_EOL_COUNT] = {
 };
 
 /* ---- Shared Popover Helpers ---- */
-static Str note_pop_ellipsize(Arena *a, OS_FontStyle style, i32 px, Str s, i32 max_w) {
-    return note_prev_ellipsize(a, style, px, s, max_w);
-}
-static Str note_pop_path_basename(Str path) {
-    return note_prev_path_part(path, 1);
-}
-static i32 note_pop_fit_dim(f32 z, f32 dp, i32 min_px, i32 avail_px) {
-    return i32_min(ui_sc(z, dp, min_px), i32_max(min_px, avail_px));
-}
+static Str note_pop_ellipsize(Arena *a, OS_FontStyle style, i32 px, Str s, i32 max_w) { return note_prev_ellipsize(a, style, px, s, max_w); }
+static Str note_pop_path_basename(Str path) { return note_prev_path_part(path, 1); }
+static i32 note_pop_fit_dim(f32 z, f32 dp, i32 min_px, i32 avail_px) { return i32_min(ui_sc(z, dp, min_px), i32_max(min_px, avail_px)); }
 static i32 note_pop_menu_width(const char *const *labels, i32 count, i32 font_px,
                                i32 pad_s, f32 z, i32 base_w, i32 max_w, i32 min_w) {
     i32 text_pad = ui_sc(z, UI_MENU_TEXT_PAD, UI_MENU_TEXT_PAD_MIN);
@@ -231,6 +225,7 @@ static i32 note_pop_two_btn_row(const UiFrame *puf, Rect *row, i32 f12, i32 gap,
 #include "app/note_setup_pop.h"
 #include "app/note_export_pop.h"
 #include "app/note_sessions_pop.h"
+#include "app/note_margin_ui.h"
 /* ---- Public Popover Lifecycle & Focused Text Input ---- */
 void note_app_close_popover(NoteApp *app, b32 revert_preview) {
     if (!app) return;
@@ -239,6 +234,7 @@ void note_app_close_popover(NoteApp *app, b32 revert_preview) {
         note_settings_clear_font_debounce(app);
         app->preview_kind = PREVIEW_NONE;
     }
+    note_margin_pop_on_close(app, revert_preview);
     app->settings_sub_open = SETTINGS_SUB_NONE;
     app->pop_pinned = 0;
     app->pop_fast_paint.valid = 0;
@@ -756,6 +752,7 @@ b32 note_handle_popover_keys(NoteApp *app, const OS_Input *inp, f64 now_sec, b32
     if (app && app->popover == POP_EXPORT) return note_export_pop_handle_keys(app, inp, now_sec, out_redraw);
     if (app && app->popover == POP_FIRST_RUN) return note_setup_handle_keys(app, inp, now_sec, out_redraw);
     if (app && app->popover == POP_SESSIONS) return note_sessions_handle_keys(app, inp, out_redraw);
+    if (app && app->popover == POP_MARGIN) return note_margin_pop_handle_keys(app, inp, now_sec, out_redraw);
     if (app && app->popover == POP_ABOUT && inp) {
         for (isize i = 0; i < inp->key_count; ++i) {
             if (inp->keys[i].key == OS_KEY_ESCAPE || inp->keys[i].key == OS_KEY_RETURN) {
@@ -847,6 +844,8 @@ static Rect note_calc_popover_rect(const NoteApp *app, const ChromeAnchors *ca,
             return note_theme_studio_calc_rect(win_w, win_h, z);
         case POP_MODE:
             return note_mode_pop_calc_rect(app, ca, win_w, win_h, z);
+        case POP_MARGIN:
+            return note_margin_pop_calc_rect(app, ca, win_w, win_h, z);
         default:
             return rect_make(0, 0, 0, 0);
     }
@@ -951,6 +950,7 @@ static void note_draw_popovers_body(NoteUi *ui, ChromeAnchors *ca) {
     else if (drawn_pop == POP_COMPARE) note_draw_compare_popover(ui, &puf, pop_rect, pop_allow_click);
     else if (drawn_pop == POP_THEME_STUDIO) note_draw_theme_studio_popover(ui, &puf, pop_rect, pop_allow_click);
     else if (drawn_pop == POP_MODE) note_mode_pop_draw(ui, &puf, pop_rect, pop_allow_click);
+    else if (drawn_pop == POP_MARGIN) note_draw_margin_popover(ui, &puf, pop_rect, pop_allow_click);
     note_surface_end(c);
     if (app->popover == drawn_pop) {
         note_pop_fast_paint_capture(app, inp, c, pop_rect, ca->hit_tooltip);

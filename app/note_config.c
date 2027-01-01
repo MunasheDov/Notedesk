@@ -93,8 +93,8 @@ static const ThemePalette kNoteThemes[THEME_COUNT] = {
 
 static const char *const kNoteFontRenderKeys[OS_FONT_RENDER_COUNT] = { "auto", "rgb", "bgr", "grayscale" };
 static const char *const kNoteFontRenderLabels[OS_FONT_RENDER_COUNT] = { "Auto", "RGB", "BGR", "Grayscale" };
-static const char *const kNoteMarginKeys[NOTE_MARGIN_COUNT] = { "off", "auto", "compact", "balanced", "wide" };
-static const char *const kNoteMarginLabels[NOTE_MARGIN_COUNT] = { "Off", "Auto", "Compact", "Balanced", "Wide" };
+static const char *const kNoteMarginKeys[NOTE_MARGIN_COUNT] = { "off", "auto", "compact", "balanced", "wide", "custom" };
+static const char *const kNoteMarginLabels[NOTE_MARGIN_COUNT] = { "Off", "Auto", "Compact", "Balanced", "Wide", "Custom" };
 
 enum {
     NOTE_INI_MAX_BYTES    = 256 * 1024,

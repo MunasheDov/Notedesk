@@ -880,9 +880,11 @@ b32 note_app_update_and_render(NoteApp *app, const OS_Input *inp, SwCanvas *canv
     app->hover_tooltip.active = 0;
     app->hover_tooltip.visible_now = 0;
     PROF_BEGIN("note_fast_paint");
-    b32 fast_hit = !help_open && !inp->drag_hovering && app->overlay_count <= 0 && !note_diff_is_active(app) &&
-                   ((!note_polish_fast_paint_blocked(app, tab) && note_try_fast_paint(&ui, tab, ca)) ||
-                    note_try_popover_fast_paint(&ui, ca));
+    b32 fast_hit = !inp->drag_hovering && app->overlay_count <= 0 && !note_diff_is_active(app) &&
+                   (help_open
+                        ? note_try_help_float_fast_paint(&ui, ca)
+                        : ((!note_polish_fast_paint_blocked(app, tab) && note_try_fast_paint(&ui, tab, ca)) ||
+                           note_try_popover_fast_paint(&ui, ca)));
     PROF_END();
     if (fast_hit) {
         if (ca->hit_tooltip) note_draw_hover_tooltip(&ui);

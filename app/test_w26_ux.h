@@ -590,6 +590,41 @@ static void test_w26_sheet_refs_and_fmt(void) {
     CHECK(str_eq(note_sheet_format_eval_pub(STR("#NAME?"), (u8)COL_FMT_NUMBER, fbuf, (isize)sizeof(fbuf)), STR("#NAME?")));
 }
 
+static void test_w26_margins_and_checkbox_fix(void) {
+    /* 8a. doc_toggle_markdown_checkbox never doubles - [ ] - [x] */
+    NoteDoc doc;
+    doc_init(&doc);
+    doc_set_text_mem(&doc, STR("- [x] Completed task item\n- [ ] Open item\n"));
+    doc.cursor = 0;
+    doc.sel_anchor = 0;
+    doc.has_sel = 0;
+    CHECK(doc_toggle_markdown_checkbox(&doc, 0, 1.0));
+    CHECK(tc_doc_contains(&doc, STR("- [ ] Completed task item\n")));
+    CHECK(!tc_doc_contains(&doc, STR("- [ ] - [x]")));
+    CHECK(doc_toggle_markdown_checkbox(&doc, 0, 1.1));
+    CHECK(tc_doc_contains(&doc, STR("- [x] Completed task item\n")));
+    doc_free(&doc);
+
+    /* 8b. Custom physical-inch margins + config.ini round-trip + narrow collapse */
+    NoteApp *app = (NoteApp *)os_mem_calloc(1, sizeof(NoteApp));
+    CHECK(app != 0);
+    note_app_init_opts(app, 0, 1);
+    CHECK(app->margin_custom_in >= 9.9f && app->margin_custom_in <= 10.1f);
+    CHECK(note_v3_ini_apply_kv(app, STR("margin_custom_in"), STR("8.50")));
+    CHECK(app->margin_custom_in >= 8.4f && app->margin_custom_in <= 8.6f);
+    app->wide_margin = NOTE_MARGIN_CUSTOM;
+    i32 wide_m = note_app_wide_margin_px(app, 1920, 0, 8);
+    i32 narrow_m = note_app_wide_margin_px(app, 600, 0, 8);
+    CHECK(wide_m > 100);
+    CHECK(narrow_m == 0);
+    char ini_buf[512];
+    StrBuf sb = sb_from_buf(ini_buf, (isize)sizeof(ini_buf));
+    note_v3_ini_write(app, &sb);
+    CHECK(str_find(str_make(ini_buf, sb.len), STR("margin_custom_in = 8.50")) >= 0);
+    note_app_shutdown(app);
+    os_mem_free(app);
+}
+
 static void run_w26_ux_tests(void) {
     test_w26_help_float();
     test_w26_sqlite_blob_tabs();
@@ -598,4 +633,5 @@ static void run_w26_ux_tests(void) {
     test_w26_epub_toc();
     test_w26_html_embedded_syntax();
     test_w26_sheet_refs_and_fmt();
+    test_w26_margins_and_checkbox_fix();
 }

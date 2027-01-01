@@ -738,5 +738,37 @@ static void note_tbl_draw_col_bar(NoteUi *ui, NoteTab *tab, NoteTableState *ts, 
             (void)note_tbl_apply_col_rule(app, tab, col, kRuleIds[ri], ui->now_sec);
         }
     }
+    nsh_bar_sep(c, th, &row, sep_w);
+    {
+        NoteSheetStyles *cst = note_sheet_styles_active(tab);
+        i32 ccnt = note_sheet_cond_count_for_col(cst, col);
+        Str clbl = (ccnt > 0) ? str_fmt(&app->frame, "Cond (%d)", ccnt) : STR("Cond");
+        i32 cbw = os_text_width(OS_FONT_BOLD, f11, clbl) + ui_sc(z, (f32)NSH_BTN_PAD_DP, NSH_BTN_PAD_MIN);
+        if (row.w >= cbw) {
+            Rect cr = rect_cut_left(&row, cbw);
+            b32 copen = (cst && cst->color_menu == NSH_MENU_COND) ? 1 : 0;
+            b32 cact = (copen || ccnt > 0) ? 1 : 0;
+            UiBtnResult cres = ui_button(&ui->f, cr, clbl, f11, 1, copen, 0, 1);
+            if (cact && cr.w > 2) draw_rect_fill(c, rect_get_bottom(cr, NTBL_STRIPE_H), th->accent_bg);
+            if (cres.hovered) chrome_set_tooltip(ui, &app->anchors, cr, STR("Conditional cell & column coloring"), 1);
+            if (cres.clicked) {
+                if (ts->editing) (void)note_tbl_commit_edit(app, tab, ts, ui->now_sec);
+                cst = note_sheet_styles_ensure(tab);
+                if (cst) {
+                    if (cst->color_menu == NSH_MENU_COND) {
+                        cst->color_menu = NSH_MENU_NONE;
+                    } else {
+                        cst->color_menu = NSH_MENU_COND;
+                        cst->hover_swatch = IDX_NONE;
+                        note_sheet_cond_sync_open(cst, tab, ts, col);
+                    }
+                    app->focus = FOCUS_EDITOR;
+                }
+                *ui->f.needs_redraw = 1;
+                app->immediate_redraw = 1;
+            }
+            if (cst) cst->cond_btn_r = cr;
+        }
+    }
     note_surface_end(c);
 }

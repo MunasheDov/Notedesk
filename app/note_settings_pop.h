@@ -33,7 +33,7 @@ static const char *const kNoteFontRenderLabels[OS_FONT_RENDER_COUNT] = {
     "Auto", "Subpixel RGB", "Subpixel BGR", "Grayscale",
 };
 static const char *const kNoteMarginLabels[NOTE_MARGIN_COUNT] = {
-    "Off", "Auto (10 in / 25 cm)", "Compact (7.5 in / 19 cm)", "Balanced (9.5 in / 24 cm)", "Wide (12 in / 30 cm)",
+    "Off", "Auto (10 in / 25 cm)", "Compact (7.5 in / 19 cm)", "Balanced (9.5 in / 24 cm)", "Wide (12 in / 30 cm)", "Custom",
 };
 
 typedef struct { SettingsSubKind sub; PreviewKind pv; i32 count; b32 use_md_font; const char *const *labels; } SettingsSubSpec;

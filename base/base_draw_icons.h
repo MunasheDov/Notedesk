@@ -45,6 +45,7 @@ typedef enum {
     DRAW_ICON_WRAP,
     DRAW_ICON_STRIKE,
     DRAW_ICON_UNDERLINE,
+    DRAW_ICON_MARGINS,
 } DrawIconId;
 
 static inline Str draw_icon_label(DrawIconId icon) {
@@ -87,6 +88,7 @@ static inline Str draw_icon_label(DrawIconId icon) {
         case DRAW_ICON_WRAP:          return STR("wrap");
         case DRAW_ICON_STRIKE:        return STR("strike");
         case DRAW_ICON_UNDERLINE:     return STR("underline");
+        case DRAW_ICON_MARGINS:       return STR("margins");
         default:                      return STR("icon");
     }
 }

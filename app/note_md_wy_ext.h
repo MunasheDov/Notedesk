@@ -297,7 +297,132 @@ static b32 md_wy_draw_inline_sel(SwCanvas *c, const ThemePalette *th, const Note
     return hit;
 }
 
-/* ---- Markdown Table Checkboxes & Rich Inline Cell Renderer ---- */
+/* ---- Markdown Table List/Checkbox Prefix, Checkboxes & Rich Inline Cell Renderer ---- */
+
+static Str md_tbl_strip_list_prefix(Str line, b32 *out_has_chk, b32 *out_chk, isize *out_mark_off) {
+    if (out_has_chk) *out_has_chk = 0;
+    if (out_chk) *out_chk = 0;
+    if (out_mark_off) *out_mark_off = IDX_NONE;
+    if (!line.data || line.len <= 2) return line;
+    isize p = md_skip_ws(line, 0);
+    if (p + 1 >= line.len) return line;
+    u8 b = line.data[p];
+    if ((b != '-' && b != '*' && b != '+') || (line.data[p + 1] != ' ' && line.data[p + 1] != '\t')) {
+        return line;
+    }
+    isize q = md_skip_ws(line, p + 1);
+    b32 has_chk = 0;
+    b32 chk = 0;
+    isize mark_off = IDX_NONE;
+    if (q + MD_TASK_PREFIX_LEN < line.len &&
+        line.data[q] == '[' && line.data[q + 2] == ']' &&
+        (line.data[q + 1] == ' ' || line.data[q + 1] == 'x' || line.data[q + 1] == 'X') &&
+        (line.data[q + MD_TASK_PREFIX_LEN] == ' ' || line.data[q + MD_TASK_PREFIX_LEN] == '\t')) {
+        has_chk = 1;
+        chk = (line.data[q + 1] != ' ') ? 1 : 0;
+        mark_off = q + 1;
+        q = md_skip_ws(line, q + MD_TASK_PREFIX_LEN);
+    }
+    if (q >= line.len || line.data[q] != '|') return line;
+    if (out_has_chk) *out_has_chk = has_chk;
+    if (out_chk) *out_chk = chk;
+    if (out_mark_off) *out_mark_off = mark_off;
+    return str_slice(line, q, line.len);
+}
+
+static inline i32 md_tbl_checkbox_size(i32 row_h, i32 fpx, f32 dpi) {
+    i32 msz = ui_sc(dpi, (f32)MD_TASK_BOX_MIN, MD_TASK_BOX_MIN);
+    i32 max_sz = (row_h > 0) ? i32_max(msz, row_h - MD_PAD_SM * 2) : i32_max(msz, fpx);
+    return i32_clamp(msz, fpx - ui_sc(dpi, (f32)MD_PAD_XS, 1), max_sz);
+}
+
+static b32 md_tbl_block_has_row_chk(const NoteTab *tab, i64 start_ln, i64 end_ln) {
+    if (!tab) return 0;
+    MdTblLayoutCache *c = md_tbl_ensure_cache(tab);
+    MdTblCacheSlot *slot = 0;
+    if (c) {
+        for (i32 i = 0; i < MD_TBL_CACHE_SLOTS; ++i) {
+            MdTblCacheSlot *s = &c->slots[i];
+            if (s->used && s->start_line == start_ln && s->end_line == end_ln) {
+                if (s->has_chk_info) return s->has_row_chk;
+                slot = s;
+                break;
+            }
+        }
+    }
+    ArenaTemp scratch = scratch_begin(0, 0);
+    u8 *lbuf = arena_push_raw(scratch.arena, u8, NOTE_LINE_READ_CAP);
+    b32 found = 0;
+    for (i64 r = start_ln; lbuf && r <= end_ln && !found; ++r) {
+        Str rs = str_make(lbuf, (isize)doc_read_line(&tab->doc, r, lbuf, NOTE_LINE_READ_CAP, 0, 0));
+        b32 hc = 0;
+        (void)md_tbl_strip_list_prefix(rs, &hc, 0, 0);
+        if (hc) found = 1;
+    }
+    scratch_end(scratch);
+    if (slot) {
+        slot->has_chk_info = 1;
+        slot->has_row_chk = found;
+    }
+    return found;
+}
+
+static i32 md_tbl_apply_row_chk_slot(const NoteTab *tab, i64 start_ln, i64 end_ln,
+                                     i32 fpx, f32 dpi, i32 *io_card_x, i32 *io_card_w) {
+    if (!md_tbl_block_has_row_chk(tab, start_ln, end_ln)) return 0;
+    i32 sw = md_tbl_checkbox_size(0, fpx, dpi) + ui_sc(dpi, (f32)MD_LIST_GAP_X, MD_PAD_SM);
+    *io_card_x += sw;
+    *io_card_w = i32_max(1, *io_card_w - sw);
+    return sw;
+}
+
+static void md_tbl_draw_checkbox_box(SwCanvas *c, const ThemePalette *th, const OS_Input *inp,
+                                     Rect box_r, b32 chk, f32 dpi, b32 hot) {
+    Rect hit_r = rect_make(box_r.x - MD_PAD_XS, box_r.y - MD_PAD_XS,
+                           box_r.w + MD_PAD_XS * 2, box_r.h + MD_PAD_XS * 2);
+    b32 bhot = hot && inp && ui_region_contains(hit_r, inp->mouse_x, inp->mouse_y);
+    draw_rect_fill(c, box_r, chk ? th->accent_bg : (bhot ? th->hover_bg : th->input_bg));
+    draw_rect_outline(c, box_r, (chk || bhot) ? th->accent_bg : th->input_border, 1);
+    if (chk) {
+        draw_icon_aa(c, rect_pad(box_r, ui_sc(dpi, (f32)MD_PAD_XS, MD_PAD_XS)), DRAW_ICON_CHECK, th->accent_fg);
+    }
+}
+
+static void md_tbl_draw_row_checkbox(SwCanvas *c, const ThemePalette *th, const OS_Input *inp,
+                                     Str lstr, i32 card_x, i32 row_y, i32 row_h,
+                                     i32 fpx, f32 dpi, b32 hot) {
+    b32 has_chk = 0;
+    b32 chk = 0;
+    (void)md_tbl_strip_list_prefix(lstr, &has_chk, &chk, 0);
+    if (!has_chk) return;
+    i32 sz = md_tbl_checkbox_size(row_h, fpx, dpi);
+    Rect box_r = rect_make(card_x, row_y + (row_h - sz) / 2, sz, sz);
+    md_tbl_draw_checkbox_box(c, th, inp, box_r, chk, dpi, hot);
+}
+
+static b32 md_tbl_try_toggle_row_checkbox(NoteUi *ui, NoteTab *tab, const VisRowInfo *vr, Str lstr,
+                                          i32 card_x, i32 fpx, f32 dpi, b32 clicked) {
+    if (!ui || !ui->app || !ui->f.inp || !tab || !vr || vr->md_kind != MD_ROW_TABLE_ROW) return 0;
+    b32 has_chk = 0;
+    b32 was_chk = 0;
+    isize mark_off = IDX_NONE;
+    (void)md_tbl_strip_list_prefix(lstr, &has_chk, &was_chk, &mark_off);
+    if (!has_chk || mark_off < 0) return 0;
+    i32 sz = md_tbl_checkbox_size(vr->row_h, fpx, dpi);
+    Rect box_r = rect_make(card_x, vr->y + (vr->row_h - sz) / 2, sz, sz);
+    Rect hit_r = rect_make(box_r.x - MD_PAD_XS, box_r.y - MD_PAD_XS,
+                           box_r.w + MD_PAD_XS * 2, box_r.h + MD_PAD_XS * 2);
+    if (!ui_region_contains(hit_r, ui->f.inp->mouse_x, ui->f.inp->mouse_y)) return 0;
+    if (ui->f.cursor) *ui->f.cursor = OS_CURSOR_HAND;
+    if (!clicked) return 1;
+    NoteMdTblEdit *ed = md_tbl_get_edit(tab);
+    if (ed && ed->editing) (void)md_tbl_commit_edit(ui->app, tab, ui->now_sec);
+    if (md_toggle_task_checkbox(tab, vr->line_doc_start + (i64)mark_off, was_chk, ui->now_sec)) {
+        md_tbl_after_mut(ui->app, tab, md_tbl_get_edit(tab), 0, ui->now_sec);
+        *ui->f.needs_redraw = 1;
+    }
+    return 1;
+}
 
 static b32 md_tbl_parse_checkbox(Str cell, b32 *out_checked, Str *out_rest, isize *out_mark_off) {
     if (!cell.data || cell.len < MD_TASK_PREFIX_LEN) return 0;
@@ -314,12 +439,6 @@ static b32 md_tbl_parse_checkbox(Str cell, b32 *out_checked, Str *out_rest, isiz
     if (out_mark_off) *out_mark_off = p + 1;
     if (out_rest) *out_rest = md_tbl_trim_ws(str_slice(cell, after, cell.len));
     return 1;
-}
-
-static inline i32 md_tbl_checkbox_size(i32 row_h, i32 fpx, f32 dpi) {
-    i32 msz = ui_sc(dpi, (f32)MD_TASK_BOX_MIN, MD_TASK_BOX_MIN);
-    i32 max_sz = (row_h > 0) ? i32_max(msz, row_h - MD_PAD_SM * 2) : i32_max(msz, fpx);
-    return i32_clamp(msz, fpx - ui_sc(dpi, (f32)MD_PAD_XS, 1), max_sz);
 }
 
 static b32 md_tbl_has_rich_markup(Str s) {
@@ -482,14 +601,7 @@ static void md_tbl_draw_cell_rich(SwCanvas *c, const ThemePalette *th, Str txt, 
     i32 rtx = cr.x + pad_x;
     if (!is_hdr && md_tbl_cell_checkbox_rect(cr, txt, base_st, fpx, dpi, pad_x, rextra, al,
                                              &box_r, &chk, &rest, &rtx)) {
-        Rect hit_r = rect_make(box_r.x - MD_PAD_XS, box_r.y - MD_PAD_XS,
-                               box_r.w + MD_PAD_XS * 2, box_r.h + MD_PAD_XS * 2);
-        b32 bhot = hot && inp && ui_region_contains(hit_r, inp->mouse_x, inp->mouse_y);
-        draw_rect_fill(c, box_r, chk ? th->accent_bg : (bhot ? th->hover_bg : th->input_bg));
-        draw_rect_outline(c, box_r, (chk || bhot) ? th->accent_bg : th->input_border, 1);
-        if (chk) {
-            draw_icon_aa(c, rect_pad(box_r, ui_sc(dpi, (f32)MD_PAD_XS, MD_PAD_XS)), DRAW_ICON_CHECK, th->accent_fg);
-        }
+        md_tbl_draw_checkbox_box(c, th, inp, box_r, chk, dpi, hot);
         if (rest.len > 0) {
             Color fg = chk ? th->muted_text : th->text;
             TextDeco deco = chk ? DECO_STRIKETHROUGH : DECO_NONE;

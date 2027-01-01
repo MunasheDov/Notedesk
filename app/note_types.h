@@ -58,7 +58,8 @@ enum {
     NOTE_MARGIN_COMPACT  = 2,
     NOTE_MARGIN_BALANCED = 3,
     NOTE_MARGIN_WIDE     = 4,
-    NOTE_MARGIN_COUNT    = 5,
+    NOTE_MARGIN_CUSTOM   = 5,
+    NOTE_MARGIN_COUNT    = 6,
 };
 
 typedef struct {
@@ -145,6 +146,7 @@ enum {
     POP_EXPORT        = 26,
     POP_FIRST_RUN     = 27,
     POP_SESSIONS      = 28,
+    POP_MARGIN        = 29,
 };
 
 typedef u32 NoteContextKind;
@@ -570,6 +572,7 @@ typedef struct {
 
 typedef struct {
     Rect settings_btn;
+    Rect margin_btn;
     Rect tools_btn;
     Rect recent_btn;
     Rect menu_file_btn;
@@ -693,6 +696,7 @@ typedef struct {
     /* Persistent settings */
     ThemeId         theme_id;
     NoteMarginMode  wide_margin;
+    f32             margin_custom_in;
     char            editor_font[OS_FONT_NAME_CAP];
     char            code_font[OS_FONT_NAME_CAP];
     i32             editor_font_size;

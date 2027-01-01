@@ -13,6 +13,10 @@
 
 typedef u8 MdTblAlign;
 enum { MD_TBL_ALIGN_DEF = 0, MD_TBL_ALIGN_LEFT = 1, MD_TBL_ALIGN_CENTER = 2, MD_TBL_ALIGN_RIGHT = 3 };
+static Str md_tbl_strip_list_prefix(Str line, b32 *out_has_chk, b32 *out_chk, isize *out_mark_off);
+static i32 md_tbl_apply_row_chk_slot(const NoteTab *tab, i64 start_ln, i64 end_ln, i32 fpx, f32 dpi, i32 *io_card_x, i32 *io_card_w);
+static void md_tbl_draw_row_checkbox(SwCanvas *c, const ThemePalette *th, const OS_Input *inp, Str lstr, i32 card_x, i32 row_y, i32 row_h, i32 fpx, f32 dpi, b32 hot);
+static b32 md_tbl_try_toggle_row_checkbox(NoteUi *ui, NoteTab *tab, const VisRowInfo *vr, Str lstr, i32 card_x, i32 fpx, f32 dpi, b32 clicked);
 static i32 md_tbl_measure_cell_rich(Str txt, OS_FontStyle base_st, i32 fpx, f32 dpi, b32 is_hdr);
 static void md_tbl_draw_cell_rich(SwCanvas *c, const ThemePalette *th, Str txt, Str fit_plain, OS_FontStyle base_st, i32 fh, i32 fpx, f32 dpi, Rect cr, Rect clip_r, i32 pad_x, i32 rextra, i32 plain_tx, MdTblAlign al, b32 is_hdr, b32 hot, const OS_Input *inp);
 static b32 md_tbl_try_toggle_checkbox(NoteUi *ui, NoteTab *tab, const VisRowInfo *vr, Str lstr, i32 col, i32 ncols, Rect cr, MdTblAlign al, i32 pad_x, i32 fpx, f32 dpi, b32 clicked);
@@ -33,7 +37,7 @@ enum {
 };
 
 typedef struct {
-    b32        used, has_widths;
+    b32        used, has_widths, has_chk_info, has_row_chk;
     u64        last_use;
     i64        start_line, end_line;
     i32        ncols, fpx, wrap_w, dpi_bucket, font_sig, total_w;
@@ -115,7 +119,7 @@ static Str md_tbl_trim_ws(Str s) {
     return str_slice(s, a, b);
 }
 static b32 md_tbl_strip_outer_pipes(Str line, Str *out_inner) {
-    Str s = md_tbl_trim_ws(line);
+    Str s = md_tbl_trim_ws(md_tbl_strip_list_prefix(line, 0, 0, 0));
     if (s.len <= 1) return 0;
     b32 has_pipe = 0;
     for (isize i = 0; i < s.len && !has_pipe; ++i) {
@@ -323,8 +327,7 @@ static b32 md_tbl_find_block_cached(const NoteTab *tab, i64 line_idx, i64 *out_s
             return 1;
         }
     }
-    i64 start_ln = 0;
-    i64 end_ln = 0;
+    i64 start_ln = 0, end_ln = 0;
     i32 ncols = 0;
     MdTblAlign aligns[MD_TBL_MAX_COLS];
     mem_zero(aligns, sizeof(aligns));
@@ -451,8 +454,7 @@ static b32 md_tbl_classify_line(const NoteTab *tab, i64 line_idx, Str line,
                                 b32 is_active, i32 lh, f32 dpi, MdLineInfo *out_info) {
     if (!tab || !out_info || (is_active && !md_tbl_is_line_in_active_tbl(tab, line_idx))) return 0;
     if (md_tbl_parse_pipe_row(line, 0, MD_TBL_MAX_COLS) <= 0) return 0;
-    i64 start_ln = 0;
-    i64 end_ln = 0;
+    i64 start_ln = 0, end_ln = 0;
     if (!md_tbl_find_block_cached(tab, line_idx, &start_ln, &end_ln, 0, 0)) return 0;
     if (line_idx == start_ln) {
         out_info->kind = MD_ROW_TABLE_HDR;
@@ -488,14 +490,16 @@ static void md_tbl_push_escaped_cell(NoteTblBuf *out, Str val) {
 static b32 md_tbl_set_cell(NoteDoc *doc, i64 line_idx, i32 col, i32 ncols, Str new_val, f64 now_sec) {
     if (!doc || line_idx < 0 || line_idx >= doc_total_lines(doc) || col < 0 || col >= MD_TBL_MAX_COLS) return 0;
     ArenaTemp scratch = scratch_begin(0, 0);
-    i64 lstart = 0;
-    i64 lend = 0;
+    i64 lstart = 0, lend = 0;
     Str line = note_tbl_read_line_arena(scratch.arena, doc, line_idx, &lstart, &lend);
     Str *cells = arena_push_raw(scratch.arena, Str, MD_TBL_MAX_COLS);
     i32 old_nc = md_tbl_parse_pipe_row(line, cells, MD_TBL_MAX_COLS);
     i32 out_nc = i32_min(MD_TBL_MAX_COLS, i32_max(ncols, i32_max(old_nc, col + 1)));
 
+    Str rest = md_tbl_strip_list_prefix(line, 0, 0, 0);
+    isize pfx_len = (rest.data && line.data && rest.data > line.data) ? (isize)(rest.data - line.data) : 0;
     NoteTblBuf out = note_tbl_buf_init((i64)line.len + (i64)new_val.len + (i64)MD_TBL_ROW_SLACK);
+    if (pfx_len > 0) note_tbl_buf_push(&out, line.data, (i64)pfx_len);
     note_tbl_buf_push_byte(&out, '|');
     for (i32 c = 0; c < out_nc && !out.failed; ++c) {
         note_tbl_buf_push_byte(&out, ' ');
@@ -533,8 +537,7 @@ static b32 md_tbl_sort_block(NoteDoc *doc, i64 start_ln, i64 end_ln, i32 col, b3
     if (!doc || col < 0 || col >= MD_TBL_MAX_COLS || first_data > end_ln) return 0;
     isize count = (isize)(end_ln - first_data + 1);
     if (count <= 1) return 0;
-    i64 span_s = 0;
-    i64 span_e = 0;
+    i64 span_s = 0, span_e = 0;
     doc_line_bounds(doc, first_data, &span_s, 0, 0);
     doc_line_bounds(doc, end_ln, 0, &span_e, 0);
     i64 span_len = span_e - span_s;
@@ -646,12 +649,12 @@ static i32 md_tbl_draw_row(NoteUi *ui, const NoteTab *tab, const VisRowInfo *vr,
     NoteApp *app = ui->app;
     SwCanvas *c = ui->f.c;
     const ThemePalette *th = ui->th;
-    i64 start_ln = 0;
-    i64 end_ln = 0;
+    i64 start_ln = 0, end_ln = 0;
     i32 ncols = 0;
     MdTblAlign aligns[MD_TBL_MAX_COLS];
     if (!md_tbl_find_block_cached(tab, vr->line_idx, &start_ln, &end_ln, aligns, &ncols)) return card_x;
 
+    i32 chk_slot = md_tbl_apply_row_chk_slot(tab, start_ln, end_ln, fpx, dpi, &card_x, &card_w);
     i32 col_w[MD_TBL_MAX_COLS];
     i32 tbl_w = md_tbl_compute_col_widths_cached(tab, start_ln, end_ln, ncols, card_w, fpx, dpi, col_w);
     if (vr->md_kind == MD_ROW_TABLE_SEP) {
@@ -660,6 +663,7 @@ static i32 md_tbl_draw_row(NoteUi *ui, const NoteTab *tab, const VisRowInfo *vr,
         (void)ovl_draw_line_tint_rect(app, c, th, vr->line_idx, sep_r, dpi, 0, 0);
         return card_x + tbl_w;
     }
+    if (chk_slot > 0 && vr->md_kind == MD_ROW_TABLE_ROW) md_tbl_draw_row_checkbox(c, th, ui->f.inp, lstr, card_x - chk_slot, vr->y, vr->row_h, fpx, dpi, hot);
 
     NoteMdTblEdit *ed = md_tbl_get_edit(tab);
     if (ed && ed->editing && ed->edit_start_gen != tab->doc.edit_gen) ed->editing = 0;
@@ -734,6 +738,8 @@ static b32 md_tbl_handle_mouse(NoteUi *ui, NoteTab *tab, const VisRowInfo *vr, S
     mem_zero(aligns, sizeof(aligns));
     if (!md_tbl_find_block_cached(tab, vr->line_idx, &start_ln, &end_ln, aligns, &ncols)) return 0;
 
+    i32 chk_slot = md_tbl_apply_row_chk_slot(tab, start_ln, end_ln, fpx, dpi, &card_x, &card_w);
+    if (chk_slot > 0 && md_tbl_try_toggle_row_checkbox(ui, tab, vr, lstr, card_x - chk_slot, fpx, dpi, clicked)) return 1;
     i32 col_w[MD_TBL_MAX_COLS];
     (void)md_tbl_compute_col_widths_cached(tab, start_ln, end_ln, ncols, card_w, fpx, dpi, col_w);
     i32 cell_x = card_x;
@@ -915,8 +921,7 @@ static void md_tbl_handle_keys(NoteApp *app, NoteTab *tab, const OS_Input *inp,
                                f64 now_sec, b32 *out_redraw) {
     NoteMdTblEdit *ed = md_tbl_get_edit(tab);
     if (!ed || !ed->active || !inp) return;
-    i64 start_ln = 0;
-    i64 end_ln = 0;
+    i64 start_ln = 0, end_ln = 0;
     i32 ncols = 0;
     if (!md_tbl_find_block_cached(tab, ed->cur_row, &start_ln, &end_ln, 0, &ncols)) {
         md_tbl_deactivate(tab);

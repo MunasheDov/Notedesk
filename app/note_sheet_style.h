@@ -52,6 +52,7 @@ enum {
     NSH_MENU_NONE        = 0,
     NSH_MENU_FILL        = 1,
     NSH_MENU_FG          = 2,
+    NSH_MENU_COND        = 3,
     NSH_RANGE_MAX_CELLS  = 8192,
     NSH_RGB_MASK         = 0xFFFFFFu,
     NSH_HASH_SH1         = 30,
@@ -91,6 +92,39 @@ typedef struct {
     u8  pad;
 } NoteRowStyleSlot;
 
+typedef u8 NoteCondOp;
+enum {
+    NCOND_GT        = 0,
+    NCOND_GE        = 1,
+    NCOND_LT        = 2,
+    NCOND_LE        = 3,
+    NCOND_EQ        = 4,
+    NCOND_NE        = 5,
+    NCOND_BETWEEN   = 6,
+    NCOND_CONTAINS  = 7,
+    NCOND_TEXT_EQ   = 8,
+    NCOND_EMPTY     = 9,
+    NCOND_NON_EMPTY = 10,
+    NCOND_OP_COUNT  = 11,
+    NCOND_VAL_CAP   = 64,
+    NCOND_INIT_CAP  = 8,
+    NCOND_MAX_RULES = 64,
+};
+
+typedef struct {
+    i32        col_lo;
+    i32        col_hi;
+    i64        row_lo;
+    i64        row_hi; /* < 0 means whole column down to EOF */
+    u32        bg_rgb;
+    u32        fg_rgb;
+    u16        flags;
+    NoteCondOp op;
+    u8         pad;
+    char       val_a[NCOND_VAL_CAP];
+    char       val_b[NCOND_VAL_CAP];
+} NoteSheetCondRule;
+
 typedef struct {
     NoteCellStyle     *palette;
     i32                palette_count;
@@ -108,7 +142,13 @@ typedef struct {
     u8                 color_menu;
     Rect               fill_btn_r;
     Rect               fg_btn_r;
+    Rect               cond_btn_r;
     i32                hover_swatch;
+    NoteSheetCondRule *cond_rules;
+    i32                cond_count;
+    i32                cond_cap;
+    void              *cond_ui;
+    void             (*free_cond_ui)(void *);
 } NoteSheetStyles;
 
 static inline b32 note_cell_style_is_empty(const NoteCellStyle *s) {
@@ -139,6 +179,11 @@ static inline NoteSheetStyles *note_sheet_styles_new(void) {
 
 static inline void note_sheet_styles_free(NoteSheetStyles *st) {
     if (!st) return;
+    if (st->cond_ui && st->free_cond_ui) {
+        st->free_cond_ui(st->cond_ui);
+        st->cond_ui = 0;
+    }
+    os_mem_free(st->cond_rules);
     os_mem_free(st->palette);
     os_mem_free(st->cells);
     os_mem_free(st->rows);
@@ -331,7 +376,7 @@ static inline b32 note_sheet_styles_get(const NoteSheetStyles *st, i64 row, i32 
 }
 
 static inline void note_sheet_styles_shift_rows(NoteSheetStyles *st, i64 at_row, i64 delta) {
-    if (!st || delta == 0 || (st->cell_count == 0 && st->row_count == 0)) return;
+    if (!st || delta == 0 || (st->cell_count == 0 && st->row_count == 0 && st->cond_count == 0)) return;
     if (st->cell_cap > 0 && st->cells) {
         NoteCellStyleSlot *old = st->cells;
         i32 ocap = st->cell_cap;
@@ -377,6 +422,35 @@ static inline void note_sheet_styles_shift_rows(NoteSheetStyles *st, i64 at_row,
             st->row_count++;
         }
         os_mem_free(old);
+    }
+    if (st->cond_count > 0 && st->cond_rules) {
+        i32 out_n = 0;
+        for (i32 i = 0; i < st->cond_count; ++i) {
+            NoteSheetCondRule r = st->cond_rules[i];
+            if (r.row_hi < 0) {
+                if (r.row_lo > 1) {
+                    if (delta > 0 && r.row_lo >= at_row) r.row_lo += delta;
+                    else if (delta < 0 && r.row_lo > at_row) r.row_lo = i64_max(at_row, r.row_lo + delta);
+                }
+                st->cond_rules[out_n++] = r;
+                continue;
+            }
+            if (delta > 0) {
+                if (r.row_lo >= at_row) r.row_lo += delta;
+                if (r.row_hi >= at_row) r.row_hi += delta;
+            } else {
+                i64 rm = -delta;
+                i64 del_end = at_row + rm - 1;
+                if (r.row_lo >= at_row && r.row_hi <= del_end) continue;
+                if (r.row_lo > del_end) r.row_lo -= rm;
+                else if (r.row_lo >= at_row) r.row_lo = at_row;
+                if (r.row_hi > del_end) r.row_hi -= rm;
+                else if (r.row_hi >= at_row) r.row_hi = at_row - 1;
+                if (r.row_hi < r.row_lo) continue;
+            }
+            st->cond_rules[out_n++] = r;
+        }
+        st->cond_count = out_n;
     }
 }
 
@@ -424,6 +498,29 @@ static inline void note_sheet_styles_shift_cols(NoteSheetStyles *st, i32 at_col,
             st->cell_count++;
         }
         os_mem_free(old);
+    }
+    if (st->cond_count > 0 && st->cond_rules) {
+        i32 out_n = 0;
+        for (i32 i = 0; i < st->cond_count; ++i) {
+            NoteSheetCondRule r = st->cond_rules[i];
+            if (delta > 0) {
+                if (r.col_lo >= at_col) r.col_lo += delta;
+                if (r.col_hi >= at_col) r.col_hi += delta;
+                if (r.col_lo >= NOTE_TBL_MAX_COLS) continue;
+                if (r.col_hi >= NOTE_TBL_MAX_COLS) r.col_hi = NOTE_TBL_MAX_COLS - 1;
+            } else {
+                i32 rm = -delta;
+                i32 del_end = at_col + rm - 1;
+                if (r.col_lo >= at_col && r.col_hi <= del_end) continue;
+                if (r.col_lo > del_end) r.col_lo -= rm;
+                else if (r.col_lo >= at_col) r.col_lo = at_col;
+                if (r.col_hi > del_end) r.col_hi -= rm;
+                else if (r.col_hi >= at_col) r.col_hi = at_col - 1;
+                if (r.col_hi < r.col_lo) continue;
+            }
+            st->cond_rules[out_n++] = r;
+        }
+        st->cond_count = out_n;
     }
 }
 

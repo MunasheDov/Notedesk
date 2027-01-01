@@ -183,6 +183,19 @@ static i32 vui_scen_w26_floating_help_drag_resize_nonmodal(VuiSession *s, const 
         vui_printf(1, "ASSERT_FAIL %s Esc did not close floating help\n", name);
         viols++;
     }
+
+    /* Exercise Spreadsheet Conditional Coloring popover ('Cond' in Col Action Bar) */
+    viols += vui_click_widget(s, name, STR("Cond"));
+    if (!vui_has_widget_node(s, NOTE_WT_POPOVER, STR("sheet_cond_pop"))) {
+        vui_printf(1, "ASSERT_FAIL %s Cond button did not open sheet_cond_pop\n", name);
+        viols++;
+    } else {
+        viols += vui_send_text(s, name, STR("10"));
+        viols += vui_click_widget(s, name, STR("Add Rule"));
+        viols += vui_w15_step_light_dark(s, name);
+        vui_send_key(s, OS_KEY_ESCAPE, 0);
+        viols += vui_step_frame(s, name);
+    }
     return viols;
 }
 
@@ -338,6 +351,41 @@ static i32 vui_scen_w26_true_wysiwyg_md_table_and_html_links(VuiSession *s, cons
     viols += vui_w26_drag(s, name, her.x + VUI26_HTML_DRAG_X0, drag_y,
                           her.x + VUI26_HTML_DRAG_X1, drag_y);
     viols += vui_w15_step_light_dark(s, name);
+
+    /* Checkbox-prefixed Markdown table ('- [ ] | Column | Score |') + Margin Split-Button */
+    NoteTab *ctab = vui_tbl_setup_tab(app, "/tmp/notedesk_vui_demo/w26_chk_tbl.md",
+                                      "w26_chk_tbl.md", SYN_LANG_MARKDOWN, 1, STR(
+        "# Markdown Regression\n"
+        "- [ ] | Column | Score |\n"
+        "- [ ] | :--- | ---: |\n"
+        "- [ ] | Alpha | 42 |\n"
+        "- [ ] | Beta | 99 |\n"));
+    if (ctab) {
+        app->wide_margin = NOTE_MARGIN_AUTO;
+        viols += vui_step_frame(s, name);
+        Rect mb = app->anchors.margin_btn;
+        if (mb.w > VUI26_HELP_DELTA_MIN && mb.h > VUI26_HELP_EDGE_INSET) {
+            viols += vui_click(s, name, mb.x + VUI26_HELP_EDGE_INSET, mb.y + mb.h / 2, OS_MBTN_LEFT);
+            if (app->wide_margin != NOTE_MARGIN_OFF) {
+                vui_printf(1, "ASSERT_FAIL %s margin split toggle did not turn OFF\n", name);
+                viols++;
+            }
+            viols += vui_click(s, name, mb.x + VUI26_HELP_EDGE_INSET, mb.y + mb.h / 2, OS_MBTN_LEFT);
+            if (app->wide_margin != NOTE_MARGIN_AUTO) {
+                vui_printf(1, "ASSERT_FAIL %s margin split toggle did not restore AUTO\n", name);
+                viols++;
+            }
+            viols += vui_click(s, name, mb.x + mb.w - VUI26_HELP_EDGE_INSET, mb.y + mb.h / 2, OS_MBTN_LEFT);
+            if (app->popover != POP_MARGIN) {
+                vui_printf(1, "ASSERT_FAIL %s margin chevron did not open POP_MARGIN\n", name);
+                viols++;
+            } else {
+                viols += vui_w15_step_light_dark(s, name);
+                vui_send_key(s, OS_KEY_ESCAPE, 0);
+                viols += vui_step_frame(s, name);
+            }
+        }
+    }
     return viols;
 }
 

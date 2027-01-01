@@ -44,7 +44,7 @@ static const char *agent_popover_name(NotePopoverKind pk) {
         [POP_CHANGELOG] = "changelog", [POP_COMPARE] = "compare",
         [POP_LINK] = "link", [POP_COMMENT] = "comment", [POP_HISTORY] = "history",
         [POP_PLUGINS] = "plugins", [POP_THEME_STUDIO] = "theme_studio",
-        [POP_MODE] = "mode", [POP_SESSIONS] = "sessions",
+        [POP_MODE] = "mode", [POP_SESSIONS] = "sessions", [POP_MARGIN] = "margin",
     };
     return (pk < (NotePopoverKind)countof(kNames) && kNames[pk]) ? kNames[pk] : "unknown";
 }

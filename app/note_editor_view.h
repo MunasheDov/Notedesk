@@ -465,6 +465,10 @@ static void draw_editor_viewport(NoteUi *ui, NoteTab *tab, Rect er) {
 
     i32 gutter_w = editor_gutter_width(app, tab);
     i32 margin_x = editor_margin_px(app, tab, er.w, fpx, gutter_w);
+    b32 margin_consumed = 0;
+    b32 margin_rail_hot = 0;
+    note_editor_margin_rails_step(ui, tab, er, gutter_w, text_pad_x, dpi,
+                                  &margin_x, &margin_consumed, &margin_rail_hot);
     i32 est_page_w = (margin_x > 0) ? i32_max(1, er.w - margin_x * 2) : er.w;
     i32 est_wrap_w = i32_max(NE_WRAP_MIN_W, i32_max(1, est_page_w - gutter_w) - text_pad_x * 2);
 
@@ -515,8 +519,7 @@ static void draw_editor_viewport(NoteUi *ui, NoteTab *tab, Rect er) {
         right_m = rect_make(er.x + er.w - margin_x, er.y, margin_x, er.h);
         draw_rect_fill(c, left_m, th->gutter_bg);
         draw_rect_fill(c, right_m, th->gutter_bg);
-        draw_rect_fill(c, rect_get_right(left_m, 1), th->gutter_border);
-        draw_rect_fill(c, rect_get_left(right_m, 1), th->gutter_border);
+        note_editor_margin_draw_rails(c, th, left_m, right_m, margin_rail_hot);
         page_r = rect_make(er.x + margin_x, er.y, i32_max(1, er.w - margin_x * 2), er.h);
     }
     if (tab->word_mode && tab->word_page_layout) note_word_draw_sheet_frame(c, th, er, page_r, margin_x);
@@ -524,6 +527,7 @@ static void draw_editor_viewport(NoteUi *ui, NoteTab *tab, Rect er) {
                       right_m.w >= ui_sc(dpi, (f32)OVL_TUFTE_MIN_W_DP, OVL_TUFTE_MIN_W_MIN));
     b32 in_right_m = (tufte_mode && hot && ui_region_contains(right_m, inp->mouse_x, inp->mouse_y));
     if (in_right_m && ui->f.cursor) *ui->f.cursor = OS_CURSOR_ARROW;
+    if (margin_rail_hot && ui->f.cursor) *ui->f.cursor = OS_CURSOR_EW;
 
     Rect gutter_r = rect_make(page_r.x, page_r.y, gutter_w, page_r.h);
     Rect text_r = rect_make(page_r.x + gutter_w, page_r.y, i32_max(1, page_r.w - gutter_w), page_r.h);
@@ -645,8 +649,8 @@ static void draw_editor_viewport(NoteUi *ui, NoteTab *tab, Rect er) {
         text_r, base_x, text_pad_x, app->word_wrap ? 0 : tab->scroll_x, fpx, dpi, eff_tab_w, md_wy,
     };
 
-    b32 md_consumed = 0;
-    if (md_wy && hot && !in_right_m && row_count > 0) {
+    b32 md_consumed = margin_consumed;
+    if (md_wy && hot && !md_consumed && !in_right_m && row_count > 0) {
         md_consumed = md_handle_interactions(ui, tab, rows, row_lines, row_count, text_r,
                                              base_x, text_pad_x, fpx, dpi, eff_tab_w);
     }
@@ -934,9 +938,10 @@ static void draw_editor_viewport(NoteUi *ui, NoteTab *tab, Rect er) {
         app->fast_paint.code_line_numbers = note_tab_wants_line_numbers(app, tab);
         app->fast_paint.show_minimap = app->show_minimap;
         app->fast_paint.show_dir_browser = app->show_dir_browser;
-        if (app->show_minimap || tab->view_id != VIEW_RAW ||
+        if (app->show_minimap || tab->view_id != VIEW_RAW || margin_rail_hot ||
             (v3e && (v3e->mc.count > 0 || v3e->fold.any_collapsed))) app->fast_paint.valid = 0;
     }
+    note_editor_margin_draw_hud(ui, er, dpi);
     note_draw_autoscroll_anchor(ui, er);
     note_editor_canvas_end(c);
     if (mm_w > 0) note_minimap_draw(ui, tab, mm_r);

@@ -44,6 +44,8 @@ static inline i32 note_app_wide_margin_px(const NoteApp *app, i32 avail_w, i32 g
     static const f32 kInCompact = 7.5f;
     static const f32 kInBalanced = 9.5f;
     static const f32 kInWide = 12.0f;
+    static const f32 kInCustMin = 4.5f;
+    static const f32 kInCustMax = 24.0f;
     static const f32 kAutoSlackIn = 1.25f;
 
     if (!app || app->wide_margin == NOTE_MARGIN_OFF) return 0;
@@ -51,6 +53,10 @@ static inline i32 note_app_wide_margin_px(const NoteApp *app, i32 avail_w, i32 g
     if (app->wide_margin == NOTE_MARGIN_COMPACT) target_in = kInCompact;
     else if (app->wide_margin == NOTE_MARGIN_BALANCED) target_in = kInBalanced;
     else if (app->wide_margin == NOTE_MARGIN_WIDE) target_in = kInWide;
+    else if (app->wide_margin == NOTE_MARGIN_CUSTOM) {
+        f32 cin = (app->margin_custom_in >= kInCustMin) ? app->margin_custom_in : kInAuto;
+        target_in = f32_clamp(kInCustMin, cin, kInCustMax);
+    }
 
     OS_ScreenFontInfo si = os_font_screen_info();
     f32 dpi = (app->dpi_scale > 0.0f) ? app->dpi_scale : 1.0f;
@@ -200,6 +206,7 @@ b32  note_help_float_is_open(const NoteApp *app);
 b32  note_help_float_blocks_point(const NoteApp *app, i32 win_w, i32 win_h, f32 z, i32 mx, i32 my);
 void note_help_float_set_open(NoteApp *app, b32 open, b32 sheet_tab);
 void note_help_float_draw(NoteUi *ui, ChromeAnchors *ca);
+b32  note_try_help_float_fast_paint(NoteUi *ui, ChromeAnchors *ca);
 void note_diff_free(NoteApp *app);
 b32  note_diff_is_active(const NoteApp *app);
 b32  note_diff_open_tabs(NoteApp *app, i32 left_tab, i32 right_tab);

@@ -82,6 +82,7 @@ static void note_tbl_sel_bounds(const NoteTableState *ts, i64 total_rows,
     note_table_sel_bounds(ts->sel_anchor_row, ts->sel_anchor_col, ts->cur_row, ts->cur_col,
                           total_rows, ts->col_count, out_r0, out_c0, out_r1, out_c1);
 }
+#include "app/note_sheet_cond.h"
 #include "app/note_sheet_bar.h"
 static void note_tbl_set_cursor(NoteTableState *ts, i64 row, i32 col, b32 extend_sel) {
     ts->cur_row = row;
@@ -446,6 +447,10 @@ static void note_table_handle_keys(NoteApp *app, NoteTab *tab, const OS_Input *i
     i32 max_col = i32_max(0, ts->col_count - 1);
     u8 delim = note_tbl_delim(tab->lang);
     NoteSheetStyles *st_k = note_sheet_styles_active(tab);
+    if (st_k && st_k->color_menu == NSH_MENU_COND) {
+        note_sheet_cond_handle_keys(app, tab, ts, st_k, inp, total_rows, out_redraw);
+        return;
+    }
     if (st_k && st_k->color_menu != NSH_MENU_NONE) {
         for (isize ki = 0; ki < inp->key_count; ++ki) {
             if (inp->keys[ki].key == OS_KEY_ESCAPE) {
@@ -839,8 +844,17 @@ static void note_table_draw_viewport(NoteUi *ui, NoteTab *tab, Rect ed_r) {
         hx += col_w;
         if (hr.x + hr.w <= g.lay.hdr_r.x) continue;
         if (hr.x >= g.lay.hdr_r.x + g.lay.hdr_r.w) break;
+        char alpha_buf[NOTE_TBL_ALPHA_BUF_CAP];
+        char hev_buf[NSH_EVAL_BUF_CAP];
+        b32 ed_hdr = (ts->has_header && ts->editing && ts->edit_row == 0 && ts->edit_col == col) ? 1 : 0;
+        Str lbl = (ts->has_header && col < hdr_ncells) ? str_make(tbuf + cells[col].text_off, cells[col].text_len) : note_tbl_col_alpha_label(col, alpha_buf, (isize)sizeof(alpha_buf));
+        if (!ed_hdr && ts->has_header && doc && lbl.len >= 2 && lbl.data[0] == '=') {
+            Str ev = note_sheet_eval_cell_at_pub(doc, delim, lbl, 0, col, ts->has_header, hev_buf, (isize)sizeof(hev_buf));
+            if (ev.len > 0) lbl = ev;
+        }
         NoteCellStyle hcs;
         b32 has_hcs = ts->has_header ? note_sheet_resolve_cell_style(st, 0, col, r0, c0, r1, c1, &hcs) : 0;
+        if (ts->has_header && !ed_hdr) (void)note_sheet_cond_eval_cell(st, 0, col, lbl, &hcs, &has_hcs);
         b32 h_has_bg = 0;
         Color h_bg = th->bar_bg, h_fg = th->text;
         if (has_hcs) {
@@ -852,16 +866,9 @@ static void note_table_draw_viewport(NoteUi *ui, NoteTab *tab, Rect ed_r) {
         else if (col_sel || col == ts->sort_col) draw_rect_fill(c, hr, hdr_hl_col);
         if (is_col_act) draw_rect_fill(c, rect_get_top(hr, NTBL_STRIPE_H), th->accent_bg);
         if (ts->has_header && ts->cur_row == 0 && ts->cur_col == col) note_tbl_common_set_caret_anchor(app, g.lay.hdr_r, hr);
-        if (ts->has_header && ts->editing && ts->edit_row == 0 && ts->edit_col == col)
+        if (ed_hdr)
             note_tbl_common_draw_cell_editor(app, c, th, ui->f.inp, &ts->edit_box, hr, g.lay.hdr_r, OS_FONT_MONO, g.fpx, dpi);
         else {
-            char alpha_buf[NOTE_TBL_ALPHA_BUF_CAP];
-            char hev_buf[NSH_EVAL_BUF_CAP];
-            Str lbl = (ts->has_header && col < hdr_ncells) ? str_make(tbuf + cells[col].text_off, cells[col].text_len) : note_tbl_col_alpha_label(col, alpha_buf, (isize)sizeof(alpha_buf));
-            if (ts->has_header && doc && lbl.len >= 2 && lbl.data[0] == '=') {
-                Str ev = note_sheet_eval_cell_at_pub(doc, delim, lbl, 0, col, ts->has_header, hev_buf, (isize)sizeof(hev_buf));
-                if (ev.len > 0) lbl = ev;
-            }
             OS_FontStyle hfst = note_sheet_cell_font(has_hcs ? &hcs : 0, 1);
             OS_FontMetrics hfm = (hfst == OS_FONT_BOLD) ? fm_bold : os_font_metrics(hfst, g.fpx);
             b32 show_tri = (col == ts->sort_col || col == hover_hdr || is_col_act) ? 1 : 0;
@@ -909,8 +916,16 @@ static void note_table_draw_viewport(NoteUi *ui, NoteTab *tab, Rect ed_r) {
             cx += col_w;
             if (cr.x + cr.w <= g.lay.body_r.x) continue;
             if (cr.x >= g.lay.body_r.x + g.lay.body_r.w) break;
+            char ev_buf[NSH_EVAL_BUF_CAP];
+            b32 is_ed_cell = (ts->editing && ts->edit_row == row_idx && ts->edit_col == col) ? 1 : 0;
+            Str cs = (!is_ed_cell && col < nc && cells[col].text_len > 0) ? str_make(tbuf + cells[col].text_off, cells[col].text_len) : STR_EMPTY;
+            if (!is_ed_cell && doc && cs.len >= 2 && cs.data[0] == '=') {
+                Str ev = note_sheet_eval_cell_at_pub(doc, delim, cs, row_idx, col, ts->has_header, ev_buf, (isize)sizeof(ev_buf));
+                if (ev.len > 0) cs = note_sheet_format_eval_pub(ev, ts->col_fmt[col], ev_buf, (isize)sizeof(ev_buf));
+            }
             NoteCellStyle cstyle;
             b32 has_cs = note_sheet_resolve_cell_style(st, row_idx, col, r0, c0, r1, c1, &cstyle);
+            if (!is_ed_cell) (void)note_sheet_cond_eval_cell(st, row_idx, col, cs, &cstyle, &has_cs);
             b32 c_has_bg = 0;
             Color c_bg = th->bg, c_fg = th->text;
             if (has_cs) {
@@ -922,15 +937,9 @@ static void note_table_draw_viewport(NoteUi *ui, NoteTab *tab, Rect ed_r) {
             note_table_draw_br_borders(c, cr, th->bar_border, th->bar_border);
             if (has_cs) note_sheet_draw_cell_borders(c, cr, th, cstyle.flags);
             if (row_idx == ts->cur_row && col == ts->cur_col) note_tbl_common_set_caret_anchor(app, g.lay.body_r, cr);
-            if (ts->editing && ts->edit_row == row_idx && ts->edit_col == col)
+            if (is_ed_cell)
                 note_tbl_common_draw_cell_editor(app, c, th, ui->f.inp, &ts->edit_box, cr, g.lay.body_r, OS_FONT_MONO, g.fpx, dpi);
             else {
-                char ev_buf[NSH_EVAL_BUF_CAP];
-                Str cs = (col < nc && cells[col].text_len > 0) ? str_make(tbuf + cells[col].text_off, cells[col].text_len) : STR_EMPTY;
-                if (doc && cs.len >= 2 && cs.data[0] == '=') {
-                    Str ev = note_sheet_eval_cell_at_pub(doc, delim, cs, row_idx, col, ts->has_header, ev_buf, (isize)sizeof(ev_buf));
-                    if (ev.len > 0) cs = note_sheet_format_eval_pub(ev, ts->col_fmt[col], ev_buf, (isize)sizeof(ev_buf));
-                }
                 OS_FontStyle cfst = note_sheet_cell_font(has_cs ? &cstyle : 0, 0);
                 OS_FontMetrics cfm = (cfst == OS_FONT_MONO) ? fm_mono : os_font_metrics(cfst, g.fpx);
                 Str fit = (cs.len > 0) ? note_tbl_common_fit_cell(&app->frame, cfst, g.fpx, cs, i32_max(0, cr.w - g.cell_pad_x * 2)) : STR_EMPTY;

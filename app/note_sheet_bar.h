@@ -495,9 +495,12 @@ static void note_sheet_draw_formula_bar(NoteUi *ui, NoteTab *tab, NoteTableState
 
 static void note_sheet_draw_color_menu(NoteUi *ui, NoteTab *tab, NoteTableState *ts,
                                        Rect ed_r, i64 r0, i32 c0, i64 r1, i32 c1) {
-    (void)ts;
     NoteSheetStyles *st = note_sheet_styles_active(tab);
     if (!st || st->color_menu == NSH_MENU_NONE) return;
+    if (st->color_menu == NSH_MENU_COND) {
+        note_sheet_cond_draw_popover(ui, tab, ts, st, ed_r, r0, c0, r1, c1);
+        return;
+    }
     NoteApp *app = ui->app;
     SwCanvas *c = ui->f.c;
     const ThemePalette *th = ui->th;

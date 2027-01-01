@@ -106,6 +106,35 @@ static i32 word_fmt_find_para_align(const NoteDoc *doc, i64 cur_ln, u8 *lbuf,
     return WFMT_ALIGN_NONE;
 }
 
+static b32 word_fmt_detect_checkbox_prefix(Str line, isize ind_end, isize *out_pfx_end) {
+    if (!line.data || ind_end < 0 || ind_end >= line.len) return 0;
+    isize p = ind_end;
+    u8 ch = line.data[p];
+    if (ch == '-' || ch == '*' || ch == '+') {
+        if (p + 1 >= line.len) return 0;
+        u8 nx = line.data[p + 1];
+        if (nx != ' ' && nx != '\t' && nx != '[') return 0;
+        p++;
+    } else if (ascii_is_digit(ch)) {
+        isize d0 = p;
+        while (p < line.len && ascii_is_digit(line.data[p]) && p - d0 < WSH_MAX_ORD_DIGS) p++;
+        if (p <= d0 || p + 1 >= line.len || (line.data[p] != '.' && line.data[p] != ')') ||
+            (line.data[p + 1] != ' ' && line.data[p + 1] != '\t')) {
+            return 0;
+        }
+        p++;
+    }
+    while (p < line.len && (line.data[p] == ' ' || line.data[p] == '\t')) p++;
+    if (p + WSH_CHK_LEN > line.len || line.data[p] != '[' || line.data[p + 2] != ']') return 0;
+    u8 mk = line.data[p + 1];
+    if (mk != ' ' && mk != 'x' && mk != 'X') return 0;
+    isize end = p + WSH_CHK_LEN;
+    if (end < line.len && (line.data[end] == '(' || line.data[end] == '[')) return 0;
+    if (end < line.len && (line.data[end] == ' ' || line.data[end] == '\t')) end++;
+    if (out_pfx_end) *out_pfx_end = end;
+    return 1;
+}
+
 static void note_word_active_fmt_state(const NoteTab *tab, u32 *out_flags) {
     if (!out_flags) return;
     *out_flags = 0u;
@@ -115,6 +144,15 @@ static void note_word_active_fmt_state(const NoteTab *tab, u32 *out_flags) {
     u8 *lbuf = arena_push_raw(scratch.arena, u8, NOTE_LINE_READ_CAP);
     i64 cur_ln = 0;
     u32 fl = note_word_detect_cursor_fmt(tab, lbuf, 1, &cur_ln);
+    if (!(fl & WORD_FMT_CHECKBOX)) {
+        i64 lread = doc_read_line(&tab->doc, cur_ln, lbuf, NOTE_LINE_READ_CAP, 0, 0);
+        Str line = str_make(lbuf, (isize)lread);
+        isize ind = 0;
+        while (ind < line.len && (line.data[ind] == ' ' || line.data[ind] == '\t')) ind++;
+        if (word_fmt_detect_checkbox_prefix(line, ind, 0)) {
+            fl = (fl & ~(u32)(WORD_FMT_BULLET | WORD_FMT_NUMBERED)) | WORD_FMT_CHECKBOX;
+        }
+    }
 
     i32 al = word_fmt_find_para_align(&tab->doc, cur_ln, lbuf, 0, 0);
     if (al == WFMT_ALIGN_CENTER_V) fl |= WORD_FMT_ALIGN_CENTER;
@@ -224,6 +262,19 @@ static b32 word_fmt_apply_block(NoteTab *tab, NoteWordFmtCmd cmd, f64 now_sec) {
     isize pfx_end = bp.pfx_end;
     i32 cur_hlvl = bp.head_lvl;
     i32 cur_blk = bp.kind;
+    if (cur_blk != WORD_FMT_CHECKBOX) {
+        isize chk_end = 0;
+        if (word_fmt_detect_checkbox_prefix(line, ind_end, &chk_end)) {
+            cur_blk = WORD_FMT_CHECKBOX;
+            pfx_end = chk_end;
+        }
+    }
+    if (cur_blk == WORD_FMT_CHECKBOX) {
+        isize next_end = 0;
+        while (word_fmt_detect_checkbox_prefix(line, pfx_end, &next_end) && next_end > pfx_end) {
+            pfx_end = next_end;
+        }
+    }
     i64 orig_cur = tab->doc.cursor;
 
     Str target = STR_EMPTY;

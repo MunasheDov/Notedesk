@@ -612,9 +612,9 @@ b32 doc_toggle_markdown_checkbox(NoteDoc *d, i64 line_idx, f64 now_sec) {
     b32 has_list = 0;
     after_marker = p;
     if (p + 1 < lread && (lbuf[p] == '-' || lbuf[p] == '*' || lbuf[p] == '+') &&
-        (lbuf[p + 1] == ' ' || lbuf[p + 1] == '\t')) {
+        (lbuf[p + 1] == ' ' || lbuf[p + 1] == '\t' || lbuf[p + 1] == '[')) {
         has_list = 1;
-        after_marker = p + 2;
+        after_marker = (lbuf[p + 1] == '[') ? (p + 1) : (p + 2);
     } else {
         i64 d_end = p;
         while (d_end < lread && ascii_is_digit(lbuf[d_end])) d_end++;
@@ -627,20 +627,20 @@ b32 doc_toggle_markdown_checkbox(NoteDoc *d, i64 line_idx, f64 now_sec) {
     }
 
     b32 ok = 0, toggled = 0;
-    if (has_list) {
-        i64 box = after_marker;
-        while (box < lread && (lbuf[box] == ' ' || lbuf[box] == '\t')) box++;
-        if (box + DOC_CHK_BOX_LEN <= lread && lbuf[box] == '[' && lbuf[box + 2] == ']' &&
-            (lbuf[box + 1] == ' ' || lbuf[box + 1] == 'x' || lbuf[box + 1] == 'X') &&
-            (box + DOC_CHK_BOX_LEN == lfull || (box + DOC_CHK_BOX_LEN < lread &&
-             (lbuf[box + DOC_CHK_BOX_LEN] == ' ' || lbuf[box + DOC_CHK_BOX_LEN] == '\t')))) {
-            u8 repl = (lbuf[box + 1] == ' ') ? 'x' : ' ';
-            ok = doc_apply_edit(d, UNDO_OP_OTHER, lstart + box + 1, 1, &repl, 1,
-                                d->cursor, d->sel_anchor, d->has_sel, now_sec, 0.0);
-            toggled = 1;
-        }
+    i64 box = after_marker;
+    while (box < lread && (lbuf[box] == ' ' || lbuf[box] == '\t')) box++;
+    if (box + DOC_CHK_BOX_LEN <= lread && lbuf[box] == '[' && lbuf[box + 2] == ']' &&
+        (lbuf[box + 1] == ' ' || lbuf[box + 1] == 'x' || lbuf[box + 1] == 'X') &&
+        (box + DOC_CHK_BOX_LEN == lfull ||
+         (box + DOC_CHK_BOX_LEN < lread &&
+          lbuf[box + DOC_CHK_BOX_LEN] != '(' && lbuf[box + DOC_CHK_BOX_LEN] != '['))) {
+        u8 repl = (lbuf[box + 1] == ' ') ? 'x' : ' ';
+        ok = doc_apply_edit(d, UNDO_OP_OTHER, lstart + box + 1, 1, &repl, 1,
+                            d->cursor, d->sel_anchor, d->has_sel, now_sec, 0.0);
+        toggled = 1;
     }
     if (!toggled) {
+        if (has_list && after_marker == p + 1) has_list = 0;
         static const u8 kFullIns[DOC_CHK_FULL_INS_LEN] = { '-', ' ', '[', ' ', ']', ' ' };
         i64 ins_off = lstart + (has_list ? after_marker : p);
         i64 ins_len = has_list ? DOC_CHK_BOX_INS_LEN : DOC_CHK_FULL_INS_LEN;

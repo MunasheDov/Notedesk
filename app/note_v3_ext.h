@@ -154,6 +154,12 @@ typedef struct {
     f64               incoming_tab_until_sec;
     char              incoming_tab_title[NOTE_TAB_DRAG_TITLE_CAP];
     NoteHelpFloatWin  help_win;
+    NoteMarginMode    last_active_margin;
+    b32               margin_dragging;
+    i32               margin_drag_side;
+    f64               margin_last_click_t;
+    b32               margin_pop_preview_active;
+    NoteMarginMode    margin_pop_saved_mode;
 } NoteAppV3State;
 
 static inline NoteTabV3Ext *note_tab_v3_ensure(NoteTab *tab) {
@@ -176,16 +182,23 @@ static inline const NoteAppV3State *note_app_v3_get(const NoteApp *app) {
     return app ? (const NoteAppV3State *)app->v3_app : 0;
 }
 
-static const f32 NOTE_VIS_SPLIT_MIN_R = 0.20f;
-static const f32 NOTE_VIS_SPLIT_MAX_R = 0.80f;
+static const f32 NOTE_VIS_SPLIT_MIN_R   = 0.20f;
+static const f32 NOTE_VIS_SPLIT_MAX_R   = 0.80f;
+static const f32 NOTE_MARGIN_CUST_MIN_IN = 4.5f;
+static const f32 NOTE_MARGIN_CUST_DEF_IN = 10.0f;
+static const f32 NOTE_MARGIN_CUST_MAX_IN = 24.0f;
 
 static inline void note_v3_init_defaults(NoteApp *app) {
-    /* Initialize defaults for overflow NoteApp settings here (avoids touching 999-line note_config.c). */
-    (void)app;
+    if (!app) return;
+    app->margin_custom_in = NOTE_MARGIN_CUST_DEF_IN;
 }
 
 static inline b32 note_v3_ini_apply_kv(NoteApp *app, Str key, Str val) {
     f32 fv = 0.0f;
+    if (str_eq_nocase(key, STR("margin_custom_in")) && str_parse_f32(val, &fv)) {
+        app->margin_custom_in = f32_clamp(NOTE_MARGIN_CUST_MIN_IN, fv, NOTE_MARGIN_CUST_MAX_IN);
+        return 1;
+    }
     if (str_eq_nocase(key, STR("dir_browser_width")) && str_parse_f32(val, &fv)) {
         NoteAppV3State *v3 = note_app_v3_ensure(app);
         if (v3) v3->dir_browser_resize.width_dp = f32_clamp((f32)NOTE_SIDEBAR_W_MIN, fv, (f32)NOTE_SIDEBAR_W_MAX);
@@ -206,7 +219,9 @@ static inline b32 note_v3_ini_apply_kv(NoteApp *app, Str key, Str val) {
 
 static inline void note_v3_ini_write(const NoteApp *app, StrBuf *sb) {
     if (!app || !sb) return;
-    /* Serialize overflow NoteApp settings here (always written even if app->v3_app is NULL). */
+    if (app->margin_custom_in >= NOTE_MARGIN_CUST_MIN_IN && app->margin_custom_in <= NOTE_MARGIN_CUST_MAX_IN) {
+        sb_fmt(sb, "margin_custom_in = %.2f\n", (f64)app->margin_custom_in);
+    }
     const NoteAppV3State *v3 = note_app_v3_get(app);
     if (!v3) return;
     if (v3->dir_browser_resize.width_dp > 0.0f) {

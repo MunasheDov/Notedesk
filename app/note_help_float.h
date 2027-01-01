@@ -268,4 +268,79 @@ void note_help_float_draw(NoteUi *ui, ChromeAnchors *ca) {
 
     note_surface_end(c);
     UI_VERIFY_LAYER(c, UI_LAYER_BG);
+
+    b32 hit_tip = (ca && ca->hit_tooltip) ? 1 : 0;
+    b32 tab_card = (!app->distraction_free && app->popover == POP_NONE && app->tab_hover_idx >= 0) ? 1 : 0;
+    b32 mouse_in = ui_region_contains(pop_rect, inp->mouse_x, inp->mouse_y);
+    b32 scroll_busy = (app->sheet_help_scroll.dragging_bar ||
+                       app->sheet_help_scroll.cur_y != app->sheet_help_scroll.target_y ||
+                       app->sheet_help_scroll.vel_y != 0.0f) ? 1 : 0;
+    if (hw->open && app->help_sheet_tab && !other_pop && !hw->dragging &&
+        hw->resize_edges == (u8)HFLT_EDGE_NONE && !tab_card && (mouse_in || scroll_busy)) {
+        note_pop_fast_paint_capture_kind(app, inp, c, POP_HELP, pop_rect, hit_tip);
+    } else {
+        app->pop_fast_paint.valid = 0;
+    }
+}
+
+b32 note_try_help_float_fast_paint(NoteUi *ui, ChromeAnchors *ca) {
+#if defined(BASE_UI_VERIFY) && BASE_UI_VERIFY
+    (void)ui;
+    (void)ca;
+    return 0;
+#else
+    if (!ui || !ui->app || !ui->f.c || !ui->f.inp || !ca) return 0;
+    NoteApp *app = ui->app;
+    const NoteAppV3State *v3 = note_app_v3_get(app);
+    if (!v3 || !v3->help_win.open || !app->help_sheet_tab) return 0;
+    const NoteHelpFloatWin *hw = &v3->help_win;
+    if (hw->dragging || hw->resize_edges != (u8)HFLT_EDGE_NONE) return 0;
+    if (note_help_float_other_modal(app) || note_kbd_assign_is_open(app)) return 0;
+    if (app->popover != POP_NONE && app->popover != POP_HELP) return 0;
+    if (ca->clicked_chrome_toggle || app->autoscroll.mode != NOTE_AUTOSCROLL_IDLE) return 0;
+    if (!app->distraction_free && app->popover == POP_NONE && app->tab_hover_idx >= 0) return 0;
+
+    SwCanvas *c = ui->f.c;
+    const OS_Input *inp = ui->f.inp;
+    f32 z = ui->f.scale;
+    Rect pop_rect = note_help_float_calc_rect(app, hw, c->w, c->h, z);
+    if (pop_rect.w <= 0 || pop_rect.h <= 0) return 0;
+    if (!note_pop_fast_paint_match(app, inp, c, POP_HELP, pop_rect)) return 0;
+
+    b32 mouse_in = ui_region_contains(pop_rect, inp->mouse_x, inp->mouse_y);
+    b32 sb_drag = (app->sheet_help_scroll.dragging_bar && inp->btn_down[OS_MBTN_LEFT]) ? 1 : 0;
+    b32 any_btn_down = (inp->btn_down[OS_MBTN_LEFT] || inp->btn_down[OS_MBTN_RIGHT] ||
+                        inp->btn_down[OS_MBTN_MIDDLE]) ? 1 : 0;
+    if (any_btn_down && !sb_drag) return 0;
+    b32 animating = (app->sheet_help_scroll.cur_y != app->sheet_help_scroll.target_y ||
+                     app->sheet_help_scroll.vel_y != 0.0f) ? 1 : 0;
+    if (!mouse_in && !sb_drag) {
+        if (!animating || ui_wheel_has_y(inp) || ui_wheel_has_x(inp)) return 0;
+    }
+
+    UiFrame puf = ui->f;
+    puf.allow_input = 1;
+    draw_rect_fill(c, pop_rect, ui->th->bar_bg);
+    draw_rect_outline(c, pop_rect, ui->th->bar_border, 1);
+    g_help_float_hdr_r = rect_make(0, 0, 0, 0);
+    note_draw_sheet_help_popover(ui, &puf, pop_rect);
+
+    u8 hover_edges = sb_drag ? (u8)HFLT_EDGE_NONE
+                             : note_help_float_hit_edges(pop_rect, z, inp->mouse_x, inp->mouse_y);
+    note_help_float_set_cursor(&ui->f, hover_edges);
+    b32 grip_hot = (hover_edges == (u8)(HFLT_EDGE_R | HFLT_EDGE_B)) ? 1 : 0;
+    note_help_float_draw_grip(c, ui->th, pop_rect, z, grip_hot);
+
+    if (ca->hit_tooltip) {
+        app->pop_fast_paint.valid = 0;
+        app->present_rect_count = 0;
+    } else {
+        app->hover_tooltip.hover_hash = 0;
+        app->hover_tooltip.hover_since_sec = 0.0;
+        app->hover_tooltip.visible_now = 0;
+        app->present_rects[0] = (OS_Rect){ pop_rect.x, pop_rect.y, pop_rect.w, pop_rect.h };
+        app->present_rect_count = 1;
+    }
+    return 1;
+#endif
 }

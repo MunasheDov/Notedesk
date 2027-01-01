@@ -86,24 +86,41 @@ static i32 note_sheet_help_collect_cats(const NoteSheetFnSpec *specs, isize fn_c
     return n;
 }
 
+typedef struct {
+    b32                    ready;
+    const NoteSheetFnSpec *specs;
+    isize                  fn_cnt;
+    const char            *cats[SHLP_MAX_CATS];
+    i32                    cat_cnt;
+    const NoteCmdDef      *cmds;
+    isize                  cmd_cnt;
+    i32                    tbl_cmd_cnt;
+} SheetHelpMetaCache;
+
+static SheetHelpMetaCache g_sheet_help_meta = {0};
+
+static const SheetHelpMetaCache *note_sheet_help_meta(void) {
+    if (g_sheet_help_meta.ready) return &g_sheet_help_meta;
+    g_sheet_help_meta.specs = note_sheet_fn_specs(&g_sheet_help_meta.fn_cnt);
+    g_sheet_help_meta.cat_cnt = note_sheet_help_collect_cats(
+        g_sheet_help_meta.specs, g_sheet_help_meta.fn_cnt, g_sheet_help_meta.cats);
+    g_sheet_help_meta.cmds = note_commands_table(&g_sheet_help_meta.cmd_cnt);
+    i32 tbl_cmds = 0;
+    for (isize i = 0; i < g_sheet_help_meta.cmd_cnt; ++i) {
+        if (cstr_eq(g_sheet_help_meta.cmds[i].category, "Table")) tbl_cmds++;
+    }
+    g_sheet_help_meta.tbl_cmd_cnt = tbl_cmds;
+    g_sheet_help_meta.ready = 1;
+    return &g_sheet_help_meta;
+}
+
 static i32 note_sheet_help_content_h(f32 z, b32 single_col) {
+    const SheetHelpMetaCache *m = note_sheet_help_meta();
     i32 sec_h = ui_sc(z, SHLP_SEC_H_DP, SHLP_SEC_MIN);
     i32 row_h = ui_sc(z, SHLP_ROW_H_DP, SHLP_ROW_MIN);
     i32 sec_gap = ui_sc(z, SHLP_SEC_GAP_DP, SHLP_GAP_MIN);
-
-    isize fn_cnt = 0;
-    const NoteSheetFnSpec *specs = note_sheet_fn_specs(&fn_cnt);
-    const char *cats[SHLP_MAX_CATS];
-    i32 cat_cnt = note_sheet_help_collect_cats(specs, fn_cnt, cats);
-    i32 left_h = cat_cnt * sec_h + (i32)fn_cnt * row_h + i32_max(0, cat_cnt - 1) * sec_gap;
-
-    isize cmd_cnt = 0;
-    const NoteCmdDef *cmds = note_commands_table(&cmd_cnt);
-    i32 tbl_cmds = 0;
-    for (isize i = 0; i < cmd_cnt; ++i) {
-        if (cstr_eq(cmds[i].category, "Table")) tbl_cmds++;
-    }
-    i32 right_h = sec_h + (i32)countof(kSheetHelpGridKeys) * row_h + sec_gap + sec_h + tbl_cmds * row_h;
+    i32 left_h = m->cat_cnt * sec_h + (i32)m->fn_cnt * row_h + i32_max(0, m->cat_cnt - 1) * sec_gap;
+    i32 right_h = sec_h + (i32)countof(kSheetHelpGridKeys) * row_h + sec_gap + sec_h + m->tbl_cmd_cnt * row_h;
     return single_col ? (left_h + sec_gap + right_h) : i32_max(left_h, right_h);
 }
 
@@ -195,8 +212,18 @@ static void note_draw_sheet_help_popover(NoteUi *ui, UiFrame *puf, Rect pop_rect
     Rect sb_r = need_sb ? rect_cut_right(&body, sb_w) : rect_make(0, 0, 0, 0);
     if (need_sb && body.w > gap) (void)rect_cut_right(&body, gap);
 
-    note_pop_step_scroll_ex(ui, client, (f32)content_h, (f32)view_h,
-                            SHLP_WHEEL_DP, puf->allow_input, &app->sheet_help_scroll);
+    f32 max_s = (f32)max_scroll;
+    (void)ui_scroll_wheel_step(&app->sheet_help_scroll, inp, client, max_s,
+                               SHLP_WHEEL_DP * z, note_effective_scroll_speed(app),
+                               ui->f.dt, app->scroll_smooth, puf->allow_input,
+                               &app->animating, app->scroll_smooth ? 0 : ui->f.needs_redraw);
+    if ((app->sheet_help_scroll.cur_y <= 0.0f && app->sheet_help_scroll.target_y <= 0.0f) ||
+        (app->sheet_help_scroll.cur_y >= max_s && app->sheet_help_scroll.target_y >= max_s)) {
+        app->sheet_help_scroll.vel_y = 0.0f;
+    }
+    b32 scroll_moving = (ui_wheel_has_y(inp) || app->sheet_help_scroll.dragging_bar ||
+                         app->sheet_help_scroll.cur_y != app->sheet_help_scroll.target_y ||
+                         app->sheet_help_scroll.vel_y != 0.0f) ? 1 : 0;
     i32 sy = i32_clamp(0, (i32)f32_floor(app->sheet_help_scroll.cur_y + SHLP_ROUND_HALF), max_scroll);
 
     Rect left_clip = body;
@@ -209,10 +236,11 @@ static void note_draw_sheet_help_popover(NoteUi *ui, UiFrame *puf, Rect pop_rect
     }
 
     /* Left column: Auto-populated formula reference from kNoteSheetFnSpecs[] */
-    isize fn_cnt = 0;
-    const NoteSheetFnSpec *specs = note_sheet_fn_specs(&fn_cnt);
-    const char *cats[SHLP_MAX_CATS];
-    i32 cat_cnt = note_sheet_help_collect_cats(specs, fn_cnt, cats);
+    const SheetHelpMetaCache *meta = note_sheet_help_meta();
+    isize fn_cnt = meta->fn_cnt;
+    const NoteSheetFnSpec *specs = meta->specs;
+    const char *const *cats = meta->cats;
+    i32 cat_cnt = meta->cat_cnt;
     i32 syn_col_w = i32_max(POP_ROW_MIN_SZ, (left_clip.w * SHLP_SYN_COL_PC) / SHLP_PCT_DIV);
     i32 desc_col_w = i32_max(POP_ROW_MIN_SZ, left_clip.w - syn_col_w - gap);
 
@@ -237,7 +265,7 @@ static void note_draw_sheet_help_popover(NoteUi *ui, UiFrame *puf, Rect pop_rect
                           syn_s, th->text);
                 draw_text(c, OS_FONT_REGULAR, pf.f11, rr.x + syn_col_w + gap,
                           rr.y + (row_h - pf.fm11.line_height) / 2, desc_s, th->muted_text);
-                if (ui_region_contains(left_clip, inp->mouse_x, inp->mouse_y) &&
+                if (!scroll_moving && ui_region_contains(left_clip, inp->mouse_x, inp->mouse_y) &&
                     ui_region_contains(rr, inp->mouse_x, inp->mouse_y)) {
                     Str tip = specs[fi].alias[0]
                                   ? str_fmt(&app->frame, "%s (alias %s)  \xC2\xB7  Ex: %s",
@@ -280,8 +308,8 @@ static void note_draw_sheet_help_popover(NoteUi *ui, UiFrame *puf, Rect pop_rect
                   STR("Table & Column Commands (Ctrl+P)"), th->text);
     }
     ry += sec_h;
-    isize cmd_cnt = 0;
-    const NoteCmdDef *cmds = note_commands_table(&cmd_cnt);
+    isize cmd_cnt = meta->cmd_cnt;
+    const NoteCmdDef *cmds = meta->cmds;
     for (isize i = 0; i < cmd_cnt; ++i) {
         if (!cstr_eq(cmds[i].category, "Table")) continue;
         if (ry + row_h > right_clip.y && ry < right_clip.y + right_clip.h) {

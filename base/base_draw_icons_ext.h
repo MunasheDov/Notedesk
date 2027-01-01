@@ -192,6 +192,13 @@ static const DrawIconPrim kIcnUnderline[] = {
     { DICN_P_ARC_B,  0.00f,  0.02f,  0.36f, 0.00f, 0.85f, 0.0f },
     { DICN_P_SEG,   -0.54f,  0.56f,  0.54f, 0.56f, 1.00f, 0.0f },
 };
+static const DrawIconPrim kIcnMargins[] = {
+    { DICN_P_SEG, -0.62f, -0.58f, -0.62f,  0.58f, 1.00f, 0.0f },
+    { DICN_P_SEG,  0.62f, -0.58f,  0.62f,  0.58f, 1.00f, 0.0f },
+    { DICN_P_SEG, -0.34f, -0.34f,  0.34f, -0.34f, 0.85f, 0.0f },
+    { DICN_P_SEG, -0.34f,  0.00f,  0.34f,  0.00f, 0.85f, 0.0f },
+    { DICN_P_SEG, -0.34f,  0.34f,  0.18f,  0.34f, 0.85f, 0.0f },
+};
 
 static inline DrawIconSpec draw_icon_ext_spec(DrawIconId icon) {
     DrawIconSpec s = { 0, 0, 0 };
@@ -221,6 +228,7 @@ static inline DrawIconSpec draw_icon_ext_spec(DrawIconId icon) {
         case DRAW_ICON_WRAP:          s.prims = kIcnWrap;         s.count = (i32)countof(kIcnWrap);         break;
         case DRAW_ICON_STRIKE:        s.prims = kIcnStrike;       s.count = (i32)countof(kIcnStrike);       break;
         case DRAW_ICON_UNDERLINE:     s.prims = kIcnUnderline;    s.count = (i32)countof(kIcnUnderline);    break;
+        case DRAW_ICON_MARGINS:       s.prims = kIcnMargins;      s.count = (i32)countof(kIcnMargins);      break;
         default: break;
     }
     return s;
