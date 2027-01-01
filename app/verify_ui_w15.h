@@ -15,6 +15,7 @@ static const char *const kW15ScenNames[] = {
     "w17_bin_inspector",
     "w17_visual_previews",
     "w17_log_table",
+    "sheet_help_and_formulas",
 };
 
 static i32 vui_w15_hover_widget(VuiSession *s, const char *name, Str label, f64 dwell_sec) {
@@ -771,6 +772,74 @@ static i32 vui_scen_w17_log_table(VuiSession *s, const char *name) {
     return viols;
 }
 
+static i32 vui_scen_sheet_help_and_formulas(VuiSession *s, const char *name) {
+    static const char kCsvDoc[] =
+        "Status,Amount,Formula\n"
+        "Paid,10,=IF(B2>=10, B2*20%, 0)\n"
+        "Draft,20,=MEDIAN(B2:B4)\n"
+        "Paid,30,=SUMIF(A2:A4, \"Paid\", B2:B4)\n";
+
+    i32 viols = 0;
+    NoteApp *app = s->app;
+    NoteTab *tab = vui_tbl_setup_tab(app, "/tmp/notedesk_vui_demo/budget.csv",
+                                     "budget.csv", SYN_LANG_CSV, 1, STR(kCsvDoc));
+    if (!tab) return 1;
+
+    /* 1. Table view + formula bar (? button, summary, and live fx hint) */
+    viols += vui_step_frame(s, name);
+    if (tab->view_id != VIEW_TABLE || !tab->table) {
+        vui_printf(1, "ASSERT_FAIL %s expected VIEW_TABLE for budget.csv\n", name);
+        return viols + 1;
+    }
+    NoteTableState *ts = tab->table;
+    ts->cur_row = 1;
+    ts->cur_col = 2;
+    ts->editing = 1;
+    ts->edit_row = 1;
+    ts->edit_col = 2;
+    textbox_set(&ts->edit_box, STR("=SUMIF(A2:A4, "));
+    viols += vui_step_frame(s, name);
+    ts->editing = 0;
+    viols += vui_step_frame(s, name);
+
+    /* 2. Context-aware F1 opens Spreadsheet & Formula Cheatsheet Card */
+    vui_send_key(s, OS_KEY_F1, 0);
+    viols += vui_step_frame(s, name);
+    if (app->popover != POP_HELP || !app->help_sheet_tab) {
+        vui_printf(1, "ASSERT_FAIL %s F1 in table mode did not open spreadsheet cheatsheet\n", name);
+        viols++;
+    }
+    viols += vui_w15_step_light_dark(s, name);
+
+    /* Scroll cheatsheet via keyboard & mouse wheel */
+    vui_send_key(s, OS_KEY_PAGE_DOWN, 0);
+    viols += vui_step_frame(s, name);
+    vui_send_key(s, OS_KEY_HOME, 0);
+    viols += vui_step_frame(s, name);
+
+    /* Flip to Keyboard Shortcuts card & back to Formulas card via header buttons */
+    viols += vui_click_widget(s, name, STR("Shortcuts"));
+    if (app->popover != POP_HELP || app->help_sheet_tab) {
+        vui_printf(1, "ASSERT_FAIL %s Shortcuts toggle did not switch help card\n", name);
+        viols++;
+    }
+    viols += vui_click_widget(s, name, STR("Formulas"));
+    if (app->popover != POP_HELP || !app->help_sheet_tab) {
+        vui_printf(1, "ASSERT_FAIL %s Formulas toggle did not return to spreadsheet card\n", name);
+        viols++;
+    }
+
+    /* Open Full Guide -> auto-generated help://spreadsheet tab */
+    viols += vui_click_widget(s, name, STR("Full Guide"));
+    NoteTab *htab = note_app_active_tab(app);
+    if (!htab || !htab->is_virtual_doc || !str_eq(str_from_cstr(htab->virtual_uri), STR("help://spreadsheet"))) {
+        vui_printf(1, "ASSERT_FAIL %s Full Guide did not open help://spreadsheet\n", name);
+        viols++;
+    }
+    viols += vui_w15_step_light_dark(s, name);
+    return viols;
+}
+
 static i32 vui_run_w15_scenario(VuiSession *s, const char *name, b32 *out_matched) {
     *out_matched = 1;
     if (cstr_eq(name, "w15_about_and_first_run"))     return vui_scen_w15_about_and_first_run(s, name);
@@ -781,6 +850,7 @@ static i32 vui_run_w15_scenario(VuiSession *s, const char *name, b32 *out_matche
     if (cstr_eq(name, "w17_bin_inspector"))           return vui_scen_w17_bin_inspector(s, name);
     if (cstr_eq(name, "w17_visual_previews"))         return vui_scen_w17_visual_previews(s, name);
     if (cstr_eq(name, "w17_log_table"))               return vui_scen_w17_log_table(s, name);
+    if (cstr_eq(name, "sheet_help_and_formulas"))     return vui_scen_sheet_help_and_formulas(s, name);
     *out_matched = 0;
     return 0;
 }

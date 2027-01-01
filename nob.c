@@ -219,7 +219,7 @@ static b32 run_codegen(i32 jobs) {
     for (isize i = 0; i < countof(kGens); ++i) {
         if (kGens[i].in_file && kGens[i].out_file) {
             const char *sdeps[] = { kGens[i].in_file, kGens[i].src };
-            static const char *const kHDeps[] = { "docs/help/modes.md", "docs/help/formats.md", "docs/help/plugins.md", "docs/help/plan9.md", "app/settings.def", "app/note_commands.h" };
+            static const char *const kHDeps[] = { "docs/help/modes.md", "docs/help/formats.md", "docs/help/plugins.md", "docs/help/plan9.md", "app/settings.def", "app/note_commands.h", "app/note_sheet_eval.h" };
             dirty_mask[i] = nob_needs_rebuild(kGens[i].out_file, sdeps, countof(sdeps)) ||
                             (kGens[i].out_file2 && nob_needs_rebuild(kGens[i].out_file2, sdeps, countof(sdeps))) ||
                             (cstr_eq(kGens[i].out_file, "gen/help_docs.h") && nob_needs_rebuild(kGens[i].out_file, kHDeps, countof(kHDeps)));

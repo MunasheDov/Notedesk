@@ -622,6 +622,10 @@ static void note_draw_help_section(NoteUi *ui, Rect *col, Str title,
 
 static void note_draw_help_popover(NoteUi *ui, UiFrame *puf, Rect pop_rect) {
     NoteApp *app = ui->app;
+    if (app->help_sheet_tab) {
+        note_draw_sheet_help_popover(ui, puf, pop_rect);
+        return;
+    }
     SwCanvas *c = ui->f.c;
     const ThemePalette *th = ui->th;
     f32 z = ui->f.scale;
@@ -635,15 +639,21 @@ static void note_draw_help_popover(NoteUi *ui, UiFrame *puf, Rect pop_rect) {
     if (!note_pop_clipped_hdr_begin(ui, puf, pop_rect, z, &hdr_r, &client)) return;
     if (note_pop_hdr_btn(puf, th, &hdr_r, note_tr(app, STR("Changelog")), pf.f11, 1, HELPPOP_TITLE_MIN_W)) {
         note_app_toggle_popover(app, POP_CHANGELOG);
+        puf->allow_input = 0;
         *ui->f.needs_redraw = 1;
-        canvas_pop_clip(c);
-        return;
+        app->immediate_redraw = 1;
     }
     if (note_pop_hdr_btn(puf, th, &hdr_r, note_tr(app, STR("Keybindings")), pf.f11, 1, HELPPOP_TITLE_MIN_W)) {
         note_app_toggle_popover(app, POP_KEYBINDS);
+        puf->allow_input = 0;
         *ui->f.needs_redraw = 1;
-        canvas_pop_clip(c);
-        return;
+        app->immediate_redraw = 1;
+    }
+    if (note_pop_hdr_btn(puf, th, &hdr_r, note_tr(app, STR("Formulas")), pf.f11, 1, HELPPOP_TITLE_MIN_W)) {
+        app->help_sheet_tab = 1;
+        puf->allow_input = 0;
+        *ui->f.needs_redraw = 1;
+        app->immediate_redraw = 1;
     }
     Str raw_title = str_fmt(&app->frame, "NoteDesk v%s \xE2\x80\x94 %.*s", NOTE_VERSION_STR,
                             (i32)note_tr(app, STR("Keyboard Shortcuts")).len,
@@ -882,6 +892,7 @@ b32 note_handle_popover_keys(NoteApp *app, const OS_Input *inp, f64 now_sec, b32
     }
 
     if (app->popover == POP_HELP) {
+        b32 consumed = 0;
         for (isize i = 0; i < inp->key_count; ++i) {
             OS_Key k = inp->keys[i].key;
             if (k == OS_KEY_ESCAPE || k == OS_KEY_F1 || k == OS_KEY_RETURN) {
@@ -889,8 +900,29 @@ b32 note_handle_popover_keys(NoteApp *app, const OS_Input *inp, f64 now_sec, b32
                 if (out_redraw) *out_redraw = 1;
                 return 1;
             }
+            if (app->help_sheet_tab &&
+                (k == OS_KEY_UP || k == OS_KEY_DOWN || k == OS_KEY_PAGE_UP ||
+                 k == OS_KEY_PAGE_DOWN || k == OS_KEY_HOME || k == OS_KEY_END)) {
+                f32 z = note_app_effective_scale(app);
+                i32 win_w = (inp->win_w > 0) ? inp->win_w : app->tw.default_win_w;
+                i32 win_h = (inp->win_h > 0) ? inp->win_h : app->tw.default_win_h;
+                i32 vh = 0;
+                f32 max_s = (f32)note_sheet_help_max_scroll(note_sheet_help_calc_rect(win_w, win_h, z), z, &vh);
+                f32 step = (f32)ui_sc(z, SHLP_ROW_H_DP, SHLP_ROW_MIN) * SHLP_KEY_STEP_ROWS;
+                f32 page = f32_max(step, (f32)vh - step);
+                f32 tgt = app->sheet_help_scroll.target_y;
+                if (k == OS_KEY_UP)             tgt -= step;
+                else if (k == OS_KEY_DOWN)      tgt += step;
+                else if (k == OS_KEY_PAGE_UP)   tgt -= page;
+                else if (k == OS_KEY_PAGE_DOWN) tgt += page;
+                else if (k == OS_KEY_HOME)      tgt = 0.0f;
+                else                            tgt = max_s;
+                smooth_scroll_jump(&app->sheet_help_scroll, tgt, max_s, app->scroll_smooth);
+                if (out_redraw) *out_redraw = 1;
+                consumed = 1;
+            }
         }
-        return 0;
+        return consumed;
     }
 
     if (app->popover == POP_CHANGELOG) {

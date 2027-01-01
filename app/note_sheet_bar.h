@@ -154,20 +154,60 @@ static Str nsh_format_sel_badge(i64 r0, i32 c0, i64 r1, i32 c1, char *buf, isize
     return str_from_cstr(buf);
 }
 
-static Str nsh_calc_sel_summary(Arena *a, const NoteDoc *doc, u8 delim, i64 r0, i32 c0, i64 r1, i32 c1) {
+static Str nsh_calc_sel_summary(Arena *a, const NoteDoc *doc, u8 delim, i64 r0, i32 c0, i64 r1, i32 c1,
+                                Str *out_tip) {
+    if (out_tip) *out_tip = STR_EMPTY;
     if (!doc || (r0 == r1 && c0 == c1)) return STR_EMPTY;
     ArenaTemp scratch = scratch_begin(&a, 1);
-    u8 *lbuf = arena_push_raw(scratch.arena, u8, NOTE_LINE_READ_CAP), *tbuf = arena_push_raw(scratch.arena, u8, NOTE_TBL_CELL_TEXT_CAP);
+    u8 *lbuf = arena_push_raw(scratch.arena, u8, NOTE_LINE_READ_CAP);
+    u8 *tbuf = arena_push_raw(scratch.arena, u8, NOTE_TBL_CELL_TEXT_CAP);
     NoteTblCell *cells = arena_push_raw(scratch.arena, NoteTblCell, NOTE_TBL_MAX_COLS);
     NshScanStats st = {0};
     nsh_scan_rect(scratch.arena, doc, delim, r0, c0, r1, c1, NSH_SUM_MAX_CELLS, 0, lbuf, cells, tbuf, &st, 0);
     scratch_end(scratch);
     if (st.num_cnt > 0) {
-        char sbuf[NSH_EVAL_BUF_CAP], abuf[NSH_EVAL_BUF_CAP];
-        Str ss = nsh_fmt_f64(st.sum, sbuf, (isize)sizeof(sbuf)), as = nsh_fmt_f64(st.sum / (f64)st.num_cnt, abuf, (isize)sizeof(abuf));
+        char sbuf[NSH_EVAL_BUF_CAP], abuf[NSH_EVAL_BUF_CAP], mnbuf[NSH_EVAL_BUF_CAP], mxbuf[NSH_EVAL_BUF_CAP];
+        Str ss = nsh_fmt_f64(st.sum, sbuf, (isize)sizeof(sbuf));
+        Str as = nsh_fmt_f64(st.sum / (f64)st.num_cnt, abuf, (isize)sizeof(abuf));
+        Str mns = nsh_fmt_f64(st.mn, mnbuf, (isize)sizeof(mnbuf));
+        Str mxs = nsh_fmt_f64(st.mx, mxbuf, (isize)sizeof(mxbuf));
+        if (out_tip) {
+            *out_tip = str_fmt(a, "Sum: %.*s \xC2\xB7 Avg: %.*s \xC2\xB7 Min: %.*s \xC2\xB7 Max: %.*s \xC2\xB7 Count: %d",
+                               (i32)ss.len, ss.cdata, (i32)as.len, as.cdata,
+                               (i32)mns.len, mns.cdata, (i32)mxs.len, mxs.cdata, st.num_cnt);
+        }
         return str_fmt(a, "Sum: %.*s \xC2\xB7 Avg: %.*s \xC2\xB7 Count: %d", (i32)ss.len, ss.cdata, (i32)as.len, as.cdata, st.num_cnt);
     }
     return (st.non_empty > 0) ? str_fmt(a, "Count: %d", st.non_empty) : STR_EMPTY;
+}
+
+static const NoteSheetFnSpec *nsh_active_fn_hint(Str expr, isize cursor) {
+    if (expr.len < 2 || expr.data[0] != '=') return 0;
+    isize p = isize_clamp(1, cursor, expr.len);
+    i32 depth = 0;
+    b32 in_q = 0;
+    while (p > 1) {
+        p--;
+        u8 ch = expr.data[p];
+        if (ch == '"') {
+            in_q = !in_q;
+            continue;
+        }
+        if (in_q) continue;
+        if (ch == ')') depth++;
+        else if (ch == '(') {
+            if (depth == 0) {
+                isize e = p;
+                while (e > 1 && ascii_is_space(expr.data[e - 1])) e--;
+                isize s = e;
+                while (s > 1 && (ascii_is_alpha(expr.data[s - 1]) || expr.data[s - 1] == '.' || expr.data[s - 1] == '_')) s--;
+                if (e > s) return note_sheet_fn_find(str_slice(expr, s, e));
+                return 0;
+            }
+            depth--;
+        }
+    }
+    return 0;
 }
 
 static b32 nsh_bar_btn(NoteUi *ui, Rect *row, i32 gap, i32 f11, Str lbl, Str tip, b32 active) {
@@ -335,8 +375,45 @@ static void note_sheet_draw_formula_bar(NoteUi *ui, NoteTab *tab, NoteTableState
 
     const NoteDoc *doc = note_tbl_doc_const(tab);
     u8 delim = note_tbl_delim(tab->lang);
-    if ((r1 > r0 || c1 > c0) && row.w >= ui_sc(z, (f32)NSH_SUM_MIN_REM_DP, NSH_SUM_MIN_REM_DP)) {
-        Str sum_s = nsh_calc_sel_summary(&app->frame, doc, delim, r0, c0, r1, c1);
+    b32 sheet_help_open = (app->popover == POP_HELP && app->help_sheet_tab) ? 1 : 0;
+    {
+        i32 qbw = os_text_width(OS_FONT_BOLD, f11, STR("?")) + ui_sc(z, (f32)NSH_BTN_PAD_DP, NSH_BTN_PAD_MIN);
+        if (row.w >= qbw + ui_sc(z, (f32)NSH_FX_MIN_W_DP, NSH_FX_MIN_W_DP)) {
+            Rect qr = rect_cut_right(&row, qbw);
+            UiBtnResult qres = ui_button(&ui->f, qr, STR("?"), f11, 1, sheet_help_open, 0, 1);
+            if (sheet_help_open && qr.w > 2) draw_rect_fill(c, rect_get_bottom(qr, NTBL_STRIPE_H), th->accent_bg);
+            if (qres.hovered) {
+                Str qs = note_cmd_fmt_tip(app, "Spreadsheet & Formula Cheatsheet", CMD_OPEN_HELP);
+                chrome_set_tooltip(ui, &app->anchors, qr, qs, 1);
+            }
+            if (qres.clicked) {
+                (void)note_cmd_exec(app, CMD_SPREADSHEET_HELP, ui->now_sec);
+                *ui->f.needs_redraw = 1;
+                app->immediate_redraw = 1;
+            }
+            if (row.w >= gap) (void)rect_cut_right(&row, gap);
+        }
+    }
+
+    if (ts->editing) {
+        const NoteSheetFnSpec *hint = nsh_active_fn_hint(textbox_str(&ts->edit_box), ts->edit_box.cursor);
+        if (hint && row.w >= ui_sc(z, (f32)NSH_SUM_MIN_REM_DP, NSH_SUM_MIN_REM_DP)) {
+            Str hs = str_fmt(&app->frame, "%s \xE2\x80\x94 %s", hint->syntax, hint->desc);
+            i32 max_hw = i32_max(0, row.w / 2);
+            Str hfit = note_tbl_common_fit_cell(&app->frame, OS_FONT_REGULAR, f11, hs, max_hw);
+            i32 hw = (hfit.len > 0) ? (os_text_width(OS_FONT_REGULAR, f11, hfit) + pad) : 0;
+            if (hw > 0 && row.w - hw >= ui_sc(z, (f32)NSH_FX_MIN_W_DP, NSH_FX_MIN_W_DP)) {
+                Rect hr = rect_cut_right(&row, hw);
+                OS_FontMetrics fm_reg = os_font_metrics(OS_FONT_REGULAR, f11);
+                canvas_push_clip(c, hr);
+                draw_text(c, OS_FONT_REGULAR, f11, hr.x + pad / 2, hr.y + (hr.h - fm_reg.line_height) / 2, hfit, th->muted_text);
+                canvas_pop_clip(c);
+                if (row.w >= gap) (void)rect_cut_right(&row, gap);
+            }
+        }
+    } else if ((r1 > r0 || c1 > c0) && row.w >= ui_sc(z, (f32)NSH_SUM_MIN_REM_DP, NSH_SUM_MIN_REM_DP)) {
+        Str sum_tip = STR_EMPTY;
+        Str sum_s = nsh_calc_sel_summary(&app->frame, doc, delim, r0, c0, r1, c1, &sum_tip);
         i32 sw = (sum_s.len > 0) ? (os_text_width(OS_FONT_REGULAR, f11, sum_s) + pad) : 0;
         if (sw > 0 && sw < row.w - ui_sc(z, (f32)NSH_FX_MIN_W_DP, NSH_FX_MIN_W_DP)) {
             Rect sr = rect_cut_right(&row, sw);
@@ -344,6 +421,9 @@ static void note_sheet_draw_formula_bar(NoteUi *ui, NoteTab *tab, NoteTableState
             canvas_push_clip(c, sr);
             draw_text(c, OS_FONT_REGULAR, f11, sr.x + pad / 2, sr.y + (sr.h - fm_reg.line_height) / 2, sum_s, th->muted_text);
             canvas_pop_clip(c);
+            if (sum_tip.len > 0 && ui_region_contains(sr, ui->f.inp->mouse_x, ui->f.inp->mouse_y)) {
+                chrome_set_tooltip(ui, &app->anchors, sr, sum_tip, 1);
+            }
             if (row.w >= gap) (void)rect_cut_right(&row, gap);
         }
     }

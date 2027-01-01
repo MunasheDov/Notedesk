@@ -742,6 +742,7 @@ static void note_draw_confirm_close_popover(NoteUi *ui, UiFrame *puf, Rect pop_r
 #include "app/note_img_clip.h"
 b32 note_handle_popover_keys_inner(NoteApp *app, const OS_Input *inp, f64 now_sec, b32 *out_redraw);
 #define note_handle_popover_keys note_handle_popover_keys_inner
+#include "app/note_sheet_help.h"
 #include "app/note_ctx_pop.h"
 #undef note_handle_popover_keys
 
@@ -833,7 +834,8 @@ static Rect note_calc_popover_rect(const NoteApp *app, const ChromeAnchors *ca,
         case POP_INDENT:
             return note_indent_calc_rect(app, ca, win_w, win_h, z);
         case POP_HELP:
-            return note_help_calc_rect(win_w, win_h, z);
+            return app->help_sheet_tab ? note_sheet_help_calc_rect(win_w, win_h, z)
+                                       : note_help_calc_rect(win_w, win_h, z);
         case POP_CHANGELOG:
             return note_changelog_calc_rect(win_w, win_h, z);
         case POP_PALETTE:

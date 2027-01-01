@@ -378,8 +378,175 @@ static void test_sheet_dates_google_sheets(void) {
     g_mock_unix_time = saved_unix;
 }
 
+static void test_sheet_formulas_and_help(void) {
+    /* 1. Single-source-of-truth formula catalog & alias lookup */
+    isize fn_cnt = 0;
+    const NoteSheetFnSpec *specs = note_sheet_fn_specs(&fn_cnt);
+    CHECK(specs != 0 && fn_cnt == 26);
+    for (isize i = 0; i < fn_cnt; ++i) {
+        CHECK(specs[i].name && specs[i].name[0] != 0);
+        CHECK(specs[i].category && specs[i].category[0] != 0);
+        CHECK(specs[i].syntax && specs[i].syntax[0] != 0);
+        CHECK(specs[i].example && specs[i].example[0] != 0);
+        CHECK(specs[i].desc && specs[i].desc[0] != 0);
+        const NoteSheetFnSpec *found = note_sheet_fn_find(str_from_cstr(specs[i].name));
+        CHECK(found != 0 && found->id == specs[i].id);
+    }
+    CHECK(note_sheet_fn_find(STR("avg")) != 0 && note_sheet_fn_find(STR("avg"))->id == note_sheet_fn_find(STR("AVERAGE"))->id);
+    CHECK(note_sheet_fn_find(STR("STDEV.S")) != 0 && note_sheet_fn_find(STR("stdev.s"))->id == note_sheet_fn_find(STR("STDEV"))->id);
+    CHECK(note_sheet_fn_find(STR("VAR.S")) != 0 && note_sheet_fn_find(STR("var.s"))->id == note_sheet_fn_find(STR("VAR"))->id);
+    CHECK(note_sheet_fn_find(STR("CEILING")) != 0 && note_sheet_fn_find(STR("ceiling"))->id == note_sheet_fn_find(STR("CEIL"))->id);
+    CHECK(note_sheet_fn_find(STR("POWER")) != 0 && note_sheet_fn_find(STR("power"))->id == note_sheet_fn_find(STR("POW"))->id);
+    CHECK(note_sheet_fn_find(STR("NOTAFUNC")) == 0);
+
+    /* 2. Formula evaluator: operators, stats, math, logic, conditional aggregates */
+    NoteDoc doc;
+    doc_init(&doc);
+    doc_set_text_mem(&doc, STR(
+        "Status,Amount,Notes\n"
+        "Paid,10,alpha\n"
+        "Draft,20,beta\n"
+        "Paid,30,gamma\n"
+        "Paid,40,=B2+5\n"
+    ));
+    char buf[64];
+
+    /* Power (^ right-associative), unary precedence, postfix %, comparisons, TRUE/FALSE */
+    CHECK(str_eq(note_sheet_eval_cell_pub(&doc, ',', STR("=2^3^2"), buf, sizeof(buf)), STR("512")));
+    CHECK(str_eq(note_sheet_eval_cell_pub(&doc, ',', STR("=-2^2"), buf, sizeof(buf)), STR("-4")));
+    CHECK(str_eq(note_sheet_eval_cell_pub(&doc, ',', STR("=(-2)^2"), buf, sizeof(buf)), STR("4")));
+    CHECK(str_eq(note_sheet_eval_cell_pub(&doc, ',', STR("=2^-2"), buf, sizeof(buf)), STR("0.25")));
+    CHECK(str_eq(note_sheet_eval_cell_pub(&doc, ',', STR("=0^-1"), buf, sizeof(buf)), STR("#DIV/0!")));
+    CHECK(str_eq(note_sheet_eval_cell_pub(&doc, ',', STR("=150*20%"), buf, sizeof(buf)), STR("30")));
+    CHECK(str_eq(note_sheet_eval_cell_pub(&doc, ',', STR("=50%+50%"), buf, sizeof(buf)), STR("1")));
+    CHECK(str_eq(note_sheet_eval_cell_pub(&doc, ',', STR("=5>3"), buf, sizeof(buf)), STR("1")));
+    CHECK(str_eq(note_sheet_eval_cell_pub(&doc, ',', STR("=5>=5"), buf, sizeof(buf)), STR("1")));
+    CHECK(str_eq(note_sheet_eval_cell_pub(&doc, ',', STR("=5<3"), buf, sizeof(buf)), STR("0")));
+    CHECK(str_eq(note_sheet_eval_cell_pub(&doc, ',', STR("=5<=4"), buf, sizeof(buf)), STR("0")));
+    CHECK(str_eq(note_sheet_eval_cell_pub(&doc, ',', STR("=5<>3"), buf, sizeof(buf)), STR("1")));
+    CHECK(str_eq(note_sheet_eval_cell_pub(&doc, ',', STR("=5!=5"), buf, sizeof(buf)), STR("0")));
+    CHECK(str_eq(note_sheet_eval_cell_pub(&doc, ',', STR("=5=5"), buf, sizeof(buf)), STR("1")));
+    CHECK(str_eq(note_sheet_eval_cell_pub(&doc, ',', STR("=TRUE+TRUE"), buf, sizeof(buf)), STR("2")));
+    CHECK(str_eq(note_sheet_eval_cell_pub(&doc, ',', STR("=FALSE"), buf, sizeof(buf)), STR("0")));
+
+    /* Statistics: MEDIAN, STDEV/STDEV.S, VAR/VAR.S, SUMSQ */
+    CHECK(str_eq(note_sheet_eval_cell_pub(&doc, ',', STR("=MEDIAN(B2:B4)"), buf, sizeof(buf)), STR("20")));
+    CHECK(str_eq(note_sheet_eval_cell_pub(&doc, ',', STR("=MEDIAN(B2:B5)"), buf, sizeof(buf)), STR("25")));
+    CHECK(str_eq(note_sheet_eval_cell_pub(&doc, ',', STR("=MEDIAN(A1:C4)"), buf, sizeof(buf)), STR("20")));
+    CHECK(str_eq(note_sheet_eval_cell_pub(&doc, ',', STR("=STDEV(B2:B4)"), buf, sizeof(buf)), STR("10")));
+    CHECK(str_eq(note_sheet_eval_cell_pub(&doc, ',', STR("=STDEV.S(B2:B4)"), buf, sizeof(buf)), STR("10")));
+    CHECK(str_eq(note_sheet_eval_cell_pub(&doc, ',', STR("=VAR(B2:B4)"), buf, sizeof(buf)), STR("100")));
+    CHECK(str_eq(note_sheet_eval_cell_pub(&doc, ',', STR("=VAR.S(B2:B4)"), buf, sizeof(buf)), STR("100")));
+    CHECK(str_eq(note_sheet_eval_cell_pub(&doc, ',', STR("=SUMSQ(3, 4)"), buf, sizeof(buf)), STR("25")));
+
+    /* Math: ABS, ROUND, FLOOR, CEIL/CEILING, SQRT, MOD, POW/POWER, CLAMP */
+    CHECK(str_eq(note_sheet_eval_cell_pub(&doc, ',', STR("=ABS(-7.5)"), buf, sizeof(buf)), STR("7.5")));
+    CHECK(str_eq(note_sheet_eval_cell_pub(&doc, ',', STR("=ROUND(3.14159, 2)"), buf, sizeof(buf)), STR("3.14")));
+    CHECK(str_eq(note_sheet_eval_cell_pub(&doc, ',', STR("=ROUND(3.6)"), buf, sizeof(buf)), STR("4")));
+    CHECK(str_eq(note_sheet_eval_cell_pub(&doc, ',', STR("=ROUND(127, -1)"), buf, sizeof(buf)), STR("130")));
+    CHECK(str_eq(note_sheet_eval_cell_pub(&doc, ',', STR("=ROUND(-2.6)"), buf, sizeof(buf)), STR("-3")));
+    CHECK(str_eq(note_sheet_eval_cell_pub(&doc, ',', STR("=FLOOR(3.9)"), buf, sizeof(buf)), STR("3")));
+    CHECK(str_eq(note_sheet_eval_cell_pub(&doc, ',', STR("=FLOOR(-1.2)"), buf, sizeof(buf)), STR("-2")));
+    CHECK(str_eq(note_sheet_eval_cell_pub(&doc, ',', STR("=CEIL(3.1)"), buf, sizeof(buf)), STR("4")));
+    CHECK(str_eq(note_sheet_eval_cell_pub(&doc, ',', STR("=CEILING(-1.2)"), buf, sizeof(buf)), STR("-1")));
+    CHECK(str_eq(note_sheet_eval_cell_pub(&doc, ',', STR("=SQRT(81)"), buf, sizeof(buf)), STR("9")));
+    CHECK(note_sheet_eval_cell_pub(&doc, ',', STR("=SQRT(-4)"), buf, sizeof(buf)).len == 0);
+    CHECK(str_eq(note_sheet_eval_cell_pub(&doc, ',', STR("=MOD(17, 5)"), buf, sizeof(buf)), STR("2")));
+    CHECK(str_eq(note_sheet_eval_cell_pub(&doc, ',', STR("=MOD(5, 0)"), buf, sizeof(buf)), STR("#DIV/0!")));
+    CHECK(str_eq(note_sheet_eval_cell_pub(&doc, ',', STR("=POW(2, 10)"), buf, sizeof(buf)), STR("1024")));
+    CHECK(str_eq(note_sheet_eval_cell_pub(&doc, ',', STR("=POWER(27, 1/3)"), buf, sizeof(buf)), STR("3")));
+    CHECK(str_eq(note_sheet_eval_cell_pub(&doc, ',', STR("=CLAMP(150, 0, 100)"), buf, sizeof(buf)), STR("100")));
+    CHECK(str_eq(note_sheet_eval_cell_pub(&doc, ',', STR("=CLAMP(-5, 0, 100)"), buf, sizeof(buf)), STR("0")));
+    CHECK(str_eq(note_sheet_eval_cell_pub(&doc, ',', STR("=CLAMP(42, 0, 100)"), buf, sizeof(buf)), STR("42")));
+
+    /* Logic: IF (with short-circuit), IFERROR, AND, OR, NOT */
+    CHECK(str_eq(note_sheet_eval_cell_pub(&doc, ',', STR("=IF(B3>=20, B3*2, 0)"), buf, sizeof(buf)), STR("40")));
+    CHECK(str_eq(note_sheet_eval_cell_pub(&doc, ',', STR("=IF(B2>=20, B2*2, 99)"), buf, sizeof(buf)), STR("99")));
+    CHECK(str_eq(note_sheet_eval_cell_pub(&doc, ',', STR("=IF(0, 99)"), buf, sizeof(buf)), STR("0")));
+    CHECK(str_eq(note_sheet_eval_cell_pub(&doc, ',', STR("=IF(0, 1/0, 42)"), buf, sizeof(buf)), STR("42")));
+    CHECK(str_eq(note_sheet_eval_cell_pub(&doc, ',', STR("=IF(1, 42, 1/0)"), buf, sizeof(buf)), STR("42")));
+    CHECK(str_eq(note_sheet_eval_cell_pub(&doc, ',', STR("=IFERROR(1/0, 99)"), buf, sizeof(buf)), STR("99")));
+    CHECK(str_eq(note_sheet_eval_cell_pub(&doc, ',', STR("=IFERROR(SQRT(-1), 7)"), buf, sizeof(buf)), STR("7")));
+    CHECK(str_eq(note_sheet_eval_cell_pub(&doc, ',', STR("=IFERROR(10/2, 99)"), buf, sizeof(buf)), STR("5")));
+    CHECK(str_eq(note_sheet_eval_cell_pub(&doc, ',', STR("=AND(1, 2, 3)"), buf, sizeof(buf)), STR("1")));
+    CHECK(str_eq(note_sheet_eval_cell_pub(&doc, ',', STR("=AND(1, 0, 3)"), buf, sizeof(buf)), STR("0")));
+    CHECK(str_eq(note_sheet_eval_cell_pub(&doc, ',', STR("=OR(0, 0, 5)"), buf, sizeof(buf)), STR("1")));
+    CHECK(str_eq(note_sheet_eval_cell_pub(&doc, ',', STR("=OR(0, 0)"), buf, sizeof(buf)), STR("0")));
+    CHECK(str_eq(note_sheet_eval_cell_pub(&doc, ',', STR("=NOT(0)"), buf, sizeof(buf)), STR("1")));
+    CHECK(str_eq(note_sheet_eval_cell_pub(&doc, ',', STR("=NOT(5)"), buf, sizeof(buf)), STR("0")));
+
+    /* Conditional aggregates: COUNTIF & SUMIF (numeric, text, separate sum_range, chained formula) */
+    CHECK(str_eq(note_sheet_eval_cell_pub(&doc, ',', STR("=COUNTIF(B2:B5, \">15\")"), buf, sizeof(buf)), STR("3")));
+    CHECK(str_eq(note_sheet_eval_cell_pub(&doc, ',', STR("=COUNTIF(B2:B5, \"<=20\")"), buf, sizeof(buf)), STR("2")));
+    CHECK(str_eq(note_sheet_eval_cell_pub(&doc, ',', STR("=COUNTIF(A2:A5, \"paid\")"), buf, sizeof(buf)), STR("3")));
+    CHECK(str_eq(note_sheet_eval_cell_pub(&doc, ',', STR("=COUNTIF(A2:A5, \"<>Paid\")"), buf, sizeof(buf)), STR("1")));
+    CHECK(str_eq(note_sheet_eval_cell_pub(&doc, ',', STR("=SUMIF(B2:B5, \">=20\")"), buf, sizeof(buf)), STR("90")));
+    CHECK(str_eq(note_sheet_eval_cell_pub(&doc, ',', STR("=SUMIF(A2:A5, \"Paid\", B2:B5)"), buf, sizeof(buf)), STR("80")));
+    CHECK(str_eq(note_sheet_eval_cell_pub(&doc, ',', STR("=SUMIF(C5:C5, \"=15\")"), buf, sizeof(buf)), STR("15")));
+    doc_free(&doc);
+
+    /* 3. Auto-generated help://spreadsheet + context-aware F1 + CMD_SPREADSHEET_HELP */
+    NoteApp *app = (NoteApp *)os_mem_calloc(1, sizeof(NoteApp));
+    CHECK(app != 0);
+    note_app_init_opts(app, 0, 1);
+    NoteTab *tab = note_app_active_tab(app);
+    CHECK(tab != 0);
+
+    /* Plain tab: F1 opens Keyboard Shortcuts (help_sheet_tab == 0) */
+    CHECK(note_cmd_exec(app, CMD_OPEN_HELP, 1.0));
+    CHECK(app->popover == POP_HELP && app->help_sheet_tab == 0);
+    /* CMD_SPREADSHEET_HELP switches/opens Spreadsheet Cheatsheet Card */
+    CHECK(note_cmd_exec(app, CMD_SPREADSHEET_HELP, 1.1));
+    CHECK(app->popover == POP_HELP && app->help_sheet_tab == 1);
+    /* Calling CMD_SPREADSHEET_HELP again toggles it closed */
+    CHECK(note_cmd_exec(app, CMD_SPREADSHEET_HELP, 1.2));
+    CHECK(app->popover == POP_NONE);
+
+    /* CSV table tab: F1 opens Spreadsheet Cheatsheet Card automatically */
+    tab->lang = SYN_LANG_CSV;
+    tab->view_id = VIEW_TABLE;
+    CHECK(note_cmd_exec(app, CMD_OPEN_HELP, 1.3));
+    CHECK(app->popover == POP_HELP && app->help_sheet_tab == 1);
+    note_app_close_popover(app, 0);
+
+    /* Auto-generated help://spreadsheet virtual tab contains cell syntax, formulas & commands */
+    CHECK(note_help_open_uri(app, STR("help://spreadsheet"), 0));
+    NoteTab *htab = note_app_active_tab(app);
+    CHECK(htab != 0 && htab->is_virtual_doc);
+    CHECK(str_eq(str_from_cstr(htab->virtual_uri), STR("help://spreadsheet")));
+    ArenaTemp scratch = scratch_begin(0, 0);
+    i64 hlen = htab->doc.total_bytes;
+    CHECK(hlen > 0);
+    u8 *hbuf = arena_push_raw(scratch.arena, u8, (isize)hlen + 1);
+    i64 hgot = doc_read_bytes(&htab->doc, 0, hbuf, hlen);
+    Str htxt = str_make(hbuf, (isize)hgot);
+    CHECK(str_find(htxt, STR("Cell & Range Syntax")) >= 0);
+    CHECK(str_find(htxt, STR("A1:C10")) >= 0);
+    CHECK(str_find(htxt, STR("SUMIF")) >= 0);
+    CHECK(str_find(htxt, STR("MEDIAN")) >= 0);
+    CHECK(str_find(htxt, STR("Toggle Sticky Header Row")) >= 0);
+    scratch_end(scratch);
+
+    /* Formula columns auto-size to their evaluated value width, not the raw formula text */
+    NoteDoc fdoc;
+    doc_init(&fdoc);
+    doc_set_text_mem(&fdoc, STR("Item,Val,Formula\nA,10,\"=IF(B2>=5, SUMIF(B2:B2, \"\">0\"\", B2:B2)*2, 0)\"\n"));
+    NoteTableState *fts = (NoteTableState *)os_mem_calloc(1, sizeof(NoteTableState));
+    CHECK(fts != 0);
+    fts->has_header = 1;
+    note_tbl_measure_layout(&fdoc, ',', fts, 14, 1.0f);
+    CHECK(fts->col_count == 3);
+    CHECK(fts->col_widths[2] < 200);
+    os_mem_free(fts);
+    doc_free(&fdoc);
+
+    note_app_shutdown(app);
+    os_mem_free(app);
+}
+
 static void run_vis_ext_tests(void) {
     test_sheet_formula_chain();
+    test_sheet_formulas_and_help();
     test_sheet_dates_google_sheets();
     test_svg_bugs_and_view();
     test_3d_objects_pick_focus();

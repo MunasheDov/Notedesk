@@ -5,6 +5,7 @@ Welcome to **NoteDesk**, a fast editor for plain text, documents, tables, code, 
 ## Topics
 
 - [Keyboard Shortcuts](help://shortcuts) — Every command and its default key
+- [Spreadsheets & Formulas](help://spreadsheet) — Cell & range syntax, formula reference, and table commands
 - [Settings Reference](help://settings) — All preferences and their defaults
 - [Document Modes](help://modes) — Plain text, code, documents, Markdown, HTML, tables, and databases
 - [Supported Formats](help://formats) — File types you can open, edit, and export

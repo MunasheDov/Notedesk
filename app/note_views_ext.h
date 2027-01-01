@@ -132,6 +132,7 @@ static void note_tbl_autofit_col(const NoteDoc *doc, u8 delim, NoteTableState *t
     ArenaTemp scratch = scratch_begin(0, 0);
     u8 *lbuf = arena_push_raw(scratch.arena, u8, NOTE_LINE_READ_CAP);
     u8 *tbuf = arena_push_raw(scratch.arena, u8, NOTE_TBL_CELL_TEXT_CAP);
+    char *ev_buf = arena_push_raw(scratch.arena, char, NSH_EVAL_BUF_CAP);
     NoteTblCell *cells = arena_push_raw(scratch.arena, NoteTblCell, NOTE_TBL_MAX_COLS);
     i32 pad_x = ui_sc(dpi, (f32)NTBL_CELL_PAD_X_DP, NTBL_CELL_PAD_MIN);
     i32 sort_w = ui_sc(dpi, (f32)NTBL_SORT_ZONE_DP, NTBL_SORT_ZONE_MIN);
@@ -149,6 +150,10 @@ static void note_tbl_autofit_col(const NoteDoc *doc, u8 delim, NoteTableState *t
             if (col < nc && cells[col].text_len > 0) {
                 b32 is_hdr = (r == 0 && ts->has_header) ? 1 : 0;
                 Str cs = str_make(tbuf + cells[col].text_off, cells[col].text_len);
+                if (!is_hdr && cs.len >= 2 && cs.data[0] == '=') {
+                    Str ev = note_sheet_eval_cell_pub(doc, delim, cs, ev_buf, (isize)NSH_EVAL_BUF_CAP);
+                    if (ev.len > 0) cs = ev;
+                }
                 i32 w = os_text_width(is_hdr ? OS_FONT_BOLD : OS_FONT_MONO, fpx, cs) + pad_x * 2 + (is_hdr ? sort_w : 0);
                 if (w > best_w) best_w = w;
             }

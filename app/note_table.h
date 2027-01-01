@@ -26,7 +26,7 @@ enum {
     NOTE_TBL_UTF8_GBP_B0 = 0xC2, NOTE_TBL_UTF8_GBP_B1 = 0xA3, NOTE_TBL_UTF8_JPY_B1 = 0xA5,
     NOTE_TBL_RULE_TRIM = 0, NOTE_TBL_RULE_UPPER = 1, NOTE_TBL_RULE_LOWER = 2,
     NOTE_TBL_RULE_TITLE = 3, NOTE_TBL_RULE_FILL_DOWN = 4, NOTE_TBL_RULE_DEDUPE_ROW = 5,
-    NOTE_TBL_RULE_DROP_EMPTY = 6,
+    NOTE_TBL_RULE_DROP_EMPTY = 6, NOTE_TBL_EVAL_CAP = 128,
 };
 
 typedef u8 NoteTblSortStatus;
@@ -409,6 +409,7 @@ static void note_tbl_measure_layout(const NoteDoc *doc, u8 delim, NoteTableState
     i32 max_w = (i32)((f32)NOTE_TBL_COL_MAX_DP * sc + NOTE_TBL_ROUND_HALF), sort_w = (i32)((f32)NOTE_TBL_HDR_SORT_ICON_DP * sc + NOTE_TBL_ROUND_HALF);
     ArenaTemp scratch = scratch_begin(0, 0);
     u8 *line_buf = arena_push_raw(scratch.arena, u8, NOTE_LINE_READ_CAP), *text_buf = arena_push_raw(scratch.arena, u8, NOTE_TBL_CELL_TEXT_CAP);
+    char *ev_buf = arena_push_raw(scratch.arena, char, NOTE_TBL_EVAL_CAP);
     NoteTblCell *cells = arena_push_raw(scratch.arena, NoteTblCell, NOTE_TBL_MAX_COLS);
     i32 *best_w = arena_push(scratch.arena, i32, NOTE_TBL_MAX_COLS), max_cols = 1;
     i64 total_rows = doc_total_lines(doc), first_end = i64_min(total_rows, (i64)NOTE_TBL_SAMPLE_ROWS);
@@ -426,6 +427,10 @@ static void note_tbl_measure_layout(const NoteDoc *doc, u8 delim, NoteTableState
             for (i32 c = 0; c < nc; ++c) {
                 if (ts->col_manual[c] || best_w[c] >= max_w) continue;
                 Str txt = str_make(text_buf + cells[c].text_off, cells[c].text_len);
+                if (!(r == 0 && ts->has_header) && txt.len >= 2 && txt.data[0] == '=') {
+                    Str ev = note_sheet_eval_cell_pub(doc, delim, txt, ev_buf, (isize)NOTE_TBL_EVAL_CAP);
+                    if (ev.len > 0) txt = ev;
+                }
                 i32 tw = (fpx > 0 && txt.len > 0) ? os_text_width(fs, fpx, txt) : 0;
                 if (tw + pad_x + extra > best_w[c]) best_w[c] = tw + pad_x + extra;
             }

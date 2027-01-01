@@ -176,6 +176,18 @@ static inline void note_app_free_agent_ckpts(NoteApp *app) {
 NoteTableState *note_tab_ensure_table_state(NoteTab *tab);
 b32  note_table_exec_cmd(NoteApp *app, u32 cmd_id, f64 now_sec);
 b32  note_table_insert_datetime(NoteApp *app, NoteTab *tab, f64 now_sec);
+typedef struct {
+    u8          id;
+    const char *name;
+    const char *alias;
+    const char *category;
+    const char *syntax;
+    const char *example;
+    const char *desc;
+} NoteSheetFnSpec;
+
+const NoteSheetFnSpec *note_sheet_fn_specs(isize *out_count);
+const NoteSheetFnSpec *note_sheet_fn_find(Str name);
 Str  note_sheet_eval_cell_pub(const NoteDoc *doc, u8 delim, Str raw_text, char *out_buf, isize out_cap);
 void note_diff_free(NoteApp *app);
 b32  note_diff_is_active(const NoteApp *app);

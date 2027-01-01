@@ -880,6 +880,8 @@ typedef struct {
     TextBox         updater_fallback_box;
     ScrollState     updater_pop_scroll;
     ScrollState     changelog_scroll;
+    ScrollState     sheet_help_scroll;
+    b32             help_sheet_tab;
     b32             updater_source_open;
 
     /* Markdown image cache, Link meta cache, Per-file overrides, Keybindings, Agent overlays & IPC */

@@ -240,6 +240,7 @@ enum {
     CMD_TAB_7,
     CMD_TAB_8,
     CMD_TAB_LAST,
+    CMD_SPREADSHEET_HELP,
 
     CMD_COUNT,
 };

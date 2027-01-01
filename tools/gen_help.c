@@ -7,10 +7,11 @@
 #include "base/nob.h"
 
 enum {
-    GHELP_STATIC_COUNT = 5,     GHELP_TOTAL_COUNT = 7,   GHELP_MD_CAP   = 131072,
+    GHELP_STATIC_COUNT = 5,     GHELP_TOTAL_COUNT = 8,   GHELP_MD_CAP   = 131072,
     GHELP_OUT_CAP      = 2 * 1024 * 1024,                GHELP_MAX_CMDS = 256,
     GHELP_MAX_CATS     = 32,    GHELP_CAT_CAP     = 32,  GHELP_LBL_CAP  = 96,
-    GHELP_SC_CAP       = 40,    GHELP_SET_COLS    = 9,
+    GHELP_SC_CAP       = 40,    GHELP_SET_COLS    = 9,   GHELP_MAX_FNS  = 96,
+    GHELP_FN_DESC_CAP  = 128,
 };
 
 typedef struct {
@@ -31,6 +32,15 @@ typedef struct {
     char label[GHELP_LBL_CAP];
     char shortcut[GHELP_SC_CAP];
 } HelpCmdRow;
+
+typedef struct {
+    char name[GHELP_CAT_CAP];
+    char alias[GHELP_CAT_CAP];
+    char category[GHELP_CAT_CAP];
+    char syntax[GHELP_LBL_CAP];
+    char example[GHELP_LBL_CAP];
+    char desc[GHELP_FN_DESC_CAP];
+} HelpFnRow;
 
 static i32 ghelp_hex_val(u8 ch) {
     if (ch >= '0' && ch <= '9') return (i32)(ch - '0');
@@ -257,11 +267,194 @@ static b32 ghelp_build_shortcuts_md(const char *cmd_path, HelpPage *out_page) {
         }
     }
 
-    sb_cstr(&sb, "\nSee also: [Settings Reference](help://settings) | [Document Modes](help://modes)\n");
+    sb_cstr(&sb, "\nSee also: [Settings Reference](help://settings) | [Spreadsheets & Formulas](help://spreadsheet) | [Document Modes](help://modes)\n");
     os_mem_free(rows);
     os_mem_free(raw);
     out_page->slug = "shortcuts";
     out_page->title = "Keyboard Shortcuts";
+    out_page->md = md;
+    out_page->len = sb.len;
+    return 1;
+}
+
+static b32 ghelp_build_spreadsheet_md(const char *eval_path, const char *cmd_path, HelpPage *out_page) {
+    isize eval_len = 0, cmd_len = 0;
+    char *eval_raw = nob_read_file(eval_path, &eval_len);
+    char *cmd_raw = nob_read_file(cmd_path, &cmd_len);
+    if (!eval_raw || eval_len <= 0 || !cmd_raw || cmd_len <= 0) {
+        nob_err("gen_help: failed to read %s or %s\n", eval_path, cmd_path);
+        os_mem_free(eval_raw);
+        os_mem_free(cmd_raw);
+        return 0;
+    }
+
+    HelpFnRow *fns = (HelpFnRow *)os_mem_calloc(GHELP_MAX_FNS, sizeof(HelpFnRow));
+    HelpCmdRow *cmds = (HelpCmdRow *)os_mem_calloc(GHELP_MAX_CMDS, sizeof(HelpCmdRow));
+    char *md = (char *)os_mem_alloc(GHELP_MD_CAP);
+    if (!fns || !cmds || !md) {
+        os_mem_free(fns);
+        os_mem_free(cmds);
+        os_mem_free(md);
+        os_mem_free(eval_raw);
+        os_mem_free(cmd_raw);
+        return 0;
+    }
+
+    i32 fn_count = 0;
+    char fn_cats[GHELP_MAX_CATS][GHELP_CAT_CAP];
+    i32 fn_cat_count = 0;
+    mem_zero(fn_cats, sizeof(fn_cats));
+    isize fstart = str_find(str_make(eval_raw, eval_len), STR("kNoteSheetFnSpecs[] = {"));
+    if (fstart >= 0) {
+        isize p = fstart;
+        while (p < eval_len && eval_raw[p] != '{') p++;
+        if (p < eval_len) p++;
+        while (p < eval_len) {
+            if (eval_raw[p] == '/' && p + 1 < eval_len && eval_raw[p + 1] == '*') {
+                p += 2;
+                while (p + 1 < eval_len && !(eval_raw[p] == '*' && eval_raw[p + 1] == '/')) p++;
+                if (p + 1 < eval_len) p += 2;
+                continue;
+            }
+            if (eval_raw[p] == '}' && p + 1 < eval_len && eval_raw[p + 1] == ';') break;
+            if (eval_raw[p] == '{') {
+                p++;
+                HelpFnRow fr;
+                mem_zero(&fr, sizeof(fr));
+                if (ghelp_parse_cstr(eval_raw, eval_len, &p, fr.name, (isize)sizeof(fr.name)) &&
+                    ghelp_parse_cstr(eval_raw, eval_len, &p, fr.alias, (isize)sizeof(fr.alias)) &&
+                    ghelp_parse_cstr(eval_raw, eval_len, &p, fr.category, (isize)sizeof(fr.category)) &&
+                    ghelp_parse_cstr(eval_raw, eval_len, &p, fr.syntax, (isize)sizeof(fr.syntax)) &&
+                    ghelp_parse_cstr(eval_raw, eval_len, &p, fr.example, (isize)sizeof(fr.example)) &&
+                    ghelp_parse_cstr(eval_raw, eval_len, &p, fr.desc, (isize)sizeof(fr.desc))) {
+                    if (fn_count < GHELP_MAX_FNS && fr.name[0]) {
+                        fns[fn_count++] = fr;
+                        b32 seen = 0;
+                        for (i32 ci = 0; ci < fn_cat_count; ++ci) {
+                            if (cstr_eq(fn_cats[ci], fr.category)) seen = 1;
+                        }
+                        if (!seen && fn_cat_count < GHELP_MAX_CATS) {
+                            cstr_copy_cstr(fn_cats[fn_cat_count++], GHELP_CAT_CAP, fr.category);
+                        }
+                    }
+                }
+                while (p < eval_len && eval_raw[p] != '}') p++;
+                if (p < eval_len) p++;
+                continue;
+            }
+            p++;
+        }
+    }
+
+    i32 cmd_count = 0;
+    isize cstart = str_find(str_make(cmd_raw, cmd_len), STR("kNoteCommands[] = {"));
+    if (cstart >= 0) {
+        isize p = cstart;
+        while (p < cmd_len && cmd_raw[p] != '{') p++;
+        if (p < cmd_len) p++;
+        while (p < cmd_len) {
+            if (cmd_raw[p] == '/' && p + 1 < cmd_len && cmd_raw[p + 1] == '*') {
+                p += 2;
+                while (p + 1 < cmd_len && !(cmd_raw[p] == '*' && cmd_raw[p + 1] == '/')) p++;
+                if (p + 1 < cmd_len) p += 2;
+                continue;
+            }
+            if (cmd_raw[p] == '}' && p + 1 < cmd_len && cmd_raw[p + 1] == ';') break;
+            if (cmd_raw[p] == '{') {
+                p++;
+                HelpCmdRow cr;
+                mem_zero(&cr, sizeof(cr));
+                if (ghelp_parse_cstr(cmd_raw, cmd_len, &p, cr.category, (isize)sizeof(cr.category)) &&
+                    ghelp_parse_cstr(cmd_raw, cmd_len, &p, cr.label, (isize)sizeof(cr.label)) &&
+                    ghelp_parse_cstr(cmd_raw, cmd_len, &p, cr.shortcut, (isize)sizeof(cr.shortcut))) {
+                    if (cmd_count < GHELP_MAX_CMDS && cstr_eq(cr.category, "Table") && cr.label[0]) {
+                        cmds[cmd_count++] = cr;
+                    }
+                }
+                while (p < cmd_len && cmd_raw[p] != '}') p++;
+                if (p < cmd_len) p++;
+                continue;
+            }
+            p++;
+        }
+    }
+
+    StrBuf sb = sb_from_buf(md, GHELP_MD_CAP);
+    sb_cstr(&sb, "# Spreadsheets & Formulas\n\n");
+    sb_cstr(&sb, "Back to [Documentation Index](help://index)\n\n");
+    sb_cstr(&sb, "Auto-generated from `app/note_sheet_eval.h` and `app/note_commands.h`. Press `F1` while viewing a spreadsheet (or click `?` next to `fx`) for the compact cheatsheet card.\n\n");
+
+    sb_cstr(&sb, "## Cell & Range Syntax\n\n");
+    sb_cstr(&sb, "| Syntax | Meaning | Example |\n");
+    sb_cstr(&sb, "| --- | --- | --- |\n");
+    sb_cstr(&sb, "| `A1` | Single cell (col A..ZZ, 1-based row) | `=B2 * 1.1` |\n");
+    sb_cstr(&sb, "| `A1:C10` | Rectangular range (inclusive) | `=SUM(B2:B10)` |\n");
+    sb_cstr(&sb, "| `B2:B5, D2` | Multiple ranges or cells (, or ;) | `=AVG(B2:B5, D2)` |\n");
+    sb_cstr(&sb, "| `$A$1`, `$A1` | Lock col/row on fill (Ctrl+D / Ctrl+R) | `=B2 * $C$1` |\n");
+    sb_cstr(&sb, "| `=` prefix | Evaluate formula (chaining supported) | `=SUM(D2:D5) / 4` |\n");
+    sb_cstr(&sb, "| `+ - * / ^ %` | Arithmetic, power (^), percent (%) | `=150*20% + 2^3` |\n");
+    sb_cstr(&sb, "| `= <> < <= >=` | Comparisons returning 1/0 (TRUE/FALSE) | `=IF(A2>=10, 1, 0)` |\n");
+
+    sb_cstr(&sb, "\n## Formula Functions\n");
+    for (i32 ci = 0; ci < fn_cat_count; ++ci) {
+        sb_fmt(&sb, "\n### %s\n\n", fn_cats[ci]);
+        sb_cstr(&sb, "| Function | Syntax | Example | Description |\n");
+        sb_cstr(&sb, "| --- | --- | --- | --- |\n");
+        for (i32 fi = 0; fi < fn_count; ++fi) {
+            if (!cstr_eq(fns[fi].category, fn_cats[ci])) continue;
+            sb_cstr(&sb, "| `");
+            ghelp_sb_md_cell(&sb, str_from_cstr(fns[fi].name));
+            if (fns[fi].alias[0]) {
+                sb_cstr(&sb, "` / `");
+                ghelp_sb_md_cell(&sb, str_from_cstr(fns[fi].alias));
+            }
+            sb_cstr(&sb, "` | `");
+            ghelp_sb_md_cell(&sb, str_from_cstr(fns[fi].syntax));
+            sb_cstr(&sb, "` | `");
+            ghelp_sb_md_cell(&sb, str_from_cstr(fns[fi].example));
+            sb_cstr(&sb, "` | ");
+            ghelp_sb_md_cell(&sb, str_from_cstr(fns[fi].desc));
+            sb_cstr(&sb, " |\n");
+        }
+    }
+
+    sb_cstr(&sb, "\n## Grid Shortcuts & Mouse Controls\n\n");
+    sb_cstr(&sb, "| Action | Shortcut / Gesture |\n");
+    sb_cstr(&sb, "| --- | --- |\n");
+    sb_cstr(&sb, "| Edit cell / commit / cancel | `F2` or double-click / `Enter` / `Esc` |\n");
+    sb_cstr(&sb, "| Move cell & auto-append row | `Arrows`, `Tab` / `Shift+Tab`, `Enter` / `Shift+Enter` |\n");
+    sb_cstr(&sb, "| Jump to data block edge | `Ctrl+Arrow` (add `Shift` to extend selection) |\n");
+    sb_cstr(&sb, "| Select column / row / all | `Ctrl+Space` / `Shift+Space` / `Ctrl+A` |\n");
+    sb_cstr(&sb, "| Fill down / Fill right | `Ctrl+D` / `Ctrl+R` (or drag bottom-right corner handle) |\n");
+    sb_cstr(&sb, "| Auto-fill series / copy | Drag corner handle (hold `Ctrl` to force series; double-click to fill down) |\n");
+    sb_cstr(&sb, "| Bold / Italic / Underline | `Ctrl+B` / `Ctrl+I` / `Ctrl+U` |\n");
+    sb_cstr(&sb, "| Move / Duplicate / Delete rows | `Alt+Up`/`Down` / `Alt+Shift+Down` / `Ctrl+Shift+K` |\n");
+    sb_cstr(&sb, "| Insert date / timestamp | `F5` (uses `M/D/YYYY` in Date columns) |\n");
+    sb_cstr(&sb, "| Toggle Grid / Raw text | `Ctrl+Shift+M` |\n");
+
+    sb_cstr(&sb, "\n## Table & Column Commands\n\n");
+    sb_cstr(&sb, "Available in the Command Palette (`Ctrl+P`), column action bar, and right-click menus:\n\n");
+    sb_cstr(&sb, "| Command | Default Shortcut |\n");
+    sb_cstr(&sb, "| --- | --- |\n");
+    for (i32 ri = 0; ri < cmd_count; ++ri) {
+        sb_cstr(&sb, "| ");
+        ghelp_sb_md_cell(&sb, str_from_cstr(cmds[ri].label));
+        if (cmds[ri].shortcut[0]) {
+            sb_cstr(&sb, " | `");
+            ghelp_sb_md_cell(&sb, str_from_cstr(cmds[ri].shortcut));
+            sb_cstr(&sb, "` |\n");
+        } else {
+            sb_cstr(&sb, " | \xE2\x80\x94 |\n");
+        }
+    }
+
+    sb_cstr(&sb, "\nSee also: [Keyboard Shortcuts](help://shortcuts) | [Document Modes](help://modes) | [Supported Formats](help://formats)\n");
+    os_mem_free(fns);
+    os_mem_free(cmds);
+    os_mem_free(eval_raw);
+    os_mem_free(cmd_raw);
+    out_page->slug = "spreadsheet";
+    out_page->title = "Spreadsheets & Formulas";
     out_page->md = md;
     out_page->len = sb.len;
     return 1;
@@ -311,6 +504,7 @@ int main(int argc, char **argv) {
 
     if (ok) ok = ghelp_build_settings_md("app/settings.def", &pages[GHELP_STATIC_COUNT]);
     if (ok) ok = ghelp_build_shortcuts_md("app/note_commands.h", &pages[GHELP_STATIC_COUNT + 1]);
+    if (ok) ok = ghelp_build_spreadsheet_md("app/note_sheet_eval.h", "app/note_commands.h", &pages[GHELP_STATIC_COUNT + 2]);
 
     char *out = ok ? (char *)os_mem_alloc(GHELP_OUT_CAP) : 0;
     if (ok && out) {

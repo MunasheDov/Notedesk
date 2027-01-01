@@ -339,6 +339,7 @@ static const NoteCmdDef kNoteCommands[] = {
     { CMD_NAV_FORWARD, "Navigation", "Navigate Forward", "Alt+Right", OS_KEY_RIGHT, OS_MOD_ALT, CMD_F_GLOBAL | CMD_F_PALETTE | CMD_F_NEEDS_TAB },
     { CMD_FOCUS_ADDRESS, "Navigation", "Focus Address Bar", "Ctrl+L", OS_KEY_L, OS_MOD_CTRL, CMD_F_GLOBAL | CMD_F_PALETTE },
     { CMD_OPEN_HELP_DOCS, "Help", "Documentation\xE2\x80\xA6", "Shift+F1", OS_KEY_F1, OS_MOD_SHIFT, CMD_F_GLOBAL | CMD_F_PALETTE | CMD_F_HELP },
+    { CMD_SPREADSHEET_HELP, "Help", "Spreadsheet & Formula Cheatsheet", "", OS_KEY_NONE, 0, CMD_F_GLOBAL | CMD_F_PALETTE | CMD_F_HELP },
     { CMD_TOGGLE_HTML_WYSIWYG, "View", "Toggle HTML WYSIWYG", "", OS_KEY_NONE, 0, CMD_F_PALETTE | CMD_F_NEEDS_TAB },
     { CMD_PIPE_COMMAND, "Tools", "Pipe Selection\xE2\x80\xA6", "", OS_KEY_NONE, 0, CMD_F_PALETTE | CMD_F_TOOLS | CMD_F_NEEDS_TAB },
     { CMD_OPEN_MODE_PICKER, "View", "Select Document Mode\xE2\x80\xA6", "", OS_KEY_NONE, 0, CMD_F_PALETTE | CMD_F_NEEDS_TAB },
@@ -682,7 +683,7 @@ static b32 note_cmd_exec_edit(NoteApp *app, NoteTab *tab, NoteCmdId id, f64 now_
 }
 
 static b32 note_cmd_is_popover_cmd(NoteCmdId id) {
-    return id == CMD_OPEN_PALETTE || id == CMD_OPEN_HELP || id == CMD_OPEN_CHANGELOG ||
+    return id == CMD_OPEN_PALETTE || id == CMD_OPEN_HELP || id == CMD_SPREADSHEET_HELP || id == CMD_OPEN_CHANGELOG ||
            id == CMD_OPEN_SETTINGS || id == CMD_OPEN_THEME_STUDIO || id == CMD_OPEN_KEYBINDS ||
            id == CMD_OPEN_TOOLS || id == CMD_OPEN_RECENT || id == CMD_SESSIONS ||
            id == CMD_OPEN_LANG || id == CMD_OPEN_INDENT || id == CMD_OPEN_UPDATER ||
@@ -849,9 +850,12 @@ b32 note_cmd_exec_ex(NoteApp *app, NoteCmdId id, f64 now_sec, b32 is_repeat) {
         case CMD_FONT_SIZE_RESET:
             note_app_set_editor_font_size(app, NOTE_FONT_SIZE_DEF);
             return 1;
-        case CMD_OPEN_HELP:
+        case CMD_OPEN_HELP: {
+            b32 is_sheet = (tab && (tab->view_id == VIEW_TABLE || tab->doc_mode == NOTE_MODE_SPREADSHEET)) ? 1 : 0;
+            app->help_sheet_tab = is_sheet;
             note_app_toggle_popover(app, POP_HELP);
             return 1;
+        }
         case CMD_OPEN_CHANGELOG:
             note_app_toggle_popover(app, POP_CHANGELOG);
             return 1;
