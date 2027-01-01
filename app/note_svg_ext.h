@@ -100,9 +100,10 @@ static const f32 SVG_UNIT_PT_PX    = 1.3333334f;
 static const f32 SVG_UNIT_PC_PX    = 16.0f;
 static const f32 SVG_UNIT_EM_PX    = 16.0f;
 static const f32 SVG_UNIT_EX_MUL   = 0.5f;
-static const f32 SVG_FONT_USER_MIN = 0.1f;
-static const f32 SVG_FONT_SKIP_PX  = 2.5f;
-static const f32 SVG_BG_RECT_TOL   = 0.05f;
+static const f32 SVG_FONT_USER_MIN  = 0.1f;
+static const f32 SVG_FONT_SKIP_PX   = 2.5f;
+static const f32 SVG_TEXT_COORD_MAX = 1000000.0f;
+static const f32 SVG_BG_RECT_TOL    = 0.05f;
 
 static inline f32 vis_clamp_coord(f32 v) {
     return (v == v) ? f32_clamp(-VIS_COORD_MAX, v, VIS_COORD_MAX) : 0.0f;
@@ -885,6 +886,88 @@ static void vis_fill_segs_evenodd(SwCanvas *c, const SvgSeg *segs, i32 count,
                 fill_u32_span(row + x0, (usize)(x1 - x0), solid);
             } else {
                 for (i32 x = x0; x < x1; ++x) row[x] = blend_xrgb_rb(row[x], s_rb, col.g, col.a);
+            }
+        }
+    }
+}
+
+/* ---- Scaled Glyph Blitters (Unbounded Zoom-In Bilinear & Zoom-Out Box Filter) ---- */
+
+static inline u32 svg_glyph_sample(const OS_Glyph *g, i32 x, i32 y) {
+    if (x < 0 || x >= g->w || y < 0 || y >= g->h) return 0u;
+    if (g->format == OS_GLYPH_SUBPX_RGB || g->format == OS_GLYPH_SUBPX_BGR) {
+        const u8 *p = g->alpha + ((usize)y * (usize)g->w + (usize)x) * OS_FONT_SUBPX_CH;
+        return ((u32)p[0] + (u32)p[1] + (u32)p[2] + 1u) / OS_FONT_SUBPX_CH;
+    }
+    return (u32)g->alpha[(usize)y * (usize)g->w + (usize)x];
+}
+
+static void svg_blit_glyph_up(SwCanvas *dst, const OS_Glyph *g, f32 gx0, f32 gy0,
+                              f32 ratio, Color col, u32 solid) {
+    if (!g || !g->alpha || g->w <= 0 || g->h <= 0 || !(ratio > 0.0f)) return;
+    f32 inv_r = 1.0f / ratio;
+    i32 dx0 = i32_max(dst->clip.x, (i32)f32_floor(gx0 - 1.0f));
+    i32 dx1 = i32_min(dst->clip.x + dst->clip.w, (i32)f32_ceil(gx0 + (f32)g->w * ratio + 1.0f));
+    i32 dy0 = i32_max(dst->clip.y, (i32)f32_floor(gy0 - 1.0f));
+    i32 dy1 = i32_min(dst->clip.y + dst->clip.h, (i32)f32_ceil(gy0 + (f32)g->h * ratio + 1.0f));
+    if (dx0 >= dx1 || dy0 >= dy1) return;
+    canvas_note_dirty_y(dst, dy0);
+    u32 round_bilin = (u32)SVG_AA_HALF_COV << SVG_AA_SHIFT;
+    for (i32 dy = dy0; dy < dy1; ++dy) {
+        f32 sy = ((f32)dy + VIS_ROUND_HALF - gy0) * inv_r - VIS_ROUND_HALF;
+        i32 iy0 = (i32)f32_floor(sy);
+        if (iy0 + 1 < 0 || iy0 >= g->h) continue;
+        u32 wy1 = (u32)i32_clamp(0, (i32)((sy - (f32)iy0) * (f32)SVG_AA_FULL_COV + VIS_ROUND_HALF), SVG_AA_FULL_COV);
+        u32 wy0 = (u32)SVG_AA_FULL_COV - wy1;
+        u32 *drow = dst->pixels + (usize)dy * (usize)dst->w;
+        for (i32 dx = dx0; dx < dx1; ++dx) {
+            f32 sx = ((f32)dx + VIS_ROUND_HALF - gx0) * inv_r - VIS_ROUND_HALF;
+            i32 ix0 = (i32)f32_floor(sx);
+            if (ix0 + 1 < 0 || ix0 >= g->w) continue;
+            u32 wx1 = (u32)i32_clamp(0, (i32)((sx - (f32)ix0) * (f32)SVG_AA_FULL_COV + VIS_ROUND_HALF), SVG_AA_FULL_COV);
+            u32 wx0 = (u32)SVG_AA_FULL_COV - wx1;
+            u32 top = svg_glyph_sample(g, ix0, iy0) * wx0 + svg_glyph_sample(g, ix0 + 1, iy0) * wx1;
+            u32 bot = svg_glyph_sample(g, ix0, iy0 + 1) * wx0 + svg_glyph_sample(g, ix0 + 1, iy0 + 1) * wx1;
+            u32 cov = (top * wy0 + bot * wy1 + round_bilin) >> (SVG_AA_SHIFT * 2);
+            if (cov > 0u) {
+                u32 a = (((u32)col.a * cov + SWAR_ROUND) * DRAW_DIV255_MUL) >> DRAW_SHIFT_R;
+                if (a >= (u32)RGBA_MAX) drow[dx] = solid;
+                else if (a > 0u) drow[dx] = blend_xrgb(drow[dx], col.r, col.g, col.b, a);
+            }
+        }
+    }
+}
+
+static void svg_blit_glyph_down(SwCanvas *dst, const OS_Glyph *g, f32 gx0, f32 gy0,
+                                f32 ratio, Color col, u32 solid) {
+    if (!g || !g->alpha || g->w <= 0 || g->h <= 0 || !(ratio > 0.0f)) return;
+    f32 inv_r = 1.0f / ratio;
+    i32 dx0 = i32_max(dst->clip.x, (i32)f32_floor(gx0));
+    i32 dx1 = i32_min(dst->clip.x + dst->clip.w, (i32)f32_ceil(gx0 + (f32)g->w * ratio));
+    i32 dy0 = i32_max(dst->clip.y, (i32)f32_floor(gy0));
+    i32 dy1 = i32_min(dst->clip.y + dst->clip.h, (i32)f32_ceil(gy0 + (f32)g->h * ratio));
+    if (dx0 >= dx1 || dy0 >= dy1) return;
+    canvas_note_dirty_y(dst, dy0);
+    for (i32 dy = dy0; dy < dy1; ++dy) {
+        i32 sy0 = i32_clamp(0, (i32)f32_floor(((f32)dy - gy0) * inv_r), g->h - 1);
+        i32 sy1 = i32_clamp(sy0 + 1, (i32)f32_ceil(((f32)(dy + 1) - gy0) * inv_r), g->h);
+        u32 *drow = dst->pixels + (usize)dy * (usize)dst->w;
+        for (i32 dx = dx0; dx < dx1; ++dx) {
+            i32 sx0 = i32_clamp(0, (i32)f32_floor(((f32)dx - gx0) * inv_r), g->w - 1);
+            i32 sx1 = i32_clamp(sx0 + 1, (i32)f32_ceil(((f32)(dx + 1) - gx0) * inv_r), g->w);
+            u32 sum = 0u;
+            u32 cnt = 0u;
+            for (i32 sy = sy0; sy < sy1; ++sy) {
+                for (i32 sx = sx0; sx < sx1; ++sx) {
+                    sum += svg_glyph_sample(g, sx, sy);
+                    cnt++;
+                }
+            }
+            u32 cov = (cnt > 0u) ? (sum / cnt) : 0u;
+            if (cov > 0u) {
+                u32 a = (((u32)col.a * cov + SWAR_ROUND) * DRAW_DIV255_MUL) >> DRAW_SHIFT_R;
+                if (a >= (u32)RGBA_MAX) drow[dx] = solid;
+                else if (a > 0u) drow[dx] = blend_xrgb(drow[dx], col.r, col.g, col.b, a);
             }
         }
     }

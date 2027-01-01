@@ -137,6 +137,16 @@ static inline void nvp_svg_one_to_one(NoteVisPreview *vp) {
     vp->svg_pan_y = 0.0f;
 }
 
+static inline void nvp_svg_zoom_center(NoteVisPreview *vp, f32 new_zoom) {
+    f32 old_z = (vp->svg_zoom > VIS_EPS) ? vp->svg_zoom : 1.0f;
+    f32 nz = f32_clamp(SVG_ZOOM_MIN, new_zoom, SVG_ZOOM_MAX);
+    if (f32_abs(nz - old_z) < VIS_EPS) return;
+    f32 ratio = nz / old_z;
+    vp->svg_pan_x *= ratio;
+    vp->svg_pan_y *= ratio;
+    vp->svg_zoom = nz;
+}
+
 static inline void nvp_svg_zoom_at(NoteVisPreview *vp, f32 new_zoom, Rect body_r,
                                    i32 rw, i32 rh, i32 mx, i32 my) {
     f32 old_z = (vp->svg_zoom > VIS_EPS) ? vp->svg_zoom : 1.0f;
@@ -297,7 +307,7 @@ static inline void nvp_draw_svg_subbar(NoteUi *ui, NoteVisPreview *vp, Rect bar_
         Rect br = rect_cut_left(&rem, pm_w);
         (void)rect_cut_left(&rem, gap);
         if (ui_button(&ui->f, br, minus_lbl, f11, 1, 0, 0, 0).clicked) {
-            vp->svg_zoom = f32_clamp(SVG_ZOOM_MIN, vp->svg_zoom / NVP_SVG_ZOOM_STEP, SVG_ZOOM_MAX);
+            nvp_svg_zoom_center(vp, vp->svg_zoom / NVP_SVG_ZOOM_STEP);
             vp->cache_valid = 0;
             if (ui->f.needs_redraw) *ui->f.needs_redraw = 1;
         }
@@ -320,7 +330,7 @@ static inline void nvp_draw_svg_subbar(NoteUi *ui, NoteVisPreview *vp, Rect bar_
         Rect br = rect_cut_left(&rem, pm_w);
         (void)rect_cut_left(&rem, gap);
         if (ui_button(&ui->f, br, plus_lbl, f11, 1, 0, 0, 0).clicked) {
-            vp->svg_zoom = f32_clamp(SVG_ZOOM_MIN, vp->svg_zoom * NVP_SVG_ZOOM_STEP, SVG_ZOOM_MAX);
+            nvp_svg_zoom_center(vp, vp->svg_zoom * NVP_SVG_ZOOM_STEP);
             vp->cache_valid = 0;
             if (ui->f.needs_redraw) *ui->f.needs_redraw = 1;
         }

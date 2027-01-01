@@ -700,11 +700,82 @@ static void test_session_reload_and_self_heal(void) {
     mock_vfs_reset();
 }
 
+static void test_svg_text_zoom_scaling(void) {
+    /* Verify bilinear upscaling (fs > SVG_FONT_MAX_PX) and box downscaling (fs < SVG_FONT_OS_MIN_PX)
+     * track exact target screen coordinates instead of clamping at 72px or dropping long strings. */
+    u8 g_alpha[16];
+    for (i32 i = 0; i < 16; ++i) g_alpha[i] = 255u;
+    OS_Glyph g = { g_alpha, 4, 4, 0, 4, 4, 4 << OS_FONT_ADV_SHIFT, OS_GLYPH_GRAY };
+
+    const i32 cw = 128;
+    const i32 ch = 128;
+    u32 *px = (u32 *)os_mem_calloc((usize)cw * (usize)ch, sizeof(u32));
+    CHECK(px != 0);
+    SwCanvas c;
+    canvas_init(&c, px, cw, ch);
+    Color fg = rgba(255, 80, 40, 255);
+    u32 solid = color_pack_xrgb(fg);
+
+    /* Upscale 4x4 glyph by 4.0 -> spans [20..36) x [30..46) with solid core [22..34) x [32..44) and AA fringe */
+    svg_blit_glyph_up(&c, &g, 20.0f, 30.0f, 4.0f, fg, solid);
+    CHECK(px[38 * cw + 28] == solid);
+    CHECK(px[32 * cw + 22] == solid);
+    CHECK(px[43 * cw + 33] == solid);
+    CHECK(px[44 * cw + 34] != 0u);
+    CHECK(px[28 * cw + 28] == 0u);
+    CHECK(px[38 * cw + 38] == 0u);
+
+    /* Offscreen-anchored huge glyph (gx0 = -18000, ratio = 4520 -> spans [-18000..+80]) stays visible! */
+    mem_zero(px, (usize)cw * (usize)ch * sizeof(u32));
+    svg_blit_glyph_up(&c, &g, -18000.0f, 10.0f, 4520.0f, fg, solid);
+    CHECK(px[64 * cw + 40] != 0u);
+    CHECK(px[64 * cw + 100] == 0u);
+    mem_zero(px, (usize)cw * (usize)ch * sizeof(u32));
+    svg_blit_glyph_up(&c, &g, -15000.0f, -5000.0f, 5000.0f, fg, solid);
+    CHECK(px[64 * cw + 40] == solid);
+
+    /* Downscale 4x4 glyph by 0.5 -> should fill [10..12) x [14..16) */
+    mem_zero(px, (usize)cw * (usize)ch * sizeof(u32));
+    svg_blit_glyph_down(&c, &g, 10.0f, 14.0f, 0.5f, fg, solid);
+    CHECK(px[14 * cw + 10] == solid);
+    CHECK(px[15 * cw + 11] == solid);
+    CHECK(px[14 * cw + 13] == 0u);
+
+    /* Subpixel RGB glyph averaging works identically in svg_glyph_sample */
+    u8 rgb_a[12] = { 255u, 255u, 255u, 0u, 0u, 0u, 120u, 120u, 120u, 240u, 240u, 240u };
+    OS_Glyph grgb = { rgb_a, 2, 2, 0, 2, 2, 2 << OS_FONT_ADV_SHIFT, OS_GLYPH_SUBPX_RGB };
+    CHECK(svg_glyph_sample(&grgb, 0, 0) == 255u);
+    CHECK(svg_glyph_sample(&grgb, 1, 0) == 0u);
+    CHECK(svg_glyph_sample(&grgb, 0, 1) == 120u);
+    CHECK(svg_glyph_sample(&grgb, 1, 1) == 240u);
+    CHECK(svg_glyph_sample(&grgb, -1, 0) == 0u);
+    CHECK(svg_glyph_sample(&grgb, 2, 0) == 0u);
+
+    /* Full render at extreme zoom (12x -> fs > 200) and zoom-out (0.1x -> fs < 4) must not crash or reject */
+    static const char kSvgZoom[] =
+        "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 100 60\">"
+        "<rect x=\"10\" y=\"10\" width=\"80\" height=\"40\" fill=\"#223344\"/>"
+        "<text x=\"50\" y=\"30\" font-size=\"18\" fill=\"#ffffff\" text-anchor=\"middle\">ZoomMe</text>"
+        "</svg>";
+    NoteSvgDoc *doc = note_svg_doc_parse(str_from_cstr(kSvgZoom));
+    CHECK(doc != 0 && doc->text_count == 1);
+    NoteSvgViewOpts opt = { .zoom = 12.0f, .pan_x = -40.0f, .pan_y = 15.0f, .bg_mode = SVG_BG_DARK, .dark_theme = 1 };
+    NoteSvgStats st = {0};
+    note_svg_doc_render(doc, &c, &opt, &st);
+    CHECK(st.shape_count == 1);
+    opt.zoom = 0.25f;
+    note_svg_doc_render(doc, &c, &opt, &st);
+    CHECK(st.shape_count == 1);
+    note_svg_doc_free(doc);
+    os_mem_free(px);
+}
+
 static void run_viewstate_and_pin_tests(void) {
     test_recent_pinning_and_lru();
     test_viewstate_scroll_and_viewers();
     test_viewstate_multicursor_and_sessions();
     test_svg_tspan_and_text_layout();
+    test_svg_text_zoom_scaling();
     test_tab_switch_chords_and_direct();
     test_session_reload_and_self_heal();
 }

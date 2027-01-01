@@ -748,66 +748,99 @@ static inline i32 svg_text_baseline_y(i32 py, OS_FontMetrics fm, u8 baseline) {
     return py - fm.ascent;
 }
 
-static void svg_draw_text_scaled(SwCanvas *dst, Arena *scratch, OS_FontStyle fstyle, f32 fs,
-                                 f32 fx, f32 fy, i32 anchor, u8 baseline, Str text, Color col) {
-    OS_FontMetrics fm = os_font_metrics(fstyle, SVG_FONT_SCALE_REF);
-    i32 rw = os_text_width(fstyle, SVG_FONT_SCALE_REF, text);
-    i32 rh = fm.line_height;
-    if (rw <= 0 || rh <= 0 || rw > SVG_SCALE_BUF_MAX_W || rh > SVG_SCALE_BUF_MAX_H) return;
-    f32 ratio = fs / (f32)SVG_FONT_SCALE_REF;
-    i32 dw = i32_max(1, (i32)((f32)rw * ratio + VIS_ROUND_HALF));
-    i32 dh = i32_max(1, (i32)((f32)rh * ratio + VIS_ROUND_HALF));
-    i32 dx0 = (i32)(fx + VIS_ROUND_HALF);
-    if (anchor == SVG_TEXT_ANCH_MID) dx0 -= dw / 2;
-    else if (anchor == SVG_TEXT_ANCH_END) dx0 -= dw;
-    i32 dy0 = (i32)(fy + VIS_ROUND_HALF);
-    if (baseline == SVG_TEXT_BASE_MID) dy0 -= dh / 2;
-    else if (baseline == SVG_TEXT_BASE_AFTER) dy0 -= dh;
-    else if (baseline != SVG_TEXT_BASE_HANG) dy0 -= (i32)((f32)fm.ascent * ratio + VIS_ROUND_HALF);
-
-    i32 ox0 = i32_max(0, dst->clip.x - dx0);
-    i32 ox1 = i32_min(dw, dst->clip.x + dst->clip.w - dx0);
-    i32 oy0 = i32_max(0, dst->clip.y - dy0);
-    i32 oy1 = i32_min(dh, dst->clip.y + dst->clip.h - dy0);
-    if (ox0 >= ox1 || oy0 >= oy1) return;
-
-    ArenaTemp tmp = arena_temp_begin(scratch);
-    u32 *tmp_px = arena_push(tmp.arena, u32, (isize)rw * (isize)rh);
-    if (tmp_px) {
-        SwCanvas tc;
-        canvas_init(&tc, tmp_px, rw, rh);
-        draw_text(&tc, fstyle, SVG_FONT_SCALE_REF, 0, 0, text, rgba(RGBA_MAX, RGBA_MAX, RGBA_MAX, RGBA_MAX));
-        u32 solid = color_pack_xrgb(col);
-        canvas_note_dirty_y(dst, dy0 + oy0);
-        for (i32 oy = oy0; oy < oy1; ++oy) {
-            i32 sy0 = (oy * rh) / dh;
-            i32 sy1 = i32_min(rh, i32_max(sy0 + 1, ((oy + 1) * rh) / dh));
-            u32 *drow = dst->pixels + (usize)(dy0 + oy) * (usize)dst->w;
-            for (i32 ox = ox0; ox < ox1; ++ox) {
-                i32 sx0 = (ox * rw) / dw;
-                i32 sx1 = i32_min(rw, i32_max(sx0 + 1, ((ox + 1) * rw) / dw));
-                u32 sum = 0u;
-                u32 cnt = 0u;
-                for (i32 sy = sy0; sy < sy1; ++sy) {
-                    const u32 *srow = tmp_px + (usize)sy * (usize)rw;
-                    for (i32 sx = sx0; sx < sx1; ++sx) {
-                        u32 sp = srow[sx];
-                        sum += (((sp >> SVG_RGB_SHIFT_R) & BYTE_MASK) +
-                                ((sp >> SVG_RGB_SHIFT_G) & BYTE_MASK) +
-                                (sp & BYTE_MASK)) / SVG_RGB_CH_COUNT;
-                        cnt++;
-                    }
-                }
-                u32 cov = (cnt > 0u) ? (sum / cnt) : 0u;
-                if (cov > 0u) {
-                    u32 a = (((u32)col.a * cov + SWAR_ROUND) * DRAW_DIV255_MUL) >> DRAW_SHIFT_R;
-                    if (a >= (u32)RGBA_MAX) drow[dx0 + ox] = solid;
-                    else if (a > 0u) drow[dx0 + ox] = blend_xrgb(drow[dx0 + ox], col.r, col.g, col.b, a);
-                }
+static i32 svg_text_measure_26_6(const OS_FontPage *pg, OS_FontStyle fstyle, i32 ref_px, Str text) {
+    i32 pen = 0;
+    u32 prev_cp = 0u;
+    const u8 *p = text.data;
+    const u8 *end = text.data + text.len;
+    while (p < end) {
+        u8 b0 = *p;
+        u32 cp = 0u;
+        b32 is_ascii = (pg && b0 >= ASCII_SPACE && b0 < ASCII_END) ? 1 : 0;
+        if (is_ascii) {
+            cp = (u32)b0;
+            p++;
+            if (prev_cp >= ASCII_SPACE && prev_cp < ASCII_END) {
+                pen += (i32)pg->ascii_kern_26_6[prev_cp - ASCII_SPACE][cp - ASCII_SPACE];
+            } else if (prev_cp != 0u) {
+                pen += os_font_kerning_26_6(fstyle, ref_px, prev_cp, cp);
             }
+            i32 a = (i32)pg->ascii_adv_26_6[cp - ASCII_SPACE];
+            if (a > 0) {
+                pen += a;
+            } else {
+                OS_Glyph g = os_font_glyph_subpx(fstyle, ref_px, cp, 0);
+                pen += (g.adv_26_6 > 0) ? g.adv_26_6 : (g.advance << OS_FONT_ADV_SHIFT);
+            }
+        } else {
+            cp = utf8_next(&p, end);
+            if (prev_cp != 0u) pen += os_font_kerning_26_6(fstyle, ref_px, prev_cp, cp);
+            OS_Glyph g = os_font_glyph_subpx(fstyle, ref_px, cp, 0);
+            pen += (g.adv_26_6 > 0) ? g.adv_26_6 : (g.advance << OS_FONT_ADV_SHIFT);
         }
+        prev_cp = cp;
     }
-    arena_temp_end(tmp);
+    return pen;
+}
+
+static void svg_draw_text_scaled(SwCanvas *dst, OS_FontStyle fstyle, i32 ref_px, f32 fs,
+                                 f32 fx, f32 fy, i32 anchor, u8 baseline, Str text, Color col) {
+    const OS_FontPage *pg = os_font_page(fstyle, ref_px);
+    OS_FontMetrics fm = pg ? pg->metrics : os_font_metrics(fstyle, ref_px);
+    if (fm.line_height <= 0 || ref_px <= 0 || !(fs > 0.0f)) return;
+    f32 ratio = fs / (f32)ref_px;
+    f32 base_y = fy;
+    if (baseline == SVG_TEXT_BASE_MID) {
+        base_y = fy + ((f32)fm.ascent - (f32)fm.line_height * VIS_ROUND_HALF) * ratio;
+    } else if (baseline == SVG_TEXT_BASE_HANG) {
+        base_y = fy + (f32)fm.ascent * ratio;
+    } else if (baseline == SVG_TEXT_BASE_AFTER) {
+        base_y = fy - (f32)(fm.line_height - fm.ascent) * ratio;
+    }
+    f32 top_y = base_y - (f32)fm.ascent * ratio;
+    f32 bot_y = top_y + (f32)fm.line_height * ratio;
+    if (bot_y + 1.0f < (f32)dst->clip.y || top_y - 1.0f >= (f32)(dst->clip.y + dst->clip.h)) return;
+
+    i32 total_26_6 = svg_text_measure_26_6(pg, fstyle, ref_px, text);
+    f32 dw_f = ((f32)total_26_6 / (f32)OS_FONT_ADV_UNIT) * ratio;
+    f32 start_x = fx;
+    if (anchor == SVG_TEXT_ANCH_MID) start_x -= dw_f * VIS_ROUND_HALF;
+    else if (anchor == SVG_TEXT_ANCH_END) start_x -= dw_f;
+    if (start_x + dw_f + fs < (f32)dst->clip.x || start_x - fs >= (f32)(dst->clip.x + dst->clip.w)) return;
+
+    u32 solid = color_pack_xrgb(col);
+    i32 pen_26_6 = 0;
+    u32 prev_cp = 0u;
+    const u8 *p = text.data;
+    const u8 *end = text.data + text.len;
+    while (p < end) {
+        u8 b0 = *p;
+        u32 cp = 0u;
+        b32 is_ascii = (pg && b0 >= ASCII_SPACE && b0 < ASCII_END) ? 1 : 0;
+        if (is_ascii) {
+            cp = (u32)b0;
+            p++;
+            if (prev_cp >= ASCII_SPACE && prev_cp < ASCII_END) {
+                pen_26_6 += (i32)pg->ascii_kern_26_6[prev_cp - ASCII_SPACE][cp - ASCII_SPACE];
+            } else if (prev_cp != 0u) {
+                pen_26_6 += os_font_kerning_26_6(fstyle, ref_px, prev_cp, cp);
+            }
+        } else {
+            cp = utf8_next(&p, end);
+            if (prev_cp != 0u) pen_26_6 += os_font_kerning_26_6(fstyle, ref_px, prev_cp, cp);
+        }
+        OS_Glyph g = (is_ascii && pg->ascii_subpx_ready[0][cp - ASCII_SPACE])
+                         ? pg->ascii_subpx[0][cp - ASCII_SPACE]
+                         : os_font_glyph_subpx(fstyle, ref_px, cp, 0);
+        if (g.alpha && g.w > 0 && g.h > 0) {
+            f32 gx0 = start_x + ((f32)pen_26_6 / (f32)OS_FONT_ADV_UNIT + (f32)g.left) * ratio;
+            f32 gy0 = base_y - (f32)g.top * ratio;
+            if (ratio > 1.0f) svg_blit_glyph_up(dst, &g, gx0, gy0, ratio, col, solid);
+            else svg_blit_glyph_down(dst, &g, gx0, gy0, ratio, col, solid);
+        }
+        pen_26_6 += (g.adv_26_6 > 0) ? g.adv_26_6 : (g.advance << OS_FONT_ADV_SHIFT);
+        prev_cp = cp;
+    }
 }
 
 static void note_svg_doc_render(const NoteSvgDoc *doc, SwCanvas *dst,
@@ -867,24 +900,32 @@ static void note_svg_doc_render(const NoteSvgDoc *doc, SwCanvas *dst,
         if (ti->col.a == 0 || ti->text.len <= 0) continue;
         f32 fx = ti->x * scale + off_x;
         f32 fy = ti->y * scale + off_y;
-        if (!(fx >= -VIS_COORD_MAX && fx <= VIS_COORD_MAX &&
-              fy >= -VIS_COORD_MAX && fy <= VIS_COORD_MAX)) continue;
-        f32 fs = vis_clamp_coord(ti->font_size * scale);
-        if (fs < SVG_FONT_SKIP_PX) continue;
+        f32 fs = ti->font_size * scale;
+        if (!(fx == fx && fy == fy && fs == fs) ||
+            f32_abs(fx) > SVG_TEXT_COORD_MAX || f32_abs(fy) > SVG_TEXT_COORD_MAX ||
+            fs < SVG_FONT_SKIP_PX || fs > SVG_TEXT_COORD_MAX) continue;
         OS_FontStyle fstyle = (ti->font_style < OS_FONT_COUNT) ? (OS_FontStyle)ti->font_style : OS_FONT_REGULAR;
         if (fs < (f32)SVG_FONT_OS_MIN_PX) {
-            svg_draw_text_scaled(dst, scratch.arena, fstyle, fs, fx, fy,
+            svg_draw_text_scaled(dst, fstyle, SVG_FONT_SCALE_REF, fs, fx, fy,
                                  ti->anchor, ti->baseline, ti->text, ti->col);
             continue;
         }
-        i32 fpx = i32_clamp(SVG_FONT_OS_MIN_PX, (i32)(fs + VIS_ROUND_HALF), SVG_FONT_MAX_PX);
+        if (fs > (f32)SVG_FONT_MAX_PX) {
+            svg_draw_text_scaled(dst, fstyle, SVG_FONT_MAX_PX, fs, fx, fy,
+                                 ti->anchor, ti->baseline, ti->text, ti->col);
+            continue;
+        }
+        i32 fpx = i32_clamp(SVG_FONT_OS_MIN_PX, (i32)f32_floor(fs + VIS_ROUND_HALF), SVG_FONT_MAX_PX);
         OS_FontMetrics fm = os_font_metrics(fstyle, fpx);
-        i32 tx = (i32)(fx + VIS_ROUND_HALF);
-        i32 ty = svg_text_baseline_y((i32)(fy + VIS_ROUND_HALF), fm, ti->baseline);
+        i32 tx = (i32)f32_floor(fx + VIS_ROUND_HALF);
+        i32 ty = svg_text_baseline_y((i32)f32_floor(fy + VIS_ROUND_HALF), fm, ti->baseline);
         i32 tw = os_text_width(fstyle, fpx, ti->text);
         if (ti->anchor == SVG_TEXT_ANCH_MID) tx -= tw / 2;
         else if (ti->anchor == SVG_TEXT_ANCH_END) tx -= tw;
-        draw_text(dst, fstyle, fpx, tx, ty, ti->text, ti->col);
+        if (tx + tw >= dst->clip.x && tx < dst->clip.x + dst->clip.w &&
+            ty + fm.line_height >= dst->clip.y && ty < dst->clip.y + dst->clip.h) {
+            draw_text(dst, fstyle, fpx, tx, ty, ti->text, ti->col);
+        }
     }
 
     if (out_stats) {

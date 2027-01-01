@@ -805,15 +805,22 @@ void note_vis_preview_draw_pane(NoteUi *ui, NoteTab *tab, Rect preview_r) {
     }
 
     if (hdr_r.h > 0) nvp_draw_header(ui, tab, vp, kind, hdr_r);
+    b32 in_body = (ui->f.allow_input && vp->open_menu == NVP_MENU_NONE &&
+                   ui_region_contains(body_r, inp->mouse_x, inp->mouse_y)) ? 1 : 0;
+    b32 allow_vp = (ui->f.allow_input && vp->open_menu == NVP_MENU_NONE) ? 1 : 0;
+    if (kind == VIS_KIND_SVG) {
+        vp->cam.drag_mode = N3D_DRAG_NONE;
+        if (nvp_svg_handle_input(vp, inp, body_r, rw, rh, allow_vp, in_body,
+                                 ui->now_sec, ui->f.cursor)) {
+            if (ui->f.needs_redraw) *ui->f.needs_redraw = 1;
+        }
+    }
     if (hdr2_r.h > 0) {
         if (kind == VIS_KIND_OBJ) nvp_draw_3d_subbar(ui, vp, hdr2_r);
         else nvp_draw_svg_subbar(ui, vp, hdr2_r, dark_theme);
     }
     nvp_precheck_menu_hover(vp, inp, preview_r, z);
 
-    b32 in_body = (ui->f.allow_input && vp->open_menu == NVP_MENU_NONE &&
-                   ui_region_contains(body_r, inp->mouse_x, inp->mouse_y)) ? 1 : 0;
-    b32 allow_vp = (ui->f.allow_input && vp->open_menu == NVP_MENU_NONE) ? 1 : 0;
     if (kind == VIS_KIND_OBJ) {
         b32 spin_anim = 0;
         Note3dRenderOpts pre_ro = {
@@ -836,11 +843,7 @@ void note_vis_preview_draw_pane(NoteUi *ui, NoteTab *tab, Rect preview_r) {
         }
         if (spin_anim) app->animating = 1;
     } else if (kind == VIS_KIND_SVG) {
-        vp->cam.drag_mode = N3D_DRAG_NONE;
-        if (nvp_svg_handle_input(vp, inp, body_r, rw, rh, allow_vp, in_body,
-                                 ui->now_sec, ui->f.cursor)) {
-            if (ui->f.needs_redraw) *ui->f.needs_redraw = 1;
-        }
+        /* Handled above before subbar draw so zoom % updates on Frame 0 */
     } else if (kind == VIS_KIND_MTL) {
         vp->cam.drag_mode = N3D_DRAG_NONE;
         if (in_body && ui_wheel_scroll_i32(&vp->mtl_scroll_y, i32_max(0, vp->mtl_content_h - body_r.h),
