@@ -14,6 +14,8 @@
 
 #include "app/note_ui.h"
 
+static inline b32 note_tab_supports_visual_preview(const NoteTab *tab);
+
 enum {
     VIEW_F_NONE                = 0u,
     VIEW_F_SUPPORTS_FAST_PAINT = 1u << 0,
@@ -186,6 +188,31 @@ static void nvd_sqlite_on_enter(NoteApp *app, NoteTab *tab) {
     tab->md_wysiwyg = 0;
 }
 
+static b32 nvd_bin_info_can_display(const NoteTab *tab) {
+    return (tab && !tab->is_diff &&
+            (tab->doc.is_binary || tab->codec_id == CODEC_ID_BIN)) ? 1 : 0;
+}
+
+static void nvd_bin_info_on_enter(NoteApp *app, NoteTab *tab) {
+    (void)app;
+    if (!tab) return;
+    tab->hex_mode = 0;
+    tab->word_mode = 0;
+    tab->md_wysiwyg = 0;
+}
+
+static b32 nvd_vis_preview_can_display(const NoteTab *tab) {
+    return note_tab_supports_visual_preview(tab);
+}
+
+static void nvd_vis_preview_on_enter(NoteApp *app, NoteTab *tab) {
+    (void)app;
+    if (!tab) return;
+    tab->hex_mode = 0;
+    tab->word_mode = 0;
+    tab->md_wysiwyg = 0;
+}
+
 /* ---- Static View Driver Table ---- */
 
 static const NoteViewDriver kNoteViewDrivers[VIEW_COUNT] = {
@@ -274,6 +301,24 @@ static const NoteViewDriver kNoteViewDrivers[VIEW_COUNT] = {
         .on_enter    = nvd_sqlite_on_enter,
         .on_leave    = 0,
     },
+    [VIEW_BIN_INFO] = {
+        .id          = VIEW_BIN_INFO,
+        .slug        = "binary",
+        .label       = "Binary Inspector",
+        .flags       = VIEW_F_READ_ONLY | VIEW_F_HIDE_SYNTAX_PILLS,
+        .can_display = nvd_bin_info_can_display,
+        .on_enter    = nvd_bin_info_on_enter,
+        .on_leave    = 0,
+    },
+    [VIEW_VISUAL_PREVIEW] = {
+        .id          = VIEW_VISUAL_PREVIEW,
+        .slug        = "preview",
+        .label       = "Visual Preview",
+        .flags       = VIEW_F_ALLOWS_FIND | VIEW_F_ALLOWS_OUTLINE | VIEW_F_PERSIST_PREF,
+        .can_display = nvd_vis_preview_can_display,
+        .on_enter    = nvd_vis_preview_on_enter,
+        .on_leave    = 0,
+    },
 };
 
 /* ---- Inline Registry Query Helpers ---- */
@@ -322,6 +367,12 @@ static inline NoteViewId note_tab_derive_view_id(const NoteTab *tab) {
     if (tab->view_id == VIEW_SQLITE && !tab->is_diff) {
         return VIEW_SQLITE;
     }
+    if (tab->view_id == VIEW_BIN_INFO && nvd_bin_info_can_display(tab)) {
+        return VIEW_BIN_INFO;
+    }
+    if (tab->view_id == VIEW_VISUAL_PREVIEW && nvd_vis_preview_can_display(tab)) {
+        return VIEW_VISUAL_PREVIEW;
+    }
     return VIEW_RAW;
 }
 
@@ -347,7 +398,7 @@ static const char *nvd_reject_reason(const NoteTab *tab, NoteViewId next_id) {
     if (next_id == VIEW_TABLE) {
         return (tab && tab->doc.is_binary)
                    ? "Table view unavailable for binary file"
-                   : "Table view requires a CSV, TSV, or spreadsheet file";
+                   : "Table view requires a CSV, TSV, log, or spreadsheet file";
     }
     if (next_id == VIEW_MD_HYBRID) {
         return (tab && tab->doc.is_binary)
@@ -358,6 +409,8 @@ static const char *nvd_reject_reason(const NoteTab *tab, NoteViewId next_id) {
     if (next_id == VIEW_JSON_TREE) return "JSON Tree view requires a non-binary JSON file";
     if (next_id == VIEW_HTML_WYSIWYG) return "HTML WYSIWYG requires an HTML file";
     if (next_id == VIEW_SQLITE) return "SQLite view requires a non-diff tab";
+    if (next_id == VIEW_BIN_INFO) return "Binary Inspector requires a binary file";
+    if (next_id == VIEW_VISUAL_PREVIEW) return "Visual Preview requires an SVG, DOT, OBJ, or MTL file";
     if (next_id == VIEW_DIFF) return "Diff view requires an active comparison tab";
     return "View mode unavailable for current tab";
 }

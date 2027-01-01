@@ -703,12 +703,12 @@ static void test_markdown_and_unified_commands(void) {
     CHECK(mock_vfs_put("/docs/spec.md", (const u8 *)"# Spec\n- [ ] item\n", 18));
     CHECK(note_app_open_path(app, "/docs/spec.md", 0) >= 0);
     NoteTab *t = note_app_active_tab(app);
-    CHECK(t != 0 && t->lang == SYN_LANG_MARKDOWN && t->md_wysiwyg == 0);
+    CHECK(t != 0 && t->lang == SYN_LANG_MARKDOWN && t->md_wysiwyg == 1);
 
     CHECK(note_cmd_exec(app, CMD_TOGGLE_MD_WYSIWYG, 10.0));
-    CHECK(t->md_wysiwyg == 1);
-    CHECK(note_cmd_exec(app, CMD_TOGGLE_MD_WYSIWYG, 11.0));
     CHECK(t->md_wysiwyg == 0);
+    CHECK(note_cmd_exec(app, CMD_TOGGLE_MD_WYSIWYG, 11.0));
+    CHECK(t->md_wysiwyg == 1);
 
     b32 old_wrap = app->word_wrap;
     CHECK(note_cmd_exec(app, CMD_TOGGLE_WORD_WRAP, 12.0));

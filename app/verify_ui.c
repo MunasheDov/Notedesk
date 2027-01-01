@@ -349,6 +349,7 @@ static i32 vui_run_script(VuiSession *s, const char *path) {
 }
 
 #include "app/verify_ui_extra.h"
+#include "app/verify_ui_w15.h"
 
 /* ---- Built-In Scenarios ---- */
 
@@ -452,9 +453,9 @@ static i32 vui_run_scenario(VuiSession *s, const char *name, i32 w, i32 h, f32 z
         }
         if (!matched) {
             const char *alias = cstr_eq(name, "md_wrap_click_hscroll_and_overlays")
-                                    ? "md_click_hscroll_and_overlays"
-                                    : name;
+                                    ? "md_click_hscroll_and_overlays" : name;
             viols += vui_run_extra_scenario(s, alias, &matched);
+            if (!matched) viols += vui_run_w15_scenario(s, alias, &matched);
         }
         if (!matched) {
             vui_printf(1, "ERR unknown scenario '%s' (try --list-scenarios)\n", name);
@@ -885,6 +886,7 @@ int main(int argc, char **argv) {
             return 0;
         } else if (cstr_eq(a, "--list-scenarios")) {
             for (isize k = 0; k < countof(kAllScenarios); ++k) vui_printf(0, "%s\n", kAllScenarios[k].name);
+            for (isize k = 0; k < countof(kW15ScenNames); ++k) vui_printf(0, "%s\n", kW15ScenNames[k]);
             return 0;
         } else if (cstr_eq(a, "--scenario") && i + 1 < argc) {
             scenario = argv[++i];
@@ -950,13 +952,13 @@ int main(int argc, char **argv) {
         if (fuzz_steps > 0) run_fuzz = fuzz_steps;
     } else {
         if (!filter) st_viols += vui_run_self_tests();
-        for (isize k = 0; k < countof(kAllScenarios); ++k) {
-            vui_push_job(jobs, &n_jobs, MAX_JOBS, 0, kAllScenarios[k].name,
-                         kAllScenarios[k].w, kAllScenarios[k].h, kAllScenarios[k].zoom, filter);
-        }
-        for (isize k = 0; k < countof(kExtraRuns); ++k) {
-            vui_push_job(jobs, &n_jobs, MAX_JOBS, 0, kExtraRuns[k].name,
-                         kExtraRuns[k].w, kExtraRuns[k].h, kExtraRuns[k].zoom, filter);
+        for (isize k = 0; k < countof(kAllScenarios); ++k)
+            vui_push_job(jobs, &n_jobs, MAX_JOBS, 0, kAllScenarios[k].name, kAllScenarios[k].w, kAllScenarios[k].h, kAllScenarios[k].zoom, filter);
+        for (isize k = 0; k < countof(kExtraRuns); ++k)
+            vui_push_job(jobs, &n_jobs, MAX_JOBS, 0, kExtraRuns[k].name, kExtraRuns[k].w, kExtraRuns[k].h, kExtraRuns[k].zoom, filter);
+        for (isize k = 0; k < countof(kW15ScenNames); ++k) {
+            vui_push_job(jobs, &n_jobs, MAX_JOBS, 0, kW15ScenNames[k], 1280, 720, 1.0f, filter);
+            vui_push_job(jobs, &n_jobs, MAX_JOBS, 0, kW15ScenNames[k], 800, 600, 1.0f, filter);
         }
         vui_collect_scripts("tests/scripts", jobs, &n_jobs, MAX_JOBS, filter);
         run_fuzz = (fuzz_steps >= 0) ? fuzz_steps : (filter ? 0 : 60);

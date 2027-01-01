@@ -913,6 +913,7 @@ static void test_updater_core(void) {
 #include "app/test_fault.h"
 #include "app/test_codecs.h"
 #include "app/test_w10_w13.h"
+#include "app/test_w15_w17.h"
 
 /* ---- Entrypoint ---- */
 
@@ -942,6 +943,7 @@ static i32 run_all_tests(void) {
     run_fault_tests();
     run_codec_tests();
     run_w10_w13_tests();
+    run_w15_w17_tests();
     os_scratch_release();
     test_log(0, "NoteDesk core tests: %d assertions, %d failed\n", g_tests_run, g_tests_failed);
     return g_tests_failed == 0 ? 0 : 1;

@@ -22,6 +22,7 @@ static i32  note_word_page_margin_px(const NoteApp *app, const NoteTab *tab, i32
 static void note_word_draw_sheet_frame(SwCanvas *c, const ThemePalette *th, Rect er, Rect page_r, i32 margin_x);
 static void note_gutter_draw_bookmark(SwCanvas *c, const ThemePalette *th, Rect gutter_r, i32 row_y, i32 row_h, f32 dpi);
 #include "app/note_overlays.h"
+#include "app/note_minimap.h"
 #define NOTE_MD_IMG_IMPL
 #include "app/note_editor_view.h"
 #include "app/note_editor_nav.h"
@@ -29,22 +30,13 @@ static void note_gutter_draw_bookmark(SwCanvas *c, const ThemePalette *th, Rect 
 #include "app/note_diff_view.h"
 #include "app/note_preview.h"
 #include "app/note_views_dock.h"
+#include "app/note_views_ext.h"
 
 enum {
-    NV_MIN_TAB_H       = 22,  NV_MIN_TOOL_H      = 22,  NV_MIN_FIND_H      = 24,  NV_MIN_STATUS_H    = 18,
-    NV_TIP_PAD_X       = 8,   NV_TIP_PAD_Y       = 4,   NV_TIP_GAP         = 6,   NV_TIP_MARGIN      = 6,
-    NV_TIP_PAD_X_MIN   = 4,   NV_TIP_PAD_Y_MIN   = 2,   NV_TIP_GAP_MIN     = 4,   NV_TIP_MARGIN_MIN  = 4,
-    NV_TIP_SHAD_LAYERS = 3,   NV_TIP_SHAD_ALPHA  = 48,  NV_INDEX_BUDGET_MB = 2,   NV_PAGE_MIN_LINES  = 5,
-    NV_SEL_PREFILL_MAX = 128, NV_TEXT_MIN_W      = 40,  NV_DROP_SCRIM_A    = 128, NV_DROP_SHAD_LAY   = 4,
-    NV_DROP_SHAD_A     = 64,  NV_DROP_MIN_W      = 240, NV_DROP_MIN_H      = 78,  NV_DROP_PAD_MIN    = 12,
-    NV_DROP_GAP_MIN    = 4,   NV_DROP_EDGE_PAD   = 24,  NV_HSCROLL_MARG_DIV = 3,  NV_CAPTURE_DEF_W   = 1280,
-    NV_CAPTURE_DEF_H   = 720, NV_CAPTURE_MIN_W   = 320, NV_CAPTURE_MIN_H   = 200, NV_CAPTURE_MAX_DIM = 4096,
+    NV_MIN_TAB_H        = 22,  NV_MIN_TOOL_H       = 22,  NV_MIN_FIND_H      = 24,  NV_MIN_STATUS_H   = 18,
+    NV_INDEX_BUDGET_MB  = 2,   NV_PAGE_MIN_LINES   = 5,   NV_SEL_PREFILL_MAX = 128, NV_TEXT_MIN_W     = 40,
+    NV_HSCROLL_MARG_DIV = 3,
 };
-
-static const f32 NV_DROP_W_DP   = 380.0f;
-static const f32 NV_DROP_H_DP   = 104.0f;
-static const f32 NV_DROP_PAD_DP = 18.0f;
-static const f32 NV_DROP_GAP_DP = 8.0f;
 
 static const f32 NV_HZ_MIN      = 24.0f;
 static const f32 NV_HZ_MAX      = 480.0f;
@@ -53,9 +45,7 @@ static const f32 NV_DT_SNAP_HI  = 1.28f;
 static const f32 NV_DT_MIN      = 0.002f;
 static const f32 NV_DT_MAX      = 0.034f;
 static const f32 NV_DT_MAX_MULT = 2.0f;
-static const f32 NV_IDLE_DT_CUT    = 0.12f;
-static const f64 NOTE_TIP_DELAY_SEC = 0.35;
-static const f64 NOTE_TIP_WARM_SEC  = 0.35;
+static const f32 NV_IDLE_DT_CUT = 0.12f;
 
 void note_app_open_find(NoteApp *app, b32 with_replace) {
     if (!app) return;
@@ -136,13 +126,15 @@ void note_app_center_cursor(NoteApp *app, NoteTab *tab) {
     i32 vis = i32_max(1, (ed_h - text_pad_y) / lh);
     i32 half_rows = vis / 2;
 
-    if (tab->table && tab->md_wysiwyg && syn_lang_is_table(tab->lang)) {
+    if (tab->table && (tab->view_id == VIEW_TABLE || (tab->md_wysiwyg && syn_lang_is_table(tab->lang)))) {
         NoteTableState *ts = tab->table;
-        i64 target_row = i64_clamp(0, cur_ln, i64_max(0, total_lines - 1));
+        const NoteDoc *tdoc = note_tbl_doc_const(tab);
+        i64 tbl_lines = tdoc ? doc_total_lines(tdoc) : total_lines;
+        i64 target_row = i64_clamp(0, cur_ln, i64_max(0, tbl_lines - 1));
         ts->cur_row = target_row;
         ts->sel_anchor_row = target_row;
         ts->sel_anchor_col = ts->cur_col;
-        i64 data_rows = ts->has_header ? i64_max(0, total_lines - 1) : total_lines;
+        i64 data_rows = ts->has_header ? i64_max(0, tbl_lines - 1) : tbl_lines;
         i64 brow = ts->has_header ? i64_max(0, target_row - 1) : target_row;
         i32 vis_rows = i32_max(1, vis - 1);
         ts->scroll_row = i64_clamp(0, brow - (i64)(vis_rows / 2), i64_max(0, data_rows - (i64)vis_rows));
@@ -386,106 +378,11 @@ static b32 note_handle_global_shortcuts(NoteApp *app, NoteTab *tab, const OS_Inp
         NoteCmdId cid = note_cmd_match_key_app(app, k, m, app->focus);
         if (note_views_w4_f2_table_guard(tab, cid, k, m)) continue;
         if (cid != CMD_NONE) {
-            if (note_cmd_exec(app, cid, now_sec)) *out_redraw = 1;
+            if (note_cmd_exec_ex(app, cid, now_sec, inp->keys[i].is_repeat)) *out_redraw = 1;
             consumed = 1;
         }
     }
     return consumed;
-}
-static void note_draw_hover_tooltip(NoteUi *ui) {
-    NoteApp *app = ui->app;
-    if (!app->hover_tooltip.active || !app->hover_tooltip.text[0]) return;
-    f64 now = ui->now_sec;
-    f64 held = now - app->hover_tooltip.hover_since_sec;
-    f64 warm_dt = now - app->hover_tooltip.last_shown_sec;
-    b32 ready = (held >= NOTE_TIP_DELAY_SEC) ||
-                (app->hover_tooltip.last_shown_sec > 0.0 && warm_dt >= 0.0 && warm_dt <= NOTE_TIP_WARM_SEC);
-    if (!ready) return;
-
-    app->hover_tooltip.visible_now = 1;
-    app->hover_tooltip.last_shown_sec = now;
-
-    SwCanvas *c = ui->f.c;
-    const ThemePalette *th = ui->th;
-    f32 z = ui->f.scale;
-    i32 f11 = ui_font_px(z, app->tw.font_ui_xs);
-    OS_FontMetrics fm11 = os_font_metrics(OS_FONT_REGULAR, f11);
-    i32 pad_x = ui_sc(z, (f32)NV_TIP_PAD_X, NV_TIP_PAD_X_MIN);
-    i32 pad_y = ui_sc(z, (f32)NV_TIP_PAD_Y, NV_TIP_PAD_Y_MIN);
-    i32 gap = ui_sc(z, (f32)NV_TIP_GAP, NV_TIP_GAP_MIN);
-    i32 margin = ui_sc(z, (f32)NV_TIP_MARGIN, NV_TIP_MARGIN_MIN);
-    i32 max_w = i32_max(pad_x * 2 + 1, c->w - margin * 2);
-    char *tip_buf = arena_push_raw(&app->frame, char, NOTE_TIP_CAP);
-    Str tip = ui_ellipsize_text(str_from_cstr(app->hover_tooltip.text), OS_FONT_REGULAR, f11,
-                                i32_max(1, max_w - pad_x * 2), tip_buf, NOTE_TIP_CAP);
-    if (tip.len <= 0) return;
-    i32 tw = i32_min(max_w, os_text_width(OS_FONT_REGULAR, f11, tip) + pad_x * 2);
-    i32 th_px = fm11.line_height + pad_y * 2;
-    i32 tx = app->hover_tooltip.anchor_x - tw / 2;
-    i32 ty = app->hover_tooltip.place_below
-                 ? (app->hover_tooltip.anchor_y + gap)
-                 : (app->hover_tooltip.anchor_y - th_px - gap);
-    Rect r = rect_clamp_in(rect_make(tx, ty, tw, th_px), rect_make(0, 0, c->w, c->h), margin);
-    UI_VERIFY_LAYER(c, UI_LAYER_POPOVER + 2);
-    note_surface_begin(c, NOTE_WT_POPOVER, STR("tooltip"), r, UI_WF_NONE);
-    draw_soft_shadow(c, r, NV_TIP_SHAD_LAYERS, NV_TIP_SHAD_ALPHA);
-    draw_rect_fill(c, r, th->bar_bg);
-    draw_rect_outline(c, r, th->bar_border, 1);
-    draw_text(c, OS_FONT_REGULAR, f11, r.x + pad_x, r.y + pad_y, tip, th->text);
-    note_surface_end(c);
-    UI_VERIFY_LAYER(c, UI_LAYER_BG);
-}
-
-static void note_draw_drop_overlay(NoteUi *ui) {
-    NoteApp *app = ui->app;
-    SwCanvas *c = ui->f.c;
-    const ThemePalette *th = ui->th;
-    f32 z = ui->f.scale;
-
-    i32 f14 = ui_font_px(z, app->tw.font_ui_lg);
-    i32 f12 = ui_font_px(z, app->tw.font_ui_sm);
-    OS_FontMetrics fm14 = os_font_metrics(OS_FONT_BOLD, f14);
-    OS_FontMetrics fm12 = os_font_metrics(OS_FONT_REGULAR, f12);
-    i32 pad = ui_sc(z, NV_DROP_PAD_DP, NV_DROP_PAD_MIN);
-    i32 gap = ui_sc(z, NV_DROP_GAP_DP, NV_DROP_GAP_MIN);
-    i32 avail_w = i32_max(NV_DROP_MIN_W, c->w - NV_DROP_EDGE_PAD);
-    i32 avail_h = i32_max(NV_DROP_MIN_H, c->h - NV_DROP_EDGE_PAD);
-    i32 cw = i32_min(ui_sc(z, NV_DROP_W_DP, NV_DROP_MIN_W), avail_w);
-    i32 ch = i32_min(ui_sc(z, NV_DROP_H_DP, NV_DROP_MIN_H), avail_h);
-
-    Rect bounds = rect_make(0, 0, c->w, c->h);
-    Rect card = rect_clamp_in(rect_make((c->w - cw) / 2, (c->h - ch) / 2, cw, ch),
-                              bounds, NV_TIP_MARGIN);
-
-    UI_VERIFY_LAYER(c, UI_LAYER_POPOVER + 2);
-    note_surface_begin(c, NOTE_WT_POPOVER, STR("drop_overlay"), bounds, UI_WF_NONE);
-    draw_rect_fill(c, bounds, rgba(0, 0, 0, NV_DROP_SCRIM_A));
-    draw_soft_shadow(c, card, NV_DROP_SHAD_LAY, NV_DROP_SHAD_A);
-    draw_rect_fill(c, card, th->bar_bg);
-    draw_rect_outline(c, card, th->accent_bg, 2);
-
-    NoteTab *tab = note_app_active_tab(app);
-    b32 is_md = (tab && tab->lang == SYN_LANG_MARKDOWN) ? 1 : 0;
-    Str sub_txt = is_md
-                      ? STR("Files open in tabs \xC2\xB7 Images embed at cursor")
-                      : STR("Files open in new tabs");
-    i32 inner_w = i32_max(1, card.w - pad * 2);
-    char *tbuf = arena_push_raw(&app->frame, char, NOTE_TIP_CAP);
-    char *sbuf = arena_push_raw(&app->frame, char, NOTE_TIP_CAP);
-    Str title = ui_ellipsize_text(STR("Drop files to open in NoteDesk"), OS_FONT_BOLD, f14, inner_w, tbuf, NOTE_TIP_CAP);
-    Str sub = ui_ellipsize_text(sub_txt, OS_FONT_REGULAR, f12, inner_w, sbuf, NOTE_TIP_CAP);
-    i32 tw = os_text_width(OS_FONT_BOLD, f14, title);
-    i32 sw = os_text_width(OS_FONT_REGULAR, f12, sub);
-    i32 tot_h = fm14.line_height + gap + fm12.line_height;
-    i32 y0 = card.y + (card.h - tot_h) / 2;
-    canvas_push_clip(c, card);
-    draw_text(c, OS_FONT_BOLD, f14, card.x + (card.w - tw) / 2, y0, title, th->text);
-    draw_text(c, OS_FONT_REGULAR, f12, card.x + (card.w - sw) / 2,
-              y0 + fm14.line_height + gap, sub, th->muted_text);
-    canvas_pop_clip(c);
-
-    note_surface_end(c);
-    UI_VERIFY_LAYER(c, UI_LAYER_BG);
 }
 
 static b32 note_try_fast_paint(NoteUi *ui, NoteTab *tab, ChromeAnchors *ca) {
@@ -493,7 +390,12 @@ static b32 note_try_fast_paint(NoteUi *ui, NoteTab *tab, ChromeAnchors *ca) {
     SwCanvas *c = ui->f.c;
     const OS_Input *inp = ui->f.inp;
     const ThemePalette *th = ui->th;
-    if (!tab || tab->view_id == VIEW_JSON_TREE || !note_fast_paint_can_run(app, tab, inp, c)) return 0;
+    if (!tab || tab->view_id != VIEW_RAW || app->show_minimap ||
+        app->fast_paint.code_line_numbers != note_tab_wants_line_numbers(app, tab) ||
+        app->fast_paint.show_dir_browser != app->show_dir_browser ||
+        !note_fast_paint_can_run(app, tab, inp, c)) {
+        return 0;
+    }
 
     NoteFastPaint *fp = &app->fast_paint;
     i64 cur_ln = doc_line_from_offset(&tab->doc, tab->doc.cursor);
@@ -692,6 +594,7 @@ b32 note_app_update_and_render(NoteApp *app, const OS_Input *inp, SwCanvas *canv
             app->config_save_at = 0.0;
         }
     }
+    note_views_ext_maybe_open_first_run(app);
 
     NoteTab *tab = note_app_active_tab(app);
     if (inp->has_dropped_files) {
@@ -776,10 +679,17 @@ b32 note_app_update_and_render(NoteApp *app, const OS_Input *inp, SwCanvas *canv
             b32 submit = 0;
             if (textbox_handle_input(&app->find_box, inp, &app->frame, &submit)) {
                 app->find_query_hash = 0;
+                app->find_wrap_locked = 0;
+                app->find_wrap_lock_dir = 0;
                 pre_redraw = 1;
             }
             if (submit) {
-                chrome_find_step(app, tab, (inp->mods & OS_MOD_SHIFT) != 0);
+                for (isize ki = 0; !inp->ime_active && ki < inp->key_count; ++ki) {
+                    if (inp->keys[ki].key == OS_KEY_RETURN) {
+                        b32 back = (inp->keys[ki].mods & OS_MOD_SHIFT) != 0;
+                        chrome_find_step_ex(app, tab, back, inp->keys[ki].is_repeat);
+                    }
+                }
                 pre_redraw = 1;
             }
         } else if (app->focus == FOCUS_REPLACE && app->replace_open) {
@@ -805,12 +715,14 @@ b32 note_app_update_and_render(NoteApp *app, const OS_Input *inp, SwCanvas *canv
             } else if (tab && tab->view_id == VIEW_JSON_TREE && !tab->is_diff &&
                        !tab->doc.is_binary && tab->lang == SYN_LANG_JSON) {
                 note_json_tree_handle_input(app, tab, inp, &pre_redraw);
-            } else if (tab && syn_lang_is_table(tab->lang) && tab->md_wysiwyg && !tab->doc.is_binary) {
+            } else if (tab && (tab->view_id == VIEW_TABLE ||
+                               (syn_lang_is_table(tab->lang) && tab->md_wysiwyg)) &&
+                       !tab->doc.is_binary && !tab->is_diff) {
                 note_table_handle_keys(app, tab, inp, now_sec, &pre_redraw);
             } else if (tab && tab->lang == SYN_LANG_MARKDOWN && tab->md_wysiwyg && !tab->doc.is_binary &&
                        md_tbl_is_active(tab)) {
                 md_tbl_handle_keys(app, tab, inp, now_sec, &pre_redraw);
-            } else if (!tab || !tab->hex_mode) {
+            } else if (!tab || (!tab->hex_mode && tab->view_id != VIEW_BIN_INFO)) {
                 note_handle_editor_keys(app, tab, inp, now_sec, &pre_redraw);
             }
         }
@@ -881,7 +793,7 @@ b32 note_app_update_and_render(NoteApp *app, const OS_Input *inp, SwCanvas *canv
     PROF_END();
 
     note_toast_tick_dismiss(app, now_sec);
-    note_views_render_editor_area(&ui, tab, ca);
+    note_views_ext_render_editor_area(&ui, tab, ca);
     PROF_BEGIN("note_status_popovers");
     if (!app->distraction_free) draw_status_bar(&ui, tab, ca);
     if (pop_before == POP_NONE && app->popover != POP_NONE) ca->clicked_chrome_toggle = 1;
@@ -919,81 +831,10 @@ b32 note_app_update_and_render(NoteApp *app, const OS_Input *inp, SwCanvas *canv
     note_ime_finish_frame(app, inp, ime_pre);
     if (app->fast_paint.valid) app->fast_paint.last_cursor = cursor;
     os_set_cursor(cursor);
+    if (app->skip_bg_in_render && !app->deferred_init_done && !app->first_run_done &&
+        !app->no_config && !app->is_secondary_instance && app->popover == POP_NONE) {
+        mid_redraw = 1;
+    }
     app->immediate_redraw = mid_redraw || app->synth_click_release_pending || app->has_synth_inp;
     return app->animating;
-}
-
-b32 note_app_save_frame_png_rect(NoteApp *app, const u32 *live_px, i32 live_w, i32 live_h,
-                                 const Rect *crop_rect, const char *png_path,
-                                 i32 *out_w, i32 *out_h, isize *out_bytes) {
-    if (out_w) *out_w = 0;
-    if (out_h) *out_h = 0;
-    if (out_bytes) *out_bytes = 0;
-    if (!app || !png_path || !png_path[0]) return 0;
-
-    i32 w = live_w;
-    i32 h = live_h;
-    const u32 *px = live_px;
-    u32 *tmp_px = 0;
-    if (!px || w <= 0 || h <= 0) {
-        w = i32_clamp(NV_CAPTURE_MIN_W, (app->saved_win.w >= NV_CAPTURE_MIN_W) ? app->saved_win.w : NV_CAPTURE_DEF_W, NV_CAPTURE_MAX_DIM);
-        h = i32_clamp(NV_CAPTURE_MIN_H, (app->saved_win.h >= NV_CAPTURE_MIN_H) ? app->saved_win.h : NV_CAPTURE_DEF_H, NV_CAPTURE_MAX_DIM);
-        tmp_px = (u32 *)os_mem_calloc((usize)w * (usize)h, sizeof(u32));
-        if (!tmp_px) return 0;
-        SwCanvas cv;
-        canvas_init(&cv, tmp_px, w, h);
-        OS_Input inp = { .win_w = w, .win_h = h, .visible = 1, .focused = 1,
-                         .mouse_x = IDX_NONE, .mouse_y = IDX_NONE, .exposed = 1, .refresh_hz = OS_HZ_DEFAULT };
-        b32 prev_skip = app->skip_bg_in_render;
-        app->skip_bg_in_render = 1;
-        app->fast_paint.valid = 0;
-        app->pop_fast_paint.valid = 0;
-        f64 now = (app->last_time_sec > 0.0) ? app->last_time_sec : os_now_sec();
-        (void)note_app_update_and_render(app, &inp, &cv, now);
-        app->skip_bg_in_render = prev_skip;
-        px = tmp_px;
-    }
-
-    const u32 *enc_px = px;
-    i32 enc_w = w;
-    i32 enc_h = h;
-    u32 *crop_px = 0;
-    if (crop_rect) {
-        i32 x0 = i32_clamp(0, crop_rect->x, w);
-        i32 y0 = i32_clamp(0, crop_rect->y, h);
-        enc_w = i32_clamp(x0, crop_rect->x + crop_rect->w, w) - x0;
-        enc_h = i32_clamp(y0, crop_rect->y + crop_rect->h, h) - y0;
-        crop_px = (enc_w > 0 && enc_h > 0) ? (u32 *)os_mem_alloc((usize)enc_w * (usize)enc_h * sizeof(u32)) : 0;
-        if (!crop_px) {
-            os_mem_free(tmp_px);
-            return 0;
-        }
-        for (i32 row = 0; row < enc_h; ++row) {
-            mem_copy(crop_px + (usize)row * (usize)enc_w,
-                     px + (usize)(y0 + row) * (usize)w + (usize)x0, (usize)enc_w * sizeof(u32));
-        }
-        enc_px = crop_px;
-    }
-
-    u8 *png = 0;
-    isize png_len = 0;
-    b32 enc_ok = os_encode_png(enc_px, enc_w, enc_h, &png, &png_len);
-    os_mem_free(crop_px);
-    os_mem_free(tmp_px);
-    if (!enc_ok || !png || png_len <= 0) {
-        os_mem_free(png);
-        return 0;
-    }
-    b32 wrote = os_fs_write_file_atomic(png_path, png, png_len);
-    os_mem_free(png);
-    if (!wrote) return 0;
-    if (out_w) *out_w = enc_w;
-    if (out_h) *out_h = enc_h;
-    if (out_bytes) *out_bytes = png_len;
-    return 1;
-}
-
-b32 note_app_save_frame_png(NoteApp *app, const u32 *live_px, i32 live_w, i32 live_h,
-                            const char *png_path, i32 *out_w, i32 *out_h, isize *out_bytes) {
-    return note_app_save_frame_png_rect(app, live_px, live_w, live_h, 0, png_path, out_w, out_h, out_bytes);
 }

@@ -833,6 +833,8 @@ static b32 codec_epub_import(NoteCodecImportCtx *ctx) {
     return 1;
 }
 
+static b32 epub_write_tab(const NoteCodecExportCtx *ctx);
+
 static void note_codec_epub_register(void) {
     NoteFormatCodec c;
     mem_zero(&c, sizeof(c));
@@ -843,11 +845,14 @@ static void note_codec_epub_register(void) {
     c.exts             = ".epub";
     c.magic            = kEpubZipLocalSig;
     c.magic_len        = EPUB_SIG_LEN;
-    c.flags            = CODEC_F_READ | CODEC_F_CONTAINER;
+    c.flags            = CODEC_F_READ | CODEC_F_WRITE | CODEC_F_EXPORT | CODEC_F_CONTAINER | CODEC_F_OPEN_WITH;
     c.default_view     = VIEW_MD_HYBRID;
     c.max_import_bytes = EPUB_MAX_IMPORT_BYTES;
     c.probe            = codec_epub_probe;
     c.probe_meta       = codec_epub_probe_meta;
     c.import_doc       = codec_epub_import;
+    c.export_doc       = epub_write_tab;
     note_codec_register(&c);
 }
+
+#include "app/note_codec_v3.h"

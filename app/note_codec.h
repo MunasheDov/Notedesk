@@ -31,7 +31,7 @@ enum {
     CODEC_ASSET_MAX_COUNT      = 512,
     CODEC_ASSET_MAX_ITEM_BYTES = 32 * 1024 * 1024,
     CODEC_ASSET_MAX_TOTAL      = 128 * 1024 * 1024,
-    CODEC_PROBE_HEAD_BYTES     = 16,
+    CODEC_PROBE_HEAD_BYTES     = 1024,
     CODEC_RTF_MAX_IMPORT_BYTES = 32 * 1024 * 1024,
     CODEC_PREVIEW_MAX_READ     = 256 * 1024,
     CODEC_PREVIEW_MAX_LINES    = 9,
@@ -579,12 +579,14 @@ static NoteFormatCodec g_note_codecs[CODEC_ID_MAX] = {
 };
 
 static void note_codecs_register_extra(void);
+static void note_codec_adopt_stream_bin(NoteTab *tab, const NoteFormatCodec *cand, const char *path);
 static b32 g_note_codecs_extra_ready = 0;
 
 static inline void note_codecs_ensure_init(void) {
     if (!g_note_codecs_extra_ready) {
         g_note_codecs_extra_ready = 1;
         note_codecs_register_extra();
+        note_codecs_v3_register();
     }
 }
 
@@ -692,6 +694,9 @@ const char *note_codec_short_name(NoteCodecId id) {
     if (id == CODEC_ID_EPUB) return "EPUB";
     if (id == CODEC_ID_HTML) return "HTML";
     if (id == CODEC_ID_PDF) return "PDF";
+    if (id == CODEC_ID_MOBI) return "MOBI";
+    if (id == CODEC_ID_DJVU) return "DjVu";
+    if (id == CODEC_ID_BIN) return "Binary";
     return "";
 }
 
@@ -711,7 +716,9 @@ b32 note_codec_open_into_tab(NoteApp *app, NoteTab *tab, const char *path,
         note_sheet_book_free(&tab->sheets);
         tab->codec_id = CODEC_ID_RAW_TEXT;
         tab->codec_lossy_confirmed = 0;
-        return doc_open_file(&tab->doc, path, err, err_cap);
+        if (!doc_open_file(&tab->doc, path, err, err_cap)) return 0;
+        note_codec_adopt_stream_bin(tab, cand, path);
+        return 1;
     }
 
     OS_FileMap fm = {0};
@@ -924,7 +931,7 @@ b32 note_codec_probe_preview(const char *path, i64 *out_lines, b32 *out_approx,
                              b32 *out_binary, char *out_preview, isize prev_cap) {
     if (!path || !path[0]) return 0;
     const NoteFormatCodec *cand = note_codec_find_by_ext(path, CODEC_F_READ);
-    if (!cand || (cand->flags & CODEC_F_STREAM_MMAP) != 0u) return 0;
+    if (!cand || ((cand->flags & CODEC_F_STREAM_MMAP) != 0u && !cand->probe_meta)) return 0;
 
     OS_FileMap fm = {0};
     u8 *heap_buf = 0;

@@ -11,50 +11,24 @@
  */
 
 enum {
-    NE_MAX_VIS_ROWS          = 256,
-    NE_FONT_PX_MIN           = 8,
-    NE_FONT_PX_MAX           = 72,
-    NE_LINE_PAD_Y            = 4,
-    NE_GUTTER_PAD_X          = 10,
-    NE_TEXT_PAD_X            = 8,
-    NE_TEXT_PAD_Y            = 6,
-    NE_GUTTER_MIN_DIGS       = 4,
-    NE_CARET_W_MIN           = 2,
-    NE_SCROLL_LINES_WHL      = 3,
-    NE_DBLCLK_DIST           = 6,
-    NE_CLICK_WORD            = 2,
-    NE_CLICK_LINE            = 3,
-    NE_VBAR_THUMB_MIN        = 24,
-    NE_VBAR_INSET            = 2,
-    NE_WS_DOT_MIN            = 2,
-    NE_WS_IDEO_SPACE         = 0x3000u,
-    NE_SYN_BUF_CAP           = 65536,
-    NE_SYN_SPAN_CAP          = 4096,
-    NE_HSCROLL_STEP_PX       = 48,
-    NE_DEC_BASE              = 10,
-    NE_MIN_DIGIT_W           = 6,
-    NE_WS_DOT_DIV            = 9,
-    NE_WS_TAB_IN_L           = 3,
-    NE_WS_TAB_IN_R           = 4,
-    NE_WS_TAB_MIN_ADV        = 6,
-    NE_WS_TAB_TIP            = 3,
-    NE_WS_IDEO_DIV           = 6,
-    NE_WS_IDEO_MIN           = 4,
-    NE_EOL_FONT_SUB          = 4,
-    NE_EOL_GAP_X             = 4,
-    NE_VBAR_MIN_H            = 4,
-    NE_VBAR_MIN_W            = 8,
-    NE_WRAP_MIN_W            = 40,
-    NE_SEL_EOL_MIN_W         = 6,
-    NE_CARET_MIN_H           = 4,
-    NE_PPI_MIN               = 48,
-    NE_PPI_MAX               = 600,
-    NE_SCROLL_MAX_REM_PX     = 4096,
-    NE_ASCII_CTRL_MAX        = 0x20u,
-    NE_ASCII_DEL             = 0x7Fu,
-    NE_UTF8_SURR_LO          = 0xD800u,
-    NE_UTF8_SURR_HI          = 0xDFFFu,
+    NE_MAX_VIS_ROWS    = 256,   NE_FONT_PX_MIN     = 8,      NE_FONT_PX_MAX     = 72,
+    NE_LINE_PAD_Y      = 4,     NE_GUTTER_PAD_X    = 10,     NE_TEXT_PAD_X      = 8,
+    NE_TEXT_PAD_Y      = 6,     NE_GUTTER_MIN_DIGS = 4,      NE_CARET_W_MIN     = 2,
+    NE_SCROLL_LINES_WHL = 3,    NE_DBLCLK_DIST     = 6,      NE_CLICK_WORD      = 2,
+    NE_CLICK_LINE      = 3,     NE_VBAR_THUMB_MIN  = 24,     NE_VBAR_INSET      = 2,
+    NE_WS_DOT_MIN      = 2,     NE_WS_IDEO_SPACE   = 0x3000u, NE_SYN_BUF_CAP    = 65536,
+    NE_SYN_SPAN_CAP    = 4096,  NE_HSCROLL_STEP_PX = 48,     NE_DEC_BASE        = 10,
+    NE_MIN_DIGIT_W     = 6,     NE_WS_DOT_DIV      = 9,      NE_WS_TAB_IN_L     = 3,
+    NE_WS_TAB_IN_R     = 4,     NE_WS_TAB_MIN_ADV  = 6,      NE_WS_TAB_TIP      = 3,
+    NE_WS_IDEO_DIV     = 6,     NE_WS_IDEO_MIN     = 4,      NE_EOL_FONT_SUB    = 4,
+    NE_EOL_GAP_X       = 4,     NE_VBAR_MIN_H      = 4,      NE_VBAR_MIN_W      = 8,
+    NE_WRAP_MIN_W      = 40,    NE_SEL_EOL_MIN_W   = 6,      NE_CARET_MIN_H     = 4,
+    NE_PPI_MIN         = 48,    NE_PPI_MAX         = 600,    NE_SCROLL_MAX_REM_PX = 4096,
+    NE_ASCII_CTRL_MAX  = 0x20u, NE_ASCII_DEL       = 0x7Fu,
+    NE_UTF8_SURR_LO    = 0xD800u, NE_UTF8_SURR_HI  = 0xDFFFu,
 };
+
+static inline b32 note_tab_wants_line_numbers(const NoteApp *app, const NoteTab *tab);
 
 static const f64 NE_DBLCLK_SEC           = 0.45;
 static const f32 NE_HALF_ROUND           = 0.5f;
@@ -113,7 +87,7 @@ static i32 editor_line_height(const NoteApp *app) {
 }
 
 static i32 editor_gutter_width(const NoteApp *app, const NoteTab *tab) {
-    if (!app->show_line_numbers || !tab) return 0;
+    if (!note_tab_wants_line_numbers(app, tab)) return 0;
     i32 fpx = editor_font_px(app);
     i64 tot = doc_total_lines(&tab->doc);
     i32 digits = 1;
@@ -450,7 +424,8 @@ static void draw_editor_viewport(NoteUi *ui, NoteTab *tab, Rect er) {
         app->anchors.toolbar_rect = rect_make(0, 0, 0, 0);
         app->anchors.status_rect = rect_make(0, 0, 0, 0);
     }
-    if (tab && syn_lang_is_table(tab->lang) && tab->md_wysiwyg && !tab->doc.is_binary) {
+    if (tab && (tab->view_id == VIEW_TABLE || (syn_lang_is_table(tab->lang) && tab->md_wysiwyg)) &&
+        !tab->doc.is_binary && !tab->is_diff) {
         note_table_draw_viewport(ui, tab, er);
         PROF_END();
         return;
@@ -483,6 +458,13 @@ static void draw_editor_viewport(NoteUi *ui, NoteTab *tab, Rect er) {
         PROF_END();
         return;
     }
+
+    b32 allow_mm = (!tab->word_mode && !tab->hex_mode && !tab->is_diff && !tab->doc.is_binary &&
+                    tab->view_id != VIEW_TABLE && tab->view_id != VIEW_BIN_INFO &&
+                    tab->view_id != VIEW_WORD && tab->view_id != VIEW_HEX &&
+                    tab->view_id != VIEW_DIFF) ? 1 : 0;
+    i32 mm_w = allow_mm ? note_minimap_width(ui, er) : 0;
+    Rect mm_r = (mm_w > 0) ? rect_cut_right(&er, mm_w) : rect_make(0, 0, 0, 0);
 
     i32 eff_tab_w = note_tab_effective_tab_width(app, tab);
     i64 total_lines = doc_total_lines(&tab->doc);
@@ -982,8 +964,15 @@ static void draw_editor_viewport(NoteUi *ui, NoteTab *tab, Rect er) {
     note_fast_paint_capture(app, tab, inp, c, text_r, base_x, wrap_w, lh, fpx, text_dy,
                             eff_tab_w, cur_line, has_sel, fp_cur_y, fp_cur_nseg,
                             fp_cur_syn_off, fp_cur_str, spans, span_count);
+    if (app->fast_paint.valid) {
+        app->fast_paint.code_line_numbers = note_tab_wants_line_numbers(app, tab);
+        app->fast_paint.show_minimap = app->show_minimap;
+        app->fast_paint.show_dir_browser = app->show_dir_browser;
+        if (app->show_minimap || tab->view_id != VIEW_RAW) app->fast_paint.valid = 0;
+    }
     note_draw_autoscroll_anchor(ui, er);
     note_editor_canvas_end(c);
+    if (mm_w > 0) note_minimap_draw(ui, tab, mm_r);
     vb_ctx.total_lines = doc_total_lines(&tab->doc);
     vb_ctx.cur_line = cur_line;
     editor_get_max_scroll(app, tab, vb_ctx.total_lines, cur_line, i32_max(lh, er.h - text_pad_y),
