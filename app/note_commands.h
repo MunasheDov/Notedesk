@@ -403,6 +403,20 @@ static const NoteCmdDef kNoteCommands[] = {
     { CMD_FOLD_ALL, "View", "Fold All", "", OS_KEY_NONE, 0, CMD_F_PALETTE | CMD_F_NEEDS_TAB },
     { CMD_UNFOLD_ALL, "View", "Unfold All", "Ctrl+Shift+]", OS_KEY_RBRACKET, OS_MOD_CTRL | OS_MOD_SHIFT, CMD_F_GLOBAL | CMD_F_EDITOR_ONLY | CMD_F_PALETTE | CMD_F_HELP | CMD_F_NEEDS_TAB },
     { CMD_TOGGLE_SPELL_CHECK, "View", "Spell Check", "", OS_KEY_NONE, 0, CMD_F_PALETTE },
+    { CMD_QUICK_OPEN, "Navigation", "Quick Open File\xE2\x80\xA6", "Ctrl+E", OS_KEY_E, OS_MOD_CTRL, CMD_F_GLOBAL | CMD_F_PALETTE | CMD_F_HELP },
+    { CMD_GOTO_SYMBOL, "Navigation", "Go to Symbol\xE2\x80\xA6", "Ctrl+Shift+P", OS_KEY_P, OS_MOD_CTRL | OS_MOD_SHIFT, CMD_F_GLOBAL | CMD_F_PALETTE | CMD_F_HELP | CMD_F_NEEDS_TAB },
+    { CMD_MC_SELECT_ALL_OCC, "Edit", "Select All Occurrences", "Alt+Shift+L", OS_KEY_L, OS_MOD_ALT | OS_MOD_SHIFT, CMD_F_GLOBAL | CMD_F_EDITOR_ONLY | CMD_F_PALETTE | CMD_F_HELP | CMD_F_NEEDS_TAB },
+    { CMD_MC_ADD_LINE_ENDS, "Edit", "Add Cursors to Line Ends", "Alt+Shift+I", OS_KEY_I, OS_MOD_ALT | OS_MOD_SHIFT, CMD_F_GLOBAL | CMD_F_EDITOR_ONLY | CMD_F_PALETTE | CMD_F_HELP | CMD_F_NEEDS_TAB },
+    { CMD_MC_SKIP_OCCURRENCE, "Edit", "Skip Next Occurrence", "", OS_KEY_NONE, 0, CMD_F_PALETTE | CMD_F_NEEDS_TAB },
+    { CMD_MC_UNDO_CURSOR, "Edit", "Undo Last Cursor", "", OS_KEY_NONE, 0, CMD_F_PALETTE | CMD_F_NEEDS_TAB },
+    { CMD_OPEN_ENCODING, "File", "Text Encoding\xE2\x80\xA6", "", OS_KEY_NONE, 0, CMD_F_PALETTE | CMD_F_NEEDS_TAB },
+    { CMD_CASE_CAMEL, "Edit", "Convert to camelCase", "", OS_KEY_NONE, 0, CMD_F_PALETTE | CMD_F_NEEDS_TAB },
+    { CMD_CASE_SNAKE, "Edit", "Convert to snake_case", "", OS_KEY_NONE, 0, CMD_F_PALETTE | CMD_F_NEEDS_TAB },
+    { CMD_CASE_KEBAB, "Edit", "Convert to kebab-case", "", OS_KEY_NONE, 0, CMD_F_PALETTE | CMD_F_NEEDS_TAB },
+    { CMD_SORT_LINES_NOCASE, "Edit", "Sort Lines (Case-Insensitive)", "", OS_KEY_NONE, 0, CMD_F_PALETTE | CMD_F_NEEDS_TAB },
+    { CMD_SORT_LINES_NUMERIC, "Edit", "Sort Lines (Numeric)", "", OS_KEY_NONE, 0, CMD_F_PALETTE | CMD_F_NEEDS_TAB },
+    { CMD_INSERT_LINE_BELOW, "Edit", "Insert Line Below", "Ctrl+Enter", OS_KEY_NONE, 0, CMD_F_PALETTE | CMD_F_HELP | CMD_F_NEEDS_TAB },
+    { CMD_INSERT_LINE_ABOVE, "Edit", "Insert Line Above", "Ctrl+Shift+Enter", OS_KEY_NONE, 0, CMD_F_PALETTE | CMD_F_HELP | CMD_F_NEEDS_TAB },
 };
 
 const NoteCmdDef *note_commands_table(isize *out_count) {

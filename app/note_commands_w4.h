@@ -456,6 +456,59 @@ static b32 note_cmd_exec_w4(NoteApp *app, NoteTab *tab, i32 target_tab, NoteCmdI
         case CMD_TOGGLE_SPELL_CHECK:
             note_spell_toggle(app);
             return 1;
+        case CMD_QUICK_OPEN:
+            note_app_open_quick_open(app);
+            return 1;
+        case CMD_GOTO_SYMBOL:
+            if (!tab || tab->is_diff) return 0;
+            note_app_open_goto_symbol(app);
+            return 1;
+        case CMD_MC_SELECT_ALL_OCC:
+            if (!tab || tab->is_diff) return 0;
+            if (!note_mc_select_all_occurrences(app, tab)) return 0;
+            app->fast_paint.valid = 0;
+            return 1;
+        case CMD_MC_ADD_LINE_ENDS:
+            if (!tab || tab->is_diff) return 0;
+            if (!note_mc_add_line_ends(app, tab)) return 0;
+            app->fast_paint.valid = 0;
+            return 1;
+        case CMD_MC_SKIP_OCCURRENCE:
+            if (!tab || tab->is_diff) return 0;
+            if (!note_mc_skip_last_occurrence(app, tab)) return 0;
+            app->fast_paint.valid = 0;
+            return 1;
+        case CMD_MC_UNDO_CURSOR:
+            if (!tab || tab->is_diff) return 0;
+            if (!note_mc_undo_last_cursor(app, tab)) return 0;
+            app->fast_paint.valid = 0;
+            return 1;
+        case CMD_OPEN_ENCODING:
+            if (!tab || tab->is_diff) return 0;
+            note_app_toggle_popover(app, POP_ENCODING);
+            return 1;
+        case CMD_CASE_CAMEL:
+        case CMD_CASE_SNAKE:
+        case CMD_CASE_KEBAB:
+            if (!tab || tab->is_diff) return 0;
+            if (doc_transform_ident_case(&tab->doc, (i32)(id - CMD_CASE_CAMEL), now_sec)) {
+                note_cmd_mark_tab_edited(app, tab, now_sec);
+            }
+            return 1;
+        case CMD_SORT_LINES_NOCASE:
+        case CMD_SORT_LINES_NUMERIC:
+            if (!tab || tab->is_diff) return 0;
+            if (doc_sort_lines_ex(&tab->doc, 0, id == CMD_SORT_LINES_NOCASE, id == CMD_SORT_LINES_NUMERIC, now_sec)) {
+                note_cmd_mark_tab_edited(app, tab, now_sec);
+            }
+            return 1;
+        case CMD_INSERT_LINE_BELOW:
+        case CMD_INSERT_LINE_ABOVE:
+            if (!tab || tab->is_diff) return 0;
+            if (doc_insert_line_rel(&tab->doc, id == CMD_INSERT_LINE_ABOVE, app->auto_indent, now_sec)) {
+                note_cmd_mark_tab_edited(app, tab, now_sec);
+            }
+            return 1;
         default:
             if (id >= CMD_TBL_COL_FMT_AUTO && id <= CMD_TBL_COL_DROP_EMPTY) {
                 return note_cmd_exec_w5_tbl_col(app, tab, id, now_sec);

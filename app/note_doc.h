@@ -207,6 +207,8 @@ b32  doc_toggle_markdown_checkbox(NoteDoc *d, i64 line_idx, f64 now_sec);
 b32  doc_convert_eol(NoteDoc *d, NoteEol new_eol, f64 now_sec);
 b32  doc_trim_trailing_whitespace(NoteDoc *d, f64 now_sec);
 b32  doc_sort_lines(NoteDoc *d, b32 descending, f64 now_sec);
+b32  doc_sort_lines_ex(NoteDoc *d, b32 descending, b32 ignore_case, b32 numeric, f64 now_sec);
+b32  doc_transform_ident_case(NoteDoc *d, i32 mode, f64 now_sec);
 b32  doc_transform_case(NoteDoc *d, NoteCaseMode mode, f64 now_sec);
 b32  doc_dedupe_lines(NoteDoc *d, f64 now_sec);
 b32  doc_remove_blank_lines(NoteDoc *d, f64 now_sec);

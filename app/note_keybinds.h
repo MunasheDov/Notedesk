@@ -247,6 +247,20 @@ static const NoteCmdNameEntry kNoteCmdNames[] = {
     { CMD_FOLD_ALL,                "fold_all" },
     { CMD_UNFOLD_ALL,              "unfold_all" },
     { CMD_TOGGLE_SPELL_CHECK,      "toggle_spell_check" },
+    { CMD_QUICK_OPEN,              "quick_open" },
+    { CMD_GOTO_SYMBOL,             "goto_symbol" },
+    { CMD_MC_SELECT_ALL_OCC,       "mc_select_all_occurrences" },
+    { CMD_MC_ADD_LINE_ENDS,        "mc_add_line_ends" },
+    { CMD_MC_SKIP_OCCURRENCE,      "mc_skip_occurrence" },
+    { CMD_MC_UNDO_CURSOR,          "mc_undo_cursor" },
+    { CMD_OPEN_ENCODING,           "open_encoding" },
+    { CMD_CASE_CAMEL,              "case_camel" },
+    { CMD_CASE_SNAKE,              "case_snake" },
+    { CMD_CASE_KEBAB,              "case_kebab" },
+    { CMD_SORT_LINES_NOCASE,       "sort_lines_nocase" },
+    { CMD_SORT_LINES_NUMERIC,      "sort_lines_numeric" },
+    { CMD_INSERT_LINE_BELOW,       "insert_line_below" },
+    { CMD_INSERT_LINE_ABOVE,       "insert_line_above" },
 };
 
 static const NoteKeyNameEntry kNoteKeyNames[] = {

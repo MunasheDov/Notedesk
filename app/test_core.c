@@ -927,6 +927,10 @@ static void test_updater_core(void) {
 #include "app/test_w30_chrome.h"
 #include "app/test_w30_status.h"
 #include "app/test_w30_find.h"
+#include "app/test_w31_mc.h"
+#include "app/test_w31_enc.h"
+#include "app/test_w31_ergo.h"
+#include "app/test_w31_nav.h"
 
 /* ---- Entrypoint ---- */
 
@@ -970,6 +974,10 @@ static i32 run_all_tests(void) {
     run_w30_chrome_tests();
     run_w30_status_tests();
     run_w30_find_tests();
+    run_w31_mc_tests();
+    run_w31_enc_tests();
+    run_w31_ergo_tests();
+    run_w31_nav_tests();
     os_scratch_release();
     test_log(0, "NoteDesk core tests: %d assertions, %d failed\n", g_tests_run, g_tests_failed);
     return g_tests_failed == 0 ? 0 : 1;
