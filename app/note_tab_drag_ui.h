@@ -46,7 +46,13 @@ enum {
     NTDU_ASCII_DEL          = 0x7Fu,
     NTDU_UTF8_LEAD_MIN      = 0x80u,
     NTDU_INCOMING_INSET     = 4,
+    NTDU_SPLIT_ZONE_A       = 42,
+    NTDU_SPLIT_LABEL_BG_A   = 230,
+    NTDU_SPLIT_LABEL_PAD    = 12,
 };
+
+static const f32 NTDU_SPLIT_ZONE_FRAC = 0.22f;
+static const f32 NTDU_SPLIT_RATIO_EPS = 0.10f;
 
 static const f64 NTDU_SIBS_STALE_SEC = -10.0;
 
@@ -338,6 +344,17 @@ static inline b32 ntdu_cancel_requested(const OS_Input *inp) {
     return 0;
 }
 
+static inline Rect note_tab_drag_split_drop_zone(const NoteApp *app, i32 tabs_h) {
+    if (!app) return rect_make(0, 0, 0, 0);
+    Rect ed = app->anchors.editor_rect;
+    if (ed.w <= 0 || ed.h <= 0) return rect_make(0, 0, 0, 0);
+    i32 top = i32_max(ed.y, tabs_h);
+    i32 dh = (ed.y + ed.h) - top;
+    if (dh <= 0) return rect_make(0, 0, 0, 0);
+    i32 dw = i32_max(1, (i32)((f32)ed.w * NTDU_SPLIT_ZONE_FRAC + NTDU_HALF_F32));
+    return rect_make(ed.x + ed.w - dw, top, dw, dh);
+}
+
 static inline void note_tab_drag_update_and_draw(NoteUi *ui, ChromeAnchors *ca, i32 tabs_h,
                                                  i32 win_ctrl_x0, const Str *tab_labels) {
     if (!ui || !ui->app || !ca) return;
@@ -362,6 +379,11 @@ static inline void note_tab_drag_update_and_draw(NoteUi *ui, ChromeAnchors *ca, 
         b32 was_active = (app->tab_drag_state == TAB_DRAG_ACTIVE) ? 1 : 0;
         b32 was_detached = (v3 && v3->tab_drag_detached) ? 1 : 0;
         b32 was_win_move = (v3 && v3->tab_drag_win_move) ? 1 : 0;
+        Rect split_dz = note_tab_drag_split_drop_zone(app, tabs_h);
+        b32 dropped_split = (was_active && app->tab_count >= 2 && inp->mouse_in_window &&
+                             split_dz.w > 0 && ui_region_contains(split_dz, inp->mouse_x, inp->mouse_y))
+                                ? 1
+                                : 0;
         if (v3 && v3->tab_drag_preview_shown) {
             os_drag_preview_hide();
             v3->tab_drag_preview_shown = 0;
@@ -369,7 +391,18 @@ static inline void note_tab_drag_update_and_draw(NoteUi *ui, ChromeAnchors *ca, 
         app->tab_drag_state = TAB_DRAG_IDLE;
         app->dragging_tab = tab_h_nil();
         app->drag_tab_target = tab_h_nil();
-        if (was_active && !app->tabs[from].is_diff && (was_detached || was_win_move)) {
+        if (dropped_split) {
+            app->split_active = 1;
+            app->split_tab = tab_h_from_idx0(from);
+            app->split_focus_right = 1;
+            if (app->split_ratio <= NTDU_SPLIT_RATIO_EPS || app->split_ratio >= 1.0f - NTDU_SPLIT_RATIO_EPS) {
+                app->split_ratio = NTDU_HALF_F32;
+            }
+            app->tabs[app->active_tab].max_scroll_valid = 0;
+            app->tabs[from].max_scroll_valid = 0;
+            app->fast_paint.valid = 0;
+            *ui->f.needs_redraw = 1;
+        } else if (was_active && !app->tabs[from].is_diff && (was_detached || was_win_move)) {
             note_tab_drag_complete_detached(app, v3, from, was_win_move ? 1 : 0);
             *ui->f.needs_redraw = 1;
         }
@@ -421,7 +454,34 @@ static inline void note_tab_drag_update_and_draw(NoteUi *ui, ChromeAnchors *ca, 
         return;
     }
 
-    /* Multi-Tab Detach Hysteresis */
+    /* Multi-Tab Detach Hysteresis & Drag-to-Split Right Drop Zone */
+    Rect split_dz = note_tab_drag_split_drop_zone(app, tabs_h);
+    b32 over_split_dz = (app->tab_count >= 2 && inp->mouse_in_window && split_dz.w > 0 &&
+                         ui_region_contains(split_dz, inp->mouse_x, inp->mouse_y))
+                            ? 1
+                            : 0;
+    if (over_split_dz) {
+        if (v3) v3->tab_drag_detached = 0;
+        Color dz_bg = rgba(th->accent_bg.r, th->accent_bg.g, th->accent_bg.b, NTDU_SPLIT_ZONE_A);
+        draw_rect_fill(c, split_dz, dz_bg);
+        draw_rect_outline(c, split_dz, th->accent_bg, 2);
+        Str lbl = STR("Drop to Split Right");
+        i32 f12 = ui_font_px(z, app->tw.font_ui_sm);
+        OS_FontMetrics fm12 = os_font_metrics(OS_FONT_BOLD, f12);
+        i32 lw = os_text_width(OS_FONT_BOLD, f12, lbl);
+        i32 pw = i32_min(split_dz.w - NTDU_INCOMING_INSET * 2, lw + NTDU_SPLIT_LABEL_PAD * 2);
+        i32 ph = fm12.line_height + NTDU_SPLIT_LABEL_PAD;
+        Rect pill = rect_make(split_dz.x + (split_dz.w - pw) / 2,
+                              split_dz.y + (split_dz.h - ph) / 2, pw, ph);
+        draw_rect_fill(c, pill, rgba(th->bar_bg.r, th->bar_bg.g, th->bar_bg.b, NTDU_SPLIT_LABEL_BG_A));
+        draw_rect_outline(c, pill, th->accent_bg, 1);
+        draw_text(c, OS_FONT_BOLD, f12, pill.x + (pill.w - lw) / 2,
+                  pill.y + (pill.h - fm12.line_height) / 2, lbl, th->text);
+        *ui->f.cursor = OS_CURSOR_HAND;
+        *ui->f.needs_redraw = 1;
+        return;
+    }
+
     if (v3 && can_detach) {
         i32 detach_y = i32_max(tabs_h + NTDU_DETACH_PAD_Y, ui_sc(z, NTDU_DETACH_Y_DP, NTDU_DETACH_MIN_Y));
         b32 outside_win = (!inp->mouse_in_window || inp->mouse_y > detach_y ||

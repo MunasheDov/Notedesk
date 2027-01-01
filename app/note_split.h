@@ -22,6 +22,12 @@ enum {
     NSPLIT_TITLE_BUF_CAP = 128,
     NSPLIT_MIN_TITLE_W   = 40,
     NSPLIT_MIN_PANE_DIV  = 3,
+    NSPLIT_PICKER_ROW_MIN = 20,
+    NSPLIT_PICKER_MAX_H  = 240,
+    NSPLIT_PICKER_MIN_W  = 160,
+    NSPLIT_PICKER_PAD_X  = 8,
+    NSPLIT_VBAR_MIN_W    = 14,
+    NSPLIT_FOCUS_BORDER_A = 140,
 };
 
 static const f32 NSPLIT_RATIO_DEF   = 0.50f;
@@ -34,6 +40,8 @@ static const f32 NSPLIT_PAD_X_DP    = 8.0f;
 static const f32 NSPLIT_BTN_PAD_DP  = 10.0f;
 static const f32 NSPLIT_CLOSE_W_DP  = 22.0f;
 static const f32 NSPLIT_ROUND_HALF  = 0.5f;
+static const f32 NSPLIT_VBAR_W_DP   = 16.0f;
+static const f32 NSPLIT_PICKER_ROW_DP = 22.0f;
 
 typedef struct {
     i64           top_line;
@@ -54,6 +62,9 @@ typedef struct {
 
 static f32 g_split_sec_rem_px = 0.0f;
 static f32 g_split_sec_vel_px = 0.0f;
+static b32 g_split_picker_open = 0;
+static b32 g_split_sync_armed = 0;
+static i64 g_split_last_primary_top = 0;
 
 static void note_split_seed_from_tab(NoteApp *app, const NoteTab *t) {
     if (!app || !t) return;
@@ -124,9 +135,61 @@ void note_split_close(NoteApp *app) {
     app->split_tab = tab_h_nil();
     g_split_sec_rem_px = 0.0f;
     g_split_sec_vel_px = 0.0f;
+    g_split_picker_open = 0;
+    g_split_sync_armed = 0;
     app->fast_paint.valid = 0;
     NoteTab *tab = note_app_active_tab(app);
     if (tab) tab->max_scroll_valid = 0;
+}
+
+void note_split_set_secondary_tab(NoteApp *app, i32 tab_idx) {
+    if (!app || !app->tabs || tab_idx < 0 || tab_idx >= app->tab_count) return;
+    app->split_active = 1;
+    app->split_tab = tab_h_from_idx0(tab_idx);
+    if (app->split_ratio <= NSPLIT_RATIO_EPS || app->split_ratio >= 1.0f - NSPLIT_RATIO_EPS) {
+        app->split_ratio = NSPLIT_RATIO_DEF;
+    }
+    note_split_seed_from_tab(app, &app->tabs[tab_idx]);
+    app->tabs[app->active_tab].max_scroll_valid = 0;
+    app->tabs[tab_idx].max_scroll_valid = 0;
+    g_split_sync_armed = 0;
+    g_split_picker_open = 0;
+    app->fast_paint.valid = 0;
+}
+
+void note_split_apply_sync_scroll(NoteApp *app) {
+    if (!app || !app->split_active || !app->tabs || app->tab_count <= 0) {
+        g_split_sync_armed = 0;
+        return;
+    }
+    NoteAppV3State *v3 = note_app_v3_ensure(app);
+    if (!v3 || !v3->split_sync_scroll) {
+        g_split_sync_armed = 0;
+        return;
+    }
+    i32 sec_idx = tab_h_to_idx0(app->split_tab);
+    if (sec_idx < 0 || sec_idx >= app->tab_count) {
+        g_split_sync_armed = 0;
+        return;
+    }
+    const NoteTab *pri = &app->tabs[app->active_tab];
+    if (!g_split_sync_armed) {
+        g_split_last_primary_top = pri->top_line;
+        g_split_sync_armed = 1;
+        return;
+    }
+    i64 delta = pri->top_line - g_split_last_primary_top;
+    g_split_last_primary_top = pri->top_line;
+    if (delta == 0) return;
+
+    NoteTab *sec = &app->tabs[sec_idx];
+    i64 max_ln = i64_max(0, doc_total_lines(&sec->doc) - 1);
+    if (sec_idx == app->active_tab) {
+        app->split_top_line = i64_clamp(0, app->split_top_line + delta, max_ln);
+    } else {
+        sec->top_line = i64_clamp(0, sec->top_line + delta, max_ln);
+        sec->max_scroll_valid = 0;
+    }
 }
 
 void note_split_toggle(NoteApp *app, b32 same_file) {
@@ -241,20 +304,41 @@ static void note_split_draw_pane_hdr(NoteUi *ui, Rect hdr_r, i32 tab_idx, b32 is
                 if (out_toggled) *out_toggled = 1;
             }
         }
+
+        NoteAppV3State *v3 = note_app_v3_ensure(app);
+        b32 sync_on = (v3 && v3->split_sync_scroll) ? 1 : 0;
+        Str sync_lbl = STR("Sync");
+        i32 sw = os_text_width(OS_FONT_REGULAR, f11, sync_lbl) + bpad * 2;
+        if (rem.w >= sw + NSPLIT_MIN_TITLE_W) {
+            Rect sr = rect_cut_right(&rem, sw);
+            UiBtnResult sres = ui_button(&ui->f, sr, sync_lbl, f11, 1, sync_on, 0, 1);
+            if (sres.hovered) {
+                note_set_hover_tooltip(app, STR("Sync Vertical Scroll"), sr.x + sr.w / 2, sr.y + sr.h, 1, ui->now_sec);
+                app->anchors.hit_tooltip = 1;
+            }
+            if (sres.clicked && v3) {
+                hit_btn = 1;
+                v3->split_sync_scroll = !v3->split_sync_scroll;
+                g_split_sync_armed = 0;
+                *ui->f.needs_redraw = 1;
+            }
+        }
     }
 
     if (!is_focused && !hit_btn && ui->f.allow_input &&
         ui_region_contains(rem, ui->f.inp->mouse_x, ui->f.inp->mouse_y) &&
         ui->f.inp->btn_pressed[OS_MBTN_LEFT]) {
-        note_split_switch_focus(app);
+        g_split_picker_open = !g_split_picker_open;
         *ui->f.needs_redraw = 1;
     }
 
     const NoteTab *t = (tab_idx >= 0 && tab_idx < app->tab_count) ? &app->tabs[tab_idx] : 0;
     const char *raw_name = (t && t->display_title[0]) ? t->display_title : "Untitled";
-    Str title = (t && t->doc.dirty)
-                    ? str_fmt(&app->frame, "%s *", raw_name)
-                    : str_from_cstr(raw_name);
+    Str title = !is_focused
+                    ? str_fmt(&app->frame, "%s%s \xE2\x96\xBE", raw_name, (t && t->doc.dirty) ? " *" : "")
+                    : ((t && t->doc.dirty)
+                           ? str_fmt(&app->frame, "%s *", raw_name)
+                           : str_from_cstr(raw_name));
     Rect tr = rect_pad_xy(rem, pad_x, 0);
     if (tr.w > 0) {
         OS_FontStyle fst = is_focused ? OS_FONT_BOLD : OS_FONT_REGULAR;
@@ -320,7 +404,13 @@ static void note_split_draw_secondary(NoteUi *ui, Rect sec_r, void (*draw_one)(N
     sec_inp->ime_active = 0;
     sec_inp->ime_len = 0;
     sec_inp->focused = 0;
+    i32 vbar_w = ui_sc(ui->f.scale, NSPLIT_VBAR_W_DP, NSPLIT_VBAR_MIN_W);
+    b32 over_vbar = ui->f.allow_input && !app->split_dragging &&
+                    ui_region_contains(rect_make(sec_r.x + sec_r.w - vbar_w, sec_r.y, vbar_w, sec_r.h),
+                                       orig_inp->mouse_x, orig_inp->mouse_y);
+    b32 keep_vbar_drag = (over_vbar || app->tabs[app->active_tab].dragging_vbar) ? 1 : 0;
     for (i32 bi = 0; bi < OS_MBTN_COUNT; ++bi) {
+        if (keep_vbar_drag && bi == OS_MBTN_LEFT) continue;
         sec_inp->btn_down[bi] = 0;
         sec_inp->btn_pressed[bi] = 0;
         sec_inp->btn_released[bi] = 0;
@@ -404,6 +494,7 @@ b32 note_split_render_panes(NoteUi *ui, Rect ed_r, void (*draw_one)(NoteUi *, Re
             app->tabs[app->active_tab].max_scroll_valid = 0;
             app->tabs[tab_h_to_idx0(app->split_tab)].max_scroll_valid = 0;
             app->fast_paint.valid = 0;
+            note_app_mark_config_dirty(app, 0, ui->now_sec);
             *ui->f.needs_redraw = 1;
         } else {
             app->split_dragging = 1;
@@ -412,6 +503,7 @@ b32 note_split_render_panes(NoteUi *ui, Rect ed_r, void (*draw_one)(NoteUi *, Re
     }
     if (app->split_dragging && !inp->btn_down[OS_MBTN_LEFT]) {
         app->split_dragging = 0;
+        note_app_mark_config_dirty(app, 0, ui->now_sec);
     }
     if (app->split_dragging) {
         f32 nr = (f32)(inp->mouse_x - ed_r.x) / (f32)i32_max(1, ed_r.w);
@@ -441,12 +533,14 @@ b32 note_split_render_panes(NoteUi *ui, Rect ed_r, void (*draw_one)(NoteUi *, Re
     i32 hdr_h = ui_sc(z, NSPLIT_HDR_H_DP, NSPLIT_HDR_MIN_H);
     b32 closed_split = 0;
     b32 toggled_mode = 0;
+    Rect sec_hdr_r = rect_make(0, 0, 0, 0);
     if (left_r.h > hdr_h + NSPLIT_MIN_BODY_H && right_r.h > hdr_h + NSPLIT_MIN_BODY_H) {
         Rect l_hdr = rect_cut_top(&left_r, hdr_h);
         Rect r_hdr = rect_cut_top(&right_r, hdr_h);
         b32 is_same = (tab_h_to_idx0(app->split_tab) == app->active_tab) ? 1 : 0;
         i32 l_tab = app->split_focus_right ? tab_h_to_idx0(app->split_tab) : app->active_tab;
         i32 r_tab = app->split_focus_right ? app->active_tab : tab_h_to_idx0(app->split_tab);
+        sec_hdr_r = app->split_focus_right ? l_hdr : r_hdr;
 
         note_split_draw_pane_hdr(ui, l_hdr, l_tab, !app->split_focus_right, 0, is_same, 0, 0);
         note_split_draw_pane_hdr(ui, r_hdr, r_tab, app->split_focus_right, 1, is_same,
@@ -468,8 +562,11 @@ b32 note_split_render_panes(NoteUi *ui, Rect ed_r, void (*draw_one)(NoteUi *, Re
     Rect focus_r = app->split_focus_right ? right_r : left_r;
     Rect sec_r = app->split_focus_right ? left_r : right_r;
 
-    if (ui->f.allow_input && !app->split_dragging && inp->btn_pressed[OS_MBTN_LEFT] &&
-        ui_region_contains(sec_r, inp->mouse_x, inp->mouse_y)) {
+    i32 vbar_w = ui_sc(z, NSPLIT_VBAR_W_DP, NSPLIT_VBAR_MIN_W);
+    b32 over_sec_vbar = ui_region_contains(rect_make(sec_r.x + sec_r.w - vbar_w, sec_r.y, vbar_w, sec_r.h),
+                                           inp->mouse_x, inp->mouse_y);
+    if (!g_split_picker_open && ui->f.allow_input && !app->split_dragging && !over_sec_vbar &&
+        inp->btn_pressed[OS_MBTN_LEFT] && ui_region_contains(sec_r, inp->mouse_x, inp->mouse_y)) {
         note_split_switch_focus(app);
         focus_r = app->split_focus_right ? right_r : left_r;
         sec_r = app->split_focus_right ? left_r : right_r;
@@ -479,8 +576,54 @@ b32 note_split_render_panes(NoteUi *ui, Rect ed_r, void (*draw_one)(NoteUi *, Re
     note_split_draw_secondary(ui, sec_r, draw_one);
 
     NoteUi foc_ui = *ui;
-    if (app->split_dragging) foc_ui.f.allow_input = 0;
+    if (app->split_dragging || g_split_picker_open) foc_ui.f.allow_input = 0;
     draw_one(&foc_ui, focus_r);
+
+    note_split_apply_sync_scroll(app);
+
+    /* Subtle focus contrast borders */
+    Color foc_col = rgba(th->accent_bg.r, th->accent_bg.g, th->accent_bg.b, NSPLIT_FOCUS_BORDER_A);
+    draw_rect_outline(c, focus_r, foc_col, 1);
+    draw_rect_outline(c, sec_r, th->bar_border, 1);
+
+    /* Secondary pane tab picker dropdown */
+    if (g_split_picker_open && sec_hdr_r.w > 0 && app->tab_count > 0) {
+        i32 row_h = ui_sc(z, NSPLIT_PICKER_ROW_DP, NSPLIT_PICKER_ROW_MIN);
+        i32 drop_w = i32_clamp(NSPLIT_PICKER_MIN_W, sec_hdr_r.w, i32_max(NSPLIT_PICKER_MIN_W, sec_r.w));
+        i32 drop_h = i32_min(NSPLIT_PICKER_MAX_H, app->tab_count * row_h);
+        i32 drop_x = i32_min(sec_hdr_r.x, c->w - drop_w);
+        Rect drop_r = rect_make(i32_max(0, drop_x), sec_hdr_r.y + sec_hdr_r.h, drop_w, drop_h);
+        draw_rect_fill(c, drop_r, th->bar_bg);
+        draw_rect_outline(c, drop_r, th->accent_bg, 1);
+
+        i32 f11 = ui_font_px(z, app->tw.font_ui_xs);
+        OS_FontMetrics fm = os_font_metrics(OS_FONT_REGULAR, f11);
+        i32 cur_sec = tab_h_to_idx0(app->split_tab);
+        canvas_push_clip(c, drop_r);
+        for (i32 ti = 0; ti < app->tab_count; ++ti) {
+            Rect rr = rect_make(drop_r.x, drop_r.y + ti * row_h, drop_r.w, row_h);
+            b32 hov = ui_region_contains(rr, inp->mouse_x, inp->mouse_y);
+            if (ti == cur_sec || hov) {
+                draw_rect_fill(c, rr, hov ? th->accent_bg : th->tab_bg);
+            }
+            const char *tname = app->tabs[ti].display_title[0] ? app->tabs[ti].display_title : "Untitled";
+            draw_text(c, (ti == cur_sec) ? OS_FONT_BOLD : OS_FONT_REGULAR, f11,
+                      rr.x + NSPLIT_PICKER_PAD_X, rr.y + (rr.h - fm.line_height) / 2,
+                      str_from_cstr(tname), hov ? th->accent_fg : th->text);
+            if (hov && inp->btn_pressed[OS_MBTN_LEFT]) {
+                note_split_set_secondary_tab(app, ti);
+                *ui->f.needs_redraw = 1;
+                break;
+            }
+        }
+        canvas_pop_clip(c);
+        if (inp->btn_pressed[OS_MBTN_LEFT] &&
+            !ui_region_contains(drop_r, inp->mouse_x, inp->mouse_y) &&
+            !ui_region_contains(sec_hdr_r, inp->mouse_x, inp->mouse_y)) {
+            g_split_picker_open = 0;
+            *ui->f.needs_redraw = 1;
+        }
+    }
 
     app->fast_paint.valid = 0;
     return 1;
