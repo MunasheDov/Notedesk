@@ -213,9 +213,22 @@ static b32 run_codegen(i32 jobs) {
         { "tools/gen_dict.c",       "build/tools/gen_dict" HOST_EXE,       0,       "assets/dict/en_core.txt",      "gen/spell_dict_blob.h", 0 },
         { "tools/gen_icon.c",       "build/tools/gen_icon" HOST_EXE,       ICON_LM, 0,                              0,                      0 },
     };
+    b32 dirty_mask[countof(kGens)] = {0};
     NobPool pool;
     nob_pool_init(&pool, jobs);
     for (isize i = 0; i < countof(kGens); ++i) {
+        if (kGens[i].in_file && kGens[i].out_file) {
+            const char *sdeps[] = { kGens[i].in_file, kGens[i].src };
+            static const char *const kHDeps[] = { "docs/help/modes.md", "docs/help/formats.md", "docs/help/plugins.md", "docs/help/plan9.md", "app/settings.def", "app/note_commands.h" };
+            dirty_mask[i] = nob_needs_rebuild(kGens[i].out_file, sdeps, countof(sdeps)) ||
+                            (kGens[i].out_file2 && nob_needs_rebuild(kGens[i].out_file2, sdeps, countof(sdeps))) ||
+                            (cstr_eq(kGens[i].out_file, "gen/help_docs.h") && nob_needs_rebuild(kGens[i].out_file, kHDeps, countof(kHDeps)));
+        } else {
+            const char *ic_sdeps[] = { kGens[i].src };
+            static const char *const kIcOut[] = { "assets/notedesk.ico", "assets/notedesk.png", "gen/icon_data.h" };
+            for (isize k = 0; k < countof(kIcOut); ++k) dirty_mask[i] |= nob_needs_rebuild(kIcOut[k], ic_sdeps, countof(ic_sdeps));
+        }
+        if (!dirty_mask[i]) continue;
         const char *bdeps[] = { kGens[i].src, "base/nob.h", "base/base.h", "base/base_str.h", "base/base_i18n.h", "base/base_inflate.h" };
         if (!nob_needs_rebuild(kGens[i].bin, bdeps, countof(bdeps))) continue;
         NobCmd cmd = {0};
@@ -229,22 +242,11 @@ static b32 run_codegen(i32 jobs) {
     }
     if (!nob_pool_finish(&pool)) return 0;
     for (isize i = 0; i < countof(kGens); ++i) {
+        if (!dirty_mask[i]) continue;
         if (kGens[i].in_file && kGens[i].out_file) {
-            const char *rdeps[] = { kGens[i].in_file, kGens[i].bin };
-            static const char *const kHDeps[] = { "docs/help/modes.md", "docs/help/formats.md", "docs/help/plugins.md", "docs/help/plan9.md", "app/settings.def", "app/note_commands.h" };
-            b32 dirty = nob_needs_rebuild(kGens[i].out_file, rdeps, countof(rdeps)) ||
-                        (kGens[i].out_file2 && nob_needs_rebuild(kGens[i].out_file2, rdeps, countof(rdeps))) ||
-                        (cstr_eq(kGens[i].out_file, "gen/help_docs.h") && nob_needs_rebuild(kGens[i].out_file, kHDeps, countof(kHDeps)));
-            if (!dirty) continue;
             char *args[3] = { (char *)kGens[i].in_file, (char *)kGens[i].out_file, (char *)kGens[i].out_file2 };
             if (!run_bin_args(kGens[i].bin, args, kGens[i].out_file2 ? 3 : 2, 0)) return 0;
-        } else {
-            const char *ic_deps[] = { kGens[i].src, kGens[i].bin };
-            static const char *const kIcOut[] = { "assets/notedesk.ico", "assets/notedesk.png", "gen/icon_data.h" };
-            b32 ic_dirty = 0;
-            for (isize k = 0; k < countof(kIcOut); ++k) ic_dirty |= nob_needs_rebuild(kIcOut[k], ic_deps, countof(ic_deps));
-            if (ic_dirty && !run_bin_args(kGens[i].bin, 0, 0, 0)) return 0;
-        }
+        } else if (!run_bin_args(kGens[i].bin, 0, 0, 0)) return 0;
     }
     return 1;
 }

@@ -147,6 +147,11 @@ static inline const NoteAppV3State *note_app_v3_get(const NoteApp *app) {
 static const f32 NOTE_VIS_SPLIT_MIN_R = 0.20f;
 static const f32 NOTE_VIS_SPLIT_MAX_R = 0.80f;
 
+static inline void note_v3_init_defaults(NoteApp *app) {
+    /* Initialize defaults for overflow NoteApp settings here (avoids touching 999-line note_config.c). */
+    (void)app;
+}
+
 static inline b32 note_v3_ini_apply_kv(NoteApp *app, Str key, Str val) {
     f32 fv = 0.0f;
     if (str_eq_nocase(key, STR("dir_browser_width")) && str_parse_f32(val, &fv)) {
@@ -168,8 +173,10 @@ static inline b32 note_v3_ini_apply_kv(NoteApp *app, Str key, Str val) {
 }
 
 static inline void note_v3_ini_write(const NoteApp *app, StrBuf *sb) {
+    if (!app || !sb) return;
+    /* Serialize overflow NoteApp settings here (always written even if app->v3_app is NULL). */
     const NoteAppV3State *v3 = note_app_v3_get(app);
-    if (!v3 || !sb) return;
+    if (!v3) return;
     if (v3->dir_browser_resize.width_dp > 0.0f) {
         sb_fmt(sb, "dir_browser_width = %.1f\n", (f64)v3->dir_browser_resize.width_dp);
     }

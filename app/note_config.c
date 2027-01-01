@@ -2,7 +2,6 @@
  * app/note_config.c — Themes, INI Config Persistence, Settings & Lifecycle (Pure C11).
  * Zero libc headers, zero POSIX headers, Win64 -Wstack-usage=4096 safe.
  */
-
 #include "app/note_ui.h"
 #include "app/note_jobs.h"
 #define NOTE_I18N_IMPL
@@ -869,6 +868,7 @@ void note_app_init_opts(NoteApp *app, b32 secondary_instance, b32 no_config) {
     app->restore_session = 1;
     app->agent_ipc_enabled = 1;
     app->update_auto_check = 1;
+    note_v3_init_defaults(app);
     app->saved_win.w = app->tw.default_win_w;
     app->saved_win.h = app->tw.default_win_h;
     cstr_copy_cstr(app->update_url, (isize)sizeof(app->update_url), NOTE_DEFAULT_UPDATE_URL);
@@ -923,8 +923,7 @@ void note_app_init_opts(NoteApp *app, b32 secondary_instance, b32 no_config) {
         scratch_end(scratch);
     }
     note_i18n_init(app);
-    if (!app->saved_win.has_pos && !app->saved_win.maximized &&
-        app->saved_win.w == app->tw.default_win_w) {
+    if (!app->saved_win.has_pos && !app->saved_win.maximized && app->saved_win.w == app->tw.default_win_w) {
         app->saved_win.w = i32_min(app->saved_win.w, NOTE_SANE_WIN_W);
         app->saved_win.h = i32_min(app->saved_win.h, NOTE_SANE_WIN_H);
     }
