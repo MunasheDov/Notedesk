@@ -174,6 +174,8 @@ void note_tab_free_v3_ext(NoteTab *tab) {
 void note_app_free_v3_app(NoteApp *app) {
     if (!app || !app->v3_app) return;
     NoteAppV3State *v3 = (NoteAppV3State *)app->v3_app;
+    if (v3->tab_drag_preview_shown) os_drag_preview_hide();
+    os_mem_free(v3->tab_drag_sibs);
     note_async_find_free(app);
     note_spell_free(v3);
     note_proj_search_free(v3);

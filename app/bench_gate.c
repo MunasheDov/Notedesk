@@ -88,6 +88,7 @@ void os_window_set_start_hidden(b32 h) {}
 void os_window_show(void) {}
 void os_window_hide(void) {}
 void os_window_focus(void) {}
+void os_window_set_pos(i32 screen_x, i32 screen_y) {}
 b32 os_window_get_screen_rect(i32 *out_x, i32 *out_y, i32 *out_w, i32 *out_h) {
     if (out_x) *out_x = 0;
     if (out_y) *out_y = 0;
@@ -100,6 +101,10 @@ b32 os_cursor_screen_pos(i32 *out_x, i32 *out_y) {
     if (out_y) *out_y = 0;
     return 0;
 }
+u32 os_window_other_pid_at_screen_pos(i32 screen_x, i32 screen_y) { return 0u; }
+b32 os_drag_preview_show(i32 screen_x, i32 screen_y, i32 w, i32 h, const u32 *bgra_pixels) { return 1; }
+void os_drag_preview_move(i32 screen_x, i32 screen_y) {}
+void os_drag_preview_hide(void) {}
 void os_window_poll(OS_Input *inp) {}
 void os_window_wait_event(i32 ms) {}
 void os_window_set_extra_wait_fd(i32 fd) {}

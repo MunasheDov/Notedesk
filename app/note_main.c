@@ -178,6 +178,8 @@ static f64 note_next_timer_deadline(const NoteApp *app, b32 focused, f64 now) {
     note_min_deadline(&next_t, note_tab_hover_due_sec(app));
     note_min_deadline(&next_t, note_recent_hover_due_sec(app));
     if (app->font_preview_due_sec > 0.0) note_min_deadline(&next_t, app->font_preview_due_sec);
+    const NoteAppV3State *v3_t = note_app_v3_get(app);
+    if (v3_t && v3_t->incoming_tab_active && v3_t->incoming_tab_until_sec > 0.0) note_min_deadline(&next_t, v3_t->incoming_tab_until_sec);
     if (app->agent_ipc_active && os_ipc_wait_fd(&app->agent_ipc) < 0 && !os_ipc_wait_handle(&app->agent_ipc)) {
         note_min_deadline(&next_t, now + NOTE_AGENT_IPC_POLL_SEC);
     }
@@ -756,9 +758,8 @@ static i32 note_run_app(const NoteCliOpts *opts) {
                 }
             }
             note_sync_agent_ipc(app, opts, &ipc_prev_enabled, &ipc_start_failed);
-            if (!bench_startup) {
-                note_instances_register(app, app->agent_ipc_active ? app->agent_ipc.endpoint : 0);
-            }
+            if (!bench_startup) note_instances_register(app, app->agent_ipc_active ? app->agent_ipc.endpoint : 0);
+            if (!bench_startup) os_sync_shell_icons("NoteDesk", just_updated);
         } else if (app->deferred_init_done && !app->deferred_probe_done &&
                    app->deferred_probe_at_sec > 0.0 && os_now_sec() >= app->deferred_probe_at_sec) {
             app->deferred_probe_done = 1;

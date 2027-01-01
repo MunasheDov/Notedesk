@@ -815,6 +815,8 @@ static b32 note_tab_matching_bracket(NoteTab *tab, i64 *out_a, i64 *out_b) {
 
 static b32 note_polish_fast_paint_blocked(const NoteApp *app, NoteTab *tab) {
     if (app->has_bracket_match) return 1;
+    const NoteAppV3State *v3 = note_app_v3_get(app);
+    if (v3 && v3->incoming_tab_active) return 1;
     if (tab) {
         const NoteTabV3Ext *ext = note_tab_v3_get(tab);
         if (tab->disk_changed_warned || (ext && (ext->recovery_active || ext->disk_deleted))) {

@@ -15,7 +15,19 @@ enum {
     NOTE_SIDEBAR_DIV_MIN   = 4,
     NOTE_SIDEBAR_W_MIN     = 120,
     NOTE_SIDEBAR_W_MAX     = 560,
+    NOTE_TAB_DRAG_MAX_SIBS = 16,
+    NOTE_TAB_DRAG_TITLE_CAP = 64,
 };
+
+typedef struct {
+    u32  pid;
+    i32  wx;
+    i32  wy;
+    i32  ww;
+    i32  wh;
+    i32  tabs_h;
+    char ipc_ep[PATH_CAP];
+} NoteTabDragSib;
 
 typedef struct {
     f32 width_dp;
@@ -89,8 +101,27 @@ typedef struct {
     NoteSidebarResize codes_dock_resize;
     NoteRatioSplit    vis_preview_split;
     i32               tab_drag_start_y;
+    i32               tab_drag_orig_idx;
+    i32               tab_drag_grab_x;
+    i32               tab_drag_grab_y;
+    i32               tab_drag_win_grab_x;
+    i32               tab_drag_win_grab_y;
     b32               tab_drag_detached;
+    b32               tab_drag_win_move;
     b32               tab_drag_over_window;
+    b32               tab_drag_preview_shown;
+    b32               tab_drag_preview_over;
+    i32               tab_drag_hover_sib;
+    i32               tab_drag_hover_rel_x;
+    f64               tab_drag_hover_sent_sec;
+    f64               tab_drag_sibs_sec;
+    i32               tab_drag_sib_count;
+    NoteTabDragSib   *tab_drag_sibs;
+    f32               tab_anim_off_x[NOTE_MAX_TABS];
+    b32               incoming_tab_active;
+    i32               incoming_tab_rel_x;
+    f64               incoming_tab_until_sec;
+    char              incoming_tab_title[NOTE_TAB_DRAG_TITLE_CAP];
 } NoteAppV3State;
 
 static inline NoteTabV3Ext *note_tab_v3_ensure(NoteTab *tab) {

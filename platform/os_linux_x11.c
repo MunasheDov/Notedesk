@@ -344,6 +344,7 @@ b32 os_window_is_fullscreen(void) {
 
 #include "platform/os_linux_chrome.h"
 #include "platform/os_linux_xdnd.h"
+#include "platform/os_linux_x11_drag.h"
 
 b32 os_window_init(i32 w, i32 h, const char *title) {
     setlocale(LC_CTYPE, "");
@@ -416,6 +417,7 @@ b32 os_window_init(i32 w, i32 h, const char *title) {
     for (int i = 0; i < X11_ATOM_COUNT; ++i) *atom_dst[i] = atoms[i];
     g_x11.set_wm_protocols(g_win.dpy, g_win.win, &g_win.wm_delete, 1);
     x11_xdnd_init();
+    x11_drag_set_wm_pid();
 
     x11_set_wm_class(title);
     XGCValues gcv = {0};
@@ -535,6 +537,7 @@ void os_window_shutdown(void) {
     x11_incr_reset();
     x11_clipboard_clear_pending();
     x11_xdnd_shutdown();
+    x11_drag_preview_shutdown();
     linux_a11y_shutdown();
     g_win.running = 0;
 }

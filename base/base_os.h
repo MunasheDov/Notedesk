@@ -375,6 +375,7 @@ b32   os_register_default_apps(const char *app_name, const char *exe_path,
                                b32 add_context_menu,
                                const u8 *icon_png, isize icon_png_len);
 void  os_open_default_apps_ui(void);
+void  os_sync_shell_icons(const char *app_name, b32 force_notify);
 b32   os_unregister_open_with(const char *app_name, const char *const *exts, isize ext_count);
 b32   os_print_document(const char *title, const char *file_path, const char *pdf_path);
 void  os_attach_parent_console(void);
@@ -585,8 +586,13 @@ void  os_window_set_start_hidden(b32 hidden);
 void  os_window_show(void);
 void  os_window_hide(void);
 void  os_window_focus(void);
+void  os_window_set_pos(i32 screen_x, i32 screen_y);
 b32   os_window_get_screen_rect(i32 *out_x, i32 *out_y, i32 *out_w, i32 *out_h);
 b32   os_cursor_screen_pos(i32 *out_x, i32 *out_y);
+u32   os_window_other_pid_at_screen_pos(i32 screen_x, i32 screen_y);
+b32   os_drag_preview_show(i32 screen_x, i32 screen_y, i32 w, i32 h, const u32 *bgra_pixels);
+void  os_drag_preview_move(i32 screen_x, i32 screen_y);
+void  os_drag_preview_hide(void);
 void  os_window_toggle_maximize(void);
 b32   os_window_is_maximized(void);
 b32   os_window_init(i32 w, i32 h, const char *title);

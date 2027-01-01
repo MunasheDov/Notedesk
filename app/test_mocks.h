@@ -48,6 +48,10 @@ b32  os_register_default_apps(const char *app_name, const char *exe_path,
     return os_register_open_with(app_name, exe_path, exts, ext_count, icon_png, icon_png_len);
 }
 void os_open_default_apps_ui(void) {}
+void os_sync_shell_icons(const char *app_name, b32 force_notify) {
+    (void)app_name;
+    (void)force_notify;
+}
 b32  os_print_document(const char *title, const char *file_path, const char *pdf_path) {
     (void)title;
     (void)file_path;
@@ -471,12 +475,20 @@ void os_window_set_start_hidden(b32 hidden) { (void)hidden; }
 static i32 g_mock_focus_calls = 0;
 static i32 g_mock_cursor_sx = 0;
 static i32 g_mock_cursor_sy = 0;
+static i32 g_mock_win_x = 100;
+static i32 g_mock_win_y = 100;
+static u32 g_mock_other_pid_at_cursor = 0;
+static b32 g_mock_drag_preview_visible = 0;
 void os_window_show(void) {}
 void os_window_hide(void) {}
 void os_window_focus(void) { g_mock_focus_calls++; }
+void os_window_set_pos(i32 screen_x, i32 screen_y) {
+    g_mock_win_x = screen_x;
+    g_mock_win_y = screen_y;
+}
 b32  os_window_get_screen_rect(i32 *out_x, i32 *out_y, i32 *out_w, i32 *out_h) {
-    if (out_x) *out_x = 100;
-    if (out_y) *out_y = 100;
+    if (out_x) *out_x = g_mock_win_x;
+    if (out_y) *out_y = g_mock_win_y;
     if (out_w) *out_w = 1280;
     if (out_h) *out_h = 720;
     return 1;
@@ -486,6 +498,25 @@ b32  os_cursor_screen_pos(i32 *out_x, i32 *out_y) {
     if (out_y) *out_y = g_mock_cursor_sy;
     return 1;
 }
+u32  os_window_other_pid_at_screen_pos(i32 screen_x, i32 screen_y) {
+    (void)screen_x;
+    (void)screen_y;
+    return g_mock_other_pid_at_cursor;
+}
+b32  os_drag_preview_show(i32 screen_x, i32 screen_y, i32 w, i32 h, const u32 *bgra_pixels) {
+    (void)screen_x;
+    (void)screen_y;
+    (void)w;
+    (void)h;
+    (void)bgra_pixels;
+    g_mock_drag_preview_visible = 1;
+    return 1;
+}
+void os_drag_preview_move(i32 screen_x, i32 screen_y) {
+    (void)screen_x;
+    (void)screen_y;
+}
+void os_drag_preview_hide(void) { g_mock_drag_preview_visible = 0; }
 void os_window_set_extra_wait_fd(i32 fd) {
     (void)fd;
 }

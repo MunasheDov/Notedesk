@@ -8,6 +8,7 @@
 #define NOTE_VIEW_DRV_IMPL
 #include "app/note_view_drv.h"
 #include "app/note_tab_drag.h"
+#include "app/note_tab_drag_ui.h"
 
 extern void doc_begin_frame_budget(i32 max_pieces);
 static i32  note_chrome_menus_min_w(f32 z, i32 f12);
@@ -184,20 +185,24 @@ static void draw_tab_bar(NoteUi *ui, ChromeAnchors *ca) {
         if (tr.w <= 0) break;
         ca->tab_rects[ti] = tr;
 
+        const NoteAppV3State *v3_anim = note_app_v3_get(app);
+        i32 anim_dx = v3_anim ? (i32)v3_anim->tab_anim_off_x[ti] : 0;
+        Rect dtr = rect_make(tr.x + anim_dx, tr.y, tr.w, tr.h);
+
         b32 is_act = (ti == app->active_tab);
         b32 is_drag_src = (drag_vis && ti == app->dragging_tab_idx);
 
-        Rect xr = rect_make(tr.x + tr.w - tab_x_w, tr.y, tab_x_w, i32_max(1, tr.h - 1));
-        b32 show_close = (tr.w >= tab_x_w * 2);
+        Rect xr = rect_make(dtr.x + dtr.w - tab_x_w, dtr.y, tab_x_w, i32_max(1, dtr.h - 1));
+        b32 show_close = (dtr.w >= tab_x_w * 2);
 
-        b32 thot = note_tab_begin(c, inp, ui->f.allow_input, tlabel, tr);
+        b32 thot = note_tab_begin(c, inp, ui->f.allow_input, tlabel, dtr);
         b32 xhot = show_close && ui->f.allow_input && ui_region_contains(xr, inp->mouse_x, inp->mouse_y);
         if (thot && !xhot && app->tab_drag_state == TAB_DRAG_IDLE && app->popover == POP_NONE) {
             if (nt->is_diff) {
-                chrome_set_tooltip(ui, ca, tr, tlabel, 1);
+                chrome_set_tooltip(ui, ca, dtr, tlabel, 1);
             } else {
                 app->tab_hover_hit_frame = 1;
-                app->tab_hover_rect = tr;
+                app->tab_hover_rect = dtr;
                 if (app->tab_hover_idx != ti) {
                     app->tab_hover_idx = ti;
                     app->tab_hover_since_sec = ui->now_sec;
@@ -205,13 +210,13 @@ static void draw_tab_bar(NoteUi *ui, ChromeAnchors *ca) {
             }
         }
 
-        Rect vis_tr = rect_get_top(tr, i32_max(1, tr.h - 1));
+        Rect vis_tr = rect_get_top(dtr, i32_max(1, dtr.h - 1));
         draw_rect_fill(c, vis_tr, is_drag_src ? th->input_bg : (is_act ? th->bar_bg : th->tab_bg));
         if (thot && !is_act && !is_drag_src) draw_rect_fill(c, vis_tr, th->hover_bg);
-        draw_rect_fill(c, rect_get_right(tr, 1), th->bar_border);
+        draw_rect_fill(c, rect_get_right(dtr, 1), th->bar_border);
         if (is_act && !is_drag_src) {
-            draw_rect_fill(c, rect_make(tr.x, tabs_h - 1, i32_max(1, tr.w - 1), 1), th->bar_bg);
-            draw_rect_fill(c, rect_make(tr.x, 0, i32_max(1, tr.w - 1), NC_TAB_STRIPE_H), th->accent_bg);
+            draw_rect_fill(c, rect_make(dtr.x, tabs_h - 1, i32_max(1, dtr.w - 1), 1), th->bar_bg);
+            draw_rect_fill(c, rect_make(dtr.x, 0, i32_max(1, dtr.w - 1), NC_TAB_STRIPE_H), th->accent_bg);
         }
 
         if (xhot) {
@@ -222,32 +227,32 @@ static void draw_tab_bar(NoteUi *ui, ChromeAnchors *ca) {
             if (inp->btn_pressed[OS_MBTN_MIDDLE]) close_tab_idx = ti;
             else if (inp->btn_pressed[OS_MBTN_LEFT]) {
                 switch_tab_idx = ti;
-                note_tab_drag_begin(app, ti, inp->mouse_x, inp->mouse_y);
+                note_tab_drag_begin(app, ti, inp->mouse_x, inp->mouse_y, tr.x);
             }
         }
-        if (ui_region_contains(tr, inp->mouse_x, inp->mouse_y) && ui->f.allow_input &&
-            inp->btn_pressed[OS_MBTN_RIGHT]) {
+        if (ui_region_contains(dtr, inp->mouse_x, inp->mouse_y) && ui->f.allow_input &&
+            inp->btn_pressed[OS_MBTN_RIGHT] && app->tab_drag_state == TAB_DRAG_IDLE) {
             note_app_open_context_menu(app, CTX_TAB, inp->mouse_x, inp->mouse_y, ti);
             ca->clicked_chrome_toggle = 1;
             *ui->f.needs_redraw = 1;
         }
 
-        i32 tab_ty = tr.y + (tr.h - fm12.line_height) / 2;
-        i32 content_r = tr.x + tr.w - (show_close ? (tab_x_w + gap_m) : gap_m);
-        i32 text_x = tr.x + gap_m;
+        i32 tab_ty = dtr.y + (dtr.h - fm12.line_height) / 2;
+        i32 content_r = dtr.x + dtr.w - (show_close ? (tab_x_w + gap_m) : gap_m);
+        i32 text_x = dtr.x + gap_m;
         if (has_dot && text_x + dot_d <= content_r) {
             Color dcol = nt->is_diff ? th->accent_bg : dirty_dot_col;
             if (is_drag_src) dcol.a = NC_DRAG_DIM_A;
             else if (nt->is_diff && !is_act) dcol.a = NC_WIN_UNFOCUSED_A;
-            canvas_push_clip(c, rect_make(text_x, tr.y, i32_max(0, content_r - text_x), i32_max(1, tr.h - 1)));
-            draw_circle_aa(c, (f32)text_x + dot_r, (f32)tr.y + (f32)(tr.h - 1) * NC_HALF_F32,
+            canvas_push_clip(c, rect_make(text_x, dtr.y, i32_max(0, content_r - text_x), i32_max(1, dtr.h - 1)));
+            draw_circle_aa(c, (f32)text_x + dot_r, (f32)dtr.y + (f32)(dtr.h - 1) * NC_HALF_F32,
                            dot_r, dcol, rgba(0, 0, 0, 0), 0.0f);
             canvas_pop_clip(c);
             text_x += dot_d + gap_m;
         }
         i32 clip_w = i32_max(0, content_r - text_x);
         if (clip_w > 0) {
-            canvas_push_clip(c, rect_make(text_x, tr.y, clip_w, tr.h));
+            canvas_push_clip(c, rect_make(text_x, dtr.y, clip_w, dtr.h));
             Color title_col = is_act ? th->text : th->muted_text;
             if (is_drag_src) title_col.a = NC_DRAG_DIM_A;
             draw_text(c, is_act ? OS_FONT_BOLD : OS_FONT_REGULAR, f12, text_x, tab_ty, tlabel, title_col);
@@ -289,6 +294,7 @@ static void draw_tab_bar(NoteUi *ui, ChromeAnchors *ca) {
     }
 
     note_tab_drag_update_and_draw(ui, ca, tabs_h, win_ctrl_x0, tab_labels);
+    note_tab_drag_draw_incoming(ui, ca, tabs_h, win_ctrl_x0);
 
     if (custom_chrome) {
         i32 cap_x0 = new_tab_r.x + new_tab_r.w;

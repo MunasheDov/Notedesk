@@ -199,7 +199,96 @@ static void test_ods_and_xlsx_color_roundtrip(void) {
     mock_vfs_reset();
 }
 
+static void test_tab_drag_v2_zorder_and_hover(void) {
+    mock_vfs_reset();
+    NoteApp *src = (NoteApp *)os_mem_calloc(1, sizeof(NoteApp));
+    NoteApp *dst = (NoteApp *)os_mem_calloc(1, sizeof(NoteApp));
+    CHECK(src != 0 && dst != 0);
+    if (!src || !dst) return;
+    note_app_init_opts(src, 0, 1);
+    note_app_init_opts(dst, 0, 1);
+
+    /* 1. NDT2 transfer preserves selection, scroll_x, and top_subrow */
+    NoteTab *st = &src->tabs[0];
+    doc_set_text_mem(&st->doc, STR("alpha beta gamma\nsecond line here\n"));
+    st->doc.dirty = 1;
+    st->doc.sel_anchor = 6;
+    st->doc.cursor = 10;
+    st->doc.has_sel = 1;
+    st->scroll_x = 120;
+    st->top_subrow = 2;
+
+    ArenaTemp sc = scratch_begin(0, 0);
+    char *xp = arena_push(sc.arena, char, PATH_CAP);
+    CHECK(note_tab_xfer_write(src, st, xp, PATH_CAP));
+    i32 ai = note_tab_xfer_adopt(dst, xp, IDX_NONE, 1);
+    CHECK(ai >= 0);
+    if (ai >= 0) {
+        NoteTab *at = &dst->tabs[ai];
+        CHECK(at->doc.has_sel == 1 && at->doc.sel_anchor == 6 && at->doc.cursor == 10);
+        CHECK(at->scroll_x == 120 && at->top_subrow == 2);
+    }
+
+    /* 2. TAB_DRAG_HOVER and TAB_DRAG_LEAVE update & clear incoming drop preview state */
+    char *rbuf = arena_push(sc.arena, char, NTD_IPC_REPLY_CAP);
+    StrBuf rsb = sb_from_buf(rbuf, NTD_IPC_REPLY_CAP);
+    b32 dirty = 0;
+    CHECK(note_tab_drag_handle_ipc_str(dst, STR("TAB_DRAG_HOVER 215 notes.md\nEND\n"), &rsb, &dirty));
+    CHECK(str_find(str_make(rsb.buf, rsb.len), STR("OK TAB_DRAG_HOVER")) >= 0 && dirty == 1);
+    const NoteAppV3State *dv3 = note_app_v3_get(dst);
+    CHECK(dv3 != 0 && dv3->incoming_tab_active == 1 && dv3->incoming_tab_rel_x == 215 &&
+          cstr_eq(dv3->incoming_tab_title, "notes.md"));
+
+    rsb = sb_from_buf(rbuf, NTD_IPC_REPLY_CAP);
+    dirty = 0;
+    CHECK(note_tab_drag_handle_ipc_str(dst, STR("TAB_DRAG_LEAVE\nEND\n"), &rsb, &dirty));
+    CHECK(str_find(str_make(rsb.buf, rsb.len), STR("OK TAB_DRAG_LEAVE")) >= 0 && dirty == 1);
+    CHECK(dv3 != 0 && dv3->incoming_tab_active == 0);
+
+    /* 3. Z-order hit-test skips occluded siblings & enforces tab_bar_only for 1-tab window move */
+    NoteAppV3State *sv3 = note_app_v3_ensure(src);
+    sv3->tab_drag_sibs = (NoteTabDragSib *)os_mem_calloc((usize)NOTE_TAB_DRAG_MAX_SIBS,
+                                                         sizeof(NoteTabDragSib));
+    CHECK(sv3->tab_drag_sibs != 0);
+    sv3->tab_drag_sib_count = 2;
+    sv3->tab_drag_sibs[0].pid = 1001u;
+    sv3->tab_drag_sibs[0].wx = 200;
+    sv3->tab_drag_sibs[0].wy = 100;
+    sv3->tab_drag_sibs[0].ww = 800;
+    sv3->tab_drag_sibs[0].wh = 600;
+    sv3->tab_drag_sibs[0].tabs_h = 34;
+    cstr_copy_cstr(sv3->tab_drag_sibs[0].ipc_ep, PATH_CAP, "/tmp/s1");
+    sv3->tab_drag_sibs[1].pid = 1002u;
+    sv3->tab_drag_sibs[1].wx = 250;
+    sv3->tab_drag_sibs[1].wy = 100;
+    sv3->tab_drag_sibs[1].ww = 800;
+    sv3->tab_drag_sibs[1].wh = 600;
+    sv3->tab_drag_sibs[1].tabs_h = 34;
+    cstr_copy_cstr(sv3->tab_drag_sibs[1].ipc_ep, PATH_CAP, "/tmp/s2");
+
+    i32 rel_x = IDX_NONE;
+    /* Unrelated app (PID 9999) occluding both siblings -> must NOT match */
+    g_mock_other_pid_at_cursor = 9999u;
+    CHECK(note_tab_drag_hit_sib(sv3, 400, 120, 0, &rel_x) == IDX_NONE);
+    /* Sibling 1 (PID 1002) is topmost -> matches sibling 1 with rel_x = 150 */
+    g_mock_other_pid_at_cursor = 1002u;
+    CHECK(note_tab_drag_hit_sib(sv3, 400, 120, 1, &rel_x) == 1 && rel_x == 150);
+    /* Below sibling 1's tab bar: tab_bar_only rejects, full-window detached drag accepts */
+    CHECK(note_tab_drag_hit_sib(sv3, 400, 400, 1, &rel_x) == IDX_NONE);
+    CHECK(note_tab_drag_hit_sib(sv3, 400, 400, 0, &rel_x) == 1 && rel_x == 150);
+    g_mock_other_pid_at_cursor = 0u;
+
+    scratch_end(sc);
+    note_app_shutdown(src);
+    note_app_shutdown(dst);
+    os_mem_free(src);
+    os_mem_free(dst);
+    CHECK(g_mock_open_maps == 0);
+    mock_vfs_reset();
+}
+
 static void run_sheet_style_tests(void) {
     test_sheet_style_primitives();
     test_ods_and_xlsx_color_roundtrip();
+    test_tab_drag_v2_zorder_and_hover();
 }

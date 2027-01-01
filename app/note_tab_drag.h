@@ -1,17 +1,19 @@
 #pragma once
 
 /*
- * app/note_tab_drag.h — Single-Instance CLI Forwarding & Cross-Window Tab Drag/Tear-Off (Pure C11).
+ * app/note_tab_drag.h — Single-Instance CLI Forwarding & Cross-Window Tab Transfer/IPC (Pure C11).
  *
  * Implements:
- *   1. Binary `.ndtab` transfer snapshots (path-only zero-copy for clean real files,
- *      CRC-32 verified payload for dirty/scratch buffers up to 64 MiB).
- *   2. Cross-window IPC handlers (`QUERY_WINDOW_RECT`, `OPEN_CLI_FILES`, `TAB_ADOPT`).
- *   3. Single-instance CLI file forwarding (`note_single_inst_try_forward_cli`).
- *   4. Tab bar drag state machine with horizontal reorder, vertical tear-off, sibling
- *      window hit-testing, and in-bar detached ghost pill rendering.
+ *   1. Binary `.ndtab` transfer snapshots (NDT2 with backwards-compatible NDT1 reader:
+ *      path-only zero-copy for clean real files, CRC-32 payload for dirty/scratch up to 64 MiB,
+ *      preserving selection, scroll_x, top_subrow, codec_id, view_id, language, and flags).
+ *   2. Cross-window IPC handlers (`QUERY_WINDOW_RECT`, `OPEN_CLI_FILES`, `TAB_DRAG_HOVER`,
+ *      `TAB_DRAG_LEAVE`, `TAB_ADOPT`).
+ *   3. Cached sibling discovery + OS Z-order-aware drop targeting & live hover sync.
+ *   4. Single-instance CLI file forwarding (`note_single_inst_try_forward_current_cli`).
  *
- * Zero libc/POSIX headers, kit scalar types only, Win64 -Wstack-usage=4096 safe.
+ * UI state machine, live animated reorder, 1-tab live window move, and floating OS preview card
+ * live in app/note_tab_drag_ui.h. Zero libc/POSIX headers, Win64 -Wstack-usage=4096 safe.
  */
 
 #include "base/base_inflate.h"
@@ -20,8 +22,10 @@
 
 enum {
     NTX_MAGIC              = 0x3154444Eu, /* "NDT1" little-endian */
-    NTX_VERSION            = 1u,
-    NTX_HDR_BYTES          = 52,
+    NTX_VERSION_V1         = 1u,
+    NTX_VERSION            = 2u,
+    NTX_HDR_BYTES_V1       = 52,
+    NTX_HDR_BYTES          = 72,
     NTX_MAX_PAYLOAD_BYTES  = 64 * 1024 * 1024,
     NTX_MAX_FILE_BYTES     = NTX_MAX_PAYLOAD_BYTES + PATH_CAP + NTX_HDR_BYTES,
     NTX_SHIFT_8            = 8u,
@@ -41,6 +45,10 @@ enum {
     NTX_OFF_TOP_LINE       = 32,
     NTX_OFF_PAYLOAD_LEN    = 40,
     NTX_OFF_CRC32          = 48,
+    NTX_OFF_SEL_ANCHOR     = 52,
+    NTX_OFF_SCROLL_X       = 60,
+    NTX_OFF_TOP_SUBROW     = 64,
+    NTX_OFF_CODEC_ID       = 68,
     NTX_F_SCRATCH          = 1u << 0,
     NTX_F_DIRTY            = 1u << 1,
     NTX_F_LANG_MANUAL      = 1u << 2,
@@ -48,44 +56,33 @@ enum {
     NTX_F_WORD_MODE        = 1u << 4,
     NTX_F_HEX_MODE         = 1u << 5,
     NTX_F_HAS_PAYLOAD      = 1u << 6,
-    NTD_DRAG_THRESH        = 6,
-    NTD_DETACH_PAD_Y       = 18,
-    NTD_DETACH_MIN_Y       = 40,
-    NTD_DETACH_TOP_Y       = 12,
-    NTD_DETACH_SIDE_X      = 16,
-    NTD_REATTACH_PAD_Y     = 6,
-    NTD_GHOST_MIN_W        = 72,
-    NTD_GHOST_MAX_W        = 220,
-    NTD_GHOST_PAD_X        = 10,
-    NTD_GHOST_SHADOW_OFF   = 2,
-    NTD_GHOST_SHADOW_A     = 90,
-    NTD_GHOST_BG_A         = 225,
-    NTD_GHOST_DETACH_A     = 240,
-    NTD_TAB_IND_W          = 3,
-    NTD_TAB_IND_CAP_W      = 7,
-    NTD_TAB_IND_CAP_H      = 3,
+    NTX_F_HAS_SEL          = 1u << 7,
     NTD_IPC_REPLY_CAP      = 512,
     NTD_IPC_REQ_CAP        = 32768,
     NTD_MAX_CAND_EPS       = 24,
     NTD_ADOPT_PFX_LEN      = 10,
+    NTD_HOVER_PFX_LEN      = 15,
     NTD_FILE_PFX_LEN       = 5,
     NTD_POS_BUF_CAP        = 64,
     NTD_SPAWN_ARGC         = 5,
     NTD_RECT_PFX_LEN       = 8,
-    NTD_GAP_M_MIN          = 4,
-    NTD_GAP_M_DEF          = 6,
-    NTD_DIRTY_DOT_MIN_D    = 6,
-    NTD_BADGE_PAD          = 6,
     NTD_CLI_MAX_FILES      = 128,
-    NTD_RECT_FIELDS        = 4,
+    NTD_RECT_MIN_FIELDS    = 4,
+    NTD_RECT_MAX_FIELDS    = 6,
+    NTD_RECT_IDX_TABS_H    = 4,
+    NTD_RECT_IDX_PID       = 5,
+    NTD_SIB_BAR_PAD_TOP    = 16,
+    NTD_SIB_BAR_PAD_BOT    = 28,
+    NTD_SIB_BAR_MIN_H      = 48,
+    NTD_HOVER_MIN_DX       = 4,
+    NTD_HOVER_REQ_CAP      = 160,
+    NTD_DEF_TABS_H         = 34,
 };
 
-static const f32 NTD_DETACH_Y_DP    = 44.0f;
-static const f32 NTD_GHOST_MAX_DP   = 210.0f;
-static const f32 NTD_GHOST_MIN_DP   = 88.0f;
-static const f32 NTD_DIRTY_DOT_R_DP = 3.5f;
-static const f32 NTD_DIRTY_DOT_MIN  = 3.0f;
-static const f32 NTD_HALF_F32       = 0.5f;
+static const f64 NTD_SIB_REFRESH_SEC    = 0.60;
+static const f64 NTD_HOVER_THROTTLE_SEC = 0.032;
+static const f64 NTD_INCOMING_TTL_SEC   = 0.65;
+static const f64 NTD_HOVER_HEARTBEAT_S  = 0.30;
 
 static u32 g_note_tab_xfer_seq = 0u;
 
@@ -137,7 +134,7 @@ static inline void note_tab_drag_default_ep(const char *cache_dir, char *out, is
 #endif
 }
 
-/* ---- Tab Transfer File (.ndtab) Write & Adopt ---- */
+/* ---- Tab Transfer File (.ndtab NDT2/NDT1) Write & Adopt ---- */
 
 static inline b32 note_tab_xfer_write(NoteApp *app, const NoteTab *tab,
                                       char *out_xfer_path, isize cap) {
@@ -175,6 +172,7 @@ static inline b32 note_tab_xfer_write(NoteApp *app, const NoteTab *tab,
     if (tab->word_mode) flags |= (u32)NTX_F_WORD_MODE;
     if (tab->hex_mode) flags |= (u32)NTX_F_HEX_MODE;
     if (has_payload) flags |= (u32)NTX_F_HAS_PAYLOAD;
+    if (tab->doc.has_sel) flags |= (u32)NTX_F_HAS_SEL;
 
     ntx_wr_u32(raw + NTX_OFF_MAGIC, (u32)NTX_MAGIC);
     ntx_wr_u32(raw + NTX_OFF_VER, (u32)NTX_VERSION);
@@ -186,6 +184,10 @@ static inline b32 note_tab_xfer_write(NoteApp *app, const NoteTab *tab,
     ntx_wr_u64(raw + NTX_OFF_TOP_LINE, (u64)i64_max(0, tab->top_line));
     ntx_wr_u64(raw + NTX_OFF_PAYLOAD_LEN, (u64)payload_len);
     ntx_wr_u32(raw + NTX_OFF_CRC32, 0u);
+    ntx_wr_u64(raw + NTX_OFF_SEL_ANCHOR, (u64)i64_max(0, tab->doc.sel_anchor));
+    ntx_wr_u32(raw + NTX_OFF_SCROLL_X, (u32)i32_max(0, tab->scroll_x));
+    ntx_wr_u32(raw + NTX_OFF_TOP_SUBROW, (u32)i32_max(0, tab->top_subrow));
+    ntx_wr_u32(raw + NTX_OFF_CODEC_ID, (u32)tab->codec_id);
 
     if (path_len > 0) mem_copy(raw + NTX_HDR_BYTES, store_path, (usize)path_len);
     if (has_payload && payload_len > 0) {
@@ -226,13 +228,20 @@ static inline i32 note_tab_xfer_adopt(NoteApp *app, const char *xfer_path,
     isize raw_len = 0;
     b32 read_ok = os_fs_read_file(xfer_path, NTX_MAX_FILE_BYTES, &raw, &raw_len);
     if (delete_file) (void)os_fs_remove(xfer_path);
-    if (!read_ok || !raw || raw_len < (isize)NTX_HDR_BYTES) {
+    if (!read_ok || !raw || raw_len < (isize)NTX_HDR_BYTES_V1) {
         os_mem_free(raw);
         return IDX_NONE;
     }
 
     u32 magic = ntx_rd_u32(raw + NTX_OFF_MAGIC);
     u32 ver = ntx_rd_u32(raw + NTX_OFF_VER);
+    isize hdr_len = (ver == (u32)NTX_VERSION) ? (isize)NTX_HDR_BYTES : (isize)NTX_HDR_BYTES_V1;
+    if (magic != (u32)NTX_MAGIC || (ver != (u32)NTX_VERSION_V1 && ver != (u32)NTX_VERSION) ||
+        raw_len < hdr_len) {
+        os_mem_free(raw);
+        return IDX_NONE;
+    }
+
     u32 flags = ntx_rd_u32(raw + NTX_OFF_FLAGS);
     u32 lang = ntx_rd_u32(raw + NTX_OFF_LANG);
     u32 view_id = ntx_rd_u32(raw + NTX_OFF_VIEW_ID);
@@ -241,16 +250,23 @@ static inline i32 note_tab_xfer_adopt(NoteApp *app, const char *xfer_path,
     i64 top_line = (i64)ntx_rd_u64(raw + NTX_OFF_TOP_LINE);
     u64 payload_u64 = ntx_rd_u64(raw + NTX_OFF_PAYLOAD_LEN);
     u32 stored_crc = ntx_rd_u32(raw + NTX_OFF_CRC32);
+    i64 sel_anchor = cursor;
+    i32 scroll_x = 0;
+    i32 top_subrow = 0;
+    if (ver >= (u32)NTX_VERSION) {
+        sel_anchor = (i64)ntx_rd_u64(raw + NTX_OFF_SEL_ANCHOR);
+        scroll_x = (i32)ntx_rd_u32(raw + NTX_OFF_SCROLL_X);
+        top_subrow = (i32)ntx_rd_u32(raw + NTX_OFF_TOP_SUBROW);
+    }
 
-    if (magic != (u32)NTX_MAGIC || ver != (u32)NTX_VERSION ||
-        path_len >= (u32)PATH_CAP || payload_u64 > (u64)NTX_MAX_PAYLOAD_BYTES) {
+    if (path_len >= (u32)PATH_CAP || payload_u64 > (u64)NTX_MAX_PAYLOAD_BYTES) {
         os_mem_free(raw);
         return IDX_NONE;
     }
 
     isize body_len = (isize)path_len + (isize)payload_u64;
-    if ((isize)NTX_HDR_BYTES + body_len != raw_len ||
-        base_crc32(raw + NTX_HDR_BYTES, (usize)body_len) != stored_crc) {
+    if (hdr_len + body_len != raw_len ||
+        base_crc32(raw + hdr_len, (usize)body_len) != stored_crc) {
         os_mem_free(raw);
         return IDX_NONE;
     }
@@ -258,7 +274,7 @@ static inline i32 note_tab_xfer_adopt(NoteApp *app, const char *xfer_path,
     ArenaTemp sc = scratch_begin(0, 0);
     char *path = arena_push(sc.arena, char, PATH_CAP);
     if (path_len > 0) {
-        mem_copy(path, raw + NTX_HDR_BYTES, (usize)path_len);
+        mem_copy(path, raw + hdr_len, (usize)path_len);
         path[path_len] = 0;
     } else {
         path[0] = 0;
@@ -271,6 +287,7 @@ static inline i32 note_tab_xfer_adopt(NoteApp *app, const char *xfer_path,
     b32 word_mode = (flags & (u32)NTX_F_WORD_MODE) != 0u ? 1 : 0;
     b32 hex_mode = (flags & (u32)NTX_F_HEX_MODE) != 0u ? 1 : 0;
     b32 has_payload = (flags & (u32)NTX_F_HAS_PAYLOAD) != 0u ? 1 : 0;
+    b32 has_sel = (flags & (u32)NTX_F_HAS_SEL) != 0u ? 1 : 0;
 
     i32 idx = IDX_NONE;
     if (!has_payload) {
@@ -284,7 +301,7 @@ static inline i32 note_tab_xfer_adopt(NoteApp *app, const char *xfer_path,
         }
         if (idx >= 0 && idx < app->tab_count) {
             NoteTab *t = &app->tabs[idx];
-            Str payload = str_make(raw + NTX_HDR_BYTES + (isize)path_len, (isize)payload_u64);
+            Str payload = str_make(raw + hdr_len + (isize)path_len, (isize)payload_u64);
             doc_set_text_mem(&t->doc, payload);
             if (!is_scratch && path[0]) {
                 t->is_scratch = 0;
@@ -331,14 +348,16 @@ static inline i32 note_tab_xfer_adopt(NoteApp *app, const char *xfer_path,
         }
 
         i64 cur_pos = i64_clamp(0, cursor, t->doc.total_bytes);
+        i64 anc_pos = has_sel ? i64_clamp(0, sel_anchor, t->doc.total_bytes) : cur_pos;
         t->doc.cursor = cur_pos;
-        t->doc.sel_anchor = cur_pos;
-        t->doc.has_sel = 0;
+        t->doc.sel_anchor = anc_pos;
+        t->doc.has_sel = (has_sel && anc_pos != cur_pos) ? 1 : 0;
 
         i64 max_ln = doc_total_lines(&t->doc) - 1;
         if (max_ln < 0) max_ln = 0;
         t->top_line = i64_clamp(0, top_line, max_ln);
-        t->top_subrow = 0;
+        t->top_subrow = i32_max(0, top_subrow);
+        t->scroll_x = i32_max(0, scroll_x);
         t->scroll_px_off = 0.0f;
         t->max_scroll_valid = 0;
 
@@ -357,6 +376,9 @@ static inline i32 note_tab_xfer_adopt(NoteApp *app, const char *xfer_path,
                 idx = target;
             }
         }
+
+        NoteAppV3State *v3 = note_app_v3_ensure(app);
+        if (v3) v3->incoming_tab_active = 0;
 
         app->active_tab = idx;
         app->focus = FOCUS_EDITOR;
@@ -393,11 +415,51 @@ static inline b32 note_tab_drag_handle_ipc_str(NoteApp *app, Str req_view,
         i32 wy = 0;
         i32 ww = 0;
         i32 wh = 0;
+        i32 th = (app->anchors.tabs_h > 0) ? app->anchors.tabs_h : (i32)NTD_DEF_TABS_H;
         if (os_window_get_screen_rect(&wx, &wy, &ww, &wh)) {
-            sb_fmt(out_reply, "OK RECT %d %d %d %d\nEND\n", wx, wy, ww, wh);
+            sb_fmt(out_reply, "OK RECT %d %d %d %d %d %u\nEND\n",
+                   wx, wy, ww, wh, th, os_get_pid());
         } else {
             sb_cstr(out_reply, "ERR RECT\nEND\n");
         }
+        return 1;
+    }
+
+    if (note_tab_drag_kw_match(line0, STR("TAB_DRAG_HOVER"))) {
+        Str rest = (line0.len > (isize)NTD_HOVER_PFX_LEN)
+                       ? str_trim(str_slice(line0, (isize)NTD_HOVER_PFX_LEN, line0.len))
+                       : STR_EMPTY;
+        Cut sp = str_cut(rest, ' ');
+        i64 rel_x = 0;
+        if (str_parse_i64(str_trim(sp.head), &rel_x)) {
+            NoteAppV3State *v3 = note_app_v3_ensure(app);
+            if (v3) {
+                Str title = sp.ok ? str_trim(sp.tail) : STR("Tab");
+                if (title.len <= 0) title = STR("Tab");
+                v3->incoming_tab_active = 1;
+                v3->incoming_tab_rel_x = (i32)rel_x;
+                v3->incoming_tab_until_sec = os_now_sec() + NTD_INCOMING_TTL_SEC;
+                cstr_copy(v3->incoming_tab_title, (isize)sizeof(v3->incoming_tab_title), title);
+                app->fast_paint.valid = 0;
+                app->immediate_redraw = 1;
+                if (out_dirty) *out_dirty = 1;
+            }
+            sb_cstr(out_reply, "OK TAB_DRAG_HOVER\nEND\n");
+            return 1;
+        }
+        sb_cstr(out_reply, "ERR TAB_DRAG_HOVER\nEND\n");
+        return 1;
+    }
+
+    if (note_tab_drag_kw_match(line0, STR("TAB_DRAG_LEAVE"))) {
+        NoteAppV3State *v3 = note_app_v3_ensure(app);
+        if (v3 && v3->incoming_tab_active) {
+            v3->incoming_tab_active = 0;
+            app->fast_paint.valid = 0;
+            app->immediate_redraw = 1;
+            if (out_dirty) *out_dirty = 1;
+        }
+        sb_cstr(out_reply, "OK TAB_DRAG_LEAVE\nEND\n");
         return 1;
     }
 
@@ -544,38 +606,51 @@ static inline b32 note_single_inst_try_forward_cli(const char *cache_dir,
     return forwarded;
 }
 
-/* ---- Cross-Window Sibling Hit-Test & Tear-Off Execution ---- */
+/* ---- Cached Sibling Discovery, Z-Order Hit-Test & Hover Sync ---- */
 
-static inline b32 note_tab_drag_parse_rect_reply(Str resp, i32 *ox, i32 *oy, i32 *ow, i32 *oh) {
+static inline b32 note_tab_drag_parse_rect_reply(Str resp, i32 *ox, i32 *oy, i32 *ow, i32 *oh,
+                                                 i32 *otabs_h, u32 *opid) {
     Cut ln = str_cut(str_trim(resp), '\n');
     Str l0 = str_trim(ln.head);
     if (!str_starts_with(l0, STR("OK RECT ")) || l0.len <= (isize)NTD_RECT_PFX_LEN) return 0;
     Str rem = str_trim(str_slice(l0, (isize)NTD_RECT_PFX_LEN, l0.len));
-    i64 vals[NTD_RECT_FIELDS];
-    for (i32 k = 0; k < NTD_RECT_FIELDS; ++k) {
+    i64 vals[NTD_RECT_MAX_FIELDS] = {0};
+    i32 got = 0;
+    for (i32 k = 0; k < NTD_RECT_MAX_FIELDS && rem.len > 0; ++k) {
         Cut sp = str_cut(rem, ' ');
         Str tok = str_trim(sp.head);
-        if (!str_parse_i64(tok, &vals[k])) return 0;
+        if (!str_parse_i64(tok, &vals[k])) break;
+        got++;
         rem = sp.ok ? str_trim(sp.tail) : STR_EMPTY;
     }
+    if (got < NTD_RECT_MIN_FIELDS) return 0;
     if (ox) *ox = (i32)vals[0];
     if (oy) *oy = (i32)vals[1];
     if (ow) *ow = (i32)vals[2];
     if (oh) *oh = (i32)vals[NTX_B3_OFF];
+    if (otabs_h) *otabs_h = (got > NTD_RECT_IDX_TABS_H && vals[NTD_RECT_IDX_TABS_H] > 0)
+                                ? (i32)vals[NTD_RECT_IDX_TABS_H] : (i32)NTD_DEF_TABS_H;
+    if (opid) *opid = (got > NTD_RECT_IDX_PID && vals[NTD_RECT_IDX_PID] > 0)
+                          ? (u32)vals[NTD_RECT_IDX_PID] : 0u;
     return 1;
 }
 
-static inline b32 note_tab_drag_find_target_window(const NoteApp *app, i32 sx, i32 sy,
-                                                   char *out_ep, isize ep_cap, i32 *out_rel_x) {
-    if (out_ep && ep_cap > 0) out_ep[0] = 0;
-    if (out_rel_x) *out_rel_x = IDX_NONE;
-    if (!app || !app->cache_dir[0]) return 0;
+static inline void note_tab_drag_refresh_sibs(const NoteApp *app, NoteAppV3State *v3, f64 now) {
+    if (!app || !v3 || !app->cache_dir[0]) return;
+    if (v3->tab_drag_sibs && now - v3->tab_drag_sibs_sec < NTD_SIB_REFRESH_SEC) return;
+    if (!v3->tab_drag_sibs) {
+        v3->tab_drag_sibs = (NoteTabDragSib *)os_mem_calloc((usize)NOTE_TAB_DRAG_MAX_SIBS,
+                                                            sizeof(NoteTabDragSib));
+        if (!v3->tab_drag_sibs) return;
+    }
+    v3->tab_drag_sibs_sec = now;
+    v3->tab_drag_sib_count = 0;
 
     ArenaTemp sc = scratch_begin(0, 0);
     char *dir = arena_push(sc.arena, char, PATH_CAP);
     if (!note_instances_dir(app->cache_dir, dir, PATH_CAP)) {
         scratch_end(sc);
-        return 0;
+        return;
     }
 
     OS_DirEntry *ents = arena_push(sc.arena, OS_DirEntry, NOTE_INST_MAX_ENTRIES);
@@ -584,9 +659,8 @@ static inline b32 note_tab_drag_find_target_window(const NoteApp *app, i32 sx, i
     NoteInstRecord *rec = arena_new(sc.arena, NoteInstRecord);
     u32 self_pid = os_get_pid();
     Str qreq = STR("QUERY_WINDOW_RECT\nEND\n");
-    b32 found = 0;
 
-    for (isize i = 0; i < n; ++i) {
+    for (isize i = 0; i < n && v3->tab_drag_sib_count < NOTE_TAB_DRAG_MAX_SIBS; ++i) {
         if (!note_instances_read_entry(dir, &ents[i], self_pid, fpath, rec)) continue;
         if (!rec->ipc_ep[0]) continue;
         if (app->agent_ipc_active && app->agent_ipc.endpoint[0] &&
@@ -598,43 +672,123 @@ static inline b32 note_tab_drag_find_target_window(const NoteApp *app, i32 sx, i
         isize resp_len = 0;
         if (os_ipc_connect_send(rec->ipc_ep, qreq.data, qreq.len, &resp, &resp_len) &&
             resp && resp_len > 0) {
-            i32 wx = 0;
-            i32 wy = 0;
-            i32 ww = 0;
-            i32 wh = 0;
-            if (note_tab_drag_parse_rect_reply(str_make(resp, resp_len), &wx, &wy, &ww, &wh) &&
-                ww > 0 && wh > 0 &&
-                sx >= wx && sx < wx + ww && sy >= wy && sy < wy + wh) {
-                if (out_ep && ep_cap > 0) cstr_copy_cstr(out_ep, ep_cap, rec->ipc_ep);
-                if (out_rel_x) *out_rel_x = sx - wx;
-                found = 1;
+            NoteTabDragSib s = {0};
+            if (note_tab_drag_parse_rect_reply(str_make(resp, resp_len),
+                                               &s.wx, &s.wy, &s.ww, &s.wh, &s.tabs_h, &s.pid) &&
+                s.ww > 0 && s.wh > 0) {
+                if (s.pid == 0u) s.pid = rec->pid;
+                cstr_copy_cstr(s.ipc_ep, PATH_CAP, rec->ipc_ep);
+                v3->tab_drag_sibs[v3->tab_drag_sib_count++] = s;
             }
         }
         os_mem_free(resp);
-        if (found) break;
     }
-
     scratch_end(sc);
-    return found;
 }
 
-static inline void note_tab_drag_complete_detached(NoteApp *app, i32 tab_idx) {
+static inline i32 note_tab_drag_hit_sib(const NoteAppV3State *v3, i32 sx, i32 sy,
+                                        b32 tab_bar_only, i32 *out_rel_x) {
+    if (out_rel_x) *out_rel_x = IDX_NONE;
+    if (!v3 || !v3->tab_drag_sibs || v3->tab_drag_sib_count <= 0) return IDX_NONE;
+    u32 top_pid = os_window_other_pid_at_screen_pos(sx, sy);
+    for (i32 i = 0; i < v3->tab_drag_sib_count; ++i) {
+        const NoteTabDragSib *s = &v3->tab_drag_sibs[i];
+        if (top_pid != 0u && s->pid != 0u && s->pid != top_pid) continue;
+        if (sx < s->wx || sx >= s->wx + s->ww) continue;
+        if (tab_bar_only) {
+            i32 zone_h = i32_max(NTD_SIB_BAR_MIN_H, s->tabs_h + NTD_SIB_BAR_PAD_BOT);
+            if (sy < s->wy - NTD_SIB_BAR_PAD_TOP || sy > s->wy + zone_h) continue;
+        } else {
+            if (sy < s->wy || sy >= s->wy + s->wh) continue;
+        }
+        if (out_rel_x) *out_rel_x = i32_clamp(0, sx - s->wx, i32_max(0, s->ww - 1));
+        return i;
+    }
+    return IDX_NONE;
+}
+
+static inline void note_tab_drag_send_leave_ep(const char *ep) {
+    if (!ep || !ep[0]) return;
+    Str req = STR("TAB_DRAG_LEAVE\nEND\n");
+    u8 *resp = 0;
+    isize resp_len = 0;
+    (void)os_ipc_connect_send(ep, req.data, req.len, &resp, &resp_len);
+    os_mem_free(resp);
+}
+
+static inline void note_tab_drag_clear_hover(NoteAppV3State *v3) {
+    if (!v3) return;
+    if (v3->tab_drag_hover_sib >= 0 && v3->tab_drag_sibs &&
+        v3->tab_drag_hover_sib < v3->tab_drag_sib_count) {
+        note_tab_drag_send_leave_ep(v3->tab_drag_sibs[v3->tab_drag_hover_sib].ipc_ep);
+    }
+    v3->tab_drag_hover_sib = IDX_NONE;
+    v3->tab_drag_hover_rel_x = IDX_NONE;
+    v3->tab_drag_over_window = 0;
+}
+
+static inline void note_tab_drag_sync_hover(NoteAppV3State *v3, i32 sib_idx, i32 rel_x,
+                                            const char *title, f64 now) {
+    if (!v3) return;
+    if (sib_idx < 0 || !v3->tab_drag_sibs || sib_idx >= v3->tab_drag_sib_count) {
+        note_tab_drag_clear_hover(v3);
+        return;
+    }
+    if (v3->tab_drag_hover_sib >= 0 && v3->tab_drag_hover_sib != sib_idx &&
+        v3->tab_drag_hover_sib < v3->tab_drag_sib_count) {
+        note_tab_drag_send_leave_ep(v3->tab_drag_sibs[v3->tab_drag_hover_sib].ipc_ep);
+    }
+    b32 changed_sib = (v3->tab_drag_hover_sib != sib_idx) ? 1 : 0;
+    b32 moved_x = (i32_abs(rel_x - v3->tab_drag_hover_rel_x) >= NTD_HOVER_MIN_DX) ? 1 : 0;
+    b32 heartbeat = (now - v3->tab_drag_hover_sent_sec >= NTD_HOVER_HEARTBEAT_S) ? 1 : 0;
+    v3->tab_drag_hover_sib = sib_idx;
+    v3->tab_drag_over_window = 1;
+    if (!changed_sib && !heartbeat && (!moved_x || now - v3->tab_drag_hover_sent_sec < NTD_HOVER_THROTTLE_SEC)) {
+        return;
+    }
+    v3->tab_drag_hover_rel_x = rel_x;
+    v3->tab_drag_hover_sent_sec = now;
+
+    char clean_t[NOTE_TAB_DRAG_TITLE_CAP];
+    isize ci = 0;
+    const char *src = (title && title[0]) ? title : "Scratch";
+    for (isize k = 0; src[k] && ci < (isize)sizeof(clean_t) - 1; ++k) {
+        u8 ch = (u8)src[k];
+        if (ch == '\r' || ch == '\n') continue;
+        clean_t[ci++] = (char)ch;
+    }
+    clean_t[ci] = 0;
+
+    char req_buf[NTD_HOVER_REQ_CAP];
+    isize rlen = cstr_fmt(req_buf, (isize)sizeof(req_buf),
+                          "TAB_DRAG_HOVER %d %s\nEND\n", rel_x, clean_t);
+    if (rlen > 0) {
+        u8 *resp = 0;
+        isize resp_len = 0;
+        (void)os_ipc_connect_send(v3->tab_drag_sibs[sib_idx].ipc_ep,
+                                  (const u8 *)req_buf, rlen, &resp, &resp_len);
+        os_mem_free(resp);
+    }
+}
+
+static inline void note_tab_drag_complete_detached(NoteApp *app, NoteAppV3State *v3,
+                                                   i32 tab_idx, b32 tab_bar_only) {
     if (!app || !app->tabs || tab_idx < 0 || tab_idx >= app->tab_count) return;
     if (app->tabs[tab_idx].is_diff) return;
 
     i32 sx = 0;
     i32 sy = 0;
     b32 have_pos = os_cursor_screen_pos(&sx, &sy);
+    if (v3) note_tab_drag_refresh_sibs(app, v3, app->last_time_sec);
 
     ArenaTemp sc = scratch_begin(0, 0);
-    char *target_ep = arena_push(sc.arena, char, PATH_CAP);
     char *xfer_path = arena_push(sc.arena, char, PATH_CAP);
     i32 rel_x = IDX_NONE;
+    i32 sib_idx = (have_pos && v3) ? note_tab_drag_hit_sib(v3, sx, sy, tab_bar_only, &rel_x) : IDX_NONE;
 
-    if (have_pos &&
-        note_tab_drag_find_target_window(app, sx, sy, target_ep, PATH_CAP, &rel_x) &&
-        target_ep[0]) {
-        if (note_tab_xfer_write(app, &app->tabs[tab_idx], xfer_path, PATH_CAP)) {
+    if (sib_idx >= 0 && v3 && v3->tab_drag_sibs && sib_idx < v3->tab_drag_sib_count) {
+        const char *target_ep = v3->tab_drag_sibs[sib_idx].ipc_ep;
+        if (target_ep[0] && note_tab_xfer_write(app, &app->tabs[tab_idx], xfer_path, PATH_CAP)) {
             os_allow_focus_handoff();
             char *req_buf = arena_push(sc.arena, char, PATH_CAP + NTD_POS_BUF_CAP);
             isize rlen = cstr_fmt(req_buf, PATH_CAP + NTD_POS_BUF_CAP,
@@ -654,6 +808,7 @@ static inline void note_tab_drag_complete_detached(NoteApp *app, i32 tab_idx) {
                 note_app_close_tab(app, tab_idx, 1);
                 if (was_last) os_window_request_quit();
             } else {
+                note_tab_drag_send_leave_ep(target_ep);
                 (void)os_fs_remove(xfer_path);
             }
         }
@@ -661,12 +816,16 @@ static inline void note_tab_drag_complete_detached(NoteApp *app, i32 tab_idx) {
         return;
     }
 
-    if (app->tab_count > 1) {
+    if (v3) note_tab_drag_clear_hover(v3);
+
+    if (!tab_bar_only && app->tab_count > 1) {
         char *exe = arena_push(sc.arena, char, PATH_CAP);
         if (os_get_exe_path(exe, PATH_CAP) && exe[0] &&
             note_tab_xfer_write(app, &app->tabs[tab_idx], xfer_path, PATH_CAP)) {
+            i32 grab_x = v3 ? v3->tab_drag_grab_x : 0;
+            i32 grab_y = v3 ? v3->tab_drag_grab_y : 0;
             char *pos_arg = arena_push(sc.arena, char, NTD_POS_BUF_CAP);
-            cstr_fmt(pos_arg, NTD_POS_BUF_CAP, "%d,%d", sx, sy);
+            cstr_fmt(pos_arg, NTD_POS_BUF_CAP, "%d,%d", sx - grab_x, sy - grab_y);
             const char *argv[NTD_SPAWN_ARGC] = {
                 "--new-window", "--pos", pos_arg, "--adopt-tab", xfer_path
             };
@@ -680,205 +839,6 @@ static inline void note_tab_drag_complete_detached(NoteApp *app, i32 tab_idx) {
     }
 
     scratch_end(sc);
-}
-
-/* ---- Tab Drag UI Interaction & Ghost Pill Rendering ---- */
-
-static inline void note_tab_drag_begin(NoteApp *app, i32 ti, i32 mx, i32 my) {
-    if (!app) return;
-    app->dragging_tab_idx = ti;
-    app->drag_tab_start_x = mx;
-    app->tab_drag_state = TAB_DRAG_PRESSED;
-    app->drag_tab_target_idx = ti;
-    app->fast_paint.valid = 0;
-    NoteAppV3State *v3 = note_app_v3_ensure(app);
-    if (v3) {
-        v3->tab_drag_start_y = my;
-        v3->tab_drag_detached = 0;
-        v3->tab_drag_over_window = 0;
-    }
-}
-
-static inline void note_tab_drag_draw_ghost(NoteUi *ui, Rect tab_bar_r, const NoteTab *tab) {
-    if (!ui || !ui->app || !ui->f.c || !tab || tab_bar_r.w <= 0 || tab_bar_r.h <= 0) return;
-    NoteApp *app = ui->app;
-    SwCanvas *c = ui->f.c;
-    const OS_Input *inp = ui->f.inp;
-    const ThemePalette *th = ui->th;
-    f32 z = ui->f.scale;
-    i32 f12 = ui_font_px(z, app->tw.font_ui_sm);
-    OS_FontMetrics fm12 = os_font_metrics(OS_FONT_REGULAR, f12);
-    i32 pad_x = ui_sc(z, (f32)NTD_GHOST_PAD_X, NTD_BADGE_PAD);
-    const char *base_t = tab->display_title[0] ? tab->display_title : "Scratch";
-    Str tlabel = str_from_cstr(base_t);
-    Str badge = (app->tab_count > 1) ? STR(" [+]") : STR(" [->]");
-    i32 min_w = ui_sc(z, NTD_GHOST_MIN_DP, NTD_GHOST_MIN_W);
-    i32 max_w = i32_min(tab_bar_r.w, ui_sc(z, NTD_GHOST_MAX_DP, NTD_GHOST_MAX_W));
-    i32 text_w = os_text_width(OS_FONT_BOLD, f12, tlabel) + os_text_width(OS_FONT_REGULAR, f12, badge);
-    i32 pw = i32_clamp(i32_min(min_w, max_w), text_w + pad_x * 2, max_w);
-    i32 ph = i32_max(1, tab_bar_r.h - NTD_GHOST_SHADOW_OFF);
-    i32 gx = i32_clamp(tab_bar_r.x, inp->mouse_x - pw / 2,
-                       i32_max(tab_bar_r.x, tab_bar_r.x + tab_bar_r.w - pw));
-    Rect gr = rect_make(gx, tab_bar_r.y + 1, pw, ph);
-
-    draw_rect_fill(c, rect_make(gr.x + NTD_GHOST_SHADOW_OFF, gr.y + NTD_GHOST_SHADOW_OFF, gr.w, gr.h),
-                   rgba(0, 0, 0, NTD_GHOST_SHADOW_A));
-    Color gbg = th->bar_bg;
-    gbg.a = NTD_GHOST_DETACH_A;
-    draw_rect_fill(c, gr, gbg);
-    draw_rect_outline(c, gr, th->accent_bg, 2);
-
-    i32 gty = gr.y + (gr.h - fm12.line_height) / 2;
-    i32 badge_w = os_text_width(OS_FONT_REGULAR, f12, badge);
-    i32 avail_t = i32_max(0, gr.w - pad_x * 2 - badge_w);
-    if (avail_t > 0) {
-        canvas_push_clip(c, rect_make(gr.x + pad_x, gr.y, avail_t, gr.h));
-        draw_text(c, OS_FONT_BOLD, f12, gr.x + pad_x, gty, tlabel, th->text);
-        canvas_pop_clip(c);
-    }
-    if (badge_w > 0 && gr.w >= badge_w + pad_x) {
-        draw_text(c, OS_FONT_REGULAR, f12, gr.x + gr.w - pad_x - badge_w, gty, badge, th->accent_bg);
-    }
-}
-
-static inline void note_tab_drag_update_and_draw(NoteUi *ui, ChromeAnchors *ca, i32 tabs_h,
-                                                 i32 win_ctrl_x0, const Str *tab_labels) {
-    if (!ui || !ui->app || !ca) return;
-    NoteApp *app = ui->app;
-    if (app->tab_drag_state == TAB_DRAG_IDLE) return;
-    SwCanvas *c = ui->f.c;
-    const OS_Input *inp = ui->f.inp;
-    const ThemePalette *th = ui->th;
-    f32 z = ui->f.scale;
-    NoteAppV3State *v3 = note_app_v3_ensure(app);
-    i32 from = app->dragging_tab_idx;
-
-    if (from < 0 || from >= app->tab_count) {
-        app->tab_drag_state = TAB_DRAG_IDLE;
-        app->dragging_tab_idx = IDX_NONE;
-        app->drag_tab_target_idx = IDX_NONE;
-        if (v3) v3->tab_drag_detached = 0;
-        return;
-    }
-
-    if (!inp->btn_down[OS_MBTN_LEFT]) {
-        b32 was_active = (app->tab_drag_state == TAB_DRAG_ACTIVE) ? 1 : 0;
-        b32 was_detached = (v3 && v3->tab_drag_detached) ? 1 : 0;
-        i32 target = app->drag_tab_target_idx;
-        app->tab_drag_state = TAB_DRAG_IDLE;
-        app->dragging_tab_idx = IDX_NONE;
-        app->drag_tab_target_idx = IDX_NONE;
-        if (v3) {
-            v3->tab_drag_detached = 0;
-            v3->tab_drag_over_window = 0;
-        }
-        if (was_active) {
-            if (was_detached && !app->tabs[from].is_diff) {
-                note_tab_drag_complete_detached(app, from);
-                *ui->f.needs_redraw = 1;
-            } else if (!was_detached && app->tab_count > 1 && target >= 0 && target != from) {
-                note_app_reorder_tab(app, from, target);
-                *ui->f.needs_redraw = 1;
-            }
-        }
-        return;
-    }
-
-    i32 dx = i32_abs(inp->mouse_x - app->drag_tab_start_x);
-    i32 dy = v3 ? i32_abs(inp->mouse_y - v3->tab_drag_start_y) : 0;
-    if (dx >= NTD_DRAG_THRESH || dy >= NTD_DRAG_THRESH) {
-        app->tab_drag_state = TAB_DRAG_ACTIVE;
-    }
-    if (app->tab_drag_state != TAB_DRAG_ACTIVE) return;
-
-    app->fast_paint.valid = 0;
-    b32 can_detach = !app->tabs[from].is_diff ? 1 : 0;
-    if (v3 && can_detach) {
-        i32 detach_y = i32_max(tabs_h + NTD_DETACH_PAD_Y, ui_sc(z, NTD_DETACH_Y_DP, NTD_DETACH_MIN_Y));
-        b32 outside_win = (!inp->mouse_in_window || inp->mouse_y > detach_y ||
-                           inp->mouse_y < -NTD_DETACH_TOP_Y ||
-                           inp->mouse_x < -NTD_DETACH_SIDE_X ||
-                           inp->mouse_x > c->w + NTD_DETACH_SIDE_X) ? 1 : 0;
-        b32 back_in_bar = (inp->mouse_in_window && inp->mouse_y >= 0 &&
-                           inp->mouse_y <= tabs_h + NTD_REATTACH_PAD_Y &&
-                           inp->mouse_x >= 0 && inp->mouse_x < c->w) ? 1 : 0;
-        if (outside_win) v3->tab_drag_detached = 1;
-        else if (back_in_bar) v3->tab_drag_detached = 0;
-    } else if (v3) {
-        v3->tab_drag_detached = 0;
-    }
-
-    if (v3 && v3->tab_drag_detached) {
-        Rect ghost_zone = rect_make(0, 0, i32_max(1, win_ctrl_x0), tabs_h);
-        note_tab_drag_draw_ghost(ui, ghost_zone, &app->tabs[from]);
-        *ui->f.cursor = OS_CURSOR_HAND;
-        *ui->f.needs_redraw = 1;
-        return;
-    }
-
-    if (app->tab_count <= 1) {
-        *ui->f.cursor = OS_CURSOR_HAND;
-        *ui->f.needs_redraw = 1;
-        return;
-    }
-
-    i32 f12 = ui_font_px(z, app->tw.font_ui_sm);
-    OS_FontMetrics fm12 = os_font_metrics(OS_FONT_REGULAR, f12);
-    i32 gap_m = ui_sc(z, (f32)NTD_GAP_M_DEF, NTD_GAP_M_MIN);
-    f32 dot_r = f32_max(NTD_DIRTY_DOT_MIN, NTD_DIRTY_DOT_R_DP * z);
-    i32 dot_d = i32_max(NTD_DIRTY_DOT_MIN_D, (i32)(dot_r + dot_r + NTD_HALF_F32));
-    Color dirty_dot_col = rgba(th->find_cur_bg.r, th->find_cur_bg.g, th->find_cur_bg.b, RGBA_MAX);
-
-    i32 gap = app->tab_count;
-    for (i32 ti = 0; ti < app->tab_count; ++ti) {
-        if (ca->tab_rects[ti].w <= 0 || inp->mouse_x < ca->tab_rects[ti].x + ca->tab_rects[ti].w / 2) {
-            gap = ti;
-            break;
-        }
-    }
-    i32 target = (gap < from) ? gap : ((gap > from + 1) ? (gap - 1) : from);
-    app->drag_tab_target_idx = target;
-
-    Rect src_r = ca->tab_rects[from];
-    if (src_r.w > 0 && src_r.h > 0) {
-        i32 max_gx = i32_max(0, win_ctrl_x0 - src_r.w);
-        i32 gx = i32_clamp(0, src_r.x + (inp->mouse_x - app->drag_tab_start_x), max_gx);
-        Rect gr = rect_make(gx, 0, src_r.w, src_r.h);
-        draw_rect_fill(c, rect_make(gr.x + NTD_GHOST_SHADOW_OFF, gr.y + NTD_GHOST_SHADOW_OFF, gr.w, gr.h),
-                       rgba(0, 0, 0, NTD_GHOST_SHADOW_A));
-        Color gbg = th->bar_bg;
-        gbg.a = NTD_GHOST_BG_A;
-        draw_rect_fill(c, gr, gbg);
-        draw_rect_outline(c, gr, th->accent_bg, 1);
-
-        i32 gty = gr.y + (gr.h - fm12.line_height) / 2;
-        i32 gtx = gr.x + gap_m;
-        canvas_push_clip(c, rect_pad_xy(gr, gap_m, 0));
-        if (app->tabs[from].is_diff || (!app->tabs[from].is_scratch && app->tabs[from].doc.dirty)) {
-            Color dcol = app->tabs[from].is_diff ? th->accent_bg : dirty_dot_col;
-            draw_circle_aa(c, (f32)gtx + dot_r, (f32)gr.y + (f32)gr.h * NTD_HALF_F32,
-                           dot_r, dcol, rgba(0, 0, 0, 0), 0.0f);
-            gtx += dot_d + gap_m;
-        }
-        draw_text(c, OS_FONT_BOLD, f12, gtx, gty, tab_labels[from], th->text);
-        canvas_pop_clip(c);
-    }
-
-    if (target != from && (gap <= 0 || (gap <= app->tab_count && ca->tab_rects[gap - 1].w > 0))) {
-        i32 ind_x = 0;
-        if (gap <= 0) ind_x = 0;
-        else if (gap >= app->tab_count || ca->tab_rects[gap].w <= 0) {
-            Rect lr = ca->tab_rects[gap - 1];
-            ind_x = lr.x + lr.w - NTD_TAB_IND_W / 2;
-        } else {
-            ind_x = ca->tab_rects[gap].x - NTD_TAB_IND_W / 2;
-        }
-        draw_rect_fill(c, rect_make(ind_x, 0, NTD_TAB_IND_W, tabs_h), th->accent_bg);
-        draw_rect_fill(c, rect_make(i32_max(0, ind_x - (NTD_TAB_IND_CAP_W - NTD_TAB_IND_W) / 2),
-                                    0, NTD_TAB_IND_CAP_W, NTD_TAB_IND_CAP_H), th->accent_bg);
-    }
-    *ui->f.cursor = OS_CURSOR_HAND;
-    *ui->f.needs_redraw = 1;
 }
 
 static inline b32 note_cli_parse_pos(const char *s, i32 *out_x, i32 *out_y) {

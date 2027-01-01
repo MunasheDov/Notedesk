@@ -879,6 +879,7 @@ b32 os_window_init(i32 w, i32 h, const char *title) {
 }
 
 void os_window_shutdown(void) {
+    win32_drag_preview_shutdown();
     win32_net_shutdown();
     AcquireSRWLockExclusive(&g_clip.lock);
     win32_free_clip_triplet(g_clip.png, g_clip.bmp, g_clip.orig);

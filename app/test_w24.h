@@ -971,7 +971,7 @@ static void test_w24_tab_xfer_and_single_inst(void) {
     /* 4. IPC handlers: QUERY_WINDOW_RECT & OPEN_CLI_FILES */
     StrBuf rsb = sb_from_buf(rbuf, NTD_IPC_REPLY_CAP);
     b32 dirty = 0;
-    CHECK(note_tab_drag_handle_ipc_str(dst, STR("QUERY_WINDOW_RECT\nEND\n"), &rsb, &dirty) && str_eq(str_make(rsb.buf, rsb.len), STR("OK RECT 100 100 1280 720\nEND\n")));
+    CHECK(note_tab_drag_handle_ipc_str(dst, STR("QUERY_WINDOW_RECT\nEND\n"), &rsb, &dirty) && str_starts_with(str_make(rsb.buf, rsb.len), STR("OK RECT 100 100 1280 720 ")));
     rsb = sb_from_buf(rbuf, NTD_IPC_REPLY_CAP);
     CHECK(note_tab_drag_handle_ipc_str(dst, STR("OPEN_CLI_FILES\nFILE /work/cli_open.txt\nEND\n"), &rsb, &dirty));
     CHECK(str_find(str_make(rsb.buf, rsb.len), STR("OK OPEN_CLI_FILES count=1")) >= 0 && dirty == 1 && g_mock_focus_calls > 0 && cstr_eq(note_app_active_tab(dst)->path, "/work/cli_open.txt"));
