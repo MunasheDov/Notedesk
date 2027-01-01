@@ -14,6 +14,7 @@
 #include "app/note_guest_embed.h"
 #include "app/note_ui.h"
 #include "app/note_v3_ext.h"
+#include "app/note_tab_drag.h"
 #include "app/note_a11y.h"
 #include "app/note_agent.h"
 #ifndef _WIN32
@@ -63,6 +64,8 @@ enum {
     NOTE_IPC_PREFIX_LEN   = 12,
     NOTE_CTL_PREFIX_LEN   = 6,
     NOTE_EP_PREFIX_LEN    = 11,
+    NOTE_POS_PREFIX_LEN   = 6,
+    NOTE_ADOPT_PREFIX_LEN = 12,
     NOTE_CTL_INIT_CAP     = 4096,
     NOTE_CTL_CHUNK        = 16384,
     NOTE_CTL_GROW         = 2,
@@ -89,6 +92,11 @@ typedef struct {
     b32                 no_agent_ipc;
     b32                 ctl_mode;
     b32                 diff_mode;
+    b32                 new_window;
+    b32                 has_pos_override;
+    i32                 pos_x;
+    i32                 pos_y;
+    const char         *adopt_tab_path;
     const char         *diff_left;
     const char         *diff_right;
     const char         *bench_out;
@@ -271,6 +279,7 @@ static void note_poll_agent_ipc(NoteApp *app, f64 now, b32 *out_dirty) {
         os_window_request_quit();
         return;
     }
+    if (note_tab_drag_handle_ipc(app, req_view, now, out_dirty)) return;
     if (!app->agent_ipc_enabled) {
         Str msg = STR("ERR IPC agent interface is disabled by user\nEND\n");
         (void)os_ipc_reply(&app->agent_ipc, msg.data, msg.len);
@@ -394,17 +403,9 @@ static void note_tick_background(NoteApp *app, b32 focused, f64 now, b32 *out_di
 static void note_open_cli_files(NoteApp *app) {
     if (!app) return;
     arena_reset(&app->frame);
-    Str *args = arena_push(&app->frame, Str, NOTE_CLI_MAX_ARGS);
-    isize argc = os_get_cli_args(&app->frame, args, NOTE_CLI_MAX_ARGS);
-    for (isize i = 0; i < argc; ++i) {
-        Str a = str_trim(args[i]);
-        if (str_eq(a, STR("--diff"))) {
-            i += 2;
-            continue;
-        }
-        if (a.len <= 0 || a.data[0] == '-') continue;
-        (void)note_app_open_path(app, str_to_cstr(&app->frame, a), 0);
-    }
+    const char **files = arena_push(&app->frame, const char *, NOTE_CLI_MAX_ARGS);
+    isize cnt = note_cli_collect_files(&app->frame, files, NOTE_CLI_MAX_ARGS);
+    for (isize i = 0; i < cnt; ++i) (void)note_app_open_path(app, files[i], 0);
     arena_reset(&app->frame);
 }
 
@@ -579,6 +580,17 @@ static i32 note_run_app(const NoteCliOpts *opts) {
     if (!bench_startup && (!opts || (!opts->agent_stdio && !opts->script_path))) {
         is_secondary = !note_acquire_gui_instance(&inst_lock);
     }
+    if (is_secondary && !bench_startup &&
+        (!opts || (!opts->new_window && !opts->no_config && !opts->diff_mode &&
+                   !opts->adopt_tab_path && !opts->relaunch_manifest &&
+                   !opts->agent_stdio && !opts->script_path)) &&
+        note_single_inst_try_forward_current_cli()) {
+        os_instance_release(&inst_lock);
+        os_mem_free(app);
+        os_scratch_release();
+        prof_shutdown();
+        return 0;
+    }
     note_app_init_opts(app, is_secondary, opts ? opts->no_config : 0);
     app->instance_lock = inst_lock;
     u64 t_app = os_now_ns();
@@ -626,6 +638,12 @@ static i32 note_run_app(const NoteCliOpts *opts) {
         init_wp.x += NOTE_SEC_WIN_CASCADE;
         init_wp.y += NOTE_SEC_WIN_CASCADE;
     }
+    if (opts && opts->has_pos_override) {
+        init_wp.x = opts->pos_x;
+        init_wp.y = opts->pos_y;
+        init_wp.has_pos = 1;
+        init_wp.maximized = 0;
+    }
     os_window_set_initial_placement(&init_wp);
     os_window_set_custom_chrome(1);
     os_window_set_start_hidden(1);
@@ -656,6 +674,13 @@ static i32 note_run_app(const NoteCliOpts *opts) {
     note_open_cli_files(app);
     if (opts && opts->diff_mode && opts->diff_left && opts->diff_right) {
         (void)note_diff_open_files(app, opts->diff_left, opts->diff_right);
+    }
+    if (opts && opts->adopt_tab_path && opts->adopt_tab_path[0]) {
+        b32 had_empty0 = (app->tab_count == 1 && note_tab_xfer_is_empty_scratch(&app->tabs[0])) ? 1 : 0;
+        i32 ai = note_tab_xfer_adopt(app, opts->adopt_tab_path, IDX_NONE, 1);
+        if (ai > 0 && had_empty0 && app->tab_count > 1 && note_tab_xfer_is_empty_scratch(&app->tabs[0])) {
+            note_app_close_tab(app, 0, 1);
+        }
     }
     note_app_sync_window_title(app);
     if (opts && opts->agent_ipc && !opts->no_agent_ipc) app->agent_ipc_enabled = 1;
@@ -931,6 +956,11 @@ static void note_parse_cli_args(NoteCliOpts *opts, const char *const *argv, isiz
             opts->agent_ipc_ep = arg + NOTE_IPC_PREFIX_LEN;
         } else if (cstr_eq(arg, "--no-agent-ipc")) opts->no_agent_ipc = 1;
         else if (cstr_eq(arg, "--script") && i + 1 < argc) opts->script_path = argv[++i];
+        else if (cstr_eq(arg, "--new-window")) opts->new_window = 1;
+        else if (cstr_eq(arg, "--pos") && i + 1 < argc) opts->has_pos_override = note_cli_parse_pos(argv[++i], &opts->pos_x, &opts->pos_y);
+        else if (cstr_starts_with(arg, "--pos=")) opts->has_pos_override = note_cli_parse_pos(arg + NOTE_POS_PREFIX_LEN, &opts->pos_x, &opts->pos_y);
+        else if (cstr_eq(arg, "--adopt-tab") && i + 1 < argc) opts->adopt_tab_path = argv[++i];
+        else if (cstr_starts_with(arg, "--adopt-tab=")) opts->adopt_tab_path = arg + NOTE_ADOPT_PREFIX_LEN;
         else if (cstr_eq(arg, "--diff") && i + 2 < argc) {
             opts->diff_mode = 1;
             opts->diff_left = argv[++i];

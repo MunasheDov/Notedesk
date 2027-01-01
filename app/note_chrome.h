@@ -7,6 +7,7 @@
 
 #define NOTE_VIEW_DRV_IMPL
 #include "app/note_view_drv.h"
+#include "app/note_tab_drag.h"
 
 extern void doc_begin_frame_budget(i32 max_pieces);
 static i32  note_chrome_menus_min_w(f32 z, i32 f12);
@@ -159,7 +160,7 @@ static void draw_tab_bar(NoteUi *ui, ChromeAnchors *ca) {
     Str tab_labels[NOTE_MAX_TABS];
     mem_zero(tab_labels, sizeof(tab_labels));
 
-    b32 drag_vis = (app->tab_drag_state == TAB_DRAG_ACTIVE && app->tab_count > 1 &&
+    b32 drag_vis = (app->tab_drag_state == TAB_DRAG_ACTIVE && app->tab_count >= 1 &&
                     app->dragging_tab_idx >= 0 && app->dragging_tab_idx < app->tab_count &&
                     inp->btn_down[OS_MBTN_LEFT]);
 
@@ -221,10 +222,7 @@ static void draw_tab_bar(NoteUi *ui, ChromeAnchors *ca) {
             if (inp->btn_pressed[OS_MBTN_MIDDLE]) close_tab_idx = ti;
             else if (inp->btn_pressed[OS_MBTN_LEFT]) {
                 switch_tab_idx = ti;
-                app->dragging_tab_idx = ti;
-                app->drag_tab_start_x = inp->mouse_x;
-                app->tab_drag_state = TAB_DRAG_PRESSED;
-                app->drag_tab_target_idx = ti;
+                note_tab_drag_begin(app, ti, inp->mouse_x, inp->mouse_y);
             }
         }
         if (ui_region_contains(tr, inp->mouse_x, inp->mouse_y) && ui->f.allow_input &&
@@ -290,70 +288,7 @@ static void draw_tab_bar(NoteUi *ui, ChromeAnchors *ca) {
                              app->tab_drag_state != TAB_DRAG_ACTIVE);
     }
 
-    if (app->tab_drag_state != TAB_DRAG_IDLE) {
-        if (app->tab_count <= 1 || !inp->btn_down[OS_MBTN_LEFT]) {
-            if (app->tab_count > 1 && app->tab_drag_state == TAB_DRAG_ACTIVE &&
-                app->drag_tab_target_idx >= 0 && app->drag_tab_target_idx != app->dragging_tab_idx) {
-                note_app_reorder_tab(app, app->dragging_tab_idx, app->drag_tab_target_idx);
-                *ui->f.needs_redraw = 1;
-            }
-            app->tab_drag_state = TAB_DRAG_IDLE;
-            app->dragging_tab_idx = IDX_NONE;
-            app->drag_tab_target_idx = IDX_NONE;
-        } else {
-            if (i32_abs(inp->mouse_x - app->drag_tab_start_x) >= NC_DRAG_THRESH) app->tab_drag_state = TAB_DRAG_ACTIVE;
-            if (app->tab_drag_state == TAB_DRAG_ACTIVE &&
-                app->dragging_tab_idx >= 0 && app->dragging_tab_idx < app->tab_count) {
-                i32 gap = app->tab_count;
-                for (i32 ti = 0; ti < app->tab_count; ++ti) {
-                    if (ca->tab_rects[ti].w <= 0 || inp->mouse_x < ca->tab_rects[ti].x + ca->tab_rects[ti].w / 2) {
-                        gap = ti;
-                        break;
-                    }
-                }
-                i32 from = app->dragging_tab_idx;
-                i32 target = (gap < from) ? gap : ((gap > from + 1) ? (gap - 1) : from);
-                app->drag_tab_target_idx = target;
-
-                Rect src_r = ca->tab_rects[from];
-                if (src_r.w > 0 && src_r.h > 0) {
-                    i32 max_gx = i32_max(0, win_ctrl_x0 - src_r.w);
-                    i32 gx = i32_clamp(0, src_r.x + (inp->mouse_x - app->drag_tab_start_x), max_gx);
-                    Rect gr = rect_make(gx, 0, src_r.w, src_r.h);
-                    draw_rect_fill(c, rect_make(gr.x + 2, gr.y + 2, gr.w, gr.h), rgba(0, 0, 0, NC_DRAG_SHADOW_A));
-                    Color gbg = th->bar_bg;
-                    gbg.a = NC_DRAG_GHOST_A;
-                    draw_rect_fill(c, gr, gbg);
-                    draw_rect_outline(c, gr, th->accent_bg, 1);
-
-                    i32 gty = gr.y + (gr.h - fm12.line_height) / 2;
-                    i32 gtx = gr.x + gap_m;
-                    canvas_push_clip(c, rect_pad_xy(gr, gap_m, 0));
-                    if (app->tabs[from].is_diff || (!app->tabs[from].is_scratch && app->tabs[from].doc.dirty)) {
-                        draw_circle_aa(c, (f32)gtx + dot_r, (f32)gr.y + (f32)gr.h * NC_HALF_F32,
-                                       dot_r, app->tabs[from].is_diff ? th->accent_bg : dirty_dot_col, rgba(0, 0, 0, 0), 0.0f);
-                        gtx += dot_d + gap_m;
-                    }
-                    draw_text(c, OS_FONT_BOLD, f12, gtx, gty, tab_labels[from], th->text);
-                    canvas_pop_clip(c);
-                }
-
-                if (target != from && (gap <= 0 || (gap <= app->tab_count && ca->tab_rects[gap - 1].w > 0))) {
-                    i32 ind_x = 0;
-                    if (gap <= 0) ind_x = 0;
-                    else if (gap >= app->tab_count || ca->tab_rects[gap].w <= 0) {
-                        Rect lr = ca->tab_rects[gap - 1];
-                        ind_x = lr.x + lr.w - NC_TAB_IND_W / 2;
-                    } else ind_x = ca->tab_rects[gap].x - NC_TAB_IND_W / 2;
-                    draw_rect_fill(c, rect_make(ind_x, 0, NC_TAB_IND_W, tabs_h), th->accent_bg);
-                    draw_rect_fill(c, rect_make(i32_max(0, ind_x - (NC_TAB_IND_CAP_W - NC_TAB_IND_W) / 2),
-                                                0, NC_TAB_IND_CAP_W, NC_TAB_IND_CAP_H), th->accent_bg);
-                }
-                *ui->f.cursor = OS_CURSOR_HAND;
-                *ui->f.needs_redraw = 1;
-            }
-        }
-    }
+    note_tab_drag_update_and_draw(ui, ca, tabs_h, win_ctrl_x0, tab_labels);
 
     if (custom_chrome) {
         i32 cap_x0 = new_tab_r.x + new_tab_r.w;

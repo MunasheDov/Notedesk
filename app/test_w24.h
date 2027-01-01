@@ -1,6 +1,7 @@
 #pragma once
 
 #include "app/note_instances.h"
+#include "app/note_tab_drag.h"
 
 /*
  * app/test_w24.h — High-ROI Regression Unit Tests for Waves 24–25 (Pure C11).
@@ -922,6 +923,65 @@ static void test_w24_update_restart_safety(void) {
     mock_vfs_reset();
 }
 
+static void test_w24_tab_xfer_and_single_inst(void) {
+    mock_vfs_reset();
+    g_mock_focus_calls = 0;
+    static const char kCleanC[] = "int main(void) {\n    return 0;\n}\n";
+    static const char kDirtyC[] = "int main(void) {\n    return 42;\n}\n";
+    CHECK(mock_vfs_put("/work/xfer.c", (const u8 *)kCleanC, (isize)sizeof(kCleanC) - 1));
+    CHECK(mock_vfs_put("/work/cli_open.txt", (const u8 *)"from cli\n", 9));
+    NoteApp *src = w15_app_new();
+    NoteApp *dst = w15_app_new();
+    if (!src || !dst) return;
+    cstr_copy_cstr(src->cache_dir, PATH_CAP, "/mock/cache");
+    cstr_copy_cstr(dst->cache_dir, PATH_CAP, "/mock/cache");
+    ArenaTemp sc = scratch_begin(0, 0);
+    char *xp = arena_push(sc.arena, char, PATH_CAP);
+    char *rbuf = arena_push_raw(sc.arena, char, NTD_IPC_REPLY_CAP);
+    /* 1. Clean real file .ndtab round-trip */
+    i32 ci = note_app_open_path_ex(src, "/work/xfer.c", 0, 0);
+    NoteTab *st = &src->tabs[ci];
+    st->lang = SYN_LANG_C;
+    st->lang_manual = 1;
+    st->hex_mode = 1;
+    note_tab_sync_view_id(st);
+    st->doc.cursor = 17;
+    st->top_line = 1;
+    CHECK(ci >= 0 && note_tab_xfer_write(src, st, xp, PATH_CAP) && mock_vfs_exists(xp));
+    i32 a1 = note_tab_xfer_adopt(dst, xp, IDX_NONE, 1);
+    CHECK(a1 >= 0 && !mock_vfs_exists(xp) && cstr_eq(dst->tabs[a1].path, "/work/xfer.c") && dst->tabs[a1].doc.dirty == 0);
+    CHECK(dst->tabs[a1].lang == SYN_LANG_C && dst->tabs[a1].lang_manual == 1 && dst->tabs[a1].view_id == VIEW_HEX && dst->tabs[a1].doc.cursor == 17 && dst->tabs[a1].top_line == 1);
+    /* 2. Dirty unsaved real file + 3. Scratch file .ndtab round-trip */
+    doc_set_text_mem(&st->doc, STR(kDirtyC));
+    st->doc.dirty = 1;
+    st->hex_mode = 0;
+    note_tab_sync_view_id(st);
+    st->doc.cursor = 22;
+    CHECK(note_tab_xfer_write(src, st, xp, PATH_CAP));
+    i32 a2 = note_tab_xfer_adopt(dst, xp, IDX_NONE, 1);
+    CHECK(a2 >= 0 && cstr_eq(dst->tabs[a2].path, "/work/xfer.c") && dst->tabs[a2].doc.dirty == 1 && doc_equals(&dst->tabs[a2].doc, kDirtyC) && dst->tabs[a2].doc.cursor == 22);
+    i32 si = note_app_new_scratch_tab(src, 1);
+    doc_set_text_mem(&src->tabs[si].doc, STR("scratch payload\n"));
+    src->tabs[si].doc.dirty = 1;
+    src->tabs[si].lang = SYN_LANG_PYTHON;
+    src->tabs[si].lang_manual = 1;
+    CHECK(note_tab_xfer_write(src, &src->tabs[si], xp, PATH_CAP));
+    i32 a3 = note_tab_xfer_adopt(dst, xp, IDX_NONE, 1);
+    CHECK(a3 >= 0 && dst->tabs[a3].is_scratch == 1 && doc_equals(&dst->tabs[a3].doc, "scratch payload\n") && dst->tabs[a3].lang == SYN_LANG_PYTHON && dst->tabs[a3].lang_manual == 1);
+    /* 4. IPC handlers: QUERY_WINDOW_RECT & OPEN_CLI_FILES */
+    StrBuf rsb = sb_from_buf(rbuf, NTD_IPC_REPLY_CAP);
+    b32 dirty = 0;
+    CHECK(note_tab_drag_handle_ipc_str(dst, STR("QUERY_WINDOW_RECT\nEND\n"), &rsb, &dirty) && str_eq(str_make(rsb.buf, rsb.len), STR("OK RECT 100 100 1280 720\nEND\n")));
+    rsb = sb_from_buf(rbuf, NTD_IPC_REPLY_CAP);
+    CHECK(note_tab_drag_handle_ipc_str(dst, STR("OPEN_CLI_FILES\nFILE /work/cli_open.txt\nEND\n"), &rsb, &dirty));
+    CHECK(str_find(str_make(rsb.buf, rsb.len), STR("OK OPEN_CLI_FILES count=1")) >= 0 && dirty == 1 && g_mock_focus_calls > 0 && cstr_eq(note_app_active_tab(dst)->path, "/work/cli_open.txt"));
+    scratch_end(sc);
+    w15_app_free(src);
+    w15_app_free(dst);
+    CHECK(g_mock_open_maps == 0);
+    mock_vfs_reset();
+}
+
 static void run_w24_tests(void) {
     test_w24_crash_recovery();
     test_w24_async_find();
@@ -934,4 +994,5 @@ static void run_w24_tests(void) {
     test_w24_codec_probe_preview_safe();
     test_w24_unified_scroll_contract();
     test_w24_update_restart_safety();
+    test_w24_tab_xfer_and_single_inst();
 }

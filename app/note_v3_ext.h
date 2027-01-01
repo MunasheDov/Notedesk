@@ -88,6 +88,9 @@ typedef struct {
     NoteSidebarResize search_dock_resize;
     NoteSidebarResize codes_dock_resize;
     NoteRatioSplit    vis_preview_split;
+    i32               tab_drag_start_y;
+    b32               tab_drag_detached;
+    b32               tab_drag_over_window;
 } NoteAppV3State;
 
 static inline NoteTabV3Ext *note_tab_v3_ensure(NoteTab *tab) {
