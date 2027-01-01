@@ -31,7 +31,7 @@ typedef struct {
     b32  is_virtual;
     b32  is_scratch;
 } NoteHistEntry;
-typedef struct { NoteHistEntry entries[NHIST_MAX_ENTRIES]; i32 count; i32 cur_idx; b32 navigating; } NoteTabHistory;
+typedef struct { NoteHistEntry entries[NHIST_MAX_ENTRIES]; u8 count; NavHistH cur; b32 navigating; } NoteTabHistory;
 typedef struct { const char *uri; const char *label; } NoteAddrPreset;
 
 static const NoteAddrPreset kNoteHelpSuggs[] = {
@@ -55,7 +55,6 @@ static NoteTabHistory *nhist_ensure(NoteTab *tab) {
     if (!tab->nav_hist) {
         NoteTabHistory *h = (NoteTabHistory *)os_mem_calloc(1, sizeof(NoteTabHistory));
         if (!h) return 0;
-        h->cur_idx = IDX_NONE;
         tab->nav_hist = h;
     }
     return (NoteTabHistory *)tab->nav_hist;
@@ -76,10 +75,10 @@ void note_tab_hist_free(NoteTab *tab) {
 
 static void nhist_append_entry(NoteTabHistory *h, const char *uri_or_path, i64 cursor, i64 top_line,
                                i64 hex_off, i64 hex_row, u32 view_id, b32 has_view_id, b32 is_scratch) {
-    if (h->cur_idx >= 0 && h->cur_idx + 1 < h->count) h->count = h->cur_idx + 1;
-    if (h->count >= NHIST_MAX_ENTRIES) {
+    if (BASE_HANDLE_VALID_IN(h->cur, h->count) && h->cur.v < h->count) h->count = h->cur.v;
+    if (h->count >= (u8)NHIST_MAX_ENTRIES) {
         mem_move(&h->entries[0], &h->entries[1], (usize)(NHIST_MAX_ENTRIES - 1) * sizeof(NoteHistEntry));
-        h->count = NHIST_MAX_ENTRIES - 1;
+        h->count = (u8)(NHIST_MAX_ENTRIES - 1);
     }
     NoteHistEntry *e = &h->entries[h->count];
     mem_zero(e, sizeof(*e));
@@ -92,7 +91,8 @@ static void nhist_append_entry(NoteTabHistory *h, const char *uri_or_path, i64 c
     e->has_view_id = has_view_id ? 1 : 0;
     e->is_virtual = note_help_is_uri(str_from_cstr(uri_or_path)) ? 1 : 0;
     e->is_scratch = is_scratch ? 1 : 0;
-    h->cur_idx = h->count++;
+    h->count++;
+    h->cur = nav_hist_h_make(h->count);
 }
 
 void note_tab_hist_push_ex(NoteTab *tab, const char *uri_or_path, i64 cursor, i64 top_line,
@@ -100,8 +100,8 @@ void note_tab_hist_push_ex(NoteTab *tab, const char *uri_or_path, i64 cursor, i6
     if (!tab || !uri_or_path || !uri_or_path[0]) return;
     NoteTabHistory *h = nhist_ensure(tab);
     if (!h || h->navigating) return;
-    if (h->cur_idx >= 0 && h->cur_idx < h->count && cstr_eq(h->entries[h->cur_idx].uri, uri_or_path)) {
-        NoteHistEntry *cur = &h->entries[h->cur_idx];
+    if (BASE_HANDLE_VALID_IN(h->cur, h->count) && cstr_eq(h->entries[h->cur.v - 1u].uri, uri_or_path)) {
+        NoteHistEntry *cur = &h->entries[h->cur.v - 1u];
         if (!has_view_id || !cur->has_view_id || cur->view_id == view_id) {
             cur->cursor = i64_max(0, cursor);
             cur->top_line = i64_max(0, top_line);
@@ -133,8 +133,8 @@ void note_tab_hist_record_view(NoteTab *tab, u32 prev_view, u32 next_view) {
     if (h->count == 0) {
         nhist_append_entry(h, key, tab->doc.cursor, tab->top_line, tab->hex_sel_off,
                            tab->hex_scroll_row, prev_view, 1, tab->is_scratch);
-    } else if (h->cur_idx >= 0 && h->cur_idx < h->count && cstr_eq(h->entries[h->cur_idx].uri, key)) {
-        NoteHistEntry *cur = &h->entries[h->cur_idx];
+    } else if (BASE_HANDLE_VALID_IN(h->cur, h->count) && cstr_eq(h->entries[h->cur.v - 1u].uri, key)) {
+        NoteHistEntry *cur = &h->entries[h->cur.v - 1u];
         cur->cursor = i64_max(0, tab->doc.cursor);
         cur->top_line = i64_max(0, tab->top_line);
         cur->hex_sel_off = i64_max(0, tab->hex_sel_off);
@@ -159,9 +159,9 @@ void note_tab_hist_record_jump(NoteTab *tab, i64 prev_cur, i64 prev_top, i64 nex
     if (h->count == 0) {
         nhist_append_entry(h, key, prev_cur, prev_top, tab->hex_sel_off,
                            tab->hex_scroll_row, (u32)tab->view_id, 1, tab->is_scratch);
-    } else if (h->cur_idx >= 0 && h->cur_idx < h->count && cstr_eq(h->entries[h->cur_idx].uri, key)) {
-        h->entries[h->cur_idx].cursor = i64_max(0, prev_cur);
-        h->entries[h->cur_idx].top_line = i64_max(0, prev_top);
+    } else if (BASE_HANDLE_VALID_IN(h->cur, h->count) && cstr_eq(h->entries[h->cur.v - 1u].uri, key)) {
+        h->entries[h->cur.v - 1u].cursor = i64_max(0, prev_cur);
+        h->entries[h->cur.v - 1u].top_line = i64_max(0, prev_top);
     }
     nhist_append_entry(h, key, next_cur, next_top, tab->hex_sel_off,
                        tab->hex_scroll_row, (u32)tab->view_id, 1, tab->is_scratch);
@@ -169,11 +169,11 @@ void note_tab_hist_record_jump(NoteTab *tab, i64 prev_cur, i64 prev_top, i64 nex
 
 b32 note_tab_hist_can_back(const NoteTab *tab) {
     const NoteTabHistory *h = tab ? (const NoteTabHistory *)tab->nav_hist : 0;
-    return (h && h->count > 1 && h->cur_idx > 0) ? 1 : 0;
+    return (h && h->count > 1u && h->cur.v > 1u) ? 1 : 0;
 }
 b32 note_tab_hist_can_forward(const NoteTab *tab) {
     const NoteTabHistory *h = tab ? (const NoteTabHistory *)tab->nav_hist : 0;
-    return (h && h->count > 1 && h->cur_idx >= 0 && h->cur_idx + 1 < h->count) ? 1 : 0;
+    return (h && h->count > 1u && BASE_HANDLE_VALID_IN(h->cur, h->count) && h->cur.v < h->count) ? 1 : 0;
 }
 Str note_view_label_pub(u32 view_id) {
     return str_from_cstr(note_view_label((NoteViewId)view_id));
@@ -181,8 +181,8 @@ Str note_view_label_pub(u32 view_id) {
 
 i32 note_tab_hist_count(const NoteTab *tab, i32 *out_cur_idx) {
     const NoteTabHistory *h = tab ? (const NoteTabHistory *)tab->nav_hist : 0;
-    if (out_cur_idx) *out_cur_idx = h ? h->cur_idx : IDX_NONE;
-    return h ? h->count : 0;
+    if (out_cur_idx) *out_cur_idx = h ? nav_hist_h_to_idx0(h->cur) : IDX_NONE;
+    return h ? (i32)h->count : 0;
 }
 
 b32 note_tab_hist_get(const NoteTab *tab, i32 idx, NoteTabHistItem *out) {
@@ -200,8 +200,8 @@ b32 note_tab_hist_get(const NoteTab *tab, i32 idx, NoteTabHistItem *out) {
 }
 
 static void nhist_save_current(NoteTab *tab, NoteTabHistory *h) {
-    if (!tab || !h || h->cur_idx < 0 || h->cur_idx >= h->count) return;
-    NoteHistEntry *cur_e = &h->entries[h->cur_idx];
+    if (!tab || !h || !BASE_HANDLE_VALID_IN(h->cur, h->count)) return;
+    NoteHistEntry *cur_e = &h->entries[h->cur.v - 1u];
     cur_e->cursor = i64_max(0, tab->doc.cursor);
     cur_e->top_line = i64_max(0, tab->top_line);
     cur_e->hex_sel_off = i64_max(0, tab->hex_sel_off);
@@ -227,8 +227,8 @@ static b32 nhist_apply_target(NoteApp *app, NoteTab *tab, NoteTabHistory *h, i32
     b32 target_virt = (dst->is_virtual || note_help_is_uri(str_from_cstr(target_uri))) ? 1 : 0;
     b32 target_scr = (dst->is_scratch || note_path_is_app_scratch(app, target_uri)) ? 1 : 0;
     b32 same_doc = (cur_key[0] && cstr_eq(cur_key, target_uri)) ? 1 : 0;
-    i32 old_idx = h->cur_idx;
-    h->cur_idx = target;
+    NavHistH old_cur = h->cur;
+    h->cur = nav_hist_h_from_idx0(target);
     h->navigating = 1;
     b32 ok = 0;
     if (same_doc) {
@@ -249,7 +249,7 @@ static b32 nhist_apply_target(NoteApp *app, NoteTab *tab, NoteTabHistory *h, i32
     } else {
         ok = target_virt ? note_help_open_uri(app, str_from_cstr(target_uri), 0)
                          : (note_app_open_path_ex(app, target_uri, target_scr, 1) >= 0);
-        if (!ok) h->cur_idx = old_idx;
+        if (!ok) h->cur = old_cur;
         else {
             NoteTab *act = note_app_active_tab(app);
             if (act && !act->is_diff) {
@@ -277,7 +277,7 @@ static b32 nhist_apply_target(NoteApp *app, NoteTab *tab, NoteTabHistory *h, i32
 b32 note_tab_hist_go_idx(NoteApp *app, NoteTab *tab, i32 target_idx) {
     if (!app || !tab || !tab->nav_hist) return 0;
     NoteTabHistory *h = (NoteTabHistory *)tab->nav_hist;
-    if (h->count <= 0 || target_idx < 0 || target_idx >= h->count || target_idx == h->cur_idx) return 0;
+    if (h->count == 0u || target_idx < 0 || target_idx >= (i32)h->count || target_idx == nav_hist_h_to_idx0(h->cur)) return 0;
     nhist_save_current(tab, h);
     const char *cur_key = nhist_tab_key(tab);
     NoteHistEntry *e = &h->entries[target_idx];
@@ -287,10 +287,10 @@ b32 note_tab_hist_go_idx(NoteApp *app, NoteTab *tab, i32 target_idx) {
         const char *sep = nhist_last_sep(e->uri);
         const char *base = sep ? (sep + 1) : e->uri;
         note_app_set_status_fmt(app, "Missing file removed from history: %s", base[0] ? base : e->uri);
-        i32 tail = h->count - target_idx - 1;
+        i32 tail = (i32)h->count - target_idx - 1;
         if (tail > 0) mem_move(&h->entries[target_idx], &h->entries[target_idx + 1], (usize)tail * sizeof(NoteHistEntry));
         h->count--;
-        if (target_idx < h->cur_idx) h->cur_idx--;
+        if (target_idx < nav_hist_h_to_idx0(h->cur)) h->cur.v--;
         return 0;
     }
     return nhist_apply_target(app, tab, h, target_idx);
@@ -299,15 +299,15 @@ b32 note_tab_hist_go_idx(NoteApp *app, NoteTab *tab, i32 target_idx) {
 b32 note_tab_hist_go(NoteApp *app, NoteTab *tab, i32 dir) {
     if (!app || !tab || !tab->nav_hist || dir == 0) return 0;
     NoteTabHistory *h = (NoteTabHistory *)tab->nav_hist;
-    if (h->count <= 1 || h->cur_idx < 0 || h->cur_idx >= h->count) return 0;
+    if (h->count <= 1u || !BASE_HANDLE_VALID_IN(h->cur, h->count)) return 0;
     i32 step = (dir < 0) ? -1 : 1;
     nhist_save_current(tab, h);
 
     const char *cur_key = nhist_tab_key(tab);
     ArenaTemp sc = scratch_begin(0, 0);
     char *skipped = arena_push(sc.arena, char, NOTE_TITLE_CAP);
-    i32 target = h->cur_idx + step;
-    while (target >= 0 && target < h->count) {
+    i32 target = nav_hist_h_to_idx0(h->cur) + step;
+    while (target >= 0 && target < (i32)h->count) {
         NoteHistEntry *e = &h->entries[target];
         b32 same_doc = (cur_key[0] && cstr_eq(cur_key, e->uri)) ? 1 : 0;
         b32 is_virt = (e->is_virtual || note_help_is_uri(str_from_cstr(e->uri))) ? 1 : 0;
@@ -315,16 +315,16 @@ b32 note_tab_hist_go(NoteApp *app, NoteTab *tab, i32 dir) {
             const char *sep = nhist_last_sep(e->uri);
             const char *base = sep ? (sep + 1) : e->uri;
             cstr_copy_cstr(skipped, NOTE_TITLE_CAP, base[0] ? base : e->uri);
-            i32 tail = h->count - target - 1;
+            i32 tail = (i32)h->count - target - 1;
             if (tail > 0) mem_move(&h->entries[target], &h->entries[target + 1], (usize)tail * sizeof(NoteHistEntry));
             h->count--;
-            if (target < h->cur_idx) h->cur_idx--;
+            if (target < nav_hist_h_to_idx0(h->cur)) h->cur.v--;
             if (step < 0) target--;
             continue;
         }
         break;
     }
-    b32 ok = (target >= 0 && target < h->count) ? nhist_apply_target(app, tab, h, target) : 0;
+    b32 ok = (target >= 0 && target < (i32)h->count) ? nhist_apply_target(app, tab, h, target) : 0;
     if (skipped[0]) note_app_set_status_fmt(app, "Skipped missing file: %s", skipped);
     scratch_end(sc);
     return ok;
@@ -362,8 +362,8 @@ b32 note_bincache_save_history(const NoteApp *app) {
             const char *key = nhist_tab_key(&app->tabs[i]);
             isize klen = (h && h->count > 0 && key[0]) ? cstr_len(key) : 0;
             if (klen <= 0 || klen >= PATH_CAP) continue;
-            i32 cnt = i32_clamp(0, h->count, NHIST_MAX_ENTRIES);
-            ndbc_wr_u32(&w, (u32)i32_clamp(0, h->cur_idx, i32_max(0, cnt - 1)));
+            i32 cnt = i32_clamp(0, (i32)h->count, NHIST_MAX_ENTRIES);
+            ndbc_wr_u32(&w, (u32)i32_clamp(0, nav_hist_h_to_idx0(h->cur), i32_max(0, cnt - 1)));
             ndbc_wr_u32(&w, (u32)cnt);
             ndbc_wr_u32(&w, (u32)klen);
             ndbc_wr_bytes(&w, key, klen);
@@ -450,7 +450,7 @@ b32 note_bincache_load_history(NoteApp *app) {
                         e->view_id = e->has_view_id ? ((fl >> (u32)NHIST_VIEW_SHIFT) & (u32)NHIST_VIEW_MASK) : 0u;
                     }
                 }
-                if (h) h->cur_idx = (h->count > 0) ? i32_clamp(0, (i32)cur_idx, h->count - 1) : IDX_NONE;
+                if (h) h->cur = (h->count > 0u) ? nav_hist_h_from_idx0(i32_clamp(0, (i32)cur_idx, (i32)h->count - 1)) : nav_hist_h_nil();
             }
             ok = !pr.failed;
         }

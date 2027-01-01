@@ -55,10 +55,10 @@ static inline u8 doc_piece_first_byte(const NoteDoc *d, i32 idx) {
     return doc_piece_ptr(d, &d->pieces[idx])[0];
 }
 static inline void doc_invalidate_cache(NoteDoc *d) {
-    d->cache_piece_idx = IDX_NONE;
+    d->cache_piece = piece_h_nil();
     d->cache_piece_doc_off = 0;
     d->cache_piece_line = IDX_NONE;
-    d->cache_exact_piece = IDX_NONE;
+    d->cache_exact = piece_h_nil();
     d->cache_exact_piece_off = 0;
     d->cache_exact_line = IDX_NONE;
     d->cache_exact_off = 0;
@@ -66,7 +66,7 @@ static inline void doc_invalidate_cache(NoteDoc *d) {
 static inline void doc_update_exact_cache(const NoteDoc *d, i32 pi, i64 p_off, i64 line, i64 off) {
     if (!d || pi < 0 || pi >= d->piece_count || !d->pieces[pi].lf_known) return;
     NoteDoc *md = (NoteDoc *)d;
-    md->cache_exact_piece = pi;
+    md->cache_exact = piece_h_from_idx0(pi);
     md->cache_exact_piece_off = p_off;
     md->cache_exact_line = line;
     md->cache_exact_off = off;
@@ -181,18 +181,18 @@ static i32 doc_find_piece_for_offset(const NoteDoc *d, i64 offset, i64 *out_piec
         if (out_piece_off) *out_piece_off = 0;
         return 0;
     }
-    if (d->cache_exact_piece >= 0 && d->cache_exact_piece < d->piece_count &&
+    if (BASE_HANDLE_VALID_IN(d->cache_exact, d->piece_count) &&
         offset >= d->cache_exact_piece_off &&
-        offset < d->cache_exact_piece_off + d->pieces[d->cache_exact_piece].len) {
+        offset < d->cache_exact_piece_off + d->pieces[d->cache_exact.v - 1].len) {
         if (out_piece_off) *out_piece_off = d->cache_exact_piece_off;
-        return d->cache_exact_piece;
+        return (i32)(d->cache_exact.v - 1);
     }
     i32 start_i = 0;
     i64 cur_off = 0;
     i64 cur_line = d->fully_indexed ? 0 : IDX_NONE;
-    if (d->cache_piece_idx >= 0 && d->cache_piece_idx < d->piece_count &&
+    if (BASE_HANDLE_VALID_IN(d->cache_piece, d->piece_count) &&
         d->cache_piece_doc_off <= offset) {
-        start_i = d->cache_piece_idx;
+        start_i = (i32)(d->cache_piece.v - 1);
         cur_off = d->cache_piece_doc_off;
         cur_line = d->fully_indexed ? d->cache_piece_line : IDX_NONE;
     }
@@ -200,7 +200,7 @@ static i32 doc_find_piece_for_offset(const NoteDoc *d, i64 offset, i64 *out_piec
         i64 plen = d->pieces[i].len;
         if (offset < cur_off + plen) {
             NoteDoc *md = (NoteDoc *)d;
-            md->cache_piece_idx = i;
+            md->cache_piece = piece_h_from_idx0(i);
             md->cache_piece_doc_off = cur_off;
             md->cache_piece_line = (d->fully_indexed && cur_line >= 0) ? cur_line : IDX_NONE;
             if (out_piece_off) *out_piece_off = cur_off;
@@ -530,7 +530,7 @@ u8 doc_byte_at(const NoteDoc *d, i64 offset) {
 static inline void doc_update_line_cache(const NoteDoc *d, i32 pi, i64 doc_off, i64 line) {
     if (!d || pi < 0 || pi >= d->piece_count) return;
     NoteDoc *md = (NoteDoc *)d;
-    md->cache_piece_idx = pi;
+    md->cache_piece = piece_h_from_idx0(pi);
     md->cache_piece_doc_off = doc_off;
     md->cache_piece_line = line;
 }
@@ -543,10 +543,10 @@ i64 doc_offset_from_line(const NoteDoc *d, i64 line_idx) {
     i32 start_i = 0;
 
     /* O(1) intra-piece exact cache: exact hit, forward step, or backward step */
-    if (d->cache_exact_piece >= 0 && d->cache_exact_piece < d->piece_count &&
+    if (BASE_HANDLE_VALID_IN(d->cache_exact, d->piece_count) &&
         d->cache_exact_line >= 0) {
         if (line_idx == d->cache_exact_line) return d->cache_exact_off;
-        i32 pi = d->cache_exact_piece;
+        i32 pi = (i32)(d->cache_exact.v - 1);
         i64 p_off = d->cache_exact_piece_off;
         const NotePiece *p = &d->pieces[pi];
         i64 local = d->cache_exact_off - p_off;
@@ -581,10 +581,9 @@ i64 doc_offset_from_line(const NoteDoc *d, i64 line_idx) {
         }
     }
 
-    if (start_i == 0 && d->cache_piece_idx >= 0 &&
-        d->cache_piece_idx < d->piece_count &&
+    if (start_i == 0 && BASE_HANDLE_VALID_IN(d->cache_piece, d->piece_count) &&
         d->cache_piece_line >= 0 && d->cache_piece_line < line_idx) {
-        start_i = d->cache_piece_idx;
+        start_i = (i32)(d->cache_piece.v - 1);
         doc_off = d->cache_piece_doc_off;
         rem = line_idx - d->cache_piece_line;
     }
@@ -631,11 +630,11 @@ i64 doc_line_from_offset(const NoteDoc *d, i64 offset) {
     if (!d || offset <= 0 || d->piece_count <= 0) return 0;
     if (offset >= d->total_bytes) return doc_total_lines(d) - 1;
 
-    if ((d->fully_indexed || d->cache_exact_piece == 0) &&
-        d->cache_exact_piece >= 0 && d->cache_exact_piece < d->piece_count &&
+    if ((d->fully_indexed || d->cache_exact.v == 1u) &&
+        BASE_HANDLE_VALID_IN(d->cache_exact, d->piece_count) &&
         d->cache_exact_line >= 0) {
         if (offset == d->cache_exact_off) return d->cache_exact_line;
-        i32 pi = d->cache_exact_piece;
+        i32 pi = (i32)(d->cache_exact.v - 1);
         i64 p_off = d->cache_exact_piece_off;
         const NotePiece *p = &d->pieces[pi];
         if (p->lf_known && offset > d->cache_exact_off && offset < p_off + p->len) {
@@ -652,9 +651,9 @@ i64 doc_line_from_offset(const NoteDoc *d, i64 offset) {
     i64 line = 0;
     i64 doc_off = 0;
     i32 start_i = 0;
-    if (d->fully_indexed && d->cache_piece_idx >= 0 && d->cache_piece_idx < d->piece_count &&
+    if (d->fully_indexed && BASE_HANDLE_VALID_IN(d->cache_piece, d->piece_count) &&
         d->cache_piece_line >= 0 && d->cache_piece_doc_off <= offset) {
-        start_i = d->cache_piece_idx;
+        start_i = (i32)(d->cache_piece.v - 1);
         doc_off = d->cache_piece_doc_off;
         line = d->cache_piece_line;
     }

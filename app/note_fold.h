@@ -609,38 +609,43 @@ static i32 note_fold_lower_bound(const NoteFoldState *fold, i64 line) {
     return lo;
 }
 
-static i32 note_fold_region_at_line(const NoteTab *tab, i64 line) {
+static FoldH note_fold_region_at_line_h(const NoteTab *tab, i64 line) {
     const NoteTabV3Ext *ext = note_tab_v3_get(tab);
-    if (!ext || !ext->fold.regions || ext->fold.count <= 0) return IDX_NONE;
+    if (!ext || !ext->fold.regions || ext->fold.count <= 0) return fold_h_nil();
     const NoteFoldState *fold = &ext->fold;
     i32 idx = note_fold_lower_bound(fold, line);
-    if (idx < fold->count && fold->regions[idx].start_line == line) return idx;
-    return IDX_NONE;
+    if (idx < fold->count && fold->regions[idx].start_line == line) return fold_h_from_idx0(idx);
+    return fold_h_nil();
+}
+
+static inline i32 note_fold_region_at_line(const NoteTab *tab, i64 line) {
+    return fold_h_to_idx0(note_fold_region_at_line_h(tab, line));
 }
 
 static b32 note_fold_is_collapsed(const NoteTab *tab, i64 line) {
-    i32 idx = note_fold_region_at_line(tab, line);
-    if (idx < 0) return 0;
+    FoldH fh = note_fold_region_at_line_h(tab, line);
+    if (fold_h_is_nil(fh)) return 0;
     const NoteTabV3Ext *ext = note_tab_v3_get(tab);
-    return ext->fold.regions[idx].collapsed ? 1 : 0;
+    return ext->fold.regions[fh.v - 1u].collapsed ? 1 : 0;
 }
 
 static i64 note_fold_collapsed_end(const NoteTab *tab, i64 line) {
-    i32 idx = note_fold_region_at_line(tab, line);
-    if (idx < 0) return line;
+    FoldH fh = note_fold_region_at_line_h(tab, line);
+    if (fold_h_is_nil(fh)) return line;
     const NoteTabV3Ext *ext = note_tab_v3_get(tab);
-    return ext->fold.regions[idx].collapsed ? ext->fold.regions[idx].end_line : line;
+    const NoteFoldRegion *r = &ext->fold.regions[fh.v - 1u];
+    return r->collapsed ? r->end_line : line;
 }
 
-static i32 note_fold_find_hiding_region(const NoteFoldState *fold, i64 line) {
+static FoldH note_fold_find_hiding_region(const NoteFoldState *fold, i64 line) {
     i32 ub = note_fold_lower_bound(fold, line);
     for (i32 i = ub - 1; i >= 0; --i) {
         const NoteFoldRegion *r = &fold->regions[i];
         if (r->collapsed && line > r->start_line && line <= r->end_line) {
-            return i;
+            return fold_h_from_idx0(i);
         }
     }
-    return IDX_NONE;
+    return fold_h_nil();
 }
 
 b32 note_fold_line_is_hidden(const NoteTab *tab, i64 line) {
@@ -648,7 +653,7 @@ b32 note_fold_line_is_hidden(const NoteTab *tab, i64 line) {
     if (!ext || !ext->fold.any_collapsed || !ext->fold.regions || ext->fold.count <= 0) {
         return 0;
     }
-    return (note_fold_find_hiding_region(&ext->fold, line) >= 0) ? 1 : 0;
+    return fold_h_is_valid(note_fold_find_hiding_region(&ext->fold, line));
 }
 
 static i64 note_fold_next_visible_line(const NoteTab *tab, i64 line, i32 dir) {
@@ -666,18 +671,19 @@ static i64 note_fold_next_visible_line(const NoteTab *tab, i64 line, i32 dir) {
 
     i64 cur = line;
     for (i32 guard = 0; guard <= fold->count; ++guard) {
-        i32 hid = note_fold_find_hiding_region(fold, cur);
-        if (hid < 0) return cur;
+        FoldH hid = note_fold_find_hiding_region(fold, cur);
+        if (fold_h_is_nil(hid)) return cur;
+        const NoteFoldRegion *hr = &fold->regions[hid.v - 1u];
         if (dir >= 0) {
-            i64 after = fold->regions[hid].end_line + 1;
+            i64 after = hr->end_line + 1;
             if (after > max_ln) {
-                cur = fold->regions[hid].start_line;
+                cur = hr->start_line;
                 dir = -1;
             } else {
                 cur = after;
             }
         } else {
-            cur = fold->regions[hid].start_line;
+            cur = hr->start_line;
         }
     }
     return cur;
@@ -687,17 +693,18 @@ static b32 note_fold_toggle_at_line(NoteApp *app, NoteTab *tab, i64 line) {
     (void)app;
     if (!tab || tab->is_diff) return 0;
     note_fold_sync(tab);
-    i32 idx = note_fold_region_at_line(tab, line);
-    if (idx < 0) return 0;
+    FoldH fh = note_fold_region_at_line_h(tab, line);
+    if (fold_h_is_nil(fh)) return 0;
 
     NoteFoldState *fold = &((NoteTabV3Ext *)tab->v3_ext)->fold;
-    fold->regions[idx].collapsed = fold->regions[idx].collapsed ? 0 : 1;
+    NoteFoldRegion *r = &fold->regions[fh.v - 1u];
+    r->collapsed = r->collapsed ? 0 : 1;
     note_fold_recompute_any(fold);
 
-    if (fold->regions[idx].collapsed) {
+    if (r->collapsed) {
         i64 cur_ln = doc_line_from_offset(&tab->doc, tab->doc.cursor);
-        if (cur_ln > fold->regions[idx].start_line && cur_ln <= fold->regions[idx].end_line) {
-            i64 off = doc_offset_from_line(&tab->doc, fold->regions[idx].start_line);
+        if (cur_ln > r->start_line && cur_ln <= r->end_line) {
+            i64 off = doc_offset_from_line(&tab->doc, r->start_line);
             doc_move_cursor(&tab->doc, off, 0);
         }
     }

@@ -402,7 +402,7 @@ static void test_line_cache_fwd_bwd(void) {
 
     i64 ref[8];
     for (i64 i = 0; i < total; ++i) {
-        d->cache_exact_piece = IDX_NONE;
+        d->cache_exact = piece_h_nil();
         d->cache_exact_line = IDX_NONE;
         ref[i] = doc_offset_from_line(d, i);
     }
@@ -417,7 +417,7 @@ static void test_line_cache_fwd_bwd(void) {
     CHECK(total2 == 10);
     i64 ref2[10];
     for (i64 i = 0; i < total2; ++i) {
-        d->cache_exact_piece = IDX_NONE;
+        d->cache_exact = piece_h_nil();
         d->cache_exact_line = IDX_NONE;
         ref2[i] = doc_offset_from_line(d, i);
     }

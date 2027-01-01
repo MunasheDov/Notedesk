@@ -151,7 +151,7 @@ static b32 undo_try_coalesce(NoteUndoLog *u, NoteUndoKind kind, i64 offset,
                              i64 cur_after, i64 anc_after, b32 has_sel_after,
                              f64 now_sec, f64 coalesce_window_sec) {
     if (u->group_depth != 0 || u->break_coalesce || u->cursor <= 0 ||
-        u->saved_cursor == u->cursor || kind == UNDO_OP_OTHER || coalesce_window_sec <= 0.0) {
+        u->saved_pos.v == (u32)u->cursor + 1u || kind == UNDO_OP_OTHER || coalesce_window_sec <= 0.0) {
         return 0;
     }
 

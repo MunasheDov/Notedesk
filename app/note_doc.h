@@ -94,10 +94,10 @@ struct NoteDoc {
     i32          preferred_x;
 
     /* Fast last-piece & intra-piece exact line/offset lookup cache */
-    i32          cache_piece_idx;
+    PieceH       cache_piece;
     i64          cache_piece_doc_off;
     i64          cache_piece_line;
-    i32          cache_exact_piece;
+    PieceH       cache_exact;
     i64          cache_exact_piece_off;
     i64          cache_exact_line;
     i64          cache_exact_off;

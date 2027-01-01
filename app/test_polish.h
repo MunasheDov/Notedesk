@@ -693,7 +693,7 @@ static void test_polish_deflate_delta_ed25519_and_help_menu(void) {
         i64 tot = doc_total_lines(&doc);
         i64 target = tot - 20;
         i64 off0 = doc_offset_from_line(&doc, target);
-        CHECK(doc.cache_exact_piece > 0 && doc.cache_exact_line == target);
+        CHECK(doc.cache_exact.v > 1u && doc.cache_exact_line == target);
         for (i64 k = 1; k <= 10; ++k) {
             i64 offk = doc_offset_from_line(&doc, target + k);
             CHECK(offk == off0 + k * LINE_BYTES);
