@@ -20,7 +20,96 @@ enum {
     NSH_POP_SHAD_LAY = 4, NSH_POP_SHAD_A = 44, NSH_FX_MIN_W_DP = 60, NSH_SUM_MIN_REM_DP = 140,
     NSH_SUM_MAX_CELLS = 2048, NSH_SHEET_ADD_W_DP = 24, NSH_SHEET_ADD_MIN_W = 20,
     NSH_BADGE_CAP = 40, NSH_FX_TEXT_CAP = 256, NSH_ICON_BTN_MIN_W = 20,
+    NSH_TAB_MENU_W_DP = 132, NSH_TAB_MENU_MIN_W = 112, NSH_TAB_MENU_ROW_DP = 24,
+    NSH_TAB_MENU_ROW_MIN = 20, NSH_TAB_RENAME_W_DP = 116, NSH_TAB_RENAME_MIN_W = 84,
 };
+
+/* Per-table extended UX state (row filter, freeze Col A, find sync, sheet tab context menu). */
+typedef struct NoteTblUxExt {
+    const NoteTableState *owner;
+    b32                   freeze_col0;
+    b32                   filter_focused;
+    TextBox               filter_box;
+    u64                   filter_doc_gen;
+    i64                   filter_doc_bytes;
+    u64                   filter_q_hash;
+    b32                   filter_has_header;
+    u8                    filter_delim;
+    i64                  *vis_rows;
+    i64                   vis_count;
+    i64                   vis_cap;
+    i64                   last_find_cursor;
+    b32                   last_find_has_sel;
+    b32                   sheet_ctx_open;
+    i32                   sheet_ctx_idx;
+    Rect                  sheet_ctx_anchor;
+    b32                   sheet_renaming;
+    i32                   sheet_rename_idx;
+    TextBox               sheet_rename_box;
+    struct NoteTblUxExt  *next;
+} NoteTblUxExt;
+
+static NoteTblUxExt *g_ntbl_ux_ext_head = 0;
+
+static inline NoteTblUxExt *note_tbl_ux_ext_get(const NoteTableState *ts) {
+    if (!ts) return 0;
+    for (NoteTblUxExt *it = g_ntbl_ux_ext_head; it; it = it->next) {
+        if (it->owner == ts) return it;
+    }
+    return 0;
+}
+
+static inline NoteTblUxExt *note_tbl_ux_ext_ensure(const NoteTableState *ts) {
+    if (!ts) return 0;
+    NoteTblUxExt *it = note_tbl_ux_ext_get(ts);
+    if (it) return it;
+    it = (NoteTblUxExt *)os_mem_calloc(1, sizeof(NoteTblUxExt));
+    if (!it) return 0;
+    it->owner = ts;
+    it->last_find_cursor = IDX_NONE;
+    it->sheet_ctx_idx = IDX_NONE;
+    it->sheet_rename_idx = IDX_NONE;
+    it->next = g_ntbl_ux_ext_head;
+    g_ntbl_ux_ext_head = it;
+    return it;
+}
+
+static void note_tbl_ux_ext_free(const NoteTableState *ts) {
+    if (!ts) return;
+    NoteTblUxExt **pp = &g_ntbl_ux_ext_head;
+    while (*pp) {
+        NoteTblUxExt *cur = *pp;
+        if (cur->owner == ts) {
+            *pp = cur->next;
+            os_mem_free(cur->vis_rows);
+            os_mem_free(cur);
+            return;
+        }
+        pp = &cur->next;
+    }
+}
+
+static inline void note_tbl_ux_blur_ext(const NoteTableState *ts) {
+    NoteTblUxExt *ux = note_tbl_ux_ext_get(ts);
+    if (ux) {
+        ux->filter_focused = 0;
+        ux->sheet_ctx_open = 0;
+    }
+}
+
+static i32 note_tbl_cell_text_x(const NoteTableState *ts, i32 col, u8 cell_align, OS_FontStyle fst,
+                                Str cs, Str fit, i32 fpx, Rect cr, i32 pad_x) {
+    NoteColAlign al = (cell_align != (u8)NCELL_ALIGN_AUTO) ? (NoteColAlign)cell_align : (NoteColAlign)ts->col_align[col];
+    if (al == COL_ALIGN_AUTO) {
+        NoteColFmt fmt = (NoteColFmt)ts->col_fmt[col];
+        if (fmt == COL_FMT_NUMBER || fmt == COL_FMT_CURRENCY ||
+            fmt == COL_FMT_PERCENT || fmt == COL_FMT_DATE) al = COL_ALIGN_RIGHT;
+        else if (fmt == COL_FMT_AUTO && cs.len > 0 &&
+                 (note_tbl_str_is_numeric(cs, 0) || note_sheet_is_date(cs))) al = COL_ALIGN_RIGHT;
+        else al = COL_ALIGN_LEFT;
+    }
+    return note_table_align_text_x((u8)al, fst, fpx, fit, cr, pad_x);
+}
 
 static const f32 NSH_ICON_BTN_W_DP = 24.0f;
 
@@ -357,6 +446,7 @@ static void nsh_draw_fx_editor(NoteUi *ui, NoteTableState *ts, Rect row) {
         }
     }
     if (clicked) {
+        note_tbl_ux_blur_ext(ts);
         ts->editing_in_fx = 1;
         app->focus = FOCUS_EDITOR;
         app->caret_blink_epoch = ui->now_sec;
@@ -558,6 +648,7 @@ static void note_sheet_draw_formula_bar(NoteUi *ui, NoteTab *tab, NoteTableState
                 }
             }
             if (fx_res.clicked) {
+                note_tbl_ux_blur_ext(ts);
                 note_tbl_begin_edit(app, tab, ts, ts->cur_row, ts->cur_col, STR_EMPTY, 0);
                 if (ts->editing) {
                     ts->editing_in_fx = 1;
@@ -686,20 +777,158 @@ static b32 note_sheet_bar_add_sheet(NoteApp *app, NoteTab *tab) {
     return 1;
 }
 
+static b32 note_sheet_bar_delete_sheet(NoteApp *app, NoteTab *tab, i32 del_idx) {
+    if (!tab || !tab->sheets || tab->sheets->count <= 1 || del_idx < 0 || del_idx >= tab->sheets->count) return 0;
+    NoteSheetBook *b = tab->sheets;
+    i32 act = sheet_h_to_idx0(b->active_sheet);
+    if (del_idx == act) {
+        i32 next_idx = (del_idx > 0) ? (del_idx - 1) : 1;
+        if (!note_sheet_book_switch(app, tab, next_idx)) return 0;
+        act = next_idx;
+    }
+    os_mem_free(b->sheets[del_idx].csv_bytes);
+    if (b->sheets[del_idx].styles && b->sheets[del_idx].free_styles) {
+        b->sheets[del_idx].free_styles(b->sheets[del_idx].styles);
+    }
+    if (del_idx + 1 < b->count) {
+        mem_move(&b->sheets[del_idx], &b->sheets[del_idx + 1],
+                 (usize)(b->count - 1 - del_idx) * sizeof(NoteSheetEntry));
+    }
+    b->count--;
+    if (act > del_idx) act--;
+    b->active_sheet = sheet_h_from_idx0(i32_clamp(0, act, b->count - 1));
+    tab->doc.dirty = 1;
+    if (tab->table) {
+        tab->table->layout_gen = 0;
+        tab->table->col_selected = table_col_h_nil();
+        tab->table->sort_col = table_col_h_nil();
+    }
+    if (app) {
+        note_app_refresh_tab_meta(app, tab);
+        note_app_sync_window_title(app);
+        note_app_set_status(app, "Deleted sheet");
+    }
+    return 1;
+}
+
+static b32 note_sheet_bar_commit_rename(NoteApp *app, NoteTab *tab, NoteTblUxExt *ux) {
+    if (!tab || !tab->sheets || !ux || !ux->sheet_renaming) return 0;
+    i32 idx = ux->sheet_rename_idx;
+    ux->sheet_renaming = 0;
+    ux->sheet_rename_idx = IDX_NONE;
+    if (idx < 0 || idx >= tab->sheets->count) return 0;
+    Str nm = str_trim(textbox_str(&ux->sheet_rename_box));
+    if (nm.len <= 0) return 0;
+    cstr_copy(tab->sheets->sheets[idx].name, NOTE_SHEET_NAME_CAP, nm);
+    tab->doc.dirty = 1;
+    if (app) {
+        note_app_refresh_tab_meta(app, tab);
+        note_app_sync_window_title(app);
+        note_app_set_status_fmt(app, "Renamed sheet to %s", tab->sheets->sheets[idx].name);
+    }
+    return 1;
+}
+
+static void note_sheet_draw_tab_ctx_menu(NoteUi *ui, NoteTab *tab, NoteTableState *ts, Rect ed_r) {
+    NoteTblUxExt *ux = note_tbl_ux_ext_get(ts);
+    if (!ux || !ux->sheet_ctx_open || !tab || !tab->sheets ||
+        ux->sheet_ctx_idx < 0 || ux->sheet_ctx_idx >= tab->sheets->count) {
+        return;
+    }
+    NoteApp *app = ui->app;
+    SwCanvas *c = ui->f.c;
+    const ThemePalette *th = ui->th;
+    const OS_Input *inp = ui->f.inp;
+    f32 z = ui->f.scale;
+    i32 f11 = ui_font_px(z, app->tw.font_ui_xs);
+    i32 pad = ui_sc(z, (f32)NSH_BAR_PAD_DP, NSH_BAR_PAD_MIN);
+    i32 row_h = ui_sc(z, (f32)NSH_TAB_MENU_ROW_DP, NSH_TAB_MENU_ROW_MIN);
+    i32 pop_w = ui_sc(z, (f32)NSH_TAB_MENU_W_DP, NSH_TAB_MENU_MIN_W);
+    b32 can_del = (tab->sheets->count > 1) ? 1 : 0;
+    i32 rows = can_del ? 2 : 1;
+    i32 pop_h = pad * 2 + rows * row_h + (can_del ? NSH_BAR_GAP_MIN : 0);
+    i32 px = i32_clamp(ed_r.x + NSH_BAR_GAP_MIN, ux->sheet_ctx_anchor.x,
+                       i32_max(ed_r.x + NSH_BAR_GAP_MIN, ed_r.x + ed_r.w - pop_w - NSH_BAR_GAP_MIN));
+    i32 py = i32_clamp(ed_r.y + NSH_BAR_GAP_MIN, ux->sheet_ctx_anchor.y - pop_h - NSH_BAR_GAP_MIN,
+                       i32_max(ed_r.y + NSH_BAR_GAP_MIN, ed_r.y + ed_r.h - pop_h - NSH_BAR_GAP_MIN));
+    Rect pop_r = rect_make(px, py, pop_w, pop_h);
+    b32 close_menu = ((inp->btn_pressed[OS_MBTN_LEFT] || inp->btn_pressed[OS_MBTN_RIGHT]) &&
+                      !ui_region_contains(pop_r, inp->mouse_x, inp->mouse_y) &&
+                      !ui_region_contains(ux->sheet_ctx_anchor, inp->mouse_x, inp->mouse_y)) ? 1 : 0;
+    for (isize ki = 0; ki < inp->key_count; ++ki) if (inp->keys[ki].key == OS_KEY_ESCAPE) close_menu = 1;
+
+    i32 target = ux->sheet_ctx_idx;
+    b32 do_rename = 0, do_delete = 0;
+    UI_VERIFY_LAYER(c, UI_LAYER_POPOVER);
+    note_surface_begin(c, NOTE_WT_POPOVER, STR("sheet_tab_menu"), pop_r, UI_WF_NONE);
+    draw_soft_shadow(c, pop_r, NSH_POP_SHAD_LAY, NSH_POP_SHAD_A);
+    draw_rect_fill(c, pop_r, th->bar_bg);
+    draw_rect_outline(c, pop_r, th->bar_border, 1);
+    Rect r1 = rect_make(pop_r.x + pad, pop_r.y + pad, pop_r.w - pad * 2, row_h);
+    if (ui_button(&ui->f, r1, STR("Rename Sheet"), f11, 1, 0, 0, 1).clicked) do_rename = 1;
+    if (can_del) {
+        Rect r2 = rect_make(pop_r.x + pad, r1.y + r1.h + NSH_BAR_GAP_MIN, pop_r.w - pad * 2, row_h);
+        if (ui_button(&ui->f, r2, STR("Delete Sheet"), f11, 1, 0, 0, 1).clicked) do_delete = 1;
+    }
+    note_surface_end(c);
+    UI_VERIFY_LAYER(c, UI_LAYER_BG);
+
+    if (do_rename) {
+        ux->sheet_ctx_open = 0;
+        ux->sheet_renaming = 1;
+        ux->sheet_rename_idx = target;
+        ux->filter_focused = 0;
+        ts->editing = 0;
+        ts->editing_in_fx = 0;
+        Str cur_nm = str_from_cstr(tab->sheets->sheets[target].name);
+        textbox_set(&ux->sheet_rename_box, cur_nm);
+        ux->sheet_rename_box.sel_anchor = 0;
+        ux->sheet_rename_box.cursor = ux->sheet_rename_box.len;
+        app->focus = FOCUS_EDITOR;
+        *ui->f.needs_redraw = 1;
+        app->immediate_redraw = 1;
+    } else if (do_delete) {
+        ux->sheet_ctx_open = 0;
+        ux->sheet_ctx_idx = IDX_NONE;
+        (void)note_sheet_bar_delete_sheet(app, tab, target);
+        *ui->f.needs_redraw = 1;
+        app->immediate_redraw = 1;
+    } else if (close_menu) {
+        ux->sheet_ctx_open = 0;
+        *ui->f.needs_redraw = 1;
+    }
+}
+
 static void note_tbl_draw_sheet_bar(NoteUi *ui, NoteTab *tab, Rect bar_r) {
     if (!tab || !tab->sheets || tab->sheets->count <= 0) return;
     SwCanvas *c = ui->f.c;
     const ThemePalette *th = ui->th;
+    const OS_Input *inp = ui->f.inp;
     f32 z = ui->f.scale;
     i32 f11 = ui_font_px(z, ui->app->tw.font_ui_xs), pad = ui_sc(z, (f32)NTBL_SHEET_TAB_PAD_DP, NTBL_COL_BTN_PAD_MIN);
     i32 add_w = ui_sc(z, (f32)NSH_SHEET_ADD_W_DP, NSH_SHEET_ADD_MIN_W), switch_to = IDX_NONE;
     b32 add_clicked = 0;
+    NoteTableState *ts = tab->table;
+    NoteTblUxExt *ux = note_tbl_ux_ext_get(ts);
 
     note_surface_begin(c, NOTE_WT_SHEET_BAR, STR("sheet_bar"), bar_r, UI_WF_NONE);
     draw_rect_fill(c, bar_r, th->tab_bg);
     draw_rect_fill(c, rect_get_top(bar_r, 1), th->bar_border);
     Rect row = rect_make(bar_r.x, bar_r.y + 1, bar_r.w, i32_max(1, bar_r.h - 1));
     for (i32 i = 0; i < tab->sheets->count; ++i) {
+        if (ux && ux->sheet_renaming && ux->sheet_rename_idx == i) {
+            i32 rw = ui_sc(z, (f32)NSH_TAB_RENAME_W_DP, NSH_TAB_RENAME_MIN_W);
+            if (row.w < rw + add_w) break;
+            Rect tr = rect_cut_left(&row, rw);
+            (void)ui_textbox(&ui->f, tr, &ux->sheet_rename_box, STR("Sheet name"), 1);
+            if (ui->f.allow_input && inp->btn_pressed[OS_MBTN_LEFT] &&
+                !ui_region_contains(tr, inp->mouse_x, inp->mouse_y)) {
+                (void)note_sheet_bar_commit_rename(ui->app, tab, ux);
+                *ui->f.needs_redraw = 1;
+            }
+            draw_rect_fill(c, rect_get_right(tr, 1), th->bar_border);
+            continue;
+        }
         Str lbl = str_from_cstr(tab->sheets->sheets[i].name[0] ? tab->sheets->sheets[i].name : "Sheet");
         i32 tw = os_text_width(OS_FONT_BOLD, f11, lbl) + pad;
         if (row.w < tw + add_w) break;
@@ -709,6 +938,18 @@ static void note_tbl_draw_sheet_bar(NoteUi *ui, NoteTab *tab, Rect bar_r) {
         if (act && tr.w > 2) draw_rect_fill(c, rect_get_bottom(tr, NTBL_STRIPE_H), th->accent_bg);
         draw_rect_fill(c, rect_get_right(tr, 1), th->bar_border);
         if (res.clicked && !act) switch_to = i;
+        if (ui->f.allow_input && inp->btn_pressed[OS_MBTN_RIGHT] &&
+            ui_region_contains(tr, inp->mouse_x, inp->mouse_y) && ts) {
+            NoteTblUxExt *eux = note_tbl_ux_ext_ensure(ts);
+            if (eux) {
+                eux->sheet_ctx_open = 1;
+                eux->sheet_ctx_idx = i;
+                eux->sheet_ctx_anchor = tr;
+                eux->sheet_renaming = 0;
+                *ui->f.needs_redraw = 1;
+                ui->app->immediate_redraw = 1;
+            }
+        }
     }
     if (row.w >= add_w) {
         Rect ar = rect_cut_left(&row, add_w);
@@ -719,6 +960,7 @@ static void note_tbl_draw_sheet_bar(NoteUi *ui, NoteTab *tab, Rect bar_r) {
         if (ares.clicked && can_add) add_clicked = 1;
     }
     if (switch_to >= 0 && note_sheet_book_switch(ui->app, tab, switch_to)) {
+        if (ux) ux->sheet_ctx_open = 0;
         if (tab->table) tab->table->layout_gen = 0, tab->table->col_selected = tab->table->sort_col = table_col_h_nil();
         *ui->f.needs_redraw = 1;
     } else if (add_clicked && note_sheet_bar_add_sheet(ui->app, tab)) *ui->f.needs_redraw = 1;

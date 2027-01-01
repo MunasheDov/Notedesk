@@ -666,3 +666,228 @@ static i64 note_tbl_autofill_dblclick_target(const NoteDoc *doc, u8 delim,
     (void)r0;
     return best;
 }
+
+/* ---- Sort with Row Permutation Map (for Style-Safe Sort) ---- */
+
+static NoteTblSortStatus note_tbl_sort_by_col_perm(NoteDoc *doc, u8 delim, i32 col, b32 desc,
+                                                   b32 has_header, f64 now_sec,
+                                                   isize **out_old_to_new, isize *out_sort_count,
+                                                   isize *out_start_row) {
+    if (out_old_to_new) *out_old_to_new = 0;
+    if (out_sort_count) *out_sort_count = 0;
+    if (out_start_row) *out_start_row = 0;
+    if (!doc || col < 0 || col >= NOTE_TBL_MAX_COLS || doc->total_bytes <= 0) return NOTE_TBL_SORT_ERR;
+    if (doc->total_bytes > (i64)NOTE_TBL_SORT_MAX_BYTES) return NOTE_TBL_SORT_TOO_BIG;
+    NoteTblDocLines dl;
+    b32 ml_q = 0;
+    if (!note_tbl_load_doc_checked(doc, delim, &dl, &ml_q)) return ml_q ? NOTE_TBL_SORT_ML_QUOTES : NOTE_TBL_SORT_TOO_BIG;
+    isize start_row = has_header ? 1 : 0;
+    isize sort_count = (dl.line_count > start_row) ? (dl.line_count - start_row) : 0;
+    if (sort_count <= 1) {
+        note_tbl_free_doc_lines(&dl);
+        return NOTE_TBL_SORT_UNCHANGED;
+    }
+    NoteTblSortRow *rows = (NoteTblSortRow *)os_mem_alloc((usize)sort_count * NOTE_TBL_GROW_FACTOR * sizeof(NoteTblSortRow));
+    if (!rows) {
+        note_tbl_free_doc_lines(&dl);
+        return NOTE_TBL_SORT_ERR;
+    }
+    NoteTblSortRow *tmp = rows + sort_count;
+    Arena key_arena = arena_create(KB(NOTE_TBL_KEY_ARENA_KB));
+    ArenaTemp scratch = scratch_begin(0, 0);
+    NoteTblCell *cells = arena_push_raw(scratch.arena, NoteTblCell, NOTE_TBL_MAX_COLS);
+    u8 *text_buf = arena_push_raw(scratch.arena, u8, NOTE_TBL_CELL_TEXT_CAP);
+    for (isize i = 0; i < sort_count; ++i) {
+        Str line = dl.lines[start_row + i];
+        Str key = STR_EMPTY;
+        i32 nc = note_tbl_parse_row(line, delim, cells, NOTE_TBL_MAX_COLS, text_buf, NOTE_TBL_CELL_TEXT_CAP, 0);
+        if (col < nc) {
+            key = cells[col].quoted ? str_clone(&key_arena, str_make(text_buf + cells[col].text_off, cells[col].text_len))
+                                    : str_make(line.data + cells[col].raw_s, (isize)(cells[col].raw_e - cells[col].raw_s));
+        }
+        f64 nv = 0.0;
+        b32 empty = (str_trim(key).len == 0) ? 1 : 0;
+        b32 is_num = (!empty && note_tbl_str_is_numeric(key, &nv)) ? 1 : 0;
+        rows[i] = (NoteTblSortRow){ line, key, nv, is_num, empty, i };
+    }
+    note_tbl_merge_sort_rows(rows, tmp, sort_count, desc);
+    u8 eol_b[NOTE_TBL_EOL_MAX];
+    i64 eol_len = note_tbl_eol_bytes(doc->eol, eol_b);
+    NoteTblBuf out = note_tbl_buf_init(dl.src_len + (i64)dl.line_count);
+    for (isize i = 0; i < dl.line_count && !out.failed; ++i) {
+        if (i > 0) note_tbl_buf_push(&out, eol_b, eol_len);
+        note_tbl_buf_push_str(&out, (i < start_row) ? dl.lines[i] : rows[i - start_row].line);
+    }
+    if (!out.failed && dl.has_trailing_eol) note_tbl_buf_push(&out, eol_b, eol_len);
+    NoteTblSortStatus status = NOTE_TBL_SORT_ERR;
+    if (!out.failed) {
+        if (out.len == dl.src_len && mem_eq(out.data, dl.src, (usize)out.len)) status = NOTE_TBL_SORT_UNCHANGED;
+        else if (note_tbl_replace_span(doc, 0, doc->total_bytes, out.data, out.len, now_sec)) status = NOTE_TBL_SORT_CHANGED;
+    }
+    if (status == NOTE_TBL_SORT_CHANGED && out_old_to_new) {
+        isize *map = (isize *)os_mem_alloc((usize)sort_count * sizeof(isize));
+        if (map) {
+            for (isize i = 0; i < sort_count; ++i) map[rows[i].orig_idx] = i;
+            *out_old_to_new = map;
+            if (out_sort_count) *out_sort_count = sort_count;
+            if (out_start_row) *out_start_row = start_row;
+        }
+    }
+    note_tbl_buf_free(&out);
+    scratch_end(scratch);
+    arena_destroy(&key_arena);
+    os_mem_free(rows);
+    note_tbl_free_doc_lines(&dl);
+    return status;
+}
+
+/* ---- Case-Insensitive Row Filter Matching ---- */
+
+static b32 note_tbl_str_contains_nocase(Str hay, Str needle) {
+    if (needle.len <= 0) return 1;
+    if (hay.len < needle.len) return 0;
+    u8 n0 = ascii_lower(needle.data[0]);
+    isize lim = hay.len - needle.len;
+    for (isize i = 0; i <= lim; ++i) {
+        if (ascii_lower(hay.data[i]) != n0) continue;
+        b32 eq = 1;
+        for (isize j = 1; j < needle.len; ++j) {
+            if (ascii_lower(hay.data[i + j]) != ascii_lower(needle.data[j])) {
+                eq = 0;
+                break;
+            }
+        }
+        if (eq) return 1;
+    }
+    return 0;
+}
+
+static b32 note_tbl_ops_row_matches_filter(const NoteDoc *doc, i64 row, u8 delim, Str query) {
+    if (query.len <= 0) return 1;
+    if (!doc || row < 0 || row >= doc_total_lines(doc)) return 0;
+    ArenaTemp sc = scratch_begin(0, 0);
+    u8 *lbuf = arena_push_raw(sc.arena, u8, NOTE_LINE_READ_CAP);
+    u8 *tbuf = arena_push_raw(sc.arena, u8, NOTE_TBL_CELL_TEXT_CAP);
+    NoteTblCell *cells = arena_push_raw(sc.arena, NoteTblCell, NOTE_TBL_MAX_COLS);
+    i64 got = doc_read_line(doc, row, lbuf, NOTE_LINE_READ_CAP, 0, 0);
+    b32 matched = 0;
+    if (got > 0) {
+        i32 nc = note_tbl_parse_row(str_make(lbuf, (isize)got), delim, cells,
+                                    NOTE_TBL_MAX_COLS, tbuf, NOTE_TBL_CELL_TEXT_CAP, 0);
+        for (i32 c = 0; c < nc; ++c) {
+            if (cells[c].text_len <= 0) continue;
+            if (note_tbl_str_contains_nocase(str_make(tbuf + cells[c].text_off, cells[c].text_len), query)) {
+                matched = 1;
+                break;
+            }
+        }
+    }
+    scratch_end(sc);
+    return matched;
+}
+
+/* ---- Pure Table Ops Helpers (Column Shift, Find Offset Map, Formula Ref Check & Datetime) ---- */
+
+static void note_tbl_shift_cols(NoteTableState *ts, i32 at_col, b32 is_ins) {
+    if (at_col < 0 || at_col >= NOTE_TBL_MAX_COLS) return;
+    i32 tail = NOTE_TBL_MAX_COLS - 1 - at_col, clr = is_ins ? at_col : (NOTE_TBL_MAX_COLS - 1);
+    if (tail > 0) {
+        i32 dst = is_ins ? (at_col + 1) : at_col, src = is_ins ? at_col : (at_col + 1);
+        mem_move(&ts->col_widths[dst], &ts->col_widths[src], (usize)tail * sizeof(ts->col_widths[0]));
+        mem_move(&ts->col_manual[dst], &ts->col_manual[src], (usize)tail * sizeof(ts->col_manual[0]));
+        mem_move(&ts->col_fmt[dst], &ts->col_fmt[src], (usize)tail * sizeof(ts->col_fmt[0]));
+        mem_move(&ts->col_align[dst], &ts->col_align[src], (usize)tail * sizeof(ts->col_align[0]));
+    }
+    ts->col_widths[clr] = 0;
+    ts->col_manual[clr] = 0;
+    ts->col_fmt[clr] = COL_FMT_AUTO;
+    ts->col_align[clr] = COL_ALIGN_AUTO;
+    if (is_ins && table_col_h_is_valid(ts->col_selected) && table_col_h_to_idx0(ts->col_selected) >= at_col) {
+        ts->col_selected = table_col_h_from_idx0(i32_min(table_col_h_to_idx0(ts->col_selected) + 1, NOTE_TBL_MAX_COLS - 1));
+    } else if (!is_ins && table_col_h_to_idx0(ts->col_selected) == at_col) {
+        ts->col_selected = table_col_h_nil();
+    } else if (!is_ins && table_col_h_to_idx0(ts->col_selected) > at_col) {
+        ts->col_selected = table_col_h_from_idx0(table_col_h_to_idx0(ts->col_selected) - 1);
+    }
+}
+
+static b32 note_tbl_ops_offset_to_rc(const NoteDoc *doc, u8 delim, i64 match_off, i64 *out_row, i32 *out_col) {
+    if (!doc) return 0;
+    i64 off = i64_clamp(0, match_off, doc->total_bytes);
+    i64 row = doc_line_from_offset(doc, off);
+    i64 lstart = 0, lend = 0;
+    doc_line_bounds(doc, row, &lstart, &lend, 0);
+    i64 rel = i64_clamp(0, off - lstart, i64_max(0, lend - lstart));
+    ArenaTemp sc = scratch_begin(0, 0);
+    NoteTblCell *cells = arena_push_raw(sc.arena, NoteTblCell, NOTE_TBL_MAX_COLS);
+    Str line = note_tbl_read_line_arena(sc.arena, doc, row, 0, 0);
+    i32 nc = note_tbl_parse_row(line, delim, cells, NOTE_TBL_MAX_COLS, 0, 0, 0);
+    i32 col = 0;
+    if (nc > 0) {
+        col = nc - 1;
+        for (i32 c = 0; c < nc; ++c) {
+            if (rel <= (i64)cells[c].raw_e) {
+                col = c;
+                break;
+            }
+        }
+    }
+    scratch_end(sc);
+    if (out_row) *out_row = row;
+    if (out_col) *out_col = col;
+    return 1;
+}
+
+static b32 note_tbl_ops_can_insert_ref(Str s, isize cursor) {
+    isize lead = 0;
+    while (lead < s.len && (s.data[lead] == ' ' || s.data[lead] == '\t')) lead++;
+    if (lead >= s.len || s.data[lead] != '=') return 0;
+    b32 in_q = 0;
+    for (isize i = 0; i < cursor && i < s.len; ++i) if (s.data[i] == '"') in_q = !in_q;
+    if (in_q) return 0;
+    isize p = isize_clamp(0, cursor, s.len);
+    while (p > 0 && (s.data[p - 1] == ' ' || s.data[p - 1] == '\t')) p--;
+    if (p <= 0) return 0;
+    u8 ch = s.data[p - 1];
+    return (ch == '=' || ch == '(' || ch == ',' || ch == ';' || ch == ':' ||
+            ch == '+' || ch == '-' || ch == '*' || ch == '/' || ch == '&' ||
+            ch == '^' || ch == '<' || ch == '>') ? 1 : 0;
+}
+
+static b32 note_tbl_ops_paste_sel(NoteDoc *doc, u8 delim, const NoteTableState *ts,
+                                  i64 r0, i32 c0, i64 r1, i32 c1, Str clip, f64 now_sec, b32 *out_too_big) {
+    if (out_too_big) *out_too_big = 0;
+    if (!doc || clip.len <= 0) return 0;
+    b32 single = (str_find(clip, STR("\n")) < 0 && str_find(clip, STR("\r")) < 0 &&
+                  str_find(clip, STR("\t")) < 0) ? 1 : 0;
+    if (single) {
+        if (r1 > r0 || c1 > c0) {
+            return note_tbl_fill_batch_value_ts(doc, delim, ts, r0, c0, r1, c1, clip, now_sec);
+        }
+        ArenaTemp sc = scratch_begin(0, 0);
+        Str fval = ts ? note_tbl_format_committed_val(sc.arena, ts, r0, c0, clip) : clip;
+        b32 ok = note_tbl_set_cell(doc, delim, r0, c0, fval, now_sec);
+        scratch_end(sc);
+        return ok;
+    }
+    return note_tbl_paste_range_ex(doc, delim, r0, c0, clip, now_sec, out_too_big);
+}
+
+static Str note_tbl_ops_fmt_now_datetime(b32 is_date_col, char *dt_buf, isize dt_cap) {
+    enum { NTBL_SECS_HR = 3600, NTBL_SECS_MIN = 60 };
+    dt_buf[0] = 0;
+    i64 sec = os_unix_time_sec();
+    i64 loc = (sec > 0) ? (sec + (i64)os_utc_offset_sec()) : 0;
+    i64 days = (loc >= 0) ? (loc / NSD_SECS_PER_DAY) : ((loc - (NSD_SECS_PER_DAY - 1)) / NSD_SECS_PER_DAY);
+    i64 rem = loc - days * NSD_SECS_PER_DAY;
+    i64 y = NSD_YEAR_FALLBACK, m = 1, d = 1;
+    if (sec > 0) note_sheet_days_to_ymd(days, &y, &m, &d);
+    if (is_date_col) {
+        cstr_fmt(dt_buf, dt_cap, "%lld/%lld/%04lld", m, d, y);
+    } else {
+        i64 hh = rem / NTBL_SECS_HR;
+        i64 mm = (rem % NTBL_SECS_HR) / NTBL_SECS_MIN;
+        cstr_fmt(dt_buf, dt_cap, "%04lld-%02lld-%02lld %02lld:%02lld", y, m, d, hh, mm);
+    }
+    return str_from_cstr(dt_buf);
+}

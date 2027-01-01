@@ -96,6 +96,8 @@ const NoteSheetFnSpec *note_sheet_fn_specs(isize *out_count) {
     return kNoteSheetFnSpecs;
 }
 
+static const NoteSheetFnSpec *nsh_ext_fn_find(Str name);
+
 const NoteSheetFnSpec *note_sheet_fn_find(Str name) {
     if (name.len <= 0) return 0;
     for (isize i = 0; i < (isize)countof(kNoteSheetFnSpecs); ++i) {
@@ -103,7 +105,7 @@ const NoteSheetFnSpec *note_sheet_fn_find(Str name) {
         if (str_eq_nocase(name, str_from_cstr(sp->name))) return sp;
         if (sp->alias[0] && str_eq_nocase(name, str_from_cstr(sp->alias))) return sp;
     }
-    return 0;
+    return nsh_ext_fn_find(name);
 }
 
 typedef struct {
@@ -540,7 +542,10 @@ static f64 nsh_eval_special_fn(NshEvalCtx *ctx, NoteSheetFnKind fn) {
     return 0.0;
 }
 
+static f64 nsh_ext_eval_num_fn(NshEvalCtx *ctx, NoteSheetFnKind fn);
+
 static f64 nsh_eval_fn_call(NshEvalCtx *ctx, NoteSheetFnKind fn) {
+    if (fn > NSH_FN_SUMIF) return nsh_ext_eval_num_fn(ctx, fn);
     if (fn >= NSH_FN_ABS && fn != NSH_FN_AND && fn != NSH_FN_OR) {
         return nsh_eval_special_fn(ctx, fn);
     }
@@ -913,50 +918,7 @@ static b32 nsh_eval_formula_f64(Arena *arena, const NoteDoc *doc, u8 delim, Str 
     return ok;
 }
 
-static Str nsh_eval_string_if(Arena *arena, const NoteDoc *doc, u8 delim, Str raw_text,
-                              i64 cur_row, i32 cur_col, b32 has_header, char *out_buf, isize out_cap) {
-    enum { IF_MIN_S = 6, IF_MIN_EX = 5, IF_PFX_N = 3, IF_MAX_A = 3 };
-    Str s = str_trim(raw_text);
-    if (s.len < IF_MIN_S || s.data[0] != '=') return STR_EMPTY;
-    Str ex = str_trim(str_slice(s, 1, s.len));
-    if (ex.len < IF_MIN_EX || ex.data[ex.len - 1] != ')' || !str_starts_with_nocase(ex, STR("IF("))) return STR_EMPTY;
-    Str inner = str_slice(ex, IF_PFX_N, ex.len - 1);
-    Str args[IF_MAX_A];
-    i32 narg = 0, depth = 0;
-    b32 in_q = 0;
-    isize start = 0;
-    for (isize i = 0; i <= inner.len && narg < IF_MAX_A; ++i) {
-        if (i < inner.len) {
-            u8 ch = inner.data[i];
-            if (ch == '"') in_q = !in_q;
-            else if (!in_q && ch == '(') depth++;
-            else if (!in_q && ch == ')' && depth > 0) depth--;
-            if (in_q || depth != 0 || (ch != ',' && ch != ';')) continue;
-        }
-        args[narg++] = str_trim(str_slice(inner, start, i));
-        start = i + 1;
-    }
-    if (narg < 2) return STR_EMPTY;
-    Str cond_f = str_fmt(arena, "=%.*s", (i32)args[0].len, args[0].cdata);
-    f64 cv = 0.0;
-    if (!nsh_eval_formula_f64(arena, doc, delim, cond_f, cur_row, cur_col, has_header, 0, &cv, 0, 0)) return STR_EMPTY;
-    Str pick = (cv != 0.0) ? args[1] : ((narg >= IF_MAX_A) ? args[2] : STR("FALSE"));
-    if (pick.len >= 2 && pick.data[0] == '"' && pick.data[pick.len - 1] == '"') {
-        isize o = 0;
-        for (isize i = 1; i + 1 < pick.len && o + 1 < out_cap; ++i) {
-            if (pick.data[i] == '"' && i + 2 < pick.len && pick.data[i + 1] == '"') i++;
-            out_buf[o++] = (char)pick.data[i];
-        }
-        out_buf[o] = 0;
-        return str_make((const u8 *)out_buf, o);
-    }
-    Str sub_f = str_fmt(arena, "=%.*s", (i32)pick.len, pick.cdata);
-    f64 sv = 0.0;
-    if (nsh_eval_formula_f64(arena, doc, delim, sub_f, cur_row, cur_col, has_header, 0, &sv, 0, 0)) {
-        return nsh_fmt_f64(sv, out_buf, out_cap);
-    }
-    return STR_EMPTY;
-}
+#include "app/note_sheet_eval_ext.h"
 
 Str note_sheet_eval_cell_at_pub(const NoteDoc *doc, u8 delim, Str raw_text, i64 cur_row, i32 cur_col,
                                 b32 has_header, char *out_buf, isize out_cap) {
@@ -965,14 +927,17 @@ Str note_sheet_eval_cell_at_pub(const NoteDoc *doc, u8 delim, Str raw_text, i64 
     if (nsh_memo_try_fmt(doc, delim, has_header, cur_row, cur_col, raw_text, out_buf, out_cap, &cached)) return cached;
     ArenaTemp scratch = scratch_begin(0, 0);
     f64 res_v = 0.0;
-    b32 div0 = 0, name_err = 0;
+    b32 div0 = 0, name_err = 0, str_ok = 0;
     b32 ok = nsh_eval_formula_f64(scratch.arena, doc, delim, raw_text, cur_row, cur_col,
                                   has_header, 0, &res_v, &div0, &name_err);
     Str str_res = STR_EMPTY;
     if (!ok && !div0 && !name_err) {
-        str_res = nsh_eval_string_if(scratch.arena, doc, delim, raw_text, cur_row, cur_col,
-                                     has_header, out_buf, out_cap);
-        if (str_res.len < NSH_MEMO_STR_CAP) {
+        b32 sd0 = 0, sne = 0;
+        str_res = nsh_eval_string_formula(scratch.arena, doc, delim, raw_text, cur_row, cur_col,
+                                          has_header, out_buf, out_cap, &str_ok, &sd0, &sne);
+        if (sd0) div0 = 1;
+        if (sne) name_err = 1;
+        if (str_ok && str_res.len < NSH_MEMO_STR_CAP) {
             nsh_memo_store(doc, delim, has_header, cur_row, cur_col, str_trim(raw_text),
                            (str_res.len > 0) ? NSH_CV_STR : NSH_CV_EMPTY, 0.0, str_res);
         }
@@ -987,7 +952,7 @@ Str note_sheet_eval_cell_at_pub(const NoteDoc *doc, u8 delim, Str raw_text, i64 
         return str_from_cstr(out_buf);
     }
     if (ok) return nsh_fmt_f64(res_v, out_buf, out_cap);
-    return str_res;
+    return str_ok ? str_res : STR_EMPTY;
 }
 
 static Str note_sheet_eval_cell(const NoteDoc *doc, u8 delim, Str raw_text, char *out_buf, isize out_cap) {
