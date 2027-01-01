@@ -159,39 +159,7 @@ static void note_tbl_autofit_col(const NoteDoc *doc, u8 delim, NoteTableState *t
     scratch_end(scratch);
 }
 
-static void note_tbl_draw_sheet_bar(NoteUi *ui, NoteTab *tab, Rect bar_r) {
-    if (!tab || !tab->sheets || tab->sheets->count <= 1) return;
-    SwCanvas *c = ui->f.c;
-    const ThemePalette *th = ui->th;
-    f32 z = ui->f.scale;
-    i32 f11 = ui_font_px(z, ui->app->tw.font_ui_xs);
-    i32 pad = ui_sc(z, (f32)NTBL_SHEET_TAB_PAD_DP, NTBL_COL_BTN_PAD_MIN);
-    i32 switch_to = IDX_NONE;
-    note_surface_begin(c, NOTE_WT_SHEET_BAR, STR("sheet_bar"), bar_r, UI_WF_NONE);
-    draw_rect_fill(c, bar_r, th->tab_bg);
-    draw_rect_fill(c, rect_get_top(bar_r, 1), th->bar_border);
-    Rect row = rect_make(bar_r.x, bar_r.y + 1, bar_r.w, i32_max(1, bar_r.h - 1));
-    for (i32 i = 0; i < tab->sheets->count; ++i) {
-        Str lbl = str_from_cstr(tab->sheets->sheets[i].name[0] ? tab->sheets->sheets[i].name : "Sheet");
-        i32 tw = os_text_width(OS_FONT_BOLD, f11, lbl) + pad;
-        if (row.w < tw) break;
-        Rect tr = rect_cut_left(&row, tw);
-        b32 act = (i == tab->sheets->active_idx) ? 1 : 0;
-        UiBtnResult res = ui_button(&ui->f, tr, lbl, f11, 1, act, 0, 1);
-        if (act && tr.w > 2) draw_rect_fill(c, rect_get_bottom(tr, NTBL_STRIPE_H), th->accent_bg);
-        draw_rect_fill(c, rect_get_right(tr, 1), th->bar_border);
-        if (res.clicked && !act) switch_to = i;
-    }
-    if (switch_to >= 0 && note_sheet_book_switch(ui->app, tab, switch_to)) {
-        if (tab->table) {
-            tab->table->layout_gen = 0;
-            tab->table->col_selected = IDX_NONE;
-            tab->table->sort_col = IDX_NONE;
-        }
-        *ui->f.needs_redraw = 1;
-    }
-    note_surface_end(c);
-}
+/* note_tbl_draw_sheet_bar now lives in app/note_sheet_bar.h */
 
 /* ---- Wave 24/25: v3 Cleanup, Async Find Badge, Code Folding, Multi-Cursor & Search Dock ---- */
 

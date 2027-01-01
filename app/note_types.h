@@ -253,14 +253,14 @@ typedef struct {
     i64    cursor;
     i64    scroll_row;
     i32    scroll_x;
+    void  *styles;
+    void (*free_styles)(void *);
 } NoteSheetEntry;
-
 typedef struct {
     NoteSheetEntry *sheets;
     i32             count;
     i32             active_idx;
 } NoteSheetBook;
-
 typedef u32 SettingsSubKind;
 enum {
     SETTINGS_SUB_NONE        = 0,
@@ -271,7 +271,6 @@ enum {
     SETTINGS_SUB_CODE_FONT   = 5,
     SETTINGS_SUB_LANG        = 6,
 };
-
 typedef u32 PreviewKind;
 enum {
     PREVIEW_NONE        = 0,
@@ -282,7 +281,6 @@ enum {
     PREVIEW_CODE_FONT   = 5,
     PREVIEW_LANG        = 6,
 };
-
 typedef u32 DragTextState;
 enum {
     DRAG_TEXT_IDLE    = 0,
@@ -419,6 +417,8 @@ typedef struct {
     u8      col_fmt[NOTE_TBL_MAX_COLS];
     u8      col_align[NOTE_TBL_MAX_COLS];
     char    formula_hint[NOTE_STATUS_CAP];
+    void   *local_styles;
+    void  (*free_local_styles)(void *);
 } NoteTableState;
 
 typedef struct {

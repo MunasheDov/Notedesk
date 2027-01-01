@@ -12,6 +12,7 @@ typedef struct {
     i32 hdr_h;
     i32 row_h;
     i32 sb_w;
+    i32 top_bar_h;
 } VuiTblMetrics;
 
 static VuiTblMetrics vui_tbl_calc_metrics(const NoteApp *app, const NoteTab *tab, const NoteTableState *ts) {
@@ -23,6 +24,9 @@ static VuiTblMetrics vui_tbl_calc_metrics(const NoteApp *app, const NoteTab *tab
     m.row_h = i32_max(1, fm.line_height + ui_sc(dpi, 4.0f, 4));
     m.hdr_h = m.row_h + ui_sc(dpi, 4.0f, 2);
     m.sb_w = ui_sc(z, app->tw.sbar_w, 8);
+    if (tab && tab->lang != SYN_LANG_LOG && app->anchors.editor_rect.h >= 240) {
+        m.top_bar_h = ui_sc(z, 28.0f, 24);
+    }
     i32 digs = 1;
     for (i64 v = i64_max(1, doc_total_lines(&tab->doc)); v >= 10; v /= 10) digs++;
     if (digs < 3) digs = 3;
@@ -94,7 +98,7 @@ static i32 vui_scen_csv_table_wysiwyg_and_sort(VuiSession *s, const char *name) 
 
     VuiTblMetrics m = vui_tbl_calc_metrics(app, tab, ts);
     Rect er = app->anchors.editor_rect;
-    i32 hdr_y = er.y + m.hdr_h / 2;
+    i32 hdr_y = er.y + m.top_bar_h + m.hdr_h / 2;
     i32 score_x = vui_tbl_col_cx(app, ts, &m, 1);
     i32 score_sort_x = score_x + ts->col_widths[1] / 2 - 8;
 
@@ -126,7 +130,7 @@ static i32 vui_scen_csv_table_wysiwyg_and_sort(VuiSession *s, const char *name) 
 
     /* Click (row 2, col 2: "Austin"), F2 edit, append ", TX", Return */
     i32 cell_x = vui_tbl_col_cx(app, ts, &m, 2);
-    i32 cell_y = er.y + m.hdr_h + m.row_h + m.row_h / 2;
+    i32 cell_y = er.y + m.top_bar_h + m.hdr_h + m.row_h + m.row_h / 2;
     s->now_sec += 0.6;
     viols += vui_click(s, name, cell_x, cell_y, OS_MBTN_LEFT);
     vui_send_key(s, OS_KEY_F2, 0);
@@ -142,7 +146,7 @@ static i32 vui_scen_csv_table_wysiwyg_and_sort(VuiSession *s, const char *name) 
     viols += vui_click_widget(s, name, STR("Header"));
     if (ts->has_header != 1) viols++;
 
-    viols += vui_click(s, name, vui_tbl_col_cx(app, ts, &m, 0), er.y + m.hdr_h + m.row_h / 2, OS_MBTN_RIGHT);
+    viols += vui_click(s, name, vui_tbl_col_cx(app, ts, &m, 0), er.y + m.top_bar_h + m.hdr_h + m.row_h / 2, OS_MBTN_RIGHT);
     if (app->popover != POP_CONTEXT || app->ctx_kind != CTX_TABLE) {
         vui_printf(1, "ASSERT_FAIL %s right-click did not open CTX_TABLE\n", name);
         viols++;
@@ -522,7 +526,7 @@ static i32 vui_check_multisheet_bar(VuiSession *s, const char *name) {
     }
     VuiTblMetrics m = vui_tbl_calc_metrics(app, tab, ts);
     Rect er = app->anchors.editor_rect;
-    viols += vui_click(s, name, vui_tbl_col_cx(app, ts, &m, 1), er.y + m.hdr_h / 2, OS_MBTN_LEFT);
+    viols += vui_click(s, name, vui_tbl_col_cx(app, ts, &m, 1), er.y + m.top_bar_h + m.hdr_h / 2, OS_MBTN_LEFT);
     viols += vui_step_frame(s, name);
     if (ts->col_selected != 1 ||
         !vui_has_widget_node(s, NOTE_WT_FORMAT_BAR, STR("col_action_bar")) ||

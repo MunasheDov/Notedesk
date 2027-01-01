@@ -916,6 +916,7 @@ static void test_updater_core(void) {
 #include "app/test_w15_w17.h"
 #include "app/test_w19_w21.h"
 #include "app/test_w24.h"
+#include "app/test_sheet_style.h"
 
 /* ---- Entrypoint ---- */
 
@@ -948,6 +949,7 @@ static i32 run_all_tests(void) {
     run_w15_w17_tests();
     run_w19_w21_tests();
     run_w24_tests();
+    run_sheet_style_tests();
     os_scratch_release();
     test_log(0, "NoteDesk core tests: %d assertions, %d failed\n", g_tests_run, g_tests_failed);
     return g_tests_failed == 0 ? 0 : 1;

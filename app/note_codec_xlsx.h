@@ -14,35 +14,22 @@
 #include "base/base_zip.h"
 #include "base/base_xml.h"
 #include "app/note_codec.h"
+#include "app/note_codec_sheet_style.h"
 
 enum {
-    XLSX_MAX_IMPORT_BYTES   = 64 * 1024 * 1024,
-    XLSX_MAX_PART_BYTES     = 32 * 1024 * 1024,
-    XLSX_MAX_COLS           = 256,
-    XLSX_MAX_ROWS           = 200000,
-    XLSX_MAX_EMPTY_ROW_GAP  = 64,
-    XLSX_MAX_SHARED_STRINGS = 262144,
-    XLSX_SS_INIT_CAP        = 64,
-    XLSX_MAX_RELS           = 256,
-    XLSX_ALPHA_BASE         = 26,
-    XLSX_GROW_MUL           = 2,
-    XLSX_COL_REF_CAP        = 32,
-    XLSX_FMT_TMP_CAP        = 512,
-    XLSX_ZIP_MAGIC_LEN      = 4,
-    XLSX_NUM_MAX_LEN        = 24,
-    XLSX_PREVIEW_MAX_ROWS   = 10,
-    XLSX_PREVIEW_NAMES_MAX  = 6,
-    ODS_MAX_ROW_REPEAT      = 1024,
-    ODS_MAX_COL_REPEAT      = 256,
-    ODS_MAX_SPACE_REPEAT    = 64,
-    XLSX_BOM_LEN            = 3,
-    XLSX_BOM_B0             = 0xEFu,
-    XLSX_BOM_B1             = 0xBBu,
-    XLSX_BOM_B2             = 0xBFu,
-    XLSX_SUB_NONE           = 0,
-    XLSX_SUB_V              = 1,
-    XLSX_SUB_F              = 2,
-    XLSX_SUB_IS             = 3,
+    XLSX_MAX_IMPORT_BYTES   = 64 * 1024 * 1024, XLSX_MAX_PART_BYTES     = 32 * 1024 * 1024,
+    XLSX_MAX_COLS           = 256,              XLSX_MAX_ROWS           = 200000,
+    XLSX_MAX_EMPTY_ROW_GAP  = 64,               XLSX_MAX_SHARED_STRINGS = 262144,
+    XLSX_SS_INIT_CAP        = 64,               XLSX_MAX_RELS           = 256,
+    XLSX_ALPHA_BASE         = 26,               XLSX_GROW_MUL           = 2,
+    XLSX_COL_REF_CAP        = 32,               XLSX_ZIP_MAGIC_LEN      = 4,
+    XLSX_NUM_MAX_LEN        = 24,               XLSX_PREVIEW_MAX_ROWS   = 10,
+    XLSX_PREVIEW_NAMES_MAX  = 6,                ODS_MAX_ROW_REPEAT      = 1024,
+    ODS_MAX_COL_REPEAT      = 256,              ODS_MAX_SPACE_REPEAT    = 64,
+    XLSX_BOM_LEN            = 3,                XLSX_BOM_B0             = 0xEFu,
+    XLSX_BOM_B1             = 0xBBu,            XLSX_BOM_B2             = 0xBFu,
+    XLSX_SUB_NONE           = 0,                XLSX_SUB_V              = 1,
+    XLSX_SUB_F              = 2,                XLSX_SUB_IS             = 3,
     XLSX_SUB_T              = 4,
 };
 
@@ -52,9 +39,9 @@ static const char kXlsxXmlHdr[] = "<?xml version=\"1.0\" encoding=\"UTF-8\" stan
 typedef struct { Str id; Str target; } XlsxRel;
 typedef struct { Str name; Str path; } XlsxSheetRef;
 typedef struct { Str *items; i32 count; i32 cap; } XlsxStrList;
-typedef struct { Str name; Str csv; } XlsxExportSheet;
-typedef struct { Str *cells; ArenaTemp rtmp; i64 pending_empty; i32 max_col; i32 emitted; } XlsxRowEmit;
-typedef struct { NoteSheetBook **sheets; NoteDoc *doc; XmlBuf *preview_csv; Str *preview_names; i32 max_rows; i32 sheet_count; } OdsParseOut;
+typedef struct { Str name; Str csv; const NoteSheetStyles *styles; } XlsxExportSheet;
+typedef struct { Str *cells; u16 *cell_sids; ArenaTemp rtmp; i64 pending_empty, csv_row; i32 max_col, style_max_col, emitted; u16 row_sid; b32 has_text; } XlsxRowEmit;
+typedef struct { NoteSheetBook **sheets; NoteDoc *doc; XmlBuf *preview_csv; Str *preview_names; const OdsStyleTable *styles; i32 max_rows, sheet_count; } OdsParseOut;
 
 /* ---- Shared Buffer, ZIP, XML & RFC-4180 CSV Helpers ---- */
 
@@ -67,23 +54,8 @@ static i32 xlsx_parse_rep(Str s, i32 max_val) {
     return (str_parse_i64(s, &r) && r > 0) ? (i32)i64_min(r, (i64)max_val) : 1;
 }
 
-static b32 xlsx_xbuf_fmt(XmlBuf *b, const char *fmt, ...) BASE_PRINTF(2, 3);
-static b32 xlsx_xbuf_fmt(XmlBuf *b, const char *fmt, ...) {
-    char tmp[XLSX_FMT_TMP_CAP];
-    va_list ap;
-    va_start(ap, fmt);
-    StrBuf sb = sb_from_buf(tmp, (isize)sizeof(tmp));
-    sb_vfmt(&sb, fmt, ap);
-    va_end(ap);
-    return xml_buf_append_raw(b, str_make(tmp, sb.len));
-}
-
-static b32 xlsx_next_attr(XmlReader *r, XmlTok *out) {
-    if (r->state != XML_ST_ATTRS) return 0;
-    xml_skip_ws(r);
-    if (r->pos >= r->len || r->src[r->pos] == '>' || r->src[r->pos] == '/') return 0;
-    return xml_next(r, out) && out->kind == XML_ATTR;
-}
+#define xlsx_xbuf_fmt shs_xbuf_fmt
+#define xlsx_next_attr shs_next_attr
 
 static void xlsx_read_pair_attrs(XmlReader *r, Arena *a, Str k1, Str *v1, Str k2, Str *v2) {
     *v1 = STR_EMPTY;
@@ -181,27 +153,53 @@ static b32 xlsx_csv_append_cell(XmlBuf *out, Str cell) {
     return xlsx_xbuf_char(out, '"');
 }
 
-static b32 xlsx_row_finish(XlsxRowEmit *re, XmlBuf *out, Arena *a, i32 repeat, i32 max_rows) {
+static b32 xlsx_row_finish(XlsxRowEmit *re, XmlBuf *out, NoteSheetStyles *sh_st, Arena *a, i32 repeat, i32 max_rows) {
+    if (!re->has_text && repeat > SHS_MAX_EMPTY_STYLED_REP) {
+        re->max_col = 0;
+        re->style_max_col = 0;
+        re->row_sid = 0u;
+    }
+    if (re->max_col <= 0 && re->row_sid != 0u && sh_st && repeat <= SHS_MAX_EMPTY_STYLED_REP &&
+        (i32)re->row_sid < sh_st->palette_count && shs_style_is_visible_empty(&sh_st->palette[re->row_sid])) {
+        re->max_col = 1;
+    }
     if (re->max_col <= 0) {
         xlsx_add_empty(&re->pending_empty, (i64)repeat);
     } else {
         i64 gap = i64_min(re->pending_empty, (i64)XLSX_MAX_EMPTY_ROW_GAP);
         re->pending_empty = 0;
         for (i64 g = 0; g < gap; ++g) xlsx_xbuf_char(out, '\n');
+        re->csv_row += gap;
         i32 cnt = re->max_col;
-        while (cnt > 0 && re->cells[cnt - 1].len == 0) cnt--;
+        while (cnt > 0 && re->cells[cnt - 1].len == 0) {
+            u16 sid = (re->cell_sids && cnt - 1 < re->style_max_col) ? re->cell_sids[cnt - 1] : 0u;
+            if (sh_st && sid > 0u && (i32)sid < sh_st->palette_count &&
+                shs_style_is_visible_empty(&sh_st->palette[sid])) break;
+            cnt--;
+        }
         for (i32 r = 0; r < repeat && re->emitted < XLSX_MAX_ROWS; ++r) {
             for (i32 i = 0; i < cnt; ++i) {
                 if (i > 0) xlsx_xbuf_char(out, ',');
                 xlsx_csv_append_cell(out, re->cells[i]);
             }
             xlsx_xbuf_char(out, '\n');
+            if (sh_st) {
+                if (re->row_sid != 0u) note_sheet_styles_set_row_id(sh_st, re->csv_row, re->row_sid);
+                for (i32 c = 0; c < re->style_max_col; ++c) {
+                    if (re->cell_sids[c] != 0u) note_sheet_styles_set_cell_id(sh_st, re->csv_row, c, re->cell_sids[c]);
+                }
+            }
+            re->csv_row++;
             re->emitted++;
             if (max_rows > 0 && re->emitted >= max_rows) break;
         }
         mem_zero(re->cells, (usize)re->max_col * sizeof(Str));
     }
+    if (re->cell_sids && re->style_max_col > 0) mem_zero(re->cell_sids, (usize)re->style_max_col * sizeof(u16));
     re->max_col = 0;
+    re->style_max_col = 0;
+    re->row_sid = 0u;
+    re->has_text = 0;
     arena_temp_end(re->rtmp);
     re->rtmp = arena_temp_begin(a);
     return (max_rows > 0 && re->emitted >= max_rows) || re->emitted >= XLSX_MAX_ROWS;
@@ -296,11 +294,13 @@ static i32 xlsx_gather_export_sheets(const NoteCodecExportCtx *ctx, Arena *a,
             const NoteSheetEntry *se = &ctx->sheets->sheets[i];
             out_sheets[i].name = se->name[0] ? str_from_cstr(se->name) : str_fmt(a, "Sheet%d", i + 1);
             out_sheets[i].csv = (se->csv_bytes && se->csv_len > 0) ? str_make(se->csv_bytes, se->csv_len) : STR_EMPTY;
+            out_sheets[i].styles = (const NoteSheetStyles *)se->styles;
         }
         return n;
     }
     out_sheets[0].name = STR("Sheet1");
     out_sheets[0].csv = STR_EMPTY;
+    out_sheets[0].styles = 0;
     if (ctx->doc && ctx->doc->total_bytes > 0) {
         i64 total = ctx->doc->total_bytes;
         u8 *buf = (u8 *)os_mem_alloc((usize)total);
@@ -317,15 +317,7 @@ static i32 xlsx_gather_export_sheets(const NoteCodecExportCtx *ctx, Arena *a,
 /* ---- XLSX Import ---- */
 
 static b32 xlsx_strlist_push(XlsxStrList *list, Str s) {
-    if (list->count >= XLSX_MAX_SHARED_STRINGS) return 0;
-    if (list->count >= list->cap) {
-        i32 ncap = (list->cap > 0) ? (list->cap * XLSX_GROW_MUL) : XLSX_SS_INIT_CAP;
-        if (ncap > XLSX_MAX_SHARED_STRINGS) ncap = XLSX_MAX_SHARED_STRINGS;
-        Str *np = (Str *)os_mem_realloc(list->items, (usize)ncap * sizeof(Str));
-        if (!np) return 0;
-        list->items = np;
-        list->cap = ncap;
-    }
+    if (!shs_dyn_grow((void **)&list->items, &list->cap, list->count, XLSX_MAX_SHARED_STRINGS, sizeof(Str))) return 0;
     list->items[list->count++] = s;
     return 1;
 }
@@ -341,8 +333,7 @@ static void xlsx_parse_shared_strings(const ZipArchive *za, Arena *a, XlsxStrLis
     XmlReader xr = xml_reader_from_str(xml);
     XmlTok tok;
     XmlBuf si_buf = {0};
-    b32 in_si = 0;
-    b32 in_t = 0;
+    b32 in_si = 0, in_t = 0;
     i32 rph_depth = 0;
     while (xml_next(&xr, &tok)) {
         if (tok.kind == XML_OPEN_TAG) {
@@ -353,9 +344,8 @@ static void xlsx_parse_shared_strings(const ZipArchive *za, Arena *a, XlsxStrLis
                 si_buf.len = 0;
             } else if (in_si && str_eq(tok.name, STR("rPh"))) rph_depth++;
             else if (in_si && rph_depth == 0 && str_eq(tok.name, STR("t"))) in_t = 1;
-        } else if (tok.kind == XML_SELF_CLOSE_TAG && str_eq(tok.name, STR("si"))) {
-            xlsx_strlist_push(out, STR_EMPTY);
-        } else if (tok.kind == XML_CLOSE_TAG) {
+        } else if (tok.kind == XML_SELF_CLOSE_TAG && str_eq(tok.name, STR("si"))) xlsx_strlist_push(out, STR_EMPTY);
+        else if (tok.kind == XML_CLOSE_TAG) {
             if (str_eq(tok.name, STR("t"))) in_t = 0;
             else if (str_eq(tok.name, STR("rPh")) && rph_depth > 0) rph_depth--;
             else if (str_eq(tok.name, STR("si")) && in_si) {
@@ -363,9 +353,7 @@ static void xlsx_parse_shared_strings(const ZipArchive *za, Arena *a, XlsxStrLis
                 in_si = 0;
                 in_t = 0;
             }
-        } else if (in_t && (tok.kind == XML_TEXT || tok.kind == XML_CDATA)) {
-            xlsx_append_xml_tok(&si_buf, a, &tok);
-        }
+        } else if (in_t && (tok.kind == XML_TEXT || tok.kind == XML_CDATA)) xlsx_append_xml_tok(&si_buf, a, &tok);
     }
     xml_buf_free(&si_buf);
 }
@@ -445,6 +433,7 @@ static Str xlsx_resolve_cell_value(Arena *a, const XlsxStrList *ss, Str cell_typ
 }
 
 static b32 xlsx_parse_worksheet(const ZipArchive *za, Str part_path, const XlsxStrList *ss,
+                                const XlsxStyleTable *stbl, NoteSheetStyles *sh_st,
                                 Arena *a, i32 max_rows, XmlBuf *csv_out) {
     ArenaTemp ws_tmp = arena_temp_begin(a);
     Str xml = STR_EMPTY;
@@ -452,26 +441,39 @@ static b32 xlsx_parse_worksheet(const ZipArchive *za, Str part_path, const XlsxS
         arena_temp_end(ws_tmp);
         return 0;
     }
-    XlsxRowEmit re = { arena_push(a, Str, XLSX_MAX_COLS), arena_temp_begin(a), 0, 0, 0 };
+    XlsxRowEmit re = { arena_push(a, Str, XLSX_MAX_COLS),
+                       sh_st ? arena_push(a, u16, XLSX_MAX_COLS) : 0,
+                       arena_temp_begin(a), 0, 0, 0, 0, 0, 0u, 0 };
     XmlReader xr = xml_reader_from_str(xml);
     XmlTok tok, at;
     XmlBuf val = {0}, fml = {0};
     b32 in_row = 0, in_cell = 0, got_is = 0;
     u32 sub = XLSX_SUB_NONE;
     i64 cur_row = 0, row_num = 0;
-    i32 next_col = 0, cell_col = 0;
+    i32 next_col = 0, cell_col = 0, cell_xf = IDX_NONE;
     Str cell_type = STR_EMPTY;
+    NoteCellStyle cs;
     while (xml_next(&xr, &tok)) {
         if (tok.kind == XML_OPEN_TAG || tok.kind == XML_SELF_CLOSE_TAG) {
-            if (str_eq(tok.name, STR("row"))) {
+            if (!in_row && str_eq(tok.name, STR("col"))) {
+                xlsx_parse_col_tag(&xr, stbl, sh_st);
+            } else if (str_eq(tok.name, STR("row"))) {
                 row_num = cur_row + 1;
+                i64 rxf = IDX_NONE;
+                b32 cfmt = 0;
                 while (xlsx_next_attr(&xr, &at)) {
                     i64 rn = 0;
                     if (str_eq(at.name, STR("r")) && str_parse_i64(at.value, &rn) && rn > cur_row) row_num = rn;
+                    else if (str_eq(at.name, STR("s"))) (void)str_parse_i64(at.value, &rxf);
+                    else if (str_eq(at.name, STR("customFormat")) && !shs_xlsx_attr_is_false(at.value)) cfmt = 1;
+                }
+                if (sh_st && stbl && cfmt && rxf >= 0 && xlsx_style_find_xf(stbl, (i32)rxf, &cs)) {
+                    re.row_sid = note_sheet_styles_intern(sh_st, cs);
                 }
                 if (tok.kind == XML_SELF_CLOSE_TAG) {
-                    xlsx_add_empty(&re.pending_empty, row_num - cur_row);
+                    xlsx_add_empty(&re.pending_empty, row_num - cur_row - 1);
                     cur_row = row_num;
+                    if (xlsx_row_finish(&re, csv_out, sh_st, a, 1, max_rows)) break;
                 } else {
                     in_row = 1;
                     next_col = 0;
@@ -479,13 +481,20 @@ static b32 xlsx_parse_worksheet(const ZipArchive *za, Str part_path, const XlsxS
             } else if (in_row && str_eq(tok.name, STR("c"))) {
                 cell_col = next_col;
                 cell_type = STR_EMPTY;
+                cell_xf = IDX_NONE;
                 while (xlsx_next_attr(&xr, &at)) {
                     i32 pc = 0;
+                    i64 sx = IDX_NONE;
                     if (str_eq(at.name, STR("r")) && xlsx_parse_cell_ref(at.value, &pc) && pc >= 0) cell_col = pc;
                     else if (str_eq(at.name, STR("t"))) cell_type = at.value;
+                    else if (str_eq(at.name, STR("s")) && str_parse_i64(at.value, &sx) && sx >= 0) cell_xf = (i32)sx;
                 }
-                if (tok.kind == XML_SELF_CLOSE_TAG) next_col = cell_col + 1;
-                else {
+                if (tok.kind == XML_SELF_CLOSE_TAG) {
+                    if (sh_st && stbl && cell_xf >= 0 && xlsx_style_find_xf(stbl, cell_xf, &cs)) {
+                        shs_record_cell_style(sh_st, &cs, cell_col, 1, 0, re.cell_sids, XLSX_MAX_COLS, &re.style_max_col, &re.max_col);
+                    }
+                    next_col = cell_col + 1;
+                } else {
                     in_cell = 1;
                     got_is = 0;
                     sub = XLSX_SUB_NONE;
@@ -506,7 +515,11 @@ static b32 xlsx_parse_worksheet(const ZipArchive *za, Str part_path, const XlsxS
                 Str cv = xlsx_resolve_cell_value(a, ss, cell_type, got_is, &val, &fml);
                 if (cell_col >= 0 && cell_col < XLSX_MAX_COLS && cv.len > 0) {
                     re.cells[cell_col] = cv;
+                    re.has_text = 1;
                     if (cell_col + 1 > re.max_col) re.max_col = cell_col + 1;
+                }
+                if (sh_st && stbl && cell_xf >= 0 && xlsx_style_find_xf(stbl, cell_xf, &cs)) {
+                    shs_record_cell_style(sh_st, &cs, cell_col, 1, cv.len > 0, re.cell_sids, XLSX_MAX_COLS, &re.style_max_col, &re.max_col);
                 }
                 next_col = cell_col + 1;
                 in_cell = 0;
@@ -518,7 +531,7 @@ static b32 xlsx_parse_worksheet(const ZipArchive *za, Str part_path, const XlsxS
                 xlsx_add_empty(&re.pending_empty, row_num - cur_row - 1);
                 cur_row = row_num;
                 in_row = 0;
-                if (xlsx_row_finish(&re, csv_out, a, 1, max_rows)) break;
+                if (xlsx_row_finish(&re, csv_out, sh_st, a, 1, max_rows)) break;
             }
         } else if (in_cell && (tok.kind == XML_TEXT || tok.kind == XML_CDATA)) {
             XmlBuf *dst = (sub == XLSX_SUB_V || sub == XLSX_SUB_T) ? &val : ((sub == XLSX_SUB_F) ? &fml : 0);
@@ -533,7 +546,8 @@ static b32 xlsx_parse_worksheet(const ZipArchive *za, Str part_path, const XlsxS
 
 /* ---- ODS Import ---- */
 
-static void ods_commit_cell(Arena *a, const XmlBuf *ctxt, Str office_val, Str cell_fml,
+static void ods_commit_cell(Arena *a, const XmlBuf *ctxt, Str office_val, Str cell_fml, Str cell_style,
+                            const OdsStyleTable *stbl, NoteSheetStyles *sh_st,
                             i32 cell_rep, i32 *io_col, XlsxRowEmit *re) {
     Str val = STR_EMPTY;
     if (ctxt && ctxt->len > 0) val = str_clone(a, xlsx_xbuf_str(ctxt));
@@ -542,7 +556,13 @@ static void ods_commit_cell(Arena *a, const XmlBuf *ctxt, Str office_val, Str ce
     if (val.len > 0) {
         i32 end_c = i32_min(XLSX_MAX_COLS, *io_col + cell_rep);
         for (i32 k = *io_col; k < end_c; ++k) re->cells[k] = val;
+        re->has_text = 1;
         if (end_c > re->max_col) re->max_col = end_c;
+    }
+    NoteCellStyle cs;
+    if (sh_st && stbl && cell_style.len > 0 && ods_style_find_cell(stbl, cell_style, &cs)) {
+        shs_record_cell_style(sh_st, &cs, *io_col, cell_rep, val.len > 0, re->cell_sids,
+                              XLSX_MAX_COLS, &re->style_max_col, &re->max_col);
     }
     *io_col = i32_min(XLSX_MAX_COLS, *io_col + cell_rep);
 }
@@ -550,13 +570,16 @@ static void ods_commit_cell(Arena *a, const XmlBuf *ctxt, Str office_val, Str ce
 static b32 ods_parse_content_xml(Str xml, Arena *a, OdsParseOut *out) {
     ArenaTemp row_sc = scratch_begin(&a, 1);
     Arena *row_a = row_sc.arena;
-    XlsxRowEmit re = { arena_push(row_a, Str, XLSX_MAX_COLS), arena_temp_begin(row_a), 0, 0, 0 };
+    XlsxRowEmit re = { arena_push(row_a, Str, XLSX_MAX_COLS),
+                       out->sheets ? arena_push(row_a, u16, XLSX_MAX_COLS) : 0,
+                       arena_temp_begin(row_a), 0, 0, 0, 0, 0, 0u, 0 };
     XmlReader xr = xml_reader_from_str(xml);
     XmlTok tok, at;
     XmlBuf csv = {0}, ctxt = {0};
-    i32 tbl_depth = 0, row_rep = 1, col_idx = 0, cell_rep = 1;
+    NoteSheetStyles *sh_st = 0;
+    i32 tbl_depth = 0, row_rep = 1, col_idx = 0, col_def_idx = 0, cell_rep = 1;
     b32 in_row = 0, in_cell = 0, in_p = 0, had_p = 0, stop_rows = 0;
-    Str sheet_name = STR_EMPTY, office_val = STR_EMPTY, cell_fml = STR_EMPTY;
+    Str sheet_name = STR_EMPTY, office_val = STR_EMPTY, cell_fml = STR_EMPTY, cell_st = STR_EMPTY;
     while (xml_next(&xr, &tok)) {
         b32 is_tbl = str_eq(tok.ns, STR("table"));
         b32 is_txt = str_eq(tok.ns, STR("text"));
@@ -564,21 +587,34 @@ static b32 ods_parse_content_xml(Str xml, Arena *a, OdsParseOut *out) {
         if (tok.kind == XML_OPEN_TAG || tok.kind == XML_SELF_CLOSE_TAG) {
             if (is_tbl && str_eq(tok.name, STR("table"))) {
                 if (tok.kind != XML_OPEN_TAG || ++tbl_depth != 1) continue;
+                note_sheet_styles_free(sh_st);
+                sh_st = out->sheets ? note_sheet_styles_new() : 0;
                 sheet_name = STR_EMPTY;
                 csv.len = 0;
+                col_def_idx = 0;
                 re.pending_empty = 0;
+                re.csv_row = 0;
                 re.emitted = 0;
                 stop_rows = 0;
                 while (xlsx_next_attr(&xr, &at)) {
                     if (str_eq(at.name, STR("name"))) sheet_name = xml_unescape(a, at.value);
                 }
+            } else if (tbl_depth == 1 && !stop_rows && is_tbl && str_eq(tok.name, STR("table-column"))) {
+                ods_parse_col_tag(&xr, out->styles, sh_st, ODS_MAX_COL_REPEAT, XLSX_MAX_COLS, &col_def_idx);
             } else if (tbl_depth == 1 && !stop_rows && is_tbl && str_eq(tok.name, STR("table-row"))) {
                 row_rep = 1;
+                Str row_def_st = STR_EMPTY;
                 while (xlsx_next_attr(&xr, &at)) {
                     if (str_eq(at.name, STR("number-rows-repeated"))) row_rep = xlsx_parse_rep(at.value, ODS_MAX_ROW_REPEAT);
+                    else if (str_eq(at.name, STR("default-cell-style-name"))) row_def_st = at.value;
                 }
-                if (tok.kind == XML_SELF_CLOSE_TAG) xlsx_add_empty(&re.pending_empty, (i64)row_rep);
-                else {
+                NoteCellStyle rcs;
+                if (sh_st && out->styles && row_def_st.len > 0 && ods_style_find_cell(out->styles, row_def_st, &rcs)) {
+                    re.row_sid = note_sheet_styles_intern(sh_st, rcs);
+                }
+                if (tok.kind == XML_SELF_CLOSE_TAG) {
+                    if (xlsx_row_finish(&re, &csv, sh_st, row_a, row_rep, out->max_rows)) stop_rows = 1;
+                } else {
                     in_row = 1;
                     col_idx = 0;
                 }
@@ -586,15 +622,18 @@ static b32 ods_parse_content_xml(Str xml, Arena *a, OdsParseOut *out) {
                 cell_rep = 1;
                 office_val = STR_EMPTY;
                 cell_fml = STR_EMPTY;
+                cell_st = STR_EMPTY;
                 while (xlsx_next_attr(&xr, &at)) {
                     if (str_eq(at.name, STR("number-columns-repeated"))) cell_rep = xlsx_parse_rep(at.value, ODS_MAX_COL_REPEAT);
                     else if (str_eq(at.ns, STR("office")) && str_eq(at.name, STR("value"))) office_val = at.value;
                     else if (office_val.len == 0 && str_eq(at.ns, STR("office")) &&
                              (str_eq(at.name, STR("boolean-value")) || str_eq(at.name, STR("date-value")))) office_val = at.value;
                     else if (str_eq(at.name, STR("formula"))) cell_fml = at.value;
+                    else if (str_eq(at.name, STR("style-name"))) cell_st = at.value;
                 }
-                if (tok.kind == XML_SELF_CLOSE_TAG) ods_commit_cell(row_a, 0, office_val, cell_fml, cell_rep, &col_idx, &re);
-                else {
+                if (tok.kind == XML_SELF_CLOSE_TAG) {
+                    ods_commit_cell(row_a, 0, office_val, cell_fml, cell_st, out->styles, sh_st, cell_rep, &col_idx, &re);
+                } else {
                     in_cell = 1;
                     in_p = 0;
                     had_p = 0;
@@ -617,20 +656,28 @@ static b32 ods_parse_content_xml(Str xml, Arena *a, OdsParseOut *out) {
         } else if (tok.kind == XML_CLOSE_TAG) {
             if (in_p && is_txt && str_eq(tok.name, STR("p"))) in_p = 0;
             else if (in_cell && is_cell) {
-                ods_commit_cell(row_a, &ctxt, office_val, cell_fml, cell_rep, &col_idx, &re);
+                ods_commit_cell(row_a, &ctxt, office_val, cell_fml, cell_st, out->styles, sh_st, cell_rep, &col_idx, &re);
                 in_cell = 0;
                 in_p = 0;
             } else if (in_row && is_tbl && str_eq(tok.name, STR("table-row"))) {
                 in_row = 0;
-                if (xlsx_row_finish(&re, &csv, row_a, row_rep, out->max_rows)) stop_rows = 1;
+                if (xlsx_row_finish(&re, &csv, sh_st, row_a, row_rep, out->max_rows)) stop_rows = 1;
             } else if (is_tbl && str_eq(tok.name, STR("table"))) {
                 if (tbl_depth == 1 && out->sheet_count < NOTE_SHEET_MAX_COUNT) {
                     Str sn = (sheet_name.len > 0) ? sheet_name : str_fmt(a, "Sheet%d", out->sheet_count + 1);
-                    if (out->sheets) note_sheet_book_add(out->sheets, sn, csv.data, csv.len);
+                    if (out->sheets) {
+                        note_sheet_book_add(out->sheets, sn, csv.data, csv.len);
+                        shs_attach_sheet_styles(out->sheets, sh_st);
+                        sh_st = 0;
+                    }
                     if (out->doc && out->sheet_count == 0) doc_set_text_mem(out->doc, xlsx_xbuf_str(&csv));
                     if (out->preview_names) out->preview_names[out->sheet_count] = sn;
                     if (out->preview_csv && out->sheet_count == 0) xml_buf_append_raw(out->preview_csv, xlsx_xbuf_str(&csv));
                     out->sheet_count++;
+                }
+                if (tbl_depth == 1) {
+                    note_sheet_styles_free(sh_st);
+                    sh_st = 0;
                 }
                 if (tbl_depth > 0) tbl_depth--;
             }
@@ -638,6 +685,7 @@ static b32 ods_parse_content_xml(Str xml, Arena *a, OdsParseOut *out) {
             xlsx_append_xml_tok(&ctxt, row_a, &tok);
         }
     }
+    note_sheet_styles_free(sh_st);
     xml_buf_free(&csv);
     xml_buf_free(&ctxt);
     scratch_end(row_sc);
@@ -656,18 +704,33 @@ static i32 codec_sheet_decode_zip(const ZipArchive *za, Arena *a, b32 is_ods, i3
         }
         XlsxStrList ss;
         xlsx_parse_shared_strings(za, a, &ss);
+        XlsxStyleTable stbl = {0};
+        if (sheets) {
+            Str sxml = STR_EMPTY, txml = STR_EMPTY;
+            (void)xlsx_zip_extract_part(za, STR("xl/theme/theme1.xml"), a, &txml);
+            if (xlsx_zip_extract_part(za, STR("xl/styles.xml"), a, &sxml)) {
+                xlsx_parse_styles_xml(&stbl, sxml, txml, a);
+            }
+        }
         XmlBuf csv = {0};
         i32 parse_n = (max_rows > 0) ? 1 : sc;
         for (i32 i = 0; i < sc; ++i) {
             if (out_names) out_names[i] = refs[i].name;
             if (i >= parse_n) continue;
             csv.len = 0;
-            xlsx_parse_worksheet(za, refs[i].path, &ss, a, max_rows, &csv);
-            if (sheets) note_sheet_book_add(sheets, refs[i].name, csv.data, csv.len);
+            NoteSheetStyles *sh_st = sheets ? note_sheet_styles_new() : 0;
+            xlsx_parse_worksheet(za, refs[i].path, &ss, &stbl, sh_st, a, max_rows, &csv);
+            if (sheets) {
+                note_sheet_book_add(sheets, refs[i].name, csv.data, csv.len);
+                shs_attach_sheet_styles(sheets, sh_st);
+            } else {
+                note_sheet_styles_free(sh_st);
+            }
             if (doc && i == 0) doc_set_text_mem(doc, xlsx_xbuf_str(&csv));
             if (out_csv0 && i == 0) xml_buf_append_raw(out_csv0, xlsx_xbuf_str(&csv));
         }
         xml_buf_free(&csv);
+        xlsx_style_table_free(&stbl);
         os_mem_free(ss.items);
         return sc;
     }
@@ -676,8 +739,17 @@ static i32 codec_sheet_decode_zip(const ZipArchive *za, Arena *a, b32 is_ods, i3
         if (out_err) *out_err = "Missing ODS content.xml";
         return 0;
     }
-    OdsParseOut pout = { sheets, doc, out_csv0, out_names, max_rows, 0 };
-    if (!ods_parse_content_xml(xml, a, &pout)) {
+    OdsStyleTable ostbl = {0};
+    if (sheets) {
+        Str sxml = STR_EMPTY;
+        if (xlsx_zip_extract_part(za, STR("styles.xml"), a, &sxml)) ods_parse_styles_xml(&ostbl, sxml, a);
+        ods_parse_styles_xml(&ostbl, xml, a);
+        ods_resolve_style_parents(&ostbl);
+    }
+    OdsParseOut pout = { sheets, doc, out_csv0, out_names, &ostbl, max_rows, 0 };
+    b32 ok = ods_parse_content_xml(xml, a, &pout);
+    ods_style_table_free(&ostbl);
+    if (!ok) {
         if (out_err) *out_err = "ODS workbook contains no sheets";
         return 0;
     }
@@ -706,185 +778,7 @@ static b32 codec_xlsx_import(NoteCodecImportCtx *ctx) { return codec_sheet_impor
 static b32 codec_ods_import(NoteCodecImportCtx *ctx) { return codec_sheet_import_common(ctx, 1); }
 
 /* ---- XLSX & ODS Export ---- */
-
-static b32 ods_append_text_paragraphs(XmlBuf *out, Str text) {
-    isize start = 0;
-    for (isize i = 0; i <= text.len; ++i) {
-        if (i < text.len && text.data[i] != '\n') continue;
-        isize end = (i > start && text.data[i - 1] == '\r') ? (i - 1) : i;
-        if (!xml_buf_append_cstr(out, "<text:p>") || !xml_buf_append_escaped(out, str_slice(text, start, end)) ||
-            !xml_buf_append_cstr(out, "</text:p>")) return 0;
-        start = i + 1;
-    }
-    return 1;
-}
-
-static b32 codec_sheet_emit_xml(const XlsxExportSheet *sh, Arena *a, b32 is_ods, XmlBuf *out) {
-    b32 ok = is_ods
-        ? (xml_buf_append_cstr(out, "<table:table table:name=\"") &&
-           xml_buf_append_escaped(out, sh->name) && xml_buf_append_cstr(out, "\">"))
-        : (xml_buf_append_cstr(out, kXlsxXmlHdr) &&
-           xml_buf_append_cstr(out, "<worksheet xmlns=\"http://schemas.openxmlformats.org/spreadsheetml/2006/main\"><sheetData>"));
-    if (!ok) return 0;
-
-    Str *cells = arena_push(a, Str, XLSX_MAX_COLS);
-    ArenaTemp rtmp = arena_temp_begin(a);
-    isize pos = 0;
-    i32 row_idx = 0, col_count = 0;
-    b32 any_rows = 0;
-    char ref_buf[XLSX_COL_REF_CAP];
-
-    while (xlsx_csv_next_row(sh->csv, &pos, a, cells, XLSX_MAX_COLS, &col_count)) {
-        row_idx++;
-        any_rows = 1;
-        while (col_count > 0 && cells[col_count - 1].len == 0) col_count--;
-        if (!is_ods) {
-            if (col_count > 0) {
-                if (!xlsx_xbuf_fmt(out, "<row r=\"%d\">", row_idx)) return 0;
-                for (i32 c = 0; c < col_count; ++c) {
-                    Str v = cells[c];
-                    if (v.len <= 0) continue;
-                    Str cref = xlsx_format_cell_ref(c, row_idx, ref_buf, (isize)sizeof(ref_buf));
-                    b32 cok = (v.data[0] == '=' && v.len > 1)
-                        ? (xlsx_xbuf_fmt(out, "<c r=\"%.*s\"><f>", (i32)cref.len, cref.cdata) &&
-                           xml_buf_append_escaped(out, str_slice(v, 1, v.len)) && xml_buf_append_cstr(out, "</f></c>"))
-                        : (xlsx_is_numeric_cell(v)
-                            ? (xlsx_xbuf_fmt(out, "<c r=\"%.*s\"><v>", (i32)cref.len, cref.cdata) &&
-                               xml_buf_append_raw(out, v) && xml_buf_append_cstr(out, "</v></c>"))
-                            : (xlsx_xbuf_fmt(out, "<c r=\"%.*s\" t=\"inlineStr\"><is><t xml:space=\"preserve\">",
-                                             (i32)cref.len, cref.cdata) &&
-                               xml_buf_append_escaped(out, v) && xml_buf_append_cstr(out, "</t></is></c>")));
-                    if (!cok) return 0;
-                }
-                if (!xml_buf_append_cstr(out, "</row>")) return 0;
-            }
-        } else {
-            if (!xml_buf_append_cstr(out, "<table:table-row>")) return 0;
-            if (col_count == 0 && !xml_buf_append_cstr(out, "<table:table-cell/>")) return 0;
-            for (i32 c = 0; c < col_count; ++c) {
-                Str v = cells[c];
-                b32 cok = 0;
-                if (v.len <= 0) {
-                    i32 erun = 1;
-                    while (c + 1 < col_count && cells[c + 1].len == 0) {
-                        erun++;
-                        c++;
-                    }
-                    cok = (erun == 1) ? xml_buf_append_cstr(out, "<table:table-cell/>")
-                        : xlsx_xbuf_fmt(out, "<table:table-cell table:number-columns-repeated=\"%d\"/>", erun);
-                } else if (v.data[0] == '=' && v.len > 1) {
-                    cok = xml_buf_append_cstr(out, "<table:table-cell table:formula=\"of:") &&
-                          xml_buf_append_escaped(out, v) && xml_buf_append_cstr(out, "\"/>");
-                } else if (xlsx_is_numeric_cell(v)) {
-                    cok = xml_buf_append_cstr(out, "<table:table-cell office:value-type=\"float\" office:value=\"") &&
-                          xml_buf_append_raw(out, v) && xml_buf_append_cstr(out, "\"><text:p>") &&
-                          xml_buf_append_raw(out, v) && xml_buf_append_cstr(out, "</text:p></table:table-cell>");
-                } else {
-                    cok = xml_buf_append_cstr(out, "<table:table-cell office:value-type=\"string\">") &&
-                          ods_append_text_paragraphs(out, v) && xml_buf_append_cstr(out, "</table:table-cell>");
-                }
-                if (!cok) return 0;
-            }
-            if (!xml_buf_append_cstr(out, "</table:table-row>")) return 0;
-        }
-        arena_temp_end(rtmp);
-        rtmp = arena_temp_begin(a);
-    }
-    if (is_ods && !any_rows && !xml_buf_append_cstr(out, "<table:table-row><table:table-cell/></table:table-row>")) return 0;
-    return xml_buf_append_cstr(out, is_ods ? "</table:table>" : "</sheetData></worksheet>");
-}
-
-static b32 xlsx_write_package(ZipWriter *zw, Arena *a, const XlsxExportSheet *sheets, i32 count, XmlBuf *xb) {
-    b32 ok = xml_buf_append_cstr(xb, kXlsxXmlHdr) && xml_buf_append_cstr(xb,
-        "<Types xmlns=\"http://schemas.openxmlformats.org/package/2006/content-types\">"
-        "<Default Extension=\"rels\" ContentType=\"application/vnd.openxmlformats-package.relationships+xml\"/>"
-        "<Default Extension=\"xml\" ContentType=\"application/xml\"/>"
-        "<Override PartName=\"/xl/workbook.xml\" ContentType=\"application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml\"/>");
-    for (i32 i = 0; ok && i < count; ++i) {
-        ok = xlsx_xbuf_fmt(xb, "<Override PartName=\"/xl/worksheets/sheet%d.xml\" ContentType=\"application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml\"/>", i + 1);
-    }
-    ok = ok && xml_buf_append_cstr(xb, "</Types>") && zip_writer_add(zw, STR("[Content_Types].xml"), xlsx_xbuf_str(xb), 1) &&
-         zip_writer_add(zw, STR("_rels/.rels"), STR(
-             "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>\n"
-             "<Relationships xmlns=\"http://schemas.openxmlformats.org/package/2006/relationships\">"
-             "<Relationship Id=\"rId1\" Type=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument\" Target=\"xl/workbook.xml\"/></Relationships>"), 1);
-    xb->len = 0;
-    ok = ok && xml_buf_append_cstr(xb, kXlsxXmlHdr) && xml_buf_append_cstr(xb,
-        "<workbook xmlns=\"http://schemas.openxmlformats.org/spreadsheetml/2006/main\" xmlns:r=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships\"><sheets>");
-    for (i32 i = 0; ok && i < count; ++i) {
-        ok = xml_buf_append_cstr(xb, "<sheet name=\"") && xml_buf_append_escaped(xb, sheets[i].name) &&
-             xlsx_xbuf_fmt(xb, "\" sheetId=\"%d\" r:id=\"rId%d\"/>", i + 1, i + 1);
-    }
-    ok = ok && xml_buf_append_cstr(xb, "</sheets></workbook>") && zip_writer_add(zw, STR("xl/workbook.xml"), xlsx_xbuf_str(xb), 1);
-    xb->len = 0;
-    ok = ok && xml_buf_append_cstr(xb, kXlsxXmlHdr) && xml_buf_append_cstr(xb,
-        "<Relationships xmlns=\"http://schemas.openxmlformats.org/package/2006/relationships\">");
-    for (i32 i = 0; ok && i < count; ++i) {
-        ok = xlsx_xbuf_fmt(xb, "<Relationship Id=\"rId%d\" Type=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet\" Target=\"worksheets/sheet%d.xml\"/>", i + 1, i + 1);
-    }
-    ok = ok && xml_buf_append_cstr(xb, "</Relationships>") && zip_writer_add(zw, STR("xl/_rels/workbook.xml.rels"), xlsx_xbuf_str(xb), 1);
-    char spath[XLSX_COL_REF_CAP];
-    for (i32 i = 0; ok && i < count; ++i) {
-        xb->len = 0;
-        ArenaTemp stmp = arena_temp_begin(a);
-        ok = codec_sheet_emit_xml(&sheets[i], a, 0, xb);
-        arena_temp_end(stmp);
-        isize plen = cstr_fmt(spath, (isize)sizeof(spath), "xl/worksheets/sheet%d.xml", i + 1);
-        ok = ok && zip_writer_add(zw, str_make(spath, plen), xlsx_xbuf_str(xb), 1);
-    }
-    return ok;
-}
-
-static b32 ods_write_package(ZipWriter *zw, Arena *a, const XlsxExportSheet *sheets, i32 count, XmlBuf *xb) {
-    /* ODF spec requires uncompressed "mimetype" as the very first ZIP entry. */
-    b32 ok = zip_writer_add(zw, STR("mimetype"), STR("application/vnd.oasis.opendocument.spreadsheet"), 0) &&
-             zip_writer_add(zw, STR("META-INF/manifest.xml"), STR(
-                 "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n"
-                 "<manifest:manifest xmlns:manifest=\"urn:oasis:names:tc:opendocument:xmlns:manifest:1.0\" manifest:version=\"1.2\">"
-                 "<manifest:file-entry manifest:full-path=\"/\" manifest:version=\"1.2\" manifest:media-type=\"application/vnd.oasis.opendocument.spreadsheet\"/>"
-                 "<manifest:file-entry manifest:full-path=\"content.xml\" manifest:media-type=\"text/xml\"/></manifest:manifest>"), 1) &&
-             xml_buf_append_cstr(xb,
-                 "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n"
-                 "<office:document-content xmlns:office=\"urn:oasis:names:tc:opendocument:xmlns:office:1.0\""
-                 " xmlns:table=\"urn:oasis:names:tc:opendocument:xmlns:table:1.0\""
-                 " xmlns:text=\"urn:oasis:names:tc:opendocument:xmlns:text:1.0\""
-                 " office:version=\"1.2\"><office:body><office:spreadsheet>");
-    for (i32 i = 0; ok && i < count; ++i) {
-        ArenaTemp stmp = arena_temp_begin(a);
-        ok = codec_sheet_emit_xml(&sheets[i], a, 1, xb);
-        arena_temp_end(stmp);
-    }
-    return ok && xml_buf_append_cstr(xb, "</office:spreadsheet></office:body></office:document-content>") &&
-           zip_writer_add(zw, STR("content.xml"), xlsx_xbuf_str(xb), 1);
-}
-
-static b32 codec_sheet_export_common(const NoteCodecExportCtx *ctx, b32 is_ods) {
-    if (!ctx || !ctx->out_bytes || !ctx->out_len) return 0;
-    ArenaTemp loc_tmp = ctx->scratch ? (ArenaTemp){0} : scratch_begin(0, 0);
-    Arena *a = ctx->scratch ? ctx->scratch : loc_tmp.arena;
-    ArenaTemp work = arena_temp_begin(a);
-    XlsxExportSheet *sheets = arena_push(a, XlsxExportSheet, NOTE_SHEET_MAX_COUNT);
-    u8 *doc_heap = 0;
-    i32 count = xlsx_gather_export_sheets(ctx, a, sheets, &doc_heap);
-    b32 ok = 0;
-    if (count > 0) {
-        ZipWriter zw;
-        zip_writer_init(&zw);
-        XmlBuf xb = {0};
-        ok = is_ods ? ods_write_package(&zw, a, sheets, count, &xb)
-                    : xlsx_write_package(&zw, a, sheets, count, &xb);
-        if (ok) ok = zip_writer_finish(&zw, ctx->out_bytes, ctx->out_len);
-        xml_buf_free(&xb);
-        zip_writer_free(&zw);
-    }
-    os_mem_free(doc_heap);
-    arena_temp_end(work);
-    if (!ctx->scratch) scratch_end(loc_tmp);
-    return ok;
-}
-
-static b32 codec_xlsx_export(const NoteCodecExportCtx *ctx) { return codec_sheet_export_common(ctx, 0); }
-static b32 codec_ods_export(const NoteCodecExportCtx *ctx) { return codec_sheet_export_common(ctx, 1); }
+#include "app/note_codec_sheet_emit.h"
 
 /* ---- Probe, Metadata Preview & Registration ---- */
 

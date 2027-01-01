@@ -132,6 +132,9 @@ void note_sheet_book_free(NoteSheetBook **io_book) {
     if (b->sheets) {
         for (i32 i = 0; i < b->count; ++i) {
             if (b->sheets[i].csv_bytes) os_mem_free(b->sheets[i].csv_bytes);
+            if (b->sheets[i].styles && b->sheets[i].free_styles) {
+                b->sheets[i].free_styles(b->sheets[i].styles);
+            }
         }
         os_mem_free(b->sheets);
     }
