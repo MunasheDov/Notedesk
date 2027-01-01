@@ -1,8 +1,8 @@
 /*
  * NoteDesk Build Script (Pure C11, zero CMake, zero scripting dependencies).
  * Bootstrap: cc -std=c11 -O2 -I. -o nob nob.c  (Windows: gcc -std=c11 -O2 -I. -o nob.exe nob.c)
- * Targets: release (default), dev, debug, prof, test, verify-ui, bench-check, gen, lint,
- *          lint-strict, win, win-test, dist, ndpatch, install, kit-check, all, clean
+ * Targets: release/build (default), dev, debug, prof, test, test-core, verify-ui, bench-check,
+ *          gen, lint, lint-strict, win, win-test, dist, ndpatch, install, kit-check, all, clean
  */
 
 #include "base/nob.h"
@@ -841,21 +841,19 @@ static b32 build_ndpatch(void) {
     return build_named_tool("tools/ndpatch.c", "base/base_updater.h", "build/tools/ndpatch" HOST_EXE, "-lz");
 }
 
-static b32 run_test_suite(BuildCfg cfg, i32 jobs, char **extra_argv, i32 extra_argc) {
-    const char *test_bin = (cfg == CFG_DEBUG) ? "./build/tests/debug/test_core" : "./build/tests/release/test_core";
-    const char *lbl = (cfg == CFG_DEBUG) ? "[TEST] ./build/tests/debug/test_core (asan)"
-                                         : "[TEST] ./build/tests/release/test_core";
-    if (!run_bin_args(test_bin, 0, 0, lbl)) return 0;
-    if (!run_clint_tests(cfg)) return 0;
-    if (!run_verify_ui_ex(cfg, 0, jobs, extra_argv, extra_argc)) return 0;
-    return 1;
+static b32 run_test_core_only(BuildCfg cfg) {
+    b32 dbg = (cfg == CFG_DEBUG);
+    return run_bin_args(dbg ? "./build/tests/debug/test_core" : "./build/tests/release/test_core", 0, 0,
+                        dbg ? "[TEST] ./build/tests/debug/test_core (asan)" : "[TEST] ./build/tests/release/test_core");
 }
-
-static b32 run_post_build_checks(BuildCfg cfg, b32 do_test, b32 do_verify_ui,
+static b32 run_test_suite(BuildCfg cfg, i32 jobs, char **extra_argv, i32 extra_argc) {
+    return run_test_core_only(cfg) && run_clint_tests(cfg) && run_verify_ui_ex(cfg, 0, jobs, extra_argv, extra_argc);
+}
+static b32 run_post_build_checks(BuildCfg cfg, b32 do_test, b32 do_test_core, b32 do_verify_ui,
                                  i32 jobs, char **extra_argv, i32 extra_argc) {
     if (do_test) return run_test_suite(cfg, jobs, extra_argv, extra_argc);
-    if (do_verify_ui) return run_verify_ui_ex(cfg, 0, jobs, extra_argv, extra_argc);
-    return 1;
+    if (do_test_core && !run_test_core_only(cfg)) return 0;
+    return do_verify_ui ? run_verify_ui_ex(cfg, 0, jobs, extra_argv, extra_argc) : 1;
 }
 
 static b32 run_qa_agent(i32 jobs, char **extra_argv, i32 extra_argc) {
@@ -869,7 +867,7 @@ static b32 run_qa_agent(i32 jobs, char **extra_argv, i32 extra_argc) {
 
 enum {
     OPT_CLEAN = 0, OPT_GEN, OPT_LINT, OPT_LINT_STRICT, OPT_NO_LINT,
-    OPT_DEV, OPT_DEBUG, OPT_PROF, OPT_RELEASE, OPT_TEST, OPT_VERIFY_UI, OPT_FUZZ_MCTS,
+    OPT_DEV, OPT_DEBUG, OPT_PROF, OPT_RELEASE, OPT_TEST, OPT_TEST_CORE, OPT_VERIFY_UI, OPT_FUZZ_MCTS,
     OPT_BENCH_CHECK, OPT_QA_AGENT, OPT_WIN, OPT_WIN_TEST, OPT_DIST, OPT_NDPATCH,
     OPT_INSTALL, OPT_KIT_CHECK, OPT_ALL, OPT_COUNT
 };
@@ -887,7 +885,8 @@ int main(int argc, char **argv) {
         { "clean", OPT_CLEAN }, { "gen", OPT_GEN }, { "lint", OPT_LINT },
         { "lint-strict", OPT_LINT_STRICT }, { "--no-lint", OPT_NO_LINT },
         { "dev", OPT_DEV }, { "debug", OPT_DEBUG }, { "prof", OPT_PROF },
-        { "release", OPT_RELEASE }, { "test", OPT_TEST }, { "verify-ui", OPT_VERIFY_UI }, { "fuzz-mcts", OPT_FUZZ_MCTS },
+        { "release", OPT_RELEASE }, { "build", OPT_RELEASE }, { "test", OPT_TEST },
+        { "test-core", OPT_TEST_CORE }, { "verify-ui", OPT_VERIFY_UI }, { "fuzz-mcts", OPT_FUZZ_MCTS },
         { "bench-check", OPT_BENCH_CHECK }, { "qa-agent", OPT_QA_AGENT }, { "win", OPT_WIN }, { "windows", OPT_WIN },
         { "win-test", OPT_WIN_TEST }, { "dist", OPT_DIST }, { "ndpatch", OPT_NDPATCH },
         { "install", OPT_INSTALL }, { "kit-check", OPT_KIT_CHECK }, { "all", OPT_ALL },
@@ -910,7 +909,7 @@ int main(int argc, char **argv) {
             continue;
         }
         if (cstr_eq(a, "-h") || cstr_eq(a, "--help")) {
-            nob_print("Usage: %s [release|dev|debug|prof|test|verify-ui|fuzz-mcts|bench-check|qa-agent|gen|lint|lint-strict|win|win-test|dist|ndpatch|install|kit-check|all|clean] [-v] [-jN] [--no-lint] [-- <tool-args>]\n", argv[0]);
+            nob_print("Usage: %s [release|build|dev|debug|prof|test|test-core|verify-ui|fuzz-mcts|bench-check|qa-agent|gen|lint|lint-strict|win|win-test|dist|ndpatch|install|kit-check|all|clean] [-v] [-jN] [--no-lint] [-- <tool-args>]\n", argv[0]);
             return 0;
         }
         b32 matched = 0;
@@ -955,7 +954,7 @@ int main(int argc, char **argv) {
     }
 
     if (opt[OPT_FUZZ_MCTS]) return run_verify_ui_ex(opt[OPT_DEBUG] ? CFG_DEBUG : CFG_TEST, 1, jobs, extra_argv, extra_argc) ? 0 : 1;
-    if (opt[OPT_VERIFY_UI] && !opt[OPT_RELEASE] && !opt[OPT_DEV] && !opt[OPT_TEST] &&
+    if (opt[OPT_VERIFY_UI] && !opt[OPT_RELEASE] && !opt[OPT_DEV] && !opt[OPT_TEST] && !opt[OPT_TEST_CORE] &&
         !opt[OPT_BENCH_CHECK] && !opt[OPT_WIN] && !opt[OPT_WIN_TEST]) {
         return run_verify_ui_ex(opt[OPT_DEBUG] ? CFG_DEBUG : CFG_TEST, 0, jobs, extra_argv, extra_argc) ? 0 : 1;
     }
@@ -973,14 +972,15 @@ int main(int argc, char **argv) {
         if (!build_prof_dump()) return 1;
     }
 
+    b32 want_tc = opt[OPT_TEST] || opt[OPT_TEST_CORE];
     if (opt[OPT_DEBUG]) {
-        b32 want_app = !opt[OPT_TEST] || opt[OPT_RELEASE];
-        if (!build_target(TARGET_LINUX, CFG_DEBUG, want_app, opt[OPT_TEST], jobs)) return 1;
-        if (!run_post_build_checks(CFG_DEBUG, opt[OPT_TEST], opt[OPT_VERIFY_UI], jobs, extra_argv, extra_argc)) return 1;
+        b32 want_app = !want_tc || opt[OPT_RELEASE];
+        if (!build_target(TARGET_LINUX, CFG_DEBUG, want_app, want_tc, jobs)) return 1;
+        if (!run_post_build_checks(CFG_DEBUG, opt[OPT_TEST], opt[OPT_TEST_CORE], opt[OPT_VERIFY_UI], jobs, extra_argv, extra_argc)) return 1;
     } else {
         if (opt[OPT_RELEASE] && !build_target(TARGET_LINUX, CFG_RELEASE, 1, 0, jobs)) return 1;
-        if ((opt[OPT_DEV] || opt[OPT_TEST]) && !build_target(TARGET_LINUX, CFG_TEST, opt[OPT_DEV], opt[OPT_TEST], jobs)) return 1;
-        if (!run_post_build_checks(CFG_TEST, opt[OPT_TEST], opt[OPT_VERIFY_UI], jobs, extra_argv, extra_argc)) return 1;
+        if ((opt[OPT_DEV] || want_tc) && !build_target(TARGET_LINUX, CFG_TEST, opt[OPT_DEV], want_tc, jobs)) return 1;
+        if (!run_post_build_checks(CFG_TEST, opt[OPT_TEST], opt[OPT_TEST_CORE], opt[OPT_VERIFY_UI], jobs, extra_argv, extra_argc)) return 1;
     }
 
     if (opt[OPT_BENCH_CHECK] && !run_bench_check(jobs, extra_argv, extra_argc)) return 1;
