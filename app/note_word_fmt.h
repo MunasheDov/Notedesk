@@ -10,22 +10,31 @@
 #include "app/note_word_shared.h"
 
 enum {
-    WFMT_MAX_SEL_BYTES  = 256 * 1024,
-    WFMT_MAX_BLK_LINES  = 4096,
-    WFMT_MAX_BLK_BYTES  = 512 * 1024,
-    WFMT_EXTRA_CAP      = 64,
-    WFMT_NUM_PFX_CAP    = 16,
-    WFMT_ALIGN_SCAN_MAX = 16,
-    WFMT_DELIM_BUF_CAP  = 16,
-    WFMT_H3_LVL         = WSH_H3_LVL,
-    WFMT_ALIGN_NONE     = 0,
-    WFMT_ALIGN_CENTER_V = 1,
-    WFMT_ALIGN_RIGHT_V  = 2,
-    WFMT_ALIGN_JUST_V   = 3,
-    WFMT_ALIGN_LEFT_V   = 4,
-    WFMT_DIR_CMT_OPEN   = 4,
-    WFMT_DIR_CMT_CLOSE  = 3,
+    WFMT_MAX_SEL_BYTES  = 256 * 1024, WFMT_MAX_BLK_LINES  = 4096, WFMT_MAX_BLK_BYTES = 512 * 1024,
+    WFMT_EXTRA_CAP      = 64,         WFMT_NUM_PFX_CAP    = 16,   WFMT_ALIGN_SCAN_MAX = 16,
+    WFMT_DELIM_BUF_CAP  = 16,         WFMT_H3_LVL         = WSH_H3_LVL,
+    WFMT_ALIGN_NONE     = 0,          WFMT_ALIGN_CENTER_V = 1,    WFMT_ALIGN_RIGHT_V = 2,
+    WFMT_ALIGN_JUST_V   = 3,          WFMT_ALIGN_LEFT_V   = 4,
+    WFMT_DIR_CMT_OPEN   = 4,          WFMT_DIR_CMT_CLOSE  = 3,    WFMT_PRE_STATE_CAP = 64,
 };
+
+typedef struct { u64 tab_uid; b32 valid, md_wysiwyg, word_page_layout; SynLang lang; } WordPreModeState;
+static WordPreModeState g_word_pre_state[WFMT_PRE_STATE_CAP];
+static i32 g_word_pre_state_next = 0;
+
+static WordPreModeState *word_fmt_pre_state_slot(u64 uid, b32 create) {
+    WordPreModeState *empty = 0;
+    for (i32 i = 0; i < WFMT_PRE_STATE_CAP; ++i) {
+        if (g_word_pre_state[i].valid && g_word_pre_state[i].tab_uid == uid) return &g_word_pre_state[i];
+        if (!empty && !g_word_pre_state[i].valid) empty = &g_word_pre_state[i];
+    }
+    if (!create) return 0;
+    WordPreModeState *dst = empty ? empty : &g_word_pre_state[g_word_pre_state_next++ % WFMT_PRE_STATE_CAP];
+    mem_zero(dst, sizeof(*dst));
+    dst->tab_uid = uid;
+    dst->valid = 1;
+    return dst;
+}
 
 static const f32 WFMT_DEF_MARGIN_IN = 1.0f;
 
@@ -203,27 +212,28 @@ static b32 word_fmt_find_enclosing_tag(Str line, isize pos, Str open, Str close,
     return 0;
 }
 
+typedef struct { u32 bit; const char *open; const char *close; } WordFmtDelim;
+static const WordFmtDelim kWordFmtDelims[] = {
+    { WORD_FMT_UNDERLINE, "<u>", "</u>" },
+    { WORD_FMT_HIGHLIGHT, "==",  "==" },
+    { WORD_FMT_STRIKE,    "~~",  "~~" },
+    { WORD_FMT_BOLD,      "**",  "**" },
+    { WORD_FMT_ITALIC,    "*",   "*" },
+    { WORD_FMT_CODE,      "`",   "`" },
+};
+
 static void word_fmt_build_delims(u32 flags, u8 *obuf, isize *out_olen, u8 *cbuf, isize *out_clen) {
-    typedef struct { u32 bit; const char *open; const char *close; } FmtDelim;
-    static const FmtDelim kDelims[] = {
-        { WORD_FMT_UNDERLINE, "<u>", "</u>" },
-        { WORD_FMT_HIGHLIGHT, "==",  "==" },
-        { WORD_FMT_STRIKE,    "~~",  "~~" },
-        { WORD_FMT_BOLD,      "**",  "**" },
-        { WORD_FMT_ITALIC,    "*",   "*" },
-        { WORD_FMT_CODE,      "`",   "`" },
-    };
     isize ol = 0;
     isize cl = 0;
-    for (isize i = 0; i < countof(kDelims); ++i) {
-        if (!(flags & kDelims[i].bit)) continue;
-        Str o = str_from_cstr(kDelims[i].open);
+    for (isize i = 0; i < countof(kWordFmtDelims); ++i) {
+        if (!(flags & kWordFmtDelims[i].bit)) continue;
+        Str o = str_from_cstr(kWordFmtDelims[i].open);
         mem_copy(obuf + ol, o.data, (usize)o.len);
         ol += o.len;
     }
-    for (isize i = countof(kDelims) - 1; i >= 0; --i) {
-        if (!(flags & kDelims[i].bit)) continue;
-        Str cl_s = str_from_cstr(kDelims[i].close);
+    for (isize i = countof(kWordFmtDelims) - 1; i >= 0; --i) {
+        if (!(flags & kWordFmtDelims[i].bit)) continue;
+        Str cl_s = str_from_cstr(kWordFmtDelims[i].close);
         mem_copy(cbuf + cl, cl_s.data, (usize)cl_s.len);
         cl += cl_s.len;
     }
@@ -250,16 +260,6 @@ static b32 note_word_try_insert_pending_fmt(NoteApp *app, NoteTab *tab, Str type
     u32 rem = cur_fl & ~want;
     u32 add = want & ~cur_fl;
 
-    typedef struct { u32 bit; const char *open; const char *close; } FmtTag;
-    static const FmtTag kTags[] = {
-        { WORD_FMT_UNDERLINE, "<u>", "</u>" },
-        { WORD_FMT_HIGHLIGHT, "==",  "==" },
-        { WORD_FMT_STRIKE,    "~~",  "~~" },
-        { WORD_FMT_BOLD,      "**",  "**" },
-        { WORD_FMT_ITALIC,    "*",   "*" },
-        { WORD_FMT_CODE,      "`",   "`" },
-    };
-
     i64 rep_lo = cur;
     i64 rep_hi = cur;
     u8 pre_buf[WFMT_EXTRA_CAP];
@@ -277,10 +277,10 @@ static b32 note_word_try_insert_pending_fmt(NoteApp *app, NoteTab *tab, Str type
         isize best_e = 0;
         isize tot_open_l = 0;
         isize tot_close_l = 0;
-        for (isize i = 0; i < countof(kTags); ++i) {
-            if (!(rem & kTags[i].bit)) continue;
-            Str o = str_from_cstr(kTags[i].open);
-            Str cl = str_from_cstr(kTags[i].close);
+        for (isize i = 0; i < countof(kWordFmtDelims); ++i) {
+            if (!(rem & kWordFmtDelims[i].bit)) continue;
+            Str o = str_from_cstr(kWordFmtDelims[i].open);
+            Str cl = str_from_cstr(kWordFmtDelims[i].close);
             isize ss = 0;
             isize se = 0;
             if (word_fmt_find_enclosing_tag(line, pos, o, cl, &ss, &se)) {
@@ -867,12 +867,29 @@ void note_word_toggle_mode(NoteApp *app) {
     NoteViewId prev_v = tab->view_id;
     tab->word_mode = !tab->word_mode;
     if (tab->word_mode) {
+        WordPreModeState *st = word_fmt_pre_state_slot(tab->tab_uid, 1);
+        if (st) {
+            st->md_wysiwyg = tab->md_wysiwyg;
+            st->word_page_layout = tab->word_page_layout;
+            st->lang = tab->lang;
+        }
         tab->md_wysiwyg = 1;
         if (tab->lang == SYN_LANG_PLAIN) tab->lang = SYN_LANG_MARKDOWN;
         if (tab->word_margin_l_in <= 0.0f) tab->word_margin_l_in = WFMT_DEF_MARGIN_IN;
         if (tab->word_margin_r_in <= 0.0f) tab->word_margin_r_in = WFMT_DEF_MARGIN_IN;
         note_app_set_status(app, "Word Processing Mode ON");
     } else {
+        WordPreModeState *st = word_fmt_pre_state_slot(tab->tab_uid, 0);
+        if (st) {
+            tab->md_wysiwyg = st->md_wysiwyg;
+            tab->word_page_layout = st->word_page_layout;
+            if (!tab->lang_manual && tab->lang == SYN_LANG_MARKDOWN && st->lang == SYN_LANG_PLAIN) {
+                tab->lang = SYN_LANG_PLAIN;
+            }
+            st->valid = 0;
+        } else {
+            tab->word_page_layout = 0;
+        }
         note_app_set_status(app, "Word Processing Mode OFF");
     }
     note_tab_sync_view_id(tab);

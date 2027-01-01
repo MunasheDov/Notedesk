@@ -95,9 +95,11 @@ static void note_handle_editor_keys(NoteApp *app, NoteTab *tab, const OS_Input *
                 edited = 1;
             }
         } else if (k == OS_KEY_TAB && !ctrl && !alt) {
-            if (doc_indent_selection(&tab->doc, shift, eff_tw, eff_sp, now_sec)) edited = 1;
+            if (tab->lang == SYN_LANG_MARKDOWN && md_handle_tab_key(app, tab, shift, now_sec)) edited = 1;
+            else if (doc_indent_selection(&tab->doc, shift, eff_tw, eff_sp, now_sec)) edited = 1;
         } else if (k == OS_KEY_BACKSPACE) {
             if (note_autopair_handle_backspace(app, tab, m, now_sec)) edited = 1;
+            else if (tab->lang == SYN_LANG_MARKDOWN && md_handle_backspace_key(app, tab, m, now_sec)) edited = 1;
             else if (doc_backspace_smart(&tab->doc, ctrl && !shift, ctrl && shift,
                                          code_mode && eff_sp, eff_tw, now_sec)) edited = 1;
         } else if (k == OS_KEY_DELETE) {

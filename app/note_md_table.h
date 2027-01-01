@@ -27,6 +27,7 @@ enum {
     MD_TBL_HOVER_BLEND_PCT = 45,  MD_TBL_ZEBRA_ALPHA     = 14,
     MD_TBL_KEY_ARENA_KB    = 32,  MD_TBL_ROW_SLACK       = 16,
     MD_TBL_ROW_COL_BYTES   = 4,   MD_TBL_EMPTY_CELL_LEN  = 3,
+    MD_TBL_SORT_ZONE_DP    = 24,  MD_TBL_SORT_ZONE_MIN   = 16,
 };
 
 typedef struct {
@@ -725,8 +726,11 @@ static i32 md_tbl_draw_row(NoteUi *ui, const NoteTab *tab, const VisRowInfo *vr,
         md_hl_md_tbl_cell(app, c, th, vr, spans, nc, ncols, col, txt, fit, st, fpx, dpi,
                           tx, cr, clip_r, find_q, sel_lo, sel_hi, has_sel);
         md_tbl_draw_cell_rich(c, th, txt, fit, st, fh, fpx, dpi, cr, clip_r, pad_x, rextra, tx, al, is_hdr, hot, ui->f.inp);
-        if (is_sorted && cr.w > sort_w + pad_x) {
-            note_tbl_common_draw_sort_tri(c, cr.x + cr.w - sort_w / 2 - pad_x / 2, cr.y + cr.h / 2, ed->sort_desc, th->accent_bg);
+        if (is_hdr && cr.w > sort_w + pad_x) {
+            i32 tri_x = cr.x + cr.w - sort_w / 2 - pad_x / 2;
+            b32 chot = hot && ui_region_contains(cr, ui->f.inp->mouse_x, ui->f.inp->mouse_y);
+            if (is_sorted) note_tbl_common_draw_sort_tri(c, tri_x, cr.y + cr.h / 2, ed->sort_desc, th->accent_bg);
+            else if (chot) note_tbl_common_draw_sort_tri(c, tri_x, cr.y + cr.h / 2, 0, th->muted_text);
         }
         if (is_cur) draw_rect_outline(c, cr, th->accent_bg, NTBL_CMN_SEL_BORDER_W);
     }
@@ -767,8 +771,10 @@ static b32 md_tbl_handle_mouse(NoteUi *ui, NoteTab *tab, const VisRowInfo *vr, S
             return 1;
         }
     }
+    i32 sort_zone_w = i32_min(col_w[hc] / 2, ui_sc(dpi, (f32)MD_TBL_SORT_ZONE_DP, MD_TBL_SORT_ZONE_MIN));
+    b32 in_sort_zone = (vr->md_kind == MD_ROW_TABLE_HDR && inp->mouse_x >= cell_x + col_w[hc] - sort_zone_w) ? 1 : 0;
     if (ui->f.cursor) {
-        *ui->f.cursor = on_edit ? OS_CURSOR_IBEAM : ((vr->md_kind == MD_ROW_TABLE_HDR) ? OS_CURSOR_HAND : OS_CURSOR_ARROW);
+        *ui->f.cursor = on_edit ? OS_CURSOR_IBEAM : (in_sort_zone ? OS_CURSOR_HAND : OS_CURSOR_ARROW);
     }
     if (!clicked) return 0;
     if (inp->ime_active) os_window_ime_commit();
@@ -806,7 +812,7 @@ static b32 md_tbl_handle_mouse(NoteUi *ui, NoteTab *tab, const VisRowInfo *vr, S
     ed->cur_row = vr->line_idx;
     ed->cur_col = hc;
 
-    if (vr->md_kind == MD_ROW_TABLE_HDR) {
+    if (vr->md_kind == MD_ROW_TABLE_HDR && in_sort_zone) {
         b32 desc = (ed->sort_col == hc) ? !ed->sort_desc : 0;
         ed->sort_col = hc;
         ed->sort_desc = desc;
@@ -903,96 +909,4 @@ static b32 md_tbl_step_tab(NoteTab *tab, NoteMdTblEdit *ed, i64 start_ln, i64 *i
     return 0;
 }
 
-static void md_tbl_handle_edit_keys(NoteApp *app, NoteTab *tab, NoteMdTblEdit *ed,
-                                    const OS_Input *inp, i64 start_ln, i64 end_ln,
-                                    i32 ncols, f64 now_sec, b32 *out_redraw) {
-    b32 shift = 0;
-    NoteTblEditAction act = note_tbl_common_handle_edit_keys(app, &ed->edit_box, inp, now_sec, &shift, out_redraw);
-    if (act == NTBL_EDIT_CONTINUE) return;
-    if (act == NTBL_EDIT_CANCEL) {
-        ed->editing = 0;
-        return;
-    }
-    (void)md_tbl_commit_edit(app, tab, now_sec);
-    b32 added = 0;
-    if (act == NTBL_EDIT_COMMIT_ENTER) {
-        i64 nr = ed->cur_row;
-        if (md_tbl_step_row(ed->cur_row, start_ln, end_ln, shift, &nr)) ed->cur_row = nr;
-    } else {
-        (void)md_tbl_step_tab(tab, ed, start_ln, &end_ln, ncols, shift, now_sec, &added);
-    }
-    md_tbl_finish_nav(app, tab, ed, added, now_sec, out_redraw);
-}
-
-static void md_tbl_handle_keys(NoteApp *app, NoteTab *tab, const OS_Input *inp,
-                               f64 now_sec, b32 *out_redraw) {
-    NoteMdTblEdit *ed = md_tbl_get_edit(tab);
-    if (!ed || !ed->active || !inp) return;
-    i64 start_ln = 0, end_ln = 0;
-    i32 ncols = 0;
-    if (!md_tbl_find_block_cached(tab, ed->cur_row, &start_ln, &end_ln, 0, &ncols)) {
-        md_tbl_deactivate(tab);
-        *out_redraw = 1;
-        return;
-    }
-    ed->tbl_start_line = start_ln;
-    ed->tbl_end_line = end_ln;
-    ed->cur_col = i32_clamp(0, ed->cur_col, i32_max(0, ncols - 1));
-    if (ed->editing) {
-        md_tbl_handle_edit_keys(app, tab, ed, inp, start_ln, end_ln, ncols, now_sec, out_redraw);
-        return;
-    }
-    Str typed = note_tbl_common_filter_typed_text(&app->frame, inp);
-    if (typed.len > 0) {
-        md_tbl_begin_edit(app, tab, ed, ed->cur_row, ed->cur_col, typed, 1);
-        *out_redraw = 1;
-        return;
-    }
-    b32 moved = 0;
-    b32 edited = 0;
-    for (isize i = 0; !inp->ime_active && i < inp->key_count; ++i) {
-        OS_Key k = inp->keys[i].key;
-        u32 m = inp->keys[i].mods;
-        b32 ctrl = (m & OS_MOD_CTRL) != 0;
-        b32 shift = (m & OS_MOD_SHIFT) != 0;
-        b32 alt = (m & OS_MOD_ALT) != 0;
-        if (k == OS_KEY_ESCAPE) {
-            md_tbl_exit_to_line(app, tab, ed, ed->cur_row, now_sec, out_redraw);
-            return;
-        }
-        if (k == OS_KEY_LEFT && !alt && ed->cur_col > 0) {
-            ed->cur_col--;
-            moved = 1;
-        } else if (k == OS_KEY_RIGHT && !alt && ed->cur_col + 1 < ncols) {
-            ed->cur_col++;
-            moved = 1;
-        } else if ((k == OS_KEY_UP || k == OS_KEY_DOWN) && !alt) {
-            i64 nr = ed->cur_row;
-            if (md_tbl_step_row(ed->cur_row, start_ln, end_ln, k == OS_KEY_UP, &nr)) {
-                ed->cur_row = nr;
-                moved = 1;
-            } else {
-                md_tbl_exit_to_line(app, tab, ed, (k == OS_KEY_UP) ? i64_max(0, start_ln - 1) : (end_ln + 1), now_sec, out_redraw);
-                return;
-            }
-        } else if (k == OS_KEY_TAB && !ctrl && !alt) {
-            if (md_tbl_step_tab(tab, ed, start_ln, &end_ln, ncols, shift, now_sec, &edited)) moved = 1;
-        } else if ((k == OS_KEY_F2 || k == OS_KEY_RETURN) && !ctrl && !alt) {
-            md_tbl_begin_edit(app, tab, ed, ed->cur_row, ed->cur_col, STR_EMPTY, 0);
-            *out_redraw = 1;
-            return;
-        } else if (k == OS_KEY_DELETE || k == OS_KEY_BACKSPACE) {
-            if (md_tbl_set_cell(&tab->doc, ed->cur_row, ed->cur_col, ncols, STR_EMPTY, now_sec)) edited = 1;
-        } else if (k == OS_KEY_HOME || k == OS_KEY_END) {
-            ed->cur_col = (k == OS_KEY_END) ? (ncols - 1) : 0;
-            moved = 1;
-        } else if (ctrl && (k == OS_KEY_C || k == OS_KEY_X)) {
-            ArenaTemp scratch = scratch_begin(0, 0);
-            os_clipboard_set(md_tbl_read_cell_clean(scratch.arena, &tab->doc, ed->cur_row, ed->cur_col));
-            scratch_end(scratch);
-            if (k == OS_KEY_X && md_tbl_set_cell(&tab->doc, ed->cur_row, ed->cur_col, ncols, STR_EMPTY, now_sec)) edited = 1;
-            moved = 1;
-        }
-    }
-    if (edited || moved) md_tbl_finish_nav(app, tab, ed, edited, now_sec, out_redraw);
-}
+#include "app/note_md_table_ops.h"
