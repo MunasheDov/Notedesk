@@ -28,7 +28,7 @@ enum {
 };
 
 static const f64 NTOAST_HOLD_SEC     = 0.85;
-static const f64 NTOAST_TOTAL_SEC    = 1.10;
+static const f64 NTOAST_FADE_SEC     = 0.25;
 static const f32 NTOAST_ROUND_HALF   = 0.5f;
 static const f32 NTOAST_CHK_THK_MIN  = 1.35f;
 static const f32 NTOAST_CHK_THK_BASE = 1.5f;
@@ -38,6 +38,15 @@ static const f32 NTOAST_CHK_X1       = 0.40f;
 static const f32 NTOAST_CHK_Y1       = 0.80f;
 static const f32 NTOAST_CHK_X2       = 0.88f;
 static const f32 NTOAST_CHK_Y2       = 0.22f;
+static const f32 NTOAST_MARK_X       = 0.50f;
+static const f32 NTOAST_INFO_DOT_Y0  = 0.16f;
+static const f32 NTOAST_INFO_DOT_Y1  = 0.28f;
+static const f32 NTOAST_INFO_STEM_Y0 = 0.44f;
+static const f32 NTOAST_INFO_STEM_Y1 = 0.86f;
+static const f32 NTOAST_ERR_STEM_Y0  = 0.14f;
+static const f32 NTOAST_ERR_STEM_Y1  = 0.60f;
+static const f32 NTOAST_ERR_DOT_Y0   = 0.76f;
+static const f32 NTOAST_ERR_DOT_Y1   = 0.88f;
 
 void note_set_hover_tooltip(NoteApp *app, Str text, i32 ax, i32 ay, b32 below, f64 now_sec) {
     if (!app || text.len <= 0) return;
@@ -55,7 +64,7 @@ void note_set_hover_tooltip(NoteApp *app, Str text, i32 ax, i32 ay, b32 below, f
     app->anchors.hit_tooltip = 1;
 }
 
-void note_app_show_save_toast(NoteApp *app, i32 tab_idx, const char *text, f64 now_sec) {
+void note_app_show_toast_ex(NoteApp *app, i32 tab_idx, const char *text, u8 kind, f64 hold_sec, f64 now_sec) {
     if (!app || !text || !text[0] || !app->tabs || tab_idx < 0 || tab_idx >= app->tab_count) return;
     NoteSaveToast *st = &app->save_toast;
     mem_zero(st, sizeof(*st));
@@ -73,15 +82,21 @@ void note_app_show_save_toast(NoteApp *app, i32 tab_idx, const char *text, f64 n
     }
 
     f64 t0 = (now_sec > 0.0) ? now_sec : ((app->last_time_sec > 0.0) ? app->last_time_sec : os_now_sec());
+    f64 hold = (hold_sec > 0.0) ? hold_sec : NTOAST_HOLD_SEC;
     st->active = 1;
+    st->kind = kind;
     st->tab_idx = tab_idx;
     st->start_sec = t0;
-    st->fade_sec = t0 + NTOAST_HOLD_SEC;
-    st->until_sec = t0 + NTOAST_TOTAL_SEC;
+    st->fade_sec = t0 + hold;
+    st->until_sec = st->fade_sec + NTOAST_FADE_SEC;
     st->edit_gen = app->tabs[tab_idx].doc.edit_gen;
     cstr_copy_cstr(st->text, (isize)sizeof(st->text), text);
     app->immediate_redraw = 1;
     app->fast_paint.valid = 0;
+}
+
+void note_app_show_save_toast(NoteApp *app, i32 tab_idx, const char *text, f64 now_sec) {
+    note_app_show_toast_ex(app, tab_idx, text, NOTE_TOAST_OK, NTOAST_HOLD_SEC, now_sec);
 }
 
 static inline Color note_toast_scale_alpha(Color col, u8 base_a, f32 alpha) {
@@ -157,8 +172,12 @@ static void note_toast_tick_and_draw(NoteApp *app, SwCanvas *c, const ThemePalet
     u32 shad_u = (u32)((f32)NTOAST_SHAD_ALPHA * alpha + NTOAST_ROUND_HALF);
     u8 shad_a = (u8)u32_min(shad_u, (u32)RGBA_MAX);
     Color bg_c = note_toast_scale_alpha(th->bar_bg, NTOAST_BG_ALPHA, alpha);
-    Color bd_c = note_toast_scale_alpha(th->bar_border, NTOAST_BORDER_ALPHA, alpha);
-    Color chk_c = note_toast_scale_alpha(th->success_fg, RGBA_MAX, alpha);
+    Color bd_base = (st->kind == NOTE_TOAST_ERR) ? th->danger_fg
+                  : ((st->kind == NOTE_TOAST_INFO) ? th->accent_bg : th->bar_border);
+    Color ic_base = (st->kind == NOTE_TOAST_ERR) ? th->danger_fg
+                  : ((st->kind == NOTE_TOAST_INFO) ? th->accent_bg : th->success_fg);
+    Color bd_c = note_toast_scale_alpha(bd_base, NTOAST_BORDER_ALPHA, alpha);
+    Color ic_c = note_toast_scale_alpha(ic_base, RGBA_MAX, alpha);
     Color txt_c = note_toast_scale_alpha(th->text, RGBA_MAX, alpha);
 
     UI_VERIFY_LAYER(c, UI_LAYER_POPOVER + 2);
@@ -171,10 +190,22 @@ static void note_toast_tick_and_draw(NoteApp *app, SwCanvas *c, const ThemePalet
     f32 iy = (f32)(r.y + (r.h - icon_sz) / 2);
     f32 isz = (f32)icon_sz;
     f32 thk = f32_max(NTOAST_CHK_THK_MIN, z * NTOAST_CHK_THK_BASE);
-    draw_line_aa(c, ix + isz * NTOAST_CHK_X0, iy + isz * NTOAST_CHK_Y0,
-                 ix + isz * NTOAST_CHK_X1, iy + isz * NTOAST_CHK_Y1, thk, chk_c);
-    draw_line_aa(c, ix + isz * NTOAST_CHK_X1, iy + isz * NTOAST_CHK_Y1,
-                 ix + isz * NTOAST_CHK_X2, iy + isz * NTOAST_CHK_Y2, thk, chk_c);
+    if (st->kind == NOTE_TOAST_ERR) {
+        draw_line_aa(c, ix + isz * NTOAST_MARK_X, iy + isz * NTOAST_ERR_STEM_Y0,
+                     ix + isz * NTOAST_MARK_X, iy + isz * NTOAST_ERR_STEM_Y1, thk, ic_c);
+        draw_line_aa(c, ix + isz * NTOAST_MARK_X, iy + isz * NTOAST_ERR_DOT_Y0,
+                     ix + isz * NTOAST_MARK_X, iy + isz * NTOAST_ERR_DOT_Y1, thk, ic_c);
+    } else if (st->kind == NOTE_TOAST_INFO) {
+        draw_line_aa(c, ix + isz * NTOAST_MARK_X, iy + isz * NTOAST_INFO_DOT_Y0,
+                     ix + isz * NTOAST_MARK_X, iy + isz * NTOAST_INFO_DOT_Y1, thk, ic_c);
+        draw_line_aa(c, ix + isz * NTOAST_MARK_X, iy + isz * NTOAST_INFO_STEM_Y0,
+                     ix + isz * NTOAST_MARK_X, iy + isz * NTOAST_INFO_STEM_Y1, thk, ic_c);
+    } else {
+        draw_line_aa(c, ix + isz * NTOAST_CHK_X0, iy + isz * NTOAST_CHK_Y0,
+                     ix + isz * NTOAST_CHK_X1, iy + isz * NTOAST_CHK_Y1, thk, ic_c);
+        draw_line_aa(c, ix + isz * NTOAST_CHK_X1, iy + isz * NTOAST_CHK_Y1,
+                     ix + isz * NTOAST_CHK_X2, iy + isz * NTOAST_CHK_Y2, thk, ic_c);
+    }
     draw_text(c, OS_FONT_REGULAR, fpx, r.x + pad_x + icon_sz + icon_gap,
               r.y + (r.h - fm.line_height) / 2, label, txt_c);
     canvas_pop_clip(c);

@@ -111,27 +111,9 @@ static b32 nsh_parse_bracket_hdr(Str s, isize *io_pos, Str *out_name) {
 }
 
 static i32 nsh_find_header_col(Arena *arena, const NoteDoc *doc, u8 delim, Str name) {
+    (void)arena;
     name = str_trim(name);
-    if (!arena || !doc || name.len <= 0 || doc_total_lines(doc) <= 0) return IDX_NONE;
-    ArenaTemp tmp = arena_temp_begin(arena);
-    u8 *lbuf = arena_push_raw(arena, u8, NOTE_LINE_READ_CAP);
-    u8 *tbuf = arena_push_raw(arena, u8, NOTE_TBL_CELL_TEXT_CAP);
-    NoteTblCell *cells = arena_push_raw(arena, NoteTblCell, NOTE_TBL_MAX_COLS);
-    i64 got = doc_read_line(doc, 0, lbuf, NOTE_LINE_READ_CAP, 0, 0);
-    i32 found = IDX_NONE;
-    if (got > 0) {
-        i32 nc = note_tbl_parse_row(str_make(lbuf, (isize)got), delim, cells,
-                                    NOTE_TBL_MAX_COLS, tbuf, NOTE_TBL_CELL_TEXT_CAP, 0);
-        for (i32 c = 0; c < nc; ++c) {
-            Str hdr = str_trim(str_make(tbuf + cells[c].text_off, cells[c].text_len));
-            if (hdr.len > 0 && str_eq_nocase(hdr, name)) {
-                found = c;
-                break;
-            }
-        }
-    }
-    arena_temp_end(tmp);
-    return found;
+    return nsh_cached_find_header_col(doc, delim, name);
 }
 
 static b32 nsh_parse_range_ref(Arena *arena, const NoteDoc *doc, u8 delim, Str expr, isize *io_pos,

@@ -782,16 +782,18 @@ isize os_fs_list_dir(const char *dir, OS_DirEntry *out_entries, isize max_entrie
         if (cstr_eq(de->d_name, ".") || cstr_eq(de->d_name, "..")) continue;
         char full[LINUX_FS_PATH_CAP];
         cstr_fmt(full, (isize)sizeof(full), "%s/%s", dir, de->d_name);
-        struct stat st = {0};
         struct stat lst = {0};
-        if (stat(full, &st) != 0) continue;
+        if (lstat(full, &lst) != 0) continue;
+        b32 is_link = S_ISLNK(lst.st_mode) ? 1 : 0;
+        struct stat st = lst;
+        if (is_link && stat(full, &st) != 0) continue;
         OS_DirEntry *e = &out_entries[count];
         mem_zero(e, sizeof(*e));
         cstr_copy_cstr(e->name, (isize)sizeof(e->name), de->d_name);
         e->size = (i64)st.st_size;
         e->mtime_sec = (i64)st.st_mtime;
         e->is_dir = S_ISDIR(st.st_mode) ? 1 : 0;
-        e->is_symlink = (lstat(full, &lst) == 0 && S_ISLNK(lst.st_mode)) ? 1 : 0;
+        e->is_symlink = is_link;
         count++;
     }
     closedir(dp);

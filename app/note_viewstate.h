@@ -847,3 +847,18 @@ void note_viewstate_transfer(NoteApp *app, const char *old_path, const char *new
         scratch_end(scratch);
     }
 }
+
+b32 note_viewstate_lookup_view(const NoteApp *app, const char *path,
+                               NoteViewId *out_view, b32 *out_wysiwyg, b32 *out_word) {
+    if (!app || !path || !path[0]) return 0;
+    const NoteViewStateCache *c = (const NoteViewStateCache *)app->viewstate_cache;
+    if (!c || c->count <= 0) return 0;
+    u64 phash = hash64_str(str_from_cstr(path));
+    i32 idx = nvs_find_entry(c, path, phash);
+    if (idx < 0) return 0;
+    const NoteFileViewState *e = &c->entries[idx];
+    if (out_view) *out_view = ((e->flags & NVS_F_HAS_VIEW_ID) != 0u) ? (NoteViewId)e->view_id : VIEW_RAW;
+    if (out_wysiwyg) *out_wysiwyg = ((e->flags & NVS_F_MD_WYSIWYG) != 0u) ? 1 : 0;
+    if (out_word) *out_word = ((e->flags & NVS_F_WORD_MODE) != 0u) ? 1 : 0;
+    return 1;
+}

@@ -81,9 +81,7 @@ static const char *const kIndentLabels[IND_OPT_COUNT] = {
 };
 
 static const char *const kNoteEolMenuLabels[NOTE_EOL_COUNT] = {
-    "LF (Unix \\n)",
-    "CRLF (Windows \\r\\n)",
-    "CR (Classic \\r)",
+    "LF (Unix \\n)", "CRLF (Windows \\r\\n)", "CR (Classic \\r)",
 };
 
 /* ---- Shared Popover Helpers ---- */
@@ -981,10 +979,14 @@ b32 note_try_popover_fast_paint(NoteUi *ui, ChromeAnchors *ca) {
     draw_rect_fill(c, pop_rect, ui->th->bar_bg);
     draw_rect_outline(c, pop_rect, ui->th->bar_border, 1);
     if (app->popover == POP_KEYBINDS) note_draw_keybinds_popover(ui, &puf, ca, pop_rect, 1);
+    else if (app->popover == POP_SETTINGS) note_draw_settings_popover(ui, ca, pop_rect, &puf, 1);
+    else if (app->popover == POP_PALETTE) note_draw_palette_popover(ui, &puf, pop_rect, 1);
     else note_draw_changelog_popover(ui, &puf, pop_rect);
-    if (ca->hit_tooltip) {
+    if (ca->hit_tooltip || note_kbd_assign_is_open(app) || app->popover != app->pop_fast_paint.popover ||
+        (app->popover == POP_SETTINGS && (app->settings_sub_open != SETTINGS_SUB_NONE || app->settings_show_diag))) {
         app->pop_fast_paint.valid = 0;
         app->present_rect_count = 0;
+        if (ui->f.needs_redraw) *ui->f.needs_redraw = 1;
     } else {
         app->hover_tooltip.hover_hash = 0;
         app->hover_tooltip.hover_since_sec = 0.0;

@@ -253,14 +253,16 @@ void note_overlays_doc_edit_cb(void *ctx, const NoteDoc *doc, i64 off, i64 del_l
 
     i64 del_end = off + del_len;
     i64 delta = ins_len - del_len;
+    i64 edit_ln = doc_line_from_offset(doc, off);
     b32 changed = 0;
-
-    for (i32 i = app->overlay_count - 1; i >= 0; --i) {
+    /* Iterate ascending so doc_line_from_offset's forward piece cache hits on every overlay */
+    for (i32 i = 0; i < app->overlay_count;) {
         NoteOverlay *ov = &app->overlays[i];
         i32 ov_ti = (ov->tab_idx >= 0) ? ov->tab_idx : app->active_tab;
-        if (ov_ti != tab_idx || !ov->anchored) continue;
-        if (ov->end_off < off) continue;
-
+        if (ov_ti != tab_idx || !ov->anchored || ov->end_off < off) {
+            i++;
+            continue;
+        }
         b32 swallowed = (del_len > 0 && off <= ov->start_off && del_end >= ov->end_off &&
                          (ov->end_off > ov->start_off || off < ov->start_off || del_end > ov->end_off));
         if (swallowed) {
@@ -268,24 +270,19 @@ void note_overlays_doc_edit_cb(void *ctx, const NoteDoc *doc, i64 off, i64 del_l
             changed = 1;
             continue;
         }
-
-        if (del_end <= ov->start_off) {
-            ov->start_off += delta;
-        } else if (off < ov->start_off) {
-            ov->start_off = off + ins_len;
-        }
-
+        if (del_end <= ov->start_off) ov->start_off += delta;
+        else if (off < ov->start_off) ov->start_off = off + ins_len;
         if (del_end < ov->end_off || (del_end == ov->end_off && (del_len > 0 || off <= ov->start_off))) {
             ov->end_off += delta;
         } else if (off < ov->end_off) {
             ov->end_off = off + ins_len;
         }
-
-        if (ov->end_off < ov->start_off) {
-            ov->end_off = ov->start_off;
+        if (ov->end_off < ov->start_off) ov->end_off = ov->start_off;
+        if (ov->line <= edit_ln || doc_line_from_offset(doc, ov->start_off) != ov->line) {
+            note_overlays_sync_line_cols(app, ov);
         }
-        note_overlays_sync_line_cols(app, ov);
         changed = 1;
+        i++;
     }
 
     if (changed) {

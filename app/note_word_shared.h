@@ -28,6 +28,8 @@ enum {
     WORD_FMT_NUMBERED     = 1u << 15,
     WORD_FMT_CHECKBOX     = 1u << 16,
     WORD_FMT_QUOTE        = 1u << 17,
+    WORD_FMT_INLINE_MASK  = (WORD_FMT_BOLD | WORD_FMT_ITALIC | WORD_FMT_UNDERLINE |
+                             WORD_FMT_STRIKE | WORD_FMT_HIGHLIGHT | WORD_FMT_CODE),
 };
 
 enum {
@@ -74,7 +76,7 @@ static inline b32 note_word_pos_in_tag_pair(Str line, isize pos, Str open, Str c
                 continue;
             }
             isize span_e = p + close.len;
-            if (pos >= span_s && pos <= span_e) return 1;
+            if (pos >= span_s + open.len && pos <= p) return 1;
             in_span = 0;
             p = span_e;
             continue;

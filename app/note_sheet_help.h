@@ -1,5 +1,7 @@
 #pragma once
 
+#include "app/note_sheet_syn.h"
+
 /*
  * app/note_sheet_help.h — Auto-Populated Spreadsheet & Formula Cheatsheet Card (Pure C11).
  *
@@ -198,9 +200,15 @@ static void note_draw_sheet_help_popover(NoteUi *ui, UiFrame *puf, Rect pop_rect
                                     STR("Ops (= <> < <= > >=) return 1/0 \xC2\xB7 =IF(A1>=10, B1*0.9, B1) \xC2\xB7 =SUMIF(A:A, \">0\", B:B)"),
                                     si.w);
         canvas_push_clip(c, si);
-        draw_text(c, OS_FONT_MONO, pf.f11, si.x, si.y + (lh_top - fm11_m.line_height) / 2, l1, th->text);
-        draw_text(c, OS_FONT_REGULAR, pf.f11, si.x, si.y + lh_top + (si.h - lh_top - pf.fm11.line_height) / 2,
-                  l2, th->muted_text);
+        i32 y1 = si.y + (lh_top - fm11_m.line_height) / 2;
+        i32 y2 = si.y + lh_top + (si.h - lh_top - pf.fm11.line_height) / 2;
+        if (app->syntax_highlight) {
+            (void)note_sheet_draw_syn_text(c, th, OS_FONT_MONO, pf.f11, si.x, y1, l1, th->text);
+            (void)note_sheet_draw_syn_text(c, th, OS_FONT_REGULAR, pf.f11, si.x, y2, l2, th->muted_text);
+        } else {
+            draw_text(c, OS_FONT_MONO, pf.f11, si.x, y1, l1, th->text);
+            draw_text(c, OS_FONT_REGULAR, pf.f11, si.x, y2, l2, th->muted_text);
+        }
         canvas_pop_clip(c);
     }
 
@@ -261,8 +269,12 @@ static void note_draw_sheet_help_popover(NoteUi *ui, UiFrame *puf, Rect pop_rect
                                                str_from_cstr(specs[fi].syntax), syn_col_w);
                 Str desc_s = note_pop_ellipsize(&app->frame, OS_FONT_REGULAR, pf.f11,
                                                 str_from_cstr(specs[fi].desc), desc_col_w);
-                draw_text(c, OS_FONT_MONO, pf.f11, rr.x, rr.y + (row_h - fm11_m.line_height) / 2,
-                          syn_s, th->text);
+                i32 syn_y = rr.y + (row_h - fm11_m.line_height) / 2;
+                if (app->syntax_highlight) {
+                    (void)note_sheet_draw_syn_text(c, th, OS_FONT_MONO, pf.f11, rr.x, syn_y, syn_s, th->text);
+                } else {
+                    draw_text(c, OS_FONT_MONO, pf.f11, rr.x, syn_y, syn_s, th->text);
+                }
                 draw_text(c, OS_FONT_REGULAR, pf.f11, rr.x + syn_col_w + gap,
                           rr.y + (row_h - pf.fm11.line_height) / 2, desc_s, th->muted_text);
                 if (!scroll_moving && ui_region_contains(left_clip, inp->mouse_x, inp->mouse_y) &&

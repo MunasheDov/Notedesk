@@ -103,10 +103,16 @@ enum {
     NCOND_BETWEEN   = 6,
     NCOND_CONTAINS  = 7,
     NCOND_TEXT_EQ   = 8,
-    NCOND_EMPTY     = 9,
-    NCOND_NON_EMPTY = 10,
-    NCOND_OP_COUNT  = 11,
-    NCOND_VAL_CAP   = 64,
+    NCOND_EMPTY         = 9,
+    NCOND_NON_EMPTY     = 10,
+    NCOND_HEATMAP_RYG   = 11,
+    NCOND_HEATMAP_GREEN = 12,
+    NCOND_HEATMAP_BLUE  = 13,
+    NCOND_AUTO_COLOR    = 14,
+    NCOND_ABOVE_AVG     = 15,
+    NCOND_BELOW_AVG     = 16,
+    NCOND_OP_COUNT      = 17,
+    NCOND_VAL_CAP       = 64,
     NCOND_INIT_CAP  = 8,
     NCOND_MAX_RULES = 64,
 };
@@ -149,6 +155,8 @@ typedef struct {
     i32                cond_cap;
     void              *cond_ui;
     void             (*free_cond_ui)(void *);
+    void              *undo_stack;
+    void             (*free_undo_stack)(void *);
 } NoteSheetStyles;
 
 static inline b32 note_cell_style_is_empty(const NoteCellStyle *s) {
@@ -182,6 +190,10 @@ static inline void note_sheet_styles_free(NoteSheetStyles *st) {
     if (st->cond_ui && st->free_cond_ui) {
         st->free_cond_ui(st->cond_ui);
         st->cond_ui = 0;
+    }
+    if (st->undo_stack && st->free_undo_stack) {
+        st->free_undo_stack(st->undo_stack);
+        st->undo_stack = 0;
     }
     os_mem_free(st->cond_rules);
     os_mem_free(st->palette);

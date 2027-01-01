@@ -297,6 +297,15 @@ static i32 md_draw_code_text_row(SwCanvas *c, const ThemePalette *th, Str line, 
     i32 text_y = row_y + (lh - cfm.line_height) / 2;
     i32 sp_adv = note_space_adv_26_6(pg, OS_FONT_CODE, fpx);
     i32 span_i = 0;
+    if (spans && span_count > 0) {
+        i32 lo = 0, hi = span_count, want = syn_base_off + seg_start;
+        while (lo < hi) {
+            i32 mid = lo + (hi - lo) / 2;
+            if (spans[mid].end <= want) lo = mid + 1;
+            else hi = mid;
+        }
+        span_i = lo;
+    }
     i32 base_26_6 = base_x * (1 << OS_FONT_ADV_SHIFT);
     i32 pen_26_6 = base_26_6;
     i32 pos = seg_start;

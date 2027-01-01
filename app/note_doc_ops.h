@@ -252,6 +252,17 @@ b32 doc_insert_text(NoteDoc *d, Str text, f64 now_sec, b32 allow_coalesce) {
                           now_sec, can_coal ? DOC_COALESCE_SEC : 0.0);
 }
 
+b32 doc_replace_range(NoteDoc *d, i64 lo, i64 hi, Str repl,
+                      i64 cur_after, i64 anc_after, b32 has_sel_after, f64 now_sec) {
+    if (!d) return 0;
+    lo = i64_clamp(0, lo, d->total_bytes);
+    hi = i64_clamp(lo, hi, d->total_bytes);
+    if (hi == lo && repl.len <= 0) return 0;
+    return doc_apply_edit(d, UNDO_OP_OTHER, lo, hi - lo,
+                          repl.data, (i64)repl.len,
+                          cur_after, anc_after, has_sel_after, now_sec, 0.0);
+}
+
 b32 doc_insert_text_code(NoteDoc *d, Str text, b32 code_mode, i32 indent_width, f64 now_sec) {
     if (!d) return 0;
     if (code_mode && text.len == 1 && !doc_sel_range(d, 0, 0)) {

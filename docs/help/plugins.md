@@ -9,10 +9,22 @@ You can tailor NoteDesk to your workflow through plain settings files, safe add-
 Every file in your NoteDesk settings folder reloads as soon as you save it:
 
 - **`config.ini`**: Your preferences and custom keyboard shortcuts (see [Settings Reference](help://settings)).
+- **`tasks.ini`**: Per-filetype run commands (`Ctrl+F5`) and external formatters (`Shift+Alt+F`). Open anytime via **`Tools > Configure File Tasks…`**.
 - **`themes/*.ini`**: Custom color schemes, also editable live in **Theme Studio** (`View > Theme Studio…`).
 - **`langs/*.ini`**: Custom keywords, comments, and heading rules for extra languages.
 - **`menus.ini`**: Hide menu entries you do not use or add your own commands and plugin actions.
 - **`tweaks.ini`**: Fine-tune spacing, UI text sizes, and timing.
+
+## File Tasks (`Ctrl+F5`)
+
+Press **`Ctrl+F5`** (or **`Tools > Run File Task`**) to run a command for the current file's extension.
+
+- **Built-in defaults**: `.c`, `.cpp`/`.cc`/`.cxx`, `.py`, `.sh`, `.js`/`.mjs`, `.go`, and `.rs` work out of the box.
+- **Configure custom tasks**: Choose **`Tools > Configure File Tasks…`** (or run `Configure File Tasks…` in `Ctrl+P`) to create and open `tasks.ini` in your settings folder. Save the file to apply changes immediately.
+- **Section format**: Add `[<ext>]` (or `[default]` as a fallback) with `cmd = ...`, optional `error_format = $file:$line:$col: $sev: $msg`, and optional `timeout_ms = 10000`.
+- **Template variables**: `$filepath`, `$file`, `$filedir`, `$filestem`, `$fileext`, `$line`, `$col`, `$sel`.
+- **Diagnostics & Output Console**: Whenever a task prints stdout/stderr or exits non-zero, NoteDesk opens the resizable **Output Console** (`Ctrl+Shift+U` / `Tools > Output Console`) at the bottom without stealing editor focus. It is a full editable text box with ANSI color support, an **Append** toggle (defaults to undoable replace), clickable `file:line:col` links (`Ctrl+Click`), and two-step `Esc` (first returns focus to editor, second hides the drawer). Compiler errors also attach directly to source lines (`Alt+]` / `Alt+[` to jump).
+- **External formatters**: Add `[format.<ext>]` with `cmd = ...` (stdin -> stdout) to override `Shift+Alt+F` for that filetype.
 
 ## Plugins
 

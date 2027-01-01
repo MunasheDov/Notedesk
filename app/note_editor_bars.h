@@ -21,17 +21,12 @@ static const f32 NE_SCROLL_TAIL_PX     = 0.5f;
 static const f32 NE_SCROLL_TAIL_VEL    = 20.0f;
 
 static inline Color editor_sbar_thumb_color(const ThemePalette *th, b32 dragging, b32 hot) {
-    if (dragging) return th->accent_bg;
-    return hot ? th->scroll_thumb_hot : th->scroll_thumb;
+    return dragging ? th->accent_bg : (hot ? th->scroll_thumb_hot : th->scroll_thumb);
 }
-
 static inline f32 editor_autoscroll_speed(f32 over, f32 dpi) {
-    f32 eff_dpi = f32_max(NE_AUTOSCROLL_MIN_DPI, dpi);
-    f32 d = f32_max(0.0f, over / eff_dpi);
-    f32 spd = (NE_AUTOSCROLL_BASE_PX + d * NE_AUTOSCROLL_LIN + d * d * NE_AUTOSCROLL_QUAD) * eff_dpi;
-    return f32_min(NE_AUTOSCROLL_MAX_PX * eff_dpi, spd);
+    f32 eff_dpi = f32_max(NE_AUTOSCROLL_MIN_DPI, dpi), d = f32_max(0.0f, over / eff_dpi);
+    return f32_min(NE_AUTOSCROLL_MAX_PX * eff_dpi, (NE_AUTOSCROLL_BASE_PX + d * NE_AUTOSCROLL_LIN + d * d * NE_AUTOSCROLL_QUAD) * eff_dpi);
 }
-
 static void editor_draw_empty_state(NoteUi *ui, Rect er, Rect vbar_r) {
     SwCanvas *c = ui->f.c;
     const OS_Input *inp = ui->f.inp;
@@ -323,9 +318,8 @@ static void editor_get_max_scroll(NoteApp *app, NoteTab *tab, i64 total_lines, i
                  tab->max_scroll_tw == eff_tw && tab->max_scroll_dpi == dpi &&
                  tab->max_scroll_wrap == app->word_wrap && tab->max_scroll_wy == md_wy;
     b32 hit = lay_ok && tab->max_scroll_gen == tab->doc.edit_gen &&
-              tab->max_scroll_total_lines == total_lines &&
-              (!md_wy || tab->max_scroll_cur_ln == cur_ln);
-    if (!hit && lay_ok && !md_wy && tab->doc.edit_gen > tab->max_scroll_gen) {
+              tab->max_scroll_total_lines == total_lines;
+    if (!hit && lay_ok && tab->doc.edit_gen > tab->max_scroll_gen) {
         i64 prev_tot = tab->max_scroll_total_lines;
         i64 delta = total_lines - prev_tot;
         i64 guard = (i64)vis_rows + NE_MAX_SCROLL_MARGIN;
@@ -876,15 +870,19 @@ static void editor_draw_text_row(SwCanvas *c, const ThemePalette *th, Str line,
     const OS_FontPage *pg = os_font_page(OS_FONT_MONO, fpx);
     i32 space_adv_26_6 = note_space_adv_26_6(pg, OS_FONT_MONO, fpx);
 
-    i32 span_i = 0;
+    i32 span_i = 0, sp_hi = span_count;
     i32 abs_seg_start = syn_base_off + seg_start;
-    while (span_i < span_count && spans[span_i].end <= abs_seg_start) span_i++;
-
-    i32 base_26_6 = base_x * (1 << OS_FONT_ADV_SHIFT);
-    i32 pen_26_6 = base_26_6;
+    while (span_i < sp_hi) {
+        i32 mid = span_i + (sp_hi - span_i) / 2;
+        if (spans[mid].end <= abs_seg_start) span_i = mid + 1;
+        else sp_hi = mid;
+    }
+    i32 clip_r = c->clip.x + c->clip.w;
+    i32 base_26_6 = base_x * (1 << OS_FONT_ADV_SHIFT), pen_26_6 = base_26_6;
     u32 prev_cp = 0u;
     i32 pos = seg_start;
     while (pos < seg_end) {
+        if (((pen_26_6 + OS_FONT_ADV_HALF) >> OS_FONT_ADV_SHIFT) >= clip_r) break;
         u8 b = (u8)line.data[pos];
         if (b == '\t') {
             i32 adv_26_6 = note_tab_advance_26_6(pen_26_6 - base_26_6, space_adv_26_6, tab_w);

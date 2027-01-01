@@ -507,8 +507,10 @@ b32 note_html_to_markdown(Arena *a, Str html, Str *out_md) {
     return ok;
 }
 #ifndef NOTE_HTML_WY_NO_VIEWPORT
-typedef struct { u64 tab_uid, edit_gen; i64 doc_bytes; const u8 *orig_ptr; NoteTab preview_tab; b32 doc_ready; } NoteHtmlWyCache;
-static NoteHtmlWyCache *g_html_wy_cache = 0;
+enum { NHW_CACHE_SLOTS = 2 };
+typedef struct { u64 tab_uid, edit_gen, lru_tick; i64 doc_bytes; const u8 *orig_ptr; NoteTab preview_tab; b32 doc_ready; } NoteHtmlWyCache;
+static NoteHtmlWyCache *g_html_wy_cache[NHW_CACHE_SLOTS] = { 0, 0 };
+static u64 g_html_wy_clock = 0;
 
 static void nhw_free_preview(NoteTab *pt, b32 bmk) {
     note_tab_free_md_tbl_edit(pt);
@@ -516,21 +518,45 @@ static void nhw_free_preview(NoteTab *pt, b32 bmk) {
     note_tab_free_syn_cache(pt);
     if (bmk) note_bookmarks_free(pt);
 }
+static void nhw_free_slot(i32 idx) {
+    NoteHtmlWyCache *hc = g_html_wy_cache[idx];
+    if (!hc) return;
+    nhw_free_preview(&hc->preview_tab, 1);
+    if (hc->doc_ready) doc_free(&hc->preview_tab.doc);
+    os_mem_free(hc);
+    g_html_wy_cache[idx] = 0;
+}
 static void note_html_wy_free(void) {
-    if (!g_html_wy_cache) return;
-    nhw_free_preview(&g_html_wy_cache->preview_tab, 1);
-    if (g_html_wy_cache->doc_ready) doc_free(&g_html_wy_cache->preview_tab.doc);
-    os_mem_free(g_html_wy_cache);
-    g_html_wy_cache = 0;
+    for (i32 i = 0; i < NHW_CACHE_SLOTS; ++i) nhw_free_slot(i);
 }
 static void note_html_wy_free_tab(NoteTab *tab) {
-    if (g_html_wy_cache && tab && g_html_wy_cache->tab_uid == tab->tab_uid) note_html_wy_free();
+    if (!tab) return;
+    for (i32 i = 0; i < NHW_CACHE_SLOTS; ++i) {
+        if (g_html_wy_cache[i] && g_html_wy_cache[i]->tab_uid == tab->tab_uid) nhw_free_slot(i);
+    }
 }
 static NoteHtmlWyCache *nhw_sync_cache(NoteTab *tab) {
     if (!tab) return 0;
-    if (!g_html_wy_cache) g_html_wy_cache = (NoteHtmlWyCache *)os_mem_calloc(1, sizeof(NoteHtmlWyCache));
-    NoteHtmlWyCache *hc = g_html_wy_cache;
+    i32 slot = IDX_NONE;
+    i32 empty_slot = IDX_NONE;
+    i32 lru_slot = 0;
+    for (i32 i = 0; i < NHW_CACHE_SLOTS; ++i) {
+        NoteHtmlWyCache *c = g_html_wy_cache[i];
+        if (!c) {
+            if (empty_slot < 0) empty_slot = i;
+        } else {
+            if (c->doc_ready && c->tab_uid == tab->tab_uid) {
+                slot = i;
+                break;
+            }
+            if (!g_html_wy_cache[lru_slot] || c->lru_tick < g_html_wy_cache[lru_slot]->lru_tick) lru_slot = i;
+        }
+    }
+    if (slot < 0) slot = (empty_slot >= 0) ? empty_slot : lru_slot;
+    if (!g_html_wy_cache[slot]) g_html_wy_cache[slot] = (NoteHtmlWyCache *)os_mem_calloc(1, sizeof(NoteHtmlWyCache));
+    NoteHtmlWyCache *hc = g_html_wy_cache[slot];
     if (!hc) return 0;
+    hc->lru_tick = ++g_html_wy_clock;
     b32 same = (hc->doc_ready && hc->tab_uid == tab->tab_uid) ? 1 : 0;
     if (same && hc->edit_gen == tab->doc.edit_gen && hc->doc_bytes == tab->doc.total_bytes && hc->orig_ptr == tab->doc.orig_map.data) {
         cstr_copy_cstr(hc->preview_tab.path, PATH_CAP, tab->path);

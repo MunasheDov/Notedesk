@@ -9,13 +9,16 @@
  */
 
 #include "app/note_sheet_style.h"
+#include "app/note_sheet_undo.h"
+#include "app/note_sheet_heatmap.h"
 
 enum {
     NCOND_PRESET_COUNT    = 6,
     NCOND_MAX_VIS_RULES   = 6,
     NCOND_NUM_OP_COUNT    = 7,
     NCOND_TXT_OP_COUNT    = 4,
-    NCOND_POP_W_DP        = 336,
+    NCOND_AUTO_OP_COUNT   = 6,
+    NCOND_POP_W_DP        = 356,
     NCOND_POP_MIN_W       = 290,
     NCOND_POP_PAD_DP      = 10,
     NCOND_POP_PAD_MIN     = 8,
@@ -66,6 +69,7 @@ static const NoteCondPreset kNcondPresets[NCOND_PRESET_COUNT] = {
 
 static const char *const kNcondOpLabels[NCOND_OP_COUNT] = {
     ">", ">=", "<", "<=", "=", "!=", "Between", "Contains", "Text =", "Empty", "Not Empty",
+    "Heatmap", "Green", "Blue", "Auto-Color", "> Avg", "< Avg",
 };
 
 typedef struct {
@@ -109,7 +113,7 @@ static inline NoteCondUiState *note_sheet_cond_ui_ensure(NoteSheetStyles *st) {
 /* ---- Rule Engine Helpers ---- */
 
 static inline b32 ncond_op_needs_val(NoteCondOp op) {
-    return (op != NCOND_EMPTY && op != NCOND_NON_EMPTY) ? 1 : 0;
+    return (op != NCOND_EMPTY && op != NCOND_NON_EMPTY && !ncond_op_is_auto(op)) ? 1 : 0;
 }
 
 static inline b32 ncond_op_is_numeric(NoteCondOp op) {
@@ -208,7 +212,7 @@ static inline b32 ncond_rule_matches(const NoteSheetCondRule *r, i64 row, i32 co
     }
     f64 cv = 0.0;
     f64 a = 0.0;
-    if (!note_tbl_str_is_numeric(display_val, &cv) || !note_tbl_str_is_numeric(va, &a)) return 0;
+    if (!ncond_parse_cmp_num(display_val, &cv) || !ncond_parse_cmp_num(va, &a)) return 0;
     if (r->op == NCOND_GT) return (cv > a) ? 1 : 0;
     if (r->op == NCOND_GE) return (cv >= a - NCOND_EQ_EPS) ? 1 : 0;
     if (r->op == NCOND_LT) return (cv < a) ? 1 : 0;
@@ -223,7 +227,7 @@ static inline b32 ncond_rule_matches(const NoteSheetCondRule *r, i64 row, i32 co
     }
     if (r->op == NCOND_BETWEEN) {
         f64 b = 0.0;
-        if (!note_tbl_str_is_numeric(str_from_cstr(r->val_b), &b)) return 0;
+        if (!ncond_parse_cmp_num(str_from_cstr(r->val_b), &b)) return 0;
         f64 lo = (a <= b) ? a : b;
         f64 hi = (a <= b) ? b : a;
         return (cv >= lo - NCOND_EQ_EPS && cv <= hi + NCOND_EQ_EPS) ? 1 : 0;
@@ -277,38 +281,62 @@ static inline b32 ncond_build_ui_rule(const NoteCondUiState *cui, b32 use_hover,
     ncond_copy_val(out->val_a, NCOND_VAL_CAP, va);
     ncond_copy_val(out->val_b, NCOND_VAL_CAP, vb);
 
-    if (cui->op == NCOND_EMPTY || cui->op == NCOND_NON_EMPTY) return 1;
+    if (cui->op == NCOND_EMPTY || cui->op == NCOND_NON_EMPTY || ncond_op_is_auto(cui->op)) return 1;
     if (cui->op == NCOND_CONTAINS || cui->op == NCOND_TEXT_EQ) {
         return (str_trim(va).len > 0) ? 1 : 0;
     }
     f64 na = 0.0;
-    if (!note_tbl_str_is_numeric(va, &na)) return 0;
+    if (!ncond_parse_cmp_num(va, &na)) return 0;
     if (cui->op == NCOND_BETWEEN) {
         f64 nb = 0.0;
-        if (!note_tbl_str_is_numeric(vb, &nb)) return 0;
+        if (!ncond_parse_cmp_num(vb, &nb)) return 0;
     }
     return 1;
 }
 
-static inline b32 note_sheet_cond_eval_cell(const NoteSheetStyles *st, i64 row, i32 col, Str display_val,
-                                            NoteCellStyle *io_cs, b32 *io_has_cs) {
+static inline b32 note_sheet_cond_eval_cell_ex(const NoteDoc *doc, u8 delim, b32 has_header,
+                                               const NoteSheetStyles *st, i64 row, i32 col,
+                                               Str raw_val, Str display_val,
+                                               NoteCellStyle *io_cs, b32 *io_has_cs) {
     if (!st || !io_cs) return 0;
+    Str cmp_val = (raw_val.len > 0) ? raw_val : display_val;
     b32 matched = 0;
     for (i32 i = 0; i < st->cond_count; ++i) {
-        if (ncond_rule_matches(&st->cond_rules[i], row, col, display_val)) {
-            ncond_apply_rule(&st->cond_rules[i], io_cs, io_has_cs);
-            matched = 1;
+        const NoteSheetCondRule *r = &st->cond_rules[i];
+        if (ncond_op_is_auto(r->op)) {
+            if (ncond_eval_auto_rule(doc, delim, has_header, r, row, col, cmp_val, display_val, io_cs, io_has_cs)) {
+                matched = 1;
+            }
+        } else {
+            Str v = ncond_op_is_numeric(r->op) ? cmp_val : display_val;
+            if (ncond_rule_matches(r, row, col, v)) {
+                ncond_apply_rule(r, io_cs, io_has_cs);
+                matched = 1;
+            }
         }
     }
     if (st->color_menu == NSH_MENU_COND && st->cond_ui) {
         NoteSheetCondRule prev;
-        if (ncond_build_ui_rule((const NoteCondUiState *)st->cond_ui, 1, &prev) &&
-            ncond_rule_matches(&prev, row, col, display_val)) {
-            ncond_apply_rule(&prev, io_cs, io_has_cs);
-            matched = 1;
+        if (ncond_build_ui_rule((const NoteCondUiState *)st->cond_ui, 1, &prev)) {
+            if (ncond_op_is_auto(prev.op)) {
+                if (ncond_eval_auto_rule(doc, delim, has_header, &prev, row, col, cmp_val, display_val, io_cs, io_has_cs)) {
+                    matched = 1;
+                }
+            } else {
+                Str v = ncond_op_is_numeric(prev.op) ? cmp_val : display_val;
+                if (ncond_rule_matches(&prev, row, col, v)) {
+                    ncond_apply_rule(&prev, io_cs, io_has_cs);
+                    matched = 1;
+                }
+            }
         }
     }
     return matched;
+}
+
+static inline b32 note_sheet_cond_eval_cell(const NoteSheetStyles *st, i64 row, i32 col, Str display_val,
+                                            NoteCellStyle *io_cs, b32 *io_has_cs) {
+    return note_sheet_cond_eval_cell_ex(0, ',', 1, st, row, col, display_val, display_val, io_cs, io_has_cs);
 }
 
 /* ---- Summary Formatting & UI Sync ---- */
@@ -336,6 +364,9 @@ static Str ncond_format_rule_summary(Arena *a, const NoteSheetCondRule *r) {
     }
     if (r->op == NCOND_EMPTY) return str_fmt(a, "%.*s is empty", (i32)scope.len, scope.cdata);
     if (r->op == NCOND_NON_EMPTY) return str_fmt(a, "%.*s not empty", (i32)scope.len, scope.cdata);
+    if (ncond_op_is_auto(r->op)) {
+        return str_fmt(a, "%.*s %s", (i32)scope.len, scope.cdata, kNcondOpLabels[r->op]);
+    }
     Str va = str_from_cstr(r->val_a);
     if (va.len > NCOND_VAL_DISP_MAX) va = str_slice(va, 0, NCOND_VAL_DISP_MAX);
     if (r->op == NCOND_BETWEEN) {
@@ -385,10 +416,17 @@ static b32 ncond_commit_ui_rule(NoteApp *app, NoteTab *tab, NoteSheetStyles *st,
     if (!tab || !st || !cui) return 0;
     NoteSheetCondRule rule;
     if (!ncond_build_ui_rule(cui, 0, &rule)) return 0;
+    i32 prev_cnt = st->cond_count;
+    NoteSheetCondRule *prev_snap = (prev_cnt > 0 && st->cond_rules)
+                                       ? (NoteSheetCondRule *)os_mem_alloc((usize)prev_cnt * sizeof(NoteSheetCondRule)) : 0;
+    if (prev_snap) mem_copy(prev_snap, st->cond_rules, (usize)prev_cnt * sizeof(NoteSheetCondRule));
     if (!note_sheet_cond_add_rule(st, &rule)) {
+        os_mem_free(prev_snap);
         if (app) note_app_set_status(app, "Conditional rule limit reached (64)");
         return 0;
     }
+    note_sheet_undo_push_conds(tab, st, prev_snap, prev_cnt);
+    os_mem_free(prev_snap);
     textbox_clear(&cui->val_a);
     textbox_clear(&cui->val_b);
     cui->focus_box = 0;
@@ -526,7 +564,7 @@ static void note_sheet_cond_draw_popover(NoteUi *ui, NoteTab *tab, NoteTableStat
     i32 pop_w = i32_min(ui_sc(z, (f32)NCOND_POP_W_DP, NCOND_POP_MIN_W), i32_max(NCOND_POP_MIN_W, ed_r.w - pad * 2));
     b32 has_val = ncond_op_needs_val(cui->op);
 
-    i32 base_h = pad * 2 + hdr_h + gap + pill_h + sgap + pill_h + gap +
+    i32 base_h = pad * 2 + hdr_h + gap + pill_h + sgap + pill_h + sgap + pill_h + gap +
                  (has_val ? (ctrl_h + gap) : 0) + chip_sz + gap + ctrl_h;
     i32 vis_rules = i32_min(st->cond_count, NCOND_MAX_VIS_RULES);
     i32 max_pop_h = i32_max(base_h, ed_r.h - pad * 2);
@@ -603,13 +641,16 @@ static void note_sheet_cond_draw_popover(NoteUi *ui, NoteTab *tab, NoteTableStat
         app->immediate_redraw = 1;
     }
 
-    /* Row 2: Operator pills (Row 2a = numeric ops, Row 2b = text/empty ops) */
+    /* Row 2: Operator pills (2a = numeric, 2b = text/empty, 2c = heatmaps/auto-color/avg) */
     Rect op_r1 = rect_cut_top(&body, pill_h);
     (void)rect_cut_top(&body, sgap);
     Rect op_r2 = rect_cut_top(&body, pill_h);
+    (void)rect_cut_top(&body, sgap);
+    Rect op_r3 = rect_cut_top(&body, pill_h);
     (void)rect_cut_top(&body, gap);
     ncond_draw_op_row(ui, cui, op_r1, f11, sgap, 0, NCOND_NUM_OP_COUNT);
     ncond_draw_op_row(ui, cui, op_r2, f11, sgap, NCOND_NUM_OP_COUNT, NCOND_TXT_OP_COUNT);
+    ncond_draw_op_row(ui, cui, op_r3, f11, sgap, NCOND_NUM_OP_COUNT + NCOND_TXT_OP_COUNT, NCOND_AUTO_OP_COUNT);
 
     /* Row 3: Value input TextBox(es) */
     if (has_val) {
@@ -749,20 +790,32 @@ static void note_sheet_cond_draw_popover(NoteUi *ui, NoteTab *tab, NoteTableStat
         (void)ncond_commit_ui_rule(app, tab, st, cui);
         *ui->f.needs_redraw = 1;
     } else if (do_clear_col) {
+        i32 prev_cnt = st->cond_count;
+        NoteSheetCondRule *prev_snap = (prev_cnt > 0 && st->cond_rules)
+                                           ? (NoteSheetCondRule *)os_mem_alloc((usize)prev_cnt * sizeof(NoteSheetCondRule)) : 0;
+        if (prev_snap) mem_copy(prev_snap, st->cond_rules, (usize)prev_cnt * sizeof(NoteSheetCondRule));
         i32 nrm = note_sheet_cond_clear_col(st, cui->target_col);
         if (nrm > 0) {
+            note_sheet_undo_push_conds(tab, st, prev_snap, prev_cnt);
             tab->doc.dirty = 1;
             app->fast_paint.valid = 0;
             app->immediate_redraw = 1;
             note_app_set_status_fmt(app, "Cleared %d conditional rule%s", nrm, nrm == 1 ? "" : "s");
         }
+        os_mem_free(prev_snap);
         *ui->f.needs_redraw = 1;
     } else if (remove_idx >= 0) {
+        i32 prev_cnt = st->cond_count;
+        NoteSheetCondRule *prev_snap = (prev_cnt > 0 && st->cond_rules)
+                                           ? (NoteSheetCondRule *)os_mem_alloc((usize)prev_cnt * sizeof(NoteSheetCondRule)) : 0;
+        if (prev_snap) mem_copy(prev_snap, st->cond_rules, (usize)prev_cnt * sizeof(NoteSheetCondRule));
         if (note_sheet_cond_remove_rule(st, remove_idx)) {
+            note_sheet_undo_push_conds(tab, st, prev_snap, prev_cnt);
             tab->doc.dirty = 1;
             app->fast_paint.valid = 0;
             app->immediate_redraw = 1;
         }
+        os_mem_free(prev_snap);
         *ui->f.needs_redraw = 1;
     }
     if (close_menu) {

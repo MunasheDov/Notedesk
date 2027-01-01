@@ -212,6 +212,10 @@ static const NoteCmdNameEntry kNoteCmdNames[] = {
     { CMD_TBL_COL_FILL_DOWN,       "tbl_col_fill_down" },
     { CMD_TBL_COL_DEDUPE,          "tbl_col_dedupe" },
     { CMD_TBL_COL_DROP_EMPTY,      "tbl_col_drop_empty" },
+    { CMD_RUN_FILE_TASK,           "run_file_task" },
+    { CMD_OPEN_TASK_OUTPUT,        "open_task_output" },
+    { CMD_CONFIGURE_TASKS,         "configure_tasks" },
+    { CMD_TOGGLE_CONSOLE,          "toggle_console" },
 };
 
 static const NoteKeyNameEntry kNoteKeyNames[] = {

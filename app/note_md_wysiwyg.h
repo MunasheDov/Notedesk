@@ -21,8 +21,8 @@ enum {
 
 enum {
     MD_FENCE_LOOKBACK_LINES = 256, MD_FENCE_MIN_LEN = 3, MD_FENCE_MAX_INDENT = 3,
-    MD_FENCE_CP_STRIDE = 64, MD_FENCE_SCAN_BUDGET = 512, MD_FENCE_CP_INIT_CAP = 64,
-    MD_FENCE_CP_IN_BIT = 0x80, MD_FENCE_CP_TILDE = 0x40, MD_FENCE_CP_LEN_MASK = 0x3F,
+    MD_FENCE_CP_STRIDE = 64, MD_FENCE_SCAN_BUDGET = 4096, MD_FENCE_CP_INIT_CAP = 64,
+    MD_FENCE_LRU_SLOTS = 2,
     MD_FENCE_SCAN_CLOSE = 64, MD_FENCE_ESCAPE_SCAN = 256, MD_FENCE_MAX_CLOSE = 32, MD_FENCE_CLOSE_BUF_CAP = 64,
     MD_DETECT_MAX_LINES = 32, MD_DETECT_BUF_CAP = 2048, MD_COPY_MAX_LINES = 4096, MD_COPY_BUF_CAP = 262144,
     MD_H_MAX_LEVEL = 6, MD_H_RULE_LEVEL = 2, MD_HR_MIN_CHARS = 3, MD_QUOTE_MAX_DEPTH = 4, MD_QUOTE_BAR_W = 3,
@@ -173,42 +173,41 @@ static SynLang md_detect_fence_lang(const NoteDoc *doc, i64 open_line, char fch,
     return (lang == SYN_LANG_MARKDOWN) ? SYN_LANG_PLAIN : lang;
 }
 typedef struct {
-    u8          *cps;
-    i32          cp_count, cp_cap;
-    u64          edit_gen;
-    const u8    *doc_orig_ptr;
-    i64          doc_total_bytes, synced_lines, last_line, det_open_line;
-    SynLang      det_lang;
-    MdFenceState synced_state, last_state;
+    MdFenceState *cps;
+    i32           cp_count, cp_cap, last_slot;
+    u64           edit_gen;
+    const u8     *doc_orig_ptr;
+    i64           doc_total_bytes, synced_lines, last_line[MD_FENCE_LRU_SLOTS], det_open_line, align_line;
+    SynLang       det_lang;
+    u8            align_val;
+    MdFenceState  synced_state, last_state[MD_FENCE_LRU_SLOTS];
 } MdFenceCache;
 
-static inline u8 md_fence_cp_encode(const MdFenceState *st) {
-    if (!st || !st->in_fence) return 0u;
-    u8 len_b = (u8)i32_clamp(MD_FENCE_MIN_LEN, st->len, MD_FENCE_CP_LEN_MASK);
-    return (u8)(MD_FENCE_CP_IN_BIT | ((st->ch == '~') ? MD_FENCE_CP_TILDE : 0) | len_b);
-}
 static void md_fence_cache_reset(MdFenceCache *fc, const NoteDoc *doc) {
     fc->cp_count = 0;
+    fc->last_slot = 0;
     fc->edit_gen = doc->edit_gen;
     fc->doc_orig_ptr = doc->orig_map.data;
     fc->doc_total_bytes = doc->total_bytes;
     fc->synced_lines = 0;
-    fc->last_line = fc->det_open_line = IDX_NONE;
+    fc->last_line[0] = fc->last_line[1] = fc->det_open_line = fc->align_line = IDX_NONE;
     fc->det_lang = SYN_LANG_PLAIN;
+    fc->align_val = 0u;
     md_fence_state_reset(&fc->synced_state);
-    md_fence_state_reset(&fc->last_state);
+    md_fence_state_reset(&fc->last_state[0]);
+    md_fence_state_reset(&fc->last_state[1]);
 }
-static void md_fence_cache_set_cp(MdFenceCache *fc, i32 idx, u8 val) {
-    if (idx < 0) return;
+static void md_fence_cache_set_cp(MdFenceCache *fc, i32 idx, const MdFenceState *st) {
+    if (idx < 0 || !st) return;
     if (idx >= fc->cp_cap) {
         i32 ncap = (fc->cp_cap > 0) ? fc->cp_cap : MD_FENCE_CP_INIT_CAP;
         while (ncap <= idx) ncap *= 2;
-        u8 *nb = (u8 *)os_mem_realloc(fc->cps, (usize)ncap);
+        MdFenceState *nb = (MdFenceState *)os_mem_realloc(fc->cps, (usize)ncap * sizeof(MdFenceState));
         if (!nb) return;
         fc->cps = nb;
         fc->cp_cap = ncap;
     }
-    fc->cps[idx] = val;
+    fc->cps[idx] = *st;
     if (idx >= fc->cp_count) fc->cp_count = idx + 1;
 }
 static void md_fence_cache_sync(MdFenceCache *fc, const NoteDoc *doc) {
@@ -223,18 +222,21 @@ static void md_fence_cache_sync(MdFenceCache *fc, const NoteDoc *doc) {
     i64 dirty = doc->min_dirty_off;
     i64 dirty_ln = (dirty > 0 && dirty != I64_MAX && fc->cp_count > 0) ? doc_line_from_offset(doc, dirty) : 0;
     i32 keep = (dirty_ln > 0) ? (i32)i64_min((i64)(fc->cp_count - 1), dirty_ln / (i64)MD_FENCE_CP_STRIDE) : -1;
-    while (keep > 0 && fc->cps[keep] != 0u) keep--;
-    if (dirty_ln <= 0 || (keep <= 0 && fc->cps[0] != 0u)) {
+    while (keep > 0 && fc->cps[keep].in_fence) keep--;
+    if (dirty_ln <= 0 || (keep <= 0 && fc->cps[0].in_fence)) {
         md_fence_cache_reset(fc, doc);
         return;
     }
-    if (fc->last_line >= dirty_ln) fc->last_line = IDX_NONE;
+    for (i32 si = 0; si < MD_FENCE_LRU_SLOTS; ++si) {
+        if (fc->last_line[si] >= dirty_ln) fc->last_line[si] = IDX_NONE;
+    }
     if (fc->det_open_line >= dirty_ln) fc->det_open_line = IDX_NONE;
+    fc->align_line = IDX_NONE;
     fc->cp_count = keep + 1;
     i64 keep_ln = (i64)keep * (i64)MD_FENCE_CP_STRIDE;
     if (fc->synced_lines > keep_ln) {
         fc->synced_lines = keep_ln;
-        md_fence_state_reset(&fc->synced_state);
+        fc->synced_state = fc->cps[keep];
     }
 }
 static void md_fence_finalize_lang(const NoteDoc *doc, MdFenceCache *fc, MdFenceState *st) {
@@ -261,42 +263,49 @@ static void md_scan_fence_state_before(const NoteDoc *doc, i64 top_line, MdFence
     }
     if (fc) {
         md_fence_cache_sync(fc, doc);
-        if (fc->last_line == top_line) {
-            *out = fc->last_state;
-            return;
+        for (i32 si = 0; si < MD_FENCE_LRU_SLOTS; ++si) {
+            if (fc->last_line[si] == top_line) {
+                *out = fc->last_state[si];
+                return;
+            }
         }
     }
     ArenaTemp scratch = scratch_begin(0, 0);
     u8 *lbuf = arena_push_raw(scratch.arena, u8, NOTE_LINE_READ_CAP);
     MdFenceState st;
     md_fence_state_reset(&st);
-    if (fc && fc->last_line >= 0 && top_line > fc->last_line && top_line - fc->last_line <= (i64)MD_FENCE_CP_STRIDE) {
-        st = fc->last_state;
-        for (i64 li = fc->last_line; li < top_line; ++li) (void)md_fence_step(&st, str_make(lbuf, (isize)doc_read_line(doc, li, lbuf, NOTE_LINE_READ_CAP, 0, 0)), li);
+    i32 near_si = IDX_NONE;
+    for (i32 si = 0; fc && si < MD_FENCE_LRU_SLOTS; ++si) {
+        if (fc->last_line[si] >= 0 && top_line > fc->last_line[si] && top_line - fc->last_line[si] <= (i64)MD_FENCE_CP_STRIDE) {
+            if (near_si < 0 || fc->last_line[si] > fc->last_line[near_si]) near_si = si;
+        }
+    }
+    if (near_si >= 0) {
+        st = fc->last_state[near_si];
+        for (i64 li = fc->last_line[near_si]; li < top_line; ++li) (void)md_fence_step(&st, str_make(lbuf, (isize)doc_read_line(doc, li, lbuf, NOTE_LINE_READ_CAP, 0, 0)), li);
+    } else if (fc && top_line <= fc->synced_lines && fc->cp_count > 0) {
+        i32 ci = (i32)i64_min((i64)(fc->cp_count - 1), top_line / (i64)MD_FENCE_CP_STRIDE);
+        st = fc->cps[ci];
+        for (i64 li = (i64)ci * (i64)MD_FENCE_CP_STRIDE; li < top_line; ++li) (void)md_fence_step(&st, str_make(lbuf, (isize)doc_read_line(doc, li, lbuf, NOTE_LINE_READ_CAP, 0, 0)), li);
     } else if (fc && top_line > fc->synced_lines && top_line - fc->synced_lines <= (i64)MD_FENCE_SCAN_BUDGET) {
         st = fc->synced_state;
         for (i64 li = fc->synced_lines; li < top_line; ++li) {
-            if ((li % (i64)MD_FENCE_CP_STRIDE) == 0) md_fence_cache_set_cp(fc, (i32)(li / (i64)MD_FENCE_CP_STRIDE), md_fence_cp_encode(&st));
+            if ((li % (i64)MD_FENCE_CP_STRIDE) == 0) md_fence_cache_set_cp(fc, (i32)(li / (i64)MD_FENCE_CP_STRIDE), &st);
             (void)md_fence_step(&st, str_make(lbuf, (isize)doc_read_line(doc, li, lbuf, NOTE_LINE_READ_CAP, 0, 0)), li);
         }
-        if ((top_line % (i64)MD_FENCE_CP_STRIDE) == 0) md_fence_cache_set_cp(fc, (i32)(top_line / (i64)MD_FENCE_CP_STRIDE), md_fence_cp_encode(&st));
+        if ((top_line % (i64)MD_FENCE_CP_STRIDE) == 0) md_fence_cache_set_cp(fc, (i32)(top_line / (i64)MD_FENCE_CP_STRIDE), &st);
         fc->synced_lines = top_line;
         fc->synced_state = st;
     } else {
         i64 start_ln = i64_max(0, top_line - (i64)MD_FENCE_LOOKBACK_LINES);
-        if (fc && top_line <= fc->synced_lines && fc->cp_count > 0) {
-            i32 ci = (i32)i64_min((i64)(fc->cp_count - 1), top_line / (i64)MD_FENCE_CP_STRIDE);
-            while (ci > 0 && fc->cps[ci] != 0u) ci--;
-            i64 cp_ln = (i64)ci * (i64)MD_FENCE_CP_STRIDE;
-            if (fc->cps[ci] == 0u && top_line - cp_ln <= (i64)MD_FENCE_LOOKBACK_LINES) start_ln = cp_ln;
-        }
         for (i64 li = start_ln; li < top_line; ++li) (void)md_fence_step(&st, str_make(lbuf, (isize)doc_read_line(doc, li, lbuf, NOTE_LINE_READ_CAP, 0, 0)), li);
     }
     scratch_end(scratch);
     md_fence_finalize_lang(doc, fc, &st);
     if (fc) {
-        fc->last_line = top_line;
-        fc->last_state = st;
+        i32 dst_si = (near_si >= 0) ? near_si : (fc->last_slot = (fc->last_slot + 1) % MD_FENCE_LRU_SLOTS);
+        fc->last_line[dst_si] = top_line;
+        fc->last_state[dst_si] = st;
         if (fc->synced_lines == top_line) fc->synced_state = st;
     }
     *out = st;
@@ -315,18 +324,8 @@ void note_tab_free_md_caches(NoteTab *tab) {
     }
 }
 #endif
-static void md_copy_fenced_block(const NoteDoc *doc, i64 open_line) {
-    if (!doc || open_line < 0 || open_line >= doc_total_lines(doc)) return;
-    ArenaTemp scratch = scratch_begin(0, 0);
-    u8 *lbuf = arena_push_raw(scratch.arena, u8, NOTE_LINE_READ_CAP);
-    Str ol = str_make(lbuf, (isize)doc_read_line(doc, open_line, lbuf, NOTE_LINE_READ_CAP, 0, 0));
-    char fch = '`';
-    i32 flen = MD_FENCE_MIN_LEN;
-    (void)md_parse_fence_line(ol, 0, 0, 0, &fch, &flen, 0);
-    u8 *out = arena_push_raw(scratch.arena, u8, MD_COPY_BUF_CAP);
-    os_clipboard_set(str_make(out, md_read_fence_body(doc, open_line, fch, flen, out, MD_COPY_BUF_CAP, MD_COPY_MAX_LINES, lbuf)));
-    scratch_end(scratch);
-}
+static void md_copy_fenced_block(const NoteDoc *doc, i64 open_line);
+static u8 md_para_align_before(const NoteDoc *doc, i64 line_idx);
 
 /* ---- Block-Level Markdown Classifier & Wrap ---- */
 static u8 md_parse_directive(Str line, b32 *out_pagebreak) {
@@ -343,24 +342,6 @@ static u8 md_parse_directive(Str line, b32 *out_pagebreak) {
     if (str_eq_nocase(in, STR("align:justify"))) return MD_ALIGN_JUST;
     if (str_eq_nocase(in, STR("align:left"))) return MD_ALIGN_LEFT;
     return 0u;
-}
-static u8 md_para_align_before(const NoteDoc *doc, i64 line_idx) {
-    if (!doc || line_idx <= 0) return 0u;
-    ArenaTemp scratch = scratch_begin(0, 0);
-    u8 *lbuf = arena_push_raw(scratch.arena, u8, NOTE_LINE_READ_CAP);
-    u8 res = 0u;
-    for (i32 k = 1; k <= MD_ALIGN_SCAN_MAX && line_idx - (i64)k >= 0; ++k) {
-        Str ps = str_make(lbuf, (isize)doc_read_line(doc, line_idx - (i64)k, lbuf, NOTE_LINE_READ_CAP, 0, 0));
-        b32 pb = 0;
-        u8 al = md_parse_directive(ps, &pb);
-        if (al != 0u) {
-            res = (al == MD_ALIGN_LEFT) ? 0u : al;
-            break;
-        }
-        if (pb || str_trim(ps).len == 0) break;
-    }
-    scratch_end(scratch);
-    return res;
 }
 static b32 md_is_hr_line(Str line) {
     if (!line.data || line.len < MD_HR_MIN_CHARS) return 0;
@@ -644,7 +625,14 @@ static i32 md_draw_inline_runs(SwCanvas *c, const ThemePalette *th, Str seg, i32
                 pen_26_6 = (x0 + ppx) * (1 << OS_FONT_ADV_SHIFT);
                 prev_cp = 0u;
                 if (out_link && out_link->want_offset && out_link->target_x_26_6 < pen_26_6 && md_hit_finish(out_link, pos + 1)) break;
-                md_run_or_hit(c, OS_FONT_CODE, pill_px, &pen_26_6, &prev_cp, py + (ph - pfm.line_height) / 2, seg, pos + 1, end_bt, th ? md_inline_code_color(th) : base_col, base_deco, !pill_hl, color_pack_xrgb(pill_bg), tab_w, base_26_6, out_link);
+                Str bt_code = str_slice(seg, pos + 1, end_bt);
+                if (c && th && !out_link && note_sheet_str_is_doc_formula(bt_code)) {
+                    i32 cx0 = (pen_26_6 + OS_FONT_ADV_HALF) >> OS_FONT_ADV_SHIFT;
+                    i32 cx1 = note_sheet_draw_syn_text_deco(c, th, OS_FONT_CODE, pill_px, cx0, py + (ph - pfm.line_height) / 2, bt_code, md_inline_code_color(th), base_deco);
+                    pen_26_6 = cx1 << OS_FONT_ADV_SHIFT;
+                } else {
+                    md_run_or_hit(c, OS_FONT_CODE, pill_px, &pen_26_6, &prev_cp, py + (ph - pfm.line_height) / 2, seg, pos + 1, end_bt, th ? md_inline_code_color(th) : base_col, base_deco, !pill_hl, color_pack_xrgb(pill_bg), tab_w, base_26_6, out_link);
+                }
                 if (out_link && out_link->want_offset && out_link->found_offset) break;
                 pen_26_6 += ppx << OS_FONT_ADV_SHIFT;
                 prev_cp = 0u;

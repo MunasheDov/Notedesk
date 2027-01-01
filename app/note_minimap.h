@@ -239,51 +239,122 @@ static void note_minimap_draw(NoteUi *ui, NoteTab *tab, Rect r) {
     Str find_q = app->find_open ? textbox_str(&app->find_box) : STR_EMPTY;
     i64 cur_line = doc_line_from_offset(&tab->doc, tab->doc.cursor);
 
+    PROF_BEGIN("note_minimap");
     canvas_push_clip(c, r);
 
-    ArenaTemp sc = scratch_begin(0, 0);
-    u8 *lbuf = arena_push_raw(sc.arena, u8, NMM_LINE_SCAN_CAP);
-    SynSpan *spans = do_syn ? arena_push_raw(sc.arena, SynSpan, NMM_SPAN_CAP) : 0;
+    /* Cache static code-bar rasterization in a small offscreen canvas so scroll-idle/hover/caret frames blit in O(1) */
+    static struct {
+        u32    *pixels;
+        i32     w, h, cap;
+        u64     tab_uid, edit_gen, find_hash;
+        i64     win_start;
+        i32     draw_rows, eff_tw, custom_id;
+        ThemeId theme_id;
+        SynLang lang;
+        b32     do_syn, find_cs;
+    } s_mm;
 
-    for (i32 i = 0; i < draw_rows; ++i) {
-        i64 li = win_start + (i64)i;
-        i32 py = inner_y + i * NMM_PITCH;
-        if (py >= r.y + r.h) break;
+    u64 fhash = (find_q.len > 0) ? hash64_str(find_q) : 0u;
+    b32 mm_hit = (s_mm.pixels && s_mm.w == r.w && s_mm.h == r.h && s_mm.tab_uid == tab->tab_uid &&
+                  s_mm.edit_gen == tab->doc.edit_gen && s_mm.win_start == win_start &&
+                  s_mm.draw_rows == draw_rows && s_mm.theme_id == app->theme_id &&
+                  s_mm.do_syn == do_syn && s_mm.lang == tab->lang && s_mm.custom_id == tab->custom_lang_id &&
+                  s_mm.eff_tw == eff_tw && s_mm.find_hash == fhash && s_mm.find_cs == app->find_case_sensitive) ? 1 : 0;
 
-        if (li == cur_line) {
+    i32 need_px = r.w * r.h;
+    if (!mm_hit && need_px > 0) {
+        if (need_px > s_mm.cap) {
+            u32 *np = (u32 *)os_mem_alloc((usize)need_px * sizeof(u32));
+            if (np) {
+                os_mem_free(s_mm.pixels);
+                s_mm.pixels = np;
+                s_mm.cap = need_px;
+            }
+        }
+        if (s_mm.pixels && need_px <= s_mm.cap) {
+            SwCanvas mc = {0};
+            canvas_init(&mc, s_mm.pixels, r.w, r.h);
+            draw_rect_fill(&mc, rect_make(0, 0, r.w, r.h), th->gutter_bg);
+            draw_rect_fill(&mc, rect_make(0, 0, 1, r.h), th->bar_border);
+            ArenaTemp sc = scratch_begin(0, 0);
+            u8 *lbuf = arena_push_raw(sc.arena, u8, NMM_LINE_SCAN_CAP);
+            SynSpan *spans = do_syn ? arena_push_raw(sc.arena, SynSpan, NMM_SPAN_CAP) : 0;
+            for (i32 i = 0; i < draw_rows; ++i) {
+                i64 li = win_start + (i64)i;
+                i32 py = (inner_y - r.y) + i * NMM_PITCH;
+                if (py >= r.h) break;
+                i64 lread = doc_read_line(&tab->doc, li, lbuf, NMM_LINE_SCAN_CAP, 0, 0);
+                Str lstr = str_make(lbuf, (isize)lread);
+                if (lstr.len > 0) {
+                    i32 span_count = 0;
+                    if (do_syn && spans) {
+                        span_count = (tab->custom_lang_id > 0)
+                                         ? note_data_lang_tokenize(app, tab->custom_lang_id, lstr, spans, NMM_SPAN_CAP)
+                                         : syn_tokenize(lstr, tab->lang, spans, NMM_SPAN_CAP);
+                    }
+                    nmm_draw_line_bars(&mc, th, lstr, spans, span_count, eff_tw, bar_x - r.x, py, bar_w);
+                    if (find_q.len > 0) {
+                        b32 matched = app->find_case_sensitive
+                                          ? (str_find(lstr, find_q) >= 0)
+                                          : str_contains_nocase(lstr, find_q);
+                        if (matched) {
+                            draw_rect_fill(&mc, rect_make(marker_x - r.x, py, NMM_MARKER_W, NMM_LINE_H),
+                                           nmm_with_alpha(th->find_cur_bg, NMM_FIND_MARKER_A));
+                        }
+                    }
+                }
+            }
+            scratch_end(sc);
+            s_mm.w = r.w;
+            s_mm.h = r.h;
+            s_mm.tab_uid = tab->tab_uid;
+            s_mm.edit_gen = tab->doc.edit_gen;
+            s_mm.win_start = win_start;
+            s_mm.draw_rows = draw_rows;
+            s_mm.theme_id = app->theme_id;
+            s_mm.do_syn = do_syn;
+            s_mm.lang = tab->lang;
+            s_mm.custom_id = tab->custom_lang_id;
+            s_mm.eff_tw = eff_tw;
+            s_mm.find_hash = fhash;
+            s_mm.find_cs = app->find_case_sensitive;
+            mm_hit = 1;
+        }
+    }
+
+    if (mm_hit && s_mm.pixels) {
+        Rect cr = rect_intersect(r, c->clip);
+        if (cr.w > 0 && cr.h > 0) {
+            canvas_note_dirty_y(c, cr.y);
+            canvas_note_dirty_y(c, cr.y + cr.h - 1);
+            UI_VERIFY_STAMP_R(c, cr);
+            for (i32 y = cr.y; y < cr.y + cr.h; ++y) {
+                i32 sx = cr.x - r.x;
+                i32 sy = y - r.y;
+                mem_copy(c->pixels + (usize)y * (usize)c->w + (usize)cr.x,
+                         s_mm.pixels + (usize)sy * (usize)s_mm.w + (usize)sx,
+                         (usize)cr.w * sizeof(u32));
+            }
+        }
+    }
+    if (tab->bookmarks) {
+        for (i32 i = 0; i < draw_rows; ++i) {
+            i32 py = inner_y + i * NMM_PITCH;
+            if (py >= r.y + r.h) break;
+            if (note_bookmarks_has(tab, win_start + (i64)i)) {
+                draw_rect_fill(c, rect_make(r.x + 2, py, NMM_MARKER_W - 1, NMM_LINE_H),
+                               nmm_with_alpha(th->accent_bg, NMM_BMK_MARKER_A));
+            }
+        }
+    }
+
+    if (cur_line >= win_start && cur_line < win_start + (i64)draw_rows) {
+        i32 py = inner_y + (i32)(cur_line - win_start) * NMM_PITCH;
+        if (py < r.y + r.h) {
             draw_rect_fill(c, rect_make(r.x + 1, py, i32_max(1, r.w - 1), NMM_LINE_H),
                            nmm_with_alpha(th->caret, NMM_CUR_LINE_A));
         }
-
-        i64 lread = doc_read_line(&tab->doc, li, lbuf, NMM_LINE_SCAN_CAP, 0, 0);
-        Str lstr = str_make(lbuf, (isize)lread);
-
-        if (lstr.len > 0) {
-            i32 span_count = 0;
-            if (do_syn && spans) {
-                span_count = (tab->custom_lang_id > 0)
-                                 ? note_data_lang_tokenize(app, tab->custom_lang_id, lstr, spans, NMM_SPAN_CAP)
-                                 : syn_tokenize(lstr, tab->lang, spans, NMM_SPAN_CAP);
-            }
-            nmm_draw_line_bars(c, th, lstr, spans, span_count, eff_tw, bar_x, py, bar_w);
-
-            if (find_q.len > 0) {
-                b32 matched = app->find_case_sensitive
-                                  ? (str_find(lstr, find_q) >= 0)
-                                  : str_contains_nocase(lstr, find_q);
-                if (matched) {
-                    draw_rect_fill(c, rect_make(marker_x, py, NMM_MARKER_W, NMM_LINE_H),
-                                   nmm_with_alpha(th->find_cur_bg, NMM_FIND_MARKER_A));
-                }
-            }
-        }
-
-        if (tab->bookmarks && note_bookmarks_has(tab, li)) {
-            draw_rect_fill(c, rect_make(r.x + 2, py, NMM_MARKER_W - 1, NMM_LINE_H),
-                           nmm_with_alpha(th->accent_bg, NMM_BMK_MARKER_A));
-        }
     }
-    scratch_end(sc);
 
     /* Accent markers for active-tab overlays visible in this minimap window */
     if (app->overlay_count > 0 && app->overlays) {
@@ -308,4 +379,5 @@ static void note_minimap_draw(NoteUi *ui, NoteTab *tab, Rect r) {
 
     canvas_pop_clip(c);
     UI_VERIFY_SCOPE_END(c);
+    PROF_END();
 }

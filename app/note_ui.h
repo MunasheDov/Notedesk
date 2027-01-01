@@ -147,6 +147,7 @@ void note_link_meta_cache_free(NoteApp *app);
 void note_tab_free_md_tbl_edit(NoteTab *tab);
 void note_tab_free_md_caches(NoteTab *tab);
 void note_app_show_save_toast(NoteApp *app, i32 tab_idx, const char *text, f64 now_sec);
+void note_app_show_toast_ex(NoteApp *app, i32 tab_idx, const char *text, u8 kind, f64 hold_sec, f64 now_sec);
 void note_set_hover_tooltip(NoteApp *app, Str text, i32 ax, i32 ay, b32 below, f64 now_sec);
 b32  note_app_embed_md_image(NoteApp *app, NoteTab *tab, const char *img_path, f64 now_sec);
 b32  note_path_is_image(const char *path);
@@ -338,6 +339,10 @@ void note_gdocs_toggle_word_count(NoteApp *app);
 
 b32  note_tbl_apply_col_fmt(NoteApp *app, NoteTab *tab, i32 col, NoteColFmt fmt, f64 now_sec);
 b32  note_tbl_apply_col_align(NoteTab *tab, i32 col, NoteColAlign align);
+b32  note_tab_can_undo(const NoteTab *tab);
+b32  note_tab_can_redo(const NoteTab *tab);
+b32  note_tab_undo(NoteTab *tab);
+b32  note_tab_redo(NoteTab *tab);
 b32  note_tbl_apply_col_rule(NoteApp *app, NoteTab *tab, i32 col, u32 rule_kind, f64 now_sec);
 
 enum {
@@ -450,6 +455,10 @@ void note_viewstate_capture_tab(NoteApp *app, const NoteTab *tab);
 void note_viewstate_capture_all(NoteApp *app);
 b32  note_viewstate_apply_tab(NoteApp *app, NoteTab *tab);
 void note_viewstate_transfer(NoteApp *app, const char *old_path, const char *new_path);
+b32  note_viewstate_lookup_view(const NoteApp *app, const char *path,
+                                NoteViewId *out_view, b32 *out_wysiwyg, b32 *out_word);
+b32  note_prev_draw_tab_drag_wy_body(NoteApp *app, SwCanvas *c, const ThemePalette *th,
+                                     const NoteTab *tab, Rect body, i32 pad, i32 fpx, i32 lh);
 
 enum {
     NOTE_NAMED_SESS_NAME_CAP    = 64,
@@ -534,6 +543,20 @@ void        note_tasks_free(NoteApp *app);
 b32         note_tasks_run_active(NoteApp *app, f64 now_sec);
 b32         note_tasks_run_cmd(NoteApp *app, Str cmd_tpl, Str err_fmt, f64 now_sec);
 b32         note_tasks_open_output(NoteApp *app);
+b32         note_tasks_open_config(NoteApp *app);
+void        note_console_free(NoteApp *app);
+b32         note_console_is_open(const NoteApp *app);
+void        note_console_set_open(NoteApp *app, b32 open, b32 focus_console);
+void        note_console_toggle(NoteApp *app);
+void        note_console_set_append(NoteApp *app, b32 append_mode);
+b32         note_console_is_append(const NoteApp *app);
+b32         note_console_clear(NoteApp *app, f64 now_sec);
+void        note_console_record_run(NoteApp *app, Str cmd, Str cwd, Str raw_out,
+                                    i32 exit_code, b32 timed_out, i32 elapsed_ms,
+                                    i32 diag_count, b32 auto_open, f64 now_sec);
+Str         note_console_strip_ansi(Arena *a, Str raw);
+Str         note_console_get_text(const NoteApp *app, Arena *a);
+i32         note_console_span_count(const NoteApp *app);
 i32         note_tasks_parse_errors_to_overlays(NoteApp *app, Str output, Str base_dir, Str fmt_tpl);
 b32         note_tasks_external_pipe(NoteApp *app, Str shell_cmd, Str in_data,
                                      Arena *out_arena, Str *out_data, char *err, isize err_cap);

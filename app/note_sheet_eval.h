@@ -13,6 +13,7 @@
 
 #include "app/note_sheet_style.h"
 #include "app/note_sheet_math.h"
+#include "app/note_sheet_cache.h"
 #include "app/note_sheet_refs.h"
 
 enum {
@@ -62,7 +63,6 @@ enum {
 
 /* Single source of truth for formula lookup, live cheatsheet card, fx hints, and gen_help.c. */
 static const NoteSheetFnSpec kNoteSheetFnSpecs[] = {
-    /* Aggregate */
     { NSH_FN_SUM,     "SUM",     "",        "Aggregate", "SUM(A1:A10)",           "=SUM(B2:B10)",           "Sum of numbers in cells or ranges" },
     { NSH_FN_AVG,     "AVERAGE", "AVG",     "Aggregate", "AVERAGE(A1:A10)",       "=AVERAGE(B2:B10)",       "Arithmetic mean of numeric values" },
     { NSH_FN_MIN,     "MIN",     "",        "Aggregate", "MIN(A1:A10)",           "=MIN(B2:B10)",           "Smallest numeric value" },
@@ -70,14 +70,10 @@ static const NoteSheetFnSpec kNoteSheetFnSpecs[] = {
     { NSH_FN_COUNT,   "COUNT",   "",        "Aggregate", "COUNT(A1:A10)",         "=COUNT(B2:B10)",         "Count of numeric cells or values" },
     { NSH_FN_COUNTA,  "COUNTA",  "",        "Aggregate", "COUNTA(A1:A10)",        "=COUNTA(A2:A10)",        "Count of non-empty cells or values" },
     { NSH_FN_PRODUCT, "PRODUCT", "",        "Aggregate", "PRODUCT(A1:A10)",       "=PRODUCT(B2:B5)",        "Product of numeric values" },
-
-    /* Statistics */
     { NSH_FN_MEDIAN,  "MEDIAN",  "",        "Statistics", "MEDIAN(A1:A10)",       "=MEDIAN(B2:B10)",        "Middle numeric value (median)" },
     { NSH_FN_STDEV,   "STDEV",   "STDEV.S", "Statistics", "STDEV(A1:A10)",        "=STDEV(B2:B10)",         "Sample standard deviation" },
     { NSH_FN_VAR,     "VAR",     "VAR.S",   "Statistics", "VAR(A1:A10)",          "=VAR(B2:B10)",           "Sample variance" },
     { NSH_FN_SUMSQ,   "SUMSQ",   "",        "Statistics", "SUMSQ(A1:A10)",        "=SUMSQ(B2:B5)",          "Sum of squares of numeric values" },
-
-    /* Math */
     { NSH_FN_ABS,     "ABS",     "",        "Math",       "ABS(x)",               "=ABS(A1-B1)",            "Absolute value" },
     { NSH_FN_ROUND,   "ROUND",   "",        "Math",       "ROUND(x, [digits])",   "=ROUND(A1/3, 2)",        "Round to N decimal places (default 0)" },
     { NSH_FN_FLOOR,   "FLOOR",   "",        "Math",       "FLOOR(x)",             "=FLOOR(A1)",             "Round down to nearest integer" },
@@ -86,8 +82,6 @@ static const NoteSheetFnSpec kNoteSheetFnSpecs[] = {
     { NSH_FN_MOD,     "MOD",     "",        "Math",       "MOD(x, y)",            "=MOD(A1, 10)",           "Remainder of x divided by y" },
     { NSH_FN_POW,     "POW",     "POWER",   "Math",       "POW(x, y)",            "=POW(2, 8)",             "Raise x to power y (same as x^y)" },
     { NSH_FN_CLAMP,   "CLAMP",   "",        "Math",       "CLAMP(x, lo, hi)",     "=CLAMP(A1, 0, 100)",     "Constrain x between lo and hi" },
-
-    /* Logic & Conditional */
     { NSH_FN_IF,      "IF",      "",        "Logic",      "IF(cond, yes, [no])",   "=IF(A1>=10, B1*0.9, B1)", "Conditional branch (comparisons: = <> < <= > >=)" },
     { NSH_FN_IFERROR, "IFERROR", "",        "Logic",      "IFERROR(expr, fb)",     "=IFERROR(A1/B1, 0)",      "Return fallback if expr errors (#DIV/0!)" },
     { NSH_FN_AND,     "AND",     "",        "Logic",      "AND(a, b, ...)",        "=AND(A1>0, B1<100)",      "1 if all arguments are non-zero, else 0" },
@@ -887,6 +881,10 @@ static b32 nsh_eval_formula_f64(Arena *arena, const NoteDoc *doc, u8 delim, Str 
     if (!arena || !doc || cell_depth > NSH_EVAL_MAX_CDEPTH) return 0;
     Str s = str_trim(raw_text);
     if (s.len < 2 || s.data[0] != '=') return 0;
+    b32 memo_ok = 0;
+    if (nsh_memo_try_f64(doc, delim, has_header, cur_row, cur_col, s, out_v, out_div0, out_name_err, &memo_ok)) {
+        return memo_ok;
+    }
     Str expr = str_trim(str_slice(s, 1, s.len));
     if (expr.len <= 0) return 0;
     ArenaTemp tmp = arena_temp_begin(arena);
@@ -905,25 +903,80 @@ static b32 nsh_eval_formula_f64(Arena *arena, const NoteDoc *doc, u8 delim, Str 
     ctx.cells = arena_push_raw(arena, NoteTblCell, NOTE_TBL_MAX_COLS);
     f64 res_v = nsh_eval_expr(&ctx);
     nsh_skip_ws(ctx.expr, &ctx.pos);
-    b32 div0 = ctx.div0;
-    b32 name_err = ctx.name_err;
+    b32 div0 = ctx.div0, name_err = ctx.name_err;
     b32 ok = (!div0 && !name_err && !ctx.err && ctx.pos == ctx.expr.len) ? 1 : 0;
     arena_temp_end(tmp);
+    nsh_memo_store_f64(doc, delim, has_header, cur_row, cur_col, s, ok, div0, name_err, res_v);
     if (out_div0) *out_div0 = div0;
     if (out_name_err) *out_name_err = name_err;
     if (ok && out_v) *out_v = res_v;
     return ok;
 }
 
+static Str nsh_eval_string_if(Arena *arena, const NoteDoc *doc, u8 delim, Str raw_text,
+                              i64 cur_row, i32 cur_col, b32 has_header, char *out_buf, isize out_cap) {
+    enum { IF_MIN_S = 6, IF_MIN_EX = 5, IF_PFX_N = 3, IF_MAX_A = 3 };
+    Str s = str_trim(raw_text);
+    if (s.len < IF_MIN_S || s.data[0] != '=') return STR_EMPTY;
+    Str ex = str_trim(str_slice(s, 1, s.len));
+    if (ex.len < IF_MIN_EX || ex.data[ex.len - 1] != ')' || !str_starts_with_nocase(ex, STR("IF("))) return STR_EMPTY;
+    Str inner = str_slice(ex, IF_PFX_N, ex.len - 1);
+    Str args[IF_MAX_A];
+    i32 narg = 0, depth = 0;
+    b32 in_q = 0;
+    isize start = 0;
+    for (isize i = 0; i <= inner.len && narg < IF_MAX_A; ++i) {
+        if (i < inner.len) {
+            u8 ch = inner.data[i];
+            if (ch == '"') in_q = !in_q;
+            else if (!in_q && ch == '(') depth++;
+            else if (!in_q && ch == ')' && depth > 0) depth--;
+            if (in_q || depth != 0 || (ch != ',' && ch != ';')) continue;
+        }
+        args[narg++] = str_trim(str_slice(inner, start, i));
+        start = i + 1;
+    }
+    if (narg < 2) return STR_EMPTY;
+    Str cond_f = str_fmt(arena, "=%.*s", (i32)args[0].len, args[0].cdata);
+    f64 cv = 0.0;
+    if (!nsh_eval_formula_f64(arena, doc, delim, cond_f, cur_row, cur_col, has_header, 0, &cv, 0, 0)) return STR_EMPTY;
+    Str pick = (cv != 0.0) ? args[1] : ((narg >= IF_MAX_A) ? args[2] : STR("FALSE"));
+    if (pick.len >= 2 && pick.data[0] == '"' && pick.data[pick.len - 1] == '"') {
+        isize o = 0;
+        for (isize i = 1; i + 1 < pick.len && o + 1 < out_cap; ++i) {
+            if (pick.data[i] == '"' && i + 2 < pick.len && pick.data[i + 1] == '"') i++;
+            out_buf[o++] = (char)pick.data[i];
+        }
+        out_buf[o] = 0;
+        return str_make((const u8 *)out_buf, o);
+    }
+    Str sub_f = str_fmt(arena, "=%.*s", (i32)pick.len, pick.cdata);
+    f64 sv = 0.0;
+    if (nsh_eval_formula_f64(arena, doc, delim, sub_f, cur_row, cur_col, has_header, 0, &sv, 0, 0)) {
+        return nsh_fmt_f64(sv, out_buf, out_cap);
+    }
+    return STR_EMPTY;
+}
+
 Str note_sheet_eval_cell_at_pub(const NoteDoc *doc, u8 delim, Str raw_text, i64 cur_row, i32 cur_col,
                                 b32 has_header, char *out_buf, isize out_cap) {
     if (!doc || !out_buf || out_cap <= 2) return STR_EMPTY;
+    Str cached = STR_EMPTY;
+    if (nsh_memo_try_fmt(doc, delim, has_header, cur_row, cur_col, raw_text, out_buf, out_cap, &cached)) return cached;
     ArenaTemp scratch = scratch_begin(0, 0);
     f64 res_v = 0.0;
-    b32 div0 = 0;
-    b32 name_err = 0;
+    b32 div0 = 0, name_err = 0;
     b32 ok = nsh_eval_formula_f64(scratch.arena, doc, delim, raw_text, cur_row, cur_col,
                                   has_header, 0, &res_v, &div0, &name_err);
+    Str str_res = STR_EMPTY;
+    if (!ok && !div0 && !name_err) {
+        str_res = nsh_eval_string_if(scratch.arena, doc, delim, raw_text, cur_row, cur_col,
+                                     has_header, out_buf, out_cap);
+        if (str_res.len < NSH_MEMO_STR_CAP) {
+            nsh_memo_store(doc, delim, has_header, cur_row, cur_col, str_trim(raw_text),
+                           (str_res.len > 0) ? NSH_CV_STR : NSH_CV_EMPTY, 0.0, str_res);
+        }
+    }
     scratch_end(scratch);
     if (div0) {
         cstr_copy(out_buf, out_cap, STR("#DIV/0!"));
@@ -933,7 +986,8 @@ Str note_sheet_eval_cell_at_pub(const NoteDoc *doc, u8 delim, Str raw_text, i64 
         cstr_copy(out_buf, out_cap, STR("#NAME?"));
         return str_from_cstr(out_buf);
     }
-    return ok ? nsh_fmt_f64(res_v, out_buf, out_cap) : STR_EMPTY;
+    if (ok) return nsh_fmt_f64(res_v, out_buf, out_cap);
+    return str_res;
 }
 
 static Str note_sheet_eval_cell(const NoteDoc *doc, u8 delim, Str raw_text, char *out_buf, isize out_cap) {

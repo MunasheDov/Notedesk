@@ -119,14 +119,27 @@ static i32 note_palette_fuzzy_score(Str query, Str hay) {
 }
 
 static i32 note_palette_collect(NoteApp *app, Arena *a, NotePaletteMatch **out_matches) {
+    static struct {
+        u64              q_hash;
+        isize            q_len;
+        b32              has_tab;
+        i32              kb_cnt, lang_idx, count;
+        NotePaletteMatch items[CMD_COUNT];
+    } s_pal;
     isize cmd_count = 0;
     const NoteCmdDef *table = note_commands_table(&cmd_count);
-    NotePaletteMatch *matches = arena_push_raw(a, NotePaletteMatch, cmd_count);
     Str q = str_trim(textbox_str(&app->palette_box));
     b32 has_tab = (note_app_active_tab(app) != 0);
-    i32 count = 0;
+    u64 qh = (q.len > 0) ? hash64_str(q) : 0u;
+    if (s_pal.count > 0 && s_pal.q_hash == qh && s_pal.q_len == q.len &&
+        s_pal.has_tab == has_tab && s_pal.kb_cnt == app->keybind_count &&
+        s_pal.lang_idx == app->ui_lang_idx) {
+        if (out_matches) *out_matches = s_pal.items;
+        return s_pal.count;
+    }
 
-    for (isize i = 0; i < cmd_count; ++i) {
+    i32 count = 0;
+    for (isize i = 0; i < cmd_count && count < (i32)CMD_COUNT; ++i) {
         const NoteCmdDef *cmd = &table[i];
         if ((cmd->flags & CMD_F_PALETTE) == 0) continue;
         if ((cmd->flags & CMD_F_NEEDS_TAB) != 0 && !has_tab) continue;
@@ -147,24 +160,30 @@ static i32 note_palette_collect(NoteApp *app, Arena *a, NotePaletteMatch **out_m
             }
             if (sc < 0) continue;
         }
-        matches[count].cmd_idx = (i32)i;
-        matches[count].score = sc;
+        s_pal.items[count].cmd_idx = (i32)i;
+        s_pal.items[count].score = sc;
         count++;
     }
 
     if (q.len > 0) {
         for (i32 i = 1; i < count; ++i) {
-            NotePaletteMatch cur = matches[i];
+            NotePaletteMatch cur = s_pal.items[i];
             i32 j = i - 1;
-            while (j >= 0 && matches[j].score < cur.score) {
-                matches[j + 1] = matches[j];
+            while (j >= 0 && s_pal.items[j].score < cur.score) {
+                s_pal.items[j + 1] = s_pal.items[j];
                 j--;
             }
-            matches[j + 1] = cur;
+            s_pal.items[j + 1] = cur;
         }
     }
 
-    if (out_matches) *out_matches = matches;
+    s_pal.q_hash = qh;
+    s_pal.q_len = q.len;
+    s_pal.has_tab = has_tab;
+    s_pal.kb_cnt = app->keybind_count;
+    s_pal.lang_idx = app->ui_lang_idx;
+    s_pal.count = count;
+    if (out_matches) *out_matches = s_pal.items;
     return count;
 }
 

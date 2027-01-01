@@ -32,7 +32,7 @@ enum {
     BG_TTU_H          = 720,
     BG_WARM_RUNS      = 5,
     BG_TIMED_RUNS     = 51,
-    BG_BENCH_COUNT    = 12,
+    BG_BENCH_COUNT    = 16,
     BG_C_LINES        = 10000,
     BG_C_TARGET_LINE  = 5000,
     BG_MD_TARGET_LINE = 19,
@@ -602,6 +602,8 @@ static void bg_bench_simple(BenchResult *res, const char *name, const char *titl
     bg_free_app(app);
 }
 
+#include "app/bench_gate_ext.h"
+
 static void bg_run_layer_b(Str c_10k, Str md_doc, const char *path_5mb,
                            f64 *out_t_sol, BenchResult results[BG_BENCH_COUNT]) {
     f64 t_sol = bg_calibrate_t_sol();
@@ -772,6 +774,8 @@ static void bg_run_layer_b(Str c_10k, Str md_doc, const char *path_5mb,
         g_win_h = BG_WIN_H;
         bg_record(&results[bi++], "startup_headless_ttu", samples, t_sol, 30.0, 20.0, 1);
     }
+
+    bg_run_layer_b_ext(t_sol, results, &bi);
 }
 
 /* ---- Baseline Save / Compare & Optional Live TTU ---- */

@@ -779,12 +779,13 @@ static b32 nsp_next_prose_word(Str line, isize *io_pos, b32 *io_in_code,
             if (p < line.len && line.data[p] == ')') p++;
             continue;
         }
-        if (nsp_is_url_start(line, p)) {
-            p = nsp_skip_url(line, p);
-            continue;
-        }
         if (!nsp_is_token_char(ch)) {
             p++;
+            continue;
+        }
+        u8 lc = ascii_lower(ch);
+        if ((lc == 'h' || lc == 'f' || lc == 'm' || lc == 'w') && nsp_is_url_start(line, p)) {
+            p = nsp_skip_url(line, p);
             continue;
         }
         isize t0 = p;
@@ -829,6 +830,7 @@ static void note_spell_draw_line_waves(SwCanvas *c, NoteApp *app, const NoteTab 
                                        Str line, i32 seg_start, i32 seg_end,
                                        OS_FontStyle fstyle, i32 fpx, i32 tab_w,
                                        i32 base_x, i32 baseline_y, Color wave_col) {
+    enum { NSP_LINE_CACHE_MAX = 64 };
     if (!c || !app || !app->spell_check || !nsp_is_prose_tab(tab)) return;
     isize s0 = isize_clamp(0, (isize)seg_start, line.len);
     isize s1 = isize_clamp(s0, (isize)seg_end, line.len);
@@ -837,19 +839,45 @@ static void note_spell_draw_line_waves(SwCanvas *c, NoteApp *app, const NoteTab 
     NoteSpellState *sp = note_spell_ensure_loaded(app);
     if (!sp) return;
 
-    isize pos = 0;
-    b32 in_code = 0;
-    isize w0 = 0;
-    isize w1 = 0;
-    while (pos < s1 && nsp_next_prose_word(line, &pos, &in_code, &w0, &w1)) {
-        if (w1 <= s0) continue;
-        if (w0 >= s1) break;
-        if (note_spell_check_word_state(sp, str_slice(line, w0, w1))) continue;
+    static u64 s_uid = 0, s_gen = 0;
+    static const u8 *s_ptr = 0;
+    static isize s_len = -1;
+    static i32 s_cnt = 0;
+    static i32 s_w0[NSP_LINE_CACHE_MAX], s_w1[NSP_LINE_CACHE_MAX];
 
-        isize d0 = isize_max(w0, s0);
-        isize d1 = isize_min(w1, s1);
-        i32 x0 = base_x + note_measure_span_px(line, s0, d0, 0, fstyle, fpx, tab_w);
-        i32 x1 = base_x + note_measure_span_px(line, s0, d1, 0, fstyle, fpx, tab_w);
+    if (s_uid != tab->tab_uid || s_gen != tab->doc.edit_gen || s_ptr != line.data || s_len != line.len) {
+        s_uid = tab->tab_uid;
+        s_gen = tab->doc.edit_gen;
+        s_ptr = line.data;
+        s_len = line.len;
+        s_cnt = 0;
+        isize pos = 0, w0 = 0, w1 = 0;
+        b32 in_code = 0;
+        while (s_cnt < NSP_LINE_CACHE_MAX && nsp_next_prose_word(line, &pos, &in_code, &w0, &w1)) {
+            if (note_spell_check_word_state(sp, str_slice(line, w0, w1))) continue;
+            s_w0[s_cnt] = (i32)w0;
+            s_w1[s_cnt] = (i32)w1;
+            s_cnt++;
+        }
+    }
+
+    isize cur_b = s0;
+    i32 cur_x = 0;
+    for (i32 i = 0; i < s_cnt; ++i) {
+        if ((isize)s_w1[i] <= s0) continue;
+        if ((isize)s_w0[i] >= s1) break;
+        isize d0 = isize_max((isize)s_w0[i], s0);
+        isize d1 = isize_min((isize)s_w1[i], s1);
+        if (d0 > cur_b) {
+            cur_x += note_measure_span_px(line, cur_b, d0, cur_x, fstyle, fpx, tab_w);
+            cur_b = d0;
+        }
+        i32 x0 = base_x + cur_x;
+        if (d1 > cur_b) {
+            cur_x += note_measure_span_px(line, cur_b, d1, cur_x, fstyle, fpx, tab_w);
+            cur_b = d1;
+        }
+        i32 x1 = base_x + cur_x;
         i32 w = i32_max(NSP_MIN_LINE_WAVE_W, x1 - x0);
         draw_squiggle_underline(c, x0, baseline_y + NSP_WAVE_Y_OFF, w, wave_col);
     }

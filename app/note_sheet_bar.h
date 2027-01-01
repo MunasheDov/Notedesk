@@ -7,6 +7,7 @@
  */
 
 #include "app/note_sheet_eval.h"
+#include "app/note_sheet_undo.h"
 
 enum {
     NSH_FILL_COUNT = 12, NSH_FG_COUNT = 8, NSH_BAR_H_DP = 28, NSH_BAR_MIN_H = 24,
@@ -109,11 +110,16 @@ static b32 note_sheet_apply_style_range(NoteApp *app, NoteTab *tab, i64 r0, i32 
     b32 turn_on = (op == NSH_OP_TOGGLE_FLAG && (first_cs.flags & (u16)arg) == 0u) ? 1 : 0;
     u8 target_align = (op == NSH_OP_SET_ALIGN)
                       ? ((first_cs.align == (u8)arg) ? (u8)NCELL_ALIGN_AUTO : (u8)arg) : (u8)NCELL_ALIGN_AUTO;
+    i64 total_cells = (rb - ra + 1) * (i64)(cb - ca + 1);
+    i32 rec_cap = (i32)i64_min(total_cells, (i64)NSH_RANGE_MAX_CELLS);
+    NoteSheetUndoCell *rec = (rec_cap > 0) ? (NoteSheetUndoCell *)os_mem_alloc((usize)rec_cap * sizeof(NoteSheetUndoCell)) : 0;
+    i32 rec_cnt = 0;
     i32 applied = 0;
     for (i64 r = ra; r <= rb && applied < NSH_RANGE_MAX_CELLS; ++r) {
         for (i32 c = ca; c <= cb && applied < NSH_RANGE_MAX_CELLS; ++c) {
-            NoteCellStyle cs;
-            (void)note_sheet_styles_get(st, r, c, &cs);
+            NoteCellStyle before_cs;
+            (void)note_sheet_styles_get(st, r, c, &before_cs);
+            NoteCellStyle cs = before_cs;
             if (op == NSH_OP_TOGGLE_FLAG) cs.flags = turn_on ? (u16)(cs.flags | (u16)arg) : (u16)(cs.flags & ~((u16)arg));
             else if (op == NSH_OP_SET_ALIGN) cs.align = target_align;
             else if (op == NSH_OP_SET_BG) {
@@ -129,10 +135,17 @@ static b32 note_sheet_apply_style_range(NoteApp *app, NoteTab *tab, i64 r0, i32 
                 cs.fg_rgb = 0u;
                 cs.flags &= (u16)~((u16)NCELL_F_HAS_FG);
             }
-            note_sheet_styles_set_cell(st, r, c, cs);
+            if (!note_cell_style_eq(&before_cs, &cs)) {
+                note_sheet_styles_set_cell(st, r, c, cs);
+                if (rec && rec_cnt < rec_cap) {
+                    rec[rec_cnt++] = (NoteSheetUndoCell){ r, c, before_cs, cs };
+                }
+            }
             applied++;
         }
     }
+    if (rec_cnt > 0) note_sheet_undo_push_cells(tab, st, rec, rec_cnt);
+    os_mem_free(rec);
     tab->doc.dirty = 1;
     if (app) {
         app->fast_paint.valid = 0;
@@ -158,29 +171,46 @@ static Str nsh_format_sel_badge(i64 r0, i32 c0, i64 r1, i32 c1, char *buf, isize
 
 static Str nsh_calc_sel_summary(Arena *a, const NoteDoc *doc, u8 delim, i64 r0, i32 c0, i64 r1, i32 c1,
                                 Str *out_tip) {
+    static const NoteDoc *s_doc = 0;
+    static u64 s_gen = 0;
+    static i64 s_bytes = -1, s_r0 = -1, s_r1 = -1;
+    static i32 s_c0 = -1, s_c1 = -1;
+    static u8 s_delim = 0;
+    static NshScanStats s_st;
     if (out_tip) *out_tip = STR_EMPTY;
     if (!doc || (r0 == r1 && c0 == c1)) return STR_EMPTY;
-    ArenaTemp scratch = scratch_begin(&a, 1);
-    u8 *lbuf = arena_push_raw(scratch.arena, u8, NOTE_LINE_READ_CAP);
-    u8 *tbuf = arena_push_raw(scratch.arena, u8, NOTE_TBL_CELL_TEXT_CAP);
-    NoteTblCell *cells = arena_push_raw(scratch.arena, NoteTblCell, NOTE_TBL_MAX_COLS);
-    NshScanStats st = {0};
-    nsh_scan_rect(scratch.arena, doc, delim, r0, c0, r1, c1, NSH_SUM_MAX_CELLS, 0, lbuf, cells, tbuf, &st, 0);
-    scratch_end(scratch);
-    if (st.num_cnt > 0) {
+    if (s_doc != doc || s_gen != doc->edit_gen || s_bytes != doc->total_bytes || s_delim != delim ||
+        s_r0 != r0 || s_c0 != c0 || s_r1 != r1 || s_c1 != c1) {
+        ArenaTemp scratch = scratch_begin(&a, 1);
+        u8 *lbuf = arena_push_raw(scratch.arena, u8, NOTE_LINE_READ_CAP);
+        u8 *tbuf = arena_push_raw(scratch.arena, u8, NOTE_TBL_CELL_TEXT_CAP);
+        NoteTblCell *cells = arena_push_raw(scratch.arena, NoteTblCell, NOTE_TBL_MAX_COLS);
+        mem_zero(&s_st, sizeof(s_st));
+        nsh_scan_rect(scratch.arena, doc, delim, r0, c0, r1, c1, NSH_SUM_MAX_CELLS, 0, lbuf, cells, tbuf, &s_st, 0);
+        scratch_end(scratch);
+        s_doc = doc;
+        s_gen = doc->edit_gen;
+        s_bytes = doc->total_bytes;
+        s_delim = delim;
+        s_r0 = r0;
+        s_c0 = c0;
+        s_r1 = r1;
+        s_c1 = c1;
+    }
+    if (s_st.num_cnt > 0) {
         char sbuf[NSH_EVAL_BUF_CAP], abuf[NSH_EVAL_BUF_CAP], mnbuf[NSH_EVAL_BUF_CAP], mxbuf[NSH_EVAL_BUF_CAP];
-        Str ss = nsh_fmt_f64(st.sum, sbuf, (isize)sizeof(sbuf));
-        Str as = nsh_fmt_f64(st.sum / (f64)st.num_cnt, abuf, (isize)sizeof(abuf));
-        Str mns = nsh_fmt_f64(st.mn, mnbuf, (isize)sizeof(mnbuf));
-        Str mxs = nsh_fmt_f64(st.mx, mxbuf, (isize)sizeof(mxbuf));
+        Str ss = nsh_fmt_f64(s_st.sum, sbuf, (isize)sizeof(sbuf));
+        Str as = nsh_fmt_f64(s_st.sum / (f64)s_st.num_cnt, abuf, (isize)sizeof(abuf));
+        Str mns = nsh_fmt_f64(s_st.mn, mnbuf, (isize)sizeof(mnbuf));
+        Str mxs = nsh_fmt_f64(s_st.mx, mxbuf, (isize)sizeof(mxbuf));
         if (out_tip) {
             *out_tip = str_fmt(a, "Sum: %.*s \xC2\xB7 Avg: %.*s \xC2\xB7 Min: %.*s \xC2\xB7 Max: %.*s \xC2\xB7 Count: %d",
                                (i32)ss.len, ss.cdata, (i32)as.len, as.cdata,
-                               (i32)mns.len, mns.cdata, (i32)mxs.len, mxs.cdata, st.num_cnt);
+                               (i32)mns.len, mns.cdata, (i32)mxs.len, mxs.cdata, s_st.num_cnt);
         }
-        return str_fmt(a, "Sum: %.*s \xC2\xB7 Avg: %.*s \xC2\xB7 Count: %d", (i32)ss.len, ss.cdata, (i32)as.len, as.cdata, st.num_cnt);
+        return str_fmt(a, "Sum: %.*s \xC2\xB7 Avg: %.*s \xC2\xB7 Count: %d", (i32)ss.len, ss.cdata, (i32)as.len, as.cdata, s_st.num_cnt);
     }
-    return (st.non_empty > 0) ? str_fmt(a, "Count: %d", st.non_empty) : STR_EMPTY;
+    return (s_st.non_empty > 0) ? str_fmt(a, "Count: %d", s_st.non_empty) : STR_EMPTY;
 }
 
 static const NoteSheetFnSpec *nsh_active_fn_hint(Str expr, isize cursor) {
@@ -285,18 +315,43 @@ static void nsh_draw_fx_editor(NoteUi *ui, NoteTableState *ts, Rect row) {
     f32 z = ui->f.scale;
     b32 fx_focused = (ts->editing_in_fx && app->focus == FOCUS_EDITOR && app->popover == POP_NONE) ? 1 : 0;
     i32 saved_sx = ts->edit_box.scroll_x;
+    i32 px_tb = ui_font_px(z, UI_TB_FONT_PX);
+    i32 pad_tb = ui_sc(z, UI_TB_PAD_X, UI_BTN_PAD_X_MIN);
+    Str src = textbox_str(&ts->edit_box);
     if (ts->editing_in_fx) {
-        i32 px_tb = ui_font_px(z, UI_TB_FONT_PX);
-        i32 pad_tb = ui_sc(z, UI_TB_PAD_X, UI_BTN_PAD_X_MIN);
         i32 inner_w = i32_max(1, row.w - pad_tb * 2);
         i32 cw_tb = i32_max(1, (i32)(z + UI_CARET_ROUND));
-        i32 full_w = os_text_width(OS_FONT_REGULAR, px_tb, textbox_str(&ts->edit_box));
+        i32 full_w = os_text_width(OS_FONT_REGULAR, px_tb, src);
         i32 max_sx = i32_max(0, full_w - inner_w + cw_tb);
         ts->edit_box.scroll_x = i32_clamp(0, ts->edit_box.scroll_x, max_sx);
     } else {
         ts->edit_box.scroll_x = 0;
     }
-    b32 clicked = ui_textbox(&ui->f, row, &ts->edit_box, STR_EMPTY, fx_focused);
+    b32 ime_act = (fx_focused && ui->f.inp && ui->f.inp->ime_active && ui->f.inp->ime_len > 0) ? 1 : 0;
+    b32 do_syn = (app->syntax_highlight && src.len > 0 && !ime_act &&
+                  (note_sheet_str_is_formula(src) || note_sheet_str_is_error(src))) ? 1 : 0;
+    b32 clicked = 0;
+    if (do_syn) {
+        UiStyle trans_st = *ui->f.style;
+        trans_st.text = rgba(0, 0, 0, 0);
+        UiFrame tb_f = ui->f;
+        tb_f.style = &trans_st;
+        clicked = ui_textbox(&tb_f, row, &ts->edit_box, STR_EMPTY, fx_focused);
+    } else {
+        clicked = ui_textbox(&ui->f, row, &ts->edit_box, STR_EMPTY, fx_focused);
+    }
+    if (do_syn) {
+        i32 clip_x = ui_sc(z, UI_TB_CLIP_X, UI_CHECK_INS_MIN);
+        Rect inner_clip = rect_make(row.x + clip_x, row.y + 1, i32_max(0, row.w - clip_x * 2), i32_max(0, row.h - 2));
+        if (inner_clip.w > 0 && inner_clip.h > 0) {
+            OS_FontMetrics fm = os_font_metrics(OS_FONT_REGULAR, px_tb);
+            i32 ty = row.y + (row.h - fm.line_height) / 2;
+            i32 tx = row.x + pad_tb - ts->edit_box.scroll_x;
+            canvas_push_clip(ui->f.c, inner_clip);
+            (void)note_sheet_draw_syn_text(ui->f.c, ui->th, OS_FONT_REGULAR, px_tb, tx, ty, textbox_str(&ts->edit_box), ui->th->text);
+            canvas_pop_clip(ui->f.c);
+        }
+    }
     if (clicked) {
         ts->editing_in_fx = 1;
         app->focus = FOCUS_EDITOR;
@@ -468,16 +523,37 @@ static void note_sheet_draw_formula_bar(NoteUi *ui, NoteTab *tab, NoteTableState
                 scratch_end(scratch);
             }
             Str eval_rhs = STR_EMPTY;
-            if (doc && raw_val.len >= 2 && raw_val.data[0] == '=') {
+            if (doc && note_sheet_str_is_formula(raw_val)) {
                 char ev_buf[NSH_EVAL_BUF_CAP];
-                Str ev = note_sheet_eval_cell(doc, delim, raw_val, ev_buf, (isize)sizeof(ev_buf));
-                if (ev.len > 0) eval_rhs = str_fmt(&app->frame, "= %.*s", (i32)ev.len, ev.cdata);
+                Str ev = note_sheet_eval_cell_at_pub(doc, delim, note_sheet_trim_lead(raw_val),
+                                                     ts->cur_row, ts->cur_col, ts->has_header,
+                                                     ev_buf, (isize)sizeof(ev_buf));
+                if (ev.len > 0) {
+                    if (ts->cur_col >= 0 && ts->cur_col < NOTE_TBL_MAX_COLS && !(ts->has_header && ts->cur_row == 0)) {
+                        ev = note_sheet_format_eval_pub(ev, ts->col_fmt[ts->cur_col], ev_buf, (isize)sizeof(ev_buf));
+                    }
+                    eval_rhs = str_fmt(&app->frame, "= %.*s", (i32)ev.len, ev.cdata);
+                }
             }
             draw_rect_fill(c, row, th->input_bg);
             draw_rect_outline(c, row, th->input_border, 1);
             i32 rhs_w = (eval_rhs.len > 0) ? (os_text_width(OS_FONT_REGULAR, f11, eval_rhs) + pad * 2) : 0;
             Str fx_fit = note_tbl_common_fit_cell(&app->frame, OS_FONT_REGULAR, f11, raw_val, i32_max(0, row.w - pad * 2 - rhs_w));
-            if (ui_list_row(&ui->f, row, fx_fit, eval_rhs, f11, 0, 1).clicked) {
+            b32 fx_syn = (app->syntax_highlight && fx_fit.len > 0 &&
+                          (note_sheet_str_is_formula(raw_val) || note_sheet_str_is_error(raw_val))) ? 1 : 0;
+            UiBtnResult fx_res = ui_list_row(&ui->f, row, fx_syn ? STR_EMPTY : fx_fit, eval_rhs, f11, 0, 1);
+            if (fx_syn) {
+                OS_FontMetrics fm11 = os_font_metrics(OS_FONT_REGULAR, f11);
+                i32 lx = row.x + ui_sc(z, UI_TB_PAD_X, UI_BTN_PAD_X_MIN);
+                i32 ly = row.y + (row.h - fm11.line_height) / 2;
+                Rect lclip = rect_make(row.x + 1, row.y + 1, i32_max(0, row.w - rhs_w - 2), i32_max(0, row.h - 2));
+                if (lclip.w > 0 && lclip.h > 0) {
+                    canvas_push_clip(c, lclip);
+                    (void)note_sheet_draw_syn_text(c, th, OS_FONT_REGULAR, f11, lx, ly, fx_fit, th->text);
+                    canvas_pop_clip(c);
+                }
+            }
+            if (fx_res.clicked) {
                 note_tbl_begin_edit(app, tab, ts, ts->cur_row, ts->cur_col, STR_EMPTY, 0);
                 if (ts->editing) {
                     ts->editing_in_fx = 1;

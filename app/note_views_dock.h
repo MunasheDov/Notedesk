@@ -32,6 +32,7 @@
 #include "app/note_html_wy.h"
 #include "app/note_plan9.h"
 #include "app/note_tasks.h"
+#include "app/note_console.h"
 
 enum {
     NVD_WBAR_MIN_H       = 22,
@@ -42,6 +43,8 @@ enum {
     NVD_CODES_MIN_EDH    = 240,
     NVD_SEARCH_MIN_H     = 100,
     NVD_SEARCH_MIN_EDH   = 280,
+    NVD_CONSOLE_MIN_H    = 100,
+    NVD_CONSOLE_MIN_EDH  = 260,
     NVD_DOCK_REM_MIN_H   = 100,
     NVD_RULER_MIN_H      = 16,
     NVD_MIN_EDITOR_H     = 40,
@@ -60,9 +63,12 @@ static const f32 NVD_OUTLINE_MAX_DP  = 480.0f;
 static const f32 NVD_CODES_H_DP      = 96.0f;
 static const f32 NVD_CODES_MIN_H_DP  = 72.0f;
 static const f32 NVD_CODES_MAX_H_DP  = 320.0f;
-static const f32 NVD_SEARCH_H_DP     = 180.0f;
-static const f32 NVD_SEARCH_MIN_H_DP = 100.0f;
-static const f32 NVD_SEARCH_MAX_H_DP = 460.0f;
+static const f32 NVD_SEARCH_H_DP      = 180.0f;
+static const f32 NVD_SEARCH_MIN_H_DP  = 100.0f;
+static const f32 NVD_SEARCH_MAX_H_DP  = 460.0f;
+static const f32 NVD_CONSOLE_H_DP     = 200.0f;
+static const f32 NVD_CONSOLE_MIN_H_DP = 100.0f;
+static const f32 NVD_CONSOLE_MAX_H_DP = 480.0f;
 static const f32 NVD_RULER_H_DP      = 20.0f;
 static const f32 NVD_BMK_RAD_DP      = 3.5f;
 static const f32 NVD_BMK_X_DP        = 6.0f;
@@ -240,6 +246,24 @@ static b32 note_views_w4_escape_dock(NoteApp *app, OS_Key k, b32 *out_redraw) {
         if (out_redraw) *out_redraw = 1;
         return 1;
     }
+    if (k == OS_KEY_ESCAPE && note_console_is_open(app)) {
+        if (app->focus == FOCUS_CONSOLE) {
+            NoteConsoleState *con = ncon_get(app);
+            if (con) doc_clear_sel(&con->doc);
+            app->focus = FOCUS_EDITOR;
+            app->fast_paint.valid = 0;
+            if (out_redraw) *out_redraw = 1;
+            return 1;
+        }
+        NoteTab *tab = note_app_active_tab(app);
+        b32 ed_busy = (app->find_open || app->goto_open || note_help_float_is_open(app) ||
+                       (tab && (tab->doc.has_sel || note_mc_count(tab) > 1))) ? 1 : 0;
+        if (app->focus == FOCUS_EDITOR && !ed_busy) {
+            note_console_set_open(app, 0, 0);
+            if (out_redraw) *out_redraw = 1;
+            return 1;
+        }
+    }
     return 0;
 }
 
@@ -250,6 +274,9 @@ static b32 note_views_w4_handle_input(NoteApp *app, const OS_Input *inp, b32 *ou
     if (app->focus == FOCUS_SEARCH_PANEL && app->show_search_panel) {
         note_search_panel_handle_input(app, inp, out_redraw);
         return 1;
+    }
+    if (app->focus == FOCUS_CONSOLE && note_console_is_open(app)) {
+        return note_console_handle_input(app, inp, app->last_time_sec, out_redraw);
     }
     NoteTab *tab = note_app_active_tab(app);
     if (app->focus == FOCUS_EDITOR && tab && tab->view_id == VIEW_SQLITE && !tab->is_diff) {

@@ -325,6 +325,22 @@ static void nsp_ensure_results(NoteApp *app) {
     if (cache->query_hash == qh && cache->flags == flags && cache->tabs_sig == tsig) {
         return;
     }
+    static const f64 NSP_DEBOUNCE_SEC = 0.10;
+    static f64 s_nsp_pend_sec = 0.0;
+    static u64 s_nsp_pend_qh = 0;
+    if (query.len > 0 && app->last_time_sec > 0.0 && cache->tabs_sig != 0) {
+        if (s_nsp_pend_qh != qh) {
+            s_nsp_pend_qh = qh;
+            s_nsp_pend_sec = app->last_time_sec;
+            app->animating = 1;
+            return;
+        }
+        if ((app->last_time_sec - s_nsp_pend_sec) < NSP_DEBOUNCE_SEC) {
+            app->animating = 1;
+            return;
+        }
+    }
+    s_nsp_pend_qh = qh;
 
     cache->query_hash = qh;
     cache->flags = flags;

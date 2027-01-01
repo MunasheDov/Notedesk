@@ -408,6 +408,8 @@ static f32 mcts_command_prior(NoteCmdId id) {
         case CMD_PRINT:
         case CMD_RUN_FILE_TASK:
         case CMD_OPEN_TASK_OUTPUT:
+        case CMD_CONFIGURE_TASKS:
+        case CMD_TOGGLE_CONSOLE:
         case CMD_PIPE_COMMAND:
         case CMD_EXPORT_PDF:
         case CMD_EXPORT_RTF:

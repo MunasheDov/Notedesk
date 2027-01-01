@@ -563,6 +563,148 @@ static void test_w11_w12_help_html_plan9_and_errors(void) {
     CHECK(app->overlays[0].line == 2 && app->overlays[0].col_start == 4);
     CHECK(cstr_eq(app->overlays[0].label, "custom check failed"));
 
+    /* 5) Run File Task feedback & Configure File Tasks (tasks.ini starter creation + live open) */
+    i32 md_i = note_app_new_scratch_tab(app, 1);
+    NoteTab *md_tab = &app->tabs[md_i];
+    md_tab->is_scratch = 0;
+    cstr_copy_cstr(md_tab->path, PATH_CAP, "/proj/notes.md");
+    app->status_msg[0] = 0;
+    app->save_toast.active = 0;
+    CHECK(note_cmd_exec(app, CMD_RUN_FILE_TASK, 20.0));
+    CHECK(str_contains_nocase(str_from_cstr(app->status_msg), STR(".md")));
+    CHECK(str_contains_nocase(str_from_cstr(app->status_msg), STR("Configure File Tasks")));
+    CHECK(app->save_toast.active == 1 && app->save_toast.kind == NOTE_TOAST_INFO);
+    CHECK(str_contains_nocase(str_from_cstr(app->save_toast.text), STR(".md")));
+
+    /* Virtual doc tab cannot run tasks: still returns 1 from CMD_RUN_FILE_TASK & shows feedback */
+    CHECK(note_tasks_open_output(app));
+    app->status_msg[0] = 0;
+    app->save_toast.active = 0;
+    CHECK(note_cmd_exec(app, CMD_RUN_FILE_TASK, 21.0));
+    CHECK(app->status_msg[0] != 0 && app->save_toast.active == 1 && app->save_toast.kind == NOTE_TOAST_INFO);
+
+    /* Configure File Tasks creates starter tasks.ini if missing and opens it in a tab */
+    app->no_config = 0;
+    cstr_copy_cstr(app->config_dir, PATH_CAP, "/mock/cfg_tasks");
+    app->save_toast.active = 0;
+    CHECK(note_cmd_exec(app, CMD_CONFIGURE_TASKS, 22.0));
+    NoteTab *cfg_tab = note_app_active_tab(app);
+    CHECK(cfg_tab && cstr_eq(cfg_tab->path, "/mock/cfg_tasks/tasks.ini"));
+    CHECK(tc_doc_contains(&cfg_tab->doc, STR("$filepath")));
+    CHECK(tc_doc_contains(&cfg_tab->doc, STR("[default]")));
+    CHECK(app->save_toast.active == 1 && app->save_toast.kind == NOTE_TOAST_OK);
+
+    /* Opening Configure File Tasks when tasks.ini already exists preserves user content */
+    Str custom_tasks = STR("[md]\ncmd = echo custom\n");
+    CHECK(os_fs_write_file_atomic("/mock/cfg_tasks/tasks.ini", custom_tasks.data, custom_tasks.len));
+    app->active_tab = md_i;
+    CHECK(note_tasks_open_config(app));
+    u8 *disk_ini = 0;
+    isize disk_len = 0;
+    CHECK(os_fs_read_file("/mock/cfg_tasks/tasks.ini", KB(64), &disk_ini, &disk_len));
+    CHECK(str_eq(str_make(disk_ini, disk_len), custom_tasks));
+    os_mem_free(disk_ini);
+
+    /* --no-config gives clear feedback on Configure File Tasks */
+    app->no_config = 1;
+    app->save_toast.active = 0;
+    CHECK(!note_tasks_open_config(app));
+    CHECK(str_contains_nocase(str_from_cstr(app->status_msg), STR("--no-config")));
+    CHECK(app->save_toast.active == 1 && app->save_toast.kind == NOTE_TOAST_INFO);
+
+    /* 6) Bottom Output Console: ANSI parsing, Replace+Undo, Append toggle, Full Editing & 2-step Esc */
+    ArenaTemp csc = scratch_begin(0, 0);
+    Str ansi_raw = STR("\x1b]0;win-title\x07\x1b[2K\x1b[1;31mERR\x1b[0m \x1b[38;5;208m256\x1b[0m \x1b[38;2;10;20;30;4;44mRGB\x1b[0m\r\n");
+    Str stripped = note_console_strip_ansi(csc.arena, ansi_raw);
+    CHECK(str_eq(stripped, STR("ERR 256 RGB\n")));
+
+    /* Silent success does not auto-open console */
+    app->focus = FOCUS_EDITOR;
+    note_console_record_run(app, STR("cc -fsyntax-only a.c"), STR("/proj"), STR_EMPTY, 0, 0, 12, 0, 0, 30.0);
+    CHECK(!note_console_is_open(app));
+    CHECK(app->focus == FOCUS_EDITOR);
+
+    /* Output auto-opens console without stealing keyboard focus */
+    note_console_record_run(app, STR("run1"), STR("/proj"), ansi_raw, 1, 0, 25, 0, 1, 31.0);
+    CHECK(note_console_is_open(app));
+    CHECK(app->focus == FOCUS_EDITOR);
+    CHECK(!note_console_is_append(app));
+    Str run1_txt = note_console_get_text(app, csc.arena);
+    CHECK(str_contains_nocase(run1_txt, STR("ERR 256 RGB")));
+    CHECK(!str_contains_nocase(run1_txt, STR("\x1b")));
+    i32 run1_spans = note_console_span_count(app);
+    CHECK(run1_spans >= 4); /* dim header + ERR + 256 + RGB */
+
+    /* Second run defaults to Replace mode (undoable) */
+    note_console_record_run(app, STR("run2"), STR("/proj"), STR("\x1b[32mPASS\x1b[0m\n"), 0, 0, 8, 0, 1, 32.0);
+    Str run2_txt = note_console_get_text(app, csc.arena);
+    CHECK(str_contains_nocase(run2_txt, STR("PASS")));
+    CHECK(!str_contains_nocase(run2_txt, STR("ERR 256 RGB")));
+    i32 run2_spans = note_console_span_count(app);
+    CHECK(run2_spans >= 2 && run2_spans < run1_spans);
+
+    /* Render console with ANSI spans in dark & light themes + focus via CMD_TOGGLE_CONSOLE */
+    SwCanvas ccanv = {0};
+    u32 *cpix = (u32 *)os_mem_calloc((usize)(960 * 640), sizeof(u32));
+    canvas_init(&ccanv, cpix, 960, 640);
+    OS_Input cinp = {0};
+    cinp.focused = 1;
+    CHECK(note_cmd_exec(app, CMD_TOGGLE_CONSOLE, 32.5));
+    CHECK(app->focus == FOCUS_CONSOLE);
+    (void)note_app_update_and_render(app, &cinp, &ccanv, 32.5);
+    app->theme_id = THEME_LIGHT;
+    (void)note_app_update_and_render(app, &cinp, &ccanv, 32.6);
+    app->theme_id = THEME_DARK;
+
+    /* Ctrl+Z inside console restores previous run's text AND ANSI span count */
+    mem_zero(&cinp, sizeof(cinp));
+    cinp.focused = 1;
+    cinp.key_count = 1;
+    cinp.keys[0].key = OS_KEY_Z;
+    cinp.keys[0].mods = OS_MOD_CTRL;
+    (void)note_app_update_and_render(app, &cinp, &ccanv, 33.0);
+    Str undo_txt = note_console_get_text(app, csc.arena);
+    CHECK(str_contains_nocase(undo_txt, STR("ERR 256 RGB")));
+    CHECK(note_console_span_count(app) == run1_spans);
+
+    /* Ctrl+Y inside console redoes run2 */
+    cinp.keys[0].key = OS_KEY_Y;
+    cinp.keys[0].mods = OS_MOD_CTRL;
+    (void)note_app_update_and_render(app, &cinp, &ccanv, 33.1);
+    CHECK(str_contains_nocase(note_console_get_text(app, csc.arena), STR("PASS")));
+    CHECK(note_console_span_count(app) == run2_spans);
+
+    /* Append mode toggle appends instead of replacing */
+    note_console_set_append(app, 1);
+    CHECK(note_console_is_append(app));
+    note_console_record_run(app, STR("run3"), STR("/proj"), STR("THIRD_LINE\n"), 0, 0, 5, 0, 1, 34.0);
+    Str app_txt = note_console_get_text(app, csc.arena);
+    CHECK(str_contains_nocase(app_txt, STR("PASS")));
+    CHECK(str_contains_nocase(app_txt, STR("THIRD_LINE")));
+
+    /* Full text editing directly inside console buffer without editing main tab */
+    u64 tab_gen_before = app->tabs[app->active_tab].doc.edit_gen;
+    mem_zero(&cinp, sizeof(cinp));
+    cinp.focused = 1;
+    cstr_copy_cstr((char *)cinp.text_utf8, (isize)sizeof(cinp.text_utf8), "MY_NOTE");
+    cinp.text_len = 7;
+    (void)note_app_update_and_render(app, &cinp, &ccanv, 35.0);
+    CHECK(str_contains_nocase(note_console_get_text(app, csc.arena), STR("MY_NOTE")));
+    CHECK(app->tabs[app->active_tab].doc.edit_gen == tab_gen_before);
+
+    /* Two-stage Escape: 1st Esc returns focus to editor; 2nd Esc hides console */
+    mem_zero(&cinp, sizeof(cinp));
+    cinp.focused = 1;
+    cinp.key_count = 1;
+    cinp.keys[0].key = OS_KEY_ESCAPE;
+    (void)note_app_update_and_render(app, &cinp, &ccanv, 36.0);
+    CHECK(app->focus == FOCUS_EDITOR && note_console_is_open(app));
+    (void)note_app_update_and_render(app, &cinp, &ccanv, 36.1);
+    CHECK(!note_console_is_open(app));
+
+    os_mem_free(cpix);
+    scratch_end(csc);
+
     note_app_shutdown(app);
     os_mem_free(app);
 }

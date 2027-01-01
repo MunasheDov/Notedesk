@@ -397,7 +397,7 @@ static void note_draw_settings_font_submenu(NoteUi *ui, ChromeAnchors *ca, Rect 
         note_settings_commit_font(app, clicked_name);
         *ui->f.needs_redraw = 1;
     } else if (app->preview_kind == want_pv) {
-        if (hovered_name) note_settings_schedule_font_preview(app, hovered_name, ui->now_sec);
+        if (hovered_name && !ui_wheel_has_y(ui->f.inp) && f32_abs(app->font_pop_scroll.vel_y) < 1.0f) note_settings_schedule_font_preview(app, hovered_name, ui->now_sec);
         else if (!in_sub && app->pop_kbd_idx < 0) {
             note_settings_clear_font_debounce(app);
             if (orig_buf[0] && !cstr_eq(orig_buf, cur_font)) {
@@ -964,12 +964,15 @@ static void note_draw_settings_popover(NoteUi *ui, ChromeAnchors *ca, Rect pop_r
             }
             note_draw_settings_editor_section(ui, ca, &list_f, &sbody, view_r);
             canvas_pop_clip(c);
-            if (need_sb) ui_scrollbar(&base_puf, list_sb, tot_h, (f32)view_r.h, &g_settings_scroll);
+            if (need_sb) {
+                f32 prev_sy = g_settings_scroll.cur_y;
+                ui_scrollbar(&base_puf, list_sb, tot_h, (f32)view_r.h, &g_settings_scroll);
+                if (g_settings_scroll.cur_y != prev_sy) *ui->f.needs_redraw = 1;
+            }
         }
     }
     canvas_pop_clip(c);
     if (app->popover != POP_SETTINGS || app->settings_show_diag) return;
-
     if (sub_toggled) {
         if (app->settings_sub_open != SETTINGS_SUB_NONE) {
             sub_r = note_settings_sub_rect(app, pop_rect, bounds, z, c->w);

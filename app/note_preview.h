@@ -7,6 +7,7 @@
  */
 
 #include "app/note_ui.h"
+#include "app/note_preview_wy.h"
 
 enum {
     NPREV_SEC_PER_MIN       = 60,
@@ -398,6 +399,10 @@ static inline const NoteRecentMeta *note_recent_ensure_meta(NoteApp *app, i32 id
 
 /* ---- Recent Hover Preview Tooltip Card ---- */
 
+static inline void note_prev_draw_syn_line(SwCanvas *c, const ThemePalette *th, Str line,
+                                           SynLang lang, b32 do_syn, i32 x0, i32 y,
+                                           i32 max_x, i32 fpx, SynSpan *spans);
+
 static inline void note_draw_recent_preview_card(NoteUi *ui) {
     if (!ui || !ui->app || !ui->f.c || !ui->th) return;
     NoteApp *app = ui->app;
@@ -497,14 +502,50 @@ static inline void note_draw_recent_preview_card(NoteUi *ui) {
                     : (meta->is_binary ? STR("[Binary file]") : STR("(Empty file)"));
             draw_text(c, OS_FONT_MONO, m.fmono, inner_box.x, inner_box.y, msg, th->muted_text);
         } else {
-            Str rem = str_from_cstr(meta->preview);
-            i32 ly = inner_box.y;
-            for (i32 li = 0; li < NPREV_RECENT_MAX_LINES && ly < inner_box.y + inner_box.h; ++li) {
-                Cut lc = str_cut(rem, '\n');
-                if (lc.head.len > 0) draw_text(c, OS_FONT_MONO, m.fmono, inner_box.x, ly, lc.head, th->text);
-                ly += m.mono_lh;
-                if (!lc.ok) break;
-                rem = lc.tail;
+            SynLang flang = SYN_LANG_PLAIN;
+            const NoteTab *open_tab = 0;
+            NotePrevMode pmode = note_prev_resolve_file_mode(app, item->path, &flang, &open_tab);
+            if (open_tab && !open_tab->doc.is_binary && open_tab->doc.total_bytes > 0) {
+                i64 st_ln = i64_clamp(0, open_tab->top_line, i64_max(0, doc_total_lines(&open_tab->doc) - 1));
+                if (pmode == NPREV_MODE_HTML_WY) {
+                    note_prev_draw_html_doc(app, c, th, &open_tab->doc, inner_box, m.fmono, m.mono_lh, NPREV_RECENT_MAX_LINES);
+                } else if (pmode == NPREV_MODE_PROSE_WY) {
+                    note_prev_draw_prose_doc(app, c, th, &open_tab->doc, st_ln, inner_box, m.fmono, m.mono_lh, NPREV_RECENT_MAX_LINES);
+                } else if (pmode == NPREV_MODE_TABLE) {
+                    note_prev_draw_table_doc(app, c, th, open_tab, st_ln, inner_box, m.fmono, m.mono_lh, NPREV_RECENT_MAX_LINES);
+                } else {
+                    b32 do_syn = (app->syntax_highlight && flang != SYN_LANG_PLAIN) ? 1 : 0;
+                    SynSpan *spans = do_syn ? arena_push_raw(&app->frame, SynSpan, NPREV_SYN_SPAN_CAP) : 0;
+                    u8 *lbuf = arena_push_raw(&app->frame, u8, NPREV_TAB_LINE_READ_CAP);
+                    u8 *cbuf = arena_push_raw(&app->frame, u8, NPREV_TAB_CLEAN_CAP);
+                    i64 tot = doc_total_lines(&open_tab->doc);
+                    for (i32 li = 0, ly = inner_box.y; li < NPREV_RECENT_MAX_LINES && st_ln + li < tot && ly < inner_box.y + inner_box.h; ++li, ly += m.mono_lh) {
+                        i64 got = doc_read_line(&open_tab->doc, st_ln + li, lbuf, NPREV_TAB_LINE_READ_CAP, 0, 0);
+                        isize clen = note_prev_sanitize_line(cbuf, NPREV_TAB_CLEAN_CAP, str_make(lbuf, (isize)got), NPREV_TAB_SPACES);
+                        if (clen > 0) note_prev_draw_syn_line(c, th, str_make(cbuf, clen), flang, do_syn, inner_box.x, ly, inner_box.x + inner_box.w, m.fmono, spans);
+                    }
+                }
+            } else if (pmode == NPREV_MODE_HTML_WY) {
+                note_prev_draw_html_file(app, c, th, item->path, str_from_cstr(meta->preview), inner_box, m.fmono, m.mono_lh, NPREV_RECENT_MAX_LINES);
+            } else if (pmode == NPREV_MODE_PROSE_WY) {
+                note_prev_draw_prose_str(c, th, str_from_cstr(meta->preview), inner_box, m.fmono, m.mono_lh, NPREV_RECENT_MAX_LINES);
+            } else if (pmode == NPREV_MODE_TABLE) {
+                u8 delim = (flang == SYN_LANG_TSV) ? (u8)'\t' : (u8)',';
+                note_prev_draw_table_str(app, c, th, str_from_cstr(meta->preview), delim, inner_box, m.fmono, m.mono_lh, NPREV_RECENT_MAX_LINES);
+            } else {
+                b32 do_syn = (app->syntax_highlight && flang != SYN_LANG_PLAIN) ? 1 : 0;
+                SynSpan *spans = do_syn ? arena_push_raw(&app->frame, SynSpan, NPREV_SYN_SPAN_CAP) : 0;
+                Str rem = str_from_cstr(meta->preview);
+                i32 ly = inner_box.y;
+                for (i32 li = 0; li < NPREV_RECENT_MAX_LINES && ly < inner_box.y + inner_box.h; ++li) {
+                    Cut lc = str_cut(rem, '\n');
+                    if (lc.head.len > 0) {
+                        note_prev_draw_syn_line(c, th, lc.head, flang, do_syn, inner_box.x, ly, inner_box.x + inner_box.w, m.fmono, spans);
+                    }
+                    ly += m.mono_lh;
+                    if (!lc.ok) break;
+                    rem = lc.tail;
+                }
             }
         }
         canvas_pop_clip(c);
@@ -615,8 +656,14 @@ static inline void note_draw_tab_preview_card(NoteUi *ui) {
                                    dt_buf, (isize)sizeof(dt_buf));
         }
     }
-    Str meta_s = str_fmt(&app->frame, "%.*s · %lld %s · %s · %s", (i32)lang_s.len, lang_s.cdata,
-                         tot_lines, (tot_lines == 1) ? "line" : "lines", sz_buf, dt_buf[0] ? dt_buf : "Unsaved");
+    NotePrevMode pmode = note_prev_resolve_tab_mode(tab);
+    Str mode_b = note_prev_mode_badge(pmode, tab);
+    Str meta_s = (mode_b.len > 0)
+                     ? str_fmt(&app->frame, "%.*s (%.*s) · %lld %s · %s · %s",
+                               (i32)lang_s.len, lang_s.cdata, (i32)mode_b.len, mode_b.cdata,
+                               tot_lines, (tot_lines == 1) ? "line" : "lines", sz_buf, dt_buf[0] ? dt_buf : "Unsaved")
+                     : str_fmt(&app->frame, "%.*s · %lld %s · %s · %s", (i32)lang_s.len, lang_s.cdata,
+                               tot_lines, (tot_lines == 1) ? "line" : "lines", sz_buf, dt_buf[0] ? dt_buf : "Unsaved");
     Rect meta_r = rect_cut_top(&body, m.lh11);
     draw_text(c, OS_FONT_REGULAR, m.f11, meta_r.x, meta_r.y,
               note_prev_ellipsize(&app->frame, OS_FONT_REGULAR, m.f11, meta_s, meta_r.w), th->muted_text);
@@ -627,15 +674,19 @@ static inline void note_draw_tab_preview_card(NoteUi *ui) {
         draw_rect_outline(c, body, th->bar_border, 1);
         Rect frame_in = rect_pad(body, 1);
         i64 start_ln = i64_clamp(0, tab->top_line, i64_max(0, tot_lines - 1));
-        i32 digs = 1;
-        for (i64 v = start_ln + NPREV_TAB_MAX_LINES; v >= (i64)NPREV_DEC_TENTHS; v /= (i64)NPREV_DEC_TENTHS) digs++;
+        b32 want_gutter = (pmode == NPREV_MODE_RAW && app->show_line_numbers) ? 1 : 0;
         i32 gpad = m.box_pad;
-        i32 gutter_w = i32_max(NPREV_GUTTER_MIN_DIGS, digs) *
-                       i32_max(NPREV_BOX_PAD_MIN, os_text_width(OS_FONT_MONO, m.fmono, STR("0"))) + gpad * 2;
-        Rect gutter_r = rect_cut_left(&frame_in, (gutter_w <= frame_in.w / 2) ? gutter_w : 0);
-        if (gutter_r.w > 0) {
-            draw_rect_fill(c, gutter_r, th->gutter_bg);
-            draw_rect_fill(c, rect_get_right(gutter_r, 1), th->gutter_border);
+        Rect gutter_r = rect_make(0, 0, 0, 0);
+        if (want_gutter) {
+            i32 digs = 1;
+            for (i64 v = start_ln + NPREV_TAB_MAX_LINES; v >= (i64)NPREV_DEC_TENTHS; v /= (i64)NPREV_DEC_TENTHS) digs++;
+            i32 gutter_w = i32_max(NPREV_GUTTER_MIN_DIGS, digs) *
+                           i32_max(NPREV_BOX_PAD_MIN, os_text_width(OS_FONT_MONO, m.fmono, STR("0"))) + gpad * 2;
+            gutter_r = rect_cut_left(&frame_in, (gutter_w <= frame_in.w / 2) ? gutter_w : 0);
+            if (gutter_r.w > 0) {
+                draw_rect_fill(c, gutter_r, th->gutter_bg);
+                draw_rect_fill(c, rect_get_right(gutter_r, 1), th->gutter_border);
+            }
         }
         Rect text_r = rect_pad_xy(frame_in, m.box_pad, m.box_pad);
         if (tab->doc.is_binary || tab->doc.total_bytes == 0) {
@@ -643,6 +694,12 @@ static inline void note_draw_tab_preview_card(NoteUi *ui) {
             draw_text(c, OS_FONT_MONO, m.fmono, text_r.x, text_r.y,
                       tab->doc.is_binary ? STR("[Binary file]") : STR("(Empty document)"), th->muted_text);
             canvas_pop_clip(c);
+        } else if (pmode == NPREV_MODE_HTML_WY) {
+            note_prev_draw_html_doc(app, c, th, &tab->doc, text_r, m.fmono, m.mono_lh, NPREV_TAB_MAX_LINES);
+        } else if (pmode == NPREV_MODE_PROSE_WY) {
+            note_prev_draw_prose_doc(app, c, th, &tab->doc, start_ln, text_r, m.fmono, m.mono_lh, NPREV_TAB_MAX_LINES);
+        } else if (pmode == NPREV_MODE_TABLE) {
+            note_prev_draw_table_doc(app, c, th, tab, start_ln, text_r, m.fmono, m.mono_lh, NPREV_TAB_MAX_LINES);
         } else {
             u8 *lbuf = arena_push_raw(&app->frame, u8, NPREV_TAB_LINE_READ_CAP);
             u8 *cbuf = arena_push_raw(&app->frame, u8, NPREV_TAB_CLEAN_CAP);

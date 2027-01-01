@@ -104,8 +104,9 @@ static b32 note_cmd_exec_find_step_ex(NoteApp *app, NoteTab *tab, b32 backward, 
 
 static b32 note_cmd_exec_w4_fmt(NoteApp *app, NoteTab *tab, NoteWordFmtCmd cmd, f64 now_sec) {
     if (!tab || tab->is_diff) return 0;
+    u64 before_gen = tab->doc.edit_gen;
     if (!note_word_exec_fmt(app, cmd, now_sec)) return 0;
-    note_cmd_mark_tab_edited(app, tab, now_sec);
+    if (tab->doc.edit_gen != before_gen) note_cmd_mark_tab_edited(app, tab, now_sec);
     return 1;
 }
 
@@ -319,9 +320,16 @@ static b32 note_cmd_exec_w4(NoteApp *app, NoteTab *tab, i32 target_tab, NoteCmdI
             note_app_toggle_popover(app, POP_PLUGINS);
             return 1;
         case CMD_RUN_FILE_TASK:
-            return note_tasks_run_active(app, now_sec);
+            (void)note_tasks_run_active(app, now_sec);
+            return 1;
         case CMD_OPEN_TASK_OUTPUT:
             return note_tasks_open_output(app);
+        case CMD_CONFIGURE_TASKS:
+            (void)note_tasks_open_config(app);
+            return 1;
+        case CMD_TOGGLE_CONSOLE:
+            note_console_toggle(app);
+            return 1;
         case CMD_FORMAT_DOC:
             if (!tab || tab->is_diff) return 0;
             if (note_format_document(app, tab, now_sec, 0)) note_cmd_mark_tab_edited(app, tab, now_sec);
@@ -470,6 +478,8 @@ static Str note_cmd_badge_w4(const NoteApp *app, const NoteTab *tab, NoteCmdId i
             return app->paint_fmt_active ? STR("ON") : STR_EMPTY;
         case CMD_TOGGLE_SPELL_CHECK:
             return app->spell_check ? STR("ON") : STR("OFF");
+        case CMD_TOGGLE_CONSOLE:
+            return note_console_is_open(app) ? STR("ON") : STR("OFF");
         default:
             return STR_EMPTY;
     }

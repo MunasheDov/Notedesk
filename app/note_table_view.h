@@ -304,7 +304,8 @@ b32 note_tbl_apply_col_fmt(NoteApp *app, NoteTab *tab, i32 col, NoteColFmt fmt, 
     ts->col_fmt[col] = fmt;
     ts->layout_gen = 0;
     i32 changed = 0;
-    if (fmt != COL_FMT_AUTO && fmt != COL_FMT_TEXT && !note_tbl_exec_col_xform(app, tab, ts, col, 1, (u32)fmt, now_sec, &changed)) return 0;
+    if (fmt != COL_FMT_AUTO && fmt != COL_FMT_TEXT && tab->doc.total_bytes > 0 &&
+        !note_tbl_exec_col_xform(app, tab, ts, col, 1, (u32)fmt, now_sec, &changed)) return 0;
     if (app) {
         app->fast_paint.valid = 0;
         if (changed > 0) note_app_set_status_fmt(app, "Formatted column %d as %s (%d cells)", col + 1, fname, changed);
@@ -316,6 +317,12 @@ b32 note_tbl_apply_col_align(NoteTab *tab, i32 col, NoteColAlign align) {
     NoteTableState *ts = (tab && col >= 0 && col < NOTE_TBL_MAX_COLS) ? note_tab_ensure_table_state(tab) : 0;
     if (!ts) return 0;
     ts->col_align[col] = align;
+    const NoteDoc *doc = note_tbl_doc_const(tab);
+    i64 total_rows = i64_max(1, doc ? doc_total_lines(doc) : 1);
+    u32 ca = (align == COL_ALIGN_LEFT) ? (u32)NCELL_ALIGN_LEFT
+             : ((align == COL_ALIGN_CENTER) ? (u32)NCELL_ALIGN_CENTER
+                : ((align == COL_ALIGN_RIGHT) ? (u32)NCELL_ALIGN_RIGHT : (u32)NCELL_ALIGN_AUTO));
+    (void)note_sheet_apply_style_range(0, tab, 0, col, total_rows - 1, col, NSH_OP_SET_ALIGN, ca);
     return 1;
 }
 b32 note_tbl_apply_col_rule(NoteApp *app, NoteTab *tab, i32 col, u32 rule_kind, f64 now_sec) {
@@ -848,13 +855,17 @@ static void note_table_draw_viewport(NoteUi *ui, NoteTab *tab, Rect ed_r) {
         char hev_buf[NSH_EVAL_BUF_CAP];
         b32 ed_hdr = (ts->has_header && ts->editing && ts->edit_row == 0 && ts->edit_col == col) ? 1 : 0;
         Str lbl = (ts->has_header && col < hdr_ncells) ? str_make(tbuf + cells[col].text_off, cells[col].text_len) : note_tbl_col_alpha_label(col, alpha_buf, (isize)sizeof(alpha_buf));
-        if (!ed_hdr && ts->has_header && doc && lbl.len >= 2 && lbl.data[0] == '=') {
-            Str ev = note_sheet_eval_cell_at_pub(doc, delim, lbl, 0, col, ts->has_header, hev_buf, (isize)sizeof(hev_buf));
-            if (ev.len > 0) lbl = ev;
+        Str h_raw = lbl;
+        if (!ed_hdr && ts->has_header && doc && note_sheet_str_is_formula(lbl)) {
+            Str ev = note_sheet_eval_cell_at_pub(doc, delim, note_sheet_trim_lead(lbl), 0, col, ts->has_header, hev_buf, (isize)sizeof(hev_buf));
+            if (ev.len > 0) {
+                h_raw = ev;
+                lbl = ev;
+            }
         }
         NoteCellStyle hcs;
         b32 has_hcs = ts->has_header ? note_sheet_resolve_cell_style(st, 0, col, r0, c0, r1, c1, &hcs) : 0;
-        if (ts->has_header && !ed_hdr) (void)note_sheet_cond_eval_cell(st, 0, col, lbl, &hcs, &has_hcs);
+        if (ts->has_header && !ed_hdr) (void)note_sheet_cond_eval_cell_ex(doc, delim, ts->has_header, st, 0, col, h_raw, lbl, &hcs, &has_hcs);
         b32 h_has_bg = 0;
         Color h_bg = th->bar_bg, h_fg = th->text;
         if (has_hcs) {
@@ -916,16 +927,23 @@ static void note_table_draw_viewport(NoteUi *ui, NoteTab *tab, Rect ed_r) {
             cx += col_w;
             if (cr.x + cr.w <= g.lay.body_r.x) continue;
             if (cr.x >= g.lay.body_r.x + g.lay.body_r.w) break;
+            char raw_ev_buf[NSH_EVAL_BUF_CAP];
             char ev_buf[NSH_EVAL_BUF_CAP];
             b32 is_ed_cell = (ts->editing && ts->edit_row == row_idx && ts->edit_col == col) ? 1 : 0;
             Str cs = (!is_ed_cell && col < nc && cells[col].text_len > 0) ? str_make(tbuf + cells[col].text_off, cells[col].text_len) : STR_EMPTY;
-            if (!is_ed_cell && doc && cs.len >= 2 && cs.data[0] == '=') {
-                Str ev = note_sheet_eval_cell_at_pub(doc, delim, cs, row_idx, col, ts->has_header, ev_buf, (isize)sizeof(ev_buf));
-                if (ev.len > 0) cs = note_sheet_format_eval_pub(ev, ts->col_fmt[col], ev_buf, (isize)sizeof(ev_buf));
+            Str raw_eval = cs;
+            if (!is_ed_cell && doc && note_sheet_str_is_formula(cs)) {
+                Str ev = note_sheet_eval_cell_at_pub(doc, delim, note_sheet_trim_lead(cs), row_idx, col, ts->has_header, raw_ev_buf, (isize)sizeof(raw_ev_buf));
+                if (ev.len > 0) {
+                    raw_eval = ev;
+                    cs = note_sheet_format_eval_pub(ev, ts->col_fmt[col], ev_buf, (isize)sizeof(ev_buf));
+                }
+            } else if (!is_ed_cell && cs.len > 0 && ts->col_fmt[col] != COL_FMT_AUTO && ts->col_fmt[col] != COL_FMT_TEXT) {
+                cs = note_sheet_format_eval_pub(cs, ts->col_fmt[col], ev_buf, (isize)sizeof(ev_buf));
             }
             NoteCellStyle cstyle;
             b32 has_cs = note_sheet_resolve_cell_style(st, row_idx, col, r0, c0, r1, c1, &cstyle);
-            if (!is_ed_cell) (void)note_sheet_cond_eval_cell(st, row_idx, col, cs, &cstyle, &has_cs);
+            if (!is_ed_cell) (void)note_sheet_cond_eval_cell_ex(doc, delim, ts->has_header, st, row_idx, col, raw_eval, cs, &cstyle, &has_cs);
             b32 c_has_bg = 0;
             Color c_bg = th->bg, c_fg = th->text;
             if (has_cs) {
@@ -947,7 +965,14 @@ static void note_table_draw_viewport(NoteUi *ui, NoteTab *tab, Rect ed_r) {
                 md_hl_csv_cell_hl(app, c, th, row_idx, row_line, cells, nc, ts->col_count, col, cs, fit, cfst, g.fpx, tx, cr, g.lay.body_r, find_q, row_idx == ts->cur_row && col == ts->cur_col);
                 if (fit.len > 0) {
                     canvas_push_clip(c, cr);
-                    draw_text_deco(c, cfst, g.fpx, tx, cr.y + (cr.h - cfm.line_height) / 2, fit, c_fg, note_sheet_cell_deco(has_cs ? &cstyle : 0));
+                    i32 cty = cr.y + (cr.h - cfm.line_height) / 2;
+                    TextDeco cdeco = note_sheet_cell_deco(has_cs ? &cstyle : 0);
+                    b32 custom_fg = (has_cs && (cstyle.flags & NCELL_F_HAS_FG) != 0u) ? 1 : 0;
+                    if (app->syntax_highlight && !custom_fg && (note_sheet_str_is_formula(fit) || note_sheet_str_is_error(fit))) {
+                        (void)note_sheet_draw_syn_text_deco(c, th, cfst, g.fpx, tx, cty, fit, c_fg, cdeco);
+                    } else {
+                        draw_text_deco(c, cfst, g.fpx, tx, cty, fit, c_fg, cdeco);
+                    }
                     canvas_pop_clip(c);
                 }
                 if (row_idx == ts->cur_row && col == ts->cur_col) draw_rect_outline(c, cr, th->accent_bg, NTBL_CMN_SEL_BORDER_W);

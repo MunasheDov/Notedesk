@@ -1,0 +1,592 @@
+#pragma once
+
+/*
+ * app/note_console_ansi.h — Output Console State, ANSI CSI/SGR/OSC Parser,
+ * Theme-Adaptive 16/256/24-bit Palette & Undo-Safe Span Snapshots (Pure C11).
+ *
+ * Included by app/note_console.h. Zero libc/POSIX, Win64 -Wstack-usage=4096 safe.
+ */
+
+#include "app/note_ui.h"
+#include "app/note_v3_ext.h"
+
+enum {
+    NCON_MAX_SPANS       = 65536,
+    NCON_SNAP_CAP        = 16,
+    NCON_CMD_CAP         = 256,
+    NCON_HDR_MIN_H       = 24,
+    NCON_PAD_X_MIN       = 6,
+    NCON_PAD_Y_MIN       = 4,
+    NCON_GAP_S           = 4,
+    NCON_GAP_XS          = 2,
+    NCON_BTN_PAD_MIN     = 6,
+    NCON_SB_MIN_W        = 8,
+    NCON_PILL_PAD_X      = 6,
+    NCON_PILL_MIN_H      = 16,
+    NCON_PILL_BG_A       = 44,
+    NCON_ACCENT_H        = 2,
+    NCON_WHEEL_ROWS      = 3,
+    NCON_PAGE_MIN_ROWS   = 4,
+    NCON_MAX_VIS_ROWS    = 160,
+    NCON_TAB_W           = 4,
+    NCON_MAX_SGR_PARAMS  = 16,
+    NCON_LIGHT_BG_SUM    = 384,
+    NCON_ANSI_ESC        = 0x1Bu,
+    NCON_ANSI_BEL        = 0x07u,
+    NCON_CSI_PARAM_LO    = 0x20u,
+    NCON_CSI_PARAM_HI    = 0x3Fu,
+    NCON_CSI_FINAL_LO    = 0x40u,
+    NCON_CSI_FINAL_HI    = 0x7Eu,
+    NCON_SGR_RESET       = 0,
+    NCON_SGR_BOLD        = 1,
+    NCON_SGR_DIM         = 2,
+    NCON_SGR_UL          = 4,
+    NCON_SGR_NO_BOLD     = 22,
+    NCON_SGR_NO_UL       = 24,
+    NCON_SGR_FG_LO       = 30,
+    NCON_SGR_FG_HI       = 37,
+    NCON_SGR_FG_EXT      = 38,
+    NCON_SGR_FG_DEF      = 39,
+    NCON_SGR_BG_LO       = 40,
+    NCON_SGR_BG_HI       = 47,
+    NCON_SGR_BG_EXT      = 48,
+    NCON_SGR_BG_DEF      = 49,
+    NCON_SGR_BFG_LO      = 90,
+    NCON_SGR_BFG_HI      = 97,
+    NCON_SGR_BBG_LO      = 100,
+    NCON_SGR_BBG_HI      = 107,
+    NCON_SGR_EXT_256     = 5,
+    NCON_SGR_EXT_RGB     = 2,
+    NCON_RGB_G_OFF       = 3,
+    NCON_RGB_B_OFF       = 4,
+    NCON_RGB_SKIP        = 4,
+    NCON_CUBE_BASE       = 16,
+    NCON_CUBE_END        = 232,
+    NCON_CUBE_STEP       = 6,
+    NCON_GRAY_BASE       = 8,
+    NCON_GRAY_STEP       = 10,
+    NCON_RGB_MASK        = 0xFFu,
+    NCON_RGB_R_SH        = 16,
+    NCON_RGB_G_SH        = 8,
+    NCON_CM_NONE         = 0,
+    NCON_CM_IDX16        = 1,
+    NCON_CM_RGB          = 2,
+    NCON_AF_BOLD         = 1u << 0,
+    NCON_AF_DIM          = 1u << 1,
+    NCON_AF_UL           = 1u << 2,
+    NCON_AF_FG_IDX       = 1u << 3,
+    NCON_AF_FG_RGB       = 1u << 4,
+    NCON_AF_BG_IDX       = 1u << 5,
+    NCON_AF_BG_RGB       = 1u << 6,
+    NCON_DIM_NUM         = 55,
+    NCON_DIM_DEN         = 100,
+    NCON_BG_ALPHA        = 92,
+    NCON_DBLCLK_DIST     = 6,
+    NCON_CLICK_WORD      = 2,
+    NCON_CLICK_LINE      = 3,
+    NCON_CMD_MIN_W       = 64,
+    NCON_HSCROLL_STEP    = 48,
+    NCON_MIN_WRAP_W      = 40,
+    NCON_ANSI_IDX_COUNT  = 16,
+    NCON_ANSI_BRIGHT_OFF = 8,
+    NCON_HDR_BTN_H_MIN   = 18,
+    NCON_SNAP_INIT_CAP   = 256,
+};
+
+static const f32 NCON_HDR_H_DP      = 26.0f;
+static const f32 NCON_PAD_X_DP      = 8.0f;
+static const f32 NCON_PAD_Y_DP      = 4.0f;
+static const f32 NCON_BTN_PAD_DP    = 8.0f;
+static const f32 NCON_HDR_BTN_H_DP  = 20.0f;
+static const f64 NCON_DBLCLK_SEC    = 0.45;
+
+typedef struct {
+    i64 lo;
+    i64 hi;
+    u32 fg;
+    u32 bg;
+    u8  flags;
+} NoteAnsiSpan;
+
+typedef struct {
+    b32           valid;
+    i32           undo_depth;
+    i64           total_bytes;
+    NoteAnsiSpan *spans;
+    i32           count;
+} NoteConsoleSnap;
+
+typedef struct {
+    b32             open;
+    b32             append_mode;
+    b32             word_wrap;
+    b32             has_run;
+    b32             last_timed_out;
+    i32             last_exit_code;
+    i32             last_elapsed_ms;
+    i32             last_diag_count;
+    char            last_cmd[NCON_CMD_CAP];
+    char            last_cwd[PATH_CAP];
+    NoteDoc         doc;
+    NoteAnsiSpan   *spans;
+    i32             span_count;
+    i32             span_cap;
+    NoteConsoleSnap snaps[NCON_SNAP_CAP];
+    i32             snap_next;
+    ScrollState     scroll;
+    i32             scroll_x;
+    b32             selecting;
+    i32             click_count;
+    f64             last_click_sec;
+    i32             last_click_x;
+    i32             last_click_y;
+    i32             last_view_h;
+    i32             last_wrap_w;
+    b32             scroll_to_cursor;
+    b32             scroll_to_end;
+    i32            *wrap_prefix;
+    i32             wrap_lines;
+    i32             wrap_cap;
+    i32             wrap_total;
+    u64             wrap_gen;
+    i32             wrap_fpx;
+    i32             wrap_w;
+    b32             wrap_on;
+} NoteConsoleState;
+
+typedef struct {
+    u8  fg_mode;
+    u8  bg_mode;
+    u8  attrs;
+    u32 fg_val;
+    u32 bg_val;
+} NoteAnsiCursor;
+
+typedef struct {
+    i64 line_idx;
+    i64 line_doc_start;
+    i32 seg_start;
+    i32 seg_end;
+    i32 y;
+    b32 is_last_subrow;
+} NoteConVisRow;
+
+/* ---- Lifecycle & State Access ---- */
+
+static NoteConsoleState *ncon_get(const NoteApp *app) {
+    const NoteAppV3State *v3 = note_app_v3_get(app);
+    return v3 ? (NoteConsoleState *)v3->console : 0;
+}
+
+static NoteConsoleState *ncon_ensure(NoteApp *app) {
+    NoteAppV3State *v3 = note_app_v3_ensure(app);
+    if (!v3) return 0;
+    if (!v3->console) {
+        NoteConsoleState *con = (NoteConsoleState *)os_mem_calloc(1, sizeof(NoteConsoleState));
+        if (!con) return 0;
+        doc_init(&con->doc);
+        con->word_wrap = 1;
+        v3->console = con;
+    }
+    return (NoteConsoleState *)v3->console;
+}
+
+void note_console_free(NoteApp *app) {
+    NoteAppV3State *v3 = app ? (NoteAppV3State *)app->v3_app : 0;
+    if (!v3 || !v3->console) return;
+    NoteConsoleState *con = (NoteConsoleState *)v3->console;
+    doc_free(&con->doc);
+    os_mem_free(con->spans);
+    os_mem_free(con->wrap_prefix);
+    for (i32 i = 0; i < NCON_SNAP_CAP; ++i) {
+        os_mem_free(con->snaps[i].spans);
+    }
+    os_mem_free(con);
+    v3->console = 0;
+}
+
+b32 note_console_is_open(const NoteApp *app) {
+    const NoteConsoleState *con = ncon_get(app);
+    return (con && con->open) ? 1 : 0;
+}
+
+void note_console_set_open(NoteApp *app, b32 open, b32 focus_console) {
+    if (!app) return;
+    NoteConsoleState *con = open ? ncon_ensure(app) : ncon_get(app);
+    if (!con) return;
+    con->open = open ? 1 : 0;
+    if (open) {
+        if (focus_console) {
+            app->focus = FOCUS_CONSOLE;
+            app->caret_blink_epoch = app->last_time_sec;
+            app->caret_visible = 1;
+        }
+    } else if (app->focus == FOCUS_CONSOLE) {
+        app->focus = FOCUS_EDITOR;
+    }
+    app->fast_paint.valid = 0;
+    app->immediate_redraw = 1;
+}
+
+void note_console_toggle(NoteApp *app) {
+    if (!app) return;
+    NoteConsoleState *con = ncon_ensure(app);
+    if (!con) return;
+    if (!con->open) {
+        note_console_set_open(app, 1, 1);
+    } else if (app->focus != FOCUS_CONSOLE) {
+        app->focus = FOCUS_CONSOLE;
+        app->caret_blink_epoch = app->last_time_sec;
+        app->caret_visible = 1;
+        app->fast_paint.valid = 0;
+        app->immediate_redraw = 1;
+    } else {
+        note_console_set_open(app, 0, 0);
+    }
+}
+
+void note_console_set_append(NoteApp *app, b32 append_mode) {
+    NoteConsoleState *con = ncon_ensure(app);
+    if (!con) return;
+    con->append_mode = append_mode ? 1 : 0;
+    app->fast_paint.valid = 0;
+}
+
+b32 note_console_is_append(const NoteApp *app) {
+    const NoteConsoleState *con = ncon_get(app);
+    return (con && con->append_mode) ? 1 : 0;
+}
+
+/* ---- ANSI Span Storage, Snapshots & Edit Synchronization ---- */
+
+static void ncon_push_span(NoteConsoleState *con, i64 lo, i64 hi, const NoteAnsiCursor *ac) {
+    if (!con || !ac || hi <= lo || con->span_count >= NCON_MAX_SPANS) return;
+    u8 flags = ac->attrs;
+    if (ac->fg_mode == NCON_CM_IDX16) flags |= (u8)NCON_AF_FG_IDX;
+    else if (ac->fg_mode == NCON_CM_RGB) flags |= (u8)NCON_AF_FG_RGB;
+    if (ac->bg_mode == NCON_CM_IDX16) flags |= (u8)NCON_AF_BG_IDX;
+    else if (ac->bg_mode == NCON_CM_RGB) flags |= (u8)NCON_AF_BG_RGB;
+    if (flags == 0u) return;
+
+    if (con->span_count > 0) {
+        NoteAnsiSpan *prev = &con->spans[con->span_count - 1];
+        if (prev->hi == lo && prev->flags == flags && prev->fg == ac->fg_val && prev->bg == ac->bg_val) {
+            prev->hi = hi;
+            return;
+        }
+    }
+    if (con->span_count >= con->span_cap) {
+        i32 ncap = (con->span_cap > 0) ? (con->span_cap * 2) : NCON_SNAP_INIT_CAP;
+        if (ncap > NCON_MAX_SPANS) ncap = NCON_MAX_SPANS;
+        NoteAnsiSpan *nb = (NoteAnsiSpan *)os_mem_alloc((usize)ncap * sizeof(NoteAnsiSpan));
+        if (!nb) return;
+        if (con->spans && con->span_count > 0) {
+            mem_copy(nb, con->spans, (usize)con->span_count * sizeof(NoteAnsiSpan));
+        }
+        os_mem_free(con->spans);
+        con->spans = nb;
+        con->span_cap = ncap;
+    }
+    NoteAnsiSpan *sp = &con->spans[con->span_count++];
+    sp->lo = lo;
+    sp->hi = hi;
+    sp->fg = ac->fg_val;
+    sp->bg = ac->bg_val;
+    sp->flags = flags;
+}
+
+static void ncon_save_snap(NoteConsoleState *con) {
+    if (!con) return;
+    i32 depth = note_doc_undo_depth(&con->doc);
+    i32 slot = IDX_NONE;
+    for (i32 i = 0; i < NCON_SNAP_CAP; ++i) {
+        if (con->snaps[i].valid && con->snaps[i].undo_depth == depth) {
+            slot = i;
+            break;
+        }
+    }
+    if (slot < 0) {
+        slot = con->snap_next % NCON_SNAP_CAP;
+        con->snap_next++;
+    }
+    NoteConsoleSnap *sn = &con->snaps[slot];
+    os_mem_free(sn->spans);
+    sn->spans = 0;
+    sn->count = 0;
+    sn->valid = 1;
+    sn->undo_depth = depth;
+    sn->total_bytes = con->doc.total_bytes;
+    if (con->span_count > 0 && con->spans) {
+        sn->spans = (NoteAnsiSpan *)os_mem_alloc((usize)con->span_count * sizeof(NoteAnsiSpan));
+        if (sn->spans) {
+            mem_copy(sn->spans, con->spans, (usize)con->span_count * sizeof(NoteAnsiSpan));
+            sn->count = con->span_count;
+        }
+    }
+}
+
+static b32 ncon_restore_snap(NoteConsoleState *con) {
+    if (!con) return 0;
+    i32 depth = note_doc_undo_depth(&con->doc);
+    for (i32 i = 0; i < NCON_SNAP_CAP; ++i) {
+        const NoteConsoleSnap *sn = &con->snaps[i];
+        if (!sn->valid || sn->undo_depth != depth || sn->total_bytes != con->doc.total_bytes) continue;
+        if (sn->count <= 0) {
+            con->span_count = 0;
+            return 1;
+        }
+        if (sn->count > con->span_cap) {
+            NoteAnsiSpan *nb = (NoteAnsiSpan *)os_mem_alloc((usize)sn->count * sizeof(NoteAnsiSpan));
+            if (!nb) return 0;
+            os_mem_free(con->spans);
+            con->spans = nb;
+            con->span_cap = sn->count;
+        }
+        if (sn->spans) mem_copy(con->spans, sn->spans, (usize)sn->count * sizeof(NoteAnsiSpan));
+        con->span_count = sn->count;
+        return 1;
+    }
+    return 0;
+}
+
+static void ncon_adjust_spans(NoteConsoleState *con, i64 edit_pos, i64 delta) {
+    if (!con || !con->spans || con->span_count <= 0 || delta == 0) return;
+    i32 out = 0;
+    i64 del_hi = (delta < 0) ? (edit_pos - delta) : edit_pos;
+    for (i32 i = 0; i < con->span_count; ++i) {
+        NoteAnsiSpan sp = con->spans[i];
+        if (delta > 0) {
+            if (sp.lo >= edit_pos) sp.lo += delta;
+            if (sp.hi > edit_pos) sp.hi += delta;
+        } else {
+            if (sp.hi <= edit_pos) {
+                /* untouched before deletion */
+            } else if (sp.lo >= del_hi) {
+                sp.lo += delta;
+                sp.hi += delta;
+            } else {
+                if (sp.lo > edit_pos) sp.lo = edit_pos;
+                if (sp.hi > del_hi) sp.hi += delta;
+                else sp.hi = edit_pos;
+            }
+        }
+        if (sp.hi > sp.lo) con->spans[out++] = sp;
+    }
+    con->span_count = out;
+}
+
+/* ---- ANSI CSI / SGR / OSC Parser & Palette ---- */
+
+static u32 ncon_ansi_256_to_rgb(i32 idx) {
+    static const u8 kCube[NCON_CUBE_STEP] = { 0u, 95u, 135u, 175u, 215u, 255u };
+    if (idx < NCON_CUBE_BASE) return (u32)i32_clamp(0, idx, NCON_ANSI_IDX_COUNT - 1);
+    if (idx < NCON_CUBE_END) {
+        i32 v = idx - NCON_CUBE_BASE;
+        i32 r = v / (NCON_CUBE_STEP * NCON_CUBE_STEP);
+        i32 g = (v / NCON_CUBE_STEP) % NCON_CUBE_STEP;
+        i32 b = v % NCON_CUBE_STEP;
+        return ((u32)kCube[r] << NCON_RGB_R_SH) | ((u32)kCube[g] << NCON_RGB_G_SH) | (u32)kCube[b];
+    }
+    u32 gy = (u32)i32_clamp(0, NCON_GRAY_BASE + (idx - NCON_CUBE_END) * NCON_GRAY_STEP, (i32)NCON_RGB_MASK);
+    return (gy << NCON_RGB_R_SH) | (gy << NCON_RGB_G_SH) | gy;
+}
+
+static void ncon_apply_sgr(NoteAnsiCursor *ac, const i32 *params, i32 pcount) {
+    if (!ac) return;
+    if (pcount <= 0) {
+        mem_zero(ac, sizeof(*ac));
+        return;
+    }
+    for (i32 i = 0; i < pcount; ++i) {
+        i32 p = params[i];
+        if (p == NCON_SGR_RESET) {
+            mem_zero(ac, sizeof(*ac));
+        } else if (p == NCON_SGR_BOLD) {
+            ac->attrs |= (u8)NCON_AF_BOLD;
+        } else if (p == NCON_SGR_DIM) {
+            ac->attrs |= (u8)NCON_AF_DIM;
+        } else if (p == NCON_SGR_UL) {
+            ac->attrs |= (u8)NCON_AF_UL;
+        } else if (p == NCON_SGR_NO_BOLD) {
+            ac->attrs &= (u8)~(NCON_AF_BOLD | NCON_AF_DIM);
+        } else if (p == NCON_SGR_NO_UL) {
+            ac->attrs &= (u8)~NCON_AF_UL;
+        } else if (p >= NCON_SGR_FG_LO && p <= NCON_SGR_FG_HI) {
+            ac->fg_mode = NCON_CM_IDX16;
+            ac->fg_val = (u32)(p - NCON_SGR_FG_LO);
+        } else if (p == NCON_SGR_FG_DEF) {
+            ac->fg_mode = NCON_CM_NONE;
+            ac->fg_val = 0u;
+        } else if (p >= NCON_SGR_BFG_LO && p <= NCON_SGR_BFG_HI) {
+            ac->fg_mode = NCON_CM_IDX16;
+            ac->fg_val = (u32)(NCON_ANSI_BRIGHT_OFF + (p - NCON_SGR_BFG_LO));
+        } else if (p >= NCON_SGR_BG_LO && p <= NCON_SGR_BG_HI) {
+            ac->bg_mode = NCON_CM_IDX16;
+            ac->bg_val = (u32)(p - NCON_SGR_BG_LO);
+        } else if (p == NCON_SGR_BG_DEF) {
+            ac->bg_mode = NCON_CM_NONE;
+            ac->bg_val = 0u;
+        } else if (p >= NCON_SGR_BBG_LO && p <= NCON_SGR_BBG_HI) {
+            ac->bg_mode = NCON_CM_IDX16;
+            ac->bg_val = (u32)(NCON_ANSI_BRIGHT_OFF + (p - NCON_SGR_BBG_LO));
+        } else if ((p == NCON_SGR_FG_EXT || p == NCON_SGR_BG_EXT) && i + 1 < pcount) {
+            b32 is_fg = (p == NCON_SGR_FG_EXT) ? 1 : 0;
+            i32 mode = params[i + 1];
+            if (mode == NCON_SGR_EXT_256 && i + 2 < pcount) {
+                i32 idx = i32_clamp(0, params[i + 2], (i32)NCON_RGB_MASK);
+                if (is_fg) {
+                    ac->fg_mode = (idx < NCON_CUBE_BASE) ? NCON_CM_IDX16 : NCON_CM_RGB;
+                    ac->fg_val = ncon_ansi_256_to_rgb(idx);
+                } else {
+                    ac->bg_mode = (idx < NCON_CUBE_BASE) ? NCON_CM_IDX16 : NCON_CM_RGB;
+                    ac->bg_val = ncon_ansi_256_to_rgb(idx);
+                }
+                i += 2;
+            } else if (mode == NCON_SGR_EXT_RGB && i + NCON_RGB_B_OFF < pcount) {
+                u32 r = (u32)i32_clamp(0, params[i + 2], (i32)NCON_RGB_MASK);
+                u32 g = (u32)i32_clamp(0, params[i + NCON_RGB_G_OFF], (i32)NCON_RGB_MASK);
+                u32 b = (u32)i32_clamp(0, params[i + NCON_RGB_B_OFF], (i32)NCON_RGB_MASK);
+                u32 rgb = (r << NCON_RGB_R_SH) | (g << NCON_RGB_G_SH) | b;
+                if (is_fg) {
+                    ac->fg_mode = NCON_CM_RGB;
+                    ac->fg_val = rgb;
+                } else {
+                    ac->bg_mode = NCON_CM_RGB;
+                    ac->bg_val = rgb;
+                }
+                i += NCON_RGB_SKIP;
+            }
+        }
+    }
+}
+
+static Str ncon_parse_ansi_stream(Arena *a, Str raw, i64 base_doc_off, NoteConsoleState *opt_con) {
+    if (!a || raw.len <= 0) return STR_EMPTY;
+    u8 *dst = arena_push_raw(a, u8, raw.len + 1);
+    isize out_n = 0;
+    NoteAnsiCursor ac;
+    mem_zero(&ac, sizeof(ac));
+    i64 run_start = base_doc_off;
+
+    for (isize i = 0; i < raw.len;) {
+        u8 ch = raw.data[i];
+        if (ch == (u8)NCON_ANSI_ESC && i + 1 < raw.len) {
+            u8 nx = raw.data[i + 1];
+            if (nx == '[') {
+                isize p = i + 2;
+                while (p < raw.len && raw.data[p] >= (u8)NCON_CSI_PARAM_LO &&
+                       raw.data[p] <= (u8)NCON_CSI_PARAM_HI) p++;
+                if (p < raw.len && raw.data[p] >= (u8)NCON_CSI_FINAL_LO &&
+                    raw.data[p] <= (u8)NCON_CSI_FINAL_HI) {
+                    if (raw.data[p] == 'm' && opt_con) {
+                        i64 cur_off = base_doc_off + (i64)out_n;
+                        ncon_push_span(opt_con, run_start, cur_off, &ac);
+                        i32 params[NCON_MAX_SGR_PARAMS];
+                        i32 pc = 0;
+                        isize s = i + 2;
+                        if (s == p) {
+                            params[pc++] = 0;
+                        } else {
+                            while (s <= p && pc < NCON_MAX_SGR_PARAMS) {
+                                i32 val = 0;
+                                while (s < p && ascii_is_digit(raw.data[s])) {
+                                    val = val * NE_DEC_BASE + (i32)(raw.data[s] - '0');
+                                    s++;
+                                }
+                                params[pc++] = val;
+                                if (s < p && raw.data[s] == ';') s++;
+                                else break;
+                            }
+                        }
+                        ncon_apply_sgr(&ac, params, pc);
+                        run_start = cur_off;
+                    }
+                    i = p + 1;
+                    continue;
+                }
+            } else if (nx == ']') {
+                isize p = i + 2;
+                while (p < raw.len) {
+                    if (raw.data[p] == (u8)NCON_ANSI_BEL) {
+                        p++;
+                        break;
+                    }
+                    if (raw.data[p] == (u8)NCON_ANSI_ESC && p + 1 < raw.len && raw.data[p + 1] == '\\') {
+                        p += 2;
+                        break;
+                    }
+                    p++;
+                }
+                i = p;
+                continue;
+            } else {
+                i += 2;
+                continue;
+            }
+        }
+        if (ch == '\r') {
+            if (i + 1 < raw.len && raw.data[i + 1] == '\n') {
+                i++;
+                continue;
+            }
+            dst[out_n++] = '\n';
+            i++;
+            continue;
+        }
+        dst[out_n++] = ch;
+        i++;
+    }
+    if (opt_con) ncon_push_span(opt_con, run_start, base_doc_off + (i64)out_n, &ac);
+    dst[out_n] = 0;
+    return str_make(dst, out_n);
+}
+
+Str note_console_strip_ansi(Arena *a, Str raw) {
+    return ncon_parse_ansi_stream(a, raw, 0, 0);
+}
+
+Str note_console_get_text(const NoteApp *app, Arena *a) {
+    const NoteConsoleState *con = ncon_get(app);
+    if (!con || !a || con->doc.total_bytes <= 0) return STR_EMPTY;
+    i64 len = con->doc.total_bytes;
+    u8 *buf = arena_push_raw(a, u8, (isize)len + 1);
+    i64 got = doc_read_bytes(&con->doc, 0, buf, len);
+    buf[got] = 0;
+    return str_make(buf, (isize)got);
+}
+
+i32 note_console_span_count(const NoteApp *app) {
+    const NoteConsoleState *con = ncon_get(app);
+    return con ? con->span_count : 0;
+}
+
+static Color ncon_rgb_color(u32 rgb) {
+    return rgba((u8)((rgb >> NCON_RGB_R_SH) & NCON_RGB_MASK),
+                (u8)((rgb >> NCON_RGB_G_SH) & NCON_RGB_MASK),
+                (u8)(rgb & NCON_RGB_MASK), RGBA_MAX);
+}
+
+static Color ncon_palette_color(const ThemePalette *th, u32 idx) {
+    static const u32 kDark16[NCON_ANSI_IDX_COUNT] = {
+        0x4B5563u, 0xF87171u, 0x4ADE80u, 0xFACC15u,
+        0x60A5FAu, 0xC084FCu, 0x22D3EEu, 0xE5E7EBu,
+        0x6B7280u, 0xFCA5A5u, 0x86EFACu, 0xFDE047u,
+        0x93C5FDu, 0xD8B4FEu, 0x67E8F9u, 0xFFFFFFu,
+    };
+    static const u32 kLight16[NCON_ANSI_IDX_COUNT] = {
+        0x1F2937u, 0xB91C1Cu, 0x15803Du, 0xA16207u,
+        0x1D4ED8u, 0x7E22CEu, 0x0E7490u, 0x4B5563u,
+        0x6B7280u, 0xDC2626u, 0x16A34Au, 0xCA8A04u,
+        0x2563EBu, 0x9333EAu, 0x0891B2u, 0x111827u,
+    };
+    b32 is_light = (th && ((i32)th->bg.r + (i32)th->bg.g + (i32)th->bg.b) > NCON_LIGHT_BG_SUM) ? 1 : 0;
+    u32 ci = idx & (u32)(NCON_ANSI_IDX_COUNT - 1);
+    return ncon_rgb_color(is_light ? kLight16[ci] : kDark16[ci]);
+}
+
+static Color ncon_blend_dim(Color fg, Color bg) {
+    i32 r = ((i32)fg.r * NCON_DIM_NUM + (i32)bg.r * (NCON_DIM_DEN - NCON_DIM_NUM)) / NCON_DIM_DEN;
+    i32 g = ((i32)fg.g * NCON_DIM_NUM + (i32)bg.g * (NCON_DIM_DEN - NCON_DIM_NUM)) / NCON_DIM_DEN;
+    i32 b = ((i32)fg.b * NCON_DIM_NUM + (i32)bg.b * (NCON_DIM_DEN - NCON_DIM_NUM)) / NCON_DIM_DEN;
+    return rgba((u8)r, (u8)g, (u8)b, RGBA_MAX);
+}

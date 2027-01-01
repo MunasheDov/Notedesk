@@ -418,12 +418,16 @@ static void draw_editor_viewport(NoteUi *ui, NoteTab *tab, Rect er) {
     }
     if (tab && (tab->view_id == VIEW_TABLE || (syn_lang_is_table(tab->lang) && tab->md_wysiwyg)) &&
         !tab->doc.is_binary && !tab->is_diff) {
+        PROF_BEGIN("note_table_view");
         note_table_draw_viewport(ui, tab, er);
+        PROF_END();
         PROF_END();
         return;
     }
     if (note_diff_is_active(app)) {
+        PROF_BEGIN("note_diff_view");
         note_diff_draw_viewport(ui, er);
+        PROF_END();
         PROF_END();
         return;
     }
@@ -460,7 +464,7 @@ static void draw_editor_viewport(NoteUi *ui, NoteTab *tab, Rect er) {
 
     i32 eff_tab_w = note_tab_effective_tab_width(app, tab);
     i64 total_lines = doc_total_lines(&tab->doc);
-    note_fold_sync(tab);
+    note_fold_sync_viewport(app, tab, ui->now_sec);
     i32 orig_er_h = er.h;
 
     i32 gutter_w = editor_gutter_width(app, tab);

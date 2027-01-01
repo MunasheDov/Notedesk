@@ -227,7 +227,7 @@ static inline b32 note_tab_drag_show_os_preview(NoteUi *ui, const NoteTab *tab, 
         canvas_push_clip(&pc, rect_pad_xy(body, pad, 2));
         if (tab->doc.is_binary) {
             draw_text(&pc, OS_FONT_REGULAR, f10, body.x + pad, ly, STR("[Binary file]"), th->muted_text);
-        } else {
+        } else if (!note_prev_draw_tab_drag_wy_body(app, &pc, th, tab, body, pad, f10, lh)) {
             for (i32 li = 0; li < NTDU_PREV_LINES && start_ln + li < total_ln && ly + lh <= body.y + body.h; ++li) {
                 i64 got = doc_read_line(&tab->doc, start_ln + li, raw_line,
                                         (i64)sizeof(raw_line) - 1, 0, 0);

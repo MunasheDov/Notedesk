@@ -722,15 +722,6 @@ static void note_tbl_draw_col_bar(NoteUi *ui, NoteTab *tab, NoteTableState *ts, 
         }
     }
     nsh_bar_sep(c, th, &row, sep_w);
-    static const char *const kAlLbls[] = { "L", "C", "R" };
-    static const NoteColAlign kAlVals[] = { COL_ALIGN_LEFT, COL_ALIGN_CENTER, COL_ALIGN_RIGHT };
-    for (i32 ai = 0; ai < (i32)countof(kAlVals); ++ai) {
-        if (nsh_bar_btn(ui, &row, gap, f11, str_from_cstr(kAlLbls[ai]), STR("Column alignment"),
-                        ts->col_align[col] == (u8)kAlVals[ai])) {
-            (void)note_tbl_apply_col_align(tab, col, (ts->col_align[col] == (u8)kAlVals[ai]) ? COL_ALIGN_AUTO : kAlVals[ai]);
-        }
-    }
-    nsh_bar_sep(c, th, &row, sep_w);
     static const char *const kRuleLbls[] = { "Trim", "Fill \xE2\x86\x93", "Dedupe" };
     static const u32 kRuleIds[] = { TBL_COL_RULE_TRIM, TBL_COL_RULE_FILL_DOWN, TBL_COL_RULE_DEDUPE_ROW };
     for (i32 ri = 0; ri < (i32)countof(kRuleIds); ++ri) {

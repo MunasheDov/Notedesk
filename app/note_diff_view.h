@@ -1,12 +1,6 @@
 #pragma once
-
-/*
- * app/note_diff_view.h — Side-by-Side Split & Unified Inline Diff Viewport UI (Pure C11).
- *
- * Included by app/note_views.c right after app/note_table_view.h.
- * Zero libc/POSIX headers, Win64 -Wstack-usage=4096 safe, 0 verify-ui violations.
- */
-
+/* app/note_diff_view.h — Side-by-Side Split & Unified Inline Diff Viewport UI (Pure C11).
+ * Included by app/note_views.c right after app/note_table_view.h. Zero libc/POSIX, Win64 stack safe. */
 #include "app/note_diff.h"
 
 enum {
@@ -15,8 +9,8 @@ enum {
     NDIFF_DEL_R           = 229,  NDIFF_DEL_G           = 72,   NDIFF_DEL_B           = 77,   NDIFF_DEL_BG_A_LIGHT  = 34,
     NDIFF_DEL_BG_A_DARK   = 40,   NDIFF_DEL_EM_A_LIGHT  = 88,   NDIFF_DEL_EM_A_DARK   = 102,  NDIFF_ADD_SOLID_HEX   = 0x2EA043u,
     NDIFF_DEL_SOLID_HEX   = 0xE5484Du, NDIFF_MOD_SOLID_HEX = 0xD29922u, NDIFF_HATCH_ALPHA = 55, NDIFF_HATCH_STEP = 8,
-    NDIFF_HATCH_MASK      = 7,    NDIFF_RULER_DEL_BIT   = 1,    NDIFF_RULER_INS_BIT   = 2,    NDIFF_INTRA_CACHE_N   = 64,
-    NDIFF_INTRA_CACHE_MSK = 63,   NDIFF_RGB_R_SHIFT     = 16,
+    NDIFF_HATCH_MASK      = 7,    NDIFF_RULER_DEL_BIT   = 1,    NDIFF_RULER_INS_BIT   = 2,    NDIFF_INTRA_CACHE_N   = 256,
+    NDIFF_INTRA_CACHE_MSK = 255,  NDIFF_RGB_R_SHIFT     = 16,
     NDIFF_THUMB_OVERLAY_A = 190,  NDIFF_HUNK_BAR_W      = 3,    NDIFF_TOGGLE_BAR_H    = 2,    NDIFF_CLOSE_HEX       = 0xE81123u,
     NDIFF_CLOSE_DN_HEX    = 0xC4101Eu, NDIFF_CLOSE_FG_HEX = 0xFFFFFFu, NDIFF_HDR_H_MIN = 26,  NDIFF_CLOSE_MIN_W     = 26,
     NDIFF_NAV_MIN_W       = 24,   NDIFF_BTN_PAD_MIN     = 6,    NDIFF_ICON_MIN        = 8,    NDIFF_SIDE_MIN_W      = 72,
@@ -582,18 +576,25 @@ static void note_diff_draw_hbar(NoteUi *ui, NoteDiffView *dv, const NoteDiffGeom
         *ui->f.needs_redraw = 1;
     }
 }
-
 /* ---- Row Rendering Helpers ---- */
-
 static void note_diff_draw_intra_spans(SwCanvas *c, Str line, const NoteDiffIntraSpan *spans, i32 n,
                                        i32 base_x, i32 ry, i32 lh, i32 fpx, i32 tab_w, Color col) {
+    i32 cur_b = 0, cur_x = 0;
     for (i32 i = 0; i < n; ++i) {
-        i32 s0 = i32_clamp(0, spans[i].start, (i32)line.len);
-        i32 s1 = i32_clamp(s0, spans[i].end, (i32)line.len);
+        i32 s0 = i32_clamp(0, spans[i].start, (i32)line.len), s1 = i32_clamp(s0, spans[i].end, (i32)line.len);
         if (s1 <= s0) continue;
-        i32 x0 = base_x + note_measure_span_px(line, 0, s0, 0, OS_FONT_MONO, fpx, tab_w);
-        i32 x1 = base_x + note_measure_span_px(line, 0, s1, 0, OS_FONT_MONO, fpx, tab_w);
-        draw_rect_fill(c, rect_make(x0, ry, i32_max(2, x1 - x0), lh), col);
+        if (s0 < cur_b) {
+            cur_b = 0;
+            cur_x = 0;
+        }
+        if (s0 > cur_b) {
+            cur_x += note_measure_span_px(line, cur_b, s0, cur_x, OS_FONT_MONO, fpx, tab_w);
+            cur_b = s0;
+        }
+        i32 x0 = base_x + cur_x;
+        cur_x += note_measure_span_px(line, cur_b, s1, cur_x, OS_FONT_MONO, fpx, tab_w);
+        cur_b = s1;
+        draw_rect_fill(c, rect_make(x0, ry, i32_max(2, (base_x + cur_x) - x0), lh), col);
     }
 }
 static b32 note_diff_draw_fold_row(NoteUi *ui, const NoteDiffGeom *g, const NoteDiffVisRow *vr, Rect row_r, b32 hot) {

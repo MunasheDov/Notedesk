@@ -14,6 +14,7 @@
 
 enum {
     NFD_MAX_SCAN_LINES = 65536,
+    NFD_DEFER_LINES    = 512,
     NFD_INIT_CAP       = 64,
     NFD_GROW           = 2,
     NFD_STACK_CAP      = 128,
@@ -491,6 +492,8 @@ static void note_fold_scan_xml(const NoteDoc *d, SynLang lang, i64 scan_lines,
     }
 }
 
+static const f64 NFD_DEBOUNCE_SEC = 0.25;
+
 static void note_fold_sync(NoteTab *tab) {
     if (!tab || tab->is_diff) return;
     NoteFoldMode mode = note_fold_lang_mode(tab->lang);
@@ -504,6 +507,7 @@ static void note_fold_sync(NoteTab *tab) {
         return;
     }
 
+    PROF_BEGIN("note_fold_sync");
     ArenaTemp scratch = scratch_begin(0, 0);
     i64 *old_col = 0;
     i32 old_col_cnt = 0;
@@ -574,6 +578,22 @@ static void note_fold_sync(NoteTab *tab) {
     }
 
     scratch_end(scratch);
+    PROF_END();
+}
+
+static void note_fold_sync_viewport(const NoteApp *app, NoteTab *tab, f64 now_sec) {
+    if (!tab || tab->is_diff) return;
+    NoteFoldMode mode = note_fold_lang_mode(tab->lang);
+    if (mode == NFD_MODE_NONE && !tab->v3_ext) return;
+    const NoteTabV3Ext *ext = note_tab_v3_get(tab);
+    if (ext && ext->fold.lang == tab->lang && ext->fold.edit_gen == tab->doc.edit_gen) return;
+    if (ext && ext->fold.lang == tab->lang && !ext->fold.any_collapsed &&
+        doc_total_lines(&tab->doc) > (i64)NFD_DEFER_LINES &&
+        app && app->last_user_edit_sec > 0.0 && now_sec >= app->last_user_edit_sec &&
+        (now_sec - app->last_user_edit_sec) < NFD_DEBOUNCE_SEC) {
+        return;
+    }
+    note_fold_sync(tab);
 }
 
 /* ---- O(log N) Lookup & Navigation Helpers ---- */

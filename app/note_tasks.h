@@ -20,8 +20,11 @@ enum {
     NTASK_DRIVE_MIN = 3,      NTASK_RUST_ARROW_LEN = 4,    NTASK_SPAN_READ_CAP = 256,  NTASK_VAR_COUNT = 8,
     NTASK_SEV_HEAD_MAX = 28,
 };
-static const f64 NTASK_POLL_SEC = 0.5;
-static const f64 NTASK_MS_PER_SEC_F = 1000.0;
+static const f64 NTASK_POLL_SEC        = 0.5;
+static const f64 NTASK_MS_PER_SEC_F    = 1000.0;
+static const f64 NTASK_TOAST_OK_SEC    = 2.0;
+static const f64 NTASK_TOAST_INFO_SEC  = 2.8;
+static const f64 NTASK_TOAST_ERR_SEC   = 2.8;
 
 typedef struct { char ext[NTASK_EXT_CAP], cmd[NTASK_CMD_CAP], error_format[NTASK_FMT_CAP]; i32 timeout_ms; } NoteTaskRule;
 typedef struct {
@@ -519,23 +522,120 @@ static b32 ntask_write_output_tab(NoteApp *app, Str text, b32 switch_to) {
     app->fast_paint.valid = 0;
     return 1;
 }
+static void ntask_feedback(NoteApp *app, i32 tab_idx, const char *status, const char *toast, u8 kind, f64 hold_sec, f64 now_sec) {
+    if (!app) return;
+    if (status && status[0]) note_app_set_status(app, status);
+    if (toast && toast[0] && tab_idx >= 0 && tab_idx < app->tab_count) {
+        note_app_show_toast_ex(app, tab_idx, toast, kind, hold_sec, now_sec);
+    }
+    app->fast_paint.valid = 0;
+    app->immediate_redraw = 1;
+}
 b32 note_tasks_open_output(NoteApp *app) {
     if (!app) return 0;
     NoteTaskMgr *mgr = (NoteTaskMgr *)app->task_mgr;
     Str body = (mgr && mgr->has_output && mgr->last_output) ? str_make(mgr->last_output, mgr->last_output_len)
-                                                            : STR("No task output yet. Press Ctrl+F5 to run the file task.\n");
+                                                            : STR("No task output yet. Press Ctrl+F5 to run the file task.\n"
+                                                                  "To configure tasks, open Tools > Configure File Tasks...\n");
     b32 ok = ntask_write_output_tab(app, body, 1);
     if (ok && app->popover != POP_NONE) note_app_close_popover(app, 0);
     return ok;
 }
+b32 note_tasks_open_config(NoteApp *app) {
+    static const char kStarterIni[] =
+        "# NoteDesk File Tasks (Ctrl+F5) & External Formatters (Shift+Alt+F)\n"
+        "# Save this file to apply changes immediately — no restart needed.\n"
+        "#\n"
+        "# Built-in defaults already exist for: c, cpp/cc/cxx, py, sh, js/mjs, go, rs.\n"
+        "# Add a [ext] section below to override a built-in or support a new filetype.\n"
+        "# Add a [default] section as a fallback for any extension without a rule.\n"
+        "#\n"
+        "# Template variables for cmd:\n"
+        "#   $filepath  Full path to the active file\n"
+        "#   $file      Filename with extension\n"
+        "#   $filedir   Parent directory (also the default working directory)\n"
+        "#   $filestem  Filename without extension\n"
+        "#   $fileext   Extension without leading dot\n"
+        "#   $line      Current cursor line (1-based)\n"
+        "#   $col       Current cursor column (1-based)\n"
+        "#   $sel       Selected text (up to 1024 bytes)\n"
+        "#\n"
+        "# Optional keys per section:\n"
+        "#   error_format = $file:$line:$col: $sev: $msg   (attaches inline diagnostics)\n"
+        "#   timeout_ms   = 10000                          (250..120000 ms)\n"
+        "#\n"
+        "# Examples (uncomment to enable):\n"
+        "# [py]\n"
+        "# cmd = python3 \"$filepath\"\n"
+        "# timeout_ms = 15000\n"
+        "#\n"
+        "# [c]\n"
+        "# cmd = cc -Wall -Wextra -fsyntax-only \"$filepath\"\n"
+        "# error_format = $file:$line:$col: $sev: $msg\n"
+        "#\n"
+        "# [md]\n"
+        "# cmd = wc -w \"$filepath\"\n"
+        "#\n"
+        "# [default]\n"
+        "# cmd = echo \"Running $file ($filepath)\"\n"
+        "#\n"
+        "# Optional external formatter pipes for Shift+Alt+F (reads stdin, writes stdout):\n"
+        "# [format.py]\n"
+        "# cmd = black -q -\n";
+    if (!app) return 0;
+    if (app->no_config || !app->config_dir[0]) {
+        ntask_feedback(app, app->active_tab,
+                       "Tasks config unavailable (--no-config)",
+                       "Tasks config disabled (--no-config)", NOTE_TOAST_INFO, NTASK_TOAST_INFO_SEC, app->last_time_sec);
+        return 0;
+    }
+    ArenaTemp sc = scratch_begin(0, 0);
+    char *path = arena_push_raw(sc.arena, char, PATH_CAP);
+    const char *sep = cstr_find_last_char(app->config_dir, '\\') ? "\\" : "/";
+    cstr_fmt(path, PATH_CAP, "%s%stasks.ini", app->config_dir, sep);
+    os_fs_mkdir_p(app->config_dir);
+    b32 created = 0;
+    b32 is_dir = 0;
+    if (!os_fs_stat(path, 0, 0, &is_dir)) {
+        Str tpl = STR(kStarterIni);
+        if (!os_fs_write_file_atomic(path, tpl.data, tpl.len)) {
+            ntask_feedback(app, app->active_tab,
+                           "Could not create tasks.ini (check config folder permissions)",
+                           "Could not create tasks.ini", NOTE_TOAST_ERR, NTASK_TOAST_ERR_SEC, app->last_time_sec);
+            scratch_end(sc);
+            return 0;
+        }
+        created = 1;
+    }
+    if (app->popover != POP_NONE) note_app_close_popover(app, 0);
+    b32 ok = note_app_open_path(app, path, 0);
+    scratch_end(sc);
+    if (ok) {
+        ntask_feedback(app, app->active_tab,
+                       created ? "Created tasks.ini \xE2\x80\x94 edit & save to configure file tasks"
+                               : "Opened tasks.ini \xE2\x80\x94 save to apply changes immediately",
+                       created ? "Created tasks.ini (save to apply)" : "Opened tasks.ini",
+                       NOTE_TOAST_OK, NTASK_TOAST_OK_SEC, app->last_time_sec);
+    } else {
+        ntask_feedback(app, app->active_tab,
+                       "Could not open tasks.ini",
+                       "Could not open tasks.ini", NOTE_TOAST_ERR, NTASK_TOAST_ERR_SEC, app->last_time_sec);
+    }
+    return ok;
+}
 static b32 ntask_run_internal(NoteApp *app, NoteTab *tab, Str cmd_tpl, Str err_fmt, i32 timeout_ms, f64 now_sec) {
-    (void)now_sec;
     NoteTaskMgr *mgr = (app && tab && !tab->is_diff && cmd_tpl.len > 0) ? ntask_ensure_mgr(app) : 0;
     if (!mgr) return 0;
+    if (tab->is_scratch && tab->path[0] && (tab->doc.dirty || !tab->scratch_has_file)) {
+        note_app_flush_scratches_and_undo(app, now_sec, 1);
+    }
     ArenaTemp sc = scratch_begin(0, 0);
     NoteTaskVars v = { .filepath = tab->path[0] ? str_from_cstr(tab->path) : str_from_cstr(tab->display_title) };
     ntask_split_path(v.filepath, &v.filedir, &v.file, &v.filestem, &v.fileext);
-    if (v.fileext.len == 0) v.fileext = ntask_ext_from_lang(tab->lang);
+    if (tab->is_scratch || v.fileext.len == 0) {
+        Str le = ntask_ext_from_lang(tab->lang);
+        if (le.len > 0) v.fileext = le;
+    }
     i64 ln0 = doc_line_from_offset(&tab->doc, tab->doc.cursor), ls = 0, slo = 0, shi = 0;
     doc_line_bounds(&tab->doc, ln0, &ls, 0, 0);
     v.line = ln0 + 1;
@@ -552,63 +652,113 @@ static b32 ntask_run_internal(NoteApp *app, NoteTab *tab, Str cmd_tpl, Str err_f
     XmlBuf raw = {0};
     i32 exit_code = IDX_NONE, ms = 0;
     b32 timed_out = 0;
-    if (note_tasks_expand_vars(cmd_tpl, &v, exp, NTASK_EXPAND_CAP) <= 0 ||
-        !ntask_exec_subproc(exp, cwd_c, STR_EMPTY, timeout_ms, &raw, &exit_code, &timed_out, &ms)) {
+    isize exp_len = note_tasks_expand_vars(cmd_tpl, &v, exp, NTASK_EXPAND_CAP);
+    if (exp_len <= 0 || !ntask_exec_subproc(exp, cwd_c, STR_EMPTY, timeout_ms, &raw, &exit_code, &timed_out, &ms)) {
+        const char *emsg = (exp_len > 0) ? "Task: failed to spawn shell" : "Task: empty command";
         scratch_end(sc);
         xml_buf_free(&raw);
-        note_app_set_status(app, exp[0] ? "Task: failed to spawn shell" : "Task: empty command");
+        ntask_feedback(app, app->active_tab, emsg, emsg, NOTE_TOAST_ERR, NTASK_TOAST_ERR_SEC, now_sec);
         return 0;
     }
+    Str raw_s = str_make(raw.data, raw.len);
+    Str clean_s = (raw.len > 0) ? note_console_strip_ansi(sc.arena, raw_s) : STR_EMPTY;
     char ex_s[NTASK_NUM_CAP], *hdr = arena_push_raw(sc.arena, char, NTASK_HDR_CAP);
     (void)(timed_out ? cstr_copy_cstr(ex_s, NTASK_NUM_CAP, "timeout") : cstr_fmt(ex_s, NTASK_NUM_CAP, "%d", exit_code));
     isize hdr_len = cstr_fmt(hdr, NTASK_HDR_CAP, "$ %s\n[cwd: %s]  [exit: %s]  [elapsed: %d ms]\n"
                              "------------------------------------------------------------\n", exp, cwd_c ? cwd_c : ".", ex_s, ms);
-    u8 *full = (u8 *)os_mem_alloc((usize)(hdr_len + raw.len + 1));
+    Str empty_note = (clean_s.len <= 0) ? STR("(no output)\n") : STR_EMPTY;
+    isize body_len = (clean_s.len > 0) ? clean_s.len : empty_note.len;
+    u8 *full = (u8 *)os_mem_alloc((usize)(hdr_len + body_len + 1));
     if (full) {
         mem_copy(full, hdr, (usize)hdr_len);
-        if (raw.len > 0 && raw.data) mem_copy(full + hdr_len, raw.data, (usize)raw.len);
-        full[hdr_len + raw.len] = 0;
+        if (clean_s.len > 0 && clean_s.data) mem_copy(full + hdr_len, clean_s.data, (usize)clean_s.len);
+        else if (empty_note.len > 0) mem_copy(full + hdr_len, empty_note.data, (usize)empty_note.len);
+        full[hdr_len + body_len] = 0;
         os_mem_free(mgr->last_output);
         mgr->last_output = full;
-        mgr->last_output_len = hdr_len + raw.len;
+        mgr->last_output_len = hdr_len + body_len;
         mgr->last_exit_code = exit_code;
         mgr->last_elapsed_ms = ms;
         mgr->has_output = 1;
     }
-    i32 diag_n = note_tasks_parse_errors_to_overlays(app, str_make(raw.data, raw.len), v.filedir, err_fmt);
+    i32 diag_n = note_tasks_parse_errors_to_overlays(app, clean_s, v.filedir, err_fmt);
     i32 first_diag = (diag_n > 0) ? i32_max(0, app->overlay_count - diag_n) : IDX_NONE;
-    if (mgr->last_output) (void)ntask_write_output_tab(app, str_make(mgr->last_output, mgr->last_output_len), diag_n == 0);
+    b32 auto_open_con = (raw.len > 0 || exit_code != 0 || timed_out) ? 1 : 0;
+    note_console_record_run(app, str_from_cstr(exp), cwd_c ? str_from_cstr(cwd_c) : STR("."),
+                            raw_s, exit_code, timed_out, ms, diag_n, auto_open_con, now_sec);
+    for (i32 ti = 0; app->tabs && mgr->last_output && ti < app->tab_count; ++ti) {
+        if (app->tabs[ti].is_virtual_doc && str_eq_nocase(str_from_cstr(app->tabs[ti].virtual_uri), STR("output://task"))) {
+            (void)ntask_write_output_tab(app, str_make(mgr->last_output, mgr->last_output_len), 0);
+            break;
+        }
+    }
+    char *toast_b = arena_push_raw(sc.arena, char, NOTE_TITLE_CAP);
     if (diag_n > 0 && first_diag >= 0) {
         (void)note_overlays_goto(app, first_diag);
-        note_app_set_status_fmt(app, "Task exit %d (%d ms, %d diagnostics \xE2\x80\x94 Alt+] to jump)", exit_code, ms, diag_n);
-    } else if (timed_out) note_app_set_status_fmt(app, "Task timed out after %d ms", ms);
-    else note_app_set_status_fmt(app, "Task exited %d (%d ms)", exit_code, ms);
+        note_app_set_status_fmt(app, "Task exit %d (%d ms, %d %s \xE2\x80\x94 Alt+] to jump)",
+                                exit_code, ms, diag_n, diag_n == 1 ? "diagnostic" : "diagnostics");
+        cstr_fmt(toast_b, NOTE_TITLE_CAP, "Task: %d %s (Alt+] next)",
+                 diag_n, diag_n == 1 ? "diagnostic" : "diagnostics");
+        ntask_feedback(app, app->active_tab, 0, toast_b, NOTE_TOAST_ERR, NTASK_TOAST_ERR_SEC, now_sec);
+    } else if (timed_out) {
+        note_app_set_status_fmt(app, "Task timed out after %d ms", ms);
+        cstr_fmt(toast_b, NOTE_TITLE_CAP, "Task timed out (%d ms)", ms);
+        ntask_feedback(app, app->active_tab, 0, toast_b, NOTE_TOAST_ERR, NTASK_TOAST_ERR_SEC, now_sec);
+    } else if (exit_code == 0) {
+        note_app_set_status_fmt(app, "Task passed (exit 0, %d ms)", ms);
+        cstr_fmt(toast_b, NOTE_TITLE_CAP, "Task passed (%d ms)", ms);
+        ntask_feedback(app, app->active_tab, 0, toast_b, NOTE_TOAST_OK, NTASK_TOAST_OK_SEC, now_sec);
+    } else {
+        note_app_set_status_fmt(app, "Task failed (exit %d, %d ms)", exit_code, ms);
+        cstr_fmt(toast_b, NOTE_TITLE_CAP, "Task failed (exit %d, %d ms)", exit_code, ms);
+        ntask_feedback(app, app->active_tab, 0, toast_b, NOTE_TOAST_ERR, NTASK_TOAST_ERR_SEC, now_sec);
+    }
     xml_buf_free(&raw);
     scratch_end(sc);
     return 1;
 }
-static NoteTab *ntask_runnable_tab(NoteApp *app) {
+static NoteTab *ntask_runnable_tab(NoteApp *app, f64 now_sec) {
     NoteTab *tab = app ? note_app_active_tab(app) : 0;
-    if (!tab || tab->is_diff || tab->is_virtual_doc) return (app ? note_app_set_status(app, "Run Task: no runnable file tab") : (void)0, (NoteTab *)0);
+    if (!tab || tab->is_diff || tab->is_virtual_doc) {
+        ntask_feedback(app, app ? app->active_tab : IDX_NONE,
+                       "Run File Task: open a file tab first",
+                       "Cannot run task on this tab", NOTE_TOAST_INFO, NTASK_TOAST_INFO_SEC, now_sec);
+        return 0;
+    }
     return tab;
 }
 b32 note_tasks_run_cmd(NoteApp *app, Str cmd_tpl, Str err_fmt, f64 now_sec) {
-    NoteTab *tab = ntask_runnable_tab(app);
+    NoteTab *tab = ntask_runnable_tab(app, now_sec);
     return tab ? ntask_run_internal(app, tab, cmd_tpl, err_fmt, NTASK_DEF_TIMEOUT_MS, now_sec) : 0;
 }
 b32 note_tasks_run_active(NoteApp *app, f64 now_sec) {
-    NoteTab *tab = ntask_runnable_tab(app);
+    NoteTab *tab = ntask_runnable_tab(app, now_sec);
     NoteTaskMgr *mgr = tab ? ntask_ensure_mgr(app) : 0;
     if (!mgr) return 0;
     ntask_poll_reload(app, mgr);
     Str ext = STR_EMPTY;
-    if (tab->path[0]) ntask_split_path(str_from_cstr(tab->path), 0, 0, 0, &ext);
+    if (!tab->is_scratch && tab->path[0]) ntask_split_path(str_from_cstr(tab->path), 0, 0, 0, &ext);
     if (ext.len == 0) ext = ntask_ext_from_lang(tab->lang);
+    if (ext.len == 0 && tab->path[0]) ntask_split_path(str_from_cstr(tab->path), 0, 0, 0, &ext);
     ArenaTemp sc = scratch_begin(0, 0);
     NoteTaskRule *rule = arena_push(sc.arena, NoteTaskRule, 1);
-    b32 ok = ntask_find_rule(mgr, ext, rule)
-        ? ntask_run_internal(app, tab, str_from_cstr(rule->cmd), str_from_cstr(rule->error_format), rule->timeout_ms, now_sec)
-        : (note_app_set_status(app, "No task configured for filetype (add to tasks.ini)"), 0);
+    b32 ok = 0;
+    if (ntask_find_rule(mgr, ext, rule)) {
+        ok = ntask_run_internal(app, tab, str_from_cstr(rule->cmd), str_from_cstr(rule->error_format), rule->timeout_ms, now_sec);
+    } else {
+        char *st_b = arena_push_raw(sc.arena, char, NOTE_STATUS_CAP);
+        char *tb = arena_push_raw(sc.arena, char, NOTE_TITLE_CAP);
+        if (ext.len > 0) {
+            cstr_fmt(st_b, NOTE_STATUS_CAP, "No task for .%.*s \xE2\x80\x94 open Tools > Configure File Tasks (tasks.ini)",
+                     (i32)ext.len, ext.cdata);
+            cstr_fmt(tb, NOTE_TITLE_CAP, "No task for .%.*s (Tools > Configure File Tasks)",
+                     (i32)ext.len, ext.cdata);
+        } else {
+            cstr_copy_cstr(st_b, NOTE_STATUS_CAP, "No task for this filetype \xE2\x80\x94 open Tools > Configure File Tasks (tasks.ini)");
+            cstr_copy_cstr(tb, NOTE_TITLE_CAP, "No task configured (Tools > Configure File Tasks)");
+        }
+        ntask_feedback(app, app->active_tab, st_b, tb, NOTE_TOAST_INFO, NTASK_TOAST_INFO_SEC, now_sec);
+    }
     scratch_end(sc);
     return ok;
 }

@@ -185,6 +185,7 @@ void note_app_free_v3_app(NoteApp *app) {
     note_async_find_free(app);
     note_spell_free(v3);
     note_proj_search_free(v3);
+    note_console_free(app);
     os_mem_free(v3);
     app->v3_app = 0;
 }
@@ -679,23 +680,29 @@ static void note_views_ext_layout_docks(NoteUi *ui, Rect *io_ed_r) {
         }
     }
     b32 show_search = (app->show_search_panel && io_ed_r->h >= NVD_SEARCH_MIN_EDH) ? 1 : 0;
+    b32 show_console = (note_console_is_open(app) && io_ed_r->h >= NVD_CONSOLE_MIN_EDH) ? 1 : 0;
     b32 show_codes = (app->show_reveal_codes && io_ed_r->h >= NVD_CODES_MIN_EDH) ? 1 : 0;
-    b32 pick_search = (show_search && (app->focus == FOCUS_SEARCH_PANEL || !show_codes)) ? 1 : 0;
-    if (pick_search || show_codes) {
+    b32 pick_search = (show_search && (app->focus == FOCUS_SEARCH_PANEL || (!show_console && !show_codes))) ? 1 : 0;
+    b32 pick_console = (!pick_search && show_console && (app->focus == FOCUS_CONSOLE || !show_codes)) ? 1 : 0;
+    if (pick_search || pick_console || show_codes) {
         NoteAppV3State *v3 = note_app_v3_ensure(app);
         Rect dock_r = {0};
         b32 dcommit = 0;
-        if (v3 && note_bottom_dock_cut_with_resize(ui, io_ed_r,
-                                                   pick_search ? &v3->search_dock_resize : &v3->codes_dock_resize,
-                                                   pick_search ? STR("search_dock_resize") : STR("codes_dock_resize"),
-                                                   pick_search ? NVD_SEARCH_H_DP : NVD_CODES_H_DP,
-                                                   pick_search ? NVD_SEARCH_MIN_H_DP : NVD_CODES_MIN_H_DP,
-                                                   pick_search ? NVD_SEARCH_MAX_H_DP : NVD_CODES_MAX_H_DP,
-                                                   pick_search ? NVD_SEARCH_MIN_H : NVD_CODES_MIN_H,
-                                                   NVD_DOCK_REM_MIN_H, &dock_r, &dcommit)) {
+        NoteSidebarResize *drs = pick_search ? &v3->search_dock_resize
+                               : (pick_console ? &v3->console_dock_resize : &v3->codes_dock_resize);
+        Str dname = pick_search ? STR("search_dock_resize")
+                  : (pick_console ? STR("console_dock_resize") : STR("codes_dock_resize"));
+        f32 d_def = pick_search ? NVD_SEARCH_H_DP : (pick_console ? NVD_CONSOLE_H_DP : NVD_CODES_H_DP);
+        f32 d_min = pick_search ? NVD_SEARCH_MIN_H_DP : (pick_console ? NVD_CONSOLE_MIN_H_DP : NVD_CODES_MIN_H_DP);
+        f32 d_max = pick_search ? NVD_SEARCH_MAX_H_DP : (pick_console ? NVD_CONSOLE_MAX_H_DP : NVD_CODES_MAX_H_DP);
+        i32 d_min_px = pick_search ? NVD_SEARCH_MIN_H : (pick_console ? NVD_CONSOLE_MIN_H : NVD_CODES_MIN_H);
+        if (v3 && note_bottom_dock_cut_with_resize(ui, io_ed_r, drs, dname, d_def, d_min, d_max,
+                                                   d_min_px, NVD_DOCK_REM_MIN_H, &dock_r, &dcommit)) {
+            if (dcommit && pick_console) note_app_mark_config_dirty(app, 0, ui->now_sec);
             NoteUi dock_ui = *ui;
-            if ((pick_search ? v3->search_dock_resize.dragging : v3->codes_dock_resize.dragging) || dcommit) dock_ui.f.allow_input = 0;
+            if (drs->dragging || dcommit) dock_ui.f.allow_input = 0;
             if (pick_search) note_views_ext_draw_search_dock(&dock_ui, dock_r);
+            else if (pick_console) note_console_draw(&dock_ui, dock_r);
             else note_word_draw_reveal_codes(&dock_ui, dock_r);
         }
     }

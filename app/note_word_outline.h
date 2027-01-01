@@ -335,10 +335,16 @@ static WordOutlineCache *word_outline_sync(const NoteApp *app, const NoteTab *ta
     u64 toc_hash = toc_asset ? toc_asset->content_hash : 0u;
 
     WordOutlineCache *oc = g_word_outline_cache;
-    if (oc->tab_uid == tab->tab_uid && oc->edit_gen == tab->doc.edit_gen &&
-        oc->lang == tab->lang && oc->custom_lang_id == custom_id &&
-        oc->data_lang_gen == lang_gen && oc->word_mode == tab->word_mode &&
-        oc->has_toc_asset == has_toc && oc->toc_asset_hash == toc_hash) {
+    b32 same_meta = (oc->tab_uid == tab->tab_uid && oc->lang == tab->lang &&
+                     oc->custom_lang_id == custom_id && oc->data_lang_gen == lang_gen &&
+                     oc->word_mode == tab->word_mode && oc->has_toc_asset == has_toc &&
+                     oc->toc_asset_hash == toc_hash) ? 1 : 0;
+    if (same_meta && oc->edit_gen == tab->doc.edit_gen) return oc;
+    static const f64 WOUT_DEBOUNCE_SEC = 0.25;
+    enum { WOUT_DEFER_LINES = 256 };
+    if (same_meta && doc_total_lines(&tab->doc) > (i64)WOUT_DEFER_LINES &&
+        app && app->last_user_edit_sec > 0.0 && app->last_time_sec >= app->last_user_edit_sec &&
+        (app->last_time_sec - app->last_user_edit_sec) < WOUT_DEBOUNCE_SEC) {
         return oc;
     }
 

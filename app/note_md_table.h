@@ -1,13 +1,6 @@
 #pragma once
-
-/*
- * app/note_md_table.h — Inline GFM Markdown Pipe Table Engine & Grid Widget (Pure C11).
- *
- * Included by app/note_md_wysiwyg.h. Shares numeric classification, merge sort,
- * buffer builders, EOL encoding, and undoable piece-table splicing from app/note_table.h.
- * Zero libc/POSIX headers, Win64 -Wstack-usage=4096 safe, zero verify-ui violations.
- */
-
+/* app/note_md_table.h — Inline GFM Markdown Pipe Table Engine & Grid Widget (Pure C11).
+ * Included by app/note_md_wysiwyg.h. Zero libc/POSIX headers, Win64 stack safe, zero verify-ui violations. */
 #include "app/note_table.h"
 #include "app/note_tbl_common.h"
 
@@ -20,11 +13,11 @@ static b32 md_tbl_try_toggle_row_checkbox(NoteUi *ui, NoteTab *tab, const VisRow
 static i32 md_tbl_measure_cell_rich(Str txt, OS_FontStyle base_st, i32 fpx, f32 dpi, b32 is_hdr);
 static void md_tbl_draw_cell_rich(SwCanvas *c, const ThemePalette *th, Str txt, Str fit_plain, OS_FontStyle base_st, i32 fh, i32 fpx, f32 dpi, Rect cr, Rect clip_r, i32 pad_x, i32 rextra, i32 plain_tx, MdTblAlign al, b32 is_hdr, b32 hot, const OS_Input *inp);
 static b32 md_tbl_try_toggle_checkbox(NoteUi *ui, NoteTab *tab, const VisRowInfo *vr, Str lstr, i32 col, i32 ncols, Rect cr, MdTblAlign al, i32 pad_x, i32 fpx, f32 dpi, b32 clicked);
-
 enum {
-    MD_TBL_MAX_COLS        = 32,  MD_TBL_SCAN_LIMIT      = 64,
-    MD_TBL_CACHE_SLOTS     = 8,   MD_TBL_DPI_BUCKET_M    = 100,
-    MD_TBL_FONT_SIG_MUL    = 4096,
+    MD_TBL_MAX_COLS        = 32,  MD_TBL_SCAN_LIMIT      = 256,
+    MD_TBL_CACHE_SLOTS     = 16,  MD_TBL_DPI_BUCKET_M    = 100,
+    MD_TBL_FONT_SIG_MUL    = 4096, MD_TBL_WIDTH_SAMPLE_MAX = 64,
+    MD_TBL_WIDTH_HEAD_ROWS = 24,   MD_TBL_WIDTH_TAIL_ROWS  = 4,
     MD_TBL_HDR_EXTRA_DP    = 8,   MD_TBL_HDR_EXTRA_MIN   = 4,
     MD_TBL_ROW_EXTRA_DP    = 6,   MD_TBL_ROW_EXTRA_MIN   = 4,
     MD_TBL_SEP_H           = 2,   MD_TBL_CELL_PAD_X_DP   = 8,
@@ -49,7 +42,8 @@ typedef struct {
     MdTblCacheSlot slots[MD_TBL_CACHE_SLOTS];
     u64            clock, edit_gen;
     const u8      *doc_orig_ptr;
-    i64            doc_total_bytes;
+    i64            doc_total_bytes, miss_lines[MD_TBL_CACHE_SLOTS];
+    i32            miss_cnt, miss_next;
 } MdTblLayoutCache;
 
 typedef struct {
@@ -311,6 +305,7 @@ static MdTblLayoutCache *md_tbl_ensure_cache(const NoteTab *tab) {
         c->edit_gen = tab->doc.edit_gen;
         c->doc_orig_ptr = tab->doc.orig_map.data;
         c->doc_total_bytes = tab->doc.total_bytes;
+        c->miss_cnt = c->miss_next = 0;
     }
     return c;
 }
@@ -319,6 +314,7 @@ static b32 md_tbl_find_block_cached(const NoteTab *tab, i64 line_idx, i64 *out_s
                                     MdTblAlign *out_aligns, i32 *out_ncols) {
     if (!tab) return 0;
     MdTblLayoutCache *c = md_tbl_ensure_cache(tab);
+    for (i32 mi = 0; c && mi < c->miss_cnt; ++mi) if (c->miss_lines[mi] == line_idx) return 0;
     for (i32 i = 0; c && i < MD_TBL_CACHE_SLOTS; ++i) {
         MdTblCacheSlot *s = &c->slots[i];
         if (s->used && line_idx >= s->start_line && line_idx <= s->end_line) {
@@ -331,17 +327,25 @@ static b32 md_tbl_find_block_cached(const NoteTab *tab, i64 line_idx, i64 *out_s
     i32 ncols = 0;
     MdTblAlign aligns[MD_TBL_MAX_COLS];
     mem_zero(aligns, sizeof(aligns));
-    if (!md_tbl_find_block(&tab->doc, line_idx, &start_ln, &end_ln, aligns, &ncols)) return 0;
+    if (!md_tbl_find_block(&tab->doc, line_idx, &start_ln, &end_ln, aligns, &ncols)) {
+        if (c) {
+            c->miss_lines[c->miss_next] = line_idx;
+            c->miss_next = (c->miss_next + 1) % MD_TBL_CACHE_SLOTS;
+            if (c->miss_cnt < MD_TBL_CACHE_SLOTS) c->miss_cnt++;
+        }
+        return 0;
+    }
     if (c) {
         MdTblCacheSlot *dst = 0, *empty = 0, *oldest = &c->slots[0];
         for (i32 i = 0; i < MD_TBL_CACHE_SLOTS; ++i) {
             MdTblCacheSlot *s = &c->slots[i];
             if (!s->used) {
                 if (!empty) empty = s;
-            } else if (s->start_line == start_ln) {
+            } else if (!dst && s->start_line == start_ln) {
                 dst = s;
-                break;
-            } else if (s->last_use < oldest->last_use) oldest = s;
+            } else if (s->last_use < oldest->last_use) {
+                oldest = s;
+            }
         }
         if (!dst) dst = empty ? empty : oldest;
         mem_zero(dst, sizeof(*dst));
@@ -367,8 +371,11 @@ static i32 md_tbl_compute_col_widths(const NoteDoc *doc, i64 start_ln, i64 end_l
     ArenaTemp scratch = scratch_begin(0, 0);
     u8 *lbuf = arena_push_raw(scratch.arena, u8, NOTE_LINE_READ_CAP);
     Str *cells = arena_push_raw(scratch.arena, Str, MD_TBL_MAX_COLS);
+    i64 nrows = end_ln - start_ln + 1;
+    i64 step = (nrows > MD_TBL_WIDTH_SAMPLE_MAX) ? ((nrows + MD_TBL_WIDTH_SAMPLE_MAX - 1) / MD_TBL_WIDTH_SAMPLE_MAX) : 1;
     for (i64 r = start_ln; r <= end_ln; ++r) {
         if (r == start_ln + 1) continue;
+        if (step > 1 && r > start_ln + MD_TBL_WIDTH_HEAD_ROWS && r < end_ln - MD_TBL_WIDTH_TAIL_ROWS && ((r - start_ln) % step) != 0) continue;
         ArenaTemp rt = arena_temp_begin(scratch.arena);
         i32 nc = md_tbl_parse_pipe_row(str_make(lbuf, (isize)doc_read_line(doc, r, lbuf, NOTE_LINE_READ_CAP, 0, 0)),
                                        cells, ncols);

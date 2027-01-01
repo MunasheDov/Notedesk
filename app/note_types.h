@@ -113,6 +113,7 @@ enum {
     FOCUS_ADDRESS        = 13,
     FOCUS_LANG_SEARCH    = 14,
     FOCUS_SESSION_NAME   = 15,
+    FOCUS_CONSOLE        = 16,
 };
 
 typedef u32 NotePopoverKind;
@@ -530,8 +531,10 @@ typedef struct {
     b32             brk_cache_has;
 } NoteTab;
 
+enum { NOTE_TOAST_OK = 0, NOTE_TOAST_INFO = 1, NOTE_TOAST_ERR = 2 };
 typedef struct {
     b32  active;
+    u8   kind;
     i32  tab_idx;
     i32  anchor_x;
     i32  anchor_y;

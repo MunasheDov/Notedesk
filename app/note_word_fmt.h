@@ -11,7 +11,10 @@
 
 enum {
     WFMT_MAX_SEL_BYTES  = 256 * 1024,
+    WFMT_MAX_BLK_LINES  = 4096,
+    WFMT_MAX_BLK_BYTES  = 512 * 1024,
     WFMT_EXTRA_CAP      = 64,
+    WFMT_NUM_PFX_CAP    = 16,
     WFMT_ALIGN_SCAN_MAX = 16,
     WFMT_DELIM_BUF_CAP  = 16,
     WFMT_H3_LVL         = WSH_H3_LVL,
@@ -36,17 +39,9 @@ static inline Str word_fmt_eol_str(const NoteDoc *doc) {
 static b32 word_fmt_replace_range(NoteTab *tab, i64 lo, i64 hi, Str repl,
                                   i64 new_cur, i64 new_anc, b32 new_sel, f64 now_sec) {
     if (!tab) return 0;
-    tab->doc.sel_anchor = lo;
-    tab->doc.cursor = hi;
-    tab->doc.has_sel = (hi != lo) ? 1 : 0;
-    b32 ok = doc_insert_text(&tab->doc, repl, now_sec, 0);
-    if (ok) {
-        tab->doc.cursor = i64_clamp(0, new_cur, tab->doc.total_bytes);
-        tab->doc.sel_anchor = i64_clamp(0, new_anc, tab->doc.total_bytes);
-        tab->doc.has_sel = (new_sel && tab->doc.cursor != tab->doc.sel_anchor) ? 1 : 0;
-        if (tab->is_scratch && tab->scratch_dirty_since <= 0.0) {
-            tab->scratch_dirty_since = now_sec;
-        }
+    b32 ok = doc_replace_range(&tab->doc, lo, hi, repl, new_cur, new_anc, new_sel, now_sec);
+    if (ok && tab->is_scratch && tab->scratch_dirty_since <= 0.0) {
+        tab->scratch_dirty_since = now_sec;
     }
     return ok;
 }
@@ -135,10 +130,248 @@ static b32 word_fmt_detect_checkbox_prefix(Str line, isize ind_end, isize *out_p
     return 1;
 }
 
+static inline b32 word_fmt_is_wysiwyg(const NoteTab *tab) {
+    return (tab && (tab->word_mode || (tab->lang == SYN_LANG_MARKDOWN && tab->md_wysiwyg))) ? 1 : 0;
+}
+
+static inline b32 word_fmt_pending_valid(const NoteTab *tab) {
+    const NoteTabV3Ext *ext = note_tab_v3_get(tab);
+    return (ext && ext->pending_fmt_active && !tab->doc.has_sel &&
+            ext->pending_fmt_cursor == tab->doc.cursor &&
+            ext->pending_fmt_gen == tab->doc.edit_gen) ? 1 : 0;
+}
+
+static inline void word_fmt_clear_pending(NoteTab *tab) {
+    NoteTabV3Ext *ext = tab ? (NoteTabV3Ext *)tab->v3_ext : 0;
+    if (ext) ext->pending_fmt_active = 0;
+}
+
+static inline u32 word_fmt_cmd_inline_bit(NoteWordFmtCmd cmd) {
+    if (cmd == NOTE_WFMT_BOLD) return WORD_FMT_BOLD;
+    if (cmd == NOTE_WFMT_ITALIC) return WORD_FMT_ITALIC;
+    if (cmd == NOTE_WFMT_UNDERLINE) return WORD_FMT_UNDERLINE;
+    if (cmd == NOTE_WFMT_STRIKE) return WORD_FMT_STRIKE;
+    if (cmd == NOTE_WFMT_HIGHLIGHT) return WORD_FMT_HIGHLIGHT;
+    if (cmd == NOTE_WFMT_CODE) return WORD_FMT_CODE;
+    return 0u;
+}
+
+static inline b32 word_fmt_is_word_byte(u8 ch) {
+    return (ascii_is_alnum(ch) || ch == '_') ? 1 : 0;
+}
+
+static b32 word_fmt_find_enclosing_tag(Str line, isize pos, Str open, Str close,
+                                       isize *out_s, isize *out_e) {
+    if (line.len < open.len + close.len) return 0;
+    b32 single_star = (open.len == 1 && open.data[0] == '*' && close.len == 1 && close.data[0] == '*');
+    isize p = 0;
+    b32 in_span = 0;
+    isize span_s = 0;
+    while (p < line.len) {
+        if (line.data[p] == '\\' && p + 1 < line.len) {
+            p += 2;
+            continue;
+        }
+        if (!in_span) {
+            if (p + open.len <= line.len && str_eq_nocase(str_slice(line, p, p + open.len), open)) {
+                if (single_star && p + 1 < line.len && line.data[p + 1] == '*') {
+                    p += 2;
+                    continue;
+                }
+                in_span = 1;
+                span_s = p;
+                p += open.len;
+                continue;
+            }
+        } else if (p + close.len <= line.len && str_eq_nocase(str_slice(line, p, p + close.len), close)) {
+            if (single_star && p + 1 < line.len && line.data[p + 1] == '*') {
+                p += 2;
+                continue;
+            }
+            isize span_e = p + close.len;
+            if (pos >= span_s + open.len && pos <= p) {
+                if (out_s) *out_s = span_s;
+                if (out_e) *out_e = span_e;
+                return 1;
+            }
+            in_span = 0;
+            p = span_e;
+            continue;
+        }
+        p++;
+    }
+    return 0;
+}
+
+static void word_fmt_build_delims(u32 flags, u8 *obuf, isize *out_olen, u8 *cbuf, isize *out_clen) {
+    typedef struct { u32 bit; const char *open; const char *close; } FmtDelim;
+    static const FmtDelim kDelims[] = {
+        { WORD_FMT_UNDERLINE, "<u>", "</u>" },
+        { WORD_FMT_HIGHLIGHT, "==",  "==" },
+        { WORD_FMT_STRIKE,    "~~",  "~~" },
+        { WORD_FMT_BOLD,      "**",  "**" },
+        { WORD_FMT_ITALIC,    "*",   "*" },
+        { WORD_FMT_CODE,      "`",   "`" },
+    };
+    isize ol = 0;
+    isize cl = 0;
+    for (isize i = 0; i < countof(kDelims); ++i) {
+        if (!(flags & kDelims[i].bit)) continue;
+        Str o = str_from_cstr(kDelims[i].open);
+        mem_copy(obuf + ol, o.data, (usize)o.len);
+        ol += o.len;
+    }
+    for (isize i = countof(kDelims) - 1; i >= 0; --i) {
+        if (!(flags & kDelims[i].bit)) continue;
+        Str cl_s = str_from_cstr(kDelims[i].close);
+        mem_copy(cbuf + cl, cl_s.data, (usize)cl_s.len);
+        cl += cl_s.len;
+    }
+    *out_olen = ol;
+    *out_clen = cl;
+}
+
+static b32 note_word_try_insert_pending_fmt(NoteApp *app, NoteTab *tab, Str typed, f64 now_sec) {
+    if (!app || !tab || typed.len <= 0 || !word_fmt_is_wysiwyg(tab) || !word_fmt_pending_valid(tab)) return 0;
+    NoteTabV3Ext *ext = (NoteTabV3Ext *)tab->v3_ext;
+    if (!ext) return 0;
+    u32 want = ext->pending_fmt_flags & WORD_FMT_INLINE_MASK;
+    ext->pending_fmt_active = 0;
+
+    ArenaTemp scratch = scratch_begin(0, 0);
+    u8 *lbuf = arena_push_raw(scratch.arena, u8, NOTE_LINE_READ_CAP);
+    u32 cur_fl = note_word_detect_cursor_fmt(tab, lbuf, 0, 0) & WORD_FMT_INLINE_MASK;
+    if (want == cur_fl) {
+        scratch_end(scratch);
+        return 0;
+    }
+
+    i64 cur = tab->doc.cursor;
+    u32 rem = cur_fl & ~want;
+    u32 add = want & ~cur_fl;
+
+    typedef struct { u32 bit; const char *open; const char *close; } FmtTag;
+    static const FmtTag kTags[] = {
+        { WORD_FMT_UNDERLINE, "<u>", "</u>" },
+        { WORD_FMT_HIGHLIGHT, "==",  "==" },
+        { WORD_FMT_STRIKE,    "~~",  "~~" },
+        { WORD_FMT_BOLD,      "**",  "**" },
+        { WORD_FMT_ITALIC,    "*",   "*" },
+        { WORD_FMT_CODE,      "`",   "`" },
+    };
+
+    i64 rep_lo = cur;
+    i64 rep_hi = cur;
+    u8 pre_buf[WFMT_EXTRA_CAP];
+    u8 post_buf[WFMT_EXTRA_CAP];
+    isize pre_len = 0;
+    isize post_len = 0;
+    if (rem != 0u) {
+        i64 lstart = 0;
+        i64 cur_ln = doc_line_from_offset(&tab->doc, cur);
+        i64 lread = doc_read_line(&tab->doc, cur_ln, lbuf, NOTE_LINE_READ_CAP, &lstart, 0);
+        Str line = str_make(lbuf, (isize)lread);
+        isize pos = (isize)i64_clamp(0, cur - lstart, lread);
+        b32 found_span = 0;
+        isize best_s = 0;
+        isize best_e = 0;
+        isize tot_open_l = 0;
+        isize tot_close_l = 0;
+        for (isize i = 0; i < countof(kTags); ++i) {
+            if (!(rem & kTags[i].bit)) continue;
+            Str o = str_from_cstr(kTags[i].open);
+            Str cl = str_from_cstr(kTags[i].close);
+            isize ss = 0;
+            isize se = 0;
+            if (word_fmt_find_enclosing_tag(line, pos, o, cl, &ss, &se)) {
+                tot_open_l += o.len;
+                tot_close_l += cl.len;
+                if (!found_span || ss < best_s) {
+                    found_span = 1;
+                    best_s = ss;
+                    best_e = se;
+                }
+            }
+        }
+        if (found_span) {
+            isize in_s = best_s + tot_open_l;
+            isize in_e = best_e - tot_close_l;
+            if (pos >= in_e) {
+                /* Cursor is right at end of styled span: step past closing delimiter */
+                rep_lo = lstart + (i64)best_e;
+                rep_hi = rep_lo;
+            } else if (pos <= in_s) {
+                /* Cursor is right at start of styled span: insert before opening delimiter */
+                rep_lo = lstart + (i64)best_s;
+                rep_hi = rep_lo;
+            } else {
+                /* Cursor is mid-span: close removed spans before typed text and reopen after */
+                u8 r_open[WFMT_EXTRA_CAP];
+                u8 r_close[WFMT_EXTRA_CAP];
+                isize rol = 0;
+                isize rcl = 0;
+                word_fmt_build_delims(rem, r_open, &rol, r_close, &rcl);
+                mem_copy(pre_buf, r_close, (usize)rcl);
+                pre_len = rcl;
+                mem_copy(post_buf, r_open, (usize)rol);
+                post_len = rol;
+            }
+        }
+    }
+
+    u8 add_open[WFMT_EXTRA_CAP];
+    u8 add_close[WFMT_EXTRA_CAP];
+    isize aol = 0;
+    isize acl = 0;
+    u32 wrap_fl = (rem != 0u && rep_lo != cur) ? want : add;
+    word_fmt_build_delims(wrap_fl, add_open, &aol, add_close, &acl);
+
+    isize tot = pre_len + aol + typed.len + acl + post_len;
+    u8 *obuf = arena_push_raw(scratch.arena, u8, (usize)tot);
+    b32 ok = 0;
+    if (obuf) {
+        isize p = 0;
+        if (pre_len > 0) {
+            mem_copy(obuf + p, pre_buf, (usize)pre_len);
+            p += pre_len;
+        }
+        if (aol > 0) {
+            mem_copy(obuf + p, add_open, (usize)aol);
+            p += aol;
+        }
+        mem_copy(obuf + p, typed.data, (usize)typed.len);
+        p += typed.len;
+        i64 new_cur = rep_lo + (i64)p;
+        if (acl > 0) {
+            mem_copy(obuf + p, add_close, (usize)acl);
+            p += acl;
+        }
+        if (post_len > 0) {
+            mem_copy(obuf + p, post_buf, (usize)post_len);
+            p += post_len;
+        }
+        ok = word_fmt_replace_range(tab, rep_lo, rep_hi, str_make(obuf, p), new_cur, new_cur, 0, now_sec);
+    }
+    scratch_end(scratch);
+    return ok;
+}
+
 static void note_word_active_fmt_state(const NoteTab *tab, u32 *out_flags) {
+    static u64 s_uid = 0, s_gen = 0;
+    static i64 s_cur = -1;
+    static b32 s_pend_v = 0;
+    static u32 s_pend_f = 0u, s_res = 0u;
     if (!out_flags) return;
     *out_flags = 0u;
     if (!tab || tab->is_diff || tab->doc.is_binary) return;
+    b32 pv = word_fmt_pending_valid(tab);
+    const NoteTabV3Ext *pext = pv ? note_tab_v3_get(tab) : 0;
+    u32 pf = pext ? pext->pending_fmt_flags : 0u;
+    if (s_uid == tab->tab_uid && s_gen == tab->doc.edit_gen && s_cur == tab->doc.cursor &&
+        s_pend_v == pv && s_pend_f == pf) {
+        *out_flags = s_res;
+        return;
+    }
 
     ArenaTemp scratch = scratch_begin(0, 0);
     u8 *lbuf = arena_push_raw(scratch.arena, u8, NOTE_LINE_READ_CAP);
@@ -160,36 +393,22 @@ static void note_word_active_fmt_state(const NoteTab *tab, u32 *out_flags) {
     else if (al == WFMT_ALIGN_JUST_V) fl |= WORD_FMT_ALIGN_JUST;
     else fl |= WORD_FMT_ALIGN_LEFT;
 
+    if (pv && pext) {
+        fl = (fl & ~WORD_FMT_INLINE_MASK) | (pf & WORD_FMT_INLINE_MASK);
+    }
+
     scratch_end(scratch);
+    s_uid = tab->tab_uid;
+    s_gen = tab->doc.edit_gen;
+    s_cur = tab->doc.cursor;
+    s_pend_v = pv;
+    s_pend_f = pf;
+    s_res = fl;
     *out_flags = fl;
 }
 
-static b32 word_fmt_toggle_inline(NoteTab *tab, Str open, Str close, f64 now_sec) {
-    i64 lo = 0;
-    i64 hi = 0;
-    b32 has_sel = doc_sel_range(&tab->doc, &lo, &hi);
-    if (!has_sel) {
-        i64 cur = tab->doc.cursor;
-        if (cur >= (i64)open.len && cur + (i64)close.len <= tab->doc.total_bytes) {
-            u8 b_pre[WFMT_DELIM_BUF_CAP];
-            u8 b_post[WFMT_DELIM_BUF_CAP];
-            doc_read_bytes(&tab->doc, cur - (i64)open.len, b_pre, (i64)open.len);
-            doc_read_bytes(&tab->doc, cur, b_post, (i64)close.len);
-            if (str_eq_nocase(str_make(b_pre, open.len), open) &&
-                str_eq_nocase(str_make(b_post, close.len), close)) {
-                return word_fmt_replace_range(tab, cur - (i64)open.len, cur + (i64)close.len,
-                                              STR_EMPTY, cur - (i64)open.len, cur - (i64)open.len, 0, now_sec);
-            }
-        }
-        u8 pair[WFMT_EXTRA_CAP];
-        isize plen = open.len + close.len;
-        if (plen > WFMT_EXTRA_CAP) return 0;
-        mem_copy(pair, open.data, (usize)open.len);
-        mem_copy(pair + open.len, close.data, (usize)close.len);
-        return word_fmt_replace_range(tab, cur, cur, str_make(pair, plen),
-                                      cur + (i64)open.len, cur + (i64)open.len, 0, now_sec);
-    }
-
+static b32 word_fmt_toggle_inline_range(NoteTab *tab, i64 lo, i64 hi, Str open, Str close,
+                                        b32 keep_sel, i64 orig_cur, f64 now_sec) {
     i64 sel_len = hi - lo;
     if (sel_len <= 0 || sel_len > (i64)WFMT_MAX_SEL_BYTES) return 0;
 
@@ -208,7 +427,8 @@ static b32 word_fmt_toggle_inline(NoteTab *tab, Str open, Str close, f64 now_sec
     if (sel.len >= open.len + close.len &&
         str_starts_with_nocase(sel, open) && str_ends_with_nocase(sel, close)) {
         Str inner = str_slice(sel, open.len, sel.len - close.len);
-        ok = word_fmt_replace_range(tab, lo, hi, inner, lo + (i64)inner.len, lo, 1, now_sec);
+        i64 ncur = keep_sel ? (lo + (i64)inner.len) : i64_clamp(lo, orig_cur - (i64)open.len, lo + (i64)inner.len);
+        ok = word_fmt_replace_range(tab, lo, hi, inner, ncur, keep_sel ? lo : ncur, keep_sel, now_sec);
     } else {
         b32 wrapped_out = 0;
         if (lo >= (i64)open.len && hi + (i64)close.len <= tab->doc.total_bytes) {
@@ -231,16 +451,18 @@ static b32 word_fmt_toggle_inline(NoteTab *tab, Str open, Str close, f64 now_sec
         }
         if (wrapped_out) {
             i64 nlo = lo - (i64)open.len;
+            i64 ncur = keep_sel ? (nlo + (i64)sel.len) : i64_clamp(nlo, orig_cur - (i64)open.len, nlo + (i64)sel.len);
             ok = word_fmt_replace_range(tab, nlo, hi + (i64)close.len, sel,
-                                        nlo + (i64)sel.len, nlo, 1, now_sec);
+                                        ncur, keep_sel ? nlo : ncur, keep_sel, now_sec);
         } else {
             mem_copy(obuf, open.data, (usize)open.len);
             mem_copy(obuf + open.len, sel.data, (usize)sel.len);
             mem_copy(obuf + open.len + sel.len, close.data, (usize)close.len);
             isize olen = open.len + sel.len + close.len;
             i64 inner_lo = lo + (i64)open.len;
+            i64 ncur = keep_sel ? (inner_lo + (i64)sel.len) : (orig_cur + (i64)open.len);
             ok = word_fmt_replace_range(tab, lo, hi, str_make(obuf, olen),
-                                        inner_lo + (i64)sel.len, inner_lo, 1, now_sec);
+                                        ncur, keep_sel ? inner_lo : ncur, keep_sel, now_sec);
         }
     }
 
@@ -249,18 +471,121 @@ static b32 word_fmt_toggle_inline(NoteTab *tab, Str open, Str close, f64 now_sec
     return ok;
 }
 
-static b32 word_fmt_apply_block(NoteTab *tab, NoteWordFmtCmd cmd, f64 now_sec) {
-    ArenaTemp scratch = scratch_begin(0, 0);
-    u8 *lbuf = arena_push_raw(scratch.arena, u8, NOTE_LINE_READ_CAP);
-    i64 cur_ln = doc_line_from_offset(&tab->doc, tab->doc.cursor);
-    i64 lstart = 0;
-    i64 lread = doc_read_line(&tab->doc, cur_ln, lbuf, NOTE_LINE_READ_CAP, &lstart, 0);
-    Str line = str_make(lbuf, (isize)lread);
+static b32 word_fmt_toggle_inline(NoteTab *tab, NoteWordFmtCmd cmd, Str open, Str close, f64 now_sec) {
+    i64 lo = 0;
+    i64 hi = 0;
+    b32 has_sel = doc_sel_range(&tab->doc, &lo, &hi);
+    if (has_sel) {
+        word_fmt_clear_pending(tab);
+        return word_fmt_toggle_inline_range(tab, lo, hi, open, close, 1, tab->doc.cursor, now_sec);
+    }
 
+    i64 cur = tab->doc.cursor;
+    if (cur >= (i64)open.len && cur + (i64)close.len <= tab->doc.total_bytes) {
+        u8 b_pre[WFMT_DELIM_BUF_CAP];
+        u8 b_post[WFMT_DELIM_BUF_CAP];
+        doc_read_bytes(&tab->doc, cur - (i64)open.len, b_pre, (i64)open.len);
+        doc_read_bytes(&tab->doc, cur, b_post, (i64)close.len);
+        if (str_eq_nocase(str_make(b_pre, open.len), open) &&
+            str_eq_nocase(str_make(b_post, close.len), close)) {
+            word_fmt_clear_pending(tab);
+            return word_fmt_replace_range(tab, cur - (i64)open.len, cur + (i64)close.len,
+                                          STR_EMPTY, cur - (i64)open.len, cur - (i64)open.len, 0, now_sec);
+        }
+    }
+
+    if (word_fmt_is_wysiwyg(tab)) {
+        /* Google Docs behavior: if caret is strictly inside a word, toggle style on that word */
+        i64 lstart = 0;
+        i64 cur_ln = doc_line_from_offset(&tab->doc, cur);
+        ArenaTemp scratch = scratch_begin(0, 0);
+        u8 *lbuf = arena_push_raw(scratch.arena, u8, NOTE_LINE_READ_CAP);
+        i64 lread = doc_read_line(&tab->doc, cur_ln, lbuf, NOTE_LINE_READ_CAP, &lstart, 0);
+        Str line = str_make(lbuf, (isize)lread);
+        isize pos = (isize)i64_clamp(0, cur - lstart, lread);
+        if (pos > 0 && pos < line.len &&
+            word_fmt_is_word_byte(line.data[pos - 1]) && word_fmt_is_word_byte(line.data[pos])) {
+            isize w0 = pos;
+            isize w1 = pos;
+            while (w0 > 0 && word_fmt_is_word_byte(line.data[w0 - 1])) w0--;
+            while (w1 < line.len && word_fmt_is_word_byte(line.data[w1])) w1++;
+            word_fmt_clear_pending(tab);
+            b32 ok = 0;
+            isize es = 0;
+            isize ee = 0;
+            if (word_fmt_find_enclosing_tag(line, pos, open, close, &es, &ee) &&
+                !(es + open.len == w0 && ee - close.len == w1)) {
+                /* Word is inside a wider styled span: split the span around this word */
+                isize in_s = es + open.len;
+                isize in_e = ee - close.len;
+                isize left_n = w0 - in_s;
+                isize word_n = w1 - w0;
+                isize right_n = in_e - w1;
+                isize cap = (ee - es) + open.len + close.len + WFMT_EXTRA_CAP;
+                u8 *ob = arena_push_raw(scratch.arena, u8, (usize)cap);
+                if (ob) {
+                    isize p = 0;
+                    if (left_n > 0) {
+                        mem_copy(ob + p, open.data, (usize)open.len);
+                        p += open.len;
+                        mem_copy(ob + p, line.data + in_s, (usize)left_n);
+                        p += left_n;
+                        mem_copy(ob + p, close.data, (usize)close.len);
+                        p += close.len;
+                    }
+                    i64 ncur = lstart + (i64)es + (i64)p + (i64)(pos - w0);
+                    mem_copy(ob + p, line.data + w0, (usize)word_n);
+                    p += word_n;
+                    if (right_n > 0) {
+                        mem_copy(ob + p, open.data, (usize)open.len);
+                        p += open.len;
+                        mem_copy(ob + p, line.data + w1, (usize)right_n);
+                        p += right_n;
+                        mem_copy(ob + p, close.data, (usize)close.len);
+                        p += close.len;
+                    }
+                    ok = word_fmt_replace_range(tab, lstart + (i64)es, lstart + (i64)ee,
+                                                str_make(ob, p), ncur, ncur, 0, now_sec);
+                }
+            } else {
+                ok = word_fmt_toggle_inline_range(tab, lstart + (i64)w0, lstart + (i64)w1,
+                                                  open, close, 0, cur, now_sec);
+            }
+            scratch_end(scratch);
+            return ok;
+        }
+
+        /* Otherwise toggle pending typing format cleanly without inserting raw markup codes */
+        u32 bit = word_fmt_cmd_inline_bit(cmd);
+        NoteTabV3Ext *ext = note_tab_v3_ensure(tab);
+        if (ext && bit != 0u) {
+            u32 base = word_fmt_pending_valid(tab)
+                           ? (ext->pending_fmt_flags & WORD_FMT_INLINE_MASK)
+                           : (note_word_detect_cursor_fmt(tab, lbuf, 0, 0) & WORD_FMT_INLINE_MASK);
+            ext->pending_fmt_active = 1;
+            ext->pending_fmt_flags = base ^ bit;
+            ext->pending_fmt_cursor = cur;
+            ext->pending_fmt_gen = tab->doc.edit_gen;
+            scratch_end(scratch);
+            return 1;
+        }
+        scratch_end(scratch);
+        return 0;
+    }
+
+    u8 pair[WFMT_EXTRA_CAP];
+    isize plen = open.len + close.len;
+    if (plen > WFMT_EXTRA_CAP) return 0;
+    mem_copy(pair, open.data, (usize)open.len);
+    mem_copy(pair + open.len, close.data, (usize)close.len);
+    return word_fmt_replace_range(tab, cur, cur, str_make(pair, plen),
+                                  cur + (i64)open.len, cur + (i64)open.len, 0, now_sec);
+}
+
+static void word_fmt_parse_line_blk(Str line, isize *out_ind, isize *out_pfx, i32 *out_blk, i32 *out_hlvl) {
     NoteWordBlockPrefix bp = note_word_parse_block_prefix(line, 0);
     isize ind_end = bp.ind_end;
     isize pfx_end = bp.pfx_end;
-    i32 cur_hlvl = bp.head_lvl;
     i32 cur_blk = bp.kind;
     if (cur_blk != WORD_FMT_CHECKBOX) {
         isize chk_end = 0;
@@ -275,37 +600,219 @@ static b32 word_fmt_apply_block(NoteTab *tab, NoteWordFmtCmd cmd, f64 now_sec) {
             pfx_end = next_end;
         }
     }
-    i64 orig_cur = tab->doc.cursor;
+    if (out_ind) *out_ind = ind_end;
+    if (out_pfx) *out_pfx = pfx_end;
+    if (out_blk) *out_blk = cur_blk;
+    if (out_hlvl) *out_hlvl = bp.head_lvl;
+}
 
-    Str target = STR_EMPTY;
-    i64 rep_lo = lstart + (i64)ind_end;
-    i64 rep_hi = lstart + (i64)pfx_end;
+static b32 word_fmt_blk_matches_cmd(i32 cur_blk, i32 cur_hlvl, NoteWordFmtCmd cmd) {
+    if (cmd == NOTE_WFMT_H1) return cur_blk == WORD_FMT_H1 && cur_hlvl == 1;
+    if (cmd == NOTE_WFMT_H2) return cur_blk == WORD_FMT_H1 && cur_hlvl == 2;
+    if (cmd == NOTE_WFMT_H3) return cur_blk == WORD_FMT_H1 && cur_hlvl == WFMT_H3_LVL;
+    if (cmd == NOTE_WFMT_BULLET) return cur_blk == WORD_FMT_BULLET;
+    if (cmd == NOTE_WFMT_NUMBERED) return cur_blk == WORD_FMT_NUMBERED;
+    if (cmd == NOTE_WFMT_CHECKBOX) return cur_blk == WORD_FMT_CHECKBOX;
+    if (cmd == NOTE_WFMT_QUOTE) return cur_blk == WORD_FMT_QUOTE;
+    return 0;
+}
 
+static void word_fmt_blk_line_plan(NoteWordFmtCmd cmd, i32 cur_blk, i32 cur_hlvl,
+                                   isize ind_end, isize pfx_end, b32 remove_mode, i32 ord_num,
+                                   char num_buf[WFMT_NUM_PFX_CAP], isize *out_lo, isize *out_hi, Str *out_tgt) {
+    isize lo = ind_end;
+    isize hi = pfx_end;
+    Str tgt = STR_EMPTY;
     if (cmd == NOTE_WFMT_H1 || cmd == NOTE_WFMT_H2 || cmd == NOTE_WFMT_H3 || cmd == NOTE_WFMT_NORMAL) {
-        rep_lo = lstart;
-        if (cur_blk != WORD_FMT_H1) rep_hi = lstart;
-        i32 want_lvl = (cmd == NOTE_WFMT_H1) ? 1 : ((cmd == NOTE_WFMT_H2) ? 2 : ((cmd == NOTE_WFMT_H3) ? WFMT_H3_LVL : 0));
-        if (want_lvl > 0 && !(cur_blk == WORD_FMT_H1 && cur_hlvl == want_lvl)) {
-            if (want_lvl == 1) target = STR("# ");
-            else if (want_lvl == 2) target = STR("## ");
-            else target = STR("### ");
+        lo = 0;
+        if (cur_blk != WORD_FMT_H1) hi = 0;
+        if (cmd != NOTE_WFMT_NORMAL && !remove_mode) {
+            if (cmd == NOTE_WFMT_H1) tgt = STR("# ");
+            else if (cmd == NOTE_WFMT_H2) tgt = STR("## ");
+            else tgt = STR("### ");
         }
-    } else if (cmd == NOTE_WFMT_BULLET) {
-        if (cur_blk != WORD_FMT_BULLET) target = STR("- ");
-    } else if (cmd == NOTE_WFMT_NUMBERED) {
-        if (cur_blk != WORD_FMT_NUMBERED) target = STR("1. ");
-    } else if (cmd == NOTE_WFMT_CHECKBOX) {
-        if (cur_blk != WORD_FMT_CHECKBOX) target = STR("- [ ] ");
-    } else if (cmd == NOTE_WFMT_QUOTE) {
-        if (cur_blk != WORD_FMT_QUOTE) target = STR("> ");
+    } else if (!remove_mode) {
+        if (cmd == NOTE_WFMT_BULLET) tgt = STR("- ");
+        else if (cmd == NOTE_WFMT_NUMBERED) {
+            cstr_fmt(num_buf, WFMT_NUM_PFX_CAP, "%d. ", i32_max(1, ord_num));
+            tgt = str_from_cstr(num_buf);
+        } else if (cmd == NOTE_WFMT_CHECKBOX) tgt = STR("- [ ] ");
+        else if (cmd == NOTE_WFMT_QUOTE) tgt = STR("> ");
+    }
+    (void)cur_hlvl;
+    *out_lo = lo;
+    *out_hi = hi;
+    *out_tgt = tgt;
+}
+
+static i64 word_fmt_shift_pos(i64 pos, i64 rep_lo, i64 rep_hi, i64 tgt_len) {
+    if (pos >= rep_hi) return pos + (tgt_len - (rep_hi - rep_lo));
+    if (pos > rep_lo) return rep_lo + tgt_len;
+    return pos;
+}
+
+static b32 word_fmt_apply_block(NoteTab *tab, NoteWordFmtCmd cmd, f64 now_sec) {
+    ArenaTemp scratch = scratch_begin(0, 0);
+    u8 *lbuf = arena_push_raw(scratch.arena, u8, NOTE_LINE_READ_CAP);
+    i64 sel_lo = 0;
+    i64 sel_hi = 0;
+    b32 has_sel = doc_sel_range(&tab->doc, &sel_lo, &sel_hi);
+    i64 first_ln = doc_line_from_offset(&tab->doc, has_sel ? sel_lo : tab->doc.cursor);
+    i64 last_ln = doc_line_from_offset(&tab->doc, has_sel ? sel_hi : tab->doc.cursor);
+    if (has_sel && sel_hi > sel_lo && last_ln > first_ln &&
+        sel_hi == doc_offset_from_line(&tab->doc, last_ln)) {
+        last_ln--;
+    }
+
+    i64 orig_cur = tab->doc.cursor;
+    i64 orig_anc = tab->doc.sel_anchor;
+    char num_buf[WFMT_NUM_PFX_CAP];
+
+    if (last_ln <= first_ln) {
+        i64 lstart = 0;
+        i64 lread = doc_read_line(&tab->doc, first_ln, lbuf, NOTE_LINE_READ_CAP, &lstart, 0);
+        Str line = str_make(lbuf, (isize)lread);
+        isize ind_end = 0;
+        isize pfx_end = 0;
+        i32 cur_blk = 0;
+        i32 cur_hlvl = 0;
+        word_fmt_parse_line_blk(line, &ind_end, &pfx_end, &cur_blk, &cur_hlvl);
+        b32 rem = word_fmt_blk_matches_cmd(cur_blk, cur_hlvl, cmd);
+        isize rel_lo = 0;
+        isize rel_hi = 0;
+        Str target = STR_EMPTY;
+        word_fmt_blk_line_plan(cmd, cur_blk, cur_hlvl, ind_end, pfx_end, rem, 1,
+                               num_buf, &rel_lo, &rel_hi, &target);
+        i64 rep_lo = lstart + (i64)rel_lo;
+        i64 rep_hi = lstart + (i64)rel_hi;
+        b32 ok = 0;
+        if (rep_hi > rep_lo || target.len > 0) {
+            i64 new_cur = word_fmt_shift_pos(orig_cur, rep_lo, rep_hi, (i64)target.len);
+            i64 new_anc = has_sel ? word_fmt_shift_pos(orig_anc, rep_lo, rep_hi, (i64)target.len) : new_cur;
+            ok = word_fmt_replace_range(tab, rep_lo, rep_hi, target, new_cur, new_anc, has_sel, now_sec);
+        }
+        scratch_end(scratch);
+        return ok;
+    }
+
+    i64 line_cnt = last_ln - first_ln + 1;
+    if (line_cnt > (i64)WFMT_MAX_BLK_LINES) {
+        scratch_end(scratch);
+        return 0;
+    }
+    i64 range_lo = doc_offset_from_line(&tab->doc, first_ln);
+    i64 last_end = 0;
+    doc_line_bounds(&tab->doc, last_ln, 0, &last_end, 0);
+    i64 span_bytes = last_end - range_lo;
+    if (span_bytes < 0 || span_bytes > (i64)WFMT_MAX_BLK_BYTES) {
+        scratch_end(scratch);
+        return 0;
+    }
+
+    b32 all_match = 1;
+    b32 any_nonempty = 0;
+    for (i64 li = first_ln; li <= last_ln; ++li) {
+        i64 lr = doc_read_line(&tab->doc, li, lbuf, NOTE_LINE_READ_CAP, 0, 0);
+        Str ln = str_make(lbuf, (isize)lr);
+        if (str_trim(ln).len == 0) continue;
+        any_nonempty = 1;
+        i32 blk = 0;
+        i32 hlvl = 0;
+        word_fmt_parse_line_blk(ln, 0, 0, &blk, &hlvl);
+        if (!word_fmt_blk_matches_cmd(blk, hlvl, cmd)) {
+            all_match = 0;
+            break;
+        }
+    }
+    if (!any_nonempty) {
+        for (i64 li = first_ln; li <= last_ln; ++li) {
+            i64 lr = doc_read_line(&tab->doc, li, lbuf, NOTE_LINE_READ_CAP, 0, 0);
+            i32 blk = 0;
+            i32 hlvl = 0;
+            word_fmt_parse_line_blk(str_make(lbuf, (isize)lr), 0, 0, &blk, &hlvl);
+            if (!word_fmt_blk_matches_cmd(blk, hlvl, cmd)) {
+                all_match = 0;
+                break;
+            }
+        }
+    }
+    b32 remove_mode = (cmd == NOTE_WFMT_NORMAL) ? 1 : all_match;
+
+    i64 out_cap = span_bytes + line_cnt * (i64)WFMT_NUM_PFX_CAP + WFMT_EXTRA_CAP;
+    u8 *obuf = (u8 *)os_mem_alloc((usize)out_cap);
+    if (!obuf) {
+        scratch_end(scratch);
+        return 0;
+    }
+
+    i64 out_len = 0;
+    i64 cur_delta = 0;
+    i64 anc_delta = 0;
+    b32 cur_done = 0;
+    b32 anc_done = 0;
+    b32 any_change = 0;
+    i32 ord_num = 1;
+    for (i64 li = first_ln; li <= last_ln; ++li) {
+        i64 ls = 0;
+        i64 le = 0;
+        i64 lnxt = 0;
+        doc_line_bounds(&tab->doc, li, &ls, &le, &lnxt);
+        i64 lr = doc_read_line(&tab->doc, li, lbuf, NOTE_LINE_READ_CAP, 0, 0);
+        Str ln = str_make(lbuf, (isize)lr);
+        isize ind_end = 0;
+        isize pfx_end = 0;
+        i32 cur_blk = 0;
+        i32 cur_hlvl = 0;
+        word_fmt_parse_line_blk(ln, &ind_end, &pfx_end, &cur_blk, &cur_hlvl);
+        isize rel_lo = 0;
+        isize rel_hi = 0;
+        Str target = STR_EMPTY;
+        word_fmt_blk_line_plan(cmd, cur_blk, cur_hlvl, ind_end, pfx_end, remove_mode, ord_num,
+                               num_buf, &rel_lo, &rel_hi, &target);
+        if (cmd == NOTE_WFMT_NUMBERED && !remove_mode) ord_num++;
+        if (rel_hi > rel_lo || target.len > 0) any_change = 1;
+
+        i64 rep_lo = ls + (i64)rel_lo;
+        i64 rep_hi = ls + (i64)rel_hi;
+        i64 line_d = (i64)target.len - (rep_hi - rep_lo);
+        if (!cur_done && orig_cur <= le) {
+            cur_delta += word_fmt_shift_pos(orig_cur, rep_lo, rep_hi, (i64)target.len) - orig_cur;
+            cur_done = 1;
+        } else if (!cur_done) {
+            cur_delta += line_d;
+        }
+        if (!anc_done && orig_anc <= le) {
+            anc_delta += word_fmt_shift_pos(orig_anc, rep_lo, rep_hi, (i64)target.len) - orig_anc;
+            anc_done = 1;
+        } else if (!anc_done) {
+            anc_delta += line_d;
+        }
+
+        if (rel_lo > 0 && out_len + (i64)rel_lo <= out_cap) {
+            mem_copy(obuf + out_len, ln.data, (usize)rel_lo);
+            out_len += (i64)rel_lo;
+        }
+        if (target.len > 0 && out_len + (i64)target.len <= out_cap) {
+            mem_copy(obuf + out_len, target.data, (usize)target.len);
+            out_len += (i64)target.len;
+        }
+        i64 tail_s = ls + (i64)rel_hi;
+        i64 tail_e = (li < last_ln) ? lnxt : le;
+        i64 tail_n = i64_max(0, tail_e - tail_s);
+        if (tail_n > 0 && out_len + tail_n <= out_cap) {
+            (void)doc_read_bytes(&tab->doc, tail_s, obuf + out_len, tail_n);
+            out_len += tail_n;
+        }
     }
 
     b32 ok = 0;
-    if (rep_hi > rep_lo || target.len > 0) {
-        i64 delta = (i64)target.len - (rep_hi - rep_lo);
-        i64 new_cur = (orig_cur >= rep_hi) ? (orig_cur + delta) : (rep_lo + (i64)target.len);
-        ok = word_fmt_replace_range(tab, rep_lo, rep_hi, target, new_cur, new_cur, 0, now_sec);
+    if (any_change) {
+        i64 new_cur = orig_cur + cur_delta;
+        i64 new_anc = has_sel ? (orig_anc + anc_delta) : new_cur;
+        ok = word_fmt_replace_range(tab, range_lo, last_end, str_make(obuf, (isize)out_len),
+                                    new_cur, new_anc, has_sel, now_sec);
     }
+    os_mem_free(obuf);
     scratch_end(scratch);
     return ok;
 }
@@ -408,13 +915,14 @@ b32 note_word_exec_fmt(NoteApp *app, NoteWordFmtCmd cmd, f64 now_sec) {
     NoteTab *tab = note_app_active_tab(app);
     if (!tab || tab->is_diff || tab->doc.is_binary) return 0;
 
+    u64 before_gen = tab->doc.edit_gen;
     b32 ok = 0;
-    if (cmd == NOTE_WFMT_BOLD) ok = word_fmt_toggle_inline(tab, STR("**"), STR("**"), now_sec);
-    else if (cmd == NOTE_WFMT_ITALIC) ok = word_fmt_toggle_inline(tab, STR("*"), STR("*"), now_sec);
-    else if (cmd == NOTE_WFMT_UNDERLINE) ok = word_fmt_toggle_inline(tab, STR("<u>"), STR("</u>"), now_sec);
-    else if (cmd == NOTE_WFMT_STRIKE) ok = word_fmt_toggle_inline(tab, STR("~~"), STR("~~"), now_sec);
-    else if (cmd == NOTE_WFMT_HIGHLIGHT) ok = word_fmt_toggle_inline(tab, STR("=="), STR("=="), now_sec);
-    else if (cmd == NOTE_WFMT_CODE) ok = word_fmt_toggle_inline(tab, STR("`"), STR("`"), now_sec);
+    if (cmd == NOTE_WFMT_BOLD) ok = word_fmt_toggle_inline(tab, cmd, STR("**"), STR("**"), now_sec);
+    else if (cmd == NOTE_WFMT_ITALIC) ok = word_fmt_toggle_inline(tab, cmd, STR("*"), STR("*"), now_sec);
+    else if (cmd == NOTE_WFMT_UNDERLINE) ok = word_fmt_toggle_inline(tab, cmd, STR("<u>"), STR("</u>"), now_sec);
+    else if (cmd == NOTE_WFMT_STRIKE) ok = word_fmt_toggle_inline(tab, cmd, STR("~~"), STR("~~"), now_sec);
+    else if (cmd == NOTE_WFMT_HIGHLIGHT) ok = word_fmt_toggle_inline(tab, cmd, STR("=="), STR("=="), now_sec);
+    else if (cmd == NOTE_WFMT_CODE) ok = word_fmt_toggle_inline(tab, cmd, STR("`"), STR("`"), now_sec);
     else if (cmd == NOTE_WFMT_H1 || cmd == NOTE_WFMT_H2 || cmd == NOTE_WFMT_H3 ||
              cmd == NOTE_WFMT_NORMAL || cmd == NOTE_WFMT_BULLET || cmd == NOTE_WFMT_NUMBERED ||
              cmd == NOTE_WFMT_CHECKBOX || cmd == NOTE_WFMT_QUOTE) {
@@ -440,11 +948,13 @@ b32 note_word_exec_fmt(NoteApp *app, NoteWordFmtCmd cmd, f64 now_sec) {
     }
 
     if (ok) {
-        tab->max_scroll_valid = 0;
         app->fast_paint.valid = 0;
-        note_app_ensure_cursor_visible(app, tab);
-        note_app_refresh_tab_meta(app, tab);
-        note_app_sync_window_title(app);
+        if (tab->doc.edit_gen != before_gen) {
+            tab->max_scroll_valid = 0;
+            note_app_ensure_cursor_visible(app, tab);
+            note_app_refresh_tab_meta(app, tab);
+            note_app_sync_window_title(app);
+        }
     }
     return ok;
 }

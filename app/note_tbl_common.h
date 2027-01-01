@@ -11,6 +11,7 @@
 
 #include "app/note_ui.h"
 #include "app/note_ime.h"
+#include "app/note_sheet_syn.h"
 
 enum {
     NTBL_CMN_SEL_BORDER_W   = 2,
@@ -84,7 +85,13 @@ static void note_tbl_common_draw_cell_editor(NoteApp *app, SwCanvas *c, const Th
         draw_rect_fill(c, rect_make(sx0, inner.y, i32_max(NTBL_CMN_MIN_CLIP_PX, sx1 - sx0), inner.h), th->sel_bg);
     }
     if (tb->len > 0) {
-        draw_text(c, font, fpx, tx, inner.y + (inner.h - fm.line_height) / 2, textbox_str(tb), th->text);
+        Str tstr = textbox_str(tb);
+        i32 ty = inner.y + (inner.h - fm.line_height) / 2;
+        if (app->syntax_highlight && note_sheet_str_is_formula(tstr)) {
+            (void)note_sheet_draw_syn_text(c, th, font, fpx, tx, ty, tstr, th->text);
+        } else {
+            draw_text(c, font, fpx, tx, ty, tstr, th->text);
+        }
     }
     if (app->focus == FOCUS_EDITOR && app->popover == POP_NONE && inp->focused) {
         note_ime_draw_and_spot(app, c, th, inp, font, fpx, tx + cur_x, inner.y, inner.h, clip_r, caret_w, th->input_bg);

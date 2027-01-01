@@ -293,7 +293,6 @@ static void x11_capture_normal_geom(void) {
         g_win.normal_geom.w = g_win.fb_w;
         g_win.normal_geom.h = g_win.fb_h;
         g_win.normal_geom.has_pos = got_pos;
-        g_win.exposed = 1;
     }
 }
 

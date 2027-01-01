@@ -113,12 +113,17 @@ typedef struct {
     NoteSqliteBlobLink blob_link;
     b32                ln_manual;
     b32                ln_override;
+    b32                pending_fmt_active;
+    u32                pending_fmt_flags;
+    i64                pending_fmt_cursor;
+    u64                pending_fmt_gen;
 } NoteTabV3Ext;
 
 typedef struct {
     void           *spell;
     void           *async_find;
     void           *proj_search;
+    void           *console;
     f64             next_ext_check_sec;
     b32             ctx_has_spell;
     i64             ctx_spell_lo;
@@ -130,6 +135,7 @@ typedef struct {
     NoteSidebarResize outline_resize;
     NoteSidebarResize search_dock_resize;
     NoteSidebarResize codes_dock_resize;
+    NoteSidebarResize console_dock_resize;
     NoteRatioSplit    vis_preview_split;
     i32               tab_drag_start_y;
     i32               tab_drag_orig_idx;
@@ -214,6 +220,11 @@ static inline b32 note_v3_ini_apply_kv(NoteApp *app, Str key, Str val) {
         if (v3) v3->vis_preview_split.ratio = f32_clamp(NOTE_VIS_SPLIT_MIN_R, fv, NOTE_VIS_SPLIT_MAX_R);
         return 1;
     }
+    if (str_eq_nocase(key, STR("console_height")) && str_parse_f32(val, &fv)) {
+        NoteAppV3State *v3 = note_app_v3_ensure(app);
+        if (v3) v3->console_dock_resize.width_dp = f32_clamp((f32)NOTE_SIDEBAR_W_MIN, fv, (f32)NOTE_SIDEBAR_W_MAX);
+        return 1;
+    }
     return 0;
 }
 
@@ -232,5 +243,8 @@ static inline void note_v3_ini_write(const NoteApp *app, StrBuf *sb) {
     }
     if (v3->vis_preview_split.ratio > 0.0f) {
         sb_fmt(sb, "vis_split_ratio = %.3f\n", (f64)v3->vis_preview_split.ratio);
+    }
+    if (v3->console_dock_resize.width_dp > 0.0f) {
+        sb_fmt(sb, "console_height = %.1f\n", (f64)v3->console_dock_resize.width_dp);
     }
 }

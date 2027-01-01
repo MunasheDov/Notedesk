@@ -162,6 +162,8 @@ void doc_move_vertical_logical(NoteDoc *d, i64 delta_lines, b32 extend_sel);
 /* ---- High-Level Undoable Editing Chords ---- */
 
 b32  doc_insert_text(NoteDoc *d, Str text, f64 now_sec, b32 allow_coalesce);
+b32  doc_replace_range(NoteDoc *d, i64 lo, i64 hi, Str repl,
+                       i64 cur_after, i64 anc_after, b32 has_sel_after, f64 now_sec);
 b32  doc_insert_text_code(NoteDoc *d, Str text, b32 code_mode, i32 indent_width, f64 now_sec);
 b32  doc_paste_text(NoteDoc *d, Str text, f64 now_sec);
 b32  doc_backspace(NoteDoc *d, b32 by_word, b32 to_line_start, f64 now_sec);

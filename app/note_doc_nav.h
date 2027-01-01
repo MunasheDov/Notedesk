@@ -432,8 +432,22 @@ u64 doc_content_signature(const NoteDoc *d) {
 }
 
 i64 doc_col_from_offset(const NoteDoc *d, i64 offset) {
+    enum { DOC_COL_FAST_WIN = 256 };
     if (!d || offset <= 0) return 0;
     offset = i64_clamp(0, offset, d->total_bytes);
+    i64 fast_start = i64_max(0, offset - (i64)DOC_COL_FAST_WIN);
+    i64 fast_len = offset - fast_start;
+    if (fast_len > 0) {
+        u8 sbuf[DOC_COL_FAST_WIN];
+        i64 got = doc_read_bytes(d, fast_start, sbuf, fast_len);
+        i64 col = 0;
+        for (i64 i = got - 1; i >= 0; --i) {
+            u8 b = sbuf[i];
+            if (b == '\n' || b == '\r') return col;
+            if ((b & UTF8_CONT_MASK) != UTF8_CONT_TAG) col++;
+        }
+        if (fast_start == 0) return col;
+    }
     i64 win_start = i64_max(0, offset - (i64)NOTE_LINE_READ_CAP);
     i64 len = offset - win_start;
     if (len <= 0) return 0;

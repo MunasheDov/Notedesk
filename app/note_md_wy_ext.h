@@ -498,7 +498,12 @@ static i32 md_tbl_inline_pass(SwCanvas *c, const ThemePalette *th, Str s, i32 st
                     Rect pr = rect_make(x, py, pw, ph);
                     draw_rect_fill(c, pr, pill_bg);
                     draw_rect_outline(c, pr, th->bar_border, 1);
-                    (void)md_tbl_emit_run(c, OS_FONT_CODE, pill_px, x + ppx, py, ph, code, code_col, base_deco);
+                    if (note_sheet_str_is_doc_formula(code)) {
+                        i32 cy = py + (ph - pfm.line_height) / 2;
+                        (void)note_sheet_draw_syn_text_deco(c, th, OS_FONT_CODE, pill_px, x + ppx, cy, code, code_col, base_deco);
+                    } else {
+                        (void)md_tbl_emit_run(c, OS_FONT_CODE, pill_px, x + ppx, py, ph, code, code_col, base_deco);
+                    }
                 }
                 x += pw;
                 pos = end_bt + 1;
@@ -723,4 +728,53 @@ static i32 md_wrap_prose_segs(Str line, i32 marker_len, OS_FontStyle st, i32 use
         nseg++;
     }
     return nseg;
+}
+
+static void md_copy_fenced_block(const NoteDoc *doc, i64 open_line) {
+    if (!doc || open_line < 0 || open_line >= doc_total_lines(doc)) return;
+    ArenaTemp scratch = scratch_begin(0, 0);
+    u8 *lbuf = arena_push_raw(scratch.arena, u8, NOTE_LINE_READ_CAP);
+    Str ol = str_make(lbuf, (isize)doc_read_line(doc, open_line, lbuf, NOTE_LINE_READ_CAP, 0, 0));
+    char fch = '`';
+    i32 flen = MD_FENCE_MIN_LEN;
+    (void)md_parse_fence_line(ol, 0, 0, 0, &fch, &flen, 0);
+    u8 *out = arena_push_raw(scratch.arena, u8, MD_COPY_BUF_CAP);
+    os_clipboard_set(str_make(out, md_read_fence_body(doc, open_line, fch, flen, out, MD_COPY_BUF_CAP, MD_COPY_MAX_LINES, lbuf)));
+    scratch_end(scratch);
+}
+
+static u8 md_para_align_before(const NoteDoc *doc, i64 line_idx) {
+    if (!doc || line_idx <= 0) return 0u;
+    NoteTab *tab = (NoteTab *)doc;
+    MdFenceCache *fc = (MdFenceCache *)tab->md_fence_cache;
+    if (fc) {
+        md_fence_cache_sync(fc, doc);
+        if (fc->align_line == line_idx) return fc->align_val;
+    }
+    ArenaTemp scratch = scratch_begin(0, 0);
+    u8 *lbuf = arena_push_raw(scratch.arena, u8, NOTE_LINE_READ_CAP);
+    u8 res = 0u;
+    if (fc && fc->align_line == line_idx - 1) {
+        Str ps = str_make(lbuf, (isize)doc_read_line(doc, line_idx - 1, lbuf, NOTE_LINE_READ_CAP, 0, 0));
+        b32 pb = 0;
+        u8 al = md_parse_directive(ps, &pb);
+        res = (al != 0u) ? ((al == MD_ALIGN_LEFT) ? 0u : al) : ((pb || str_trim(ps).len == 0) ? 0u : fc->align_val);
+    } else {
+        for (i32 k = 1; k <= MD_ALIGN_SCAN_MAX && line_idx - (i64)k >= 0; ++k) {
+            Str ps = str_make(lbuf, (isize)doc_read_line(doc, line_idx - (i64)k, lbuf, NOTE_LINE_READ_CAP, 0, 0));
+            b32 pb = 0;
+            u8 al = md_parse_directive(ps, &pb);
+            if (al != 0u) {
+                res = (al == MD_ALIGN_LEFT) ? 0u : al;
+                break;
+            }
+            if (pb || str_trim(ps).len == 0) break;
+        }
+    }
+    scratch_end(scratch);
+    if (fc) {
+        fc->align_line = line_idx;
+        fc->align_val = res;
+    }
+    return res;
 }

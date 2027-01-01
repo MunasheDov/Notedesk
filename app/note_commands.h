@@ -347,7 +347,10 @@ static const NoteCmdDef kNoteCommands[] = {
     /* Wave 12: Filetype Run Tasks & Diagnostics */
     { CMD_RUN_FILE_TASK, "Tools", "Run File Task", "Ctrl+F5", OS_KEY_F5, OS_MOD_CTRL,
       CMD_F_GLOBAL | CMD_F_PALETTE | CMD_F_TOOLS | CMD_F_HELP | CMD_F_NEEDS_TAB },
-    { CMD_OPEN_TASK_OUTPUT, "Tools", "Task Output", "", OS_KEY_NONE, 0, CMD_F_PALETTE | CMD_F_TOOLS },
+    { CMD_TOGGLE_CONSOLE, "Tools", "Output Console", "Ctrl+Shift+U", OS_KEY_U, OS_MOD_CTRL | OS_MOD_SHIFT,
+      CMD_F_GLOBAL | CMD_F_PALETTE | CMD_F_TOOLS | CMD_F_HELP },
+    { CMD_OPEN_TASK_OUTPUT, "Tools", "Task Output Tab", "", OS_KEY_NONE, 0, CMD_F_PALETTE | CMD_F_TOOLS },
+    { CMD_CONFIGURE_TASKS, "Tools", "Configure File Tasks\xE2\x80\xA6", "", OS_KEY_NONE, 0, CMD_F_PALETTE | CMD_F_TOOLS },
 
     /* Wave 16-17: Format, Print, Export, Minimap, Sidebar, Previews & About */
     { CMD_FORMAT_DOC, "Tools", "Format Document", "Shift+Alt+F", OS_KEY_F, OS_MOD_SHIFT | OS_MOD_ALT,
@@ -572,12 +575,12 @@ static b32 note_cmd_exec_clipboard(NoteApp *app, NoteTab *tab, b32 is_cut, f64 n
 static b32 note_cmd_exec_edit(NoteApp *app, NoteTab *tab, NoteCmdId id, f64 now_sec) {
     if (!tab || tab->is_diff) return 0;
     if (id == CMD_UNDO) {
-        if (!note_doc_undo(&tab->doc)) return 0;
+        if (!note_tab_undo(tab)) return 0;
         note_cmd_mark_tab_edited(app, tab, now_sec);
         return 1;
     }
     if (id == CMD_REDO) {
-        if (!note_doc_redo(&tab->doc)) return 0;
+        if (!note_tab_redo(tab)) return 0;
         note_cmd_mark_tab_edited(app, tab, now_sec);
         return 1;
     }

@@ -12,6 +12,7 @@
 
 static const f64 NLK_CACHE_TTL_SEC = 1.0;
 static const f64 NLK_STAT_TTL_SEC  = 2.5;
+static const f64 NLK_TIP_DWELL_SEC = 0.25;
 
 typedef struct {
     b32         used;
@@ -851,7 +852,10 @@ static b32 nlk_find_confirmed_at_col(NoteApp *app, const NoteTab *tab, f64 now_s
     if (!found && bcol > seg_start) found = note_links_find_at_col(app, now_sec, lstr, bcol - 1, &sp);
     if (!found) return 0;
     if (sp.kind == NLK_KIND_ANCHOR && !sp.is_md_syntax) {
-        if (!tab || nlk_find_heading_line(&tab->doc, tab->lang, sp.target) < 0) return 0;
+        b32 prose_anchor = (tab && (tab->lang == SYN_LANG_MARKDOWN || tab->lang == SYN_LANG_ORG ||
+                                    tab->lang == SYN_LANG_ASCIIDOC || tab->lang == SYN_LANG_LATEX ||
+                                    tab->word_mode)) ? 1 : 0;
+        if (!prose_anchor || nlk_find_heading_line(&tab->doc, tab->lang, sp.target) < 0) return 0;
     }
     if (nlk_needs_disk_confirm(lstr, &sp)) {
         ArenaTemp scratch = scratch_begin(0, 0);
@@ -889,14 +893,19 @@ static b32 note_links_row_hover_and_click(NoteUi *ui, NoteTab *tab, const VisRow
     Rect span_r = rect_make(sx0, vr->y, i32_max(1, sx1 - sx0), vr->row_h);
     if (!ui_region_contains(span_r, inp->mouse_x, inp->mouse_y)) return 0;
 
-    ArenaTemp scratch = scratch_begin(0, 0);
-    char *tip_buf = arena_push_raw(scratch.arena, char, NOTE_TIP_CAP);
-    if (note_links_format_tooltip(app, tab, sp.target, tip_buf, NOTE_TIP_CAP)) {
-        note_links_set_hover_tip(ui, span_r, str_from_cstr(tip_buf), 0);
+    b32 ctrl_held = ((inp->mods & OS_MOD_CTRL) != 0u) ? 1 : 0;
+    if (ctrl_held || (app->hover_tooltip.active && (ui->now_sec - app->hover_tooltip.hover_since_sec) >= NLK_TIP_DWELL_SEC)) {
+        ArenaTemp scratch = scratch_begin(0, 0);
+        char *tip_buf = arena_push_raw(scratch.arena, char, NOTE_TIP_CAP);
+        if (note_links_format_tooltip(app, tab, sp.target, tip_buf, NOTE_TIP_CAP)) {
+            note_links_set_hover_tip(ui, span_r, str_from_cstr(tip_buf), 0);
+        }
+        scratch_end(scratch);
+    } else {
+        note_links_set_hover_tip(ui, span_r, sp.target, 0);
     }
-    scratch_end(scratch);
 
-    if ((inp->mods & OS_MOD_CTRL) != 0u) {
+    if (ctrl_held) {
         if (ui->f.cursor) *ui->f.cursor = OS_CURSOR_HAND;
         if (out_hl_span) *out_hl_span = sp;
         if (out_hl_line) *out_hl_line = vr->line_idx;

@@ -962,7 +962,7 @@ static b32 note_tbl_transform_col_doc(NoteDoc *doc, u8 delim, i32 col, b32 is_fm
             }
         } else if (col < nc && cur.len > 0) {
             Str tcur = str_trim(cur);
-            if (!(is_fmt && tcur.len > 0 && tcur.data[0] == '=')) {
+            if (!(tcur.len > 0 && tcur.data[0] == '=')) {
                 next = is_fmt ? note_tbl_fmt_cell_val(scratch.arena, cur, (NoteColFmt)mode)
                               : ((mode <= NOTE_TBL_RULE_TITLE) ? note_tbl_case_cell_val(scratch.arena, cur, mode) : STR_EMPTY);
                 if ((next.len > 0 && !str_eq(next, cur)) || (!is_fmt && mode == NOTE_TBL_RULE_TRIM && next.len == 0)) rewrite = 1;

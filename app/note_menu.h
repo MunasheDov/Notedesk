@@ -131,7 +131,6 @@ enum {
     NMEN_M_HTML   = 1u << NOTE_MODE_HTML,
     NMEN_M_SHEET  = 1u << NOTE_MODE_SPREADSHEET,
     NMEN_M_PROSE  = NMEN_M_DOC | NMEN_M_MD | NMEN_M_HTML,
-    NMEN_M_TASK   = NMEN_M_CODE | NMEN_M_PLAIN | NMEN_M_MD | NMEN_M_HTML,
 };
 
 typedef struct {
@@ -353,8 +352,9 @@ static i32 note_menu_build(const NoteApp *app, NotePopoverKind kind, NoteMenuIte
         { "Compare with Clipboard", CMD_DIFF_WITH_CLIPBOARD, 'B', NMEN_E_TEXT, NMENU_ACT_NONE, NMEN_M_ALL, 0 },
         { 0, 0, 0, 0, 0, 0, 0 },
         { "Pipe Selection\xE2\x80\xA6", CMD_PIPE_COMMAND, 'X', NMEN_E_TEXT, NMENU_ACT_NONE, NMEN_M_ALL, 0 },
-        { "Run File Task", CMD_RUN_FILE_TASK, 0, NMEN_E_TEXT, NMENU_ACT_NONE, NMEN_M_TASK, 0 },
-        { "Task Output", CMD_OPEN_TASK_OUTPUT, 'O', NMEN_E_ALWAYS, NMENU_ACT_NONE, NMEN_M_TASK, 0 },
+        { "Run File Task", CMD_RUN_FILE_TASK, 0, NMEN_E_TEXT, NMENU_ACT_NONE, NMEN_M_ALL, 0 },
+        { "Output Console", CMD_TOGGLE_CONSOLE, 'O', NMEN_E_ALWAYS, NMENU_ACT_NONE, NMEN_M_ALL, 0 },
+        { "Configure File Tasks\xE2\x80\xA6", CMD_CONFIGURE_TASKS, 0, NMEN_E_ALWAYS, NMENU_ACT_NONE, NMEN_M_ALL, 0 },
         { 0, 0, 0, 0, 0, 0, 0 },
         { "Record Macro", CMD_MACRO_RECORD, 'G', NMEN_E_TEXT, NMENU_ACT_NONE, NMEN_M_ALL, 0 },
         { "Play Macro", CMD_MACRO_PLAY, 'Y', NMEN_E_TEXT, NMENU_ACT_NONE, NMEN_M_ALL, 0 },

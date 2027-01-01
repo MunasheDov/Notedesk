@@ -100,13 +100,22 @@ static inline void note_sheet_days_to_ymd(i64 days, i64 *out_y, i64 *out_m, i64 
 }
 
 static inline i64 note_sheet_local_year(void) {
+    static const f64 NSD_YEAR_CACHE_TTL = 60.0;
+    static f64 s_checked_sec = -1.0;
+    static i64 s_cached_year = NSD_YEAR_FALLBACK;
+    f64 now = os_now_sec();
+    if (s_checked_sec >= 0.0 && now >= s_checked_sec && (now - s_checked_sec) < NSD_YEAR_CACHE_TTL) {
+        return s_cached_year;
+    }
+    s_checked_sec = now;
     i64 sec = os_unix_time_sec();
     if (sec <= 0) return NSD_YEAR_FALLBACK;
     i64 loc = sec + (i64)os_utc_offset_sec();
     i64 days = (loc >= 0) ? (loc / NSD_SECS_PER_DAY) : ((loc - (NSD_SECS_PER_DAY - 1)) / NSD_SECS_PER_DAY);
     i64 y = NSD_YEAR_FALLBACK;
     note_sheet_days_to_ymd(days, &y, 0, 0);
-    return (y >= NSD_YEAR_MIN && y <= NSD_YEAR_MAX) ? y : NSD_YEAR_FALLBACK;
+    s_cached_year = (y >= NSD_YEAR_MIN && y <= NSD_YEAR_MAX) ? y : NSD_YEAR_FALLBACK;
+    return s_cached_year;
 }
 
 static inline b32 note_sheet_expand_year(i64 raw_y, i32 digs, i64 *out_y) {

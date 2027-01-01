@@ -46,7 +46,9 @@ static void note_v3_box_sel_drag(NoteApp *app, NoteTab *tab, const OS_Input *inp
 #include "app/note_editor_nav.h"
 #include "app/note_table_view.h"
 #include "app/note_diff_view.h"
+#define NOTE_PREV_WY_IMPL
 #include "app/note_preview.h"
+#undef NOTE_PREV_WY_IMPL
 #include "app/note_views_dock.h"
 #include "app/note_views_ext.h"
 #include "app/note_a11y.h"
@@ -241,6 +243,8 @@ static void note_handle_editor_keys(NoteApp *app, NoteTab *tab, const OS_Input *
         if (note_mc_count(tab) > 1) {
             if (note_mc_insert_text(app, tab, typed, now_sec)) edited = 1;
         } else if (note_handle_wrap_selection(app, tab, typed, now_sec)) {
+            edited = 1;
+        } else if (note_word_try_insert_pending_fmt(app, tab, typed, now_sec)) {
             edited = 1;
         } else if (doc_insert_text_code(&tab->doc, typed, code_mode && app->auto_indent, eff_tw, now_sec)) {
             edited = 1;
@@ -736,7 +740,7 @@ b32 note_app_update_and_render(NoteApp *app, const OS_Input *inp, SwCanvas *canv
     }
 
     /* Caret blink phase */
-    if (app->focus == FOCUS_EDITOR && inp->focused) {
+    if ((app->focus == FOCUS_EDITOR || app->focus == FOCUS_CONSOLE) && inp->focused) {
         f64 elapsed = now_sec - app->caret_blink_epoch;
         if (elapsed < 0.0) elapsed = 0.0;
         app->caret_visible = ((((i64)(elapsed / app->tw.caret_blink_sec)) & 1) == 0) ? 1 : 0;

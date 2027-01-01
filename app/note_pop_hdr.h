@@ -226,7 +226,11 @@ static void note_pop_fast_paint_capture_kind(NoteApp *app, const OS_Input *inp, 
     NotePopFastPaint *pfp = &app->pop_fast_paint;
     mem_zero(pfp, sizeof(*pfp));
     if (!inp || !c || hit_tooltip || inp->drag_hovering) return;
-    if (kind != POP_KEYBINDS && kind != POP_CHANGELOG && kind != POP_HELP) return;
+    if (kind != POP_KEYBINDS && kind != POP_CHANGELOG && kind != POP_HELP &&
+        kind != POP_SETTINGS && kind != POP_PALETTE) return;
+    if (kind == POP_SETTINGS && (app->settings_sub_open != SETTINGS_SUB_NONE ||
+                                 app->preview_kind != PREVIEW_NONE ||
+                                 app->font_preview_due_sec > 0.0 || app->settings_show_diag)) return;
     if (pop_rect.w <= 0 || pop_rect.h <= 0) return;
     pfp->valid            = 1;
     pfp->popover          = kind;
@@ -246,7 +250,8 @@ static void note_pop_fast_paint_capture_kind(NoteApp *app, const OS_Input *inp, 
 static void note_pop_fast_paint_capture(NoteApp *app, const OS_Input *inp, const SwCanvas *c,
                                         Rect pop_rect, b32 hit_tooltip) {
     if (!app) return;
-    if (app->popover != POP_KEYBINDS && app->popover != POP_CHANGELOG) {
+    if (app->popover != POP_KEYBINDS && app->popover != POP_CHANGELOG &&
+        app->popover != POP_SETTINGS && app->popover != POP_PALETTE) {
         mem_zero(&app->pop_fast_paint, sizeof(app->pop_fast_paint));
         return;
     }
@@ -286,6 +291,10 @@ static b32 note_pop_fast_paint_match(const NoteApp *app, const OS_Input *inp,
 static b32 note_pop_fast_paint_eligible(const NoteApp *app, const OS_Input *inp,
                                         const SwCanvas *c, Rect pop_rect) {
     if (!app) return 0;
-    if (app->popover != POP_KEYBINDS && app->popover != POP_CHANGELOG) return 0;
+    if (app->popover != POP_KEYBINDS && app->popover != POP_CHANGELOG &&
+        app->popover != POP_SETTINGS && app->popover != POP_PALETTE) return 0;
+    if (app->popover == POP_SETTINGS && (app->settings_sub_open != SETTINGS_SUB_NONE ||
+                                         app->preview_kind != PREVIEW_NONE ||
+                                         app->font_preview_due_sec > 0.0 || app->settings_show_diag)) return 0;
     return note_pop_fast_paint_match(app, inp, c, app->popover, pop_rect);
 }

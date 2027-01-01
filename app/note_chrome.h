@@ -488,20 +488,20 @@ static void draw_tool_bar(NoteUi *ui, NoteTab *tab, ChromeAnchors *ca) {
         chrome_toggle_pop(ui, ca, POP_RECENT);
     }
     /* Semantic group break between File and Edit controls */
-    b32 can_undo = has_text && note_doc_can_undo(&tab->doc);
-    b32 can_redo = has_text && note_doc_can_redo(&tab->doc);
+    b32 can_undo = has_text && note_tab_can_undo(tab);
+    b32 can_redo = has_text && note_tab_can_redo(tab);
     Str undo_lbl = note_tr(app, STR("Undo"));
     if (row.w >= chrome_btn_w(z, f12, undo_lbl) + sep_w) {
         chrome_draw_group_sep(c, th, rect_cut_left(&row, sep_w));
         if (chrome_tool_slot(ui, ca, &row, 0, f12, undo_lbl, note_cmd_fmt_tip(app, note_tr_c(app, "Undo"), CMD_UNDO), can_undo, 0, 0, CMD_UNDO) &&
-            has_text && note_doc_undo(&tab->doc)) {
+            has_text && note_tab_undo(tab)) {
             note_app_ensure_cursor_visible(app, tab);
             note_app_refresh_tab_meta(app, tab);
             *ui->f.needs_redraw = 1;
         }
     }
     if (chrome_tool_slot(ui, ca, &row, 0, f12, note_tr(app, STR("Redo")), note_cmd_fmt_tip(app, note_tr_c(app, "Redo"), CMD_REDO), can_redo, 0, 0, CMD_REDO) &&
-        has_text && note_doc_redo(&tab->doc)) {
+        has_text && note_tab_redo(tab)) {
         note_app_ensure_cursor_visible(app, tab);
         note_app_refresh_tab_meta(app, tab);
         *ui->f.needs_redraw = 1;
@@ -805,13 +805,19 @@ static void chrome_draw_overlay_controls(NoteUi *ui, ChromeAnchors *ca, Rect *ro
 }
 
 static Str chrome_cached_word_count_lbl(NoteApp *app, const NoteTab *tab) {
+    enum { NC_WC_DEBOUNCE_BYTES = 4096 };
+    static const f64 NC_WC_DEBOUNCE_SEC = 0.25;
     Arena *a = &app->frame;
     static u64 s_wc_uid = 0, s_wc_gen = 0;
     static i64 s_wc_bytes = -1, s_wc_words = 0;
     static b32 s_wc_approx = 0;
     if (!tab || tab->is_diff || tab->doc.is_binary) return STR_EMPTY;
-    if (s_wc_uid != tab->tab_uid || s_wc_gen != tab->doc.edit_gen || s_wc_bytes != tab->doc.total_bytes) {
-        note_count_utf8_words_chars(&tab->doc, 0, tab->doc.total_bytes, 0, &s_wc_words, &s_wc_approx);
+    b32 same_tab = (s_wc_uid == tab->tab_uid) ? 1 : 0;
+    b32 typing_busy = (same_tab && tab->doc.total_bytes > (i64)NC_WC_DEBOUNCE_BYTES &&
+                       app->last_user_edit_sec > 0.0 && app->last_time_sec >= app->last_user_edit_sec &&
+                       (app->last_time_sec - app->last_user_edit_sec) < NC_WC_DEBOUNCE_SEC) ? 1 : 0;
+    if (!typing_busy && (!same_tab || s_wc_gen != tab->doc.edit_gen || s_wc_bytes != tab->doc.total_bytes)) {
+        note_cached_doc_stats(tab, 0, &s_wc_words, &s_wc_approx);
         s_wc_uid = tab->tab_uid;
         s_wc_gen = tab->doc.edit_gen;
         s_wc_bytes = tab->doc.total_bytes;
@@ -838,15 +844,23 @@ static Str chrome_status_pos(NoteApp *app, const NoteTab *tab) {
                         str_fmt(&app->frame, "%lld", doc_col_from_offset(&tab->doc, tab->doc.cursor) + 1));
 }
 static Str chrome_status_sel(NoteApp *app, NoteTab *tab) {
+    static u64 s_suid = 0, s_sgen = 0;
+    static i64 s_slo = -1, s_shi = -1, s_sch = 0, s_swd = 0;
+    static b32 s_sap = 0;
     if (app->ui_lang_idx <= 0) return note_format_sel_status(&app->frame, tab);
     if (!tab || (syn_lang_is_table(tab->lang) && tab->md_wysiwyg && tab->table)) return STR_EMPTY;
-    i64 lo = 0, hi = 0, chars = 0, words = 0;
+    i64 lo = 0, hi = 0;
     if (!doc_sel_range(&tab->doc, &lo, &hi) || hi <= lo) return STR_EMPTY;
-    b32 approx = 0;
-    note_count_utf8_words_chars(&tab->doc, lo, hi, &chars, &words, &approx);
-    if (approx) return note_tr_fmt1(app, I18N_KEY_STATUS_SEL_APPROX, note_fmt_bytes_compact(&app->frame, hi - lo));
-    Str cs = note_tr_plural_str(app, I18N_KEY_N_CHAR_ONE, I18N_KEY_N_CHAR_FEW, I18N_KEY_N_CHAR_MANY, chars, note_fmt_commas_i64(&app->frame, chars));
-    Str ws = note_tr_plural_str(app, I18N_KEY_N_WORD_ONE, I18N_KEY_N_WORD_FEW, I18N_KEY_N_WORD_MANY, words, note_fmt_commas_i64(&app->frame, words));
+    if (s_suid != tab->tab_uid || s_sgen != tab->doc.edit_gen || s_slo != lo || s_shi != hi) {
+        note_count_utf8_words_chars(&tab->doc, lo, hi, &s_sch, &s_swd, &s_sap);
+        s_suid = tab->tab_uid;
+        s_sgen = tab->doc.edit_gen;
+        s_slo = lo;
+        s_shi = hi;
+    }
+    if (s_sap) return note_tr_fmt1(app, I18N_KEY_STATUS_SEL_APPROX, note_fmt_bytes_compact(&app->frame, hi - lo));
+    Str cs = note_tr_plural_str(app, I18N_KEY_N_CHAR_ONE, I18N_KEY_N_CHAR_FEW, I18N_KEY_N_CHAR_MANY, s_sch, note_fmt_commas_i64(&app->frame, s_sch));
+    Str ws = note_tr_plural_str(app, I18N_KEY_N_WORD_ONE, I18N_KEY_N_WORD_FEW, I18N_KEY_N_WORD_MANY, s_swd, note_fmt_commas_i64(&app->frame, s_swd));
     return note_tr_fmt2(app, I18N_KEY_STATUS_SEL_CHARS_WORDS, cs, ws);
 }
 static Str chrome_doc_stats_tip(NoteApp *app, const NoteTab *tab) {
@@ -854,7 +868,7 @@ static Str chrome_doc_stats_tip(NoteApp *app, const NoteTab *tab) {
     i64 lines = doc_total_lines(&tab->doc), chars = 0, words = 0;
     b32 approx = 0;
     Str ls = note_tr_plural_str(app, I18N_KEY_N_LINE_ONE, I18N_KEY_N_LINE_FEW, I18N_KEY_N_LINE_MANY, lines, note_fmt_commas_i64(&app->frame, lines));
-    note_count_utf8_words_chars(&tab->doc, 0, tab->doc.total_bytes, &chars, &words, &approx);
+    note_cached_doc_stats(tab, &chars, &words, &approx);
     if (approx || tab->doc.is_binary) {
         Str sz = note_fmt_bytes_compact(&app->frame, tab->doc.total_bytes);
         return str_fmt(&app->frame, "%.*s \xC2\xB7 %.*s", (i32)ls.len, ls.cdata, (i32)sz.len, sz.cdata);

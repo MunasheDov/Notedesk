@@ -602,14 +602,29 @@ static Str note_format_sel_status(Arena *a, NoteTab *tab) {
     return str_from_cstr(tab->sel_stat_buf);
 }
 
+static void note_cached_doc_stats(const NoteTab *tab, i64 *out_chars, i64 *out_words, b32 *out_approx) {
+    static u64 s_uid = 0, s_gen = 0;
+    static i64 s_bytes = -1, s_chars = 0, s_words = 0;
+    static b32 s_approx = 0;
+    if (!tab) return;
+    if (s_uid != tab->tab_uid || s_gen != tab->doc.edit_gen || s_bytes != tab->doc.total_bytes) {
+        note_count_utf8_words_chars(&tab->doc, 0, tab->doc.total_bytes, &s_chars, &s_words, &s_approx);
+        s_uid = tab->tab_uid;
+        s_gen = tab->doc.edit_gen;
+        s_bytes = tab->doc.total_bytes;
+    }
+    if (out_chars) *out_chars = s_chars;
+    if (out_words) *out_words = s_words;
+    if (out_approx) *out_approx = s_approx;
+}
+
 static Str note_format_doc_stats_tooltip(Arena *a, const NoteTab *tab) {
     if (!a || !tab) return STR_EMPTY;
     i64 lines = doc_total_lines(&tab->doc);
     Str ls = note_fmt_commas_i64(a, lines);
-    i64 chars = 0;
-    i64 words = 0;
+    i64 chars = 0, words = 0;
     b32 approx = 0;
-    note_count_utf8_words_chars(&tab->doc, 0, tab->doc.total_bytes, &chars, &words, &approx);
+    note_cached_doc_stats(tab, &chars, &words, &approx);
     if (approx || tab->doc.is_binary) {
         Str sz = note_fmt_bytes_compact(a, tab->doc.total_bytes);
         return str_fmt(a, "%.*s %s \xC2\xB7 %.*s",

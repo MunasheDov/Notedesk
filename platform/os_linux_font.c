@@ -311,12 +311,24 @@ static b32 font_probe_next_fallback(void) {
         g_ft_fallback_probed = (i32)countof(kFbFamilies);
         return 0;
     }
+    static u64 s_fb_hashes[FT_FALLBACK_MAX];
     PROF_BEGIN("ft_load_fallback_one");
     const char *fam = kFbFamilies[g_ft_fallback_probed++];
     char fp[FONT_PATH_CAP];
     FT_Face face = 0;
-    if (fc_find_font(fam, fp, (isize)sizeof(fp)) && g_ft.new_face(g_ft_lib, fp, 0, &face) == 0) {
-        g_ft_fallbacks[g_ft_fallback_count++] = face;
+    if (fc_find_font(fam, fp, (isize)sizeof(fp))) {
+        u64 h = hash64_str(str_from_cstr(fp));
+        b32 dup = 0;
+        for (i32 i = 0; i < g_ft_fallback_count; ++i) {
+            if (s_fb_hashes[i] == h) {
+                dup = 1;
+                break;
+            }
+        }
+        if (!dup && g_ft.new_face(g_ft_lib, fp, 0, &face) == 0) {
+            s_fb_hashes[g_ft_fallback_count] = h;
+            g_ft_fallbacks[g_ft_fallback_count++] = face;
+        }
     }
     PROF_END();
     return 1;
@@ -778,12 +790,15 @@ OS_FontMetrics os_font_metrics(OS_FontStyle style, i32 px) {
 }
 
 i32 os_font_kerning_26_6(OS_FontStyle style, i32 px, u32 prev_cp, u32 next_cp) {
+    enum { FT_KERN_CJK_CUT = 0x2E80u };
+    if (style == OS_FONT_MONO || style == OS_FONT_CODE) return 0;
     FontSizeBucket *b = font_get_bucket(style, px);
     if (!b) return 0;
     if (prev_cp >= ASCII_SPACE && prev_cp <= OS_FONT_ASCII_LAST &&
         next_cp >= ASCII_SPACE && next_cp <= OS_FONT_ASCII_LAST) {
         return (i32)b->atlas.page.ascii_kern_26_6[prev_cp - ASCII_SPACE][next_cp - ASCII_SPACE];
     }
+    if (prev_cp >= FT_KERN_CJK_CUT || next_cp >= FT_KERN_CJK_CUT) return 0;
     if (g_ft.ok && g_ft_faces[b->style] && g_ft.get_kerning && FT_HAS_KERNING(g_ft_faces[b->style])) {
         FT_Face face = g_ft_faces[b->style];
         FT_UInt g1 = g_ft.get_char_index(face, prev_cp);
