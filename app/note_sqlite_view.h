@@ -27,7 +27,8 @@ typedef struct {
     isize bt_len;
     SqlBtDb bt_db;
     SqlBtObject *objs;
-    i32 obj_count, sel_obj, pending_count, pending_cap;
+    i32 obj_count, pending_count, pending_cap;
+    SqlObjH sel_obj;
     ScrollState sidebar_scroll;
     NoteSidebarResize side_resize, sql_resize;
     Arena row_arena;
@@ -96,7 +97,6 @@ static NoteSqliteState *nsql_state_new(const char *path) {
         os_mem_free(sv);
         return 0;
     }
-    sv->sel_obj = IDX_NONE;
     sv->show_sidebar = sv->is_readonly = sv->row_arena_init = 1;
     sv->row_arena = arena_create(MB(NSQL_ROW_ARENA_MB));
     w_grid_state_init(&sv->grid);
@@ -189,16 +189,16 @@ static void nsql_parse_cols_spec(SqlBtObject *obj, Str spec) {
     }
 }
 static void nsql_pick_default_obj(NoteSqliteState *sv, const char *prev) {
-    if (sv->state_restored && sv->sel_obj >= 0 && sv->obj_count > 0) {
-        sv->sel_obj = i32_clamp(0, sv->sel_obj, sv->obj_count - 1);
+    if (sv->state_restored && sql_obj_h_is_valid(sv->sel_obj) && sv->obj_count > 0) {
+        sv->sel_obj = sql_obj_h_from_idx0(i32_clamp(0, sql_obj_h_to_idx0(sv->sel_obj), sv->obj_count - 1));
         return;
     }
-    sv->sel_obj = (sv->obj_count > 0) ? 0 : IDX_NONE;
+    sv->sel_obj = (sv->obj_count > 0) ? sql_obj_h_from_idx0(0) : sql_obj_h_nil();
     for (i32 pass = 0; pass <= 2; ++pass) {
         for (i32 i = 0; i < sv->obj_count; ++i) {
             b32 m = (pass == 0) ? (prev && prev[0] && cstr_eq(sv->objs[i].name, prev)) : cstr_eq(sv->objs[i].type, (pass == 1) ? "table" : "view");
             if (m) {
-                sv->sel_obj = i;
+                sv->sel_obj = sql_obj_h_from_idx0(i);
                 return;
             }
         }
@@ -207,7 +207,7 @@ static void nsql_pick_default_obj(NoteSqliteState *sv, const char *prev) {
 static b32 nsql_load_schema(NoteApp *app, NoteSqliteState *sv) {
     if (!sv) return 0;
     char prev[SQLBT_NAME_CAP] = {0};
-    if (sv->sel_obj >= 0 && sv->sel_obj < sv->obj_count) cstr_copy_cstr(prev, SQLBT_NAME_CAP, sv->objs[sv->sel_obj].name);
+    if (sql_obj_h_is_valid(sv->sel_obj) && (i32)sv->sel_obj.v - 1 < sv->obj_count) cstr_copy_cstr(prev, SQLBT_NAME_CAP, sv->objs[sv->sel_obj.v - 1].name);
     if (app && sv->db_path[0]) {
         ArenaTemp sc = scratch_begin(0, 0);
         Str reply = STR_EMPTY;
@@ -353,8 +353,8 @@ static b32 nsql_load_table(NoteApp *app, NoteSqliteState *sv) {
     nsql_reset_grid_pos(sv);
     sv->err_msg[0] = sv->info_msg[0] = 0;
     sv->is_custom_query = sv->has_hidden_rowid = 0;
-    if (sv->sel_obj < 0 || sv->sel_obj >= sv->obj_count) return 0;
-    const SqlBtObject *obj = &sv->objs[sv->sel_obj];
+    if (!sql_obj_h_is_valid(sv->sel_obj) || (i32)sv->sel_obj.v - 1 >= sv->obj_count) return 0;
+    const SqlBtObject *obj = &sv->objs[sv->sel_obj.v - 1];
     b32 is_tbl = cstr_eq(obj->type, "table");
     if (!is_tbl && !cstr_eq(obj->type, "view")) {
         sv->show_ddl = 1;
@@ -429,7 +429,7 @@ static void nsql_run_sql(NoteApp *app, NoteSqliteState *sv) {
 /* ---- TablePlus Safe Mode: Staging, Commit, Rollback & CSV Export ---- */
 static b32 nsql_can_edit_table(const NoteSqliteState *sv) {
     return (sv && sv->live_plugin && !sv->is_readonly && !sv->is_custom_query &&
-            sv->sel_obj >= 0 && sv->sel_obj < sv->obj_count && cstr_eq(sv->objs[sv->sel_obj].type, "table")) ? 1 : 0;
+            sql_obj_h_is_valid(sv->sel_obj) && (i32)sv->sel_obj.v - 1 < sv->obj_count && cstr_eq(sv->objs[sv->sel_obj.v - 1].type, "table")) ? 1 : 0;
 }
 static void nsql_append_row_where(const NoteSqliteState *sv, i64 row, NoteExpBuf *out) {
     if (sv->has_hidden_rowid && sv->res.rowids && row >= 0 && row < sv->res.row_count) {
@@ -482,7 +482,7 @@ static b32 nsql_stage_update(NoteSqliteState *sv, i64 row, i32 col, Str new_val)
     b32 is_null = str_eq(new_val, STR("\\N")) ? 1 : 0;
     NoteExpBuf q = {0};
     note_exp_buf_cstr(&q, "UPDATE ");
-    nsql_sql_quoted(&q, str_from_cstr(sv->objs[sv->sel_obj].name), '"');
+    nsql_sql_quoted(&q, str_from_cstr(sv->objs[sv->sel_obj.v - 1].name), '"');
     note_exp_buf_cstr(&q, " SET ");
     nsql_sql_quoted(&q, sv->res.col_names[col], '"');
     note_exp_buf_cstr(&q, is_null ? " = NULL" : " = ");
@@ -494,7 +494,7 @@ static void nsql_stage_row_op(NoteApp *app, NoteSqliteState *sv, b32 is_del) {
     if (!nsql_can_edit_table(sv) || (is_del && sv->res.row_count <= 0)) return;
     i64 row = is_del ? i64_clamp(0, sv->grid.cur_row, sv->res.row_count - 1) : IDX_NONE;
     for (i32 i = 0; is_del && i < sv->pending_count; ++i) if (sv->pending[i].op == NSQL_OP_DELETE && sv->pending[i].row_idx == row) return;
-    const SqlBtObject *obj = &sv->objs[sv->sel_obj];
+    const SqlBtObject *obj = &sv->objs[sv->sel_obj.v - 1];
     NoteExpBuf q = {0};
     note_exp_buf_cstr(&q, is_del ? "DELETE FROM " : "INSERT INTO ");
     nsql_sql_quoted(&q, str_from_cstr(obj->name), '"');
@@ -556,7 +556,7 @@ static void nsql_export_csv(NoteApp *app, NoteTab *tab, NoteSqliteState *sv, f64
     if (!app || !tab || !sv || sv->res.col_count <= 0) return;
     ArenaTemp sc = scratch_begin(0, 0);
     char *tc = arena_push(sc.arena, char, NOTE_TITLE_CAP), *ex = arena_push(sc.arena, char, NOTE_TITLE_CAP), *out_p = arena_push(sc.arena, char, PATH_CAP);
-    note_export_sanitize_stem((!sv->is_custom_query && sv->sel_obj >= 0 && sv->sel_obj < sv->obj_count) ? sv->objs[sv->sel_obj].name : "query", tc, NOTE_TITLE_CAP);
+    note_export_sanitize_stem((!sv->is_custom_query && sql_obj_h_is_valid(sv->sel_obj) && (i32)sv->sel_obj.v - 1 < sv->obj_count) ? sv->objs[sv->sel_obj.v - 1].name : "query", tc, NOTE_TITLE_CAP);
     cstr_fmt(ex, NOTE_TITLE_CAP, "_%s.csv", tc);
     b32 ok_p = note_export_build_path(app, tab, ex, out_p, PATH_CAP);
     NoteExpBuf csv = {0};
@@ -635,7 +635,7 @@ static NoteSqliteState *nsql_ensure_state(NoteApp *app, NoteTab *tab) {
         if (nsql_load_schema(app, sv) && (sv->live_plugin || sv->state_restored)) (void)nsql_load_table(app, sv);
         else sv->state_restored = 0;
     } else if (sv->state_restored) {
-        if (sv->sel_obj >= 0 && sv->obj_count > 0) sv->sel_obj = i32_clamp(0, sv->sel_obj, sv->obj_count - 1);
+        if (sql_obj_h_is_valid(sv->sel_obj) && sv->obj_count > 0) sv->sel_obj = sql_obj_h_from_idx0(i32_clamp(0, sql_obj_h_to_idx0(sv->sel_obj), sv->obj_count - 1));
         (void)nsql_load_table(app, sv);
     }
     return sv;
@@ -769,7 +769,7 @@ static void nsql_draw_top_bar(NoteUi *ui, NoteTab *tab, NoteSqliteState *sv, Rec
         nsql_draw_ell_text(c, mr, 0, OS_FONT_BOLD, m.f11, mode_s, live_rw ? ui->th->success_fg : ui->th->muted_text);
         nsql_tip_rect(ui, mr, live_rw ? STR("Safe Mode: edits are staged until Commit") : STR("Read-Only mode (B-tree fallback or read-only database)"));
     }
-    Str tbl_s = str_from_cstr(sv->is_custom_query ? "Query" : ((sv->sel_obj >= 0 && sv->sel_obj < sv->obj_count) ? sv->objs[sv->sel_obj].name : "No table"));
+    Str tbl_s = str_from_cstr(sv->is_custom_query ? "Query" : ((sql_obj_h_is_valid(sv->sel_obj) && (i32)sv->sel_obj.v - 1 < sv->obj_count) ? sv->objs[sv->sel_obj.v - 1].name : "No table"));
     i32 tbl_w = i32_min(os_text_width(OS_FONT_BOLD, m.f12, tbl_s) + m.pad, row.w / NSQL_TBL_MAX_DIV);
     if (tbl_w > m.pad * 2) nsql_draw_ell_text(c, rect_cut_left(&row, tbl_w), 0, OS_FONT_BOLD, m.f12, tbl_s, ui->th->text);
     i32 fw = i32_clamp(NSQL_FILTER_MIN_W, ui_sc(ui->f.scale, NSQL_FILTER_W_DP, NSQL_FILTER_MIN_W), NSQL_FILTER_MAX_W);
@@ -797,7 +797,7 @@ static void nsql_draw_top_bar(NoteUi *ui, NoteTab *tab, NoteSqliteState *sv, Rec
         }
     }
     if (nsql_cell_is_blob(sv, sv->grid.cur_row, sv->grid.cur_col) && nsql_bar_btn(ui, &row, m.gap, m.f11, STR("Open BLOB"), 1, 0, 1, "Inspect or edit active BLOB cell in a new tab")) (void)nsql_open_active_blob(ui->app, sv, sv->grid.cur_row, sv->grid.cur_col);
-    if (nsql_bar_btn(ui, &row, m.gap, m.f11, STR("DDL"), sv->sel_obj >= 0, sv->show_ddl, 0, "Toggle CREATE SQL schema definition view")) sv->show_ddl = !sv->show_ddl;
+    if (nsql_bar_btn(ui, &row, m.gap, m.f11, STR("DDL"), sql_obj_h_is_valid(sv->sel_obj), sv->show_ddl, 0, "Toggle CREATE SQL schema definition view")) sv->show_ddl = !sv->show_ddl;
     if (nsql_bar_btn(ui, &row, m.gap, m.f11, STR("SQL"), 1, sv->show_sql, 0, "Toggle SQL query & live expression console")) {
         sv->show_sql = !sv->show_sql;
         sv->sub_focus = sv->show_sql ? NSQL_FOCUS_SQL : ((sv->sub_focus == NSQL_FOCUS_SQL) ? NSQL_FOCUS_GRID : sv->sub_focus);
@@ -838,7 +838,7 @@ static void nsql_draw_sidebar(NoteUi *ui, NoteSqliteState *sv, Rect side_r) {
         if (rows[i].is_hdr) nsql_draw_ell_text(c, rr, m.pad, OS_FONT_BOLD, m.f11, str_from_cstr(rows[i].hdr_label), ui->th->muted_text);
         else {
             const SqlBtObject *o = &sv->objs[rows[i].obj_idx];
-            b32 is_sel = (rows[i].obj_idx == sv->sel_obj && !sv->is_custom_query) ? 1 : 0;
+            b32 is_sel = (rows[i].obj_idx == sql_obj_h_to_idx0(sv->sel_obj) && !sv->is_custom_query) ? 1 : 0;
             Str bdg = (cstr_eq(o->type, "table") && o->est_rows >= 0) ? str_fmt(&app->frame, "%lld", o->est_rows) : str_from_cstr(rows[i].hdr_label);
             char eb[SQLBT_NAME_CAP];
             Str fit = ui_ellipsize_text(str_from_cstr(o->name), is_sel ? OS_FONT_BOLD : OS_FONT_REGULAR, m.f11, i32_max(1, rr.w - m.pad * 2 - (bdg.len > 0 ? os_text_width(OS_FONT_REGULAR, m.f11, bdg) + m.pad : 0)), eb, (isize)sizeof(eb));
@@ -852,7 +852,7 @@ static void nsql_draw_sidebar(NoteUi *ui, NoteSqliteState *sv, Rect side_r) {
     }
     canvas_pop_clip(c);
     if (clicked >= 0 && clicked < sv->obj_count) {
-        sv->sel_obj = clicked;
+        sv->sel_obj = sql_obj_h_from_idx0(clicked);
         sv->grid.sort_col = IDX_NONE;
         sv->grid.sort_desc = 0;
         sv->show_ddl = !(cstr_eq(sv->objs[clicked].type, "table") || cstr_eq(sv->objs[clicked].type, "view"));
@@ -870,7 +870,7 @@ static void nsql_draw_ddl_view(NoteUi *ui, NoteSqliteState *sv, Rect main_r) {
     note_surface_begin(c, NOTE_WT_DOCK_PANEL, STR("sqlite_ddl"), main_r, UI_WF_NONE);
     draw_rect_fill(c, main_r, ui->th->bg);
     Rect rem = main_r, hrow = nsql_cut_hdr_row(c, ui->th, &rem, m.hdr_h, m.pad);
-    const char *ddl_c = (sv->sel_obj >= 0 && sv->sel_obj < sv->obj_count) ? sv->objs[sv->sel_obj].ddl : "";
+    const char *ddl_c = (sql_obj_h_is_valid(sv->sel_obj) && (i32)sv->sel_obj.v - 1 < sv->obj_count) ? sv->objs[sv->sel_obj.v - 1].ddl : "";
     Str ddl_s = ddl_c[0] ? str_from_cstr(ddl_c) : STR("-- No schema definition available");
     if (nsql_bar_btn(ui, &hrow, m.gap, m.f11, STR("Copy DDL"), ddl_c[0] != 0, 0, 0, "Copy CREATE SQL statement to clipboard")) {
         os_clipboard_set(ddl_s);
@@ -970,7 +970,7 @@ b32 note_sqlite_view_get_snap(const NoteTab *tab, NoteSqlViewSnap *out) {
     const NoteSqliteState *sv = (const NoteSqliteState *)tab->sqlite_view;
     if (!sv && tab->assets && tab->assets->orig_pkg_meta && tab->assets->free_pkg_meta == nsql_free_opaque) sv = (const NoteSqliteState *)tab->assets->orig_pkg_meta;
     if (!sv) return 0;
-    *out = (NoteSqlViewSnap){ .sel_obj = sv->sel_obj, .show_sidebar = sv->show_sidebar ? 1 : 0, .show_ddl = sv->show_ddl ? 1 : 0, .show_sql = sv->show_sql ? 1 : 0,
+    *out = (NoteSqlViewSnap){ .sel_obj = sql_obj_h_to_idx0(sv->sel_obj), .show_sidebar = sv->show_sidebar ? 1 : 0, .show_ddl = sv->show_ddl ? 1 : 0, .show_sql = sv->show_sql ? 1 : 0,
                               .sidebar_scroll_y = f32_max(0.0f, sv->sidebar_scroll.target_y), .grid_scroll_row = i64_max(0, sv->grid.scroll_row),
                               .grid_cur_row = i64_max(0, sv->grid.cur_row), .grid_scroll_x = i32_max(0, sv->grid.scroll_x), .grid_cur_col = i32_max(0, sv->grid.cur_col) };
     return 1;
@@ -981,7 +981,7 @@ void note_sqlite_view_set_snap(NoteTab *tab, const NoteSqlViewSnap *in) {
     NoteSqliteState *sv = (NoteSqliteState *)tab->sqlite_view;
     if (!sv) sv = (NoteSqliteState *)(tab->sqlite_view = nsql_state_new(tab->path));
     if (!sv) return;
-    sv->sel_obj = (in->sel_obj >= 0) ? in->sel_obj : IDX_NONE;
+    sv->sel_obj = sql_obj_h_from_idx0(in->sel_obj);
     sv->show_sidebar = in->show_sidebar ? 1 : 0;
     sv->show_ddl = in->show_ddl ? 1 : 0;
     sv->show_sql = in->show_sql ? 1 : 0;

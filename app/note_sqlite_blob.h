@@ -521,11 +521,11 @@ static b32 nsql_open_active_blob(NoteApp *app, NoteSqliteState *sv, i64 row, i32
     Str cell = nsql_effective_cell(sv, row, col, &is_n, &is_d);
     i64 est_len = 0;
     if (is_n || !nsql_parse_blob_marker(cell, &est_len)) return 0;
-    if (sv->is_custom_query || sv->sel_obj < 0 || sv->sel_obj >= sv->obj_count) {
+    if (sv->is_custom_query || !sql_obj_h_is_valid(sv->sel_obj) || (i32)sv->sel_obj.v - 1 >= sv->obj_count) {
         note_app_set_status(app, "Select a table in the Schema sidebar to inspect BLOB cells");
         return 0;
     }
-    const SqlBtObject *obj = &sv->objs[sv->sel_obj];
+    const SqlBtObject *obj = &sv->objs[sv->sel_obj.v - 1];
     Str table = str_from_cstr(obj->name);
     Str cname = sv->res.col_names[col];
     b32 has_rid = (sv->has_hidden_rowid && sv->res.rowids && row < sv->res.row_count) ? 1 : 0;

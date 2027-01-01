@@ -718,11 +718,11 @@ static inline void note_tab_drag_send_leave_ep(const char *ep) {
 
 static inline void note_tab_drag_clear_hover(NoteAppV3State *v3) {
     if (!v3) return;
-    if (v3->tab_drag_hover_sib >= 0 && v3->tab_drag_sibs &&
-        v3->tab_drag_hover_sib < v3->tab_drag_sib_count) {
-        note_tab_drag_send_leave_ep(v3->tab_drag_sibs[v3->tab_drag_hover_sib].ipc_ep);
+    if (drag_sib_h_is_valid(v3->tab_drag_hover_sib) && v3->tab_drag_sibs &&
+        (i32)v3->tab_drag_hover_sib.v - 1 < v3->tab_drag_sib_count) {
+        note_tab_drag_send_leave_ep(v3->tab_drag_sibs[v3->tab_drag_hover_sib.v - 1].ipc_ep);
     }
-    v3->tab_drag_hover_sib = IDX_NONE;
+    v3->tab_drag_hover_sib = drag_sib_h_nil();
     v3->tab_drag_hover_rel_x = IDX_NONE;
     v3->tab_drag_over_window = 0;
 }
@@ -734,14 +734,15 @@ static inline void note_tab_drag_sync_hover(NoteAppV3State *v3, i32 sib_idx, i32
         note_tab_drag_clear_hover(v3);
         return;
     }
-    if (v3->tab_drag_hover_sib >= 0 && v3->tab_drag_hover_sib != sib_idx &&
-        v3->tab_drag_hover_sib < v3->tab_drag_sib_count) {
-        note_tab_drag_send_leave_ep(v3->tab_drag_sibs[v3->tab_drag_hover_sib].ipc_ep);
+    DragSibH sib_h = drag_sib_h_from_idx0(sib_idx);
+    if (drag_sib_h_is_valid(v3->tab_drag_hover_sib) && !drag_sib_h_eq(v3->tab_drag_hover_sib, sib_h) &&
+        (i32)v3->tab_drag_hover_sib.v - 1 < v3->tab_drag_sib_count) {
+        note_tab_drag_send_leave_ep(v3->tab_drag_sibs[v3->tab_drag_hover_sib.v - 1].ipc_ep);
     }
-    b32 changed_sib = (v3->tab_drag_hover_sib != sib_idx) ? 1 : 0;
+    b32 changed_sib = !drag_sib_h_eq(v3->tab_drag_hover_sib, sib_h) ? 1 : 0;
     b32 moved_x = (i32_abs(rel_x - v3->tab_drag_hover_rel_x) >= NTD_HOVER_MIN_DX) ? 1 : 0;
     b32 heartbeat = (now - v3->tab_drag_hover_sent_sec >= NTD_HOVER_HEARTBEAT_S) ? 1 : 0;
-    v3->tab_drag_hover_sib = sib_idx;
+    v3->tab_drag_hover_sib = sib_h;
     v3->tab_drag_over_window = 1;
     if (!changed_sib && !heartbeat && (!moved_x || now - v3->tab_drag_hover_sent_sec < NTD_HOVER_THROTTLE_SEC)) {
         return;

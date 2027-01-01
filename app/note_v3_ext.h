@@ -158,7 +158,7 @@ typedef struct {
     b32               tab_drag_over_window;
     b32               tab_drag_preview_shown;
     b32               tab_drag_preview_over;
-    i32               tab_drag_hover_sib;
+    DragSibH          tab_drag_hover_sib;
     i32               tab_drag_hover_rel_x;
     f64               tab_drag_hover_sent_sec;
     f64               tab_drag_sibs_sec;

@@ -811,7 +811,8 @@ typedef struct {
     u8 sub_focus;
     SqlBtDb bt_db;
     SqlBtObject objs[SQLBT_MAX_OBJS];
-    i32 obj_count, sel_obj;
+    i32 obj_count;
+    SqlObjH sel_obj;
     TextBox sql_box;
     void *eval_state;
 } NoteSqliteState;

@@ -88,7 +88,7 @@ static inline void note_tab_drag_begin(NoteApp *app, i32 ti, i32 mx, i32 my, i32
         v3->tab_drag_over_window = 0;
         v3->tab_drag_preview_shown = 0;
         v3->tab_drag_preview_over = 0;
-        v3->tab_drag_hover_sib = IDX_NONE;
+        v3->tab_drag_hover_sib = drag_sib_h_nil();
         v3->tab_drag_hover_rel_x = IDX_NONE;
         v3->tab_drag_hover_sent_sec = 0.0;
         v3->tab_drag_sibs_sec = NTDU_SIBS_STALE_SEC;
@@ -472,7 +472,7 @@ static inline void note_tab_drag_update_and_draw(NoteUi *ui, ChromeAnchors *ca, 
             os_drag_preview_hide();
             v3->tab_drag_preview_shown = 0;
         }
-        if (v3->tab_drag_hover_sib >= 0) note_tab_drag_clear_hover(v3);
+        if (drag_sib_h_is_valid(v3->tab_drag_hover_sib)) note_tab_drag_clear_hover(v3);
     }
 
     if (app->tab_count <= 1) {

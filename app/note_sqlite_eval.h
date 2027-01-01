@@ -304,8 +304,8 @@ static NsqleVal nsqle_eval_count_fn(NsqleParser *p) {
     nsqle_p_ws(p);
     Str tname = STR_EMPTY;
     if (nsqle_p_eat(p, '*')) {
-        if (p->sv && p->sv->sel_obj >= 0 && p->sv->sel_obj < p->sv->obj_count) {
-            tname = str_from_cstr(p->sv->objs[p->sv->sel_obj].name);
+        if (p->sv && sql_obj_h_is_valid(p->sv->sel_obj) && (i32)p->sv->sel_obj.v - 1 < p->sv->obj_count) {
+            tname = str_from_cstr(p->sv->objs[p->sv->sel_obj.v - 1].name);
         }
     } else if (p->pos < p->src.len && (p->src.data[p->pos] == '\'' || p->src.data[p->pos] == '"')) {
         u8 q = p->src.data[p->pos++];

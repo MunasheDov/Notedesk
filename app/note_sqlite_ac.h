@@ -527,9 +527,9 @@ static void nsql_ac_refresh(NoteSqliteState *sv, b32 manual_trigger) {
         i32 kw_pri  = (ctx == NSQLAC_CTX_EXPR) ? NSQLAC_SCORE_PRI_LO : NSQLAC_SCORE_PRI_HI;
         if (scope->ref_count > 0) {
             for (i32 i = 0; i < scope->ref_count; ++i) nsqlac_add_obj_cols(ac, &sv->objs[scope->ref_objs[i]], prefix, col_pri);
-        } else if (sv->sel_obj >= 0 && sv->sel_obj < sv->obj_count &&
-                   (cstr_eq(sv->objs[sv->sel_obj].type, "table") || cstr_eq(sv->objs[sv->sel_obj].type, "view"))) {
-            nsqlac_add_obj_cols(ac, &sv->objs[sv->sel_obj], prefix, col_pri);
+        } else if (sql_obj_h_is_valid(sv->sel_obj) && (i32)sv->sel_obj.v - 1 < sv->obj_count &&
+                   (cstr_eq(sv->objs[sv->sel_obj.v - 1].type, "table") || cstr_eq(sv->objs[sv->sel_obj.v - 1].type, "view"))) {
+            nsqlac_add_obj_cols(ac, &sv->objs[sv->sel_obj.v - 1], prefix, col_pri);
         }
         nsqlac_add_list(ac, kFuncs, countof(kFuncs), "FN", prefix, fn_pri);
         nsqlac_add_list(ac, kExprKws, countof(kExprKws), "KW", prefix, kw_pri);
