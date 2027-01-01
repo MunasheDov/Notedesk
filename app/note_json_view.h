@@ -11,9 +11,10 @@
  */
 
 #include "app/note_ui.h"
+#include "app/note_handles.h"
 
 enum {
-    NJT_MAX_NODES       = 65536, NJT_MAX_DOC_BYTES   = 4 * 1024 * 1024, NJT_MAX_DEPTH       = 128,
+    NJT_MAX_NODES       = 65535, NJT_MAX_DOC_BYTES   = 4 * 1024 * 1024, NJT_MAX_DEPTH       = 128,
     NJT_INIT_NODE_CAP   = 256,   NJT_NODE_PAD        = 1,               NJT_ERR_CAP         = 160,
     NJT_BADGE_CAP       = 48,    NJT_VAL_PREVIEW_CAP = 256,             NJT_KEY_PREVIEW_CAP = 128,
     NJT_PATH_CAP        = 1024,  NJT_BAR_MIN_H       = 22,              NJT_BAR_PAD_MIN     = 6,
@@ -35,31 +36,38 @@ static const f32 NJT_TRI_RAD_DP = 4.0f,  NJT_HALF_ROUND = 0.5f;
 static const f64 NJT_DBLCLK_SEC = 0.42;
 
 typedef u8 NoteJsonKind;
-enum { NJT_KIND_OBJECT = 0, NJT_KIND_ARRAY = 1, NJT_KIND_STRING = 2, NJT_KIND_NUMBER = 3, NJT_KIND_BOOL = 4, NJT_KIND_NULL = 5 };
+enum {
+    NJT_KIND_NONE = 0, NJT_KIND_OBJECT = 1, NJT_KIND_ARRAY = 2,
+    NJT_KIND_STRING = 3, NJT_KIND_NUMBER = 4, NJT_KIND_BOOL = 5, NJT_KIND_NULL = 6,
+};
 enum { NJT_ST_ARR_FIRST = 0, NJT_ST_ARR_NEXT = 1, NJT_ST_OBJ_FIRST = 2, NJT_ST_OBJ_NEXT = 3 };
 
 typedef struct {
     NoteJsonKind kind;
-    u8           _pad[NJT_NODE_PAD];
-    u16          depth;
-    i32          parent, next_sibling, first_child, last_child, child_count, array_idx, line;
-    i32          key_off, key_len, val_off, val_len;
-    b32          collapsed;
+    u8           depth;
+    u8           collapsed;
+    u8           _pad;
+    JsonNodeH    parent, next_sibling, first_child, last_child;
+    u16          child_count, array_idx;
+    i32          line, key_off, key_len, val_off, val_len;
 } NoteJsonNode;
 
-typedef struct { i32 node_idx; u8 state; } NoteJsonFrame;
+BASE_STATIC_ASSERT(sizeof(NoteJsonNode) <= 36, "NoteJsonNode compact");
+
+typedef struct { JsonNodeH node_h; u8 state; } NoteJsonFrame;
 
 typedef struct {
     u64           edit_gen;
     i64           doc_bytes;
     const u8     *doc_orig_ptr;
     u8           *src;
-    i32           src_len, node_count, node_cap, vis_count, vis_cap, root_idx, err_line;
+    i32           src_len, node_count, node_cap, vis_count, vis_cap, err_line;
+    JsonNodeH     root_h, sel_h;
     NoteJsonNode *nodes;
-    i32          *vis_rows;
+    JsonNodeH    *vis_rows;
     b32           vis_dirty, is_jsonl, has_err, dragging_vbar, state_restored;
     char          err_msg[NJT_ERR_CAP];
-    i32           sel_node, scroll_row, vbar_grab_y, last_click_row, last_vis_rows;
+    i32           scroll_row, vbar_grab_y, last_click_row, last_vis_rows;
     f64           last_click_t;
 } NoteJsonTree;
 
@@ -69,6 +77,9 @@ typedef struct {
 } NoteJsonGeom;
 
 static inline b32 njt_is_container(NoteJsonKind k) { return (k == NJT_KIND_OBJECT || k == NJT_KIND_ARRAY) ? 1 : 0; }
+static inline b32 njt_h_valid(const NoteJsonTree *jt, JsonNodeH h) {
+    return (jt && json_node_h_is_valid(h) && (i32)json_node_h_raw(h) <= jt->node_count) ? 1 : 0;
+}
 static inline f32 njt_dpi(const NoteApp *app) { return (app && app->dpi_scale > 0.0f) ? app->dpi_scale : 1.0f; }
 
 static inline i32 njt_font_px(const NoteApp *app) {
@@ -98,38 +109,41 @@ static b32 njt_fail(NoteJsonTree *jt, i32 line, const char *msg) {
     return 0;
 }
 
-static i32 njt_add_node(NoteJsonTree *jt, NoteJsonKind kind, i32 parent, u16 depth,
-                        i32 line, i32 key_off, i32 key_len, i32 val_off, i32 val_len) {
+static JsonNodeH njt_add_node(NoteJsonTree *jt, NoteJsonKind kind, JsonNodeH parent, u8 depth,
+                              i32 line, i32 key_off, i32 key_len, i32 val_off, i32 val_len) {
     if (jt->node_count >= NJT_MAX_NODES) {
-        (void)njt_fail(jt, line, "JSON exceeds maximum node limit (65536)");
-        return IDX_NONE;
+        (void)njt_fail(jt, line, "JSON exceeds maximum node limit (65535)");
+        return json_node_h_nil();
     }
-    if (jt->node_count >= jt->node_cap) {
-        i32 ncap = i32_min(NJT_MAX_NODES, (jt->node_cap > 0) ? (jt->node_cap * 2) : NJT_INIT_NODE_CAP);
+    i32 need = jt->node_count + 2;
+    if (need > jt->node_cap) {
+        i32 ncap = i32_min(NJT_MAX_NODES + 1, (jt->node_cap > 0) ? (jt->node_cap * 2) : NJT_INIT_NODE_CAP);
+        if (ncap < need) ncap = need;
         NoteJsonNode *nn = (NoteJsonNode *)os_mem_realloc(jt->nodes, (usize)ncap * sizeof(NoteJsonNode));
         if (!nn) {
             (void)njt_fail(jt, line, "Out of memory parsing JSON");
-            return IDX_NONE;
+            return json_node_h_nil();
         }
+        if (jt->node_cap == 0) mem_zero(&nn[0], sizeof(NoteJsonNode));
         jt->nodes = nn;
         jt->node_cap = ncap;
     }
-    i32 idx = jt->node_count++;
+    i32 idx = ++jt->node_count;
+    JsonNodeH h = json_node_h_make((u16)idx);
     NoteJsonNode *nd = &jt->nodes[idx];
     *nd = (NoteJsonNode){
         .kind = kind, .depth = depth, .parent = parent,
-        .next_sibling = IDX_NONE, .first_child = IDX_NONE, .last_child = IDX_NONE,
         .line = line, .key_off = key_off, .key_len = key_len, .val_off = val_off, .val_len = val_len,
     };
-    if (parent >= 0 && parent < idx) {
-        NoteJsonNode *p = &jt->nodes[parent];
+    if (json_node_h_is_valid(parent) && (i32)json_node_h_raw(parent) < idx) {
+        NoteJsonNode *p = &jt->nodes[json_node_h_raw(parent)];
         nd->array_idx = p->child_count;
-        if (p->first_child < 0) p->first_child = idx;
-        else jt->nodes[p->last_child].next_sibling = idx;
-        p->last_child = idx;
-        p->child_count++;
+        if (json_node_h_is_nil(p->first_child)) p->first_child = h;
+        else jt->nodes[json_node_h_raw(p->last_child)].next_sibling = h;
+        p->last_child = h;
+        if (p->child_count < (u16)NJT_MAX_NODES) p->child_count++;
     }
-    return idx;
+    return h;
 }
 
 static void njt_skip_ws(const u8 *d, i32 len, i32 *io_pos, i32 *io_line) {
@@ -209,17 +223,17 @@ static b32 njt_match_lit(const u8 *d, i32 len, i32 pos, const char *lit, i32 lit
 }
 
 static b32 njt_parse_value(NoteJsonTree *jt, const u8 *d, i32 len, i32 *io_pos, i32 line,
-                           i32 parent, u16 depth, i32 key_off, i32 key_len,
+                           JsonNodeH parent, u8 depth, i32 key_off, i32 key_len,
                            NoteJsonFrame *stack, i32 *io_sp) {
     i32 p = *io_pos;
     if (p >= len) return njt_fail(jt, line, "Unexpected end of JSON input");
     u8 c = d[p];
     if (c == '{' || c == '[') {
         if (*io_sp >= NJT_MAX_DEPTH) return njt_fail(jt, line, "JSON nesting exceeds maximum depth (128)");
-        i32 nidx = njt_add_node(jt, (c == '{') ? NJT_KIND_OBJECT : NJT_KIND_ARRAY,
-                                parent, depth, line, key_off, key_len, p, 1);
-        if (nidx < 0) return 0;
-        stack[*io_sp] = (NoteJsonFrame){ nidx, (c == '{') ? (u8)NJT_ST_OBJ_FIRST : (u8)NJT_ST_ARR_FIRST };
+        JsonNodeH nh = njt_add_node(jt, (c == '{') ? NJT_KIND_OBJECT : NJT_KIND_ARRAY,
+                                    parent, depth, line, key_off, key_len, p, 1);
+        if (json_node_h_is_nil(nh)) return 0;
+        stack[*io_sp] = (NoteJsonFrame){ nh, (c == '{') ? (u8)NJT_ST_OBJ_FIRST : (u8)NJT_ST_ARR_FIRST };
         (*io_sp)++;
         *io_pos = p + 1;
         return 1;
@@ -244,7 +258,7 @@ static b32 njt_parse_value(NoteJsonTree *jt, const u8 *d, i32 len, i32 *io_pos, 
     } else {
         return njt_fail(jt, line, "Unexpected token in JSON");
     }
-    if (njt_add_node(jt, k, parent, depth, line, key_off, key_len, v0, p - v0) < 0) return 0;
+    if (json_node_h_is_nil(njt_add_node(jt, k, parent, depth, line, key_off, key_len, v0, p - v0))) return 0;
     *io_pos = p;
     return 1;
 }
@@ -252,7 +266,7 @@ static b32 njt_parse_value(NoteJsonTree *jt, const u8 *d, i32 len, i32 *io_pos, 
 static void njt_parse_doc(NoteJsonTree *jt, const NoteDoc *doc) {
     b32 keep_restored = jt->state_restored ? 1 : 0;
     i32 want_scroll = jt->scroll_row;
-    i32 want_sel = jt->sel_node;
+    JsonNodeH want_sel = jt->sel_h;
     jt->state_restored = 0;
     os_mem_free(jt->src);
     jt->src = 0;
@@ -261,7 +275,8 @@ static void njt_parse_doc(NoteJsonTree *jt, const NoteDoc *doc) {
     jt->doc_bytes = doc->total_bytes;
     jt->doc_orig_ptr = doc->orig_map.data;
     jt->vis_dirty = 1;
-    jt->root_idx = jt->sel_node = jt->last_click_row = IDX_NONE;
+    jt->root_h = jt->sel_h = json_node_h_nil();
+    jt->last_click_row = IDX_NONE;
     jt->is_jsonl = jt->has_err = jt->dragging_vbar = 0;
     jt->err_msg[0] = 0;
 
@@ -284,7 +299,8 @@ static void njt_parse_doc(NoteJsonTree *jt, const NoteDoc *doc) {
     buf[len] = 0;
     jt->src = buf;
     jt->src_len = len;
-    if (njt_add_node(jt, NJT_KIND_ARRAY, IDX_NONE, 0u, 0, 0, 0, 0, len) < 0) return;
+    JsonNodeH wrap_h = njt_add_node(jt, NJT_KIND_ARRAY, json_node_h_nil(), 0u, 0, 0, 0, 0, len);
+    if (json_node_h_is_nil(wrap_h)) return;
 
     ArenaTemp scratch = scratch_begin(0, 0);
     NoteJsonFrame *stack = arena_push_raw(scratch.arena, NoteJsonFrame, NJT_MAX_DEPTH);
@@ -295,7 +311,7 @@ static void njt_parse_doc(NoteJsonTree *jt, const NoteDoc *doc) {
         njt_skip_ws(buf, len, &pos, &line);
         if (sp == 0) {
             if (pos >= len) break;
-            if (!njt_parse_value(jt, buf, len, &pos, line, 0, 1u, 0, 0, stack, &sp)) break;
+            if (!njt_parse_value(jt, buf, len, &pos, line, wrap_h, 1u, 0, 0, stack, &sp)) break;
             continue;
         }
         if (pos >= len) {
@@ -303,11 +319,12 @@ static void njt_parse_doc(NoteJsonTree *jt, const NoteDoc *doc) {
             break;
         }
         NoteJsonFrame *top = &stack[sp - 1];
-        i32 pnode = top->node_idx;
-        u16 cdepth = (u16)(jt->nodes[pnode].depth + 1u);
+        JsonNodeH pnode_h = top->node_h;
+        NoteJsonNode *pnd = &jt->nodes[json_node_h_raw(pnode_h)];
+        u8 cdepth = (u8)(pnd->depth + 1u);
         b32 is_arr = (top->state == NJT_ST_ARR_FIRST || top->state == NJT_ST_ARR_NEXT) ? 1 : 0;
         if (buf[pos] == (u8)(is_arr ? ']' : '}')) {
-            jt->nodes[pnode].val_len = (pos + 1) - jt->nodes[pnode].val_off;
+            pnd->val_len = (pos + 1) - pnd->val_off;
             pos++;
             sp--;
             continue;
@@ -323,7 +340,7 @@ static void njt_parse_doc(NoteJsonTree *jt, const NoteDoc *doc) {
             top->state = is_arr ? (u8)NJT_ST_ARR_NEXT : (u8)NJT_ST_OBJ_NEXT;
         }
         if (is_arr) {
-            if (!njt_parse_value(jt, buf, len, &pos, line, pnode, cdepth, 0, 0, stack, &sp)) break;
+            if (!njt_parse_value(jt, buf, len, &pos, line, pnode_h, cdepth, 0, 0, stack, &sp)) break;
         } else {
             i32 k_off = 0, k_len = 0, key_line = line;
             if (!njt_scan_string(buf, len, &pos, line, &k_off, &k_len, jt)) break;
@@ -334,7 +351,7 @@ static void njt_parse_doc(NoteJsonTree *jt, const NoteDoc *doc) {
             }
             pos++;
             njt_skip_ws(buf, len, &pos, &line);
-            if (!njt_parse_value(jt, buf, len, &pos, key_line, pnode, cdepth, k_off, k_len, stack, &sp)) break;
+            if (!njt_parse_value(jt, buf, len, &pos, key_line, pnode_h, cdepth, k_off, k_len, stack, &sp)) break;
         }
     }
     scratch_end(scratch);
@@ -344,31 +361,32 @@ static void njt_parse_doc(NoteJsonTree *jt, const NoteDoc *doc) {
         (void)njt_fail(jt, line, "Unclosed JSON container");
         return;
     }
-    if (jt->nodes[0].child_count == 0) {
+    NoteJsonNode *wrap = &jt->nodes[json_node_h_raw(wrap_h)];
+    if (wrap->child_count == 0u) {
         (void)njt_fail(jt, IDX_NONE, "Empty JSON document");
         return;
     }
-    if (jt->nodes[0].child_count == 1) {
-        jt->root_idx = jt->nodes[0].first_child;
-        jt->nodes[jt->root_idx].parent = IDX_NONE;
-        for (i32 i = 1; i < jt->node_count; ++i) if (jt->nodes[i].depth > 0u) jt->nodes[i].depth--;
+    if (wrap->child_count == 1u) {
+        jt->root_h = wrap->first_child;
+        jt->nodes[json_node_h_raw(jt->root_h)].parent = json_node_h_nil();
+        for (i32 i = 2; i <= jt->node_count; ++i) if (jt->nodes[i].depth > 0u) jt->nodes[i].depth--;
     } else {
         jt->is_jsonl = 1;
-        jt->root_idx = 0;
+        jt->root_h = wrap_h;
     }
     b32 collapse_deep = (jt->node_count > NJT_AUTO_COLLAPSE_N) ? 1 : 0;
-    for (i32 i = 0; i < jt->node_count; ++i) {
+    for (i32 i = 1; i <= jt->node_count; ++i) {
         NoteJsonNode *nd = &jt->nodes[i];
-        nd->collapsed = (collapse_deep && njt_is_container(nd->kind) &&
-                         nd->child_count > 0 && nd->depth >= (u16)NJT_AUTO_COLLAPSE_D) ? 1 : 0;
+        nd->collapsed = (u8)((collapse_deep && njt_is_container(nd->kind) &&
+                              nd->child_count > 0u && nd->depth >= (u8)NJT_AUTO_COLLAPSE_D) ? 1 : 0);
     }
     if (keep_restored) {
         jt->scroll_row = i32_max(0, want_scroll);
-        jt->sel_node = (want_sel >= 0 && jt->node_count > 0)
-                           ? i32_clamp(0, want_sel, jt->node_count - 1)
-                           : IDX_NONE;
+        jt->sel_h = (!json_node_h_is_nil(want_sel) && jt->node_count > 0)
+                        ? json_node_h_make((u16)i32_clamp(1, (i32)json_node_h_raw(want_sel), jt->node_count))
+                        : json_node_h_nil();
     } else {
-        jt->sel_node = jt->root_idx;
+        jt->sel_h = jt->root_h;
     }
     jt->vis_dirty = 1;
 }
@@ -379,7 +397,8 @@ static NoteJsonTree *njt_sync_tree(NoteTab *tab) {
     if (!jt) {
         jt = (NoteJsonTree *)os_mem_calloc(1, sizeof(NoteJsonTree));
         if (!jt) return 0;
-        jt->root_idx = jt->sel_node = jt->last_click_row = IDX_NONE;
+        jt->root_h = jt->sel_h = json_node_h_nil();
+        jt->last_click_row = IDX_NONE;
         tab->json_tree = jt;
         njt_parse_doc(jt, &tab->doc);
         return jt;
@@ -395,47 +414,49 @@ static void njt_ensure_visible_list(NoteJsonTree *jt) {
     if (!jt || !jt->vis_dirty) return;
     jt->vis_dirty = 0;
     jt->vis_count = 0;
-    if (jt->has_err || jt->root_idx < 0 || jt->root_idx >= jt->node_count) return;
+    if (jt->has_err || !njt_h_valid(jt, jt->root_h)) return;
     if (jt->vis_cap < jt->node_count) {
-        i32 *nv = (i32 *)os_mem_realloc(jt->vis_rows, (usize)jt->node_count * sizeof(i32));
+        JsonNodeH *nv = (JsonNodeH *)os_mem_realloc(jt->vis_rows, (usize)jt->node_count * sizeof(JsonNodeH));
         if (!nv) return;
         jt->vis_rows = nv;
         jt->vis_cap = jt->node_count;
     }
-    i32 cur = jt->root_idx;
-    while (cur >= 0 && cur < jt->node_count && jt->vis_count < jt->node_count) {
+    JsonNodeH cur = jt->root_h;
+    while (njt_h_valid(jt, cur) && jt->vis_count < jt->node_count) {
         jt->vis_rows[jt->vis_count++] = cur;
-        if (!jt->nodes[cur].collapsed && jt->nodes[cur].first_child >= 0) {
-            cur = jt->nodes[cur].first_child;
+        const NoteJsonNode *nd = &jt->nodes[json_node_h_raw(cur)];
+        if (!nd->collapsed && !json_node_h_is_nil(nd->first_child)) {
+            cur = nd->first_child;
             continue;
         }
-        while (cur >= 0) {
-            if (jt->nodes[cur].next_sibling >= 0) {
-                cur = jt->nodes[cur].next_sibling;
+        while (!json_node_h_is_nil(cur)) {
+            const NoteJsonNode *an = &jt->nodes[json_node_h_raw(cur)];
+            if (!json_node_h_is_nil(an->next_sibling)) {
+                cur = an->next_sibling;
                 break;
             }
-            cur = jt->nodes[cur].parent;
+            cur = an->parent;
         }
     }
 }
 
 /* ---- Selection, Path Formatting & Clipboard Helpers ---- */
 
-static i32 njt_find_vis_row(const NoteJsonTree *jt, i32 node_idx) {
-    if (!jt || node_idx < 0) return IDX_NONE;
-    for (i32 i = 0; i < jt->vis_count; ++i) if (jt->vis_rows[i] == node_idx) return i;
+static i32 njt_find_vis_row(const NoteJsonTree *jt, JsonNodeH h) {
+    if (!jt || json_node_h_is_nil(h)) return IDX_NONE;
+    for (i32 i = 0; i < jt->vis_count; ++i) if (json_node_h_eq(jt->vis_rows[i], h)) return i;
     return IDX_NONE;
 }
 
-static void njt_select_node(NoteTab *tab, NoteJsonTree *jt, i32 node_idx, i32 vis_rows) {
-    if (!jt || node_idx < 0 || node_idx >= jt->node_count) return;
-    jt->sel_node = node_idx;
+static void njt_select_node(NoteTab *tab, NoteJsonTree *jt, JsonNodeH h, i32 vis_rows) {
+    if (!njt_h_valid(jt, h)) return;
+    jt->sel_h = h;
     if (tab) {
-        i64 ln = i64_clamp(0, (i64)jt->nodes[node_idx].line, i64_max(0, doc_total_lines(&tab->doc) - 1));
+        i64 ln = i64_clamp(0, (i64)jt->nodes[json_node_h_raw(h)].line, i64_max(0, doc_total_lines(&tab->doc) - 1));
         doc_move_cursor(&tab->doc, doc_offset_from_line(&tab->doc, ln), 0);
         tab->preferred_x_px = IDX_NONE;
     }
-    i32 vr = njt_find_vis_row(jt, node_idx);
+    i32 vr = njt_find_vis_row(jt, h);
     if (vr >= 0 && vis_rows > 0) {
         if (vr < jt->scroll_row) jt->scroll_row = vr;
         else if (vr >= jt->scroll_row + vis_rows) jt->scroll_row = vr - vis_rows + 1;
@@ -443,11 +464,11 @@ static void njt_select_node(NoteTab *tab, NoteJsonTree *jt, i32 node_idx, i32 vi
     }
 }
 
-static b32 njt_toggle_node(NoteJsonTree *jt, i32 node_idx) {
-    if (!jt || node_idx < 0 || node_idx >= jt->node_count) return 0;
-    NoteJsonNode *nd = &jt->nodes[node_idx];
-    if (!njt_is_container(nd->kind) || nd->child_count <= 0) return 0;
-    nd->collapsed = !nd->collapsed;
+static b32 njt_toggle_node(NoteJsonTree *jt, JsonNodeH h) {
+    if (!njt_h_valid(jt, h)) return 0;
+    NoteJsonNode *nd = &jt->nodes[json_node_h_raw(h)];
+    if (!njt_is_container(nd->kind) || nd->child_count == 0u) return 0;
+    nd->collapsed = (u8)(!nd->collapsed ? 1 : 0);
     jt->vis_dirty = 1;
     njt_ensure_visible_list(jt);
     return 1;
@@ -459,29 +480,30 @@ static b32 njt_is_simple_ident(Str s) {
     return 1;
 }
 
-static i32 njt_child_index(const NoteJsonTree *jt, i32 parent_idx, i32 child_idx) {
-    (void)parent_idx;
-    if (!jt || child_idx < 0 || child_idx >= jt->node_count) return 0;
-    return jt->nodes[child_idx].array_idx;
+static i32 njt_child_index(const NoteJsonTree *jt, JsonNodeH parent_h, JsonNodeH child_h) {
+    (void)parent_h;
+    if (!njt_h_valid(jt, child_h)) return 0;
+    return (i32)jt->nodes[json_node_h_raw(child_h)].array_idx;
 }
 
 static void njt_copy_selected_path(NoteApp *app, const NoteJsonTree *jt) {
-    if (!app || !jt || jt->has_err || jt->sel_node < 0 || jt->sel_node >= jt->node_count) return;
+    if (!app || !jt || jt->has_err || !njt_h_valid(jt, jt->sel_h)) return;
     ArenaTemp scratch = scratch_begin(0, 0);
-    i32 *chain = arena_push_raw(scratch.arena, i32, NJT_MAX_DEPTH);
+    JsonNodeH *chain = arena_push_raw(scratch.arena, JsonNodeH, NJT_MAX_DEPTH);
     i32 n = 0;
-    for (i32 c = jt->sel_node; c >= 0 && c < jt->node_count && n < NJT_MAX_DEPTH; c = jt->nodes[c].parent) {
+    for (JsonNodeH c = jt->sel_h; njt_h_valid(jt, c) && n < NJT_MAX_DEPTH;
+         c = jt->nodes[json_node_h_raw(c)].parent) {
         chain[n++] = c;
-        if (c == jt->root_idx) break;
+        if (json_node_h_eq(c, jt->root_h)) break;
     }
     char *pbuf = arena_push_raw(scratch.arena, char, NJT_PATH_CAP);
     StrBuf sb = sb_from_buf(pbuf, NJT_PATH_CAP);
     sb_char(&sb, '$');
     for (i32 i = n - 2; i >= 0; --i) {
-        i32 ni = chain[i], pi = chain[i + 1];
-        const NoteJsonNode *nd = &jt->nodes[ni];
-        if (jt->nodes[pi].kind == NJT_KIND_ARRAY) {
-            sb_fmt(&sb, "[%d]", njt_child_index(jt, pi, ni));
+        JsonNodeH nh = chain[i], ph = chain[i + 1];
+        const NoteJsonNode *nd = &jt->nodes[json_node_h_raw(nh)];
+        if (jt->nodes[json_node_h_raw(ph)].kind == NJT_KIND_ARRAY) {
+            sb_fmt(&sb, "[%d]", njt_child_index(jt, ph, nh));
         } else if (nd->key_len > 0 && jt->src) {
             Str ks = str_make(jt->src + nd->key_off, nd->key_len);
             if (njt_is_simple_ident(ks)) sb_fmt(&sb, ".%.*s", (i32)ks.len, ks.cdata);
@@ -495,8 +517,8 @@ static void njt_copy_selected_path(NoteApp *app, const NoteJsonTree *jt) {
 }
 
 static void njt_copy_selected_value(NoteApp *app, const NoteJsonTree *jt) {
-    if (!app || !jt || jt->has_err || !jt->src || jt->sel_node < 0 || jt->sel_node >= jt->node_count) return;
-    const NoteJsonNode *nd = &jt->nodes[jt->sel_node];
+    if (!app || !jt || jt->has_err || !jt->src || !njt_h_valid(jt, jt->sel_h)) return;
+    const NoteJsonNode *nd = &jt->nodes[json_node_h_raw(jt->sel_h)];
     i32 off = nd->val_off, len = nd->val_len;
     if (nd->kind == NJT_KIND_STRING && len >= 2 && jt->src[off] == '"' && jt->src[off + len - 1] == '"') {
         off++;
@@ -509,14 +531,15 @@ static void njt_copy_selected_value(NoteApp *app, const NoteJsonTree *jt) {
 
 static void njt_set_all_collapsed(NoteTab *tab, NoteJsonTree *jt, b32 collapsed) {
     if (!jt || jt->has_err) return;
-    for (i32 i = 0; i < jt->node_count; ++i) {
+    for (i32 i = 1; i <= jt->node_count; ++i) {
         NoteJsonNode *nd = &jt->nodes[i];
-        if (njt_is_container(nd->kind) && nd->child_count > 0) nd->collapsed = (collapsed && i != jt->root_idx) ? 1 : 0;
+        b32 is_root = json_node_h_eq(json_node_h_make((u16)i), jt->root_h);
+        if (njt_is_container(nd->kind) && nd->child_count > 0u) nd->collapsed = (u8)((collapsed && !is_root) ? 1 : 0);
     }
     jt->vis_dirty = 1;
     njt_ensure_visible_list(jt);
-    if (njt_find_vis_row(jt, jt->sel_node) < 0 && jt->root_idx >= 0) {
-        njt_select_node(tab, jt, jt->root_idx, i32_max(1, jt->last_vis_rows));
+    if (njt_find_vis_row(jt, jt->sel_h) < 0 && !json_node_h_is_nil(jt->root_h)) {
+        njt_select_node(tab, jt, jt->root_h, i32_max(1, jt->last_vis_rows));
     }
 }
 
@@ -597,7 +620,7 @@ static void njt_draw_action_bar(NoteUi *ui, NoteTab *tab, NoteJsonTree *jt, cons
                          i32_max(0, g->bar_r.w - pad_x * 2), i32_max(1, g->bar_r.h - NJT_LINE_PAD_Y));
 
     static const char *const kBtnLbls[] = { "Expand All", "Collapse All", "Copy Path", "Raw Text" };
-    b32 has_tree = (jt && !jt->has_err && jt->root_idx >= 0) ? 1 : 0;
+    b32 has_tree = (jt && !jt->has_err && !json_node_h_is_nil(jt->root_h)) ? 1 : 0;
 
     for (i32 bi = 0; bi < (i32)countof(kBtnLbls); ++bi) {
         Str lbl = str_from_cstr(kBtnLbls[bi]);
@@ -674,9 +697,9 @@ static void njt_vbar_step(NoteUi *ui, NoteJsonTree *jt, const NoteJsonGeom *g, b
 static void njt_draw_row(NoteUi *ui, const NoteJsonTree *jt, const NoteJsonGeom *g, i32 vrow, i32 ry) {
     SwCanvas *c = ui->f.c;
     const ThemePalette *th = ui->th;
-    i32 nidx = jt->vis_rows[vrow];
-    const NoteJsonNode *nd = &jt->nodes[nidx];
-    b32 is_sel = (nidx == jt->sel_node) ? 1 : 0;
+    JsonNodeH nh = jt->vis_rows[vrow];
+    const NoteJsonNode *nd = &jt->nodes[json_node_h_raw(nh)];
+    b32 is_sel = json_node_h_eq(nh, jt->sel_h) ? 1 : 0;
 
     Rect row_r = rect_make(g->body_r.x, ry, g->body_r.w, g->lh);
     if (is_sel) {
@@ -703,8 +726,8 @@ static void njt_draw_row(NoteUi *ui, const NoteJsonTree *jt, const NoteJsonGeom 
         Str kfull = str_fmt(&ui->app->frame, "\"%.*s\"", (i32)key_s.len, key_s.cdata);
         x = njt_draw_seg_fit(ui, g->fpx, x, ty, max_x, kfull, th->syn[SYN_FUNC]);
         x = njt_draw_seg_fit(ui, g->fpx, x, ty, max_x, STR(": "), th->muted_text);
-    } else if (nd->parent >= 0 && jt->nodes[nd->parent].kind == NJT_KIND_ARRAY) {
-        Str idx_s = str_fmt(&ui->app->frame, "[%d] ", njt_child_index(jt, nd->parent, nidx));
+    } else if (!json_node_h_is_nil(nd->parent) && jt->nodes[json_node_h_raw(nd->parent)].kind == NJT_KIND_ARRAY) {
+        Str idx_s = str_fmt(&ui->app->frame, "[%d] ", njt_child_index(jt, nd->parent, nh));
         x = njt_draw_seg_fit(ui, g->fpx, x, ty, max_x, idx_s, th->muted_text);
     }
 
@@ -731,7 +754,7 @@ void note_json_tree_handle_input(NoteApp *app, NoteTab *tab, const OS_Input *inp
     i32 page_rows = i32_max(NJT_PAGE_MIN_ROWS, vis_rows - 1);
     b32 changed = 0;
 
-    if (inp->text_len == 1 && inp->text_utf8[0] == ' ' && njt_toggle_node(jt, jt->sel_node)) changed = 1;
+    if (inp->text_len == 1 && inp->text_utf8[0] == ' ' && njt_toggle_node(jt, jt->sel_h)) changed = 1;
 
     for (isize i = 0; i < inp->key_count; ++i) {
         OS_Key k = inp->keys[i].key;
@@ -742,7 +765,7 @@ void note_json_tree_handle_input(NoteApp *app, NoteTab *tab, const OS_Input *inp
             changed = 1;
             continue;
         }
-        i32 vr = i32_max(0, njt_find_vis_row(jt, jt->sel_node));
+        i32 vr = i32_max(0, njt_find_vis_row(jt, jt->sel_h));
         if (k == OS_KEY_UP || k == OS_KEY_DOWN || k == OS_KEY_PAGE_UP ||
             k == OS_KEY_PAGE_DOWN || k == OS_KEY_HOME || k == OS_KEY_END) {
             i32 dst = (k == OS_KEY_UP) ? (vr - 1) : (k == OS_KEY_DOWN) ? (vr + 1)
@@ -750,23 +773,23 @@ void note_json_tree_handle_input(NoteApp *app, NoteTab *tab, const OS_Input *inp
                     : (k == OS_KEY_HOME) ? 0 : (jt->vis_count - 1);
             njt_select_node(tab, jt, jt->vis_rows[i32_clamp(0, dst, jt->vis_count - 1)], vis_rows);
             changed = 1;
-        } else if (k == OS_KEY_RIGHT && jt->sel_node >= 0 && jt->sel_node < jt->node_count) {
-            NoteJsonNode *nd = &jt->nodes[jt->sel_node];
-            if (njt_is_container(nd->kind) && nd->child_count > 0) {
-                if (nd->collapsed) (void)njt_toggle_node(jt, jt->sel_node);
-                else if (nd->first_child >= 0) njt_select_node(tab, jt, nd->first_child, vis_rows);
+        } else if (k == OS_KEY_RIGHT && njt_h_valid(jt, jt->sel_h)) {
+            NoteJsonNode *nd = &jt->nodes[json_node_h_raw(jt->sel_h)];
+            if (njt_is_container(nd->kind) && nd->child_count > 0u) {
+                if (nd->collapsed) (void)njt_toggle_node(jt, jt->sel_h);
+                else if (!json_node_h_is_nil(nd->first_child)) njt_select_node(tab, jt, nd->first_child, vis_rows);
                 changed = 1;
             }
-        } else if (k == OS_KEY_LEFT && jt->sel_node >= 0 && jt->sel_node < jt->node_count) {
-            NoteJsonNode *nd = &jt->nodes[jt->sel_node];
-            if (njt_is_container(nd->kind) && !nd->collapsed && nd->child_count > 0) {
-                (void)njt_toggle_node(jt, jt->sel_node);
+        } else if (k == OS_KEY_LEFT && njt_h_valid(jt, jt->sel_h)) {
+            NoteJsonNode *nd = &jt->nodes[json_node_h_raw(jt->sel_h)];
+            if (njt_is_container(nd->kind) && !nd->collapsed && nd->child_count > 0u) {
+                (void)njt_toggle_node(jt, jt->sel_h);
                 changed = 1;
-            } else if (nd->parent >= 0 && (jt->is_jsonl || nd->parent != 0)) {
+            } else if (!json_node_h_is_nil(nd->parent) && (jt->is_jsonl || json_node_h_raw(nd->parent) != 1u)) {
                 njt_select_node(tab, jt, nd->parent, vis_rows);
                 changed = 1;
             }
-        } else if (k == OS_KEY_RETURN && njt_toggle_node(jt, jt->sel_node)) {
+        } else if (k == OS_KEY_RETURN && njt_toggle_node(jt, jt->sel_h)) {
             changed = 1;
         }
     }
@@ -819,14 +842,14 @@ void note_json_tree_draw_viewport(NoteUi *ui, NoteTab *tab, Rect ed_r) {
                 if (ui->f.cursor) *ui->f.cursor = OS_CURSOR_HAND;
                 if (inp->btn_pressed[OS_MBTN_LEFT]) {
                     app->focus = FOCUS_EDITOR;
-                    i32 nidx = jt->vis_rows[vrow];
-                    const NoteJsonNode *nd = &jt->nodes[nidx];
+                    JsonNodeH nh = jt->vis_rows[vrow];
+                    const NoteJsonNode *nd = &jt->nodes[json_node_h_raw(nh)];
                     b32 dbl = (vrow == jt->last_click_row && (ui->now_sec - jt->last_click_t) <= NJT_DBLCLK_SEC) ? 1 : 0;
                     i32 tri_x = g.body_r.x + g.pad_x + (i32)nd->depth * g.indent_w;
                     b32 on_tri = (inp->mouse_x >= tri_x - NJT_BAR_GAP_MIN &&
                                   inp->mouse_x < tri_x + g.tri_w + NJT_BAR_GAP_MIN) ? 1 : 0;
-                    njt_select_node(tab, jt, nidx, g.vis_rows);
-                    if ((on_tri || dbl) && njt_toggle_node(jt, nidx)) {
+                    njt_select_node(tab, jt, nh, g.vis_rows);
+                    if ((on_tri || dbl) && njt_toggle_node(jt, nh)) {
                         g.max_scroll_row = i32_max(0, jt->vis_count - g.vis_rows);
                         jt->scroll_row = i32_clamp(0, jt->scroll_row, g.max_scroll_row);
                     }
@@ -865,7 +888,7 @@ static b32 note_json_tree_get_snap(const NoteTab *tab, i32 *out_scroll, i32 *out
     if (!tab || !tab->json_tree) return 0;
     const NoteJsonTree *jt = (const NoteJsonTree *)tab->json_tree;
     if (out_scroll) *out_scroll = i32_max(0, jt->scroll_row);
-    if (out_sel) *out_sel = jt->sel_node;
+    if (out_sel) *out_sel = json_node_h_to_idx0(jt->sel_h);
     return 1;
 }
 
@@ -876,15 +899,19 @@ static void note_json_tree_set_snap(NoteTab *tab, i32 scroll_row, i32 sel_node) 
         jt = (NoteJsonTree *)os_mem_calloc(1u, sizeof(NoteJsonTree));
         if (!jt) return;
         jt->doc_bytes = -1;
-        jt->root_idx = jt->sel_node = jt->last_click_row = IDX_NONE;
+        jt->root_h = jt->sel_h = json_node_h_nil();
+        jt->last_click_row = IDX_NONE;
         tab->json_tree = jt;
     }
     jt->scroll_row = i32_max(0, scroll_row);
+    JsonNodeH sel_h = json_node_h_from_idx0(sel_node);
     if (jt->src && jt->node_count > 0) {
-        jt->sel_node = (sel_node >= 0) ? i32_clamp(0, sel_node, jt->node_count - 1) : IDX_NONE;
+        jt->sel_h = (!json_node_h_is_nil(sel_h))
+                        ? json_node_h_make((u16)i32_clamp(1, (i32)json_node_h_raw(sel_h), jt->node_count))
+                        : json_node_h_nil();
         jt->state_restored = 0;
     } else {
-        jt->sel_node = (sel_node >= 0) ? sel_node : IDX_NONE;
+        jt->sel_h = sel_h;
         jt->state_restored = 1;
     }
 }
