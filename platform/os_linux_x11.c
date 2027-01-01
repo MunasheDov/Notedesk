@@ -307,17 +307,6 @@ void os_window_set_initial_placement(const OS_WindowPlacement *placement) {
     }
 }
 
-b32 os_window_get_placement(OS_WindowPlacement *out) {
-    if (!out || !g_win.dpy || !g_win.win) return 0;
-    if (!g_win.normal_geom.has_pos) {
-        x11_sync_wm_state();
-        x11_capture_normal_geom();
-    }
-    *out = g_win.normal_geom;
-    out->maximized = g_win.maximized ? 1 : 0;
-    return (out->w > 0 && out->h > 0) ? 1 : 0;
-}
-
 void os_window_toggle_fullscreen(void) {
     if (!g_win.dpy || !g_win.win ||
         g_win.atom_net_wm_state == None || g_win.atom_net_wm_fs == None) {
@@ -550,6 +539,8 @@ void os_window_hide(void) {
     if (!g_win.dpy || !g_win.win) return;
     if (g_x11.unmap_window) g_x11.unmap_window(g_win.dpy, g_win.win);
     g_x11.flush(g_win.dpy);
+    g_win.shown = 0;
+    g_win.mapped = 0;
 }
 
 void os_window_focus(void) {

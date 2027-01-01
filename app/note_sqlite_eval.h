@@ -700,8 +700,9 @@ static void nsqle_eval_fallback(NoteSqliteState *sv, NoteSqlEval *ev, Str expr, 
 
 /* ---- Live Plugin Evaluation (Isolated Preview Buffer, Never Clobbers sv->res) ---- */
 
-static b32 nsqle_parse_plugin_preview(NoteSqlEval *ev, Str reply) {
-    ArenaTemp sc = scratch_begin(0, 0);
+static b32 nsqle_parse_plugin_preview(NoteSqlEval *ev, Str reply, Arena *avoid) {
+    Arena *const conf[1] = { avoid };
+    ArenaTemp sc = scratch_begin(avoid ? conf : 0, avoid ? 1 : 0);
     i32 raw_cols = 0, r_idx = 0;
     b32 got_meta = 0;
     for (Str rem = reply; rem.len > 0;) {
@@ -782,7 +783,7 @@ static void nsql_eval_run_live(NoteApp *app, NoteSqliteState *sv) {
     char *err = arena_push(sc.arena, char, NSQLE_ERR_CAP);
     b32 ok = !pay.oom && nsql_plugin_call(app, STR("query"), str_make(pay.data, pay.len), sc.arena, &reply, err, NSQLE_ERR_CAP);
     note_exp_buf_free(&pay);
-    if (ok && nsqle_parse_plugin_preview(ev, reply)) ev->msg[0] = 0;
+    if (ok && nsqle_parse_plugin_preview(ev, reply, sc.arena)) ev->msg[0] = 0;
     else {
         ev->prev_kind = NSQLE_KIND_ERROR;
         cstr_copy_cstr(ev->msg, NSQLE_ERR_CAP, err[0] ? err : "Incomplete expression");
@@ -920,6 +921,11 @@ static void nsql_draw_preview_strip(NoteUi *ui, NoteSqliteState *sv, Rect prev_r
         }
     }
 }
+#ifndef NSQL_HAS_BAR_BTN_TIP
+#define nsql_bar_btn_tip(ui, row, gap, fpx, lbl, en, act, acc, tip) nsql_bar_btn((ui), (row), (gap), (fpx), (lbl), (en), (act), (acc))
+#else
+#define nsql_bar_btn_tip nsql_bar_btn
+#endif
 static void nsql_draw_sql_console_polished(NoteUi *ui, NoteSqliteState *sv, Rect sql_r) {
     SwCanvas *c = ui->f.c;
     NoteSqliteMetrics m = nsql_metrics(ui);
@@ -932,16 +938,21 @@ static void nsql_draw_sql_console_polished(NoteUi *ui, NoteSqliteState *sv, Rect
 
     i32 tw = os_text_width(OS_FONT_BOLD, m.f12, STR("SQL")) + m.pad;
     if (hrow.w > tw) nsql_draw_ell_text(c, rect_cut_left(&hrow, tw), 0, OS_FONT_BOLD, m.f12, STR("SQL"), ui->th->text);
-    if (nsql_bar_btn(ui, &hrow, m.gap, m.f11, STR("Run"), 1, 1, 1)) nsql_run_sql(ui->app, sv);
-    if (nsql_bar_btn(ui, &hrow, m.gap, m.f11, STR("Clear"), sv->sql_box.len > 0, 0, 0)) {
+    if (nsql_bar_btn_tip(ui, &hrow, m.gap, m.f11, STR("Run"), 1, 1, 1, "Execute SQL statement (Ctrl+Enter)")) nsql_run_sql(ui->app, sv);
+    if (nsql_bar_btn_tip(ui, &hrow, m.gap, m.f11, STR("Clear"), sv->sql_box.len > 0, 0, 0, "Clear SQL input")) {
         textbox_clear(&sv->sql_box);
         sv->err_msg[0] = 0;
         nsql_eval_mark_dirty(sv, ui->now_sec);
     }
-    if (hrow.w >= hrow.h && ui_icon_button(&ui->f, rect_cut_right(&hrow, hrow.h), DRAW_ICON_CLOSE, 1, 0, 0, 1).clicked) {
-        sv->show_sql = 0;
-        if (sv->sub_focus == NSQL_FOCUS_SQL) sv->sub_focus = NSQL_FOCUS_GRID;
-        *ui->f.needs_redraw = 1;
+    if (hrow.w >= hrow.h) {
+        Rect cr = rect_cut_right(&hrow, hrow.h);
+        UiBtnResult cres = ui_icon_button(&ui->f, cr, DRAW_ICON_CLOSE, 1, 0, 0, 1);
+        if (cres.hovered) note_set_hover_tooltip(ui->app, STR("Close SQL console"), cr.x + cr.w / 2, cr.y + cr.h, 1, ui->now_sec);
+        if (cres.clicked) {
+            sv->show_sql = 0;
+            if (sv->sub_focus == NSQL_FOCUS_SQL) sv->sub_focus = NSQL_FOCUS_GRID;
+            *ui->f.needs_redraw = 1;
+        }
     }
     if (sv->info_msg[0] && hrow.w > m.pad * 2) nsql_draw_ell_text(c, hrow, m.pad, OS_FONT_REGULAR, m.f11, str_from_cstr(sv->info_msg), ui->th->muted_text);
 

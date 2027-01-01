@@ -230,9 +230,8 @@ static i32 note_pop_two_btn_row(const UiFrame *puf, Rect *row, i32 f12, i32 gap,
 #include "app/note_about_pop.h"
 #include "app/note_setup_pop.h"
 #include "app/note_export_pop.h"
-
+#include "app/note_sessions_pop.h"
 /* ---- Public Popover Lifecycle & Focused Text Input ---- */
-
 void note_app_close_popover(NoteApp *app, b32 revert_preview) {
     if (!app) return;
     if (revert_preview) note_settings_revert_preview(app, 0);
@@ -258,7 +257,7 @@ void note_app_close_popover(NoteApp *app, b32 revert_preview) {
         app->focus == FOCUS_UPDATER_URL || app->focus == FOCUS_UPDATER_FALLBACK ||
         app->focus == FOCUS_PALETTE || app->focus == FOCUS_KEYBIND_SEARCH ||
         app->focus == FOCUS_LINK_LABEL || app->focus == FOCUS_LINK_URL ||
-        app->focus == FOCUS_COMMENT) {
+        app->focus == FOCUS_COMMENT || app->focus == FOCUS_SESSION_NAME) {
         app->focus = FOCUS_EDITOR;
     }
     if (app->popover == POP_CONFIRM_CLOSE) {
@@ -320,9 +319,10 @@ void note_app_toggle_popover(NoteApp *app, NotePopoverKind kind) {
         mem_zero(&app->plugins_scroll, sizeof(app->plugins_scroll));
     } else if (kind == POP_FIRST_RUN) {
         note_setup_pop_on_open();
+    } else if (kind == POP_SESSIONS) {
+        note_sessions_pop_on_open(app);
     }
 }
-
 void note_app_open_context_menu(NoteApp *app, NoteContextKind kind, i32 x, i32 y, i32 tab_idx) {
     if (!app || kind == CTX_NONE) return;
     note_app_close_popover(app, 1);
@@ -396,7 +396,7 @@ void note_handle_popover_text_input(NoteApp *app, const OS_Input *inp, b32 *out_
     if ((app->focus == FOCUS_LINK_LABEL || app->focus == FOCUS_LINK_URL) &&
         app->popover != POP_LINK) app->focus = FOCUS_EDITOR;
     if (app->focus == FOCUS_COMMENT && app->popover != POP_COMMENT) app->focus = FOCUS_EDITOR;
-
+    if (app->focus == FOCUS_SESSION_NAME && app->popover != POP_SESSIONS) app->focus = FOCUS_EDITOR;
     if (app->focus == FOCUS_FONT_SEARCH) {
         note_settings_handle_font_search_input(app, inp, out_needs_redraw);
     } else if (app->focus == FOCUS_LANG_SEARCH) {
@@ -421,9 +421,10 @@ void note_handle_popover_text_input(NoteApp *app, const OS_Input *inp, b32 *out_
                                           app->update_fallback_url,
                                           (isize)sizeof(app->update_fallback_url),
                                           out_needs_redraw);
+    } else if (app->focus == FOCUS_SESSION_NAME) {
+        note_sessions_handle_text_input(app, inp, out_needs_redraw);
     }
 }
-
 /* ---- Language Picker Popover ---- */
 static void note_exec_lang_action(NoteApp *app, i32 row_idx) {
     NoteTab *tab = note_app_active_tab(app);
@@ -754,6 +755,7 @@ b32 note_handle_popover_keys(NoteApp *app, const OS_Input *inp, f64 now_sec, b32
     if (app && app->popover == POP_PLUGINS) return note_plugins_pop_handle_keys(app, inp, out_redraw);
     if (app && app->popover == POP_EXPORT) return note_export_pop_handle_keys(app, inp, now_sec, out_redraw);
     if (app && app->popover == POP_FIRST_RUN) return note_setup_handle_keys(app, inp, now_sec, out_redraw);
+    if (app && app->popover == POP_SESSIONS) return note_sessions_handle_keys(app, inp, out_redraw);
     if (app && app->popover == POP_ABOUT && inp) {
         for (isize i = 0; i < inp->key_count; ++i) {
             if (inp->keys[i].key == OS_KEY_ESCAPE || inp->keys[i].key == OS_KEY_RETURN) {
@@ -766,9 +768,7 @@ b32 note_handle_popover_keys(NoteApp *app, const OS_Input *inp, f64 now_sec, b32
     }
     return note_handle_popover_keys_inner(app, inp, now_sec, out_redraw);
 }
-
 /* ---- Top-Level Popover Rect Calculation & Dispatcher ---- */
-
 static Rect note_calc_popover_rect(const NoteApp *app, const ChromeAnchors *ca,
                                    i32 win_w, i32 win_h, f32 z) {
     i32 nav_bot = ca->tabs_h + ca->tool_h;
@@ -860,10 +860,10 @@ static b32 note_draw_standalone_popover(NoteUi *ui) {
     else if (p == POP_ABOUT) note_draw_about_popover(ui);
     else if (p == POP_EXPORT) note_draw_export_popover(ui);
     else if (p == POP_FIRST_RUN) note_draw_first_run_popover(ui);
+    else if (p == POP_SESSIONS) note_draw_sessions_popover(ui);
     else return 0;
     return 1;
 }
-
 static void note_draw_popovers_body(NoteUi *ui, ChromeAnchors *ca) {
     NoteApp *app = ui->app;
     if (note_draw_standalone_popover(ui)) return;
@@ -959,7 +959,6 @@ static void note_draw_popovers_body(NoteUi *ui, ChromeAnchors *ca) {
         note_draw_recent_preview_card(ui);
     }
 }
-
 void note_draw_popovers(NoteUi *ui, ChromeAnchors *ca) {
     if (!ui || !ui->app || !ca) return;
     if (note_kbd_assign_is_open(ui->app)) {
@@ -969,7 +968,6 @@ void note_draw_popovers(NoteUi *ui, ChromeAnchors *ca) {
     if (ui->app->popover != POP_NONE) note_draw_popovers_body(ui, ca);
     if (note_kbd_assign_is_open(ui->app)) note_kbd_assign_draw(ui);
 }
-
 b32 note_try_popover_fast_paint(NoteUi *ui, ChromeAnchors *ca) {
     if (!ui || !ui->app || !ca) return 0;
     NoteApp *app = ui->app;

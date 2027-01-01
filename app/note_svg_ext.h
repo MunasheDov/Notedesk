@@ -14,7 +14,7 @@
 #include "base/base_xml.h"
 
 enum {
-    SVG_MAX_SHAPES      = 2048,  SVG_MAX_PATH_SEGS  = 32768, SVG_MAX_TEXTS       = 256,
+    SVG_MAX_SHAPES      = 2048,  SVG_MAX_PATH_SEGS  = 32768, SVG_MAX_TEXTS       = 1024,
     SVG_MAX_INPUT       = 2 * 1024 * 1024,                   SVG_MAX_DEPTH       = 16,
     SVG_MAX_GRADS       = 64,    SVG_MAX_GRAD_STOPS = 8,     SVG_MAX_CSS_RULES   = 128,
     SVG_MAX_DEFS        = 128,   SVG_MAX_USE_DEPTH  = 4,     SVG_ID_CAP          = 48,
@@ -27,21 +27,25 @@ enum {
     SVG_NIBBLE_SHIFT    = 4,     SVG_RGB_ARGS_MAX   = 4,     SVG_MAT_ARGS_MAX    = 6,
     SVG_ARC_ARGS_N      = 7,     SVG_TEXT_ANCH_START = 0,    SVG_TEXT_ANCH_MID   = 1,
     SVG_TEXT_ANCH_END   = 2,     SVG_SEG_NORMAL     = 0,     SVG_SEG_CLOSE_BOTH  = 1,
-    SVG_SEG_CLOSE_FILL  = 2,     SVG_FONT_MIN_PX    = 8,     SVG_FONT_MAX_PX     = 44,
-    SVG_FONT_DEF_PX     = 14,    SVG_POW_MAX_EXP    = 256,   SVG_CHECK_LIGHT_A   = 236,
-    SVG_CHECK_LIGHT_B   = 222,   SVG_CHECK_DARK_A   = 44,    SVG_CHECK_DARK_B    = 36,
-    SVG_MAT_E_IDX       = 4,     SVG_MAT_F_IDX      = 5,     SVG_MAX_STYLE_PROPS = 64,
-    SVG_FILL_NONZERO    = 0,     SVG_FILL_EVENODD   = 1,     SVG_GRAD_LINEAR     = 0,
-    SVG_GRAD_RADIAL     = 1,     SVG_GRAD_OBJ_BBOX  = 0,     SVG_GRAD_USER_SPACE = 1,
-    SVG_CSS_TAG         = 0,     SVG_CSS_CLASS      = 1,     SVG_CSS_ID          = 2,
-    SVG_AA_SUB_Y        = 4,     SVG_AA_SUB_WEIGHT  = 64,    SVG_AA_FULL_COV     = 256,
-    SVG_AA_HALF_COV     = 128,   SVG_AA_SHIFT       = 8,     SVG_OPAQUE_BG_MIN   = 250,
-    SVG_HSL_SEC_0       = 0,     SVG_HSL_SEC_1      = 1,     SVG_HSL_SEC_2       = 2,
-    SVG_HSL_SEC_3       = 3,     SVG_HSL_SEC_4      = 4,     SVG_HSL_SEC_5       = 5,
-    SVG_HSL_SECTORS     = 6,     SVG_BG_WHITE_RGB   = 0xFFFFFFu,
-    SVG_BG_DARK_RGB     = 0x181A20u,                         SVG_BG_AUTO_DARK    = 0x1E222Au,
-    SVG_BG_AUTO_LIGHT   = 0xFFFFFFu,                         SVG_RGB_SHIFT_R     = 16,
-    SVG_RGB_SHIFT_G     = 8,
+    SVG_SEG_CLOSE_FILL  = 2,     SVG_FONT_MIN_PX    = 4,     SVG_FONT_OS_MIN_PX  = 8,
+    SVG_FONT_MAX_PX     = 72,    SVG_FONT_DEF_PX    = 14,    SVG_FONT_MEAS_PX    = 32,
+    SVG_FONT_SCALE_REF  = 16,    SVG_SCALE_BUF_MAX_W = 1024, SVG_SCALE_BUF_MAX_H = 48,
+    SVG_FONT_BOLD_MIN   = 600,   SVG_RGB_CH_COUNT   = 3,     SVG_POW_MAX_EXP     = 256,
+    SVG_TEXT_BASE_AUTO  = 0,     SVG_TEXT_BASE_MID  = 1,     SVG_TEXT_BASE_HANG  = 2,
+    SVG_TEXT_BASE_AFTER = 3,     SVG_FONT_FLAG_BOLD = 1,     SVG_FONT_FLAG_ITALIC = 2,
+    SVG_FONT_FLAG_MONO  = 4,     SVG_CHECK_LIGHT_A  = 236,   SVG_CHECK_LIGHT_B   = 222,
+    SVG_CHECK_DARK_A    = 44,    SVG_CHECK_DARK_B   = 36,    SVG_MAT_E_IDX       = 4,
+    SVG_MAT_F_IDX       = 5,     SVG_MAX_STYLE_PROPS = 64,   SVG_FILL_NONZERO    = 0,
+    SVG_FILL_EVENODD    = 1,     SVG_GRAD_LINEAR    = 0,     SVG_GRAD_RADIAL     = 1,
+    SVG_GRAD_OBJ_BBOX   = 0,     SVG_GRAD_USER_SPACE = 1,    SVG_CSS_TAG         = 0,
+    SVG_CSS_CLASS       = 1,     SVG_CSS_ID         = 2,     SVG_AA_SUB_Y        = 4,
+    SVG_AA_SUB_WEIGHT   = 64,    SVG_AA_FULL_COV    = 256,   SVG_AA_HALF_COV     = 128,
+    SVG_AA_SHIFT        = 8,     SVG_OPAQUE_BG_MIN  = 250,   SVG_HSL_SEC_0       = 0,
+    SVG_HSL_SEC_1       = 1,     SVG_HSL_SEC_2      = 2,     SVG_HSL_SEC_3       = 3,
+    SVG_HSL_SEC_4       = 4,     SVG_HSL_SEC_5      = 5,     SVG_HSL_SECTORS     = 6,
+    SVG_BG_WHITE_RGB    = 0xFFFFFFu,                         SVG_BG_DARK_RGB     = 0x181A20u,
+    SVG_BG_AUTO_DARK    = 0x1E222Au,                         SVG_BG_AUTO_LIGHT   = 0xFFFFFFu,
+    SVG_RGB_SHIFT_R     = 16,    SVG_RGB_SHIFT_G    = 8,
 };
 
 typedef u32 NoteSvgBgMode;
@@ -95,6 +99,9 @@ static const f32 SVG_UNIT_MM_PX    = 3.7795276f;
 static const f32 SVG_UNIT_PT_PX    = 1.3333334f;
 static const f32 SVG_UNIT_PC_PX    = 16.0f;
 static const f32 SVG_UNIT_EM_PX    = 16.0f;
+static const f32 SVG_UNIT_EX_MUL   = 0.5f;
+static const f32 SVG_FONT_USER_MIN = 0.1f;
+static const f32 SVG_FONT_SKIP_PX  = 2.5f;
 static const f32 SVG_BG_RECT_TOL   = 0.05f;
 
 static inline f32 vis_clamp_coord(f32 v) {
@@ -597,6 +604,8 @@ typedef struct {
     f32    stroke_op;
     f32    font_size;
     i32    text_anchor;
+    u8     text_baseline;
+    u8     font_flags;
 } SvgStyle;
 
 typedef struct {
@@ -615,6 +624,8 @@ typedef struct {
 typedef struct {
     f32   x, y, font_size;
     i32   anchor;
+    u8    baseline;
+    u8    font_style;
     Color col;
     Str   text;
 } SvgTextItem;

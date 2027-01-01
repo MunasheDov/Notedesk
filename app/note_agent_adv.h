@@ -168,6 +168,7 @@ static OS_Key agent_parse_key_name(Str s) {
     if (s.len == 1) {
         u8 ch = ascii_lower(s.data[0]);
         if (ch >= 'a' && ch <= 'z') return (OS_Key)(OS_KEY_A + (u32)(ch - 'a'));
+        if (ch >= '1' && ch <= '9') return (OS_Key)(OS_KEY_1 + (u32)(ch - '1'));
     }
     for (isize i = 0; i < countof(kKeyNames); ++i) {
         if (agent_is(s, kKeyNames[i].name)) return (OS_Key)kKeyNames[i].val;

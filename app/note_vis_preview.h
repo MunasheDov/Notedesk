@@ -17,54 +17,24 @@
 #include "app/note_obj_preview.h"
 
 enum {
-    NVP_MAX_DIM_2D      = 1024,
-    NVP_HDR_MIN_H       = 24,
-    NVP_HDR2_MIN_H      = 22,
-    NVP_HDR_PAD_MIN     = 6,
-    NVP_HDR_GAP_MIN     = 4,
-    NVP_BTN_PAD_MIN     = 10,
-    NVP_HDR_V_PAD       = 4,
-    NVP_MIN_BODY_H      = 24,
-    NVP_BADGE_CAP       = 112,
-    NVP_LBL_CAP         = 48,
-    NVP_NUM_CAP         = 32,
-    NVP_SAMPLE_CAP      = 512,
-    NVP_MTL_SCROLL_STEP = 36,
-    NVP_COMMAS_GROUP    = 3,
-    NVP_DARK_LUMA_CUT   = 128,
-    NVP_MENU_NONE       = 0,
-    NVP_MENU_SHADE      = 1,
-    NVP_MENU_CTRL       = 2,
-    NVP_MENU_CAM        = 3,
-    NVP_MENU_SVG_BG     = 4,
-    NVP_MENU_SVG_CUSTOM = 5,
-    NVP_MENU_PAD_MIN    = 4,
-    NVP_MENU_ROW_MIN_H  = 22,
-    NVP_MENU_MIN_W      = 128,
-    NVP_MENU_SHAD_LAY   = 3,
-    NVP_MENU_SHAD_A     = 52,
-    NVP_PILL_MIN_W      = 160,
-    NVP_PILL_MIN_H      = 84,
-    NVP_PILL_PAD_X      = 8,
-    NVP_PILL_PAD_Y      = 5,
-    NVP_PILL_MARGIN     = 10,
-    NVP_PILL_DARK_A     = 196,
-    NVP_PILL_LIGHT_A    = 216,
-    NVP_PILL_BG_DARK    = 0x161922u,
-    NVP_PILL_BG_LIGHT   = 0xF7F9FCu,
-    NVP_PILL_BDR_DARK   = 0x353C4Du,
-    NVP_PILL_BDR_LIGHT  = 0xC8D0DCu,
+    NVP_MAX_DIM_2D      = 1024,      NVP_HDR_MIN_H       = 24,        NVP_HDR2_MIN_H      = 22,
+    NVP_HDR_PAD_MIN     = 6,         NVP_HDR_GAP_MIN     = 4,         NVP_BTN_PAD_MIN     = 10,
+    NVP_HDR_V_PAD       = 4,         NVP_MIN_BODY_H      = 24,        NVP_BADGE_CAP       = 112,
+    NVP_LBL_CAP         = 48,        NVP_NUM_CAP         = 32,        NVP_SAMPLE_CAP      = 512,
+    NVP_MTL_SCROLL_STEP = 36,        NVP_COMMAS_GROUP    = 3,         NVP_DARK_LUMA_CUT   = 128,
+    NVP_MENU_NONE       = 0,         NVP_MENU_SHADE      = 1,         NVP_MENU_CTRL       = 2,
+    NVP_MENU_CAM        = 3,         NVP_MENU_SVG_BG     = 4,         NVP_MENU_SVG_CUSTOM = 5,
+    NVP_MENU_PAD_MIN    = 4,         NVP_MENU_ROW_MIN_H  = 22,        NVP_MENU_MIN_W      = 128,
+    NVP_MENU_SHAD_LAY   = 3,         NVP_MENU_SHAD_A     = 52,        NVP_PILL_MIN_W      = 160,
+    NVP_PILL_MIN_H      = 84,        NVP_PILL_PAD_X      = 8,         NVP_PILL_PAD_Y      = 5,
+    NVP_PILL_MARGIN     = 10,        NVP_PILL_DARK_A     = 196,       NVP_PILL_LIGHT_A    = 216,
+    NVP_PILL_BG_DARK    = 0x161922u, NVP_PILL_BG_LIGHT   = 0xF7F9FCu,
+    NVP_PILL_BDR_DARK   = 0x353C4Du, NVP_PILL_BDR_LIGHT  = 0xC8D0DCu,
 };
 
-static const f32 NVP_HDR_H_DP     = 28.0f;
-static const f32 NVP_HDR2_H_DP    = 25.0f;
-static const f32 NVP_HDR_PAD_DP   = 8.0f;
-static const f32 NVP_HDR_GAP_DP   = 5.0f;
-static const f32 NVP_BTN_PAD_DP   = 12.0f;
-static const f32 NVP_MENU_PAD_DP  = 4.0f;
-static const f32 NVP_MENU_ROW_DP  = 24.0f;
-static const f32 NVP_MENU_W_DP    = 148.0f;
-static const f32 NVP_EMPTY_MSG_Y  = 0.45f;
+static const f32 NVP_HDR_H_DP    = 28.0f, NVP_HDR2_H_DP   = 25.0f, NVP_HDR_PAD_DP  = 8.0f;
+static const f32 NVP_HDR_GAP_DP  = 5.0f,  NVP_BTN_PAD_DP  = 12.0f, NVP_MENU_PAD_DP = 4.0f;
+static const f32 NVP_MENU_ROW_DP = 24.0f, NVP_MENU_W_DP   = 148.0f, NVP_EMPTY_MSG_Y = 0.45f;
 
 typedef u8 NoteVisKind;
 enum {
@@ -160,6 +130,7 @@ typedef struct {
 
     char              badge[NVP_BADGE_CAP];
     b32               was_capped;
+    b32               state_restored;
 } NoteVisPreview;
 
 #include "app/note_svg_ui.h"
@@ -301,6 +272,7 @@ static void nvp_sync_model(NoteVisPreview *vp, const NoteTab *tab, NoteVisKind k
         return;
     }
     b32 path_changed = (!vp->model_valid || vp->model_kind != kind || vp->model_path_hash != phash) ? 1 : 0;
+    b32 keep_restored = (vp->state_restored && vp->model_path_hash == phash) ? 1 : 0;
     note_3d_mesh_free(vp->mesh_3d);
     vp->mesh_3d = 0;
     note_svg_doc_free(vp->svg_doc);
@@ -329,7 +301,7 @@ static void nvp_sync_model(NoteVisPreview *vp, const NoteTab *tab, NoteVisKind k
                          (i32)(vp->svg_doc->vb_h + VIS_ROUND_HALF));
             }
         }
-        if (path_changed) nvp_svg_fit(vp);
+        if (path_changed && !keep_restored) nvp_svg_fit(vp);
     } else if (kind == VIS_KIND_OBJ) {
         if (!vp->using_3d_pool) {
             note_3d_pool_acquire();
@@ -343,10 +315,11 @@ static void nvp_sync_model(NoteVisPreview *vp, const NoteTab *tab, NoteVisKind k
             if (vp->mesh_3d && capped) vp->mesh_3d->was_capped = 1;
             os_mem_free(buf);
         }
-        if (path_changed || !vp->mesh_3d || vp->selected_obj >= vp->mesh_3d->obj_count) {
+        if ((path_changed && !keep_restored) || !vp->mesh_3d ||
+            vp->selected_obj < 0 || vp->selected_obj >= vp->mesh_3d->obj_count) {
             vp->selected_obj = IDX_NONE;
         }
-        if (path_changed) {
+        if (path_changed && !keep_restored) {
             mem_zero(vp->cam.target, sizeof(vp->cam.target));
             vp->cam.focus_anim = 0;
         }
@@ -362,7 +335,7 @@ static void nvp_sync_model(NoteVisPreview *vp, const NoteTab *tab, NoteVisKind k
                 os_mem_free(buf);
             }
         }
-        vp->mtl_scroll_y = 0;
+        if (!keep_restored) vp->mtl_scroll_y = 0;
     }
 
     vp->model_valid = 1;
@@ -370,6 +343,7 @@ static void nvp_sync_model(NoteVisPreview *vp, const NoteTab *tab, NoteVisKind k
     vp->model_edit_gen = tab->doc.edit_gen;
     vp->model_doc_bytes = tab->doc.total_bytes;
     vp->model_path_hash = phash;
+    vp->state_restored = 0;
 }
 
 static void nvp_format_3d_stats(const Note3dMesh *m, char *out, isize cap) {
@@ -944,4 +918,60 @@ void note_vis_preview_draw_pane(NoteUi *ui, NoteTab *tab, Rect preview_r) {
     if ((kind == VIS_KIND_OBJ || kind == VIS_KIND_SVG) && vp->open_menu != NVP_MENU_NONE) {
         nvp_draw_dropdown_overlay(ui, vp, preview_r);
     }
+}
+
+static inline f32 nvp_clamp_f32(f32 v, f32 lo, f32 hi, f32 def) {
+    return (v == v && f32_abs(v) <= N3D_F32_MAX) ? f32_clamp(lo, v, hi) : def;
+}
+
+b32 note_vis_preview_get_snap(const NoteTab *tab, NoteVisViewSnap *out) {
+    if (!tab || !out || !tab->vis_preview) return 0;
+    const NoteVisPreview *vp = (const NoteVisPreview *)tab->vis_preview;
+    *out = (NoteVisViewSnap){
+        .yaw = vp->cam.yaw, .pitch = vp->cam.pitch, .dist = vp->cam.dist,
+        .pan_x = vp->cam.pan_x, .pan_y = vp->cam.pan_y,
+        .target_x = vp->cam.target[0], .target_y = vp->cam.target[1], .target_z = vp->cam.target[2],
+        .selected_obj = vp->selected_obj,
+        .shade_mode = (u8)vp->shade_mode, .prev_solid_mode = (u8)vp->prev_solid_mode,
+        .cam_preset = (u8)vp->cam.cam_preset, .ctrl_preset = (u8)vp->cam.ctrl_preset,
+        .show_grid = vp->show_grid ? 1 : 0, .spin_active = vp->cam.spin_active ? 1 : 0,
+        .preview_focused = vp->preview_focused ? 1 : 0,
+        .svg_zoom = vp->svg_zoom, .svg_pan_x = vp->svg_pan_x, .svg_pan_y = vp->svg_pan_y,
+        .svg_bg_mode = (u8)vp->svg_bg_mode, .svg_custom_bg_rgb = vp->svg_custom_bg_rgb & (u32)N3D_WHITE_RGB,
+        .mtl_scroll_y = i32_max(0, vp->mtl_scroll_y),
+    };
+    return 1;
+}
+
+void note_vis_preview_set_snap(NoteTab *tab, const NoteVisViewSnap *in) {
+    NoteVisPreview *vp = (tab && in) ? nvp_ensure_state(tab) : 0;
+    if (!vp) return;
+    vp->cam.yaw = nvp_clamp_f32(in->yaw, -VIS_COORD_MAX, VIS_COORD_MAX, N3D_DEF_YAW);
+    vp->cam.pitch = nvp_clamp_f32(in->pitch, -N3D_PITCH_LIMIT, N3D_PITCH_LIMIT, N3D_DEF_PITCH);
+    vp->cam.dist = nvp_clamp_f32(in->dist, N3D_DIST_MIN, N3D_DIST_MAX, N3D_DEF_DIST);
+    vp->cam.pan_x = nvp_clamp_f32(in->pan_x, -N3D_PAN_LIMIT, N3D_PAN_LIMIT, 0.0f);
+    vp->cam.pan_y = nvp_clamp_f32(in->pan_y, -N3D_PAN_LIMIT, N3D_PAN_LIMIT, 0.0f);
+    vp->cam.target[0] = nvp_clamp_f32(in->target_x, -N3D_PAN_LIMIT, N3D_PAN_LIMIT, 0.0f);
+    vp->cam.target[1] = nvp_clamp_f32(in->target_y, -N3D_PAN_LIMIT, N3D_PAN_LIMIT, 0.0f);
+    vp->cam.target[2] = nvp_clamp_f32(in->target_z, -N3D_PAN_LIMIT, N3D_PAN_LIMIT, 0.0f);
+    vp->cam.cam_preset = (in->cam_preset < (u8)N3D_CAM_COUNT) ? (Note3dCamPreset)in->cam_preset : N3D_CAM_ISO;
+    vp->cam.ctrl_preset = (in->ctrl_preset < (u8)N3D_CTRL_COUNT) ? (Note3dCtrlPreset)in->ctrl_preset : N3D_CTRL_STANDARD;
+    vp->cam.spin_active = in->spin_active ? 1 : 0;
+    vp->cam.focus_anim = 0;
+    vp->selected_obj = (in->selected_obj >= 0) ? in->selected_obj : IDX_NONE;
+    vp->shade_mode = (in->shade_mode < (u8)N3D_SHADE_COUNT) ? (Note3dShadingMode)in->shade_mode : N3D_SHADE_LIT;
+    vp->prev_solid_mode = (in->prev_solid_mode < (u8)N3D_SHADE_COUNT && in->prev_solid_mode != (u8)N3D_SHADE_WIRE)
+                              ? (Note3dShadingMode)in->prev_solid_mode : N3D_SHADE_LIT;
+    vp->show_grid = in->show_grid ? 1 : 0;
+    vp->preview_focused = in->preview_focused ? 1 : 0;
+    vp->svg_zoom = nvp_clamp_f32(in->svg_zoom, SVG_ZOOM_MIN, SVG_ZOOM_MAX, 1.0f);
+    vp->svg_pan_x = nvp_clamp_f32(in->svg_pan_x, -VIS_COORD_MAX, VIS_COORD_MAX, 0.0f);
+    vp->svg_pan_y = nvp_clamp_f32(in->svg_pan_y, -VIS_COORD_MAX, VIS_COORD_MAX, 0.0f);
+    vp->svg_bg_mode = (in->svg_bg_mode < (u8)NVP_SVG_BG_COUNT) ? (NoteSvgBgMode)in->svg_bg_mode : SVG_BG_AUTO;
+    vp->svg_custom_bg_rgb = in->svg_custom_bg_rgb & (u32)N3D_WHITE_RGB;
+    vp->mtl_scroll_y = i32_max(0, in->mtl_scroll_y);
+    vp->state_restored = 1;
+    vp->model_path_hash = hash64_str(str_from_cstr(tab->path));
+    vp->cache_valid = 0;
+    nvp_svg_sync_hex_box(vp);
 }

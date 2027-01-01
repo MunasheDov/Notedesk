@@ -47,6 +47,7 @@ typedef struct {
     i64         doc_bytes;
     const u8   *doc_orig_ptr;
     b32         parsed;
+    b32         state_restored;
     Arena       arena;
     NoteBinInfo info;
     NoteBinTab  active_tab;
@@ -96,7 +97,10 @@ static NoteBinViewState *nbv_ensure_state(NoteTab *tab) {
         bv->doc_bytes = tab->doc.total_bytes;
         bv->doc_orig_ptr = tab->doc.orig_map.data;
         bv->parsed = 1;
+        b32 keep = bv->state_restored ? 1 : 0;
+        bv->state_restored = 0;
         for (i32 i = 0; i < NBIN_TAB_COUNT; ++i) {
+            if (keep && (NoteBinTab)i == bv->active_tab) continue;
             bv->sel_row[i] = IDX_NONE;
             nbv_scroll_reset(&bv->scroll[i]);
         }
@@ -843,4 +847,35 @@ void note_bin_draw_viewport(NoteUi *ui, NoteTab *tab, Rect pane_r) {
 
     ui->app->fast_paint.valid = 0;
     note_surface_end(c);
+}
+
+b32 note_bin_view_get_snap(const NoteTab *tab, NoteBinViewSnap *out) {
+    if (!tab || !out || !tab->bin_view) return 0;
+    const NoteBinViewState *bv = (const NoteBinViewState *)tab->bin_view;
+    NoteBinTab at = (bv->active_tab < NBIN_TAB_COUNT) ? bv->active_tab : NBIN_TAB_OVERVIEW;
+    out->active_tab = (u8)at;
+    out->scroll_y = f32_max(0.0f, bv->scroll[at].target_y);
+    out->sel_row = bv->sel_row[at];
+    return 1;
+}
+
+void note_bin_view_set_snap(NoteTab *tab, const NoteBinViewSnap *in) {
+    if (!tab || !in) return;
+    NoteBinViewState *bv = (NoteBinViewState *)tab->bin_view;
+    if (!bv) {
+        bv = (NoteBinViewState *)os_mem_calloc(1u, sizeof(*bv));
+        if (!bv) return;
+        bv->arena = arena_create(KB(NBV_ARENA_INIT_KB));
+        for (i32 i = 0; i < NBIN_TAB_COUNT; ++i) bv->sel_row[i] = IDX_NONE;
+        tab->bin_view = bv;
+    }
+    NoteBinTab at = (in->active_tab < (u8)NBIN_TAB_COUNT) ? (NoteBinTab)in->active_tab : NBIN_TAB_OVERVIEW;
+    f32 sy = (in->scroll_y == in->scroll_y && in->scroll_y > 0.0f) ? in->scroll_y : 0.0f;
+    bv->active_tab = at;
+    bv->scroll[at].cur_y = sy;
+    bv->scroll[at].target_y = sy;
+    bv->scroll[at].vel_y = 0.0f;
+    bv->scroll[at].dragging_bar = 0;
+    bv->sel_row[at] = (in->sel_row >= 0) ? in->sel_row : IDX_NONE;
+    bv->state_restored = 1;
 }

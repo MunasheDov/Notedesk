@@ -9,6 +9,18 @@
 #include "app/note_svg_ext.h"
 
 typedef struct {
+    i32    depth;
+    f32    cur_x;
+    f32    cur_y;
+    i32    chunk_start;
+    i32    chunk_anchor;
+    f32    chunk_x0;
+    SvgMat chunk_mat;
+    b32    chunk_has_text;
+    f32    pending_space_w;
+} SvgTextState;
+
+typedef struct {
     Arena       *arena;
     Str          root_src;
     SvgStyle     stack[SVG_MAX_DEPTH];
@@ -31,24 +43,29 @@ typedef struct {
     b32          has_doc_w;
     b32          has_doc_h;
     b32          was_capped;
-    b32          in_text;
     b32          has_doc_bg;
     b32          first_is_root_rect;
     u32          doc_bg_rgb;
     f32          vb_x, vb_y, vb_w, vb_h;
-    f32          doc_w, doc_h, text_x, text_y;
-    SvgStyle     text_st;
+    f32          doc_w, doc_h;
+    SvgTextState txt;
 } SvgParser;
 
 /* ---- CSS Units, Transforms, Selectors & Attributes ---- */
 
-static f32 svg_parse_len_ex(Str s, f32 def_val, f32 pct_ref, b32 *out_is_pct) {
+static f32 svg_parse_len_font(Str s, f32 def_val, f32 pct_ref, f32 font_size, b32 *out_is_pct) {
     if (out_is_pct) *out_is_pct = 0;
     Str t = str_trim(s);
     isize p = 0;
     f32 v = def_val;
     if (!vis_parse_num_token(t, &p, &v)) return def_val;
-    Str u = str_trim(str_slice(t, p, t.len));
+    isize us = p;
+    if (p < t.len && t.data[p] == '%') {
+        p++;
+    } else {
+        while (p < t.len && ascii_is_alpha(t.data[p])) p++;
+    }
+    Str u = str_slice(t, us, p);
     if (u.len <= 0 || str_eq_nocase(u, STR("px"))) return v;
     if (u.data[0] == '%') {
         if (out_is_pct) *out_is_pct = 1;
@@ -59,12 +76,90 @@ static f32 svg_parse_len_ex(Str s, f32 def_val, f32 pct_ref, b32 *out_is_pct) {
     if (str_eq_nocase(u, STR("in"))) return v * SVG_UNIT_IN_PX;
     if (str_eq_nocase(u, STR("cm"))) return v * SVG_UNIT_CM_PX;
     if (str_eq_nocase(u, STR("mm"))) return v * SVG_UNIT_MM_PX;
-    if (str_eq_nocase(u, STR("em")) || str_eq_nocase(u, STR("rem"))) return v * SVG_UNIT_EM_PX;
+    f32 em_px = (font_size > 0.0f) ? font_size : SVG_UNIT_EM_PX;
+    if (str_eq_nocase(u, STR("em"))) return v * em_px;
+    if (str_eq_nocase(u, STR("ex"))) return v * em_px * SVG_UNIT_EX_MUL;
+    if (str_eq_nocase(u, STR("rem"))) return v * SVG_UNIT_EM_PX;
     return v;
 }
 
+static f32 svg_parse_len_ex(Str s, f32 def_val, f32 pct_ref, b32 *out_is_pct) {
+    return svg_parse_len_font(s, def_val, pct_ref, SVG_UNIT_EM_PX, out_is_pct);
+}
+
 static f32 svg_parse_len(Str s, f32 def_val) {
-    return svg_parse_len_ex(s, def_val, 0.0f, 0);
+    return svg_parse_len_font(s, def_val, 0.0f, SVG_UNIT_EM_PX, 0);
+}
+
+static f32 svg_parse_text_len(Str s, f32 def_val, f32 font_size, f32 ref_len) {
+    return svg_parse_len_font(s, def_val, ref_len, font_size, 0);
+}
+
+static inline OS_FontStyle svg_resolve_font_style(u8 flags) {
+    if (flags & SVG_FONT_FLAG_MONO) return OS_FONT_MONO;
+    if ((flags & SVG_FONT_FLAG_BOLD) && (flags & SVG_FONT_FLAG_ITALIC)) return OS_FONT_BOLD_ITALIC;
+    if (flags & SVG_FONT_FLAG_BOLD) return OS_FONT_BOLD;
+    if (flags & SVG_FONT_FLAG_ITALIC) return OS_FONT_ITALIC;
+    return OS_FONT_REGULAR;
+}
+
+static b32 svg_is_mono_family(Str val) {
+    static const char *const kMono[] = {
+        "mono", "courier", "consolas", "menlo", "monaco", "fira code", "jetbrains", "source code",
+    };
+    for (isize i = 0; i < countof(kMono); ++i) {
+        if (str_contains_nocase(val, str_from_cstr(kMono[i]))) return 1;
+    }
+    return 0;
+}
+
+static void svg_apply_font_weight(SvgStyle *st, Str val) {
+    if (str_eq_nocase(val, STR("bold")) || str_eq_nocase(val, STR("bolder"))) {
+        st->font_flags |= SVG_FONT_FLAG_BOLD;
+    } else if (str_eq_nocase(val, STR("normal")) || str_eq_nocase(val, STR("lighter"))) {
+        st->font_flags &= (u8)~SVG_FONT_FLAG_BOLD;
+    } else {
+        isize np = 0;
+        f32 w = 0.0f;
+        if (vis_parse_num_token(val, &np, &w)) {
+            if (w >= (f32)SVG_FONT_BOLD_MIN) st->font_flags |= SVG_FONT_FLAG_BOLD;
+            else st->font_flags &= (u8)~SVG_FONT_FLAG_BOLD;
+        }
+    }
+}
+
+static void svg_apply_font_shorthand(SvgStyle *st, Str val) {
+    isize p = 0;
+    while (p < val.len) {
+        while (p < val.len && ascii_is_space(val.data[p])) p++;
+        if (p >= val.len) break;
+        isize s = p;
+        while (p < val.len && !ascii_is_space(val.data[p])) p++;
+        Str tok = str_slice(val, s, p);
+        if (str_eq_nocase(tok, STR("italic")) || str_starts_with_nocase(tok, STR("oblique"))) {
+            st->font_flags |= SVG_FONT_FLAG_ITALIC;
+        } else if (str_eq_nocase(tok, STR("bold")) || str_eq_nocase(tok, STR("bolder"))) {
+            st->font_flags |= SVG_FONT_FLAG_BOLD;
+        } else if (ascii_is_digit(tok.data[0]) || tok.data[0] == '.') {
+            Cut sl = str_cut(tok, '/');
+            Str sz = sl.ok ? sl.head : tok;
+            f32 nv = svg_parse_len_font(sz, 0.0f, st->font_size, st->font_size, 0);
+            if (nv > 0.0f) {
+                if (sz.len == tok.len && nv >= (f32)SVG_FONT_BOLD_MIN &&
+                    ascii_is_digit(sz.data[sz.len - 1])) {
+                    st->font_flags |= SVG_FONT_FLAG_BOLD;
+                } else {
+                    st->font_size = f32_max(SVG_FONT_USER_MIN, nv);
+                    Str fam = str_trim(str_slice(val, p, val.len));
+                    if (fam.len > 0) {
+                        if (svg_is_mono_family(fam)) st->font_flags |= SVG_FONT_FLAG_MONO;
+                        else st->font_flags &= (u8)~SVG_FONT_FLAG_MONO;
+                    }
+                    break;
+                }
+            }
+        }
+    }
 }
 
 static void svg_apply_transform(SvgStyle *st, Str xform) {
@@ -219,10 +314,38 @@ static void svg_apply_attr(SvgParser *p, SvgStyle *st, Str name, Str val,
     } else if (str_eq_nocase(name, STR("stroke-opacity"))) {
         st->stroke_op = f32_clamp(0.0f, svg_parse_len(val, 1.0f), 1.0f);
     } else if (str_eq_nocase(name, STR("font-size"))) {
-        st->font_size = f32_max(1.0f, svg_parse_len(val, st->font_size));
+        st->font_size = f32_max(SVG_FONT_USER_MIN,
+                                svg_parse_len_font(val, st->font_size, st->font_size, st->font_size, 0));
+    } else if (str_eq_nocase(name, STR("font-weight"))) {
+        svg_apply_font_weight(st, val);
+    } else if (str_eq_nocase(name, STR("font-style"))) {
+        if (str_eq_nocase(val, STR("italic")) || str_starts_with_nocase(val, STR("oblique"))) {
+            st->font_flags |= SVG_FONT_FLAG_ITALIC;
+        } else if (str_eq_nocase(val, STR("normal"))) {
+            st->font_flags &= (u8)~SVG_FONT_FLAG_ITALIC;
+        }
+    } else if (str_eq_nocase(name, STR("font-family"))) {
+        if (svg_is_mono_family(val)) st->font_flags |= SVG_FONT_FLAG_MONO;
+        else st->font_flags &= (u8)~SVG_FONT_FLAG_MONO;
+    } else if (str_eq_nocase(name, STR("font"))) {
+        svg_apply_font_shorthand(st, val);
     } else if (str_eq_nocase(name, STR("text-anchor"))) {
         st->text_anchor = str_eq_nocase(val, STR("middle")) ? SVG_TEXT_ANCH_MID
                         : (str_eq_nocase(val, STR("end")) ? SVG_TEXT_ANCH_END : SVG_TEXT_ANCH_START);
+    } else if (str_eq_nocase(name, STR("dominant-baseline")) ||
+               str_eq_nocase(name, STR("alignment-baseline"))) {
+        if (str_eq_nocase(val, STR("middle")) || str_eq_nocase(val, STR("central")) ||
+            str_eq_nocase(val, STR("mathematical"))) {
+            st->text_baseline = SVG_TEXT_BASE_MID;
+        } else if (str_eq_nocase(val, STR("hanging")) || str_eq_nocase(val, STR("text-before-edge")) ||
+                   str_eq_nocase(val, STR("before-edge")) || str_eq_nocase(val, STR("text-top"))) {
+            st->text_baseline = SVG_TEXT_BASE_HANG;
+        } else if (str_eq_nocase(val, STR("ideographic")) || str_eq_nocase(val, STR("text-after-edge")) ||
+                   str_eq_nocase(val, STR("after-edge")) || str_eq_nocase(val, STR("text-bottom"))) {
+            st->text_baseline = SVG_TEXT_BASE_AFTER;
+        } else {
+            st->text_baseline = SVG_TEXT_BASE_AUTO;
+        }
     } else if (str_eq_nocase(name, STR("transform"))) {
         svg_apply_transform(st, val);
     } else if (is_svg && p && (str_eq_nocase(name, STR("background")) ||
@@ -611,5 +734,149 @@ static void svg_emit_path(SvgParser *p, const SvgStyle *st, Str d) {
         svg_pseg(p, st->mat, cx, cy, sx, sy, SVG_SEG_CLOSE_FILL);
     }
     svg_finish_shape(p, st, s0, 1, 0);
+}
+
+/* ---- SVG <text> / <tspan> Layout, Whitespace Collapsing & Chunk Alignment ---- */
+
+static f32 svg_measure_text_user(OS_FontStyle fstyle, f32 font_size, Str txt) {
+    if (txt.len <= 0 || font_size <= 0.0f) return 0.0f;
+    i32 ref_w = os_text_width(fstyle, SVG_FONT_MEAS_PX, txt);
+    return (f32)ref_w * (font_size / (f32)SVG_FONT_MEAS_PX);
+}
+
+static Str svg_collapse_ws(Arena *a, Str raw, b32 *out_lead_ws, b32 *out_trail_ws) {
+    *out_lead_ws = 0;
+    *out_trail_ws = 0;
+    if (raw.len <= 0) return STR_EMPTY;
+    isize s = 0;
+    while (s < raw.len && ascii_is_space(raw.data[s])) s++;
+    if (s > 0) *out_lead_ws = 1;
+    if (s >= raw.len) {
+        *out_trail_ws = 1;
+        return STR_EMPTY;
+    }
+    isize e = raw.len;
+    while (e > s && ascii_is_space(raw.data[e - 1])) e--;
+    if (e < raw.len) *out_trail_ws = 1;
+    u8 *buf = arena_push_raw(a, u8, e - s);
+    isize out_n = 0;
+    b32 in_ws = 0;
+    for (isize i = s; i < e; ++i) {
+        u8 ch = raw.data[i];
+        if (ascii_is_space(ch)) {
+            if (!in_ws) {
+                buf[out_n++] = ' ';
+                in_ws = 1;
+            }
+        } else {
+            buf[out_n++] = ch;
+            in_ws = 0;
+        }
+    }
+    return str_make(buf, out_n);
+}
+
+static void svg_text_begin_chunk(SvgParser *p, const SvgStyle *st) {
+    p->txt.chunk_start = p->text_count;
+    p->txt.chunk_anchor = st->text_anchor;
+    p->txt.chunk_x0 = p->txt.cur_x;
+    p->txt.chunk_mat = st->mat;
+    p->txt.chunk_has_text = 0;
+    p->txt.pending_space_w = 0.0f;
+}
+
+static void svg_text_finalize_chunk(SvgParser *p) {
+    i32 s0 = p->txt.chunk_start;
+    i32 cnt = p->text_count - s0;
+    if (cnt == 1) {
+        p->texts[s0].anchor = p->txt.chunk_anchor;
+    } else if (cnt > 1) {
+        if (p->txt.chunk_anchor == SVG_TEXT_ANCH_MID || p->txt.chunk_anchor == SVG_TEXT_ANCH_END) {
+            f32 total_w = f32_max(0.0f, p->txt.cur_x - p->txt.chunk_x0);
+            f32 shift = (p->txt.chunk_anchor == SVG_TEXT_ANCH_MID) ? (-total_w * VIS_ROUND_HALF) : (-total_w);
+            f32 dxw = p->txt.chunk_mat.a * shift;
+            f32 dyw = p->txt.chunk_mat.b * shift;
+            for (i32 i = s0; i < p->text_count; ++i) {
+                p->texts[i].x += dxw;
+                p->texts[i].y += dyw;
+                p->texts[i].anchor = SVG_TEXT_ANCH_START;
+            }
+        } else {
+            for (i32 i = s0; i < p->text_count; ++i) {
+                p->texts[i].anchor = SVG_TEXT_ANCH_START;
+            }
+        }
+    }
+    p->txt.chunk_start = p->text_count;
+    p->txt.chunk_has_text = 0;
+    p->txt.pending_space_w = 0.0f;
+}
+
+static void svg_text_enter(SvgParser *p, const SvgStyle *st, b32 is_tspan, b32 is_open,
+                           Str ax_s, Str ay_s, Str adx_s, Str ady_s, f32 ref_w, f32 ref_h) {
+    if (!is_tspan) {
+        if (!is_open || p->depth + 1 >= SVG_MAX_DEPTH) return;
+        svg_text_finalize_chunk(p);
+        p->txt.depth++;
+        p->txt.cur_x = (ax_s.len > 0) ? svg_parse_text_len(ax_s, 0.0f, st->font_size, ref_w) : 0.0f;
+        p->txt.cur_y = (ay_s.len > 0) ? svg_parse_text_len(ay_s, 0.0f, st->font_size, ref_h) : 0.0f;
+        if (adx_s.len > 0) p->txt.cur_x += svg_parse_text_len(adx_s, 0.0f, st->font_size, ref_w);
+        if (ady_s.len > 0) p->txt.cur_y += svg_parse_text_len(ady_s, 0.0f, st->font_size, ref_h);
+        svg_text_begin_chunk(p, st);
+        return;
+    }
+    if (p->txt.depth <= 0) return;
+    b32 has_abs = (ax_s.len > 0 || ay_s.len > 0) ? 1 : 0;
+    if (has_abs) {
+        svg_text_finalize_chunk(p);
+        if (ax_s.len > 0) p->txt.cur_x = svg_parse_text_len(ax_s, p->txt.cur_x, st->font_size, ref_w);
+        if (ay_s.len > 0) p->txt.cur_y = svg_parse_text_len(ay_s, p->txt.cur_y, st->font_size, ref_h);
+    }
+    if (adx_s.len > 0) p->txt.cur_x += svg_parse_text_len(adx_s, 0.0f, st->font_size, ref_w);
+    if (ady_s.len > 0) p->txt.cur_y += svg_parse_text_len(ady_s, 0.0f, st->font_size, ref_h);
+    if (has_abs) svg_text_begin_chunk(p, st);
+}
+
+static void svg_text_emit_node(SvgParser *p, const SvgStyle *st, Str raw) {
+    if (!p || !st || raw.len <= 0) return;
+    b32 lead_ws = 0;
+    b32 trail_ws = 0;
+    Str txt = svg_collapse_ws(p->arena, raw, &lead_ws, &trail_ws);
+    OS_FontStyle fstyle = svg_resolve_font_style(st->font_flags);
+    f32 sp_w = (trail_ws || lead_ws) ? svg_measure_text_user(fstyle, st->font_size, STR(" ")) : 0.0f;
+    if (txt.len <= 0) {
+        if (p->txt.chunk_has_text && sp_w > p->txt.pending_space_w) p->txt.pending_space_w = sp_w;
+        return;
+    }
+    if (p->txt.chunk_has_text) {
+        f32 gap = (p->txt.pending_space_w > 0.0f) ? p->txt.pending_space_w : (lead_ws ? sp_w : 0.0f);
+        p->txt.cur_x += gap;
+    } else {
+        p->txt.chunk_x0 = p->txt.cur_x;
+        p->txt.chunk_anchor = st->text_anchor;
+        p->txt.chunk_mat = st->mat;
+    }
+    p->txt.pending_space_w = trail_ws ? sp_w : 0.0f;
+    p->txt.chunk_has_text = 1;
+
+    f32 adv = svg_measure_text_user(fstyle, st->font_size, txt);
+    f32 fa = f32_clamp(0.0f, st->opacity * st->fill_op, 1.0f);
+    Color fc = st->fill_cur_col ? st->color : (st->has_fill ? st->fill : rgba(0, 0, 0, 0));
+    u8 alpha = (u8)((f32)fc.a * fa + VIS_ROUND_HALF);
+    if (!st->hidden && alpha > 0u) {
+        if (p->text_count < SVG_MAX_TEXTS) {
+            SvgTextItem *ti = &p->texts[p->text_count++];
+            svg_mat_pt(st->mat, p->txt.cur_x, p->txt.cur_y, &ti->x, &ti->y);
+            ti->font_size = st->font_size * svg_mat_scale_est(st->mat);
+            ti->anchor = st->text_anchor;
+            ti->baseline = st->text_baseline;
+            ti->font_style = (u8)fstyle;
+            ti->col = rgba(fc.r, fc.g, fc.b, alpha);
+            ti->text = txt;
+        } else {
+            p->was_capped = 1;
+        }
+    }
+    p->txt.cur_x += adv;
 }
 

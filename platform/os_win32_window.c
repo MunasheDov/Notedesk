@@ -179,7 +179,6 @@ void ___chkstk_ms(void) {
 }
 
 /* ---- Platform Heap Boundary ---- */
-
 void *os_mem_alloc(usize size) {
     return HeapAlloc(GetProcessHeap(), 0, size ? size : 1);
 }
@@ -230,7 +229,6 @@ void os_scratch_release(void) {
 }
 
 /* ---- UTF-8 <-> UTF-16 & Recursive Directory Creation ---- */
-
 int win32_utf8_to_wide(const char *src, isize src_len, wchar_t *dst, int dst_cap) {
     if (!dst || dst_cap <= 0) return 0;
     if (!src || src_len <= 0) {
@@ -422,6 +420,7 @@ typedef struct {
     void          (*resize_cb)(void *ctx);
     void           *resize_ctx;
     b32             in_size_move, in_resize_cb, in_frame_sync, was_maximized, shown, has_pending_wp;
+    u32             mod_down, mod_suppressed;
     WINDOWPLACEMENT pending_wp;
     int             pending_show_cmd;
 } WinWindowState;
@@ -473,13 +472,7 @@ static void win32_fb_ensure(i32 w, i32 h) {
     }
 }
 
-static u32 win32_mods(void) {
-    u32 m = 0;
-    if (GetKeyState(VK_SHIFT)   & WIN32_KEY_DOWN_MASK) m |= OS_MOD_SHIFT;
-    if (GetKeyState(VK_CONTROL) & WIN32_KEY_DOWN_MASK) m |= OS_MOD_CTRL;
-    if (GetKeyState(VK_MENU)    & WIN32_KEY_DOWN_MASK) m |= OS_MOD_ALT;
-    return m;
-}
+static u32 win32_mods(void) { return win32_mods_query(); }
 
 static OS_Key win32_translate_vk(WPARAM vk) {
     switch (vk) {
@@ -517,9 +510,9 @@ static OS_Key win32_translate_vk(WPARAM vk) {
         case VK_BROWSER_BACK:    return OS_KEY_BACK_NAV;
         case VK_BROWSER_FORWARD: return OS_KEY_FWD_NAV;
         default:
-            if (vk >= 'A' && vk <= 'Z') {
-                return (OS_Key)(OS_KEY_A + (OS_Key)(vk - 'A'));
-            }
+            if (vk >= '1' && vk <= '9') return (OS_Key)(OS_KEY_1 + (OS_Key)(vk - '1'));
+            if (vk >= VK_NUMPAD1 && vk <= VK_NUMPAD9) return (OS_Key)(OS_KEY_1 + (OS_Key)(vk - VK_NUMPAD1));
+            if (vk >= 'A' && vk <= 'Z') return (OS_Key)(OS_KEY_A + (OS_Key)(vk - 'A'));
             return OS_KEY_NONE;
     }
 }
@@ -679,9 +672,11 @@ static LRESULT CALLBACK win32_wndproc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
             break;
         case WM_SETFOCUS:
             g_win.focused = 1;
+            win32_mods_on_focus(1);
             return 0;
         case WM_KILLFOCUS:
             g_win.focused = 0;
+            win32_mods_on_focus(0);
             mem_zero(g_win.btn_down, sizeof(g_win.btn_down));
             if (inp) mem_zero(inp->btn_down, sizeof(inp->btn_down));
             return 0;
@@ -750,7 +745,7 @@ static LRESULT CALLBACK win32_wndproc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
                 ScreenToClient(hwnd, &pt);
                 inp->mouse_x = pt.x;
                 inp->mouse_y = pt.y;
-                inp->mods = win32_mods();
+                inp->mods = win32_mods_mouse(wp);
                 // Positive delta = wheel up = negative scroll_y
                 inp->scroll_y -= (f32)delta / WIN32_WHEEL_DELTA;
             }
@@ -759,13 +754,14 @@ static LRESULT CALLBACK win32_wndproc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
         case WM_MOUSEHWHEEL: {
             short delta = (short)HIWORD(wp);
             if (inp) {
-                inp->mods = win32_mods();
+                inp->mods = win32_mods_mouse(wp);
                 inp->scroll_x += (f32)delta / WIN32_WHEEL_DELTA;
             }
             return 0;
         }
         case WM_KEYDOWN:
         case WM_SYSKEYDOWN: {
+            win32_mods_on_key(wp, 1);
             u32 mods = win32_mods();
             OS_Key k = win32_translate_vk(wp);
             b32 is_repeat = ((lp & (1LL << WIN32_KEY_REPEAT_BIT)) != 0) ? 1 : 0;
@@ -777,11 +773,14 @@ static LRESULT CALLBACK win32_wndproc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
                     inp->keys[inp->key_count++] = ev;
                 }
             }
-            // Let Alt+F4 pass through to DefWindowProcW
             if (msg == WM_SYSKEYDOWN && wp == VK_F4) break;
-            if (msg == WM_SYSKEYDOWN) return 0;
             return 0;
         }
+        case WM_KEYUP:
+        case WM_SYSKEYUP:
+            win32_mods_on_key(wp, 0);
+            if (inp) inp->mods = win32_mods();
+            break;
         case WM_CHAR: {
             u32 mods = win32_mods();
             if (!(mods & (OS_MOD_CTRL | OS_MOD_ALT))) {

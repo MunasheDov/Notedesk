@@ -25,20 +25,50 @@ enum {
     REC_COL_LINES_NRW_PCT = 15,
     REC_COL_MOD_NRW_PCT   = 19,
     REC_HOME_PREFIX_LEN   = 2,
+    REC_STAR_COL_W_MIN    = 18,
+    REC_STAR_VERTS        = 10,
+    REC_STAR_IDLE_ALPHA   = 96,
+    REC_STAR_HOV_ALPHA    = 210,
+    REC_STAR_DARK_HEX     = 0xE5B33Eu,
+    REC_STAR_LIGHT_HEX    = 0xC5880Au,
+    REC_LUMA_R            = 299,
+    REC_LUMA_G            = 587,
+    REC_LUMA_B            = 114,
+    REC_LUMA_DIV          = 1000,
+    REC_LUMA_LIGHT        = 128,
 };
 
-static const f32 REC_POP_W_DP       = 640.0f;
-static const f32 REC_POP_H_DP       = 330.0f;
-static const f32 REC_POP_FTR_DP     = 20.0f;
-static const f32 REC_POP_COL_HDR_DP = 22.0f;
-static const f32 REC_POP_ROW_H_DP   = 24.0f;
-static const f32 REC_LOC_MIN_W_DP   = 420.0f;
-static const f32 REC_COL_GAP_DP     = 8.0f;
-static const f32 REC_PILL_PAD_X_DP  = 5.0f;
-static const f32 REC_PILL_GAP_DP    = 6.0f;
+static const f32 REC_POP_W_DP        = 640.0f;
+static const f32 REC_POP_H_DP        = 330.0f;
+static const f32 REC_POP_FTR_DP      = 20.0f;
+static const f32 REC_POP_COL_HDR_DP  = 22.0f;
+static const f32 REC_POP_ROW_H_DP    = 24.0f;
+static const f32 REC_LOC_MIN_W_DP    = 420.0f;
+static const f32 REC_COL_GAP_DP      = 8.0f;
+static const f32 REC_PILL_PAD_X_DP   = 5.0f;
+static const f32 REC_PILL_GAP_DP     = 6.0f;
+static const f32 REC_STAR_COL_W_DP   = 24.0f;
+static const f32 REC_STAR_FILL_R_DP  = 6.0f;
+static const f32 REC_STAR_LINE_R_DP  = 5.5f;
+static const f32 REC_STAR_FIT_RATIO  = 0.36f;
+static const f32 REC_STAR_MIN_R      = 2.0f;
+static const f32 REC_STAR_STROKE_DP  = 1.1f;
+static const f32 REC_STAR_STROKE_MIN = 1.05f;
+static const f32 REC_STAR_Y_BIAS     = 0.08f;
+static const f32 REC_STAR_SDF_INIT   = 100.0f;
+
+static const f32 REC_STAR_VX[REC_STAR_VERTS] = {
+    0.0f, 0.2468698f, 0.9510565f, 0.3994437f, 0.5877853f,
+    0.0f, -0.5877853f, -0.3994437f, -0.9510565f, -0.2468698f,
+};
+static const f32 REC_STAR_VY[REC_STAR_VERTS] = {
+    -1.0f, -0.3397871f, -0.3090170f, 0.1297871f, 0.8090170f,
+    0.42f, 0.8090170f, 0.1297871f, -0.3090170f, -0.3397871f,
+};
 
 typedef struct {
     b32 show_loc;
+    i32 star_w;
     i32 name_x;
     i32 name_w;
     i32 loc_x;
@@ -172,8 +202,70 @@ static void note_recent_format_lines(const NoteApp *app, const NoteRecentMeta *m
     }
 }
 
+static b32 note_recent_is_light_theme(const ThemePalette *th) {
+    u32 luma = ((u32)th->bg.r * (u32)REC_LUMA_R + (u32)th->bg.g * (u32)REC_LUMA_G +
+                (u32)th->bg.b * (u32)REC_LUMA_B) / (u32)REC_LUMA_DIV;
+    return (luma >= (u32)REC_LUMA_LIGHT) ? 1 : 0;
+}
+
+static f32 note_recent_star_sdf(f32 u, f32 v) {
+    f32 min_d = REC_STAR_SDF_INIT;
+    b32 inside = 0;
+    for (i32 i = 0; i < REC_STAR_VERTS; ++i) {
+        i32 j = (i + 1 < REC_STAR_VERTS) ? (i + 1) : 0;
+        f32 ax = REC_STAR_VX[i];
+        f32 ay = REC_STAR_VY[i];
+        f32 bx = REC_STAR_VX[j];
+        f32 by = REC_STAR_VY[j];
+        f32 d = draw_sdf_seg(u, v, ax, ay, bx, by);
+        if (d < min_d) min_d = d;
+        if ((ay > v) != (by > v)) {
+            f32 ix = ax + (v - ay) * (bx - ax) / (by - ay);
+            if (u < ix) inside = !inside;
+        }
+    }
+    return inside ? -min_d : min_d;
+}
+
+static void note_recent_draw_star(SwCanvas *c, Rect r, f32 z, b32 filled, Color col) {
+    if (!c || !c->pixels || col.a == 0 || r.w <= 2 || r.h <= 2) return;
+    Rect box = rect_intersect(r, c->clip);
+    if (box.w <= 0 || box.h <= 0) return;
+    f32 max_r = (f32)i32_min(r.w, r.h) * REC_STAR_FIT_RATIO;
+    f32 rad = f32_min(max_r, (filled ? REC_STAR_FILL_R_DP : REC_STAR_LINE_R_DP) * z);
+    if (rad < REC_STAR_MIN_R) return;
+    f32 stroke_half = f32_max(REC_STAR_STROKE_MIN, REC_STAR_STROKE_DP * z) * DRAW_AA_HALF;
+    f32 cx = (f32)r.x + (f32)r.w * DRAW_AA_HALF;
+    f32 cy = (f32)r.y + (f32)r.h * DRAW_AA_HALF + rad * REC_STAR_Y_BIAS;
+    f32 pad = rad + (filled ? 0.0f : stroke_half) + DRAW_AA_PAD;
+
+    i32 x0 = i32_max(box.x, (i32)f32_floor(cx - pad));
+    i32 y0 = i32_max(box.y, (i32)f32_floor(cy - pad));
+    i32 x1 = i32_min(box.x + box.w, (i32)f32_floor(cx + pad) + 1);
+    i32 y1 = i32_min(box.y + box.h, (i32)f32_floor(cy + pad) + 1);
+    if (x0 >= x1 || y0 >= y1) return;
+
+    canvas_note_dirty_y(c, y0);
+    UI_VERIFY_STAMP_R(c, rect_make(x0, y0, x1 - x0, y1 - y0));
+
+    f32 inv_r = 1.0f / rad;
+    for (i32 y = y0; y < y1; ++y) {
+        f32 v = ((f32)y + DRAW_AA_HALF - cy) * inv_r;
+        u32 *row = c->pixels + (usize)y * (usize)c->w;
+        for (i32 x = x0; x < x1; ++x) {
+            f32 u = ((f32)x + DRAW_AA_HALF - cx) * inv_r;
+            f32 sd_px = note_recent_star_sdf(u, v) * rad;
+            f32 d = filled ? sd_px : (f32_abs(sd_px) - stroke_half);
+            f32 cov = f32_clamp(0.0f, DRAW_AA_HALF - d, 1.0f);
+            if (cov > 0.0f) draw_blend_aa_px(&row[x], col, cov);
+        }
+    }
+}
+
 static void note_recent_cols_layout(Rect list_r, f32 z, i32 text_pad, NoteRecentCols *out) {
-    i32 content_w = i32_max(1, list_r.w - text_pad * 2);
+    i32 star_w = ui_sc(z, REC_STAR_COL_W_DP, REC_STAR_COL_W_MIN);
+    i32 row_w = i32_max(1, list_r.w - star_w);
+    i32 content_w = i32_max(1, row_w - text_pad * 2);
     i32 col_gap = ui_sc(z, REC_COL_GAP_DP, REC_COL_GAP_MIN);
     b32 show_loc = (list_r.w >= (i32)(REC_LOC_MIN_W_DP * z)) ? 1 : 0;
     i32 mod_pct = show_loc ? REC_COL_MOD_PCT : REC_COL_MOD_NRW_PCT;
@@ -184,7 +276,8 @@ static void note_recent_cols_layout(Rect list_r, f32 z, i32 text_pad, NoteRecent
     i32 w_name = i32_max(1, content_w - w_loc - w_lines - w_mod);
 
     out->show_loc = show_loc;
-    out->name_x = list_r.x + text_pad;
+    out->star_w = star_w;
+    out->name_x = list_r.x + star_w + text_pad;
     out->name_w = i32_max(1, w_name - col_gap);
     out->loc_x = out->name_x + w_name;
     out->loc_w = show_loc ? i32_max(1, w_loc - col_gap) : 0;
@@ -265,9 +358,10 @@ static void note_draw_recent_popover(NoteUi *ui, UiFrame *puf, Rect pop_rect, b3
     if (inner.h > row_h + ftr_h + 2) {
         Rect ftr_r = rect_cut_bottom(&inner, ftr_h);
         draw_rect_fill(c, rect_cut_bottom(&inner, 1), th->bar_border);
-        Str hint_s = note_pop_ellipsize(&app->frame, OS_FONT_REGULAR, pf.f11,
-                                        note_tr(app, STR("Left-click: replace tab \xC2\xB7 Middle-click: new tab")),
-                                        i32_max(1, ftr_r.w - POP_ROW_PAD_MIN * 2));
+        Str hint_s = note_pop_ellipsize(
+            &app->frame, OS_FONT_REGULAR, pf.f11,
+            note_tr(app, STR("Left-click: replace tab \xC2\xB7 Middle-click: new tab \xC2\xB7 Star: pin")),
+            i32_max(1, ftr_r.w - POP_ROW_PAD_MIN * 2));
         canvas_push_clip(c, ftr_r);
         draw_text(c, OS_FONT_REGULAR, pf.f11, ftr_r.x + POP_ROW_PAD_MIN,
                   ftr_r.y + (ftr_r.h - pf.fm11.line_height) / 2, hint_s, th->muted_text);
@@ -310,10 +404,12 @@ static void note_draw_recent_popover(NoteUi *ui, UiFrame *puf, Rect pop_rect, b3
     Str pill_lbl = note_tr(app, STR("Scratch"));
     i32 pill_w = os_text_width(OS_FONT_BOLD, pf.f11, pill_lbl) + pill_pad_x * 2;
     Color alt_bg = rgba(th->text.r, th->text.g, th->text.b, REC_ALT_ROW_ALPHA);
+    Color star_gold = rgb_hex(note_recent_is_light_theme(th) ? REC_STAR_LIGHT_HEX : REC_STAR_DARK_HEX);
     i64 now_unix = os_unix_time_sec();
     i32 utc_off = os_utc_offset_sec();
     i32 clicked_idx = IDX_NONE;
     b32 clicked_replace = 1;
+    i32 pin_toggle_idx = IDX_NONE;
     i32 hovered_idx = IDX_NONE;
     Rect hovered_rect = rect_make(0, 0, 0, 0);
 
@@ -323,6 +419,8 @@ static void note_draw_recent_popover(NoteUi *ui, UiFrame *puf, Rect pop_rect, b3
     for (i32 i = 0; i < app->recent_count; ++i) {
         Rect rr = rect_cut_top(&row_rem, row_h);
         if (rr.y + rr.h < list_r.y || rr.y > list_r.y + list_r.h) continue;
+        Rect row_r = rr;
+        Rect star_r = rect_cut_left(&row_r, cols.star_w);
         if ((i & 1) != 0) draw_rect_fill(c, rr, alt_bg);
 
         const NoteRecentItem *item = &app->recent[i];
@@ -343,10 +441,36 @@ static void note_draw_recent_popover(NoteUi *ui, UiFrame *puf, Rect pop_rect, b3
         Str fit_mod = note_pop_ellipsize(&app->frame, OS_FONT_REGULAR, pf.f12,
                                          str_from_cstr(dt_buf), cols.mod_w);
 
-        UiBtnResult res = ui_list_row(&list_f, rr, fit_name, fit_mod, pf.f12, is_kbd, pop_allow_click);
+        UiBtnResult res = ui_list_row(&list_f, row_r, fit_name, fit_mod, pf.f12, is_kbd, pop_allow_click);
         b32 sel_only = (is_kbd && !res.hovered) ? 1 : 0;
+        b32 row_pressed = (res.hovered && pop_allow_click && inp->btn_down[OS_MBTN_LEFT]) ? 1 : 0;
         Color muted_col = sel_only ? th->accent_fg : th->muted_text;
         i32 ty12 = rr.y + (rr.h - pf.fm12.line_height) / 2;
+
+        b32 star_hov = note_recent_pin_begin(c, inp, list_f.allow_input && pop_allow_click, star_r);
+        b32 star_pressed = (star_hov && inp->btn_down[OS_MBTN_LEFT]) ? 1 : 0;
+        if (row_pressed || star_pressed) draw_rect_fill(c, star_r, th->active_bg);
+        else if (res.hovered || star_hov) draw_rect_fill(c, star_r, th->hover_bg);
+        else if (sel_only) draw_rect_fill(c, star_r, th->accent_bg);
+
+        Color star_col = rgba(th->muted_text.r, th->muted_text.g, th->muted_text.b, REC_STAR_IDLE_ALPHA);
+        if (item->pinned) {
+            star_col = sel_only ? th->accent_fg : star_gold;
+        } else if (star_hov) {
+            star_col = star_gold;
+        } else if (sel_only) {
+            star_col = rgba(th->accent_fg.r, th->accent_fg.g, th->accent_fg.b, REC_STAR_HOV_ALPHA);
+        } else if (res.hovered) {
+            star_col = rgba(th->muted_text.r, th->muted_text.g, th->muted_text.b, REC_STAR_HOV_ALPHA);
+        }
+        note_recent_draw_star(c, star_r, z, item->pinned, star_col);
+        if (star_hov) {
+            if (ui->f.cursor) *ui->f.cursor = OS_CURSOR_HAND;
+            Str tip = note_tr(app, item->pinned ? STR("Unpin from top") : STR("Pin to top"));
+            note_set_hover_tooltip(app, tip, star_r.x + star_r.w / 2, star_r.y, 0, ui->now_sec);
+            if (inp->btn_pressed[OS_MBTN_LEFT]) pin_toggle_idx = i;
+        }
+        note_recent_pin_end(c);
 
         if (show_pill) {
             i32 name_px = os_text_width(name_st, pf.f12, fit_name);
@@ -392,6 +516,10 @@ static void note_draw_recent_popover(NoteUi *ui, UiFrame *puf, Rect pop_rect, b3
             canvas_pop_clip(c);
         }
 
+        if (item->pinned && i + 1 < app->recent_count && !app->recent[i + 1].pinned) {
+            draw_rect_fill(c, rect_make(rr.x, rr.y + rr.h - 1, rr.w, 1), th->bar_border);
+        }
+
         if (res.clicked) {
             clicked_idx = i;
             clicked_replace = 1;
@@ -399,7 +527,7 @@ static void note_draw_recent_popover(NoteUi *ui, UiFrame *puf, Rect pop_rect, b3
             clicked_idx = i;
             clicked_replace = 0;
         }
-        if (res.hovered) {
+        if (res.hovered && !star_hov) {
             hovered_idx = i;
             hovered_rect = rr;
         }
@@ -418,7 +546,10 @@ static void note_draw_recent_popover(NoteUi *ui, UiFrame *puf, Rect pop_rect, b3
         app->recent_hover_since_sec = 0.0;
     }
 
-    if (clicked_idx >= 0 && clicked_idx < app->recent_count) {
+    if (pin_toggle_idx >= 0 && pin_toggle_idx < app->recent_count) {
+        note_app_toggle_recent_pin(app, pin_toggle_idx);
+        *ui->f.needs_redraw = 1;
+    } else if (clicked_idx >= 0 && clicked_idx < app->recent_count) {
         note_exec_recent_action_ex(app, clicked_idx, clicked_replace);
         *ui->f.needs_redraw = 1;
     }

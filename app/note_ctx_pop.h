@@ -84,7 +84,7 @@ static Str note_help_tip_line(NoteApp *app, i32 idx) {
                              (i32)sc.len, sc.cdata)
                    : STR("Toggle Markdown WYSIWYG or CSV/TSV Table Grid from the View menu");
     }
-    return STR("Middle-click in Recent/Open opens a new tab \xC2\xB7 Scratches auto-save");
+    return STR("Wheel on tab bar or Alt+Wheel switches tabs \xC2\xB7 Middle-click in Recent opens new tab");
 }
 
 /* ---- Context Menu Actions & Rendering (Unified Command Table) ---- */

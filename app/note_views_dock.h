@@ -24,6 +24,8 @@
 #include "app/note_kbd_assign.h"
 #include "app/note_bincache.h"
 #include "app/note_nav_hist.h"
+#include "app/note_viewstate.h"
+#include "app/note_named_sess.h"
 #define NOTE_MODES_IMPL
 #include "app/note_modes.h"
 #include "app/note_help_docs.h"

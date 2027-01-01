@@ -274,6 +274,7 @@ static i32 note_menu_build(const NoteApp *app, NotePopoverKind kind, NoteMenuIte
         { "New Scratch", CMD_NEW_SCRATCH, 'N', NMEN_E_ALWAYS, NMENU_ACT_NONE, NMEN_M_ALL, 0 },
         { "Open\xE2\x80\xA6", CMD_OPEN_FILE, 'O', NMEN_E_ALWAYS, NMENU_ACT_NONE, NMEN_M_ALL, 0 },
         { "Recent Files\xE2\x80\xA6", CMD_OPEN_RECENT, 'R', NMEN_E_ALWAYS, NMENU_ACT_RECENT, NMEN_M_ALL, 0 },
+        { "Sessions\xE2\x80\xA6", CMD_SESSIONS, 'M', NMEN_E_ALWAYS, NMENU_ACT_NONE, NMEN_M_ALL, 0 },
         { 0, 0, 0, 0, 0, 0, 0 },
         { "Save", CMD_SAVE, 'S', NMEN_E_TEXT, NMENU_ACT_NONE, NMEN_M_ALL, 0 },
         { "Save As\xE2\x80\xA6", CMD_SAVE_AS, 'A', NMEN_E_TEXT, NMENU_ACT_NONE, NMEN_M_ALL, 0 },
@@ -949,6 +950,7 @@ b32 note_menu_handle_key(NoteApp *app, OS_Key k, u32 mods, f64 now_sec, b32 *out
     if (!ctrl) {
         u8 ch = 0;
         if (k >= OS_KEY_A && k <= OS_KEY_Z) ch = (u8)('A' + (k - OS_KEY_A));
+        else if (k >= OS_KEY_1 && k <= OS_KEY_9) ch = (u8)('1' + (k - OS_KEY_1));
         else if (k == OS_KEY_ZERO)          ch = '0';
         if (ch != 0) {
             for (i32 i = 0; i < count; ++i) {

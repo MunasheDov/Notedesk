@@ -111,6 +111,7 @@ enum {
     FOCUS_COMMENT        = 12,
     FOCUS_ADDRESS        = 13,
     FOCUS_LANG_SEARCH    = 14,
+    FOCUS_SESSION_NAME   = 15,
 };
 
 typedef u32 NotePopoverKind;
@@ -143,6 +144,7 @@ enum {
     POP_ABOUT         = 25,
     POP_EXPORT        = 26,
     POP_FIRST_RUN     = 27,
+    POP_SESSIONS      = 28,
 };
 
 typedef u32 NoteContextKind;
@@ -314,6 +316,7 @@ typedef struct {
     char path[PATH_CAP];
     char label[NOTE_TITLE_CAP];
     b32  is_scratch;
+    b32  pinned;
     i64  mtime_sec;
 } NoteRecentItem;
 
@@ -415,6 +418,7 @@ typedef struct {
     f64     scratch_dirty_since;
     i64     disk_mtime_sec;
     b32     disk_changed_warned;
+    b32     missing_file;
 
     SynLang lang;
     b32     lang_manual;
@@ -895,6 +899,7 @@ typedef struct {
     void                *ext_ui;
     void                *a11y;
     void                *v3_app;
+    void                *viewstate_cache;
     i32                  ui_lang_idx;
     i32                  preview_orig_lang;
     char                 ui_lang_pref[NOTE_OVL_AUTHOR_CAP];
@@ -976,4 +981,7 @@ typedef struct {
     i32              present_rect_count;
     NoteFastPaint    fast_paint;
     NotePopFastPaint pop_fast_paint;
+    void            *sessions_ui;
+    char             active_session_name[NOTE_TITLE_CAP];
+    f32              tab_wheel_accum;
 } NoteApp;

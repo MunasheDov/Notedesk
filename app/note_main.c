@@ -55,56 +55,28 @@ static void note_live_resize_cb(void *ctx) {
 }
 
 enum {
-    NOTE_CLI_MAX_ARGS     = 128,
-    NOTE_CLI_ARENA_KB     = 32,
-    NOTE_INDEX_STEP_MB    = 2,
-    NOTE_BENCH_MSG_CAP    = 256,
-    NOTE_BENCH_PREFIX_LEN = 16,
-    NOTE_PROF_PREFIX_LEN  = 7,
-    NOTE_IPC_PREFIX_LEN   = 12,
-    NOTE_CTL_PREFIX_LEN   = 6,
-    NOTE_EP_PREFIX_LEN    = 11,
-    NOTE_POS_PREFIX_LEN   = 6,
-    NOTE_ADOPT_PREFIX_LEN = 12,
-    NOTE_CTL_INIT_CAP     = 4096,
-    NOTE_CTL_CHUNK        = 16384,
-    NOTE_CTL_GROW         = 2,
-    NOTE_CTL_HDR_CAP      = 32,
-    NOTE_CTL_ERR_CAP      = 1280,
-    NOTE_Q_NONE           = 0,
-    NOTE_Q_DBL            = 1,
-    NOTE_Q_SGL            = 2,
-    NOTE_Q_RAW            = 3,
-    NOTE_SEC_WIN_CASCADE  = 28,
-    NOTE_VER_MSG_CAP      = 64,
+    NOTE_CLI_MAX_ARGS     = 128,   NOTE_CLI_ARENA_KB     = 32,
+    NOTE_INDEX_STEP_MB    = 2,     NOTE_BENCH_MSG_CAP    = 256,
+    NOTE_BENCH_PREFIX_LEN = 16,    NOTE_PROF_PREFIX_LEN  = 7,
+    NOTE_IPC_PREFIX_LEN   = 12,    NOTE_CTL_PREFIX_LEN   = 6,
+    NOTE_EP_PREFIX_LEN    = 11,    NOTE_POS_PREFIX_LEN   = 6,
+    NOTE_SIZE_PREFIX_LEN  = 7,     NOTE_ADOPT_PREFIX_LEN = 12,
+    NOTE_CLI_WIN_MIN_W    = 320,   NOTE_CLI_WIN_MIN_H    = 240,
+    NOTE_CLI_WIN_MAX_DIM  = 7680,  NOTE_CTL_INIT_CAP     = 4096,
+    NOTE_CTL_CHUNK        = 16384, NOTE_CTL_GROW         = 2,
+    NOTE_CTL_HDR_CAP      = 32,    NOTE_CTL_ERR_CAP      = 1280,
+    NOTE_Q_NONE           = 0,     NOTE_Q_DBL            = 1,
+    NOTE_Q_SGL            = 2,     NOTE_Q_RAW            = 3,
+    NOTE_SEC_WIN_CASCADE  = 28,    NOTE_VER_MSG_CAP      = 64,
 };
 
 typedef struct {
-    b32                 guest_mode;
-    b32                 show_help;
-    b32                 show_version;
-    b32                 no_config;
-    b32                 reg_open_with;
-    b32                 unreg_open_with;
-    b32                 bench_startup;
-    b32                 agent_stdio;
-    b32                 agent_ipc;
-    b32                 no_agent_ipc;
-    b32                 ctl_mode;
-    b32                 diff_mode;
-    b32                 new_window;
-    b32                 has_pos_override;
-    i32                 pos_x;
-    i32                 pos_y;
-    const char         *adopt_tab_path;
-    const char         *diff_left;
-    const char         *diff_right;
-    const char         *bench_out;
-    const char         *prof_out;
-    const char         *agent_ipc_ep;
-    const char         *ctl_ep;
-    const char         *script_path;
-    const char         *relaunch_manifest;
+    b32                 guest_mode, show_help, show_version, no_config, reg_open_with, unreg_open_with;
+    b32                 bench_startup, agent_stdio, agent_ipc, no_agent_ipc, ctl_mode, diff_mode;
+    b32                 new_window, has_pos_override, has_size_override, want_maximized;
+    i32                 pos_x, pos_y, size_w, size_h;
+    const char         *adopt_tab_path, *diff_left, *diff_right, *bench_out, *prof_out;
+    const char         *agent_ipc_ep, *ctl_ep, *script_path, *relaunch_manifest;
     const char *const  *ctl_args;
     isize               ctl_argc;
 } NoteCliOpts;
@@ -124,9 +96,7 @@ static const f64 NOTE_TAB_TIP_WARM_WINDOW  = 0.60;
 static const f64 NOTE_RECENT_TIP_DELAY_SEC = 0.20;
 static const f64 NOTE_NS_TO_MS             = 1e-6;
 
-static void note_min_deadline(f64 *dst, f64 cand) {
-    if (cand > 0.0 && (*dst <= 0.0 || cand < *dst)) *dst = cand;
-}
+static void note_min_deadline(f64 *dst, f64 cand) { if (cand > 0.0 && (*dst <= 0.0 || cand < *dst)) *dst = cand; }
 
 static f64 note_tab_hover_due_sec(const NoteApp *app) {
     if (!app || app->tab_hover_idx < 0 || app->tab_hover_since_sec <= 0.0) return 0.0;
@@ -257,7 +227,7 @@ static void note_step_progressive_index(NoteApp *app, b32 *out_dirty) {
     }
 }
 
-static void note_poll_agent_ipc(NoteApp *app, f64 now, b32 *out_dirty) {
+static void note_poll_agent_ipc(NoteApp *app, f64 now, b32 *out_dirty, b32 *out_upd_quit) {
     if (!app || !app->agent_ipc_active) return;
     (void)os_ipc_tick_tx(&app->agent_ipc, now);
     const u8 *req_data = 0;
@@ -266,10 +236,6 @@ static void note_poll_agent_ipc(NoteApp *app, f64 now, b32 *out_dirty) {
     Str req_view = str_make(req_data, req_len);
     if (note_instances_is_update_quit_req(req_view)) {
         note_app_flush_scratches_and_undo(app, now, 1);
-        if (!app->is_secondary_instance && app->config_save_state != CFG_SAVE_CLEAN) {
-            note_app_save_config(app);
-            app->config_save_state = CFG_SAVE_CLEAN;
-        }
         ArenaTemp sc = scratch_begin(0, 0);
         char *rbuf = arena_push_raw(sc.arena, char, NOTE_INST_INI_MAX);
         StrBuf rsb = sb_from_buf(rbuf, NOTE_INST_INI_MAX);
@@ -278,6 +244,7 @@ static void note_poll_agent_ipc(NoteApp *app, f64 now, b32 *out_dirty) {
         (void)os_ipc_tick_tx(&app->agent_ipc, now);
         scratch_end(sc);
         note_instances_unregister(app);
+        if (out_upd_quit) *out_upd_quit = 1;
         os_window_request_quit();
         return;
     }
@@ -316,14 +283,13 @@ static void note_queue_prune_scratches(const NoteApp *app) {
     scratch_end(scratch);
 }
 
-static void note_tick_flush_periodic(NoteApp *app, f64 now) {
-    note_app_flush_scratches_and_undo(app, now, 0);
-}
+static void note_tick_flush_periodic(NoteApp *app, f64 now) { note_app_flush_scratches_and_undo(app, now, 0); }
 
-static void note_tick_background(NoteApp *app, b32 focused, f64 now, b32 *out_dirty) {
+static void note_tick_background(NoteApp *app, b32 focused, f64 now,
+                                 b32 *out_dirty, b32 *out_upd_quit) {
     PROF_BEGIN("note_bg_tick");
     app->last_time_sec = now;
-    note_poll_agent_ipc(app, now, out_dirty);
+    note_poll_agent_ipc(app, now, out_dirty, out_upd_quit);
     note_md_img_poll_async(app);
     if (app->immediate_redraw) *out_dirty = 1;
     if (note_updater_poll(&app->updater)) *out_dirty = 1;
@@ -585,6 +551,7 @@ static i32 note_run_app(const NoteCliOpts *opts) {
     if (is_secondary && !bench_startup &&
         (!opts || (!opts->new_window && !opts->no_config && !opts->diff_mode &&
                    !opts->adopt_tab_path && !opts->relaunch_manifest &&
+                   !opts->has_pos_override && !opts->has_size_override && !opts->want_maximized &&
                    !opts->agent_stdio && !opts->script_path)) &&
         note_single_inst_try_forward_current_cli()) {
         os_instance_release(&inst_lock);
@@ -633,19 +600,27 @@ static i32 note_run_app(const NoteCliOpts *opts) {
         os_fast_exit(0);
     }
 
-    i32 init_w = (app->saved_win.w > 0) ? app->saved_win.w : app->tw.default_win_w;
-    i32 init_h = (app->saved_win.h > 0) ? app->saved_win.h : app->tw.default_win_h;
     OS_WindowPlacement init_wp = app->saved_win;
-    if (app->is_secondary_instance && init_wp.has_pos && !init_wp.maximized) {
+    b32 has_win_cli = (opts && (opts->has_pos_override || opts->has_size_override ||
+                                opts->want_maximized)) ? 1 : 0;
+    if (app->is_secondary_instance && init_wp.has_pos && !init_wp.maximized && !has_win_cli) {
         init_wp.x += NOTE_SEC_WIN_CASCADE;
         init_wp.y += NOTE_SEC_WIN_CASCADE;
+    }
+    if (opts && opts->has_size_override) {
+        init_wp.w = i32_clamp(NOTE_CLI_WIN_MIN_W, opts->size_w, NOTE_CLI_WIN_MAX_DIM);
+        init_wp.h = i32_clamp(NOTE_CLI_WIN_MIN_H, opts->size_h, NOTE_CLI_WIN_MAX_DIM);
     }
     if (opts && opts->has_pos_override) {
         init_wp.x = opts->pos_x;
         init_wp.y = opts->pos_y;
         init_wp.has_pos = 1;
-        init_wp.maximized = 0;
+        init_wp.maximized = opts->want_maximized ? 1 : 0;
+    } else if (opts && opts->want_maximized) {
+        init_wp.maximized = 1;
     }
+    i32 init_w = (init_wp.w > 0) ? init_wp.w : app->tw.default_win_w;
+    i32 init_h = (init_wp.h > 0) ? init_wp.h : app->tw.default_win_h;
     os_window_set_initial_placement(&init_wp);
     os_window_set_custom_chrome(1);
     os_window_set_start_hidden(1);
@@ -731,6 +706,7 @@ static i32 note_run_app(const NoteCliOpts *opts) {
     }
     if (bench_startup) os_window_request_quit();
     b32 first_loop_done = 0;
+    b32 quit_for_update = 0;
     while (!os_window_should_close()) {
         if (first_loop_done && !app->deferred_init_done) {
             app->deferred_init_done = 1;
@@ -788,7 +764,7 @@ static i32 note_run_app(const NoteCliOpts *opts) {
         if (inp.mouse_x != prev_loop.prev_mouse_x || inp.mouse_y != prev_loop.prev_mouse_y) app->has_synth_mouse = 0;
         if (app->agent_ipc_active) {
             b32 ipc_dirty = 0;
-            note_poll_agent_ipc(app, now, &ipc_dirty);
+            note_poll_agent_ipc(app, now, &ipc_dirty, &quit_for_update);
             if (os_window_should_close()) break;
             if (ipc_dirty || app->has_synth_inp || app->synth_click_release_pending) {
                 loop.dirty = 1;
@@ -819,7 +795,7 @@ static i32 note_run_app(const NoteCliOpts *opts) {
             b32 bg_ran = 0;
             if (!need_render || woke) {
                 b32 bg_dirty = woke ? 1 : 0;
-                note_tick_background(app, inp.focused, now, &bg_dirty);
+                note_tick_background(app, inp.focused, now, &bg_dirty, &quit_for_update);
                 bg_ran = 1;
                 if (os_window_should_close()) break;
                 need_render = need_render || bg_dirty;
@@ -846,7 +822,7 @@ static i32 note_run_app(const NoteCliOpts *opts) {
                     PROF_END();
                     if (!bg_ran) {
                         b32 post_dirty = 0;
-                        note_tick_background(app, inp.focused, now, &post_dirty);
+                        note_tick_background(app, inp.focused, now, &post_dirty, &quit_for_update);
                         if (post_dirty) loop.dirty = 1;
                     }
                     if (app->config_save_state == CFG_SAVE_IMMEDIATE) {
@@ -857,7 +833,7 @@ static i32 note_run_app(const NoteCliOpts *opts) {
                 }
             }
         } else if (act == OS_STEP_TIMER_ONLY) {
-            note_tick_background(app, inp.focused, now, &loop.dirty);
+            note_tick_background(app, inp.focused, now, &loop.dirty, &quit_for_update);
         }
     }
 
@@ -872,12 +848,16 @@ static i32 note_run_app(const NoteCliOpts *opts) {
                                 final_wp.w != app->loaded_win.w || final_wp.h != app->loaded_win.h ||
                                 final_wp.has_pos != app->loaded_win.has_pos ||
                                 final_wp.maximized != app->loaded_win.maximized);
-    if (got_wp && !app->is_secondary_instance) app->saved_win = final_wp;
-    b32 save_exit = (app->config_save_state != CFG_SAVE_CLEAN) ||
-                    (!app->is_secondary_instance && (wp_changed || app->restore_session));
+    if (got_wp && !app->is_secondary_instance && !quit_for_update) app->saved_win = final_wp;
+    b32 save_exit = !quit_for_update &&
+                    ((app->config_save_state != CFG_SAVE_CLEAN) ||
+                     (!app->is_secondary_instance && (wp_changed || app->restore_session)));
     if (save_exit) {
         note_app_save_config(app);
         app->config_save_state = CFG_SAVE_CLEAN;
+    } else if (!app->no_config) {
+        note_viewstate_capture_all(app);
+        (void)note_viewstate_save_disk(app);
     }
     if (app->agent_ipc_active) {
         os_window_set_extra_wait_fd_ex(IDX_NONE, 0);
@@ -888,7 +868,6 @@ static i32 note_run_app(const NoteCliOpts *opts) {
     if (!bench_startup) note_instances_unregister(app);
     note_jobs_flush_io();
     prof_shutdown();
-
     char bench_path[PATH_CAP];
     bench_path[0] = 0;
     if (bench_startup) {
@@ -899,7 +878,6 @@ static i32 note_run_app(const NoteCliOpts *opts) {
         } else cstr_copy_cstr(bench_path, PATH_CAP, "bench_startup.txt");
         if (!bench_out && app->cache_dir[0]) os_fs_mkdir_p(app->cache_dir);
     }
-
 #if !defined(__SANITIZE_ADDRESS__) && !defined(NOTE_CLEAN_SHUTDOWN)
     if (bench_startup) note_write_bench(bench_path, t0, t_app, t_win, t_font, t_ren, t_pres, t_cl0, os_now_ns());
     os_fast_exit(0);
@@ -916,7 +894,22 @@ static i32 note_run_app(const NoteCliOpts *opts) {
 #endif
     return 0;
 }
-
+static b32 note_cli_parse_size(const char *s, i32 *out_w, i32 *out_h) {
+    if (!s || !s[0]) return 0;
+    Str t = str_trim(str_from_cstr(s));
+    Cut c = str_cut(t, ',');
+    if (!c.ok) c = str_cut(t, 'x');
+    if (!c.ok) c = str_cut(t, 'X');
+    i64 pw = 0;
+    i64 ph = 0;
+    if (!c.ok || !str_parse_i64(str_trim(c.head), &pw) ||
+        !str_parse_i64(str_trim(c.tail), &ph) || pw <= 0 || ph <= 0) {
+        return 0;
+    }
+    if (out_w) *out_w = (i32)pw;
+    if (out_h) *out_h = (i32)ph;
+    return 1;
+}
 static void note_parse_cli_args(NoteCliOpts *opts, const char *const *argv, isize argc,
                                 const char **ctl_buf, isize ctl_cap) {
     if (!opts || !argv) return;
@@ -960,6 +953,9 @@ static void note_parse_cli_args(NoteCliOpts *opts, const char *const *argv, isiz
         else if (cstr_eq(arg, "--new-window")) opts->new_window = 1;
         else if (cstr_eq(arg, "--pos") && i + 1 < argc) opts->has_pos_override = note_cli_parse_pos(argv[++i], &opts->pos_x, &opts->pos_y);
         else if (cstr_starts_with(arg, "--pos=")) opts->has_pos_override = note_cli_parse_pos(arg + NOTE_POS_PREFIX_LEN, &opts->pos_x, &opts->pos_y);
+        else if (cstr_eq(arg, "--size") && i + 1 < argc) opts->has_size_override = note_cli_parse_size(argv[++i], &opts->size_w, &opts->size_h);
+        else if (cstr_starts_with(arg, "--size=")) opts->has_size_override = note_cli_parse_size(arg + NOTE_SIZE_PREFIX_LEN, &opts->size_w, &opts->size_h);
+        else if (cstr_eq(arg, "--maximized")) opts->want_maximized = 1;
         else if (cstr_eq(arg, "--adopt-tab") && i + 1 < argc) opts->adopt_tab_path = argv[++i];
         else if (cstr_starts_with(arg, "--adopt-tab=")) opts->adopt_tab_path = arg + NOTE_ADOPT_PREFIX_LEN;
         else if (cstr_eq(arg, "--diff") && i + 2 < argc) {
@@ -969,7 +965,6 @@ static void note_parse_cli_args(NoteCliOpts *opts, const char *const *argv, isiz
         }
     }
 }
-
 #ifdef _WIN32
 void __stdcall ExitProcess(u32 exit_code);
 void WinMainCRTStartup(void) {

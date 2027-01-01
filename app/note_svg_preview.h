@@ -255,7 +255,7 @@ static void svg_parse_walk(SvgParser *p, Str src, SvgStyle init_st, i32 use_dept
     if (src.len <= 0 || use_depth > SVG_MAX_USE_DEPTH) return;
     i32 saved_depth = p->depth;
     i32 saved_skip = p->skip_depth;
-    b32 saved_in_text = p->in_text;
+    SvgTextState saved_txt = p->txt;
     i32 base_depth = (use_depth == 0) ? 0 : (saved_depth + 1);
     if (base_depth >= SVG_MAX_DEPTH) {
         p->was_capped = 1;
@@ -263,7 +263,8 @@ static void svg_parse_walk(SvgParser *p, Str src, SvgStyle init_st, i32 use_dept
     }
     p->depth = base_depth;
     p->skip_depth = 0;
-    p->in_text = 0;
+    mem_zero(&p->txt, sizeof(p->txt));
+    p->txt.chunk_start = p->text_count;
     p->stack[base_depth] = init_st;
 
     XmlReader xr;
@@ -277,25 +278,18 @@ static void svg_parse_walk(SvgParser *p, Str src, SvgStyle init_st, i32 use_dept
         if (tok.kind == XML_CLOSE_TAG) {
             if (p->skip_depth > 0) p->skip_depth--;
             else {
-                if (str_eq_nocase(tok.name, STR("text"))) p->in_text = 0;
+                if (str_eq_nocase(tok.name, STR("text")) && p->txt.depth > 0) {
+                    svg_text_finalize_chunk(p);
+                    p->txt.depth--;
+                }
                 if (p->depth > base_depth) p->depth--;
             }
             continue;
         }
         if (tok.kind == XML_TEXT || tok.kind == XML_CDATA) {
-            if (p->skip_depth == 0 && p->in_text && !p->text_st.hidden && p->text_count < SVG_MAX_TEXTS) {
-                Str txt = str_trim(xml_unescape(p->arena, tok.value));
-                if (txt.len > 0) {
-                    SvgTextItem *ti = &p->texts[p->text_count++];
-                    svg_mat_pt(p->text_st.mat, p->text_x, p->text_y, &ti->x, &ti->y);
-                    ti->font_size = p->text_st.font_size * svg_mat_scale_est(p->text_st.mat);
-                    ti->anchor = p->text_st.text_anchor;
-                    f32 fa = f32_clamp(0.0f, p->text_st.opacity * p->text_st.fill_op, 1.0f);
-                    Color fc = p->text_st.fill_cur_col ? p->text_st.color
-                             : (p->text_st.has_fill ? p->text_st.fill : rgba(0, 0, 0, RGBA_MAX));
-                    ti->col = rgba(fc.r, fc.g, fc.b, (u8)((f32)fc.a * fa + VIS_ROUND_HALF));
-                    ti->text = txt;
-                }
+            if (p->skip_depth == 0 && p->txt.depth > 0) {
+                Str raw = (tok.kind == XML_CDATA) ? tok.value : xml_unescape(p->arena, tok.value);
+                svg_text_emit_node(p, &p->stack[p->depth], raw);
             }
             continue;
         }
@@ -339,6 +333,10 @@ static void svg_parse_walk(SvgParser *p, Str src, SvgStyle init_st, i32 use_dept
         Str attr_id = STR_EMPTY;
         Str attr_style = STR_EMPTY;
         Str attr_href = STR_EMPTY;
+        Str attr_x = STR_EMPTY;
+        Str attr_y = STR_EMPTY;
+        Str attr_dx = STR_EMPTY;
+        Str attr_dy = STR_EMPTY;
         f32 sym_vb[SVG_RGB_ARGS_MAX] = { 0 };
         b32 has_sym_vb = 0;
 
@@ -366,9 +364,17 @@ static void svg_parse_walk(SvgParser *p, Str src, SvgStyle init_st, i32 use_dept
                     sym_vb[2] > 0.0f && sym_vb[SVG_HEX_SHORT_RGB] > 0.0f) {
                     has_sym_vb = 1;
                 }
-            } else if (str_eq_nocase(tok.name, STR("x"))) ax = svg_parse_len_ex(tok.value, 0.0f, ref_w, 0);
-            else if (str_eq_nocase(tok.name, STR("y"))) ay = svg_parse_len_ex(tok.value, 0.0f, ref_h, 0);
-            else if (str_eq_nocase(tok.name, STR("width"))) aw = svg_parse_len_ex(tok.value, 0.0f, ref_w, 0);
+            } else if (str_eq_nocase(tok.name, STR("x"))) {
+                attr_x = tok.value;
+                ax = svg_parse_len_ex(tok.value, 0.0f, ref_w, 0);
+            } else if (str_eq_nocase(tok.name, STR("y"))) {
+                attr_y = tok.value;
+                ay = svg_parse_len_ex(tok.value, 0.0f, ref_h, 0);
+            } else if (str_eq_nocase(tok.name, STR("dx"))) {
+                attr_dx = tok.value;
+            } else if (str_eq_nocase(tok.name, STR("dy"))) {
+                attr_dy = tok.value;
+            } else if (str_eq_nocase(tok.name, STR("width"))) aw = svg_parse_len_ex(tok.value, 0.0f, ref_w, 0);
             else if (str_eq_nocase(tok.name, STR("height"))) ah = svg_parse_len_ex(tok.value, 0.0f, ref_h, 0);
             else if (str_eq_nocase(tok.name, STR("rx"))) arx = svg_parse_len_ex(tok.value, 0.0f, ref_w, 0);
             else if (str_eq_nocase(tok.name, STR("ry"))) ary = svg_parse_len_ex(tok.value, 0.0f, ref_h, 0);
@@ -434,11 +440,10 @@ static void svg_parse_walk(SvgParser *p, Str src, SvgStyle init_st, i32 use_dept
             svg_emit_poly(p, &cur, attr_pts, 1);
         } else if (str_eq_nocase(tag, STR("path"))) {
             svg_emit_path(p, &cur, attr_d);
-        } else if (str_eq_nocase(tag, STR("text")) && is_open) {
-            p->in_text = 1;
-            p->text_x = ax;
-            p->text_y = ay;
-            p->text_st = cur;
+        } else if (str_eq_nocase(tag, STR("text"))) {
+            svg_text_enter(p, &cur, 0, is_open, attr_x, attr_y, attr_dx, attr_dy, ref_w, ref_h);
+        } else if (str_eq_nocase(tag, STR("tspan"))) {
+            svg_text_enter(p, &cur, 1, is_open, attr_x, attr_y, attr_dx, attr_dy, ref_w, ref_h);
         }
 
         if (is_open) {
@@ -450,9 +455,10 @@ static void svg_parse_walk(SvgParser *p, Str src, SvgStyle init_st, i32 use_dept
             }
         }
     }
+    svg_text_finalize_chunk(p);
     p->depth = saved_depth;
     p->skip_depth = saved_skip;
-    p->in_text = saved_in_text;
+    p->txt = saved_txt;
 }
 
 /* ---- Cached Document Parse / Free / Render API ---- */
@@ -735,6 +741,75 @@ static void svg_draw_background(SwCanvas *dst, const NoteSvgDoc *doc, const Note
     draw_rect_fill(dst, rect_make(0, 0, dst->w, dst->h), bg);
 }
 
+static inline i32 svg_text_baseline_y(i32 py, OS_FontMetrics fm, u8 baseline) {
+    if (baseline == SVG_TEXT_BASE_MID) return py - fm.line_height / 2;
+    if (baseline == SVG_TEXT_BASE_HANG) return py;
+    if (baseline == SVG_TEXT_BASE_AFTER) return py - fm.line_height;
+    return py - fm.ascent;
+}
+
+static void svg_draw_text_scaled(SwCanvas *dst, Arena *scratch, OS_FontStyle fstyle, f32 fs,
+                                 f32 fx, f32 fy, i32 anchor, u8 baseline, Str text, Color col) {
+    OS_FontMetrics fm = os_font_metrics(fstyle, SVG_FONT_SCALE_REF);
+    i32 rw = os_text_width(fstyle, SVG_FONT_SCALE_REF, text);
+    i32 rh = fm.line_height;
+    if (rw <= 0 || rh <= 0 || rw > SVG_SCALE_BUF_MAX_W || rh > SVG_SCALE_BUF_MAX_H) return;
+    f32 ratio = fs / (f32)SVG_FONT_SCALE_REF;
+    i32 dw = i32_max(1, (i32)((f32)rw * ratio + VIS_ROUND_HALF));
+    i32 dh = i32_max(1, (i32)((f32)rh * ratio + VIS_ROUND_HALF));
+    i32 dx0 = (i32)(fx + VIS_ROUND_HALF);
+    if (anchor == SVG_TEXT_ANCH_MID) dx0 -= dw / 2;
+    else if (anchor == SVG_TEXT_ANCH_END) dx0 -= dw;
+    i32 dy0 = (i32)(fy + VIS_ROUND_HALF);
+    if (baseline == SVG_TEXT_BASE_MID) dy0 -= dh / 2;
+    else if (baseline == SVG_TEXT_BASE_AFTER) dy0 -= dh;
+    else if (baseline != SVG_TEXT_BASE_HANG) dy0 -= (i32)((f32)fm.ascent * ratio + VIS_ROUND_HALF);
+
+    i32 ox0 = i32_max(0, dst->clip.x - dx0);
+    i32 ox1 = i32_min(dw, dst->clip.x + dst->clip.w - dx0);
+    i32 oy0 = i32_max(0, dst->clip.y - dy0);
+    i32 oy1 = i32_min(dh, dst->clip.y + dst->clip.h - dy0);
+    if (ox0 >= ox1 || oy0 >= oy1) return;
+
+    ArenaTemp tmp = arena_temp_begin(scratch);
+    u32 *tmp_px = arena_push(tmp.arena, u32, (isize)rw * (isize)rh);
+    if (tmp_px) {
+        SwCanvas tc;
+        canvas_init(&tc, tmp_px, rw, rh);
+        draw_text(&tc, fstyle, SVG_FONT_SCALE_REF, 0, 0, text, rgba(RGBA_MAX, RGBA_MAX, RGBA_MAX, RGBA_MAX));
+        u32 solid = color_pack_xrgb(col);
+        canvas_note_dirty_y(dst, dy0 + oy0);
+        for (i32 oy = oy0; oy < oy1; ++oy) {
+            i32 sy0 = (oy * rh) / dh;
+            i32 sy1 = i32_min(rh, i32_max(sy0 + 1, ((oy + 1) * rh) / dh));
+            u32 *drow = dst->pixels + (usize)(dy0 + oy) * (usize)dst->w;
+            for (i32 ox = ox0; ox < ox1; ++ox) {
+                i32 sx0 = (ox * rw) / dw;
+                i32 sx1 = i32_min(rw, i32_max(sx0 + 1, ((ox + 1) * rw) / dw));
+                u32 sum = 0u;
+                u32 cnt = 0u;
+                for (i32 sy = sy0; sy < sy1; ++sy) {
+                    const u32 *srow = tmp_px + (usize)sy * (usize)rw;
+                    for (i32 sx = sx0; sx < sx1; ++sx) {
+                        u32 sp = srow[sx];
+                        sum += (((sp >> SVG_RGB_SHIFT_R) & BYTE_MASK) +
+                                ((sp >> SVG_RGB_SHIFT_G) & BYTE_MASK) +
+                                (sp & BYTE_MASK)) / SVG_RGB_CH_COUNT;
+                        cnt++;
+                    }
+                }
+                u32 cov = (cnt > 0u) ? (sum / cnt) : 0u;
+                if (cov > 0u) {
+                    u32 a = (((u32)col.a * cov + SWAR_ROUND) * DRAW_DIV255_MUL) >> DRAW_SHIFT_R;
+                    if (a >= (u32)RGBA_MAX) drow[dx0 + ox] = solid;
+                    else if (a > 0u) drow[dx0 + ox] = blend_xrgb(drow[dx0 + ox], col.r, col.g, col.b, a);
+                }
+            }
+        }
+    }
+    arena_temp_end(tmp);
+}
+
 static void note_svg_doc_render(const NoteSvgDoc *doc, SwCanvas *dst,
                                 const NoteSvgViewOpts *opt, NoteSvgStats *out_stats) {
     if (out_stats) mem_zero(out_stats, sizeof(*out_stats));
@@ -795,14 +870,21 @@ static void note_svg_doc_render(const NoteSvgDoc *doc, SwCanvas *dst,
         if (!(fx >= -VIS_COORD_MAX && fx <= VIS_COORD_MAX &&
               fy >= -VIS_COORD_MAX && fy <= VIS_COORD_MAX)) continue;
         f32 fs = vis_clamp_coord(ti->font_size * scale);
-        i32 fpx = i32_clamp(SVG_FONT_MIN_PX, (i32)(fs + VIS_ROUND_HALF), SVG_FONT_MAX_PX);
-        OS_FontMetrics fm = os_font_metrics(OS_FONT_REGULAR, fpx);
+        if (fs < SVG_FONT_SKIP_PX) continue;
+        OS_FontStyle fstyle = (ti->font_style < OS_FONT_COUNT) ? (OS_FontStyle)ti->font_style : OS_FONT_REGULAR;
+        if (fs < (f32)SVG_FONT_OS_MIN_PX) {
+            svg_draw_text_scaled(dst, scratch.arena, fstyle, fs, fx, fy,
+                                 ti->anchor, ti->baseline, ti->text, ti->col);
+            continue;
+        }
+        i32 fpx = i32_clamp(SVG_FONT_OS_MIN_PX, (i32)(fs + VIS_ROUND_HALF), SVG_FONT_MAX_PX);
+        OS_FontMetrics fm = os_font_metrics(fstyle, fpx);
         i32 tx = (i32)(fx + VIS_ROUND_HALF);
-        i32 ty = (i32)(fy + VIS_ROUND_HALF) - fm.ascent;
-        i32 tw = os_text_width(OS_FONT_REGULAR, fpx, ti->text);
+        i32 ty = svg_text_baseline_y((i32)(fy + VIS_ROUND_HALF), fm, ti->baseline);
+        i32 tw = os_text_width(fstyle, fpx, ti->text);
         if (ti->anchor == SVG_TEXT_ANCH_MID) tx -= tw / 2;
         else if (ti->anchor == SVG_TEXT_ANCH_END) tx -= tw;
-        draw_text(dst, OS_FONT_REGULAR, fpx, tx, ty, ti->text, ti->col);
+        draw_text(dst, fstyle, fpx, tx, ty, ti->text, ti->col);
     }
 
     if (out_stats) {

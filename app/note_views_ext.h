@@ -713,7 +713,11 @@ static void note_views_ext_layout_docks(NoteUi *ui, Rect *io_ed_r) {
 
 static void note_views_ext_draw_single_pane(NoteUi *ui, Rect pane_r) {
     NoteTab *tab = note_app_active_tab(ui->app);
-    if (tab && !tab->is_diff) note_draw_file_banner(ui, tab, &pane_r);
+    if (tab && !tab->is_diff) {
+        note_draw_file_banner(ui, tab, &pane_r);
+        tab = note_app_active_tab(ui->app);
+    }
+    if (!tab) return;
     if (tab && tab->view_id == VIEW_BIN_INFO && !tab->is_diff) {
         note_bin_draw_viewport(ui, tab, pane_r);
         ui->app->fast_paint.valid = 0;

@@ -124,6 +124,7 @@ static const char *ns_popover_name(NotePopoverKind pk) {
         [POP_MENU_HELP]     = "menu_help",
         [POP_CHANGELOG]     = "changelog",
         [POP_COMPARE]       = "compare",
+        [POP_SESSIONS]      = "sessions",
     };
     return (pk < (NotePopoverKind)countof(kNames) && kNames[pk]) ? kNames[pk] : "unknown";
 }

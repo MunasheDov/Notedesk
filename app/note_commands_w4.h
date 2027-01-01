@@ -12,6 +12,28 @@ enum {
     NCMD_REFLOW_COLS_DEF = 80,
 };
 
+b32 note_app_switch_tab(NoteApp *app, i32 idx, f64 now_sec) {
+    if (!app || !app->tabs || idx < 0 || idx >= app->tab_count || idx == app->active_tab) return 0;
+    NoteTab *prev_t = note_app_active_tab(app);
+    if (prev_t && !prev_t->is_diff && prev_t->is_scratch && prev_t->doc.dirty &&
+        (prev_t->doc.total_bytes > 0 || prev_t->scratch_has_file)) {
+        note_app_flush_scratches_and_undo(app, now_sec, 1);
+    }
+    app->active_tab = idx;
+    if (app->tabs[idx].is_diff) {
+        app->find_open = 0;
+        app->replace_open = 0;
+        app->goto_open = 0;
+    } else {
+        note_app_apply_file_prefs(app, &app->tabs[idx]);
+        if (!app->tabs[idx].is_scratch) note_dir_browser_sync_root(app);
+    }
+    app->fast_paint.valid = 0;
+    note_app_sync_window_title(app);
+    note_app_mark_config_dirty(app, 0, now_sec);
+    return 1;
+}
+
 static b32 note_cmd_exec_w5_tbl_col(NoteApp *app, NoteTab *tab, NoteCmdId id, f64 now_sec) {
     if (!tab || tab->is_diff || !syn_lang_is_table(tab->lang) || tab->doc.is_binary) {
         note_app_set_status(app, "Column tools require a CSV or TSV file");
@@ -343,6 +365,22 @@ static b32 note_cmd_exec_w4(NoteApp *app, NoteTab *tab, i32 target_tab, NoteCmdI
         case CMD_DEFAULT_APPS_SETUP:
             note_app_toggle_popover(app, POP_FIRST_RUN);
             return 1;
+        case CMD_SESSIONS:
+            note_app_toggle_popover(app, POP_SESSIONS);
+            return 1;
+        case CMD_TAB_1:
+        case CMD_TAB_2:
+        case CMD_TAB_3:
+        case CMD_TAB_4:
+        case CMD_TAB_5:
+        case CMD_TAB_6:
+        case CMD_TAB_7:
+        case CMD_TAB_8: {
+            i32 idx = (i32)(id - CMD_TAB_1);
+            return (idx < app->tab_count) ? note_app_switch_tab(app, idx, now_sec) : 0;
+        }
+        case CMD_TAB_LAST:
+            return (app->tab_count > 0) ? note_app_switch_tab(app, app->tab_count - 1, now_sec) : 0;
         case CMD_ABOUT:
             note_app_toggle_popover(app, POP_ABOUT);
             return 1;

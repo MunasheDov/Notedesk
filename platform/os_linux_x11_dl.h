@@ -522,6 +522,15 @@ static inline OS_Key x11_translate_key(KeySym ks) {
         case XK_plus:  case XK_equal:      case XK_KP_Add:      return OS_KEY_PLUS;
         case XK_minus: case XK_underscore: case XK_KP_Subtract: return OS_KEY_MINUS;
         case XK_0: case XK_KP_0: return OS_KEY_ZERO;
+        case XK_1: case XK_KP_1: return OS_KEY_1;
+        case XK_2: case XK_KP_2: return OS_KEY_2;
+        case XK_3: case XK_KP_3: return OS_KEY_3;
+        case XK_4: case XK_KP_4: return OS_KEY_4;
+        case XK_5: case XK_KP_5: return OS_KEY_5;
+        case XK_6: case XK_KP_6: return OS_KEY_6;
+        case XK_7: case XK_KP_7: return OS_KEY_7;
+        case XK_8: case XK_KP_8: return OS_KEY_8;
+        case XK_9: case XK_KP_9: return OS_KEY_9;
         case XK_slash: case XK_question: case XK_KP_Divide: return OS_KEY_SLASH;
         case XK_bracketleft:  case XK_braceleft:  return OS_KEY_LBRACKET;
         case XK_bracketright: case XK_braceright: return OS_KEY_RBRACKET;

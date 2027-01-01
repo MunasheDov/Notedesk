@@ -65,6 +65,7 @@ static inline Str note_a11y_popover_title(NotePopoverKind pop) {
         case POP_ABOUT:         return STR("About NoteDesk");
         case POP_EXPORT:        return STR("Export");
         case POP_FIRST_RUN:     return STR("First-Run Setup");
+        case POP_SESSIONS:      return STR("Sessions");
         default:                return STR("Dialog");
     }
 }

@@ -392,6 +392,7 @@ static void note_ini_parse_recent(NoteApp *app, Str key, Str val) {
     NoteRecentItem *it = &app->recent[app->recent_count];
     mem_zero(it, sizeof(*it));
     it->is_scratch = note_ini_is_scratch_tag(f[NOTE_REC_F_KIND]);
+    it->pinned = note_ini_is_pinned_tag(f[NOTE_REC_F_KIND]);
     it->mtime_sec = note_ini_parse_pos_i64(f[NOTE_REC_F_MTIME]);
     isize plen = note_cstr_unescape_field(it->path, (isize)sizeof(it->path), f[NOTE_REC_F_PATH]);
     if (plen <= 0) {
@@ -456,8 +457,9 @@ static void note_parse_config_text(NoteApp *app, Str raw, b32 is_reload,
         (win_pos_mask & (u32)NOTE_CFG_SCROLL_SPD) != 0) {
         app->scroll_override = (f32_abs(app->scroll_speed - 1.0f) > NOTE_SCROLL_EPS) ? 1 : 0;
     }
-    if (!is_reload && (win_pos_mask & (u32)NOTE_WIN_POS_BOTH) == (u32)NOTE_WIN_POS_BOTH) {
-        app->saved_win.has_pos = 1;
+    if (!is_reload) {
+        note_recent_normalize_pins(app);
+        if ((win_pos_mask & (u32)NOTE_WIN_POS_BOTH) == (u32)NOTE_WIN_POS_BOTH) app->saved_win.has_pos = 1;
     }
 }
 
@@ -559,7 +561,8 @@ b32 note_app_save_config(NoteApp *app) {
         for (i32 i = 0; i < app->recent_count && i < NOTE_MAX_RECENT; ++i) {
             const NoteRecentItem *it = &app->recent[i];
             if (!it->path[0]) continue;
-            sb_fmt(&sb, "recent_%d = %c|%lld|", i, it->is_scratch ? 'S' : 'F', (i64)it->mtime_sec);
+            sb_fmt(&sb, "recent_%d = %c%s|%lld|", i, it->is_scratch ? 'S' : 'F',
+                   it->pinned ? "P" : "", (i64)it->mtime_sec);
             note_sb_escape_field(&sb, it->label);
             sb_char(&sb, '|');
             note_sb_escape_field(&sb, it->path);
@@ -568,18 +571,18 @@ b32 note_app_save_config(NoteApp *app) {
     }
     note_sb_write_file_prefs(&sb, app);
     note_keybinds_ini_write(app, &sb);
+    note_viewstate_capture_all(app);
+    (void)note_viewstate_save_disk(app);
     if (!app->is_secondary_instance) {
         (void)note_bincache_save_session(app);
         (void)note_bincache_save_history(app);
     }
-
     if (sb.len <= 0 || sb.len + 1 >= sb.cap) {
         app->config_write_failed = 1;
         note_app_set_status(app, "Warning: could not save config.ini");
         scratch_end(scratch);
         return 0;
     }
-
     u64 cfg_hash = hash64_bytes(sb.buf, sb.len);
     b32 saved = os_fs_write_file_atomic_fast(cfg_path, sb.buf, sb.len);
     if (saved) {
@@ -609,7 +612,6 @@ void note_app_poll_config_reload(NoteApp *app, f64 now_sec) {
         scratch_end(scratch);
         return;
     }
-
     i64 mt = os_fs_mtime_sec(cfg_path);
     if (mt <= 0) {
         app->config_mtime_sec = 0;
@@ -619,7 +621,6 @@ void note_app_poll_config_reload(NoteApp *app, f64 now_sec) {
         scratch_end(scratch);
         return;
     }
-
     u8 *data = 0;
     isize len = 0;
     if (os_fs_read_file(cfg_path, NOTE_INI_MAX_BYTES, &data, &len) && data && len > 0) {
@@ -659,21 +660,20 @@ void note_app_poll_config_reload(NoteApp *app, f64 now_sec) {
     scratch_end(scratch);
 }
 
-/* ---- Settings & Font Mutators ---- */
-void note_app_set_theme(NoteApp *app, ThemeId id) {
-    note_app_set_theme_idx(app, (i32)id);
+static void note_app_save_viewstate_now(NoteApp *app) {
+    note_viewstate_capture_all(app);
+    (void)note_viewstate_save_disk(app);
 }
+void note_app_set_theme(NoteApp *app, ThemeId id) { note_app_set_theme_idx(app, (i32)id); }
 void note_app_toggle_theme(NoteApp *app) {
     if (!app) return;
     note_app_set_theme(app, (app->theme_id == THEME_DARK) ? THEME_LIGHT : THEME_DARK);
 }
 Str note_margin_mode_label(NoteMarginMode mode) {
-    if (mode >= NOTE_MARGIN_COUNT) mode = NOTE_MARGIN_AUTO;
-    return str_from_cstr(kNoteMarginLabels[mode]);
+    return str_from_cstr(kNoteMarginLabels[(mode < NOTE_MARGIN_COUNT) ? mode : NOTE_MARGIN_AUTO]);
 }
 void note_app_apply_margin_live(NoteApp *app, NoteMarginMode mode) {
-    if (!app || mode >= NOTE_MARGIN_COUNT) return;
-    app->wide_margin = mode;
+    if (app && mode < NOTE_MARGIN_COUNT) app->wide_margin = mode;
 }
 void note_app_set_margin(NoteApp *app, NoteMarginMode mode) {
     if (!app || mode >= NOTE_MARGIN_COUNT) return;
@@ -901,6 +901,7 @@ void note_app_init_opts(NoteApp *app, b32 secondary_instance, b32 no_config) {
     if (!app->no_config) {
         note_data_layer_init(app);
         note_plugins_init(app);
+        (void)note_viewstate_load_disk(app);
         ArenaTemp scratch = scratch_begin(0, 0);
         NoteSessionList sess = { .items = arena_push(scratch.arena, NoteSessionEntry, NOTE_MAX_TABS) };
         note_app_load_config_ex(app, &sess);
@@ -941,8 +942,9 @@ void note_app_shutdown(NoteApp *app) {
     if (app->config_save_state != CFG_SAVE_CLEAN) {
         note_app_save_config(app);
         app->config_save_state = CFG_SAVE_CLEAN;
-    } else if (!app->no_config && !app->is_secondary_instance) {
-        (void)note_bincache_save_history(app);
+    } else if (!app->no_config) {
+        note_app_save_viewstate_now(app);
+        if (!app->is_secondary_instance) (void)note_bincache_save_history(app);
     }
     os_instance_release(&app->instance_lock);
     if (app->img_scale_cache) {
@@ -965,6 +967,7 @@ void note_app_shutdown(NoteApp *app) {
     note_data_layer_free(app);
     note_i18n_free(app);
     note_a11y_shutdown(app);
+    note_viewstate_free(app);
     note_app_free_v3_app(app);
     if (app->tabs) {
         for (i32 i = 0; i < app->tab_count; ++i) {

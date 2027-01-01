@@ -132,8 +132,10 @@ static void vui_seed_fixtures(NoteApp *app) {
     app->distraction_free = 0;
     app->wide_margin = NOTE_MARGIN_OFF;
 
+    while (app->tab_count > 1) note_app_close_tab(app, app->tab_count - 1, 1);
     NoteTab *t0 = &app->tabs[0];
     t0->is_scratch = 0;
+    t0->missing_file = 0;
     cstr_copy_cstr(t0->path, (isize)sizeof(t0->path), "/tmp/notedesk_vui_demo/main.c");
     cstr_copy_cstr(t0->display_title, (isize)sizeof(t0->display_title), "main.c");
     doc_set_text_mem(&t0->doc, STR(kSampleC));
@@ -159,7 +161,6 @@ static void vui_seed_fixtures(NoteApp *app) {
         t2->doc.dirty = 0;
         note_app_refresh_tab_meta(app, t2);
     }
-
     app->active_tab = 0;
     app->recent_count = 0;
     note_app_record_recent(app, "/tmp/notedesk_vui_demo/scratch_001.txt", "Scratch Pad TODO", 1);

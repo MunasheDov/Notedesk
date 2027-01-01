@@ -92,9 +92,11 @@ void     note_app_open_scratch_folder(NoteApp *app);
 b32      note_app_save_tab(NoteApp *app, i32 idx, b32 force_save_as);
 b32      note_app_finish_save_as(NoteApp *app, i32 idx, const char *out_path);
 void     note_app_close_tab(NoteApp *app, i32 idx, b32 force_discard);
+b32      note_app_switch_tab(NoteApp *app, i32 idx, f64 now_sec);
 void     note_app_reorder_tab(NoteApp *app, i32 from_idx, i32 to_idx);
 void     note_app_refresh_tab_meta(NoteApp *app, NoteTab *t);
 void     note_app_record_recent(NoteApp *app, const char *path, const char *label, b32 is_scratch);
+void     note_app_toggle_recent_pin(NoteApp *app, i32 idx);
 void     note_app_flush_scratches_and_undo(NoteApp *app, f64 now_sec, b32 force_all);
 void     note_app_prune_orphan_scratches(NoteApp *app);
 void     note_app_request_quit(NoteApp *app);
@@ -375,6 +377,99 @@ void note_kbd_assign_free(NoteApp *app);
 void note_theme_studio_free(NoteApp *app);
 b32  note_bincache_save_session(const NoteApp *app);
 b32  note_bincache_load_session(NoteApp *app);
+
+/* ---- Per-File Scroll & Viewer State Persistence (<cache_dir>/viewstate.ndbin) ---- */
+
+typedef struct {
+    f32 yaw, pitch, dist, pan_x, pan_y;
+    f32 target_x, target_y, target_z;
+    i32 selected_obj;
+    u8  shade_mode, prev_solid_mode, cam_preset, ctrl_preset;
+    b32 show_grid, spin_active, preview_focused;
+    f32 svg_zoom, svg_pan_x, svg_pan_y;
+    u8  svg_bg_mode;
+    u32 svg_custom_bg_rgb;
+    i32 mtl_scroll_y;
+} NoteVisViewSnap;
+
+typedef struct {
+    u8  active_tab;
+    f32 scroll_y;
+    i32 sel_row;
+} NoteBinViewSnap;
+
+typedef struct {
+    i32 sel_obj;
+    b32 show_sidebar, show_ddl, show_sql;
+    f32 sidebar_scroll_y;
+    i64 grid_scroll_row, grid_cur_row;
+    i32 grid_scroll_x, grid_cur_col;
+} NoteSqlViewSnap;
+
+b32  note_vis_preview_get_snap(const NoteTab *tab, NoteVisViewSnap *out);
+void note_vis_preview_set_snap(NoteTab *tab, const NoteVisViewSnap *in);
+b32  note_bin_view_get_snap(const NoteTab *tab, NoteBinViewSnap *out);
+void note_bin_view_set_snap(NoteTab *tab, const NoteBinViewSnap *in);
+b32  note_sqlite_view_get_snap(const NoteTab *tab, NoteSqlViewSnap *out);
+void note_sqlite_view_set_snap(NoteTab *tab, const NoteSqlViewSnap *in);
+
+void note_viewstate_free(NoteApp *app);
+b32  note_viewstate_load_disk(NoteApp *app);
+b32  note_viewstate_save_disk(NoteApp *app);
+void note_viewstate_capture_tab(NoteApp *app, const NoteTab *tab);
+void note_viewstate_capture_all(NoteApp *app);
+b32  note_viewstate_apply_tab(NoteApp *app, NoteTab *tab);
+void note_viewstate_transfer(NoteApp *app, const char *old_path, const char *new_path);
+
+enum {
+    NOTE_NAMED_SESS_NAME_CAP    = 64,
+    NOTE_NAMED_SESS_PREVIEW_CAP = 256,
+    NOTE_NAMED_SESS_MAX_LIST    = 64,
+};
+
+typedef struct {
+    char name[NOTE_NAMED_SESS_NAME_CAP];
+    char preview[NOTE_NAMED_SESS_PREVIEW_CAP];
+    i64  saved_unix;
+    i32  tab_count;
+    i32  missing_count;
+    i32  scratch_count;
+    i32  dirty_count;
+    u32  theme_id;
+    u32  view_flags;
+    f32  zoom;
+    i32  editor_font_size;
+} NoteNamedSessInfo;
+
+typedef struct {
+    char path[PATH_CAP];
+    char title[NOTE_TITLE_CAP];
+    u32  flags;
+    u32  view_id;
+    u32  lang;
+    b32  is_scratch;
+    b32  is_dirty;
+    b32  is_missing;
+    b32  is_active;
+    b32  has_content;
+} NoteNamedSessTabSummary;
+
+typedef struct {
+    NoteNamedSessInfo       info;
+    NoteNamedSessTabSummary tabs[NOTE_MAX_TABS];
+    i32                     count;
+    b32                     valid;
+} NoteNamedSessDetail;
+
+i32  note_named_sess_list(const NoteApp *app, NoteNamedSessInfo *out, i32 cap);
+b32  note_named_sess_inspect(const NoteApp *app, Str name, NoteNamedSessDetail *out);
+b32  note_named_sess_save(NoteApp *app, Str name);
+b32  note_named_sess_load(NoteApp *app, Str name);
+b32  note_named_sess_delete(NoteApp *app, Str name);
+i32  note_app_open_missing_tab(NoteApp *app, const char *path, const char *title,
+                               const char *reason, const char *sess_name);
+b32  note_tab_heal_missing_file(NoteApp *app, i32 idx);
+void note_app_locate_missing_tab(NoteApp *app, i32 idx);
 
 /* ---- Wave 11: Tab History, Hybrid Address Bar, Document Modes, Help, HTML WYSIWYG & Plan 9 ---- */
 

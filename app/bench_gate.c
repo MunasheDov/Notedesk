@@ -274,7 +274,7 @@ static void bg_sort_f64(f64 *a, i32 n) {
 static NoteApp *bg_new_app(SwCanvas *out_cv, i32 w, i32 h) {
     NoteApp *app = (NoteApp *)os_mem_calloc(1, sizeof(NoteApp));
     if (!app) return 0;
-    note_app_init(app);
+    note_app_init_opts(app, 0, 1);
     app->theme_id = THEME_DARK;
     app->zoom = 1.0f;
     app->dpi_scale = 1.0f;
@@ -758,7 +758,7 @@ static void bg_run_layer_b(Str c_10k, Str md_doc, const char *path_5mb,
         for (i32 i = 0; i < BG_WARM_RUNS + BG_TIMED_RUNS; ++i) {
             u64 t0 = os_now_ns();
             NoteApp *a = (NoteApp *)os_mem_calloc(1, sizeof(NoteApp));
-            note_app_init(a);
+            note_app_init_opts(a, 0, 1);
             SwCanvas cv = {0};
             canvas_init(&cv, g_live_fb, BG_TTU_W, BG_TTU_H);
             cv.img_cache = a->img_scale_cache;

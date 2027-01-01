@@ -413,6 +413,8 @@ static void note_draw_updater_popover(NoteUi *ui, UiFrame *puf, ChromeAnchors *c
         Str rs_lbl = note_pop_ellipsize(&app->frame, OS_FONT_REGULAR, pf.f12, STR("Restart & Update"),
                                         act_row.w - POP_ROW_PAD_MIN * 2);
         if (ui_button(puf, act_row, rs_lbl, pf.f12, 1, 0, 1, 0).clicked) {
+            OS_WindowPlacement cur_wp = {0};
+            if (os_window_get_placement(&cur_wp)) app->saved_win = cur_wp;
             note_jobs_wait_undo_save();
             note_app_flush_scratches_and_undo(app, ui->now_sec, 1);
             note_jobs_flush_io();

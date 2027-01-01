@@ -57,7 +57,7 @@ typedef struct {
     i32           src_len, node_count, node_cap, vis_count, vis_cap, root_idx, err_line;
     NoteJsonNode *nodes;
     i32          *vis_rows;
-    b32           vis_dirty, is_jsonl, has_err, dragging_vbar;
+    b32           vis_dirty, is_jsonl, has_err, dragging_vbar, state_restored;
     char          err_msg[NJT_ERR_CAP];
     i32           sel_node, scroll_row, vbar_grab_y, last_click_row, last_vis_rows;
     f64           last_click_t;
@@ -249,6 +249,10 @@ static b32 njt_parse_value(NoteJsonTree *jt, const u8 *d, i32 len, i32 *io_pos, 
 }
 
 static void njt_parse_doc(NoteJsonTree *jt, const NoteDoc *doc) {
+    b32 keep_restored = jt->state_restored ? 1 : 0;
+    i32 want_scroll = jt->scroll_row;
+    i32 want_sel = jt->sel_node;
+    jt->state_restored = 0;
     os_mem_free(jt->src);
     jt->src = 0;
     jt->src_len = jt->node_count = jt->vis_count = jt->err_line = jt->scroll_row = 0;
@@ -357,7 +361,14 @@ static void njt_parse_doc(NoteJsonTree *jt, const NoteDoc *doc) {
         nd->collapsed = (collapse_deep && njt_is_container(nd->kind) &&
                          nd->child_count > 0 && nd->depth >= (u16)NJT_AUTO_COLLAPSE_D) ? 1 : 0;
     }
-    jt->sel_node = jt->root_idx;
+    if (keep_restored) {
+        jt->scroll_row = i32_max(0, want_scroll);
+        jt->sel_node = (want_sel >= 0 && jt->node_count > 0)
+                           ? i32_clamp(0, want_sel, jt->node_count - 1)
+                           : IDX_NONE;
+    } else {
+        jt->sel_node = jt->root_idx;
+    }
     jt->vis_dirty = 1;
 }
 
@@ -851,4 +862,32 @@ void note_json_tree_draw_viewport(NoteUi *ui, NoteTab *tab, Rect ed_r) {
     canvas_pop_clip(c);
     note_json_tree_canvas_end(c);
     njt_vbar_step(ui, jt, &g, 1);
+}
+
+static b32 note_json_tree_get_snap(const NoteTab *tab, i32 *out_scroll, i32 *out_sel) {
+    if (!tab || !tab->json_tree) return 0;
+    const NoteJsonTree *jt = (const NoteJsonTree *)tab->json_tree;
+    if (out_scroll) *out_scroll = i32_max(0, jt->scroll_row);
+    if (out_sel) *out_sel = jt->sel_node;
+    return 1;
+}
+
+static void note_json_tree_set_snap(NoteTab *tab, i32 scroll_row, i32 sel_node) {
+    if (!tab) return;
+    NoteJsonTree *jt = (NoteJsonTree *)tab->json_tree;
+    if (!jt) {
+        jt = (NoteJsonTree *)os_mem_calloc(1u, sizeof(NoteJsonTree));
+        if (!jt) return;
+        jt->doc_bytes = -1;
+        jt->root_idx = jt->sel_node = jt->last_click_row = IDX_NONE;
+        tab->json_tree = jt;
+    }
+    jt->scroll_row = i32_max(0, scroll_row);
+    if (jt->src && jt->node_count > 0) {
+        jt->sel_node = (sel_node >= 0) ? i32_clamp(0, sel_node, jt->node_count - 1) : IDX_NONE;
+        jt->state_restored = 0;
+    } else {
+        jt->sel_node = (sel_node >= 0) ? sel_node : IDX_NONE;
+        jt->state_restored = 1;
+    }
 }

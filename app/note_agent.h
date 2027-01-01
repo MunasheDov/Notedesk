@@ -579,7 +579,7 @@ static i32 agent_cmd_read(AgentCtx *c, NoteTab *tab) {
     if (agent_is(cmd, "RECENT")) {
         for (i32 i = 0; i < c->app->recent_count; ++i) {
             const NoteRecentItem *it = &c->app->recent[i];
-            sb_fmt(c->out, "RECENT %d scratch=%d mtime=%lld", i, it->is_scratch ? 1 : 0, (i64)it->mtime_sec);
+            sb_fmt(c->out, "RECENT %d scratch=%d pinned=%d mtime=%lld", i, it->is_scratch ? 1 : 0, it->pinned ? 1 : 0, (i64)it->mtime_sec);
             agent_sb_qkv(c->out, " label=", it->label);
             agent_sb_qkv(c->out, " path=", it->path);
             sb_char(c->out, '\n');

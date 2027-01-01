@@ -230,6 +230,16 @@ enum {
     CMD_FOLD_ALL,
     CMD_UNFOLD_ALL,
     CMD_TOGGLE_SPELL_CHECK,
+    CMD_SESSIONS,
+    CMD_TAB_1,
+    CMD_TAB_2,
+    CMD_TAB_3,
+    CMD_TAB_4,
+    CMD_TAB_5,
+    CMD_TAB_6,
+    CMD_TAB_7,
+    CMD_TAB_8,
+    CMD_TAB_LAST,
 
     CMD_COUNT,
 };

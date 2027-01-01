@@ -408,6 +408,51 @@ static b32 note_handle_global_shortcuts(NoteApp *app, NoteTab *tab, const OS_Inp
     return consumed;
 }
 
+static b32 note_try_wheel_switch_tab(NoteApp *app, const ChromeAnchors *ca,
+                                     const OS_Input *inp, f64 now_sec) {
+    if (!app || !ca || !inp || app->popover != POP_NONE || ca->autoscroll_swallow ||
+        app->autoscroll.mode != NOTE_AUTOSCROLL_IDLE || app->tab_drag_state != TAB_DRAG_IDLE ||
+        app->tab_count <= 1) {
+        return 0;
+    }
+    b32 has_y = ui_wheel_has_y(inp);
+    b32 has_x = ui_wheel_has_x(inp);
+    if (!has_y && !has_x) return 0;
+
+    b32 over_tabs = (!app->distraction_free &&
+                     ui_region_contains(ca->tabs_rect, inp->mouse_x, inp->mouse_y)) ? 1 : 0;
+    b32 alt_chord = ((inp->mods & OS_MOD_ALT) != 0u && (inp->mods & OS_MOD_CTRL) == 0u && has_y) ? 1 : 0;
+    if (!over_tabs && !alt_chord) return 0;
+
+    f32 delta = has_y ? inp->scroll_y : inp->scroll_x;
+    i32 steps = 0;
+    if (!inp->scroll_is_smooth) {
+        steps = (i32)delta;
+        if (steps == 0) steps = (delta > 0.0f) ? 1 : -1;
+        app->tab_wheel_accum = 0.0f;
+    } else {
+        if ((delta > 0.0f && app->tab_wheel_accum < 0.0f) ||
+            (delta < 0.0f && app->tab_wheel_accum > 0.0f)) {
+            app->tab_wheel_accum = 0.0f;
+        }
+        app->tab_wheel_accum += delta;
+        while (app->tab_wheel_accum >= 1.0f) {
+            steps++;
+            app->tab_wheel_accum -= 1.0f;
+        }
+        while (app->tab_wheel_accum <= -1.0f) {
+            steps--;
+            app->tab_wheel_accum += 1.0f;
+        }
+    }
+    if (steps != 0) {
+        i32 n = app->tab_count;
+        i32 target = ((app->active_tab + steps) % n + n) % n;
+        (void)note_app_switch_tab(app, target, now_sec);
+    }
+    return 1;
+}
+
 static b32 note_try_fast_paint(NoteUi *ui, NoteTab *tab, ChromeAnchors *ca) {
     NoteApp *app = ui->app;
     SwCanvas *c = ui->f.c;
@@ -702,9 +747,10 @@ b32 note_app_update_and_render(NoteApp *app, const OS_Input *inp, SwCanvas *canv
                  app->focus == FOCUS_UPDATER_URL || app->focus == FOCUS_UPDATER_FALLBACK ||
                  app->focus == FOCUS_PALETTE || app->focus == FOCUS_KEYBIND_SEARCH ||
                  app->focus == FOCUS_LINK_LABEL || app->focus == FOCUS_LINK_URL ||
-                 app->focus == FOCUS_COMMENT)) {
+                 app->focus == FOCUS_COMMENT || app->focus == FOCUS_SESSION_NAME)) {
                 note_handle_popover_text_input(app, inp, &pre_redraw);
             }
+            tab = note_app_active_tab(app);
         } else if (app->show_search_panel && app->focus == FOCUS_SEARCH_PANEL &&
                    note_proj_search_is_folder_mode(app) &&
                    note_proj_search_handle_input(app, inp, &pre_redraw)) {
@@ -795,6 +841,16 @@ b32 note_app_update_and_render(NoteApp *app, const OS_Input *inp, SwCanvas *canv
     ca->toolbar_rect = rect_make(0, ca->tabs_h, canvas->w, ca->tool_h);
     ca->status_rect = rect_make(0, i32_max(0, canvas->h - ca->status_h), canvas->w, ca->status_h);
     ca->editor_rect = rect_make(0, ed_top, canvas->w, i32_max(1, canvas->h - ed_top - ca->status_h));
+
+    if (note_try_wheel_switch_tab(app, ca, inp, now_sec)) {
+        OS_Input *wheel_inp = arena_new(&app->frame, OS_Input);
+        *wheel_inp = *inp;
+        wheel_inp->scroll_y = 0.0f;
+        wheel_inp->scroll_x = 0.0f;
+        inp = wheel_inp;
+        tab = note_app_active_tab(app);
+        pre_redraw = 1;
+    }
 
     b32 mid_redraw = 0;
     NoteUi ui = {

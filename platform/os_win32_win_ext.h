@@ -253,3 +253,74 @@ void os_drag_preview_hide(void) {
     ShowWindow(g_win_drag.hwnd, SW_HIDE);
     g_win_drag.visible = 0;
 }
+
+/* ---- Resilient Win32 Modifier State (AutoHotkey / SendInput / PostMessage safe) ---- */
+
+static u32 win32_vk_to_mod(WPARAM vk) {
+    if (vk == VK_SHIFT || vk == VK_LSHIFT || vk == VK_RSHIFT) return OS_MOD_SHIFT;
+    if (vk == VK_CONTROL || vk == VK_LCONTROL || vk == VK_RCONTROL) return OS_MOD_CTRL;
+    if (vk == VK_MENU || vk == VK_LMENU || vk == VK_RMENU) return OS_MOD_ALT;
+    return 0u;
+}
+
+static u32 win32_sync_mods(void) {
+    u32 m = 0u;
+    if ((GetKeyState(VK_SHIFT) | GetKeyState(VK_LSHIFT) | GetKeyState(VK_RSHIFT)) & WIN32_KEY_DOWN_MASK) {
+        m |= OS_MOD_SHIFT;
+    }
+    if ((GetKeyState(VK_CONTROL) | GetKeyState(VK_LCONTROL) | GetKeyState(VK_RCONTROL)) & WIN32_KEY_DOWN_MASK) {
+        m |= OS_MOD_CTRL;
+    }
+    if ((GetKeyState(VK_MENU) | GetKeyState(VK_LMENU) | GetKeyState(VK_RMENU)) & WIN32_KEY_DOWN_MASK) {
+        m |= OS_MOD_ALT;
+    }
+    return m;
+}
+
+static u32 win32_async_mods(void) {
+    u32 m = 0u;
+    if ((GetAsyncKeyState(VK_SHIFT) | GetAsyncKeyState(VK_LSHIFT) | GetAsyncKeyState(VK_RSHIFT)) & WIN32_KEY_DOWN_MASK) {
+        m |= OS_MOD_SHIFT;
+    }
+    if ((GetAsyncKeyState(VK_CONTROL) | GetAsyncKeyState(VK_LCONTROL) | GetAsyncKeyState(VK_RCONTROL)) & WIN32_KEY_DOWN_MASK) {
+        m |= OS_MOD_CTRL;
+    }
+    if ((GetAsyncKeyState(VK_MENU) | GetAsyncKeyState(VK_LMENU) | GetAsyncKeyState(VK_RMENU)) & WIN32_KEY_DOWN_MASK) {
+        m |= OS_MOD_ALT;
+    }
+    return m;
+}
+
+static u32 win32_mods_query(void) {
+    u32 sync_m = win32_sync_mods();
+    u32 async_m = win32_async_mods();
+    g_win.mod_suppressed &= async_m;
+    return sync_m | g_win.mod_down | (async_m & ~g_win.mod_suppressed);
+}
+
+static u32 win32_mods_mouse(WPARAM wp) {
+    u32 m = win32_mods_query();
+    if (LOWORD(wp) & MK_SHIFT) m |= OS_MOD_SHIFT;
+    if (LOWORD(wp) & MK_CONTROL) m |= OS_MOD_CTRL;
+    return m;
+}
+
+static void win32_mods_on_key(WPARAM vk, b32 is_down) {
+    u32 mm = win32_vk_to_mod(vk);
+    if (mm == 0u) return;
+    if (is_down) {
+        g_win.mod_down |= mm;
+        g_win.mod_suppressed &= ~mm;
+        return;
+    }
+    u32 sync_m = win32_sync_mods();
+    if ((sync_m & mm) == 0u) {
+        g_win.mod_down &= ~mm;
+        if ((win32_async_mods() & mm) != 0u) g_win.mod_suppressed |= mm;
+    }
+}
+
+static void win32_mods_on_focus(b32 focused) {
+    g_win.mod_suppressed = 0u;
+    g_win.mod_down = focused ? win32_sync_mods() : 0u;
+}

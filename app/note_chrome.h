@@ -115,6 +115,14 @@ static void draw_window_controls(NoteUi *ui, ChromeAnchors *ca, i32 x0, i32 bar_
     }
 }
 
+static Color chrome_warn_amber(const ThemePalette *th) {
+    enum { NC_LUMA_R = 299, NC_LUMA_G = 587, NC_LUMA_B = 114, NC_LUMA_DIV = 1000, NC_LUMA_LT = 128,
+           NC_WARN_DARK_HEX = 0xE89B2Du, NC_WARN_LIGHT_HEX = 0xC26A0Au };
+    u32 luma = ((u32)th->bg.r * (u32)NC_LUMA_R + (u32)th->bg.g * (u32)NC_LUMA_G +
+                (u32)th->bg.b * (u32)NC_LUMA_B) / (u32)NC_LUMA_DIV;
+    return rgb_hex((luma >= (u32)NC_LUMA_LT) ? (u32)NC_WARN_LIGHT_HEX : (u32)NC_WARN_DARK_HEX);
+}
+
 static void draw_tab_bar(NoteUi *ui, ChromeAnchors *ca) {
     NoteApp *app = ui->app;
     SwCanvas *c = ui->f.c;
@@ -168,12 +176,14 @@ static void draw_tab_bar(NoteUi *ui, ChromeAnchors *ca) {
     f32 dot_r = f32_max(NC_DIRTY_DOT_R_MIN, NC_DIRTY_DOT_R_DP * z);
     i32 dot_d = i32_max(NC_DIRTY_DOT_MIN_D, (i32)(dot_r + dot_r + NC_HALF_F32));
     Color dirty_dot_col = rgba(th->find_cur_bg.r, th->find_cur_bg.g, th->find_cur_bg.b, RGBA_MAX);
+    Color warn_col = chrome_warn_amber(th);
 
     for (i32 ti = 0; ti < app->tab_count; ++ti) {
         const NoteTab *nt = &app->tabs[ti];
         const char *base_t = nt->display_title[0] ? nt->display_title : (nt->is_diff ? note_tr_c(app, "Diff") : note_tr_c(app, "Scratch"));
+        b32 is_miss = (!nt->is_diff && nt->missing_file) ? 1 : 0;
         b32 is_dirty = (!nt->is_diff && !nt->is_scratch && nt->doc.dirty) ? 1 : 0;
-        b32 has_dot = (is_dirty || nt->is_diff) ? 1 : 0;
+        b32 has_dot = (is_dirty || nt->is_diff || is_miss) ? 1 : 0;
         Str tlabel = str_from_cstr(base_t);
         tab_labels[ti] = tlabel;
 
@@ -198,7 +208,11 @@ static void draw_tab_bar(NoteUi *ui, ChromeAnchors *ca) {
         b32 thot = note_tab_begin(c, inp, ui->f.allow_input, tlabel, dtr);
         b32 xhot = show_close && ui->f.allow_input && ui_region_contains(xr, inp->mouse_x, inp->mouse_y);
         if (thot && !xhot && app->tab_drag_state == TAB_DRAG_IDLE && app->popover == POP_NONE) {
-            if (nt->is_diff) {
+            if (is_miss) {
+                Str mtip = str_fmt(&app->frame, "Missing file: %s (auto-reloads when restored)",
+                                   nt->path[0] ? nt->path : base_t);
+                chrome_set_tooltip(ui, ca, dtr, mtip, 1);
+            } else if (nt->is_diff) {
                 chrome_set_tooltip(ui, ca, dtr, tlabel, 1);
             } else {
                 app->tab_hover_hit_frame = 1;
@@ -212,11 +226,19 @@ static void draw_tab_bar(NoteUi *ui, ChromeAnchors *ca) {
 
         Rect vis_tr = rect_get_top(dtr, i32_max(1, dtr.h - 1));
         draw_rect_fill(c, vis_tr, is_drag_src ? th->input_bg : (is_act ? th->bar_bg : th->tab_bg));
+        if (is_miss && !is_drag_src) {
+            enum { NC_MISS_ACT_A = 44, NC_MISS_INACT_A = 28 };
+            draw_rect_fill(c, vis_tr, rgba(warn_col.r, warn_col.g, warn_col.b,
+                                           is_act ? (u8)NC_MISS_ACT_A : (u8)NC_MISS_INACT_A));
+        }
         if (thot && !is_act && !is_drag_src) draw_rect_fill(c, vis_tr, th->hover_bg);
         draw_rect_fill(c, rect_get_right(dtr, 1), th->bar_border);
         if (is_act && !is_drag_src) {
             draw_rect_fill(c, rect_make(dtr.x, tabs_h - 1, i32_max(1, dtr.w - 1), 1), th->bar_bg);
-            draw_rect_fill(c, rect_make(dtr.x, 0, i32_max(1, dtr.w - 1), NC_TAB_STRIPE_H), th->accent_bg);
+            draw_rect_fill(c, rect_make(dtr.x, 0, i32_max(1, dtr.w - 1), NC_TAB_STRIPE_H),
+                           is_miss ? warn_col : th->accent_bg);
+        } else if (is_miss && !is_drag_src) {
+            draw_rect_fill(c, rect_make(dtr.x, 0, i32_max(1, dtr.w - 1), NC_TAB_STRIPE_H), warn_col);
         }
 
         if (xhot) {
@@ -241,7 +263,7 @@ static void draw_tab_bar(NoteUi *ui, ChromeAnchors *ca) {
         i32 content_r = dtr.x + dtr.w - (show_close ? (tab_x_w + gap_m) : gap_m);
         i32 text_x = dtr.x + gap_m;
         if (has_dot && text_x + dot_d <= content_r) {
-            Color dcol = nt->is_diff ? th->accent_bg : dirty_dot_col;
+            Color dcol = is_miss ? warn_col : (nt->is_diff ? th->accent_bg : dirty_dot_col);
             if (is_drag_src) dcol.a = NC_DRAG_DIM_A;
             else if (nt->is_diff && !is_act) dcol.a = NC_WIN_UNFOCUSED_A;
             canvas_push_clip(c, rect_make(text_x, dtr.y, i32_max(0, content_r - text_x), i32_max(1, dtr.h - 1)));
@@ -253,8 +275,9 @@ static void draw_tab_bar(NoteUi *ui, ChromeAnchors *ca) {
         i32 clip_w = i32_max(0, content_r - text_x);
         if (clip_w > 0) {
             canvas_push_clip(c, rect_make(text_x, dtr.y, clip_w, dtr.h));
-            Color title_col = is_act ? th->text : th->muted_text;
+            Color title_col = is_miss ? warn_col : (is_act ? th->text : th->muted_text);
             if (is_drag_src) title_col.a = NC_DRAG_DIM_A;
+            else if (is_miss && !is_act) title_col.a = NC_WIN_UNFOCUSED_A;
             draw_text(c, is_act ? OS_FONT_BOLD : OS_FONT_REGULAR, f12, text_x, tab_ty, tlabel, title_col);
             canvas_pop_clip(c);
         }
@@ -308,20 +331,7 @@ static void draw_tab_bar(NoteUi *ui, ChromeAnchors *ca) {
         if (app->popover != POP_NONE) ca->clicked_chrome_toggle = 1;
         *ui->f.needs_redraw = 1;
     } else if (switch_tab_idx >= 0 && switch_tab_idx != app->active_tab) {
-        NoteTab *prev_t = note_app_active_tab(app);
-        if (prev_t && !prev_t->is_diff && prev_t->is_scratch && prev_t->doc.dirty &&
-            (prev_t->doc.total_bytes > 0 || prev_t->scratch_has_file)) {
-            note_app_flush_scratches_and_undo(app, ui->now_sec, 1);
-        }
-        app->active_tab = switch_tab_idx;
-        if (app->tabs[switch_tab_idx].is_diff) {
-            app->find_open = 0;
-            app->replace_open = 0;
-            app->goto_open = 0;
-        } else note_app_apply_file_prefs(app, &app->tabs[switch_tab_idx]);
-        app->fast_paint.valid = 0;
-        note_app_sync_window_title(app);
-        *ui->f.needs_redraw = 1;
+        if (note_app_switch_tab(app, switch_tab_idx, ui->now_sec)) *ui->f.needs_redraw = 1;
     }
     note_surface_end(c);
 }
@@ -917,6 +927,10 @@ static void draw_status_bar(NoteUi *ui, NoteTab *tab, ChromeAnchors *ca) {
         if (tab->codec_id != CODEC_ID_RAW_TEXT) {
             const char *cn = note_codec_short_name(tab->codec_id);
             if (cn && cn[0]) chrome_draw_status_pill(c, &row, gap_s, f11, fm11.line_height, str_from_cstr(cn), th->accent_bg);
+        }
+        if (tab->missing_file) {
+            chrome_draw_status_pill(c, &row, gap_s, f11, fm11.line_height,
+                                    note_tr(app, STR("Missing")), chrome_warn_amber(th));
         }
         if (tab->word_mode) chrome_draw_status_pill(c, &row, gap_s, f11, fm11.line_height, note_tr_ctx(app, STR("status"), STR("Word")), th->accent_bg);
         i32 mc_n = note_mc_count(tab);

@@ -23,7 +23,7 @@ enum {
     NPLG_MAX_PLUGINS = 32, NPLG_MAX_ERRORS = 64, NPLG_NAME_CAP = 64, NPLG_RT_CAP = 16,
     NPLG_PHASE_CAP = 24, NPLG_ERR_MSG_CAP = 256, NPLG_MAX_DIR_ENTRIES = 128,
     NPLG_MAX_INI_BYTES = 64 * 1024, NPLG_MAX_WASM_BYTES = 4 * 1024 * 1024,
-    NPLG_MAX_SRC_BYTES = 512 * 1024, NPLG_MAX_REPLY_BYTES = 2 * 1024 * 1024,
+    NPLG_MAX_SRC_BYTES = 512 * 1024, NPLG_MAX_REPLY_BYTES = 4 * 1024 * 1024,
     NPLG_MAX_DOC_PAYLOAD = 1024 * 1024, NPLG_MAX_TRAPS_QUAR = 3, NPLG_DEF_FUEL_LIMIT = 2000000,
     NPLG_MIN_FUEL_LIMIT = 10000, NPLG_MAX_FUEL_LIMIT = 100000000, NPLG_WASM_MAX_PAGES = 64,
     NPLG_WASM_IO_BASE = 4096, NPLG_WASM_ALIGN = 8, NPLG_WASM_OUT_CAP = 65536,
@@ -67,7 +67,7 @@ typedef struct {
     i64 ini_mtime, ini_size;
     f64 next_poll_sec;
 } NotePluginMgr;
-typedef struct { NoteApp *app; NotePluginSlot *slot; } NplgWasmHostCtx;
+typedef struct { NoteApp *app; NotePluginSlot *slot; Arena *avoid; } NplgWasmHostCtx;
 
 /* ---- Core Helpers & 64-Entry Structured Error Ring Buffer ---- */
 
@@ -77,6 +77,10 @@ static const NotePluginMgr *nplg_get_mgr_const(const NoteApp *app) { return (app
 static u32 nplg_align_up(u32 v, u32 a) { return (v + a - 1u) & ~(a - 1u); }
 static b32 nplg_is_healthy_native(const NotePluginSlot *s) { return (s->used && s->enabled && s->state == NPLG_STATE_OK && s->runtime != NPLG_RT_WASM) ? 1 : 0; }
 static b32 nplg_is_builtin_path(const char *path) { return (path && cstr_starts_with(path, "builtin:")) ? 1 : 0; }
+static ArenaTemp nplg_scratch(Arena *avoid) {
+    Arena *const conf[1] = { avoid };
+    return scratch_begin(avoid ? conf : 0, avoid ? 1 : 0);
+}
 i32 note_plugins_error_count(const NoteApp *app) { return nplg_get_mgr_const(app) ? nplg_get_mgr_const(app)->err_count : 0; }
 i32 note_plugins_count(const NoteApp *app) { return nplg_get_mgr_const(app) ? nplg_get_mgr_const(app)->count : 0; }
 
@@ -207,7 +211,7 @@ static WasmErr nplg_wasm_host_log(WasmVm *vm, void *user_ctx, const WasmVal *arg
     NplgWasmHostCtx *hc = (NplgWasmHostCtx *)user_ctx;
     if (!vm || !hc || !hc->app || argc < 2 || args[1].u == 0u) return WASM_OK;
     u32 len = (args[1].u >= NPLG_ERR_MSG_CAP) ? (NPLG_ERR_MSG_CAP - 1u) : args[1].u;
-    ArenaTemp sc = scratch_begin(0, 0);
+    ArenaTemp sc = nplg_scratch(hc->avoid);
     char *msg = arena_push(sc.arena, char, NPLG_ERR_MSG_CAP);
     if (wasm_vm_mem_read(vm, args[0].u, msg, (usize)len)) {
         msg[len] = 0;
@@ -256,7 +260,7 @@ static b32 nplg_wasm_call(NoteApp *app, NotePluginSlot *p, Str op, Str payload,
                           Arena *out_arena, Str *out_reply, char *err, isize err_cap) {
     if (!p->wasm_vm && !nplg_wasm_load(app, p, err, err_cap)) return 0;
     WasmVm *vm = p->wasm_vm;
-    NplgWasmHostCtx hctx = { app, p };
+    NplgWasmHostCtx hctx = { app, p, out_arena };
     (void)wasm_vm_bind_host(vm, STR("env"), STR("nd_log"), nplg_wasm_host_log, &hctx);
     (void)wasm_vm_bind_host(vm, STR("notedesk"), STR("log"), nplg_wasm_host_log, &hctx);
     i32 fn_idx = wasm_vm_find_export_func(vm, STR("nd_plugin_call"));
@@ -280,7 +284,7 @@ static b32 nplg_wasm_call(NoteApp *app, NotePluginSlot *p, Str op, Str payload,
     WasmErr we = wasm_vm_call(vm, fn_idx, fuel, args, NPLG_WASM_ARGS_SIX, &ret, 1);
     if (we == WASM_ERR_BAD_ARGS) we = wasm_vm_call(vm, fn_idx, fuel, &args[2], NPLG_WASM_ARGS_FOUR, &ret, 1);
     if (we != WASM_OK) {
-        ArenaTemp sc = scratch_begin(0, 0);
+        ArenaTemp sc = nplg_scratch(out_arena);
         char *m = arena_push(sc.arena, char, NPLG_ERR_MSG_CAP);
         cstr_fmt(m, NPLG_ERR_MSG_CAP, "%s (trap_func=%d trap_pc=%u)",
                  vm->err_msg[0] ? vm->err_msg : wasm_err_str(we), vm->trap_func, vm->trap_pc);
@@ -324,12 +328,12 @@ static b32 nplg_drain_proc(OS_Subproc *proc, char *log, isize cap, isize *io_len
         }
     }
 }
-static b32 nplg_compile_c_plugin(NoteApp *app, NotePluginSlot *p, char *err, isize err_cap) {
+static b32 nplg_compile_c_plugin(NoteApp *app, NotePluginSlot *p, Arena *avoid, char *err, isize err_cap) {
     if (!nplg_read_and_hash(p->src_path, NPLG_MAX_SRC_BYTES, 0, 0, &p->content_hash)) {
         p->state = NPLG_STATE_ERROR;
         return nplg_fail(app, p->name, "c-auto", "compile", -1, STR("failed to read .c source"), err, err_cap);
     }
-    ArenaTemp sc = scratch_begin(0, 0);
+    ArenaTemp sc = nplg_scratch(avoid);
     char *cdir = arena_push(sc.arena, char, PATH_CAP), *binp = arena_push(sc.arena, char, PATH_CAP);
     char hex[NPLG_HEX_BUF_CAP];
     nplg_hex_u64(p->content_hash, hex, (isize)sizeof(hex));
@@ -404,7 +408,7 @@ static b32 nplg_guest_read_blob(OS_Subproc *proc, u32 len, i32 timeout_ms, Arena
     return 1;
 }
 static b32 nplg_guest_rpc(NotePluginMgr *m, u32 kind, Str name, Str op, Str body, i32 timeout_ms,
-                          Arena *out_a, NdgRespHdr *out_hdr, Str *out_body, Str *out_err, b32 *out_tfail) {
+                          Arena *body_a, Arena *err_a, NdgRespHdr *out_hdr, Str *out_body, Str *out_err, b32 *out_tfail) {
     if (out_tfail) *out_tfail = 0;
     if (out_body) *out_body = STR_EMPTY;
     if (out_err) *out_err = STR_EMPTY;
@@ -419,17 +423,17 @@ static b32 nplg_guest_rpc(NotePluginMgr *m, u32 kind, Str name, Str op, Str body
              os_subproc_read_exact(&m->guest, (u8 *)&resp, (isize)sizeof(resp), timeout_ms) == (isize)sizeof(resp) &&
              resp.magic == (u32)NDG_MAGIC && resp.body_len <= (u32)NPLG_MAX_REPLY_BYTES &&
              resp.err_len <= (u32)NPLG_COMP_LOG_CAP &&
-             nplg_guest_read_blob(&m->guest, resp.body_len, timeout_ms, out_a, out_body) &&
-             nplg_guest_read_blob(&m->guest, resp.err_len, timeout_ms, out_a, out_err);
+             nplg_guest_read_blob(&m->guest, resp.body_len, timeout_ms, body_a, out_body) &&
+             nplg_guest_read_blob(&m->guest, resp.err_len, timeout_ms, err_a ? err_a : body_a, out_err);
     if (!ok && out_tfail) *out_tfail = 1;
     if (ok && out_hdr) *out_hdr = resp;
     return ok;
 }
-static b32 nplg_guest_ensure(NoteApp *app, NotePluginMgr *m, char *err, isize err_cap) {
+static b32 nplg_guest_ensure(NoteApp *app, NotePluginMgr *m, Arena *avoid, char *err, isize err_cap) {
     if (!m) return 0;
     if (m->guest_running && os_subproc_is_alive(&m->guest, 0)) return 1;
     nplg_guest_kill_all(m);
-    ArenaTemp sc = scratch_begin(0, 0);
+    ArenaTemp sc = nplg_scratch(avoid);
     char *gp = arena_push(sc.arena, char, PATH_CAP);
     b32 got_exe = (os_get_exe_path(gp, PATH_CAP) && gp[0]) ? 1 : 0;
     const char *argv[NPLG_GUEST_ARGV_CAP] = { gp, "--guest-mode", 0 };
@@ -439,7 +443,7 @@ static b32 nplg_guest_ensure(NoteApp *app, NotePluginMgr *m, char *err, isize er
         NdgRespHdr resp = {0};
         b32 tfail = 0;
         ok = nplg_guest_rpc(m, NDG_REQ_PING, STR_EMPTY, STR_EMPTY, STR_EMPTY, NPLG_PING_TIMEOUT_MS,
-                            sc.arena, &resp, 0, 0, &tfail) && !tfail && resp.status == ND_OK;
+                            sc.arena, sc.arena, &resp, 0, 0, &tfail) && !tfail && resp.status == ND_OK;
         if (!ok) {
             nplg_guest_kill_all(m);
             (void)nplg_fail(app, "guest", "native", "ping", resp.status, STR("embedded guest failed ping"), err, err_cap);
@@ -448,17 +452,17 @@ static b32 nplg_guest_ensure(NoteApp *app, NotePluginMgr *m, char *err, isize er
     scratch_end(sc);
     return ok;
 }
-static b32 nplg_guest_load_slot(NoteApp *app, NotePluginMgr *m, NotePluginSlot *p, char *err, isize err_cap) {
+static b32 nplg_guest_load_slot(NoteApp *app, NotePluginMgr *m, NotePluginSlot *p, Arena *avoid, char *err, isize err_cap) {
     if (!p || !p->enabled || p->state == NPLG_STATE_QUARANTINED) return 0;
-    if (p->runtime == NPLG_RT_CAUTO && !nplg_compile_c_plugin(app, p, err, err_cap)) return 0;
+    if (p->runtime == NPLG_RT_CAUTO && !nplg_compile_c_plugin(app, p, avoid, err, err_cap)) return 0;
     if (p->runtime == NPLG_RT_NATIVE) cstr_copy_cstr(p->bin_path, PATH_CAP, p->src_path);
-    if (!p->bin_path[0] || !nplg_guest_ensure(app, m, err, err_cap)) return 0;
-    ArenaTemp sc = scratch_begin(0, 0);
+    if (!p->bin_path[0] || !nplg_guest_ensure(app, m, avoid, err, err_cap)) return 0;
+    ArenaTemp sc = nplg_scratch(avoid);
     NdgRespHdr resp = {0};
     Str rerr = STR_EMPTY;
     b32 tfail = 0;
     b32 ok = nplg_guest_rpc(m, NDG_REQ_LOAD, str_from_cstr(p->name), STR_EMPTY, str_from_cstr(p->bin_path),
-                            NPLG_GUEST_TIMEOUT_MS, sc.arena, &resp, 0, &rerr, &tfail) && !tfail && resp.status == ND_OK;
+                            NPLG_GUEST_TIMEOUT_MS, sc.arena, sc.arena, &resp, 0, &rerr, &tfail) && !tfail && resp.status == ND_OK;
     if (!ok) {
         (void)nplg_fail(app, p->name, nplg_rt_str(p->runtime), "load", tfail ? ND_ERR_LOAD_FAIL : resp.status,
                         rerr.len > 0 ? rerr : STR("failed to load native plugin in guest"), err, err_cap);
@@ -469,22 +473,22 @@ static b32 nplg_guest_load_slot(NoteApp *app, NotePluginMgr *m, NotePluginSlot *
     scratch_end(sc);
     return ok;
 }
-static void nplg_guest_respawn_healthy(NoteApp *app, NotePluginMgr *m) {
+static void nplg_guest_respawn_healthy(NoteApp *app, NotePluginMgr *m, Arena *avoid) {
     b32 any_native = 0;
     for (i32 i = 0; i < m->count; ++i) any_native |= nplg_is_healthy_native(&m->slots[i]);
-    if (!any_native || !nplg_guest_ensure(app, m, 0, 0)) return;
+    if (!any_native || !nplg_guest_ensure(app, m, avoid, 0, 0)) return;
     for (i32 i = 0; i < m->count; ++i)
-        if (nplg_is_healthy_native(&m->slots[i])) (void)nplg_guest_load_slot(app, m, &m->slots[i], 0, 0);
+        if (nplg_is_healthy_native(&m->slots[i])) (void)nplg_guest_load_slot(app, m, &m->slots[i], avoid, 0, 0);
 }
 static b32 nplg_guest_call(NoteApp *app, NotePluginMgr *m, NotePluginSlot *p, Str op, Str payload,
                            Arena *out_arena, Str *out_reply, char *err, isize err_cap) {
-    if ((!p->guest_loaded || !m->guest_running) && !nplg_guest_load_slot(app, m, p, err, err_cap)) return 0;
-    ArenaTemp sc = scratch_begin(0, 0);
+    if ((!p->guest_loaded || !m->guest_running) && !nplg_guest_load_slot(app, m, p, out_arena, err, err_cap)) return 0;
+    ArenaTemp sc = nplg_scratch(out_arena);
     NdgRespHdr resp = {0};
     Str rbody = STR_EMPTY, rerr = STR_EMPTY;
     b32 tfail = 0;
     b32 ok = nplg_guest_rpc(m, NDG_REQ_CALL, str_from_cstr(p->name), op, payload, NPLG_GUEST_TIMEOUT_MS,
-                            out_arena ? out_arena : sc.arena, &resp, &rbody, &rerr, &tfail);
+                            (out_reply && out_arena) ? out_arena : sc.arena, sc.arena, &resp, &rbody, &rerr, &tfail);
     if (!ok || tfail || resp.status == ND_ERR_CRASHED) {
         i32 ex = 0;
         b32 alive = (!tfail && resp.status == ND_ERR_CRASHED) ? 0 : os_subproc_is_alive(&m->guest, &ex);
@@ -495,7 +499,7 @@ static b32 nplg_guest_call(NoteApp *app, NotePluginMgr *m, NotePluginSlot *p, St
                         resp.status == ND_ERR_CRASHED ? ND_ERR_CRASHED : (alive ? ND_ERR_TIMEOUT : (ex ? ex : ND_ERR_CRASHED)),
                         rerr.len > 0 ? rerr : (alive ? STR("native plugin timed out") : STR("native plugin crashed guest")),
                         err, err_cap);
-        nplg_guest_respawn_healthy(app, m);
+        nplg_guest_respawn_healthy(app, m, out_arena);
         ok = 0;
     } else if (resp.status != ND_OK) {
         ok = nplg_fail(app, p->name, nplg_rt_str(p->runtime), "call", resp.status,
@@ -511,25 +515,25 @@ static b32 nplg_guest_call(NoteApp *app, NotePluginMgr *m, NotePluginSlot *p, St
 
 /* ---- Discovery: <config_dir>/plugins.ini & Auto-Scan <config_dir>/plugins/ ---- */
 
-static void nplg_slot_unload(NotePluginMgr *m, NotePluginSlot *p) {
+static void nplg_slot_unload(NotePluginMgr *m, NotePluginSlot *p, Arena *avoid) {
     if (!p) return;
     nplg_wasm_unload(p);
     if (p->guest_loaded && m && m->guest_running) {
-        ArenaTemp sc = scratch_begin(0, 0);
-        (void)nplg_guest_rpc(m, NDG_REQ_UNLOAD, str_from_cstr(p->name), STR_EMPTY, STR_EMPTY, NPLG_PING_TIMEOUT_MS, sc.arena, 0, 0, 0, 0);
+        ArenaTemp sc = nplg_scratch(avoid);
+        (void)nplg_guest_rpc(m, NDG_REQ_UNLOAD, str_from_cstr(p->name), STR_EMPTY, STR_EMPTY, NPLG_PING_TIMEOUT_MS, sc.arena, sc.arena, 0, 0, 0, 0);
         scratch_end(sc);
     }
     p->guest_loaded = 0;
 }
 static NotePluginSlot *nplg_upsert_slot(NotePluginMgr *m, Str name, const char *path, NotePluginRuntime rt,
-                                        b32 enabled, u64 fuel, b32 from_ini, b32 *seen_flags) {
+                                        b32 enabled, u64 fuel, b32 from_ini, b32 *seen_flags, Arena *avoid) {
     if (!m || name.len <= 0 || !path || !path[0]) return 0;
     for (i32 i = 0; i < m->count; ++i) {
         NotePluginSlot *s = &m->slots[i];
         if (!s->used || !str_eq_nocase(str_from_cstr(s->name), name)) continue;
         if (seen_flags) seen_flags[i] = 1;
         if (!cstr_eq(s->src_path, path) || s->runtime != rt) {
-            nplg_slot_unload(m, s);
+            nplg_slot_unload(m, s, avoid);
             cstr_copy_cstr(s->src_path, PATH_CAP, path);
             s->bin_path[0] = 0;
             s->runtime = rt;
@@ -559,9 +563,9 @@ static NotePluginSlot *nplg_upsert_slot(NotePluginMgr *m, Str name, const char *
     return s;
 }
 static void nplg_parse_ini_entry(const NoteApp *app, NotePluginMgr *m, Str sec_name, Str path_s,
-                                 b32 enabled, u64 fuel, b32 *seen_flags) {
+                                 b32 enabled, u64 fuel, b32 *seen_flags, Arena *avoid) {
     if (sec_name.len <= 0 || path_s.len <= 0) return;
-    ArenaTemp sc = scratch_begin(0, 0);
+    ArenaTemp sc = nplg_scratch(avoid);
     char *full = arena_push(sc.arena, char, PATH_CAP);
     b32 is_abs = (path_s.data[0] == '/' || path_s.data[0] == '\\' || (path_s.len >= 2 && ascii_is_alpha(path_s.data[0]) && path_s.data[1] == ':'));
     if (is_abs) cstr_copy(full, PATH_CAP, path_s);
@@ -570,10 +574,10 @@ static void nplg_parse_ini_entry(const NoteApp *app, NotePluginMgr *m, Str sec_n
         if (!os_fs_stat(full, 0, 0, 0)) cstr_fmt(full, PATH_CAP, "%s" NPLG_PATH_SEP "%.*s", app->config_dir, (i32)path_s.len, path_s.cdata);
     }
     NotePluginRuntime rt = NPLG_RT_WASM;
-    if (nplg_classify_ext(str_from_cstr(full), &rt, 0)) (void)nplg_upsert_slot(m, sec_name, full, rt, enabled, fuel, 1, seen_flags);
+    if (nplg_classify_ext(str_from_cstr(full), &rt, 0)) (void)nplg_upsert_slot(m, sec_name, full, rt, enabled, fuel, 1, seen_flags, avoid);
     scratch_end(sc);
 }
-static void nplg_parse_plugins_ini(const NoteApp *app, NotePluginMgr *m, Str raw, b32 *seen_flags) {
+static void nplg_parse_plugins_ini(const NoteApp *app, NotePluginMgr *m, Str raw, b32 *seen_flags, Arena *avoid) {
     Str sec = STR_EMPTY, path_s = STR_EMPTY;
     b32 enabled = 1;
     u64 fuel = NPLG_DEF_FUEL_LIMIT;
@@ -583,7 +587,7 @@ static void nplg_parse_plugins_ini(const NoteApp *app, NotePluginMgr *m, Str raw
         rem = lc.ok ? lc.tail : STR_EMPTY;
         if (ln.len == 0 || ln.data[0] == '#' || ln.data[0] == ';') continue;
         if (ln.data[0] == '[' && ln.data[ln.len - 1] == ']') {
-            nplg_parse_ini_entry(app, m, sec, path_s, enabled, fuel, seen_flags);
+            nplg_parse_ini_entry(app, m, sec, path_s, enabled, fuel, seen_flags, avoid);
             sec = str_trim(str_slice(ln, 1, ln.len - 1));
             if (str_starts_with_nocase(sec, STR("plugin:")) || str_starts_with_nocase(sec, STR("plugin "))) sec = str_trim(str_slice(sec, NPLG_SEC_PFX_LEN, sec.len));
             path_s = STR_EMPTY;
@@ -602,20 +606,20 @@ static void nplg_parse_plugins_ini(const NoteApp *app, NotePluginMgr *m, Str raw
             else if (str_parse_i64(v, &iv)) enabled = (iv != 0) ? 1 : 0;
         } else if (str_eq_nocase(k, STR("fuel")) && str_parse_i64(v, &iv)) fuel = (u64)i64_clamp(NPLG_MIN_FUEL_LIMIT, iv, NPLG_MAX_FUEL_LIMIT);
     }
-    nplg_parse_ini_entry(app, m, sec, path_s, enabled, fuel, seen_flags);
+    nplg_parse_ini_entry(app, m, sec, path_s, enabled, fuel, seen_flags, avoid);
 }
-static b32 nplg_sync_slot_file(NoteApp *app, NotePluginMgr *m, NotePluginSlot *s, b32 force) {
+static b32 nplg_sync_slot_file(NoteApp *app, NotePluginMgr *m, NotePluginSlot *s, b32 force, Arena *avoid) {
     if (!s || !s->used || !s->enabled || s->state == NPLG_STATE_QUARANTINED) return 0;
     if (nplg_is_builtin_path(s->src_path)) {
         cstr_copy_cstr(s->bin_path, PATH_CAP, s->src_path);
-        if (m->guest_running && (force || !s->guest_loaded)) return nplg_guest_load_slot(app, m, s, 0, 0);
+        if (m->guest_running && (force || !s->guest_loaded)) return nplg_guest_load_slot(app, m, s, avoid, 0, 0);
         s->state = NPLG_STATE_OK;
         return 1;
     }
     i64 sz = 0, mt = 0;
     b32 is_dir = 0;
     if (!os_fs_stat(s->src_path, &sz, &mt, &is_dir) || is_dir) {
-        nplg_slot_unload(m, s);
+        nplg_slot_unload(m, s, avoid);
         s->state = NPLG_STATE_ERROR;
         return 0;
     }
@@ -626,19 +630,19 @@ static b32 nplg_sync_slot_file(NoteApp *app, NotePluginMgr *m, NotePluginSlot *s
     if (s->runtime == NPLG_RT_WASM) return nplg_wasm_load(app, s, 0, 0);
     if (s->runtime == NPLG_RT_CAUTO) {
         u64 old_h = s->content_hash;
-        if (!nplg_compile_c_plugin(app, s, 0, 0)) return 0;
-        if (s->guest_loaded && (force || s->content_hash != old_h)) return nplg_guest_load_slot(app, m, s, 0, 0);
+        if (!nplg_compile_c_plugin(app, s, avoid, 0, 0)) return 0;
+        if (s->guest_loaded && (force || s->content_hash != old_h)) return nplg_guest_load_slot(app, m, s, avoid, 0, 0);
         s->state = NPLG_STATE_OK;
         return 1;
     }
-    if (m->guest_running && (force || !s->guest_loaded)) return nplg_guest_load_slot(app, m, s, 0, 0);
+    if (m->guest_running && (force || !s->guest_loaded)) return nplg_guest_load_slot(app, m, s, avoid, 0, 0);
     cstr_copy_cstr(s->bin_path, PATH_CAP, s->src_path);
     s->state = NPLG_STATE_OK;
     return 1;
 }
-static b32 nplg_rescan(NoteApp *app, NotePluginMgr *m, b32 force) {
+static b32 nplg_rescan(NoteApp *app, NotePluginMgr *m, b32 force, Arena *avoid) {
     if (!app || !m || app->no_config || !app->config_dir[0]) return 0;
-    ArenaTemp sc = scratch_begin(0, 0);
+    ArenaTemp sc = nplg_scratch(avoid);
     char *ini_path = arena_push(sc.arena, char, PATH_CAP), *dir_path = arena_push(sc.arena, char, PATH_CAP);
     cstr_fmt(ini_path, PATH_CAP, "%s" NPLG_PATH_SEP "plugins.ini", app->config_dir);
     cstr_fmt(dir_path, PATH_CAP, "%s" NPLG_PATH_SEP "plugins", app->config_dir);
@@ -655,7 +659,7 @@ static b32 nplg_rescan(NoteApp *app, NotePluginMgr *m, b32 force) {
             m->ini_size = isz;
             m->ini_hash = ih;
             m->ini_loaded = 1;
-            nplg_parse_plugins_ini(app, m, str_make(ini_data, ini_len), seen);
+            nplg_parse_plugins_ini(app, m, str_make(ini_data, ini_len), seen, avoid);
             os_mem_free(ini_data);
         }
     } else if (m->ini_loaded) {
@@ -675,7 +679,7 @@ static b32 nplg_rescan(NoteApp *app, NotePluginMgr *m, b32 force) {
             if (!nplg_classify_ext(fn, &rt, &stem) || stem.len <= 0) continue;
             dsig ^= hash64_bytes(fn.data, fn.len) ^ (u64)ents[i].mtime_sec ^ ((u64)ents[i].size << 1);
             cstr_fmt(fpath, PATH_CAP, "%s" NPLG_PATH_SEP "%s", dir_path, ents[i].name);
-            (void)nplg_upsert_slot(m, stem, fpath, rt, 1, NPLG_DEF_FUEL_LIMIT, 0, seen);
+            (void)nplg_upsert_slot(m, stem, fpath, rt, 1, NPLG_DEF_FUEL_LIMIT, 0, seen, avoid);
         }
     }
     if (dsig != m->dir_sig) changed = 1;
@@ -684,7 +688,7 @@ static b32 nplg_rescan(NoteApp *app, NotePluginMgr *m, b32 force) {
     for (i32 i = 0; i < m->count; ++i) {
         if (!seen[i] && nplg_is_builtin_path(m->slots[i].src_path)) seen[i] = 1;
         if (!seen[i]) {
-            nplg_slot_unload(m, &m->slots[i]);
+            nplg_slot_unload(m, &m->slots[i], avoid);
             changed = 1;
         } else {
             if (dst != i) m->slots[dst] = m->slots[i];
@@ -692,7 +696,7 @@ static b32 nplg_rescan(NoteApp *app, NotePluginMgr *m, b32 force) {
         }
     }
     m->count = dst;
-    for (i32 i = 0; i < m->count; ++i) changed |= nplg_sync_slot_file(app, m, &m->slots[i], force);
+    for (i32 i = 0; i < m->count; ++i) changed |= nplg_sync_slot_file(app, m, &m->slots[i], force, avoid);
     scratch_end(sc);
     return changed;
 }
@@ -703,14 +707,14 @@ void note_plugins_init(NoteApp *app) {
     NotePluginMgr *m = nplg_ensure_mgr(app);
     if (!m) return;
     m->initialized = 1;
-    if (!app->no_config) (void)nplg_rescan(app, m, 1);
+    if (!app->no_config) (void)nplg_rescan(app, m, 1, 0);
 }
 void note_plugins_free(NoteApp *app) {
     if (!app || !app->plugin_mgr) return;
     NotePluginMgr *m = (NotePluginMgr *)app->plugin_mgr;
     if (m->guest_running) {
         ArenaTemp sc = scratch_begin(0, 0);
-        (void)nplg_guest_rpc(m, NDG_REQ_QUIT, STR_EMPTY, STR_EMPTY, STR_EMPTY, NPLG_PING_TIMEOUT_MS, sc.arena, 0, 0, 0, 0);
+        (void)nplg_guest_rpc(m, NDG_REQ_QUIT, STR_EMPTY, STR_EMPTY, STR_EMPTY, NPLG_PING_TIMEOUT_MS, sc.arena, sc.arena, 0, 0, 0, 0);
         scratch_end(sc);
     }
     nplg_guest_kill_all(m);
@@ -722,21 +726,21 @@ b32 note_plugins_poll_reload(NoteApp *app, f64 now_sec) {
     NotePluginMgr *m = (app && !app->no_config) ? nplg_ensure_mgr(app) : 0;
     if (!m || (now_sec > 0.0 && m->next_poll_sec > 0.0 && now_sec < m->next_poll_sec)) return 0;
     m->next_poll_sec = (now_sec > 0.0 ? now_sec : os_now_sec()) + NPLG_POLL_INTERVAL_SEC;
-    return nplg_rescan(app, m, 0);
+    return nplg_rescan(app, m, 0, 0);
 }
-static NotePluginSlot *nplg_find_or_scan(NoteApp *app, NotePluginMgr *m, Str name) {
+static NotePluginSlot *nplg_find_or_scan(NoteApp *app, NotePluginMgr *m, Str name, Arena *avoid) {
     NotePluginSlot *p = nplg_find_slot(m, name);
-    if (!p) (void)nplg_rescan(app, m, 0);
+    if (!p) (void)nplg_rescan(app, m, 0, avoid);
     return p ? p : nplg_find_slot(m, name);
 }
 b32 note_plugins_reload_one(NoteApp *app, Str plugin_name) {
     NotePluginMgr *m = nplg_ensure_mgr(app);
-    NotePluginSlot *p = nplg_find_or_scan(app, m, plugin_name);
+    NotePluginSlot *p = nplg_find_or_scan(app, m, plugin_name, 0);
     if (!p) return 0;
-    nplg_slot_unload(m, p);
+    nplg_slot_unload(m, p, 0);
     p->consec_traps = 0;
     if (p->enabled) p->state = NPLG_STATE_OK;
-    return nplg_sync_slot_file(app, m, p, 1);
+    return nplg_sync_slot_file(app, m, p, 1, 0);
 }
 b32 note_plugins_set_enabled(NoteApp *app, Str plugin_name, b32 enabled) {
     NotePluginMgr *m = nplg_ensure_mgr(app);
@@ -744,11 +748,11 @@ b32 note_plugins_set_enabled(NoteApp *app, Str plugin_name, b32 enabled) {
     if (!p) return 0;
     p->enabled = enabled ? 1 : 0;
     if (!p->enabled) {
-        nplg_slot_unload(m, p);
+        nplg_slot_unload(m, p, 0);
         if (p->state != NPLG_STATE_QUARANTINED) p->state = NPLG_STATE_DISABLED;
     } else if (p->state == NPLG_STATE_DISABLED) {
         p->state = NPLG_STATE_OK;
-        (void)nplg_sync_slot_file(app, m, p, 1);
+        (void)nplg_sync_slot_file(app, m, p, 1, 0);
     }
     return 1;
 }
@@ -758,7 +762,7 @@ b32 note_plugins_unquarantine(NoteApp *app, Str plugin_name) {
     if (!p) return 0;
     p->consec_traps = 0;
     p->state = p->enabled ? NPLG_STATE_OK : NPLG_STATE_DISABLED;
-    if (p->enabled) (void)nplg_sync_slot_file(app, m, p, 1);
+    if (p->enabled) (void)nplg_sync_slot_file(app, m, p, 1, 0);
     return 1;
 }
 static b32 note_plugins_load_native(NoteApp *app, Str plugin_name, const char *path,
@@ -769,8 +773,8 @@ static b32 note_plugins_load_native(NoteApp *app, Str plugin_name, const char *p
     if ((!use_path || !use_path[0]) && str_eq_nocase(plugin_name, STR("sqlite"))) use_path = "builtin:sqlite";
     if (!use_path || !use_path[0]) return 0;
     NotePluginSlot *p = nplg_upsert_slot(m, plugin_name, use_path, NPLG_RT_NATIVE,
-                                         1, NPLG_DEF_FUEL_LIMIT, 1, 0);
-    return p ? nplg_guest_load_slot(app, m, p, err, err_cap) : 0;
+                                         1, NPLG_DEF_FUEL_LIMIT, 1, 0, 0);
+    return p ? nplg_guest_load_slot(app, m, p, 0, err, err_cap) : 0;
 }
 b32 note_plugins_call(NoteApp *app, Str plugin_name, Str op, Str payload,
                       Arena *out_arena, Str *out_reply, char *err, isize err_cap) {
@@ -781,10 +785,10 @@ b32 note_plugins_call(NoteApp *app, Str plugin_name, Str op, Str payload,
         if (err && err_cap > 0) cstr_copy_cstr(err, err_cap, "invalid plugin name");
         return 0;
     }
-    NotePluginSlot *p = nplg_find_or_scan(app, m, plugin_name);
+    NotePluginSlot *p = nplg_find_or_scan(app, m, plugin_name, out_arena);
     if (!p && str_eq_nocase(plugin_name, STR("sqlite"))) {
         p = nplg_upsert_slot(m, STR("sqlite"), "builtin:sqlite", NPLG_RT_NATIVE,
-                             1, NPLG_DEF_FUEL_LIMIT, 1, 0);
+                             1, NPLG_DEF_FUEL_LIMIT, 1, 0, out_arena);
     }
     if (!p || !p->enabled || p->state == NPLG_STATE_QUARANTINED) {
         if (err && err_cap > 0) cstr_copy_cstr(err, err_cap, !p ? "plugin not found" : (!p->enabled ? "plugin is disabled" : "plugin is quarantined"));

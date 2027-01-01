@@ -303,6 +303,7 @@ i32 note_bincache_open_restored_tab(NoteApp *app, const char *path, b32 is_scrat
          view_id == (u32)VIEW_SQLITE || view_id == (u32)VIEW_BIN_INFO)) {
         (void)note_tab_set_view(0, t, (NoteViewId)view_id);
     }
+    (void)note_viewstate_apply_tab(app, t);
     scratch_end(scratch);
     return idx;
 }
@@ -399,7 +400,8 @@ b32 note_bincache_load_session(NoteApp *app) {
 
     for (u32 i = 0u; i < tab_count && app->tab_count < NOTE_MAX_TABS; ++i) {
         const NdbcTabRec *rec = &recs[i];
-        if (!rec->path[0] || os_fs_mtime_sec(rec->path) <= 0) continue;
+        if (!rec->path[0]) continue;
+        b32 is_scr = ((rec->flags & (u32)NDBC_F_SCRATCH) != 0u) ? 1 : 0;
         i32 dup_idx = IDX_NONE;
         for (i32 j = 0; j < app->tab_count; ++j) {
             if (cstr_eq(app->tabs[j].path, rec->path)) {
@@ -411,7 +413,18 @@ b32 note_bincache_load_session(NoteApp *app) {
             idx_map[i] = dup_idx;
             continue;
         }
+        if (os_fs_mtime_sec(rec->path) <= 0) {
+            if (!is_scr) {
+                idx_map[i] = note_app_open_missing_tab(app, rec->path, 0,
+                                                       "File not found on disk", 0);
+            }
+            continue;
+        }
         idx_map[i] = ndbc_open_restored_tab(app, rec);
+        if (idx_map[i] < 0 && !is_scr) {
+            idx_map[i] = note_app_open_missing_tab(app, rec->path, 0,
+                                                   "File could not be opened", 0);
+        }
     }
 
     if (app->tab_count > 0) {

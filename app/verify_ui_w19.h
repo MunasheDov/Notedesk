@@ -29,6 +29,7 @@ static const char *const kW19ScenNames[] = {
     "w24_spell_and_folder_search",
     "svg_pan_zoom_bg_picker",
     "w19_3d_pick_and_focus",
+    "recent_pin_and_viewstate",
 };
 
 /* ---- Shared Binary Fixture Builders ---- */
@@ -851,6 +852,128 @@ static i32 vui_scen_w19_3d_pick_and_focus(VuiSession *s, const char *name) {
     return viols;
 }
 
+static i32 vui_scen_recent_pin_and_viewstate(VuiSession *s, const char *name) {
+    NoteApp *app = s->app;
+    i32 viols = 0;
+    const char *base_dir = app->cache_dir[0] ? app->cache_dir : "/tmp/notedesk_vui_demo";
+    (void)os_fs_mkdir_p(base_dir);
+    char *paths = (char *)os_mem_calloc(3u, PATH_CAP);
+    if (!paths) return 1;
+    char *p1 = paths;
+    char *p2 = paths + PATH_CAP;
+    char *p3 = paths + PATH_CAP * 2;
+    cstr_fmt(p1, PATH_CAP, "%s/rec_one.txt", base_dir);
+    cstr_fmt(p2, PATH_CAP, "%s/rec_two.txt", base_dir);
+    cstr_fmt(p3, PATH_CAP, "%s/rec_three.txt", base_dir);
+    {
+        ArenaTemp wsc = scratch_begin(0, 0);
+        char *buf = arena_push(wsc.arena, char, 8192);
+        StrBuf sb = sb_from_buf(buf, 8192);
+        for (i32 i = 0; i < 160; ++i) sb_fmt(&sb, "Recent scroll test line %03d\n", i + 1);
+        (void)os_fs_write_file_atomic(p1, (const u8 *)sb.buf, sb.len);
+        (void)os_fs_write_file_atomic(p2, (const u8 *)sb.buf, sb.len);
+        (void)os_fs_write_file_atomic(p3, (const u8 *)sb.buf, sb.len);
+        scratch_end(wsc);
+    }
+
+    app->recent_count = 0;
+    (void)note_app_open_path_ex(app, p1, 0, 0);
+    NoteTab *t = note_app_active_tab(app);
+    if (t) t->top_line = 64;
+    (void)note_app_open_path_ex(app, p2, 0, 1);
+    (void)note_app_open_path_ex(app, p3, 0, 1);
+    viols += vui_step_frame(s, name);
+    note_app_toggle_popover(app, POP_RECENT);
+    viols += vui_step_frame(s, name);
+    UiVRect pin_r = {0};
+    i32 pin_cnt = 0;
+    for (i32 i = 1; i <= s->verify->node_count; ++i) {
+        const UiWidgetNode *nd = &s->verify->nodes[i];
+        if (nd->type_id == (u16)NOTE_WT_RECENT_PIN) {
+            pin_cnt++;
+            if (pin_cnt == 3) pin_r = nd->rect;
+        }
+    }
+    if (pin_cnt < 3 || pin_r.w <= 0 || pin_r.h <= 0) {
+        vui_printf(1, "ASSERT_FAIL %s expected >= 3 recent pin buttons (got %d)\n", name, pin_cnt);
+        viols++;
+    } else {
+        viols += vui_click(s, name, pin_r.x + pin_r.w / 2, pin_r.y + pin_r.h / 2, OS_MBTN_LEFT);
+        if (app->popover != POP_RECENT || !app->recent[0].pinned || !cstr_eq(app->recent[0].path, p1)) {
+            vui_printf(1, "ASSERT_FAIL %s star click did not pin rec_one.txt to top\n", name);
+            viols++;
+        }
+        viols += vui_w15_step_light_dark(s, name);
+    }
+    note_app_close_popover(app, 0);
+    (void)note_app_open_path_ex(app, p1, 0, 1);
+    viols += vui_step_frame(s, name);
+    t = note_app_active_tab(app);
+    if (!t || t->top_line != 64) {
+        vui_printf(1, "ASSERT_FAIL %s rec_one.txt scroll top_line=%lld want 64\n", name, t ? t->top_line : -1LL);
+        viols++;
+    }
+    note_app_toggle_popover(app, POP_SESSIONS);
+    viols += vui_step_frame(s, name);
+    if (!vui_has_widget_node(s, NOTE_WT_POPOVER, STR("sessions_popover"))) {
+        vui_printf(1, "ASSERT_FAIL %s sessions_popover did not open\n", name);
+        viols++;
+    } else {
+        viols += vui_send_text(s, name, STR("vui_demo"));
+        viols += vui_click_widget(s, name, STR("Save"));
+        viols += vui_w15_step_light_dark(s, name);
+        viols += vui_click_widget(s, name, STR("Open Session"));
+        if (app->quit_requested || app->tab_count < 1) {
+            vui_printf(1, "ASSERT_FAIL %s reload session quit=%d tabs=%d\n", name, app->quit_requested, app->tab_count);
+            viols++;
+        }
+        (void)note_named_sess_delete(app, STR("vui_demo"));
+    }
+    note_app_close_popover(app, 0);
+    i32 miss_ti = note_app_open_missing_tab(app, "/nonexistent/missing_file.c", 0, 0, "vui_demo");
+    if (miss_ti >= 0) {
+        app->active_tab = miss_ti;
+        viols += vui_w15_step_light_dark(s, name);
+        note_app_close_tab(app, miss_ti, 1);
+    }
+    viols += vui_step_frame(s, name);
+    if (app->tab_count >= 3) {
+        i32 st = app->active_tab;
+        s->inp.mouse_x = 40;
+        s->inp.mouse_y = 10;
+        s->inp.scroll_y = 1.0f;
+        viols += vui_step_frame(s, name);
+        if (app->active_tab != (st + 1) % app->tab_count) {
+            vui_printf(1, "ASSERT_FAIL %s tab wheel\n", name);
+            viols++;
+        }
+        s->inp.mouse_x = 300;
+        s->inp.mouse_y = 300;
+        s->inp.mods = OS_MOD_ALT;
+        s->inp.scroll_y = -1.0f;
+        viols += vui_step_frame(s, name);
+        s->inp.mods = 0;
+        if (app->active_tab != st) {
+            vui_printf(1, "ASSERT_FAIL %s Alt+Wheel\n", name);
+            viols++;
+        }
+        vui_send_key(s, OS_KEY_1, OS_MOD_CTRL);
+        viols += vui_step_frame(s, name);
+        b32 ok_1 = (app->active_tab == 0);
+        vui_send_key(s, OS_KEY_9, OS_MOD_CTRL);
+        viols += vui_step_frame(s, name);
+        b32 ok_9 = (app->active_tab == app->tab_count - 1);
+        vui_send_key(s, OS_KEY_PAGE_UP, OS_MOD_CTRL);
+        viols += vui_step_frame(s, name);
+        if (!ok_1 || !ok_9 || app->active_tab != app->tab_count - 2) {
+            vui_printf(1, "ASSERT_FAIL %s tab chords\n", name);
+            viols++;
+        }
+    }
+    os_mem_free(paths);
+    return viols;
+}
+
 static i32 vui_run_w19_scenario(VuiSession *s, const char *name, b32 *out_matched) {
     *out_matched = 1;
     if (cstr_eq(name, "w19_i18n_japanese_live"))       return vui_scen_w19_i18n_japanese_live(s, name);
@@ -861,6 +984,7 @@ static i32 vui_run_w19_scenario(VuiSession *s, const char *name, b32 *out_matche
     if (cstr_eq(name, "w24_spell_and_folder_search"))  return vui_scen_w24_spell_and_folder_search(s, name);
     if (cstr_eq(name, "svg_pan_zoom_bg_picker"))       return vui_scen_svg_pan_zoom_bg_picker(s, name);
     if (cstr_eq(name, "w19_3d_pick_and_focus"))        return vui_scen_w19_3d_pick_and_focus(s, name);
+    if (cstr_eq(name, "recent_pin_and_viewstate"))     return vui_scen_recent_pin_and_viewstate(s, name);
     *out_matched = 0;
     return 0;
 }

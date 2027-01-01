@@ -20,18 +20,49 @@ enum {
     NOTE_INST_SUN_SAFE_MAX    = 100,
     NOTE_INST_STALE_AGE_SEC   = 86400,
     NOTE_INST_FILE_PFX_LEN    = 5,
+    NOTE_INST_WIN_PFX_LEN     = 4,
+    NOTE_INST_WIN_FIELDS      = 6,
+    NOTE_INST_WIN_IDX_W       = 2,
+    NOTE_INST_WIN_IDX_H       = 3,
+    NOTE_INST_WIN_IDX_POS     = 4,
+    NOTE_INST_WIN_IDX_MAX     = 5,
+    NOTE_INST_WIN_ARG_CAP     = 48,
+    NOTE_INST_RELAUNCH_EXTRA  = 4,
     NOTE_INST_RELAUNCH_PFX    = 23,
     NOTE_INST_PROC_BUF_CAP    = 64,
 };
 
 typedef struct {
-    u32  pid;
-    b32  is_primary;
-    char ini_path[PATH_CAP];
-    char ipc_ep[PATH_CAP];
-    char files[NOTE_INST_MAX_FILES][PATH_CAP];
-    i32  file_count;
+    u32                pid;
+    b32                is_primary;
+    b32                has_win;
+    OS_WindowPlacement win;
+    char               ini_path[PATH_CAP];
+    char               ipc_ep[PATH_CAP];
+    char               files[NOTE_INST_MAX_FILES][PATH_CAP];
+    i32                file_count;
 } NoteInstRecord;
+
+static inline b32 note_instances_parse_win_line(Str ln, OS_WindowPlacement *out) {
+    if (!out || !str_starts_with(ln, STR("WIN ")) || ln.len <= NOTE_INST_WIN_PFX_LEN) return 0;
+    Str rem = str_trim(str_slice(ln, NOTE_INST_WIN_PFX_LEN, ln.len));
+    i64 vals[NOTE_INST_WIN_FIELDS] = {0};
+    for (i32 fi = 0; fi < NOTE_INST_WIN_FIELDS; ++fi) {
+        rem = str_trim(rem);
+        if (rem.len <= 0) return 0;
+        Cut tok = str_cut(rem, ' ');
+        Str part = tok.ok ? tok.head : rem;
+        rem = tok.ok ? tok.tail : STR_EMPTY;
+        if (!str_parse_i64(part, &vals[fi])) return 0;
+    }
+    out->x = (i32)vals[0];
+    out->y = (i32)vals[1];
+    out->w = (i32)vals[NOTE_INST_WIN_IDX_W];
+    out->h = (i32)vals[NOTE_INST_WIN_IDX_H];
+    out->has_pos = (vals[NOTE_INST_WIN_IDX_POS] != 0) ? 1 : 0;
+    out->maximized = (vals[NOTE_INST_WIN_IDX_MAX] != 0) ? 1 : 0;
+    return 1;
+}
 
 static inline b32 note_instances_dir(const char *cache_dir, char *out, isize cap) {
     if (!out || cap <= 0) return 0;
@@ -268,6 +299,11 @@ static inline b32 note_instances_is_update_quit_req(Str req) {
 static inline void note_instances_format_quit_reply(const NoteApp *app, StrBuf *out) {
     if (!out) return;
     sb_cstr(out, "OK SAVE_AND_QUIT_FOR_UPDATE\n");
+    OS_WindowPlacement wp = {0};
+    if (os_window_get_placement(&wp)) {
+        sb_fmt(out, "WIN %d %d %d %d %d %d\n",
+               wp.x, wp.y, wp.w, wp.h, wp.has_pos ? 1 : 0, wp.maximized ? 1 : 0);
+    }
     for (i32 i = 0; app && app->tabs && i < app->tab_count && i < NOTE_INST_MAX_FILES; ++i) {
         const NoteTab *t = &app->tabs[i];
         if (!t->is_diff && !t->is_scratch && t->path[0]) {
@@ -323,12 +359,18 @@ static inline i32 note_instances_prepare_update_restart(NoteApp *app, char *out_
                 if (str_find(rstr, STR("OK SAVE_AND_QUIT_FOR_UPDATE")) >= 0) {
                     acked = 1;
                     rec->file_count = 0;
+                    rec->has_win = 0;
+                    mem_zero(&rec->win, sizeof(rec->win));
                     Str rem = rstr;
-                    while (rem.len > 0 && rec->file_count < NOTE_INST_MAX_FILES) {
+                    while (rem.len > 0) {
                         Cut lc = str_cut(rem, '\n');
                         rem = lc.ok ? lc.tail : STR_EMPTY;
                         Str ln = str_trim(lc.head);
-                        if (str_starts_with(ln, STR("FILE ")) && ln.len > NOTE_INST_FILE_PFX_LEN) {
+                        if (str_starts_with(ln, STR("WIN "))) {
+                            if (note_instances_parse_win_line(ln, &rec->win)) rec->has_win = 1;
+                        } else if (str_starts_with(ln, STR("FILE ")) &&
+                                   ln.len > NOTE_INST_FILE_PFX_LEN &&
+                                   rec->file_count < NOTE_INST_MAX_FILES) {
                             Str fp = str_trim(str_slice(ln, NOTE_INST_FILE_PFX_LEN, ln.len));
                             if (fp.len > 0) cstr_copy(rec->files[rec->file_count++], PATH_CAP, fp);
                         }
@@ -346,6 +388,11 @@ static inline i32 note_instances_prepare_update_restart(NoteApp *app, char *out_
 
         note_instances_remove_stale_entry(fpath, rec->ipc_ep);
         sb_cstr(&msb, "INSTANCE\n");
+        if (rec->has_win) {
+            sb_fmt(&msb, "WIN %d %d %d %d %d %d\n",
+                   rec->win.x, rec->win.y, rec->win.w, rec->win.h,
+                   rec->win.has_pos ? 1 : 0, rec->win.maximized ? 1 : 0);
+        }
         for (i32 fi = 0; fi < rec->file_count; ++fi) {
             sb_fmt(&msb, "FILE %s\n", rec->files[fi]);
             if (out_sibling_files && out_fidx < max_files && out_sibling_files[out_fidx]) {
@@ -396,9 +443,13 @@ static inline i32 note_instances_relaunch_siblings(NoteApp *app, const char *new
         return 0;
     }
 
+    isize argv_cap = (isize)NOTE_INST_MAX_FILES + (isize)NOTE_INST_RELAUNCH_EXTRA;
     const char **argv = arena_push(sc.arena, const char *, NOTE_INST_MAX_FILES);
+    const char **spawn_argv = arena_push(sc.arena, const char *, argv_cap);
     isize argc = 0;
     b32 in_inst = 0;
+    b32 has_win = 0;
+    OS_WindowPlacement inst_wp = {0};
     i32 spawned = 0;
     Str rem = str_make(data, len);
     while (rem.len > 0 && spawned < NOTE_INST_MAX_SIBLINGS) {
@@ -409,12 +460,35 @@ static inline i32 note_instances_relaunch_siblings(NoteApp *app, const char *new
         if (str_eq(ln, STR("INSTANCE"))) {
             in_inst = 1;
             argc = 0;
+            has_win = 0;
+            mem_zero(&inst_wp, sizeof(inst_wp));
         } else if (str_eq(ln, STR("END_INSTANCE"))) {
             if (in_inst) {
-                if (os_spawn_detached(exe, argc > 0 ? argv : 0, argc)) spawned++;
+                isize spawn_argc = 0;
+                spawn_argv[spawn_argc++] = "--new-window";
+                if (has_win) {
+                    if (inst_wp.has_pos) {
+                        char *pa = arena_push(sc.arena, char, NOTE_INST_WIN_ARG_CAP);
+                        cstr_fmt(pa, NOTE_INST_WIN_ARG_CAP, "--pos=%d,%d", inst_wp.x, inst_wp.y);
+                        spawn_argv[spawn_argc++] = pa;
+                    }
+                    if (inst_wp.w > 0 && inst_wp.h > 0) {
+                        char *sa = arena_push(sc.arena, char, NOTE_INST_WIN_ARG_CAP);
+                        cstr_fmt(sa, NOTE_INST_WIN_ARG_CAP, "--size=%d,%d", inst_wp.w, inst_wp.h);
+                        spawn_argv[spawn_argc++] = sa;
+                    }
+                    if (inst_wp.maximized) spawn_argv[spawn_argc++] = "--maximized";
+                }
+                for (isize ai = 0; ai < argc && spawn_argc < argv_cap; ++ai) {
+                    spawn_argv[spawn_argc++] = argv[ai];
+                }
+                if (os_spawn_detached(exe, spawn_argc > 0 ? spawn_argv : 0, spawn_argc)) spawned++;
                 in_inst = 0;
                 argc = 0;
+                has_win = 0;
             }
+        } else if (in_inst && str_starts_with(ln, STR("WIN "))) {
+            if (note_instances_parse_win_line(ln, &inst_wp)) has_win = 1;
         } else if (in_inst && str_starts_with(ln, STR("FILE ")) &&
                    ln.len > NOTE_INST_FILE_PFX_LEN && argc < NOTE_INST_MAX_FILES) {
             Str fp = str_trim(str_slice(ln, NOTE_INST_FILE_PFX_LEN, ln.len));

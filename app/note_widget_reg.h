@@ -29,6 +29,7 @@ enum {
     NOTE_WT_JSON_TREE     = UI_WT_APP_BASE + 15,
     NOTE_WT_MINIMAP       = UI_WT_APP_BASE + 16,
     NOTE_WT_VIS_PREVIEW   = UI_WT_APP_BASE + 17,
+    NOTE_WT_RECENT_PIN    = UI_WT_APP_BASE + 18,
 };
 
 #if defined(BASE_UI_VERIFY) && BASE_UI_VERIFY
@@ -54,6 +55,7 @@ static inline void note_ui_verify_register_app(UiVerify *v) {
     ui_verify_register_type(v, NOTE_WT_JSON_TREE,     "json_tree",     UI_WK_INTERACTIVE);
     ui_verify_register_type(v, NOTE_WT_MINIMAP,       "minimap",       UI_WK_INTERACTIVE);
     ui_verify_register_type(v, NOTE_WT_VIS_PREVIEW,   "vis_preview",   UI_WK_INTERACTIVE);
+    ui_verify_register_type(v, NOTE_WT_RECENT_PIN,    "recent_pin",    UI_WK_INTERACTIVE);
 }
 
 #define NOTE_REG_BEGIN(c, wt, kind, lbl, r, fl, cf, cl) \
@@ -160,6 +162,18 @@ static inline void note_json_tree_canvas_end(SwCanvas *c) {
     NOTE_REG_END(c);
 }
 
+static inline b32 note_recent_pin_begin_impl(SwCanvas *c, const OS_Input *inp, b32 allow,
+                                             Rect pr UI_SRC_PARAMS) {
+    NOTE_REG_BEGIN(c, NOTE_WT_RECENT_PIN, UI_WK_INTERACTIVE, STR("pin"), pr, UI_WF_ENABLED, ui_f_, ui_l_);
+    (void)c;
+    return allow && rect_contains_raw(pr, inp->mouse_x, inp->mouse_y);
+}
+
+static inline void note_recent_pin_end(SwCanvas *c) {
+    (void)c;
+    NOTE_REG_END(c);
+}
+
 #if defined(BASE_UI_VERIFY) && BASE_UI_VERIFY
 #define note_surface_begin(c, wt, nm, r, fl) \
     note_surface_begin_impl((c), (wt), (nm), (r), (fl), __FILE__, __LINE__)
@@ -175,6 +189,8 @@ static inline void note_json_tree_canvas_end(SwCanvas *c) {
     note_vscrollbar_begin_impl((c), (inp), (al), (r), __FILE__, __LINE__)
 #define note_json_tree_canvas_begin(c, inp, al, r) \
     note_json_tree_canvas_begin_impl((c), (inp), (al), (r), __FILE__, __LINE__)
+#define note_recent_pin_begin(c, inp, al, r) \
+    note_recent_pin_begin_impl((c), (inp), (al), (r), __FILE__, __LINE__)
 #else
 #define note_surface_begin          note_surface_begin_impl
 #define note_win_btn_begin          note_win_btn_begin_impl
@@ -183,4 +199,5 @@ static inline void note_json_tree_canvas_end(SwCanvas *c) {
 #define note_editor_canvas_begin    note_editor_canvas_begin_impl
 #define note_vscrollbar_begin       note_vscrollbar_begin_impl
 #define note_json_tree_canvas_begin note_json_tree_canvas_begin_impl
+#define note_recent_pin_begin       note_recent_pin_begin_impl
 #endif

@@ -91,11 +91,20 @@ static const NoteCmdDef kNoteCommands[] = {
       OS_KEY_R, OS_MOD_CTRL, CMD_F_GLOBAL | CMD_F_PALETTE | CMD_F_CTX_TAB | CMD_F_HELP | CMD_F_NEEDS_TAB },
     { CMD_CLOSE_OTHER_TABS, "File", "Close Other Tabs", "",
       OS_KEY_NONE, 0, CMD_F_PALETTE | CMD_F_CTX_TAB | CMD_F_NEEDS_TAB },
-    { CMD_NEXT_TAB, "File", "Next Tab", "Ctrl+Tab",
-      OS_KEY_TAB, OS_MOD_CTRL, CMD_F_GLOBAL | CMD_F_PALETTE | CMD_F_HELP },
-    { CMD_PREV_TAB, "File", "Previous Tab", "Ctrl+Shift+Tab",
-      OS_KEY_TAB, OS_MOD_CTRL | OS_MOD_SHIFT, CMD_F_GLOBAL | CMD_F_PALETTE },
+    { CMD_NEXT_TAB, "File", "Next Tab", "Ctrl+Tab / Ctrl+PgDn", OS_KEY_TAB, OS_MOD_CTRL, CMD_F_GLOBAL | CMD_F_PALETTE | CMD_F_HELP },
+    { CMD_PREV_TAB, "File", "Previous Tab", "Ctrl+Shift+Tab / Ctrl+PgUp", OS_KEY_TAB, OS_MOD_CTRL | OS_MOD_SHIFT, CMD_F_GLOBAL | CMD_F_PALETTE | CMD_F_HELP },
+    { CMD_TAB_1, "File", "Switch to Tab 1", "Ctrl+1", OS_KEY_1, OS_MOD_CTRL, CMD_F_GLOBAL | CMD_F_PALETTE | CMD_F_HELP },
+    { CMD_TAB_2, "File", "Switch to Tab 2", "Ctrl+2", OS_KEY_2, OS_MOD_CTRL, CMD_F_GLOBAL | CMD_F_PALETTE },
+    { CMD_TAB_3, "File", "Switch to Tab 3", "Ctrl+3", OS_KEY_3, OS_MOD_CTRL, CMD_F_GLOBAL | CMD_F_PALETTE },
+    { CMD_TAB_4, "File", "Switch to Tab 4", "Ctrl+4", OS_KEY_4, OS_MOD_CTRL, CMD_F_GLOBAL | CMD_F_PALETTE },
+    { CMD_TAB_5, "File", "Switch to Tab 5", "Ctrl+5", OS_KEY_5, OS_MOD_CTRL, CMD_F_GLOBAL | CMD_F_PALETTE },
+    { CMD_TAB_6, "File", "Switch to Tab 6", "Ctrl+6", OS_KEY_6, OS_MOD_CTRL, CMD_F_GLOBAL | CMD_F_PALETTE },
+    { CMD_TAB_7, "File", "Switch to Tab 7", "Ctrl+7", OS_KEY_7, OS_MOD_CTRL, CMD_F_GLOBAL | CMD_F_PALETTE },
+    { CMD_TAB_8, "File", "Switch to Tab 8", "Ctrl+8", OS_KEY_8, OS_MOD_CTRL, CMD_F_GLOBAL | CMD_F_PALETTE },
+    { CMD_TAB_LAST, "File", "Switch to Last Tab", "Ctrl+9", OS_KEY_9, OS_MOD_CTRL, CMD_F_GLOBAL | CMD_F_PALETTE | CMD_F_HELP },
     { CMD_OPEN_RECENT, "File", "Recent Files", "",
+      OS_KEY_NONE, 0, CMD_F_PALETTE },
+    { CMD_SESSIONS, "File", "Sessions (Save / Open)", "",
       OS_KEY_NONE, 0, CMD_F_PALETTE },
     { CMD_OPEN_SCRATCH_FOLDER, "File", "Open Scratches Folder", "",
       OS_KEY_NONE, 0, CMD_F_PALETTE },
@@ -441,6 +450,8 @@ NoteCmdId note_cmd_match_key_app(const NoteApp *app, OS_Key key, u32 mods, NoteF
         !note_cmd_has_override(app, CMD_FONT_SIZE_INC)) {
         return CMD_FONT_SIZE_INC;
     }
+    if (key == OS_KEY_PAGE_DOWN && m == OS_MOD_CTRL && !note_cmd_has_override(app, CMD_NEXT_TAB)) return CMD_NEXT_TAB;
+    if (key == OS_KEY_PAGE_UP && m == OS_MOD_CTRL && !note_cmd_has_override(app, CMD_PREV_TAB)) return CMD_PREV_TAB;
     if (key == OS_KEY_BACK_NAV && m == 0 && !note_cmd_has_override(app, CMD_NAV_BACK)) return CMD_NAV_BACK;
     if (key == OS_KEY_FWD_NAV && m == 0 && !note_cmd_has_override(app, CMD_NAV_FORWARD)) return CMD_NAV_FORWARD;
     return CMD_NONE;
@@ -673,7 +684,7 @@ static b32 note_cmd_exec_edit(NoteApp *app, NoteTab *tab, NoteCmdId id, f64 now_
 static b32 note_cmd_is_popover_cmd(NoteCmdId id) {
     return id == CMD_OPEN_PALETTE || id == CMD_OPEN_HELP || id == CMD_OPEN_CHANGELOG ||
            id == CMD_OPEN_SETTINGS || id == CMD_OPEN_THEME_STUDIO || id == CMD_OPEN_KEYBINDS ||
-           id == CMD_OPEN_TOOLS || id == CMD_OPEN_RECENT ||
+           id == CMD_OPEN_TOOLS || id == CMD_OPEN_RECENT || id == CMD_SESSIONS ||
            id == CMD_OPEN_LANG || id == CMD_OPEN_INDENT || id == CMD_OPEN_UPDATER ||
            id == CMD_OPEN_PLUGINS || id == CMD_OPEN_MODE_PICKER ||
            id == CMD_EXPORT_MENU || id == CMD_DEFAULT_APPS_SETUP || id == CMD_ABOUT;
@@ -752,11 +763,7 @@ b32 note_cmd_exec_ex(NoteApp *app, NoteCmdId id, f64 now_sec, b32 is_repeat) {
         case CMD_NEXT_TAB:
         case CMD_PREV_TAB:
             if (app->tab_count <= 1) return 0;
-            app->active_tab = (app->active_tab + (id == CMD_NEXT_TAB ? 1 : -1) + app->tab_count) %
-                              app->tab_count;
-            app->fast_paint.valid = 0;
-            note_app_sync_window_title(app);
-            return 1;
+            return note_app_switch_tab(app, (app->active_tab + (id == CMD_NEXT_TAB ? 1 : -1) + app->tab_count) % app->tab_count, now_sec);
         case CMD_OPEN_RECENT:
             note_app_toggle_popover(app, POP_RECENT);
             return 1;
@@ -931,56 +938,31 @@ Str note_cmd_badge(const NoteApp *app, NoteCmdId id) {
                              ? &app->tabs[app->active_tab]
                              : 0;
     switch (id) {
-        case CMD_TOGGLE_MD_WYSIWYG:
-            return (tab && !tab->is_diff && tab->md_wysiwyg) ? STR("ON") : STR("OFF");
-        case CMD_TABLE_TOGGLE_HEADER:
-            return (tab && !tab->is_diff && (!tab->table || tab->table->has_header)) ? STR("ON") : STR("OFF");
-        case CMD_TOGGLE_WORD_WRAP:
-            return app->word_wrap ? STR("ON") : STR("OFF");
-        case CMD_TOGGLE_LINE_NUMBERS:
-            return app->show_line_numbers ? STR("ON") : STR("OFF");
-        case CMD_TOGGLE_WHITESPACE:
-            return app->show_whitespace ? STR("ON") : STR("OFF");
-        case CMD_TOGGLE_SYNTAX:
-            return app->syntax_highlight ? STR("ON") : STR("OFF");
-        case CMD_TOGGLE_AUTO_INDENT:
-            return app->auto_indent ? STR("ON") : STR("OFF");
-        case CMD_TOGGLE_SMART_WRAP:
-            return app->smart_wrap_selection ? STR("ON") : STR("OFF");
-        case CMD_TOGGLE_SMOOTH_SCROLL:
-            return app->scroll_smooth ? STR("ON") : STR("OFF");
-        case CMD_TOGGLE_DISTRACTION_FREE:
-            return app->distraction_free ? STR("ON") : STR("OFF");
-        case CMD_TOGGLE_RESTORE_SESSION:
-            return app->restore_session ? STR("ON") : STR("OFF");
-        case CMD_TOGGLE_AGENT_IPC:
-            return app->agent_ipc_enabled ? STR("ON") : STR("OFF");
-        case CMD_THEME_DARK:
-            return (app->theme_id == THEME_DARK) ? STR("Active") : STR_EMPTY;
-        case CMD_THEME_LIGHT:
-            return (app->theme_id == THEME_LIGHT) ? STR("Active") : STR_EMPTY;
-        case CMD_THEME_MIDNIGHT:
-            return (app->theme_id == THEME_MIDNIGHT) ? STR("Active") : STR_EMPTY;
-        case CMD_THEME_HIGH_CONTRAST:
-            return (app->theme_id == THEME_HIGH_CONTRAST) ? STR("Active") : STR_EMPTY;
-        case CMD_MARGIN_OFF:
-            return (app->wide_margin == NOTE_MARGIN_OFF) ? STR("Active") : STR_EMPTY;
-        case CMD_MARGIN_AUTO:
-            return (app->wide_margin == NOTE_MARGIN_AUTO) ? STR("Active") : STR_EMPTY;
-        case CMD_MARGIN_COMPACT:
-            return (app->wide_margin == NOTE_MARGIN_COMPACT) ? STR("Active") : STR_EMPTY;
-        case CMD_MARGIN_BALANCED:
-            return (app->wide_margin == NOTE_MARGIN_BALANCED) ? STR("Active") : STR_EMPTY;
-        case CMD_MARGIN_WIDE:
-            return (app->wide_margin == NOTE_MARGIN_WIDE) ? STR("Active") : STR_EMPTY;
-        case CMD_EOL_LF:
-            return (tab && !tab->is_diff && tab->doc.eol == NOTE_EOL_LF) ? STR("Active") : STR_EMPTY;
-        case CMD_EOL_CRLF:
-            return (tab && !tab->is_diff && tab->doc.eol == NOTE_EOL_CRLF) ? STR("Active") : STR_EMPTY;
-        case CMD_EOL_CR:
-            return (tab && !tab->is_diff && tab->doc.eol == NOTE_EOL_CR) ? STR("Active") : STR_EMPTY;
-        case CMD_DIFF_COMPARE:
-            return note_diff_is_active(app) ? STR("Active") : STR_EMPTY;
+        case CMD_TOGGLE_MD_WYSIWYG:       return (tab && !tab->is_diff && tab->md_wysiwyg) ? STR("ON") : STR("OFF");
+        case CMD_TABLE_TOGGLE_HEADER:     return (tab && !tab->is_diff && (!tab->table || tab->table->has_header)) ? STR("ON") : STR("OFF");
+        case CMD_TOGGLE_WORD_WRAP:        return app->word_wrap ? STR("ON") : STR("OFF");
+        case CMD_TOGGLE_LINE_NUMBERS:     return app->show_line_numbers ? STR("ON") : STR("OFF");
+        case CMD_TOGGLE_WHITESPACE:       return app->show_whitespace ? STR("ON") : STR("OFF");
+        case CMD_TOGGLE_SYNTAX:           return app->syntax_highlight ? STR("ON") : STR("OFF");
+        case CMD_TOGGLE_AUTO_INDENT:      return app->auto_indent ? STR("ON") : STR("OFF");
+        case CMD_TOGGLE_SMART_WRAP:       return app->smart_wrap_selection ? STR("ON") : STR("OFF");
+        case CMD_TOGGLE_SMOOTH_SCROLL:    return app->scroll_smooth ? STR("ON") : STR("OFF");
+        case CMD_TOGGLE_DISTRACTION_FREE: return app->distraction_free ? STR("ON") : STR("OFF");
+        case CMD_TOGGLE_RESTORE_SESSION:  return app->restore_session ? STR("ON") : STR("OFF");
+        case CMD_TOGGLE_AGENT_IPC:        return app->agent_ipc_enabled ? STR("ON") : STR("OFF");
+        case CMD_THEME_DARK:              return (app->theme_id == THEME_DARK) ? STR("Active") : STR_EMPTY;
+        case CMD_THEME_LIGHT:             return (app->theme_id == THEME_LIGHT) ? STR("Active") : STR_EMPTY;
+        case CMD_THEME_MIDNIGHT:          return (app->theme_id == THEME_MIDNIGHT) ? STR("Active") : STR_EMPTY;
+        case CMD_THEME_HIGH_CONTRAST:     return (app->theme_id == THEME_HIGH_CONTRAST) ? STR("Active") : STR_EMPTY;
+        case CMD_MARGIN_OFF:              return (app->wide_margin == NOTE_MARGIN_OFF) ? STR("Active") : STR_EMPTY;
+        case CMD_MARGIN_AUTO:             return (app->wide_margin == NOTE_MARGIN_AUTO) ? STR("Active") : STR_EMPTY;
+        case CMD_MARGIN_COMPACT:          return (app->wide_margin == NOTE_MARGIN_COMPACT) ? STR("Active") : STR_EMPTY;
+        case CMD_MARGIN_BALANCED:         return (app->wide_margin == NOTE_MARGIN_BALANCED) ? STR("Active") : STR_EMPTY;
+        case CMD_MARGIN_WIDE:             return (app->wide_margin == NOTE_MARGIN_WIDE) ? STR("Active") : STR_EMPTY;
+        case CMD_EOL_LF:                  return (tab && !tab->is_diff && tab->doc.eol == NOTE_EOL_LF) ? STR("Active") : STR_EMPTY;
+        case CMD_EOL_CRLF:                return (tab && !tab->is_diff && tab->doc.eol == NOTE_EOL_CRLF) ? STR("Active") : STR_EMPTY;
+        case CMD_EOL_CR:                  return (tab && !tab->is_diff && tab->doc.eol == NOTE_EOL_CR) ? STR("Active") : STR_EMPTY;
+        case CMD_DIFF_COMPARE:            return note_diff_is_active(app) ? STR("Active") : STR_EMPTY;
         case CMD_DIFF_TOGGLE_UNIFIED: {
             const NoteDiffView *dv = note_diff_get(app);
             return (dv && dv->active) ? (dv->unified ? STR("Unified") : STR("Split")) : STR_EMPTY;

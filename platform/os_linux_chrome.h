@@ -316,14 +316,73 @@ void os_window_set_start_hidden(b32 hidden) {
     g_start_hidden = hidden ? 1 : 0;
 }
 
+b32 os_window_get_placement(OS_WindowPlacement *out) {
+    if (!out || !g_win.dpy || !g_win.win) return 0;
+    x11_sync_wm_state();
+    if (!g_win.maximized && !g_win.fullscreen && !g_win.minimized) {
+        x11_capture_normal_geom();
+    }
+    *out = g_win.normal_geom;
+    out->maximized = g_win.maximized ? 1 : 0;
+    if (g_win.maximized && !g_win.fullscreen && g_win.mapped && !g_win.minimized &&
+        g_x11.translate_coords && g_win.fb_w > 0 && g_win.fb_h > 0) {
+        int rx = 0;
+        int ry = 0;
+        Window child = None;
+        if (g_x11.translate_coords(g_win.dpy, g_win.win, RootWindow(g_win.dpy, g_win.screen),
+                                   0, 0, &rx, &ry, &child)) {
+            i32 fl = 0;
+            i32 ft = 0;
+            x11_query_frame_extents(g_win.dpy, g_win.win, g_win.atom_net_frame_ext, &fl, &ft);
+            i32 cw_live = g_win.fb_w;
+            i32 ch_live = g_win.fb_h;
+            if (g_x11.get_window_attributes) {
+                XWindowAttributes attr = {0};
+                if (g_x11.get_window_attributes(g_win.dpy, g_win.win, &attr) &&
+                    attr.width > 0 && attr.height > 0) {
+                    cw_live = (i32)attr.width;
+                    ch_live = (i32)attr.height;
+                }
+            }
+            i32 mx = (i32)rx - fl;
+            i32 my = (i32)ry - ft;
+            i32 mw = cw_live + fl;
+            i32 mh = ch_live + ft;
+            i32 nw = (out->w > 0) ? out->w : cw_live;
+            i32 nh = (out->h > 0) ? out->h : ch_live;
+            i32 cx = out->x + nw / 2;
+            i32 cy = out->y + nh / 2;
+            b32 inside = (out->has_pos &&
+                          cx >= mx && cx < mx + mw &&
+                          cy >= my && cy < my + mh) ? 1 : 0;
+            if (!inside) {
+                i32 cw = i32_clamp(X11_WIN_MIN_W, nw, i32_max(X11_WIN_MIN_W, mw));
+                i32 ch = i32_clamp(X11_WIN_MIN_H, nh, i32_max(X11_WIN_MIN_H, mh));
+                out->x = mx + i32_max(0, (mw - cw) / 2);
+                out->y = my + i32_max(0, (mh - ch) / 2);
+                out->w = cw;
+                out->h = ch;
+                out->has_pos = 1;
+            }
+        }
+    }
+    return (out->w > 0 && out->h > 0) ? 1 : 0;
+}
+
 void os_window_show(void) {
     if (!g_win.dpy || !g_win.win || g_win.shown) return;
     g_win.shown = 1;
+    if (g_win.init_use_pos && g_x11.move_resize_window) {
+        g_x11.move_resize_window(g_win.dpy, g_win.win, (int)g_win.init_req_x, (int)g_win.init_req_y,
+                                 (unsigned int)g_win.init_req_w, (unsigned int)g_win.init_req_h);
+    }
     g_x11.map_window(g_win.dpy, g_win.win);
     if (g_win.init_use_pos && !g_win.init_want_max && g_x11.move_resize_window) {
         g_x11.move_resize_window(g_win.dpy, g_win.win, (int)g_win.init_req_x, (int)g_win.init_req_y,
                                  (unsigned int)g_win.init_req_w, (unsigned int)g_win.init_req_h);
     }
+    g_win.init_use_pos = 0;
+    g_win.init_want_max = 0;
     g_x11.flush(g_win.dpy);
     g_win.mapped = 1;
 }
@@ -611,8 +670,11 @@ void os_window_present(void) {
 static void x11_init_fb_and_show(i32 req_x, i32 req_y, i32 req_w, i32 req_h, b32 use_pos, b32 want_max) {
     i32 fb_w = req_w;
     i32 fb_h = req_h;
-    if (want_max && x11_query_workarea(&fb_w, &fb_h) && g_x11.move_resize_window) {
+    if (want_max && !use_pos && x11_query_workarea(&fb_w, &fb_h) && g_x11.move_resize_window) {
         g_x11.move_resize_window(g_win.dpy, g_win.win, 0, 0, (unsigned int)fb_w, (unsigned int)fb_h);
+    } else if (use_pos && g_x11.move_resize_window) {
+        g_x11.move_resize_window(g_win.dpy, g_win.win, (int)req_x, (int)req_y,
+                                 (unsigned int)req_w, (unsigned int)req_h);
     }
     g_win.shown = 0;
     g_win.init_use_pos = use_pos;

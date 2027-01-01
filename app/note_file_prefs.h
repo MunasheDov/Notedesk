@@ -230,3 +230,76 @@ static void note_sb_write_file_prefs(StrBuf *sb, const NoteApp *app) {
         sb_char(sb, '\n');
     }
 }
+
+/* ---- Recent File Bookmark / Pin Ordering Helpers ---- */
+
+static b32 note_ini_is_pinned_tag(Str s) {
+    return (s.len >= 2 && (s.data[1] == 'P' || s.data[1] == 'p' || s.data[1] == '*')) ? 1 : 0;
+}
+
+static void note_recent_normalize_pins(NoteApp *app) {
+    if (!app || app->recent_count <= 1) return;
+    ArenaTemp scratch = scratch_begin(0, 0);
+    NoteRecentItem *tmp = arena_push(scratch.arena, NoteRecentItem, NOTE_MAX_RECENT);
+    i32 n = i32_min(app->recent_count, NOTE_MAX_RECENT);
+    i32 w = 0;
+    for (i32 i = 0; i < n; ++i) {
+        if (app->recent[i].pinned) tmp[w++] = app->recent[i];
+    }
+    for (i32 i = 0; i < n; ++i) {
+        if (!app->recent[i].pinned) tmp[w++] = app->recent[i];
+    }
+    mem_copy(app->recent, tmp, (usize)w * sizeof(NoteRecentItem));
+    app->recent_count = w;
+    scratch_end(scratch);
+}
+
+static b32 note_recent_is_pinned_path(const NoteApp *app, const char *path) {
+    if (!app || !path || !path[0]) return 0;
+    for (i32 i = 0; i < app->recent_count && i < NOTE_MAX_RECENT; ++i) {
+        if (cstr_eq(app->recent[i].path, path)) return app->recent[i].pinned ? 1 : 0;
+    }
+    return 0;
+}
+
+static void note_recent_insert_ordered(NoteApp *app, const NoteRecentItem *item) {
+    if (!app || !item || !item->path[0]) return;
+    i32 pin_end = 0;
+    while (pin_end < app->recent_count && pin_end < NOTE_MAX_RECENT && app->recent[pin_end].pinned) {
+        pin_end++;
+    }
+    if (item->pinned) {
+        i32 keep = i32_min(app->recent_count, NOTE_MAX_RECENT - 1);
+        if (keep > 0) mem_move(&app->recent[1], &app->recent[0], (usize)keep * sizeof(NoteRecentItem));
+        app->recent[0] = *item;
+        app->recent_count = keep + 1;
+        return;
+    }
+    if (pin_end >= NOTE_MAX_RECENT) return;
+    i32 unpinned_cnt = i32_max(0, app->recent_count - pin_end);
+    i32 max_unpinned = NOTE_MAX_RECENT - pin_end;
+    i32 keep_tail = i32_min(unpinned_cnt, max_unpinned - 1);
+    if (keep_tail > 0) {
+        mem_move(&app->recent[pin_end + 1], &app->recent[pin_end],
+                 (usize)keep_tail * sizeof(NoteRecentItem));
+    }
+    app->recent[pin_end] = *item;
+    app->recent_count = pin_end + keep_tail + 1;
+}
+
+void note_app_toggle_recent_pin(NoteApp *app, i32 idx) {
+    if (!app || idx < 0 || idx >= app->recent_count || idx >= NOTE_MAX_RECENT) return;
+    ArenaTemp scratch = scratch_begin(0, 0);
+    NoteRecentItem *moved = arena_new(scratch.arena, NoteRecentItem);
+    *moved = app->recent[idx];
+    moved->pinned = moved->pinned ? 0 : 1;
+    i32 tail = app->recent_count - idx - 1;
+    if (tail > 0) {
+        mem_move(&app->recent[idx], &app->recent[idx + 1], (usize)tail * sizeof(NoteRecentItem));
+    }
+    app->recent_count--;
+    note_recent_insert_ordered(app, moved);
+    scratch_end(scratch);
+    note_app_invalidate_recent_meta(app);
+    note_app_mark_config_dirty(app, 1, app->last_time_sec);
+}

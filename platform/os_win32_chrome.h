@@ -18,30 +18,19 @@
 #endif
 
 enum {
-    WIN32_DPI_BASE_INT        = 96,
-    WIN32_EDGE_RESIZE_MIN     = 4,
-    WIN32_EDGE_RESIZE_W       = 6,
-    WIN32_CORNER_RESIZE_W     = 12,
-    WIN32_AUTOHIDE_EDGE_PX    = 2,
-    WIN32_ICONIC_COORD_MIN    = -30000,
-    WIN32_DWMWA_DARK_OLD      = 19,
-    WIN32_DWMWA_DARK_MODE     = 20,
-    WIN32_DWMWA_BORDER_COLOR  = 34,
-    WIN32_DWMWA_CAPTION_COLOR = 35,
-    WIN32_RGB_MASK            = 0xFFu,
-    WIN32_RGB_SHIFT_G         = 8,
-    WIN32_RGB_SHIFT_R         = 16,
-    WIN32_CAP_DARK_RGB        = 0x1E1E24u,
-    WIN32_CAP_LIGHT_RGB       = 0xF3F3F3u,
-    WIN32_MIN_TRACK_W         = 480,
-    WIN32_MIN_TRACK_H         = 320,
-    WIN32_WM_TOGGLE_FS        = WM_APP + 1,
-    WIN32_IDC_SCROLL_NS       = 32653,
-    WIN32_IDC_SCROLL_UP       = 32655,
-    WIN32_IDC_SCROLL_DN       = 32656,
-    WIN32_OLD_SUFFIX_MARGIN   = 5,
-    WIN32_DND_MAX_PATHS       = 16,   WIN32_DND_MAX_WCHARS      = 32768,
-    WIN32_DWM_SPIN_MAX        = 4,    WIN32_SCHEME_MAX_LEN      = 16,
+    WIN32_DPI_BASE_INT        = 96,       WIN32_EDGE_RESIZE_MIN     = 4,
+    WIN32_EDGE_RESIZE_W       = 6,        WIN32_CORNER_RESIZE_W     = 12,
+    WIN32_AUTOHIDE_EDGE_PX    = 2,        WIN32_ICONIC_COORD_MIN    = -30000,
+    WIN32_DWMWA_DARK_OLD      = 19,       WIN32_DWMWA_DARK_MODE     = 20,
+    WIN32_DWMWA_BORDER_COLOR  = 34,       WIN32_DWMWA_CAPTION_COLOR = 35,
+    WIN32_RGB_MASK            = 0xFFu,    WIN32_RGB_SHIFT_G         = 8,
+    WIN32_RGB_SHIFT_R         = 16,       WIN32_CAP_DARK_RGB        = 0x1E1E24u,
+    WIN32_CAP_LIGHT_RGB       = 0xF3F3F3u, WIN32_MIN_TRACK_W        = 480,
+    WIN32_MIN_TRACK_H         = 320,      WIN32_WM_TOGGLE_FS        = WM_APP + 1,
+    WIN32_IDC_SCROLL_NS       = 32653,    WIN32_IDC_SCROLL_UP       = 32655,
+    WIN32_IDC_SCROLL_DN       = 32656,    WIN32_OLD_SUFFIX_MARGIN   = 5,
+    WIN32_DND_MAX_PATHS       = 16,       WIN32_DND_MAX_WCHARS      = 32768,
+    WIN32_DWM_SPIN_MAX        = 4,        WIN32_SCHEME_MAX_LEN      = 16,
     WIN32_SCHEME_SL_LEN       = 3,
 };
 
@@ -156,26 +145,14 @@ static i32 win32_scale_dpi(HWND hwnd, i32 px) {
 }
 
 static void win32_dwm_ensure_loaded(void) {
-    if (!g_win.dwm_dll) {
-        g_win.dwm_dll = LoadLibraryA("dwmapi.dll");
+    if (!g_win.dwm_dll) g_win.dwm_dll = LoadLibraryA("dwmapi.dll");
+    if (!g_win.dwm_dll) return;
+    if (!g_win.dwm_flush) g_win.dwm_flush = (HRESULT (WINAPI *)(void))(void *)GetProcAddress(g_win.dwm_dll, "DwmFlush");
+    if (!g_win.dwm_is_comp_enabled) {
+        g_win.dwm_is_comp_enabled = (HRESULT (WINAPI *)(BOOL *))(void *)GetProcAddress(g_win.dwm_dll, "DwmIsCompositionEnabled");
     }
-    if (g_win.dwm_dll) {
-        if (!g_win.dwm_flush) {
-            g_win.dwm_flush = (HRESULT (WINAPI *)(void))(void *)GetProcAddress(g_win.dwm_dll, "DwmFlush");
-        }
-        if (!g_win.dwm_is_comp_enabled) {
-            g_win.dwm_is_comp_enabled = (HRESULT (WINAPI *)(BOOL *))(void *)GetProcAddress(
-                g_win.dwm_dll, "DwmIsCompositionEnabled");
-        }
-        if (!g_win.dwm_extend_frame_raw) {
-            g_win.dwm_extend_frame_raw = (void *)GetProcAddress(
-                g_win.dwm_dll, "DwmExtendFrameIntoClientArea");
-        }
-        if (!g_win.dwm_set_attr_raw) {
-            g_win.dwm_set_attr_raw = (void *)GetProcAddress(
-                g_win.dwm_dll, "DwmSetWindowAttribute");
-        }
-    }
+    if (!g_win.dwm_extend_frame_raw) g_win.dwm_extend_frame_raw = (void *)GetProcAddress(g_win.dwm_dll, "DwmExtendFrameIntoClientArea");
+    if (!g_win.dwm_set_attr_raw) g_win.dwm_set_attr_raw = (void *)GetProcAddress(g_win.dwm_dll, "DwmSetWindowAttribute");
 }
 
 static COLORREF win32_rgb_to_colorref(u32 rgb) {
@@ -387,13 +364,8 @@ static b32 win32_handle_nchittest(HWND hwnd, WPARAM wp, LPARAM lp, LRESULT *out_
     return 1;
 }
 
-void os_window_set_custom_chrome(b32 enabled) {
-    g_want_custom_chrome = enabled ? 1 : 0;
-}
-
-b32 os_window_has_custom_chrome(void) {
-    return (g_win.hwnd ? g_win.custom_chrome : g_want_custom_chrome) ? 1 : 0;
-}
+void os_window_set_custom_chrome(b32 enabled) { g_want_custom_chrome = enabled ? 1 : 0; }
+b32 os_window_has_custom_chrome(void) { return (g_win.hwnd ? g_win.custom_chrome : g_want_custom_chrome) ? 1 : 0; }
 
 void os_window_set_caption_rect(i32 x, i32 y, i32 w, i32 h) {
     g_win.cap_x = x;
@@ -402,8 +374,21 @@ void os_window_set_caption_rect(i32 x, i32 y, i32 w, i32 h) {
     g_win.cap_h = i32_max(0, h);
 }
 
-void os_window_set_start_hidden(b32 hidden) {
-    g_start_hidden = hidden ? 1 : 0;
+void os_window_set_start_hidden(b32 hidden) { g_start_hidden = hidden ? 1 : 0; }
+
+static void win32_primary_work_offset(i32 *out_x, i32 *out_y) {
+    i32 ox = 0;
+    i32 oy = 0;
+    POINT orig = { 0, 0 };
+    HMONITOR pmon = MonitorFromPoint(orig, MONITOR_DEFAULTTOPRIMARY);
+    MONITORINFO pmi = {0};
+    pmi.cbSize = sizeof(pmi);
+    if (pmon && GetMonitorInfoW(pmon, &pmi)) {
+        ox = (i32)(pmi.rcWork.left - pmi.rcMonitor.left);
+        oy = (i32)(pmi.rcWork.top - pmi.rcMonitor.top);
+    }
+    if (out_x) *out_x = ox;
+    if (out_y) *out_y = oy;
 }
 
 static void win32_prepare_show_placement(i32 init_w, i32 init_h, i32 frame_w, i32 frame_h,
@@ -436,10 +421,17 @@ static void win32_prepare_show_placement(i32 init_w, i32 init_h, i32 frame_w, i3
     i32 dh = init_h;
     if (want_max) {
         HMONITOR mon = 0;
-        if (g_has_init_placement && g_init_placement.has_pos) {
-            POINT pt = { (LONG)(g_init_placement.x + WIN32_CORNER_RESIZE_W),
-                         (LONG)(g_init_placement.y + WIN32_CORNER_RESIZE_W) };
-            mon = MonitorFromPoint(pt, MONITOR_DEFAULTTOPRIMARY);
+        if (g_win.has_pending_wp) {
+            i32 ox = 0;
+            i32 oy = 0;
+            win32_primary_work_offset(&ox, &oy);
+            RECT sr = {
+                g_win.pending_wp.rcNormalPosition.left + ox,
+                g_win.pending_wp.rcNormalPosition.top + oy,
+                g_win.pending_wp.rcNormalPosition.right + ox,
+                g_win.pending_wp.rcNormalPosition.bottom + oy,
+            };
+            mon = MonitorFromRect(&sr, MONITOR_DEFAULTTONEAREST);
         } else {
             mon = MonitorFromWindow(g_win.hwnd, MONITOR_DEFAULTTOPRIMARY);
         }
@@ -463,7 +455,11 @@ void os_window_show(void) {
     g_win.shown = 1;
     g_win.fb_dirty_full = 0;
     if (g_win.has_pending_wp) {
+        UINT dpi0 = win32_window_dpi(g_win.hwnd);
         SetWindowPlacement(g_win.hwnd, &g_win.pending_wp);
+        if (win32_window_dpi(g_win.hwnd) != dpi0) {
+            SetWindowPlacement(g_win.hwnd, &g_win.pending_wp);
+        }
     } else {
         ShowWindow(g_win.hwnd, g_win.pending_show_cmd ? g_win.pending_show_cmd : SW_SHOWDEFAULT);
     }
@@ -519,6 +515,33 @@ b32 os_window_get_placement(OS_WindowPlacement *out) {
     out->has_pos = 1;
     out->maximized = (wp.showCmd == SW_SHOWMAXIMIZED ||
                       (wp.showCmd == SW_SHOWMINIMIZED && (wp.flags & WPF_RESTORETOMAXIMIZED))) ? 1 : 0;
+    if (out->maximized && !g_win.fullscreen && !IsIconic(g_win.hwnd)) {
+        i32 ox = 0;
+        i32 oy = 0;
+        win32_primary_work_offset(&ox, &oy);
+        RECT sr = {
+            wp.rcNormalPosition.left + ox,
+            wp.rcNormalPosition.top + oy,
+            wp.rcNormalPosition.right + ox,
+            wp.rcNormalPosition.bottom + oy,
+        };
+        HMONITOR cur_mon = MonitorFromWindow(g_win.hwnd, MONITOR_DEFAULTTONEAREST);
+        HMONITOR norm_mon = MonitorFromRect(&sr, MONITOR_DEFAULTTONEAREST);
+        if (cur_mon && cur_mon != norm_mon) {
+            MONITORINFO cmi = {0};
+            cmi.cbSize = sizeof(cmi);
+            if (GetMonitorInfoW(cur_mon, &cmi)) {
+                i32 mw = (i32)(cmi.rcWork.right - cmi.rcWork.left);
+                i32 mh = (i32)(cmi.rcWork.bottom - cmi.rcWork.top);
+                i32 cw = i32_clamp(WIN32_FB_MIN_DIM, out->w, i32_max(WIN32_FB_MIN_DIM, mw - frame_w));
+                i32 ch = i32_clamp(WIN32_FB_MIN_DIM, out->h, i32_max(WIN32_FB_MIN_DIM, mh - frame_h));
+                out->x = (i32)cmi.rcWork.left - ox + i32_max(0, (mw - (cw + frame_w)) / 2);
+                out->y = (i32)cmi.rcWork.top - oy + i32_max(0, (mh - (ch + frame_h)) / 2);
+                out->w = cw;
+                out->h = ch;
+            }
+        }
+    }
     return 1;
 }
 
@@ -552,18 +575,9 @@ static void win32_do_toggle_fullscreen(void) {
     g_win.exposed = 1;
 }
 
-void os_window_toggle_fullscreen(void) {
-    if (!g_win.hwnd) return;
-    PostMessageW(g_win.hwnd, WIN32_WM_TOGGLE_FS, 0, 0);
-}
-
-b32 os_window_is_fullscreen(void) {
-    return g_win.fullscreen ? 1 : 0;
-}
-
-b32 os_window_is_maximized(void) {
-    return (g_win.hwnd && !g_win.fullscreen && IsZoomed(g_win.hwnd)) ? 1 : 0;
-}
+void os_window_toggle_fullscreen(void) { if (g_win.hwnd) PostMessageW(g_win.hwnd, WIN32_WM_TOGGLE_FS, 0, 0); }
+b32 os_window_is_fullscreen(void) { return g_win.fullscreen ? 1 : 0; }
+b32 os_window_is_maximized(void) { return (g_win.hwnd && !g_win.fullscreen && IsZoomed(g_win.hwnd)) ? 1 : 0; }
 
 b32 os_mem_info(OS_MemInfo *out) {
     if (!out) return 0;
@@ -585,10 +599,7 @@ b32 os_mem_info(OS_MemInfo *out) {
 
 f64 os_rss_mb(void) {
     OS_MemInfo info = {0};
-    if (os_mem_info(&info)) {
-        return (f64)info.rss_bytes / WIN32_BYTES_PER_MB;
-    }
-    return 0.0;
+    return os_mem_info(&info) ? ((f64)info.rss_bytes / WIN32_BYTES_PER_MB) : 0.0;
 }
 
 u64 os_window_fb_bytes(i32 *out_buf_count, i32 *out_w, i32 *out_h) {
@@ -600,12 +611,8 @@ u64 os_window_fb_bytes(i32 *out_buf_count, i32 *out_w, i32 *out_h) {
     return (u64)g_win.fb_w * (u64)g_win.fb_h * (u64)sizeof(u32);
 }
 
-void os_window_prewarm(void) {
-}
-
-b32 os_window_fb_preserved(void) {
-    return (g_win.dib && g_win.pixels && !g_win.fb_dirty_full) ? 1 : 0;
-}
+void os_window_prewarm(void) {}
+b32 os_window_fb_preserved(void) { return (g_win.dib && g_win.pixels && !g_win.fb_dirty_full) ? 1 : 0; }
 
 void os_window_present_rects(const OS_Rect *rects, isize count) {
     if (!g_win.hwnd || !g_win.mem_dc || !g_win.dib || g_win.fb_w <= 0 || g_win.fb_h <= 0) return;
@@ -744,11 +751,8 @@ static void win32_dnd_init(void) {
 }
 
 static void win32_init_window_hooks(HWND hwnd) {
-    if (g_win.custom_chrome) {
-        win32_apply_custom_frame(hwnd);
-    } else {
-        win32_apply_frame_theme(hwnd);
-    }
+    if (g_win.custom_chrome) win32_apply_custom_frame(hwnd);
+    else win32_apply_frame_theme(hwnd);
     win32_dnd_init();
 }
 
@@ -765,10 +769,7 @@ void os_window_set_extra_wait_fd_ex(i32 fd, b32 want_write) {
     (void)fd;
     (void)want_write;
 }
-
-void os_window_set_extra_wait_fd(i32 fd) {
-    os_window_set_extra_wait_fd_ex(fd, 0);
-}
+void os_window_set_extra_wait_fd(i32 fd) { os_window_set_extra_wait_fd_ex(fd, 0); }
 
 f32 os_window_refresh_hz(void) {
     if (g_win.refresh_hz > 1.0f) return g_win.refresh_hz;
@@ -790,9 +791,7 @@ f32 os_window_refresh_hz(void) {
     return hz;
 }
 
-b32 os_window_wait_vsync(void) {
-    return win32_wait_vsync_impl();
-}
+b32 os_window_wait_vsync(void) { return win32_wait_vsync_impl(); }
 
 u32 *os_window_pixels(i32 *out_w, i32 *out_h) {
     if (out_w) *out_w = g_win.fb_w;
@@ -800,13 +799,8 @@ u32 *os_window_pixels(i32 *out_w, i32 *out_h) {
     return g_win.pixels;
 }
 
-void os_window_present(void) {
-    os_window_present_rects(0, 0);
-}
-
-static b32 win32_dnd_has_files(void) {
-    return (g_win_dnd.count > 0) ? 1 : 0;
-}
+void os_window_present(void) { os_window_present_rects(0, 0); }
+static b32 win32_dnd_has_files(void) { return (g_win_dnd.count > 0) ? 1 : 0; }
 
 static void win32_dnd_fill_input(OS_Input *inp) {
     inp->drag_hovering = g_win_dnd.hovering;
@@ -846,9 +840,7 @@ static void win32_dnd_ingest_hdrop(HDROP hdrop, b32 finish_hdrop) {
     g_win.exposed = 1;
 }
 
-static void win32_dnd_handle_drop(HDROP hdrop) {
-    win32_dnd_ingest_hdrop(hdrop, 1);
-}
+static void win32_dnd_handle_drop(HDROP hdrop) { win32_dnd_ingest_hdrop(hdrop, 1); }
 
 isize os_window_take_dropped_files(Arena *a, Str *out_paths, isize max_paths) {
     isize out_n = 0;
@@ -973,17 +965,9 @@ static void win32_shell_open_utf8(const char *s, b32 check_fs, b32 need_dir) {
     os_mem_free(ws);
 }
 
-void os_open_url(const char *url) {
-    if (win32_url_is_safe(url)) win32_shell_open_utf8(url, 0, 0);
-}
-
-void os_open_folder(const char *dir_path) {
-    if (win32_has_no_ctrl(dir_path, 0)) win32_shell_open_utf8(dir_path, 1, 1);
-}
-
-void os_open_path(const char *path) {
-    if (win32_has_no_ctrl(path, 0)) win32_shell_open_utf8(path, 1, 0);
-}
+void os_open_url(const char *url) { if (win32_url_is_safe(url)) win32_shell_open_utf8(url, 0, 0); }
+void os_open_folder(const char *dir_path) { if (win32_has_no_ctrl(dir_path, 0)) win32_shell_open_utf8(dir_path, 1, 1); }
+void os_open_path(const char *path) { if (win32_has_no_ctrl(path, 0)) win32_shell_open_utf8(path, 1, 0); }
 
 b32 os_get_home_dir(char *out, isize cap) {
     if (!out || cap <= 1) return 0;
