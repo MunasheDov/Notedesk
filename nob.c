@@ -23,9 +23,9 @@
 
 static const char *const kAppCoreLogicSrcs[] = {
     "app/note_syntax.c", "app/note_doc.c", "app/note_undo.c", "app/note_wrap.c",
-    "app/note_diff.c", "app/note_config.c",
+    "app/note_diff.c", "app/note_config.c", "app/note_spell_blob.c", "app/note_codecs.c",
 };
-static const char *const kAppUiSrcs[] = { "app/note_views.c", "app/note_popovers.c" };
+static const char *const kAppUiSrcs[] = { "app/note_views.c", "app/note_popovers.c", "app/note_vis_3d.c", "app/note_sqlite_ui.c" };
 static const char *const kAppRuntimeSrcs[] = { "app/note_jobs.c", "app/note_main.c" };
 static const char *const kLinuxOsSrcs[] = {
     "platform/os_linux_font.c", "platform/os_linux_x11.c", "platform/os_linux_net.c",
@@ -105,7 +105,7 @@ static void sync_obj_stamp(const char *obj_dir, const char *cc, TargetOS os, Bui
                            const char *tag, char *stamp_out, isize cap) {
     char sig[256];
     cstr_fmt(stamp_out, cap, "%s/.flags", obj_dir);
-    cstr_fmt(sig, (isize)sizeof(sig), "cc=%s os=%s cfg=%s tag=%s c11=v2",
+    cstr_fmt(sig, (isize)sizeof(sig), "cc=%s os=%s cfg=%s tag=%s c11=v4",
              cc, os_dir_name(os), cfg_dir_name(cfg), tag ? tag : "std");
     nob_sync_flags_stamp(stamp_out, sig);
 }
@@ -135,10 +135,10 @@ static void append_common_cc_flags(NobCmd *cmd, TargetOS os, BuildCfg cfg, b32 i
     }
     if (cfg == CFG_PROFILE) nob_cmd_add(cmd, "-DBASE_PROFILE=1");
     if (cfg == CFG_DEBUG) {
-        nob_cmd_add(cmd, "-O0", "-g");
+        nob_cmd_add(cmd, "-O0", "-g1");
         if (os == TARGET_LINUX) nob_cmd_add(cmd, "-fsanitize=address,undefined", "-fno-omit-frame-pointer");
     } else if (cfg == CFG_TEST) {
-        nob_cmd_add(cmd, "-O2", "-DNDEBUG");
+        nob_cmd_add(cmd, "-O1", "-DNDEBUG");
     } else {
         nob_cmd_add(cmd, "-Os", "-DNDEBUG", "-flto=auto", "-fno-asynchronous-unwind-tables",
                     "-fno-unwind-tables", "-fno-stack-protector", "-ffunction-sections", "-fdata-sections");
@@ -210,17 +210,16 @@ static b32 run_codegen(i32 jobs) {
         { "tools/gen_changelog.c",  "build/tools/gen_changelog" HOST_EXE,  0,       "CHANGELOG.md",                 "gen/changelog_data.h", 0 },
         { "tools/gen_help.c",       "build/tools/gen_help" HOST_EXE,       0,       "docs/help/index.md",           "gen/help_docs.h",      0 },
         { "tools/gen_i18n.c",       "build/tools/gen_i18n" HOST_EXE,       0,       "assets/i18n/translations.csv", "gen/i18n_ids.h",       "gen/i18n_blob.h" },
+        { "tools/gen_dict.c",       "build/tools/gen_dict" HOST_EXE,       0,       "assets/dict/en_core.txt",      "gen/spell_dict_blob.h", 0 },
         { "tools/gen_icon.c",       "build/tools/gen_icon" HOST_EXE,       ICON_LM, 0,                              0,                      0 },
     };
-
     NobPool pool;
     nob_pool_init(&pool, jobs);
     for (isize i = 0; i < countof(kGens); ++i) {
         const char *bdeps[] = { kGens[i].src, "base/nob.h", "base/base.h", "base/base_str.h", "base/base_i18n.h", "base/base_inflate.h" };
         if (!nob_needs_rebuild(kGens[i].bin, bdeps, countof(bdeps))) continue;
         NobCmd cmd = {0};
-        nob_cmd_push(&cmd, cc);
-        nob_cmd_add(&cmd, "-std=c11", "-O2", "-Wall", "-Wextra", "-I.", kGens[i].src);
+        nob_cmd_add(&cmd, cc, "-std=c11", "-O2", "-Wall", "-Wextra", "-I.", kGens[i].src);
         if (kGens[i].flag && kGens[i].flag[0]) nob_cmd_push(&cmd, kGens[i].flag);
         nob_cmd_add(&cmd, "-o", kGens[i].bin);
         char lbl[128];
@@ -229,7 +228,6 @@ static b32 run_codegen(i32 jobs) {
         nob_cmd_free(&cmd);
     }
     if (!nob_pool_finish(&pool)) return 0;
-
     for (isize i = 0; i < countof(kGens); ++i) {
         if (kGens[i].in_file && kGens[i].out_file) {
             const char *rdeps[] = { kGens[i].in_file, kGens[i].bin };
@@ -242,11 +240,10 @@ static b32 run_codegen(i32 jobs) {
             if (!run_bin_args(kGens[i].bin, args, kGens[i].out_file2 ? 3 : 2, 0)) return 0;
         } else {
             const char *ic_deps[] = { kGens[i].src, kGens[i].bin };
-            if (nob_needs_rebuild("assets/notedesk.ico", ic_deps, countof(ic_deps)) ||
-                nob_needs_rebuild("assets/notedesk.png", ic_deps, countof(ic_deps)) ||
-                nob_needs_rebuild("gen/icon_data.h", ic_deps, countof(ic_deps))) {
-                if (!run_bin_args(kGens[i].bin, 0, 0, 0)) return 0;
-            }
+            static const char *const kIcOut[] = { "assets/notedesk.ico", "assets/notedesk.png", "gen/icon_data.h" };
+            b32 ic_dirty = 0;
+            for (isize k = 0; k < countof(kIcOut); ++k) ic_dirty |= nob_needs_rebuild(kIcOut[k], ic_deps, countof(ic_deps));
+            if (ic_dirty && !run_bin_args(kGens[i].bin, 0, 0, 0)) return 0;
         }
     }
     return 1;
@@ -267,9 +264,9 @@ static b32 run_clint_common(const char *src, const char *out_dir, const char *ou
         nob_cmd_add(&cmd, "-std=c11", "-Wall", "-Wextra", "-Wno-unused-function", "-I.");
         if (is_test && cfg == CFG_DEBUG) {
 #ifndef _WIN32
-            nob_cmd_add(&cmd, "-O0", "-g", "-fsanitize=address,undefined");
+            nob_cmd_add(&cmd, "-O1", "-g", "-fsanitize=address,undefined");
 #else
-            nob_cmd_add(&cmd, "-O0", "-g");
+            nob_cmd_add(&cmd, "-O1", "-g");
 #endif
         } else if (is_test) {
             nob_cmd_add(&cmd, "-O2");
@@ -317,9 +314,9 @@ static b32 run_clint_tests(BuildCfg cfg) {
 static b32 link_binary(const char *cc, TargetOS os, BuildCfg cfg, const char *out_bin,
                        const char *const *objs, isize n_objs, const char *stamp1,
                        const char *stamp2, b32 is_app) {
-    const char *deps[40];
+    const char *deps[48];
     isize n_deps = 0;
-    for (isize i = 0; i < n_objs && n_deps < 38; ++i) deps[n_deps++] = objs[i];
+    for (isize i = 0; i < n_objs && n_deps < 46; ++i) deps[n_deps++] = objs[i];
     if (stamp1 && stamp1[0]) deps[n_deps++] = stamp1;
     if (stamp2 && stamp2[0]) deps[n_deps++] = stamp2;
     if (!nob_needs_rebuild(out_bin, deps, n_deps)) {
@@ -383,8 +380,8 @@ static b32 run_linux_headless_bin(BuildCfg cfg, const char *shared_dir, const ch
         estamp = extra_stamp;
         etag = extra_tag;
     }
-    char objs[16][512];
-    const char *link_objs[16];
+    char objs[32][512];
+    const char *link_objs[32];
     isize n = 0;
     NobPool pool;
     nob_pool_init(&pool, jobs);
@@ -415,8 +412,8 @@ static b32 run_verify_ui_ex(BuildCfg cfg, b32 is_mcts, i32 jobs, char **extra_ar
     return 1;
 #else
     BuildCfg use_cfg = (cfg == CFG_DEBUG) ? CFG_DEBUG : CFG_TEST;
-    static const char *const kVerifyOnly[] = { "app/note_views.c", "app/note_popovers.c", "app/verify_ui.c" };
-    static const char *const kMctsOnly[] = { "app/note_views.c", "app/note_popovers.c", "app/test_mcts.c" };
+    static const char *const kVerifyOnly[] = { "app/note_views.c", "app/note_popovers.c", "app/note_vis_3d.c", "app/note_sqlite_ui.c", "app/verify_ui.c" };
+    static const char *const kMctsOnly[] = { "app/note_views.c", "app/note_popovers.c", "app/note_vis_3d.c", "app/note_sqlite_ui.c", "app/test_mcts.c" };
     b32 dbg = (use_cfg == CFG_DEBUG);
     const char *out_bin = is_mcts ? (dbg ? "build/tests/debug/test_mcts" : "build/tests/release/test_mcts")
                                   : (dbg ? "build/tests/debug/ui_verify" : "build/tests/release/ui_verify");
@@ -464,8 +461,8 @@ static b32 build_target(TargetOS os, BuildCfg cfg, b32 build_app, b32 build_test
     char stamp_path[300];
     sync_obj_stamp(obj_dir, cc, os, cfg, 0, stamp_path, (isize)sizeof(stamp_path));
 
-    char obj_bufs[32][512];
-    const char *all_objs[32];
+    char obj_bufs[40][512];
+    const char *all_objs[40];
     isize n_objs = 0;
 
     NobPool pool;
@@ -535,7 +532,7 @@ static b32 build_target(TargetOS os, BuildCfg cfg, b32 build_app, b32 build_test
         }
         if (!nob_mkdir_p(out_dir)) return 0;
 
-        const char *app_link[32];
+        const char *app_link[40];
         isize n_app = 0;
         for (isize i = 0; i < n_core; ++i) app_link[n_app++] = all_objs[i];
         for (isize i = app_start; i < app_end; ++i) app_link[n_app++] = all_objs[i];

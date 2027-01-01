@@ -16,100 +16,7 @@
  * Zero libc/POSIX headers, Win64 -Wstack-usage=4096 safe.
  */
 
-enum {
-    CODEC_F_READ        = 1u << 0,
-    CODEC_F_WRITE       = 1u << 1,
-    CODEC_F_EXPORT      = 1u << 2,
-    CODEC_F_LOSSY_WARN  = 1u << 3,
-    CODEC_F_STREAM_MMAP = 1u << 4,
-    CODEC_F_CONTAINER   = 1u << 5,
-    CODEC_F_OPEN_WITH   = 1u << 6,
-};
-
-enum {
-    CODEC_ASSET_INIT_CAP       = 8,
-    CODEC_ASSET_MAX_COUNT      = 512,
-    CODEC_ASSET_MAX_ITEM_BYTES = 32 * 1024 * 1024,
-    CODEC_ASSET_MAX_TOTAL      = 128 * 1024 * 1024,
-    CODEC_PROBE_HEAD_BYTES     = 1024,
-    CODEC_RTF_MAX_IMPORT_BYTES = 32 * 1024 * 1024,
-    CODEC_PREVIEW_MAX_READ     = 256 * 1024,
-    CODEC_PREVIEW_MAX_LINES    = 9,
-    CODEC_PREVIEW_LINE_BYTES   = 60,
-    CODEC_BADGE_CAP            = 16,
-    CODEC_MAX_IMPORT_COMMENTS  = 64,
-    CODEC_RTF_MAGIC_LEN        = 5,
-};
-
-typedef struct {
-    i64  line;
-    i32  col_start;
-    i32  col_end;
-    char author[NOTE_OVL_AUTHOR_CAP];
-    char text[NOTE_OVL_LABEL_CAP];
-} NoteCodecComment;
-
-typedef struct {
-    char badge[CODEC_BADGE_CAP];
-    char preview[NOTE_PREVIEW_BUF_CAP];
-    i64  line_count;
-    b32  line_approx;
-    b32  is_binary;
-} NoteCodecMeta;
-
-typedef struct {
-    Arena            *scratch;
-    const char       *path;
-    Str               raw_bytes;
-    NoteDoc          *doc;
-    NoteAssetStore  **assets;
-    NoteSheetBook   **sheets;
-    NoteCodecComment *comments;
-    i32               comment_count;
-    i32               comment_cap;
-    SynLang           out_lang;
-    NoteViewId        out_view;
-    b32               out_paper_a4;
-    f32               out_margin_l_in;
-    f32               out_margin_r_in;
-    char             *err;
-    isize             err_cap;
-} NoteCodecImportCtx;
-
-typedef struct {
-    Arena                *scratch;
-    const NoteDoc          *doc;
-    const NoteAssetStore   *assets;
-    const NoteSheetBook    *sheets;
-    const NoteCodecComment *comments;
-    i32                     comment_count;
-    Str                     title;
-    b32                   paper_a4;
-    f32                   margin_l_in;
-    f32                   margin_r_in;
-    u8                  **out_bytes;
-    isize                *out_len;
-    char                 *err;
-    isize                 err_cap;
-} NoteCodecExportCtx;
-
-typedef struct NoteFormatCodec NoteFormatCodec;
-struct NoteFormatCodec {
-    NoteCodecId  id;
-    const char  *name;
-    const char  *short_name;
-    const char  *default_ext;
-    const char  *exts;
-    const u8    *magic;
-    i32          magic_len;
-    u32          flags;
-    NoteViewId   default_view;
-    i64          max_import_bytes;
-    b32        (*probe)(const char *path, Str head_bytes);
-    b32        (*probe_meta)(const char *path, Str head_bytes, NoteCodecMeta *out_meta);
-    b32        (*import_doc)(NoteCodecImportCtx *ctx);
-    b32        (*export_doc)(const NoteCodecExportCtx *ctx);
-};
+#include "app/note_codec_types.h"
 
 /* ---- Embedded Media Asset Store ---- */
 
@@ -395,42 +302,6 @@ static void codec_format_preview_text(Str badge, Str md_text, char *dst, isize c
     if (out_lines) *out_lines = (total_ln > 0) ? total_ln : 1;
 }
 
-typedef struct {
-    OS_FileMap fm;
-    u8        *heap_buf;
-    Str        bytes;
-} NoteCodecFileView;
-
-static inline b32 note_codec_read_bounded_preview_file(const char *path, isize max_mmap_bytes,
-                                                       isize max_read_bytes, NoteCodecFileView *out) {
-    if (!out) return 0;
-    mem_zero(out, sizeof(*out));
-    if (!path || !path[0]) return 0;
-    if (os_fs_mmap_ro(path, &out->fm)) {
-        if (out->fm.size <= 0 || out->fm.size > (i64)max_mmap_bytes) {
-            os_fs_munmap(&out->fm);
-            return 0;
-        }
-        out->bytes = str_make(out->fm.data, (isize)out->fm.size);
-        return (out->bytes.data != 0 && out->bytes.len > 0) ? 1 : 0;
-    }
-    isize len = 0;
-    if (os_fs_read_file(path, max_read_bytes, &out->heap_buf, &len) && out->heap_buf && len > 0) {
-        out->bytes = str_make(out->heap_buf, len);
-        return 1;
-    }
-    os_mem_free(out->heap_buf);
-    out->heap_buf = 0;
-    return 0;
-}
-
-static inline void note_codec_close_preview_file(NoteCodecFileView *v) {
-    if (!v) return;
-    if (v->fm.mapped || v->fm.data) os_fs_munmap(&v->fm);
-    os_mem_free(v->heap_buf);
-    mem_zero(v, sizeof(*v));
-}
-
 static inline void note_codec_format_preview_from_str(Str badge, Str md,
                                                       NoteCodecMeta *out_meta, b32 approx) {
     if (!out_meta) return;
@@ -590,7 +461,7 @@ static inline void note_codecs_ensure_init(void) {
     }
 }
 
-static inline b32 note_codec_register(const NoteFormatCodec *c) {
+b32 note_codec_register(const NoteFormatCodec *c) {
     if (!c || c->id >= CODEC_ID_MAX || !c->name) return 0;
     g_note_codecs[c->id] = *c;
     return 1;
@@ -612,6 +483,15 @@ static const NoteFormatCodec *note_codec_find_by_ext(const char *path, u32 req_a
         if (codec_path_matches_exts(path, c->exts)) return c;
     }
     return 0;
+}
+
+NoteCodecId note_codec_import_id_for_ext(const char *path) {
+    const NoteFormatCodec *c = note_codec_find_by_ext(path, CODEC_F_READ);
+    return (c && (c->flags & CODEC_F_STREAM_MMAP) == 0u) ? c->id : CODEC_ID_RAW_TEXT;
+}
+
+b32 note_codec_has_readable_ext(const char *path) {
+    return note_codec_find_by_ext(path, CODEC_F_READ) != 0 ? 1 : 0;
 }
 
 static b32 codec_check_magic(const NoteFormatCodec *c, const char *path, Str head) {

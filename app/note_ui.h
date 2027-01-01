@@ -245,6 +245,8 @@ b32  note_codec_save_tab(NoteApp *app, NoteTab *tab, const char *path,
 b32  note_codec_probe_preview(const char *path, i64 *out_lines, b32 *out_approx,
                               b32 *out_binary, char *out_preview, isize prev_cap);
 const char *note_codec_short_name(NoteCodecId id);
+NoteCodecId note_codec_import_id_for_ext(const char *path);
+b32         note_codec_has_readable_ext(const char *path);
 
 void note_tab_sync_view_id(NoteTab *tab);
 b32  note_tab_set_view(NoteApp *app, NoteTab *tab, NoteViewId next_id);
@@ -378,6 +380,9 @@ b32         note_tasks_external_pipe(NoteApp *app, Str shell_cmd, Str in_data,
 
 void        note_tab_free_sqlite(NoteTab *tab);
 void        note_codec_sqlite_register(void);
+void        note_sqlite_adopt_tab(NoteTab *tab);
+void        note_sqlite_draw_viewport(NoteUi *ui, NoteTab *tab, Rect pane_r);
+b32         note_sqlite_handle_input(NoteApp *app, NoteTab *tab, const OS_Input *inp, b32 *out_redraw);
 
 /* ---- Wave 16: Formatting, Print, Default Apps, Dir Browser, Minimap & Smart Defaults ---- */
 
@@ -392,5 +397,35 @@ void        note_tab_apply_smart_defaults(NoteApp *app, NoteTab *tab);
 
 void        note_tab_free_bin_view(NoteTab *tab);
 void        note_tab_free_vis_preview(NoteTab *tab);
+void        note_bin_draw_viewport(NoteUi *ui, NoteTab *tab, Rect pane_r);
+void        note_vis_preview_draw_pane(NoteUi *ui, NoteTab *tab, Rect preview_r);
 b32         note_log_to_csv(Arena *a, Str log_text, Str *out_csv);
 void        note_codecs_v3_register(void);
+
+/* ---- Wave 24+: Recovery, Async Jobs, Multi-Cursor, Folding, Project Search & Spell Check ---- */
+
+void        note_tab_free_v3_ext(NoteTab *tab);
+void        note_app_free_v3_app(NoteApp *app);
+void        note_recovery_poll(NoteApp *app, f64 now_sec);
+void        note_recovery_clear_tab(NoteApp *app, NoteTab *tab);
+b32         note_recovery_try_restore(NoteApp *app, NoteTab *tab);
+void        note_recovery_discard_tab(NoteApp *app, NoteTab *tab);
+void        note_async_find_request(NoteApp *app, NoteTab *tab, Str query,
+                                    b32 case_sens, b32 whole_word, b32 regex);
+b32         note_async_find_poll(NoteApp *app);
+b32         note_async_find_is_busy(const NoteApp *app);
+void        note_mc_clear(NoteTab *tab);
+i32         note_mc_count(const NoteTab *tab);
+b32         note_mc_add_next_occurrence(NoteApp *app, NoteTab *tab);
+b32         note_mc_add_vertical(NoteApp *app, NoteTab *tab, i32 dir);
+void        note_mc_set_box_sel(NoteApp *app, NoteTab *tab, i64 ln0, i32 col0, i64 ln1, i32 col1);
+void        note_fold_toggle_cur(NoteApp *app, NoteTab *tab);
+void        note_fold_all(NoteApp *app, NoteTab *tab, b32 collapse);
+b32         note_fold_line_is_hidden(const NoteTab *tab, i64 line);
+void        note_fold_reveal_line(NoteTab *tab, i64 line);
+void        note_proj_search_open(NoteApp *app);
+b32         note_proj_search_poll(NoteApp *app);
+void        note_spell_toggle(NoteApp *app);
+void        note_spell_add_personal(NoteApp *app, Str word);
+void        note_spell_ignore_session(NoteApp *app, Str word);
+const u8   *note_spell_dict_zlib(isize *out_zlen, isize *out_raw_len);

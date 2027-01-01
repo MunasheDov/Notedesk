@@ -809,7 +809,7 @@ static void nbv_draw_list_tab(NoteUi *ui, NoteBinViewState *bv, const NoteBinMet
 
 /* ---- Main Viewport Entrypoint (VIEW_BIN_INFO) ---- */
 
-static void note_bin_draw_viewport(NoteUi *ui, NoteTab *tab, Rect pane_r) {
+void note_bin_draw_viewport(NoteUi *ui, NoteTab *tab, Rect pane_r) {
     if (!ui || !ui->app || !ui->f.c || pane_r.w <= 0 || pane_r.h <= 0) return;
     SwCanvas *c = ui->f.c;
 

@@ -783,6 +783,7 @@ isize os_fs_list_dir(const char *dir, OS_DirEntry *out_entries, isize max_entrie
         char full[LINUX_FS_PATH_CAP];
         cstr_fmt(full, (isize)sizeof(full), "%s/%s", dir, de->d_name);
         struct stat st = {0};
+        struct stat lst = {0};
         if (stat(full, &st) != 0) continue;
         OS_DirEntry *e = &out_entries[count];
         mem_zero(e, sizeof(*e));
@@ -790,6 +791,7 @@ isize os_fs_list_dir(const char *dir, OS_DirEntry *out_entries, isize max_entrie
         e->size = (i64)st.st_size;
         e->mtime_sec = (i64)st.st_mtime;
         e->is_dir = S_ISDIR(st.st_mode) ? 1 : 0;
+        e->is_symlink = (lstat(full, &lst) == 0 && S_ISLNK(lst.st_mode)) ? 1 : 0;
         count++;
     }
     closedir(dp);
@@ -860,7 +862,7 @@ b32 os_dialog_save_file(const char *title, const char *initial_dir, const char *
     const char *t = (title && title[0]) ? title : "Save File";
     const char *name = (default_name && default_name[0]) ? default_name : "file";
 
-    char init_path[LINUX_FS_PATH_CAP];
+    char init_path[LINUX_FS_PATH_CAP] = {0};
     if (initial_dir && initial_dir[0]) {
         isize dlen = cstr_len(initial_dir);
         if (dlen > 0 && initial_dir[dlen - 1] == '/') {

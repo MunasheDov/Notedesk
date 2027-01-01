@@ -21,7 +21,7 @@ b32 os_dialog_open_file(const char *title, const char *initial_dir,
     out_path[0] = 0;
 
     const char *t = (title && title[0]) ? title : "Open File";
-    char init_path[LINUX_FS_PATH_CAP];
+    char init_path[LINUX_FS_PATH_CAP] = {0};
     if (initial_dir && initial_dir[0]) {
         isize dlen = cstr_len(initial_dir);
         if (dlen > 0 && initial_dir[dlen - 1] == '/') {

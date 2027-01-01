@@ -15,9 +15,6 @@
 #include "app/note_data_langs.h"
 #include "app/note_word_outline.h"
 #include "app/note_word_codes.h"
-#include "app/note_prose_ir.h"
-#include "app/note_export.h"
-#include "app/note_codec.h"
 #include "app/note_view_drv.h"
 #include "app/note_split.h"
 #include "app/note_hex_view.h"
@@ -27,17 +24,12 @@
 #include "app/note_kbd_assign.h"
 #include "app/note_bincache.h"
 #include "app/note_nav_hist.h"
-static void note_sqlite_adopt_tab(NoteTab *tab);
 #define NOTE_MODES_IMPL
 #include "app/note_modes.h"
 #include "app/note_help_docs.h"
 #include "app/note_html_wy.h"
 #include "app/note_plan9.h"
-#include "app/note_plugins.h"
 #include "app/note_tasks.h"
-#include "widgets/w_grid.h"
-#include "app/note_sqlite_btree.h"
-#include "app/note_sqlite_view.h"
 
 enum {
     NVD_WBAR_MIN_H       = 22,

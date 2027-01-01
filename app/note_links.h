@@ -8,7 +8,6 @@
  * and open dispatch. Zero libc/POSIX headers, Win64 -Wstack-usage=4096 safe, verify-ui clean.
  */
 
-#include "app/note_codec.h"
 #include "app/note_links_ext.h"
 
 static const f64 NLK_CACHE_TTL_SEC = 1.0;
@@ -477,11 +476,11 @@ static const NoteLinkMetaEntry *nlk_meta_get(NoteApp *app, const char *resolved,
     slot->codec_id = CODEC_ID_RAW_TEXT;
 
     if (exists && !is_dir) {
-        const NoteFormatCodec *codec = note_codec_find_by_ext(resolved, CODEC_F_READ);
-        b32 is_import_codec = (codec && (codec->flags & CODEC_F_STREAM_MMAP) == 0u) ? 1 : 0;
+        NoteCodecId cid = note_codec_import_id_for_ext(resolved);
+        b32 is_import_codec = (cid != CODEC_ID_RAW_TEXT) ? 1 : 0;
         b32 ext_ok = is_import_codec ? 1 : note_links_is_supported_file(resolved, 0);
         slot->supported = ext_ok;
-        if (is_import_codec) slot->codec_id = codec->id;
+        if (is_import_codec) slot->codec_id = cid;
         if (ext_ok && !is_import_codec) {
             Str rstr = str_from_cstr(resolved);
             slot->lang = syn_detect_lang_by_path(rstr, STR_EMPTY);
@@ -649,8 +648,7 @@ static b32 note_links_format_tooltip(NoteApp *app, const NoteTab *tab, Str raw_t
         NoteLinkMetaEntry *lm = arena_push(scratch.arena, NoteLinkMetaEntry, 1);
         lm->line_count = IDX_NONE;
         lm->exists = os_fs_stat(resolved, &lm->size_bytes, &lm->mtime_sec, &lm->is_dir);
-        const NoteFormatCodec *cd = note_codec_find_by_ext(resolved, CODEC_F_READ);
-        lm->codec_id = (cd && (cd->flags & CODEC_F_STREAM_MMAP) == 0u) ? cd->id : CODEC_ID_RAW_TEXT;
+        lm->codec_id = note_codec_import_id_for_ext(resolved);
         lm->supported = note_links_is_supported_file(resolved, 0);
         lm->lang = syn_detect_lang_by_path(str_from_cstr(resolved), STR_EMPTY);
         meta = lm;

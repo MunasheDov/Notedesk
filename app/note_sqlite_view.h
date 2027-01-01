@@ -67,7 +67,7 @@ static void nsql_state_free(NoteSqliteState *sv) {
     os_mem_free(sv);
 }
 static void nsql_free_opaque(void *ptr) { nsql_state_free((NoteSqliteState *)ptr); }
-static void note_sqlite_adopt_tab(NoteTab *tab) {
+void note_sqlite_adopt_tab(NoteTab *tab) {
     if (tab && !tab->sqlite_view && tab->assets && tab->assets->orig_pkg_meta && tab->assets->free_pkg_meta == nsql_free_opaque) {
         tab->sqlite_view = tab->assets->orig_pkg_meta;
         tab->assets->orig_pkg_meta = 0;
@@ -858,7 +858,7 @@ static void nsql_draw_ddl_view(NoteUi *ui, NoteSqliteState *sv, Rect main_r) {
 static void nsql_draw_sql_console(NoteUi *ui, NoteSqliteState *sv, Rect sql_r) {
     nsql_draw_sql_console_polished(ui, sv, sql_r);
 }
-static void note_sqlite_draw_viewport(NoteUi *ui, NoteTab *tab, Rect pane_r) {
+void note_sqlite_draw_viewport(NoteUi *ui, NoteTab *tab, Rect pane_r) {
     NoteSqliteState *sv = (ui && ui->app && tab && pane_r.w > 0 && pane_r.h > 0) ? nsql_ensure_state(ui->app, tab) : 0;
     if (!sv) return;
     f32 z = ui->f.scale;
@@ -884,7 +884,7 @@ static void note_sqlite_draw_viewport(NoteUi *ui, NoteTab *tab, Rect pane_r) {
     }
     ui->app->fast_paint.valid = 0;
 }
-static b32 note_sqlite_handle_input(NoteApp *app, NoteTab *tab, const OS_Input *inp, b32 *out_redraw) {
+b32 note_sqlite_handle_input(NoteApp *app, NoteTab *tab, const OS_Input *inp, b32 *out_redraw) {
     if (!app || !tab || !inp || tab->view_id != VIEW_SQLITE || tab->is_diff) return 0;
     NoteSqliteState *sv = nsql_ensure_state(app, tab);
     if (!sv) return 1;

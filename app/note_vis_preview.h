@@ -724,7 +724,7 @@ static void nvp_draw_3d_stats_pill(NoteUi *ui, const NoteVisPreview *vp, Rect bo
 
 /* ---- Main Visual Preview Pane Entrypoint ---- */
 
-static void note_vis_preview_draw_pane(NoteUi *ui, NoteTab *tab, Rect preview_r) {
+void note_vis_preview_draw_pane(NoteUi *ui, NoteTab *tab, Rect preview_r) {
     if (!ui || !ui->app || !ui->f.c || !tab || preview_r.w <= 0 || preview_r.h <= 0) return;
     NoteApp *app = ui->app;
     SwCanvas *c = ui->f.c;

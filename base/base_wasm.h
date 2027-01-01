@@ -797,7 +797,7 @@ static inline void wasm_vm_free(WasmVm *vm) {
 }
 
 static inline WasmErr wasm_load_abort(WasmVm *vm, WasmErr err) {
-    char saved_msg[WASM_ERR_MSG_CAP];
+    char saved_msg[WASM_ERR_MSG_CAP] = {0};
     cstr_copy_cstr(saved_msg, WASM_ERR_MSG_CAP, vm->err_msg);
     i32 saved_fn = vm->trap_func;
     u32 saved_pc = vm->trap_pc;

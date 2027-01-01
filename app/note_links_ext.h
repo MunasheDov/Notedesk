@@ -439,7 +439,7 @@ static b32 nlk_ext_in_list(Str path, const char *const *exts, isize count) {
 
 static b32 note_links_is_supported_file(const char *path, b32 is_binary) {
     if (!path || !path[0]) return 0;
-    if (note_codec_find_by_ext(path, CODEC_F_READ) != 0) return 1;
+    if (note_codec_has_readable_ext(path)) return 1;
     if (is_binary || note_path_is_image(path)) return 0;
     Str p = str_from_cstr(path);
     if (syn_detect_lang_by_path(p, STR_EMPTY) != SYN_LANG_PLAIN) return 1;
@@ -451,7 +451,7 @@ static b32 nlk_has_known_file_ext(Str path) {
     if (syn_detect_lang_by_path(path, STR_EMPTY) != SYN_LANG_PLAIN) return 1;
     if (path.len < PATH_CAP) {
         ArenaTemp scratch = scratch_begin(0, 0);
-        b32 has_codec = (note_codec_find_by_ext(str_to_cstr(scratch.arena, path), CODEC_F_READ) != 0) ? 1 : 0;
+        b32 has_codec = note_codec_has_readable_ext(str_to_cstr(scratch.arena, path));
         scratch_end(scratch);
         if (has_codec) return 1;
     }
