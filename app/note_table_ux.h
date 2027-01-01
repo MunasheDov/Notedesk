@@ -750,7 +750,7 @@ static void note_tbl_draw_col_bar(NoteUi *ui, NoteTab *tab, NoteTableState *ts, 
                         cst->color_menu = NSH_MENU_NONE;
                     } else {
                         cst->color_menu = NSH_MENU_COND;
-                        cst->hover_swatch = IDX_NONE;
+                        cst->hover_swatch = 0;
                         note_sheet_cond_sync_open(cst, tab, ts, col);
                     }
                     app->focus = FOCUS_EDITOR;

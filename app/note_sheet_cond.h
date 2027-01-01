@@ -460,7 +460,7 @@ static void note_sheet_cond_handle_keys(NoteApp *app, NoteTab *tab, const NoteTa
         OS_Key k = inp->keys[ki].key;
         if (k == OS_KEY_ESCAPE) {
             st->color_menu = NSH_MENU_NONE;
-            st->hover_swatch = IDX_NONE;
+            st->hover_swatch = 0;
             cui->hover_chip = IDX_NONE;
             *out_redraw = 1;
             return;
@@ -820,7 +820,7 @@ static void note_sheet_cond_draw_popover(NoteUi *ui, NoteTab *tab, NoteTableStat
     }
     if (close_menu) {
         st->color_menu = NSH_MENU_NONE;
-        st->hover_swatch = IDX_NONE;
+        st->hover_swatch = 0;
         cui->hover_chip = IDX_NONE;
         *ui->f.needs_redraw = 1;
     }

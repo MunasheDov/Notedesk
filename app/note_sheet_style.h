@@ -9,6 +9,7 @@
  */
 
 #include "app/note_types.h"
+#include "app/note_handles.h"
 
 enum {
     NCELL_F_HAS_BG       = 1u << 0,
@@ -59,6 +60,9 @@ enum {
     NSH_HASH_SH2         = 27,
     NSH_HASH_SH3         = 31,
     NSH_HEX_EXPAND_MUL   = 17,
+    NSH_SLOT_EMPTY       = 0,
+    NSH_SLOT_USED        = 1,
+    NSH_SLOT_TOMB        = 2,
     NSH_HEX_NIBBLE_SH    = 4,
 };
 
@@ -78,18 +82,18 @@ typedef struct {
 } NoteCellStyle;
 
 typedef struct {
-    i32 row;
-    i32 col;
-    u16 style_id;
-    u8  used;
-    u8  pad;
+    u32         row;
+    SheetStyleH style_h;
+    u8          col;
+    u8          state;
 } NoteCellStyleSlot;
+BASE_STATIC_ASSERT(sizeof(NoteCellStyleSlot) == 8, "NoteCellStyleSlot compact");
 
 typedef struct {
-    i32 row;
-    u16 style_id;
-    u8  used;
-    u8  pad;
+    i32         row;
+    SheetStyleH style_h;
+    u8          used;
+    u8          pad;
 } NoteRowStyleSlot;
 
 typedef u8 NoteCondOp;
@@ -141,15 +145,15 @@ typedef struct {
     NoteRowStyleSlot  *rows;
     i32                row_cap;
     i32                row_count;
-    u16                col_default[NOTE_TBL_MAX_COLS];
-    i32                col_width_px[NOTE_TBL_MAX_COLS];
+    SheetStyleH        col_default[NOTE_TBL_MAX_COLS];
+    u16                col_width_px[NOTE_TBL_MAX_COLS];
     i32                max_styled_row;
     i32                max_styled_col;
     u8                 color_menu;
     Rect               fill_btn_r;
     Rect               fg_btn_r;
     Rect               cond_btn_r;
-    i32                hover_swatch;
+    i32                hover_swatch; /* 0 = none, 1..count */
     NoteSheetCondRule *cond_rules;
     i32                cond_count;
     i32                cond_cap;
@@ -181,7 +185,7 @@ static inline NoteSheetStyles *note_sheet_styles_new(void) {
     st->palette_count = 1; /* index 0 = empty/default style */
     st->max_styled_row = IDX_NONE;
     st->max_styled_col = IDX_NONE;
-    st->hover_swatch = IDX_NONE;
+    st->hover_swatch = 0;
     return st;
 }
 
@@ -245,9 +249,9 @@ static inline b32 nsh_cells_grow(NoteSheetStyles *st) {
     if (!ns) return 0;
     u32 mask = (u32)(ncap - 1);
     for (i32 i = 0; i < st->cell_cap; ++i) {
-        if (!st->cells[i].used || st->cells[i].style_id == 0u) continue;
-        u32 idx = (u32)nsh_hash_rc(st->cells[i].row, st->cells[i].col) & mask;
-        while (ns[idx].used) idx = (idx + 1u) & mask;
+        if (st->cells[i].state != NSH_SLOT_USED || sheet_style_h_is_nil(st->cells[i].style_h)) continue;
+        u32 idx = (u32)nsh_hash_rc((i32)st->cells[i].row, (i32)st->cells[i].col) & mask;
+        while (ns[idx].state == NSH_SLOT_USED) idx = (idx + 1u) & mask;
         ns[idx] = st->cells[i];
     }
     os_mem_free(st->cells);
@@ -263,7 +267,7 @@ static inline b32 nsh_rows_grow(NoteSheetStyles *st) {
     if (!ns) return 0;
     u32 mask = (u32)(ncap - 1);
     for (i32 i = 0; i < st->row_cap; ++i) {
-        if (!st->rows[i].used || st->rows[i].style_id == 0u) continue;
+        if (!st->rows[i].used || sheet_style_h_is_nil(st->rows[i].style_h)) continue;
         u32 idx = (u32)nsh_hash_rc(st->rows[i].row, 0) & mask;
         while (ns[idx].used) idx = (idx + 1u) & mask;
         ns[idx] = st->rows[i];
@@ -284,19 +288,19 @@ static inline void note_sheet_styles_set_cell_id(NoteSheetStyles *st, i64 row, i
     u32 idx = (u32)nsh_hash_rc((i32)row, col) & mask;
     for (;;) {
         NoteCellStyleSlot *sl = &st->cells[idx];
-        if (!sl->used) {
+        if (sl->state != NSH_SLOT_USED) {
             if (sid == 0u) return;
-            sl->row = (i32)row;
-            sl->col = col;
-            sl->style_id = sid;
-            sl->used = 1u;
+            sl->row = (u32)row;
+            sl->style_h = sheet_style_h_make(sid);
+            sl->col = (u8)col;
+            sl->state = NSH_SLOT_USED;
             st->cell_count++;
             if ((i32)row > st->max_styled_row) st->max_styled_row = (i32)row;
             if (col > st->max_styled_col) st->max_styled_col = col;
             return;
         }
-        if (sl->row == (i32)row && sl->col == col) {
-            sl->style_id = sid;
+        if (sl->row == (u32)row && (i32)sl->col == col) {
+            sl->style_h = sheet_style_h_make(sid);
             if (sid != 0u) {
                 if ((i32)row > st->max_styled_row) st->max_styled_row = (i32)row;
                 if (col > st->max_styled_col) st->max_styled_col = col;
@@ -323,14 +327,14 @@ static inline void note_sheet_styles_set_row_id(NoteSheetStyles *st, i64 row, u1
         NoteRowStyleSlot *sl = &st->rows[idx];
         if (!sl->used) {
             sl->row = (i32)row;
-            sl->style_id = sid;
+            sl->style_h = sheet_style_h_make(sid);
             sl->used = 1u;
             st->row_count++;
             if ((i32)row > st->max_styled_row) st->max_styled_row = (i32)row;
             return;
         }
         if (sl->row == (i32)row) {
-            sl->style_id = sid;
+            sl->style_h = sheet_style_h_make(sid);
             return;
         }
         idx = (idx + 1u) & mask;
@@ -339,13 +343,13 @@ static inline void note_sheet_styles_set_row_id(NoteSheetStyles *st, i64 row, u1
 
 static inline void note_sheet_styles_set_col_id(NoteSheetStyles *st, i32 col, u16 sid) {
     if (!st || col < 0 || col >= NOTE_TBL_MAX_COLS) return;
-    st->col_default[col] = sid;
+    st->col_default[col] = sheet_style_h_make(sid);
     if (sid != 0u && col > st->max_styled_col) st->max_styled_col = col;
 }
 
 static inline void note_sheet_styles_set_col_width(NoteSheetStyles *st, i32 col, i32 px) {
     if (!st || col < 0 || col >= NOTE_TBL_MAX_COLS || px <= 0) return;
-    st->col_width_px[col] = i32_clamp(NSH_COL_MIN_PX, px, NSH_COL_MAX_PX);
+    st->col_width_px[col] = (u16)i32_clamp(NSH_COL_MIN_PX, px, NSH_COL_MAX_PX);
 }
 
 static inline u16 note_sheet_styles_get_id(const NoteSheetStyles *st, i64 row, i32 col) {
@@ -355,9 +359,10 @@ static inline u16 note_sheet_styles_get_id(const NoteSheetStyles *st, i64 row, i
         u32 idx = (u32)nsh_hash_rc((i32)row, col) & mask;
         for (i32 probe = 0; probe < st->cell_cap; ++probe) {
             const NoteCellStyleSlot *sl = &st->cells[idx];
-            if (!sl->used) break;
-            if (sl->row == (i32)row && sl->col == col) {
-                if (sl->style_id > 0u) return sl->style_id;
+            if (sl->state == NSH_SLOT_EMPTY) break;
+            if (sl->state == NSH_SLOT_USED && sl->row == (u32)row && (i32)sl->col == col) {
+                u16 sid = sheet_style_h_raw(sl->style_h);
+                if (sid > 0u) return sid;
                 break;
             }
             idx = (idx + 1u) & mask;
@@ -370,13 +375,14 @@ static inline u16 note_sheet_styles_get_id(const NoteSheetStyles *st, i64 row, i
             const NoteRowStyleSlot *sl = &st->rows[idx];
             if (!sl->used) break;
             if (sl->row == (i32)row) {
-                if (sl->style_id > 0u) return sl->style_id;
+                u16 sid = sheet_style_h_raw(sl->style_h);
+                if (sid > 0u) return sid;
                 break;
             }
             idx = (idx + 1u) & mask;
         }
     }
-    return st->col_default[col];
+    return sheet_style_h_raw(st->col_default[col]);
 }
 
 static inline b32 note_sheet_styles_get(const NoteSheetStyles *st, i64 row, i32 col, NoteCellStyle *out) {
@@ -400,14 +406,14 @@ static inline void note_sheet_styles_shift_rows(NoteSheetStyles *st, i64 at_row,
         st->cell_count = 0;
         u32 mask = (u32)(ocap - 1);
         for (i32 i = 0; i < ocap; ++i) {
-            if (!old[i].used || old[i].style_id == 0u) continue;
+            if (old[i].state != NSH_SLOT_USED || sheet_style_h_is_nil(old[i].style_h)) continue;
             i64 nr = (i64)old[i].row;
             if (delta < 0 && nr >= at_row && nr < at_row - delta) continue;
             if (nr >= at_row) nr += delta;
             if (nr < 0 || nr > (i64)I32_MAX) continue;
-            u32 idx = (u32)nsh_hash_rc((i32)nr, old[i].col) & mask;
-            while (st->cells[idx].used) idx = (idx + 1u) & mask;
-            st->cells[idx] = (NoteCellStyleSlot){ (i32)nr, old[i].col, old[i].style_id, 1u, 0u };
+            u32 idx = (u32)nsh_hash_rc((i32)nr, (i32)old[i].col) & mask;
+            while (st->cells[idx].state == NSH_SLOT_USED) idx = (idx + 1u) & mask;
+            st->cells[idx] = (NoteCellStyleSlot){ (u32)nr, old[i].style_h, old[i].col, NSH_SLOT_USED };
             st->cell_count++;
         }
         os_mem_free(old);
@@ -423,14 +429,14 @@ static inline void note_sheet_styles_shift_rows(NoteSheetStyles *st, i64 at_row,
         st->row_count = 0;
         u32 mask = (u32)(ocap - 1);
         for (i32 i = 0; i < ocap; ++i) {
-            if (!old[i].used || old[i].style_id == 0u) continue;
+            if (!old[i].used || sheet_style_h_is_nil(old[i].style_h)) continue;
             i64 nr = (i64)old[i].row;
             if (delta < 0 && nr >= at_row && nr < at_row - delta) continue;
             if (nr >= at_row) nr += delta;
             if (nr < 0 || nr > (i64)I32_MAX) continue;
             u32 idx = (u32)nsh_hash_rc((i32)nr, 0) & mask;
             while (st->rows[idx].used) idx = (idx + 1u) & mask;
-            st->rows[idx] = (NoteRowStyleSlot){ (i32)nr, old[i].style_id, 1u, 0u };
+            st->rows[idx] = (NoteRowStyleSlot){ (i32)nr, old[i].style_h, 1u, 0u };
             st->row_count++;
         }
         os_mem_free(old);
@@ -474,8 +480,8 @@ static inline void note_sheet_styles_shift_cols(NoteSheetStyles *st, i32 at_col,
             st->col_width_px[c] = st->col_width_px[c - delta];
         }
         for (i32 c = at_col; c < at_col + delta && c < NOTE_TBL_MAX_COLS; ++c) {
-            st->col_default[c] = 0u;
-            st->col_width_px[c] = 0;
+            st->col_default[c] = sheet_style_h_nil();
+            st->col_width_px[c] = 0u;
         }
     } else {
         i32 rm = -delta;
@@ -484,8 +490,8 @@ static inline void note_sheet_styles_shift_cols(NoteSheetStyles *st, i32 at_col,
             st->col_width_px[c] = st->col_width_px[c + rm];
         }
         for (i32 c = NOTE_TBL_MAX_COLS - rm; c < NOTE_TBL_MAX_COLS; ++c) {
-            st->col_default[c] = 0u;
-            st->col_width_px[c] = 0;
+            st->col_default[c] = sheet_style_h_nil();
+            st->col_width_px[c] = 0u;
         }
     }
     if (st->cell_cap > 0 && st->cells) {
@@ -499,14 +505,14 @@ static inline void note_sheet_styles_shift_cols(NoteSheetStyles *st, i32 at_col,
         st->cell_count = 0;
         u32 mask = (u32)(ocap - 1);
         for (i32 i = 0; i < ocap; ++i) {
-            if (!old[i].used || old[i].style_id == 0u) continue;
-            i32 nc = old[i].col;
+            if (old[i].state != NSH_SLOT_USED || sheet_style_h_is_nil(old[i].style_h)) continue;
+            i32 nc = (i32)old[i].col;
             if (delta < 0 && nc >= at_col && nc < at_col - delta) continue;
             if (nc >= at_col) nc += delta;
             if (nc < 0 || nc >= NOTE_TBL_MAX_COLS) continue;
-            u32 idx = (u32)nsh_hash_rc(old[i].row, nc) & mask;
-            while (st->cells[idx].used) idx = (idx + 1u) & mask;
-            st->cells[idx] = (NoteCellStyleSlot){ old[i].row, nc, old[i].style_id, 1u, 0u };
+            u32 idx = (u32)nsh_hash_rc((i32)old[i].row, nc) & mask;
+            while (st->cells[idx].state == NSH_SLOT_USED) idx = (idx + 1u) & mask;
+            st->cells[idx] = (NoteCellStyleSlot){ old[i].row, old[i].style_h, (u8)nc, NSH_SLOT_USED };
             st->cell_count++;
         }
         os_mem_free(old);
@@ -661,14 +667,14 @@ static inline void note_sheet_styles_move_rows(NoteSheetStyles *st, i64 r0, i64 
         st->cell_count = 0;
         u32 mask = (u32)(ocap - 1);
         for (i32 i = 0; i < ocap; ++i) {
-            if (!old[i].used || old[i].style_id == 0u) continue;
+            if (old[i].state != NSH_SLOT_USED || sheet_style_h_is_nil(old[i].style_h)) continue;
             i64 nr = (i64)old[i].row;
             if (nr >= r0 && nr <= r1) nr += (dir < 0) ? -1 : 1;
             else if (nr == swap_src) nr = swap_dst;
             if (nr < 0 || nr > (i64)I32_MAX) continue;
-            u32 idx = (u32)nsh_hash_rc((i32)nr, old[i].col) & mask;
-            while (st->cells[idx].used) idx = (idx + 1u) & mask;
-            st->cells[idx] = (NoteCellStyleSlot){ (i32)nr, old[i].col, old[i].style_id, 1u, 0u };
+            u32 idx = (u32)nsh_hash_rc((i32)nr, (i32)old[i].col) & mask;
+            while (st->cells[idx].state == NSH_SLOT_USED) idx = (idx + 1u) & mask;
+            st->cells[idx] = (NoteCellStyleSlot){ (u32)nr, old[i].style_h, old[i].col, NSH_SLOT_USED };
             st->cell_count++;
         }
         os_mem_free(old);
@@ -684,14 +690,14 @@ static inline void note_sheet_styles_move_rows(NoteSheetStyles *st, i64 r0, i64 
         st->row_count = 0;
         u32 mask = (u32)(ocap - 1);
         for (i32 i = 0; i < ocap; ++i) {
-            if (!old[i].used || old[i].style_id == 0u) continue;
+            if (!old[i].used || sheet_style_h_is_nil(old[i].style_h)) continue;
             i64 nr = (i64)old[i].row;
             if (nr >= r0 && nr <= r1) nr += (dir < 0) ? -1 : 1;
             else if (nr == swap_src) nr = swap_dst;
             if (nr < 0 || nr > (i64)I32_MAX) continue;
             u32 idx = (u32)nsh_hash_rc((i32)nr, 0) & mask;
             while (st->rows[idx].used) idx = (idx + 1u) & mask;
-            st->rows[idx] = (NoteRowStyleSlot){ (i32)nr, old[i].style_id, 1u, 0u };
+            st->rows[idx] = (NoteRowStyleSlot){ (i32)nr, old[i].style_h, 1u, 0u };
             st->row_count++;
         }
         os_mem_free(old);
@@ -709,10 +715,11 @@ static inline void note_sheet_styles_dup_rows(NoteSheetStyles *st, i64 r0, i64 r
         if (snap) {
             mem_copy(snap, st->cells, (usize)ocap * sizeof(NoteCellStyleSlot));
             for (i32 i = 0; i < ocap; ++i) {
-                if (!snap[i].used || snap[i].style_id == 0u) continue;
+                if (snap[i].state != NSH_SLOT_USED || sheet_style_h_is_nil(snap[i].style_h)) continue;
                 i64 sr = (i64)snap[i].row;
-                if (sr >= r0 && sr <= r1 && (i32)snap[i].style_id < st->palette_count) {
-                    note_sheet_styles_set_cell(st, sr + span, snap[i].col, st->palette[snap[i].style_id]);
+                u16 sid = sheet_style_h_raw(snap[i].style_h);
+                if (sr >= r0 && sr <= r1 && (i32)sid < st->palette_count) {
+                    note_sheet_styles_set_cell(st, sr + span, (i32)snap[i].col, st->palette[sid]);
                 }
             }
             os_mem_free(snap);

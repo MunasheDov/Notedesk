@@ -54,14 +54,15 @@ static inline b32 note_tbl_show_formula_bar(const NoteTab *tab, Rect ed_r) {
 static inline b32 note_sheet_resolve_cell_style(const NoteSheetStyles *st, i64 row, i32 col,
                                                 i64 r0, i32 c0, i64 r1, i32 c1, NoteCellStyle *out) {
     b32 has_cs = note_sheet_styles_get(st, row, col, out);
-    if (st && st->color_menu != NSH_MENU_NONE && st->hover_swatch >= 0 &&
+    if (st && st->color_menu != NSH_MENU_NONE && st->hover_swatch > 0 &&
         row >= r0 && row <= r1 && col >= c0 && col <= c1) {
-        if (st->color_menu == NSH_MENU_FILL && st->hover_swatch < NSH_FILL_COUNT) {
-            out->bg_rgb = kNshFillRgb[st->hover_swatch];
+        i32 sw = st->hover_swatch - 1;
+        if (st->color_menu == NSH_MENU_FILL && sw < NSH_FILL_COUNT) {
+            out->bg_rgb = kNshFillRgb[sw];
             out->flags |= (u16)NCELL_F_HAS_BG;
             has_cs = 1;
-        } else if (st->color_menu == NSH_MENU_FG && st->hover_swatch < NSH_FG_COUNT) {
-            out->fg_rgb = kNshFgRgb[st->hover_swatch];
+        } else if (st->color_menu == NSH_MENU_FG && sw < NSH_FG_COUNT) {
+            out->fg_rgb = kNshFgRgb[sw];
             out->flags |= (u16)NCELL_F_HAS_FG;
             has_cs = 1;
         }
@@ -136,9 +137,12 @@ static b32 note_sheet_apply_style_range(NoteApp *app, NoteTab *tab, i64 r0, i32 
                 cs.flags &= (u16)~((u16)NCELL_F_HAS_FG);
             }
             if (!note_cell_style_eq(&before_cs, &cs)) {
-                note_sheet_styles_set_cell(st, r, c, cs);
+                u16 before_sid = note_sheet_styles_intern(st, before_cs);
+                u16 after_sid = note_sheet_styles_intern(st, cs);
+                note_sheet_styles_set_cell_id(st, r, c, after_sid);
                 if (rec && rec_cnt < rec_cap) {
-                    rec[rec_cnt++] = (NoteSheetUndoCell){ r, c, before_cs, cs };
+                    rec[rec_cnt++] = (NoteSheetUndoCell){ (u32)r, sheet_style_h_make(before_sid),
+                                                          sheet_style_h_make(after_sid), (u8)c, { 0u, 0u, 0u } };
                 }
             }
             applied++;
@@ -299,7 +303,7 @@ static void nsh_toggle_swatch_btn(NoteUi *ui, NoteTab *tab, NoteSheetStyles **io
         *io_st = st;
         if (st) {
             st->color_menu = (st->color_menu == menu_id) ? (u8)NSH_MENU_NONE : menu_id;
-            st->hover_swatch = IDX_NONE;
+            st->hover_swatch = 0;
         }
         *ui->f.needs_redraw = 1;
         ui->app->immediate_redraw = 1;
@@ -624,7 +628,7 @@ static void note_sheet_draw_color_menu(NoteUi *ui, NoteTab *tab, NoteTableState 
         draw_rect_fill(c, sw, rgb_hex(pal[i]));
         draw_rect_outline(c, sw, (res.hovered || is_cur) ? th->accent_bg : th->bar_border, 1);
         if (res.hovered) {
-            new_hover = i;
+            new_hover = i + 1;
             chrome_set_tooltip(ui, &app->anchors, sr, str_from_cstr(names[i]), 1);
         }
         if (res.clicked) picked = i;
@@ -648,7 +652,7 @@ static void note_sheet_draw_color_menu(NoteUi *ui, NoteTab *tab, NoteTableState 
     }
     if (close_menu) {
         st->color_menu = NSH_MENU_NONE;
-        st->hover_swatch = IDX_NONE;
+        st->hover_swatch = 0;
         *ui->f.needs_redraw = 1;
     }
 }

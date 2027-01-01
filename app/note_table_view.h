@@ -464,7 +464,7 @@ static void note_table_handle_keys(NoteApp *app, NoteTab *tab, const OS_Input *i
         for (isize ki = 0; ki < inp->key_count; ++ki) {
             if (inp->keys[ki].key == OS_KEY_ESCAPE) {
                 st_k->color_menu = NSH_MENU_NONE;
-                st_k->hover_swatch = IDX_NONE;
+                st_k->hover_swatch = 0;
                 *out_redraw = 1;
                 return;
             }

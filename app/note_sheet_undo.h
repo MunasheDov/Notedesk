@@ -13,17 +13,20 @@
 
 enum {
     NSH_UNDO_MAX_ENTRIES = 128,
-    NSH_UNDO_KIND_CELLS  = 0,
-    NSH_UNDO_KIND_CONDS  = 1,
+    NSH_UNDO_KIND_NONE   = 0,
+    NSH_UNDO_KIND_CELLS  = 1,
+    NSH_UNDO_KIND_CONDS  = 2,
     NSH_UNDO_PAD_BYTES   = 3,
 };
 
 typedef struct {
-    i64           row;
-    i32           col;
-    NoteCellStyle before;
-    NoteCellStyle after;
+    u32         row;
+    SheetStyleH before_h;
+    SheetStyleH after_h;
+    u8          col;
+    u8          pad[NSH_UNDO_PAD_BYTES];
 } NoteSheetUndoCell;
+BASE_STATIC_ASSERT(sizeof(NoteSheetUndoCell) <= 12, "NoteSheetUndoCell compact");
 
 typedef struct {
     i32                doc_undo_pos;
@@ -166,8 +169,8 @@ static inline void nsh_undo_apply_entry(NoteSheetStyles *st, const NoteSheetUndo
     if (!st || !e) return;
     if (e->kind == NSH_UNDO_KIND_CELLS) {
         for (i32 i = 0; i < e->cell_count; ++i) {
-            note_sheet_styles_set_cell(st, e->cells[i].row, e->cells[i].col,
-                                       is_redo ? e->cells[i].after : e->cells[i].before);
+            SheetStyleH sh = is_redo ? e->cells[i].after_h : e->cells[i].before_h;
+            note_sheet_styles_set_cell_id(st, (i64)e->cells[i].row, (i32)e->cells[i].col, sheet_style_h_raw(sh));
         }
     } else if (e->kind == NSH_UNDO_KIND_CONDS) {
         nsh_undo_apply_conds(st, is_redo ? e->after_conds : e->before_conds,

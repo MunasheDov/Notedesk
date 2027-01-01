@@ -130,7 +130,7 @@ static inline b32 shs_sheet_styles_has_any(const NoteSheetStyles *st) {
     if (!st) return 0;
     if (st->cell_count > 0 || st->row_count > 0 || st->palette_count > 1) return 1;
     for (i32 c = 0; c < NOTE_TBL_MAX_COLS; ++c) {
-        if (st->col_default[c] != 0u || st->col_width_px[c] > 0) return 1;
+        if (!sheet_style_h_is_nil(st->col_default[c]) || st->col_width_px[c] > 0) return 1;
     }
     return 0;
 }
@@ -149,8 +149,10 @@ static inline void shs_attach_sheet_styles(NoteSheetBook **sheets, NoteSheetStyl
 static inline u16 shs_get_explicit_cell_id(const NoteSheetStyles *st, i64 row, i32 col) {
     if (!st || !st->cells || st->cell_cap <= 0 || row < 0 || row > (i64)I32_MAX || col < 0 || col >= NOTE_TBL_MAX_COLS) return 0u;
     u32 mask = (u32)(st->cell_cap - 1), idx = (u32)nsh_hash_rc((i32)row, col) & mask;
-    for (i32 p = 0; p < st->cell_cap && st->cells[idx].used; ++p) {
-        if (st->cells[idx].row == (i32)row && st->cells[idx].col == col) return st->cells[idx].style_id;
+    for (i32 p = 0; p < st->cell_cap && st->cells[idx].state != NSH_SLOT_EMPTY; ++p) {
+        if (st->cells[idx].state == NSH_SLOT_USED && st->cells[idx].row == (u32)row && (i32)st->cells[idx].col == col) {
+            return sheet_style_h_raw(st->cells[idx].style_h);
+        }
         idx = (idx + 1u) & mask;
     }
     return 0u;
@@ -160,7 +162,7 @@ static inline u16 shs_get_row_id(const NoteSheetStyles *st, i64 row) {
     if (!st || !st->rows || st->row_cap <= 0 || row < 0 || row > (i64)I32_MAX) return 0u;
     u32 mask = (u32)(st->row_cap - 1), idx = (u32)nsh_hash_rc((i32)row, 0) & mask;
     for (i32 p = 0; p < st->row_cap && st->rows[idx].used; ++p) {
-        if (st->rows[idx].row == (i32)row) return st->rows[idx].style_id;
+        if (st->rows[idx].row == (i32)row) return sheet_style_h_raw(st->rows[idx].style_h);
         idx = (idx + 1u) & mask;
     }
     return 0u;
@@ -737,15 +739,15 @@ static b32 ods_emit_table_cols(XmlBuf *out, i32 si, const NoteSheetStyles *st) {
     if (!st) return 1;
     i32 max_c = IDX_NONE;
     for (i32 c = NOTE_TBL_MAX_COLS - 1; c >= 0; --c) {
-        if (st->col_width_px[c] > 0 || st->col_default[c] != 0u) {
+        if (st->col_width_px[c] > 0 || !sheet_style_h_is_nil(st->col_default[c])) {
             max_c = c;
             break;
         }
     }
     for (i32 c = 0; c <= max_c; ++c) {
-        if (st->col_width_px[c] <= 0 && st->col_default[c] == 0u) {
+        if (st->col_width_px[c] <= 0 && sheet_style_h_is_nil(st->col_default[c])) {
             i32 run = 1;
-            while (c + 1 <= max_c && st->col_width_px[c + 1] <= 0 && st->col_default[c + 1] == 0u) {
+            while (c + 1 <= max_c && st->col_width_px[c + 1] <= 0 && sheet_style_h_is_nil(st->col_default[c + 1])) {
                 run++;
                 c++;
             }
@@ -756,7 +758,7 @@ static b32 ods_emit_table_cols(XmlBuf *out, i32 si, const NoteSheetStyles *st) {
         }
         b32 ok = xml_buf_append_cstr(out, "<table:table-column");
         if (ok && st->col_width_px[c] > 0) ok = shs_xbuf_fmt(out, " table:style-name=\"s%d_co%d\"", si, c);
-        if (ok && st->col_default[c] > 0u) ok = shs_xbuf_fmt(out, " table:default-cell-style-name=\"s%d_ce%u\"", si, (u32)st->col_default[c]);
+        if (ok && !sheet_style_h_is_nil(st->col_default[c])) ok = shs_xbuf_fmt(out, " table:default-cell-style-name=\"s%d_ce%u\"", si, (u32)sheet_style_h_raw(st->col_default[c]));
         if (!ok || !xml_buf_append_cstr(out, "/>")) return 0;
     }
     return 1;

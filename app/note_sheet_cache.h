@@ -25,14 +25,14 @@ enum {
 };
 
 typedef struct {
-    b32  used;
+    u32  row;
+    u8   col;
     u8   status;
-    i64  row;
-    i32  col;
-    u64  raw_hash;
-    f64  num_val;
-    char str_val[NSH_MEMO_STR_CAP];
+    u16  pad;
+    f64  val;
+    char text[NSH_MEMO_STR_CAP];
 } NshMemoSlot;
+BASE_STATIC_ASSERT(sizeof(NshMemoSlot) <= 80, "NshMemoSlot compact");
 
 typedef struct {
     const NoteDoc *doc;
@@ -49,8 +49,8 @@ typedef struct {
     i64            total_bytes;
     u8             delim;
     i32            col_count;
-    i32            off[NOTE_TBL_MAX_COLS];
-    i32            len[NOTE_TBL_MAX_COLS];
+    u16            off[NOTE_TBL_MAX_COLS];
+    u16            len[NOTE_TBL_MAX_COLS];
     u8             buf[NSH_HDR_CACHE_BYTES];
 } NshHdrCache;
 
@@ -104,8 +104,8 @@ static const NshMemoSlot *nsh_memo_lookup(const NoteDoc *doc, u8 delim, b32 has_
     u32 idx = (u32)(nsh_memo_hash(row, col, rh) & (u64)NSH_MEMO_MASK);
     for (i32 p = 0; p < NSH_MEMO_PROBE_MAX; ++p) {
         const NshMemoSlot *s = &slots[(idx + (u32)p) & (u32)NSH_MEMO_MASK];
-        if (!s->used) return 0;
-        if (s->row == row && s->col == col && s->raw_hash == rh) return s;
+        if (s->status == NSH_CV_NONE) return 0;
+        if (s->row == (u32)row && (i32)s->col == col) return s;
     }
     return 0;
 }
@@ -120,21 +120,20 @@ static void nsh_memo_store(const NoteDoc *doc, u8 delim, b32 has_header,
     NshMemoSlot *dst = &slots[idx];
     for (i32 p = 0; p < NSH_MEMO_PROBE_MAX; ++p) {
         NshMemoSlot *s = &slots[(idx + (u32)p) & (u32)NSH_MEMO_MASK];
-        if (!s->used || (s->row == row && s->col == col && s->raw_hash == rh)) {
+        if (s->status == NSH_CV_NONE || (s->row == (u32)row && (i32)s->col == col)) {
             dst = s;
             break;
         }
     }
-    dst->used = 1;
+    dst->row = (u32)row;
+    dst->col = (u8)col;
     dst->status = status;
-    dst->row = row;
-    dst->col = col;
-    dst->raw_hash = rh;
-    dst->num_val = num_val;
+    dst->pad = 0u;
+    dst->val = num_val;
     if (status == NSH_CV_STR && str_val.len > 0) {
-        cstr_copy(dst->str_val, NSH_MEMO_STR_CAP, str_val);
+        cstr_copy(dst->text, NSH_MEMO_STR_CAP, str_val);
     } else {
-        dst->str_val[0] = 0;
+        dst->text[0] = 0;
     }
 }
 
@@ -143,7 +142,7 @@ static b32 nsh_memo_try_f64(const NoteDoc *doc, u8 delim, b32 has_header, i64 ro
     const NshMemoSlot *ms = nsh_memo_lookup(doc, delim, has_header, row, col, s);
     if (!ms) return 0;
     if (ms->status == NSH_CV_NUM) {
-        if (out_v) *out_v = ms->num_val;
+        if (out_v) *out_v = ms->val;
         *out_ok = 1;
     } else {
         if (ms->status == NSH_CV_DIV0 && out_div0) *out_div0 = 1;
@@ -166,9 +165,9 @@ static b32 nsh_memo_try_fmt(const NoteDoc *doc, u8 delim, b32 has_header, i64 ro
     const NshMemoSlot *ms = nsh_memo_lookup(doc, delim, has_header, row, col, s);
     if (!ms) return 0;
     if (ms->status == NSH_CV_NUM) {
-        *out_res = nsh_fmt_f64(ms->num_val, out_buf, out_cap);
+        *out_res = nsh_fmt_f64(ms->val, out_buf, out_cap);
     } else if (ms->status == NSH_CV_STR) {
-        cstr_copy(out_buf, out_cap, str_from_cstr(ms->str_val));
+        cstr_copy(out_buf, out_cap, str_from_cstr(ms->text));
         *out_res = str_from_cstr(out_buf);
     } else if (ms->status == NSH_CV_DIV0) {
         cstr_copy(out_buf, out_cap, STR("#DIV/0!"));
@@ -207,10 +206,10 @@ static i32 nsh_cached_find_header_col(const NoteDoc *doc, u8 delim, Str name) {
             i32 pos = 0;
             for (i32 c = 0; c < nc && c < NOTE_TBL_MAX_COLS; ++c) {
                 Str hdr = str_trim(str_make(tbuf + cells[c].text_off, cells[c].text_len));
-                hc->off[c] = pos;
+                hc->off[c] = (u16)pos;
                 i32 take = (i32)isize_min(hdr.len, (isize)(NSH_HDR_CACHE_BYTES - pos));
                 if (take > 0) mem_copy(hc->buf + pos, hdr.data, (usize)take);
-                hc->len[c] = take;
+                hc->len[c] = (u16)take;
                 pos += take;
                 hc->col_count = c + 1;
             }
