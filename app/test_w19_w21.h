@@ -435,9 +435,9 @@ static void test_w21_3d_parsers_valid_and_hostile(void) {
     if (m) {
         CHECK(cstr_eq(m->fmt_label, "OBJ"));
         CHECK(m->vert_count == 4 && m->tri_count == 2);
-        CHECK(m->mat_count == 1 && cstr_eq(m->mats[0].name, "Gold"));
-        CHECK(f32_abs(m->mats[0].kd[0] - 0.90f) < 0.01f);
-        CHECK(m->tris[0].mat_idx == 0 && m->has_normals == 1 && m->radius > 1.0f);
+        CHECK(m->mat_count == 1 && cstr_eq(m->mats[1].name, "Gold"));
+        CHECK(f32_abs(m->mats[1].kd[0] - 0.90f) < 0.01f);
+        CHECK(n3d_mat_h_raw(m->tris[0].mat_h) == 1 && m->has_normals == 1 && m->radius > 1.0f);
         note_3d_mesh_free(m);
     }
 
@@ -531,18 +531,18 @@ static void test_w21_3d_parsers_valid_and_hostile(void) {
     if (m) {
         CHECK(cstr_eq(m->fmt_label, "GLB"));
         CHECK(m->vert_count == 3 && m->tri_count == 1);
-        CHECK(m->mat_count == 1 && cstr_eq(m->mats[0].name, "Coral"));
-        CHECK(f32_abs(m->mats[0].kd[0] - 0.8f) < 0.01f);
-        CHECK(f32_abs(m->mats[0].kd[1] - 0.2f) < 0.01f);
-        CHECK(f32_abs(m->mats[0].kd[2] - 0.1f) < 0.01f);
-        CHECK(f32_abs(m->mats[0].metallic - 0.5f) < 0.01f);
-        CHECK(f32_abs(m->mats[0].roughness - 0.3f) < 0.01f);
+        CHECK(m->mat_count == 1 && cstr_eq(m->mats[1].name, "Coral"));
+        CHECK(f32_abs(m->mats[1].kd[0] - 0.8f) < 0.01f);
+        CHECK(f32_abs(m->mats[1].kd[1] - 0.2f) < 0.01f);
+        CHECK(f32_abs(m->mats[1].kd[2] - 0.1f) < 0.01f);
+        CHECK(f32_abs(m->mats[1].metallic - 0.5f) < 0.01f);
+        CHECK(f32_abs(m->mats[1].roughness - 0.3f) < 0.01f);
         /* Verify node TRS: pos * 2 + (10, 20, 30) */
-        CHECK(f32_abs(m->verts[0].pos[0] - 10.0f) < 0.01f &&
-              f32_abs(m->verts[0].pos[1] - 20.0f) < 0.01f &&
-              f32_abs(m->verts[0].pos[2] - 30.0f) < 0.01f);
-        CHECK(f32_abs(m->verts[1].pos[0] - 12.0f) < 0.01f);
-        CHECK(f32_abs(m->verts[2].pos[1] - 22.0f) < 0.01f);
+        CHECK(f32_abs(m->verts[1].pos[0] - 10.0f) < 0.01f &&
+              f32_abs(m->verts[1].pos[1] - 20.0f) < 0.01f &&
+              f32_abs(m->verts[1].pos[2] - 30.0f) < 0.01f);
+        CHECK(f32_abs(m->verts[2].pos[0] - 12.0f) < 0.01f);
+        CHECK(f32_abs(m->verts[3].pos[1] - 22.0f) < 0.01f);
         note_3d_mesh_free(m);
     }
 

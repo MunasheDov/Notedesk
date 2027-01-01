@@ -632,8 +632,8 @@ static inline b32 nvp_handle_3d_focused_keys(NoteVisPreview *vp, const OS_Input 
             want_focus = 1;
         } else if (k == OS_KEY_HOME) {
             want_all = 1;
-        } else if (k == OS_KEY_ESCAPE && vp->selected_obj >= 0) {
-            vp->selected_obj = IDX_NONE;
+        } else if (k == OS_KEY_ESCAPE && n3d_obj_h_is_valid(vp->selected_obj)) {
+            vp->selected_obj = n3d_obj_h_nil();
             changed = 1;
         }
     }
@@ -643,12 +643,12 @@ static inline b32 nvp_handle_3d_focused_keys(NoteVisPreview *vp, const OS_Input 
         }
     }
     if (want_all) {
-        note_3d_cam_focus_obj(&vp->cam, vp->mesh_3d, IDX_NONE, 1);
+        note_3d_cam_focus_obj(&vp->cam, vp->mesh_3d, n3d_obj_h_nil(), 1);
         if (out_anim) *out_anim = 1;
         changed = 1;
     } else if (want_focus) {
-        b32 valid = (vp->mesh_3d && vp->selected_obj >= 0 && vp->selected_obj < vp->mesh_3d->obj_count) ? 1 : 0;
-        note_3d_cam_focus_obj(&vp->cam, vp->mesh_3d, valid ? vp->selected_obj : IDX_NONE, 1);
+        b32 valid = (vp->mesh_3d && BASE_HANDLE_VALID_IN(vp->selected_obj, vp->mesh_3d->obj_count)) ? 1 : 0;
+        note_3d_cam_focus_obj(&vp->cam, vp->mesh_3d, valid ? vp->selected_obj : n3d_obj_h_nil(), 1);
         if (out_anim) *out_anim = 1;
         changed = 1;
     }
@@ -679,7 +679,7 @@ b32 note_vis_preview_wants_keys(const NoteTab *tab, const OS_Input *inp) {
             if ((inp->keys[i].mods & (OS_MOD_CTRL | OS_MOD_ALT)) != 0u) continue;
             OS_Key k = inp->keys[i].key;
             if (k == OS_KEY_F || k == OS_KEY_Z || k == OS_KEY_HOME ||
-                (k == OS_KEY_ESCAPE && vp->selected_obj >= 0)) return 1;
+                (k == OS_KEY_ESCAPE && n3d_obj_h_is_valid(vp->selected_obj))) return 1;
         }
         if ((inp->mods & (OS_MOD_CTRL | OS_MOD_ALT)) == 0u) {
             for (isize i = 0; i < inp->text_len; ++i) {
@@ -770,7 +770,7 @@ static void nvp_draw_3d_subbar(NoteUi *ui, NoteVisPreview *vp, Rect bar_r) {
         (void)rect_cut_right(&rem, gap);
         if (ui_button(&ui->f, br, rst_lbl, f11, 1, 0, 0, 0).clicked) {
             vp->cam.cam_preset = N3D_CAM_ISO;
-            vp->selected_obj = IDX_NONE;
+            vp->selected_obj = n3d_obj_h_nil();
             mem_zero(vp->cam.target, sizeof(vp->cam.target));
             vp->cam.focus_anim = 0;
             note_3d_cam_preset_apply(N3D_CAM_ISO, &vp->cam.yaw, &vp->cam.pitch,
@@ -780,14 +780,14 @@ static void nvp_draw_3d_subbar(NoteUi *ui, NoteVisPreview *vp, Rect bar_r) {
         }
     }
 
-    b32 has_sel = (vp->mesh_3d && vp->selected_obj >= 0 && vp->selected_obj < vp->mesh_3d->obj_count) ? 1 : 0;
+    b32 has_sel = (vp->mesh_3d && BASE_HANDLE_VALID_IN(vp->selected_obj, vp->mesh_3d->obj_count)) ? 1 : 0;
     Str foc_lbl = STR("Focus");
     i32 foc_w = os_text_width(has_sel ? OS_FONT_BOLD : OS_FONT_REGULAR, f11, foc_lbl) + bpad;
     if (rem.w >= foc_w) {
         Rect br = rect_cut_right(&rem, foc_w);
         (void)rect_cut_right(&rem, gap);
         if (ui_button(&ui->f, br, foc_lbl, f11, 1, has_sel, 0, 0).clicked) {
-            note_3d_cam_focus_obj(&vp->cam, vp->mesh_3d, has_sel ? vp->selected_obj : IDX_NONE, 1);
+            note_3d_cam_focus_obj(&vp->cam, vp->mesh_3d, has_sel ? vp->selected_obj : n3d_obj_h_nil(), 1);
             app->animating = 1;
             vp->cache_valid = 0;
             if (ui->f.needs_redraw) *ui->f.needs_redraw = 1;

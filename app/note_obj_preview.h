@@ -127,7 +127,7 @@ typedef struct {
     i32              press_y;
     b32              click_pending;
     f64              last_pick_t;
-    i32              last_pick_obj;
+    N3dObjH          last_pick_obj;
 } Note3dCamState;
 
 static inline void note_3d_cam_init(Note3dCamState *cam) {
@@ -135,16 +135,15 @@ static inline void note_3d_cam_init(Note3dCamState *cam) {
     mem_zero(cam, sizeof(*cam));
     cam->cam_preset = N3D_CAM_ISO;
     cam->ctrl_preset = N3D_CTRL_STANDARD;
-    cam->last_pick_obj = IDX_NONE;
     note_3d_cam_preset_apply(N3D_CAM_ISO, &cam->yaw, &cam->pitch, &cam->dist, &cam->pan_x, &cam->pan_y);
 }
 
-static inline void note_3d_cam_focus_obj(Note3dCamState *cam, const Note3dMesh *m, i32 obj_idx, b32 animate) {
+static inline void note_3d_cam_focus_obj(Note3dCamState *cam, const Note3dMesh *m, N3dObjH obj_h, b32 animate) {
     if (!cam) return;
     f32 goal_tgt[N3D_RGB_N] = { 0.0f, 0.0f, 0.0f };
     f32 goal_dist = N3D_DEF_DIST;
-    if (m && obj_idx >= 0 && obj_idx < m->obj_count) {
-        const Note3dObj *ob = &m->objs[obj_idx];
+    if (m && BASE_HANDLE_VALID_IN(obj_h, m->obj_count)) {
+        const Note3dObj *ob = &m->objs[obj_h.v];
         for (i32 k = 0; k < N3D_RGB_N; ++k) goal_tgt[k] = (ob->center[k] - m->center[k]) * m->inv_radius;
         goal_dist = f32_clamp(N3D_FOCUS_DIST_MIN, ob->radius * m->inv_radius * N3D_DEF_DIST, N3D_DIST_MAX);
     }
@@ -301,15 +300,14 @@ static inline b32 note_3d_handle_input_ex(Note3dCamState *cam, const OS_Input *i
                         changed = 1;
                     }
                     f64 now = os_now_sec(), delta_t = now - cam->last_pick_t;
-                    i32 hit_i = n3d_obj_h_to_idx0(hit);
-                    if (n3d_obj_h_is_valid(hit) && cam->last_pick_obj == hit_i && delta_t >= 0.0 && delta_t <= N3D_DBLCLICK_SEC) {
-                        note_3d_cam_focus_obj(cam, m, hit_i, 1);
-                        cam->last_pick_obj = IDX_NONE;
+                    if (n3d_obj_h_is_valid(hit) && n3d_obj_h_eq(cam->last_pick_obj, hit) && delta_t >= 0.0 && delta_t <= N3D_DBLCLICK_SEC) {
+                        note_3d_cam_focus_obj(cam, m, hit, 1);
+                        cam->last_pick_obj = n3d_obj_h_nil();
                         cam->last_pick_t = 0.0;
                         changed = 1;
                         if (out_animating) *out_animating = 1;
                     } else {
-                        cam->last_pick_obj = hit_i;
+                        cam->last_pick_obj = hit;
                         cam->last_pick_t = now;
                     }
                 }
@@ -368,7 +366,7 @@ static inline b32 note_3d_handle_input_ex(Note3dCamState *cam, const OS_Input *i
     }
 
     if (in_body) {
-        i32 sel = io_selected_obj ? n3d_obj_h_to_idx0(*io_selected_obj) : IDX_NONE;
+        N3dObjH sel_h = io_selected_obj ? *io_selected_obj : n3d_obj_h_nil();
         b32 want_focus_sel = 0, want_frame_all = 0;
         for (isize i = 0; i < inp->key_count; ++i) {
             u32 mods = inp->keys[i].mods;
@@ -392,7 +390,7 @@ static inline b32 note_3d_handle_input_ex(Note3dCamState *cam, const OS_Input *i
             }
         }
         if (want_frame_all) {
-            note_3d_cam_focus_obj(cam, m, IDX_NONE, 1);
+            note_3d_cam_focus_obj(cam, m, n3d_obj_h_nil(), 1);
             changed = 1;
             if (out_animating) *out_animating = 1;
         } else if (want_focus_sel) {
@@ -402,7 +400,8 @@ static inline b32 note_3d_handle_input_ex(Note3dCamState *cam, const OS_Input *i
                 cam->focus_anim = 0;
                 note_3d_cam_preset_apply(N3D_CAM_ISO, &cam->yaw, &cam->pitch, &cam->dist, &cam->pan_x, &cam->pan_y);
             } else {
-                note_3d_cam_focus_obj(cam, m, (m && sel >= 0 && sel < m->obj_count) ? sel : IDX_NONE, 1);
+                N3dObjH f_h = (m && BASE_HANDLE_VALID_IN(sel_h, m->obj_count)) ? sel_h : n3d_obj_h_nil();
+                note_3d_cam_focus_obj(cam, m, f_h, 1);
                 if (out_animating) *out_animating = 1;
             }
             changed = 1;

@@ -227,12 +227,12 @@ static void test_3d_objects_pick_focus(void) {
     CHECK(n3d_obj_h_is_nil(hit_c));
     CHECK(n3d_obj_h_eq(hit_r, n3d_obj_h_make(2)));
 
-    /* Focus camera onto RightPanel (obj 1) and tick smooth focus animation */
+    /* Focus camera onto RightPanel (obj handle 2) and tick smooth focus animation */
     Note3dCamState cam = {0};
     note_3d_cam_init(&cam);
     cam.yaw = 0.0f;
     cam.pitch = 0.0f;
-    note_3d_cam_focus_obj(&cam, m, 1, 1);
+    note_3d_cam_focus_obj(&cam, m, n3d_obj_h_make(2), 1);
     CHECK(cam.focus_anim == 1);
     for (i32 s = 0; s < TVE_FOCUS_STEPS && cam.focus_anim; ++s) {
         b32 anim = 0;
@@ -278,7 +278,7 @@ static void test_3d_objects_pick_focus(void) {
     tve_write_stl_tri(stl + TVE_STL_FIRST_TRI + TVE_STL_TRI_BYTES, 2.0f, 0.0f, 0.0f, 3.0f, 0.0f, 0.0f, 2.5f, 1.0f, 0.0f);
     Note3dMesh *sm = note_3d_parse(str_make(stl, stl_sz), "two_parts.stl");
     CHECK(sm != 0 && sm->obj_count == 2);
-    CHECK(cstr_eq(sm->objs[0].name, "Part 1") && cstr_eq(sm->objs[1].name, "Part 2"));
+    CHECK(sm->objs[0].name[0] == '\0' && cstr_eq(sm->objs[1].name, "Part 1") && cstr_eq(sm->objs[2].name, "Part 2"));
     note_3d_mesh_free(sm);
     os_mem_free(stl);
 }

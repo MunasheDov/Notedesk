@@ -41,7 +41,7 @@ static u64 nmem_json_bytes(const NoteJsonTree *jt) {
     u64 b = (u64)sizeof(NoteJsonTree);
     if (jt->src && jt->src_len > 0) b += (u64)jt->src_len;
     if (jt->nodes && jt->node_cap > 0) b += (u64)jt->node_cap * (u64)sizeof(NoteJsonNode);
-    if (jt->vis_rows && jt->vis_cap > 0) b += (u64)jt->vis_cap * (u64)sizeof(i32);
+    if (jt->vis_rows && jt->vis_cap > 0) b += (u64)jt->vis_cap * (u64)sizeof(*jt->vis_rows);
     return b;
 }
 
@@ -141,6 +141,7 @@ void note_mem_snapshot(const NoteApp *app, NoteMemSnapshot *out) {
             const NoteProjSearch *ps = (const NoteProjSearch *)v3->proj_search;
             views += (u64)sizeof(NoteProjSearch);
             if (ps->hits && ps->hit_cap > 0) views += (u64)ps->hit_cap * (u64)sizeof(NoteProjHit);
+            if (ps->files && ps->file_cap > 0) views += (u64)ps->file_cap * (u64)sizeof(NoteProjFile);
         }
         if (v3->console) {
             const NoteConsoleState *cs = (const NoteConsoleState *)v3->console;
@@ -149,6 +150,9 @@ void note_mem_snapshot(const NoteApp *app, NoteMemSnapshot *out) {
                                     &out->doc_orig_mmap_bytes, &out->undo_bytes);
             if (cs->spans && cs->span_cap > 0) {
                 views += (u64)cs->span_cap * (u64)sizeof(NoteAnsiSpan);
+            }
+            if (cs->styles && cs->style_cap > 0) {
+                views += (u64)cs->style_cap * (u64)sizeof(NoteAnsiStyle);
             }
         }
     }
