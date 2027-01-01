@@ -530,3 +530,5 @@ static inline isize utf8_encode(u32 cp, u8 out[UTF8_LEN_4]) {
     out[UTF8_LEN_3] = (u8)(UTF8_CONT_TAG | (cp & UTF8_CONT_VAL));
     return UTF8_LEN_4;
 }
+
+#include "base_handle.h"

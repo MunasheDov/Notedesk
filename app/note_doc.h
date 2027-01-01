@@ -12,6 +12,7 @@
  */
 
 #include "base/base_os.h"
+#include "app/note_handles.h"
 
 typedef u8 NoteEol;
 enum {
