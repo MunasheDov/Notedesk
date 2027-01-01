@@ -311,6 +311,12 @@ static b32 note_pop_fast_paint_eligible(const NoteApp *app, const OS_Input *inp,
                                         const SwCanvas *c, Rect pop_rect) {
     if (!app) return 0;
     if (!note_pop_fast_paint_supported(app->popover) || app->popover == POP_HELP) return 0;
+    if ((app->popover == POP_MENU_FILE || app->popover == POP_MENU_EDIT ||
+         app->popover == POP_MENU_VIEW || app->popover == POP_TOOLS ||
+         app->popover == POP_MENU_HELP) &&
+        inp && !ui_region_contains(pop_rect, inp->mouse_x, inp->mouse_y)) {
+        return 0;
+    }
     if (app->popover == POP_SETTINGS && (app->settings_sub_open != SETTINGS_SUB_NONE ||
                                          app->preview_kind != PREVIEW_NONE ||
                                          app->font_preview_due_sec > 0.0 || app->settings_show_diag)) return 0;

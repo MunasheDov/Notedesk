@@ -72,7 +72,50 @@ static void test_w30_tab_pin_and_ctx(void) {
     os_mem_free(app);
 }
 
+static void test_w30_menu_hover_switch_regression(void) {
+    NoteApp *app = (NoteApp *)os_mem_calloc(1, sizeof(NoteApp));
+    CHECK(app != 0);
+    note_app_init_opts(app, 0, 1);
+    app->classic_menus = 1;
+    u32 *fb = (u32 *)os_mem_calloc((usize)(960 * 600), sizeof(u32));
+    CHECK(fb != 0);
+    if (fb) {
+        SwCanvas cv = {0};
+        canvas_init(&cv, fb, 960, 600);
+        OS_Input inp = {0};
+        inp.focused = 1;
+        inp.mouse_in_window = 1;
+        (void)note_app_update_and_render(app, &inp, &cv, 1.0);
+
+        /* Click File menu button to open POP_MENU_FILE (arms pop_fast_paint) */
+        Rect r_file = app->anchors.menu_file_btn;
+        Rect r_edit = app->anchors.menu_edit_btn;
+        CHECK(r_file.w > 0 && r_edit.w > 0);
+        inp.mouse_x = r_file.x + r_file.w / 2;
+        inp.mouse_y = r_file.y + r_file.h / 2;
+        inp.btn_pressed[OS_MBTN_LEFT] = 1;
+        inp.btn_down[OS_MBTN_LEFT] = 1;
+        (void)note_app_update_and_render(app, &inp, &cv, 1.1);
+        CHECK(app->popover == POP_MENU_FILE);
+
+        /* Release mouse, then move horizontally onto Edit menu button (must switch even with pop_fast_paint valid) */
+        inp.btn_pressed[OS_MBTN_LEFT] = 0;
+        inp.btn_down[OS_MBTN_LEFT] = 0;
+        inp.btn_released[OS_MBTN_LEFT] = 1;
+        (void)note_app_update_and_render(app, &inp, &cv, 1.2);
+        inp.btn_released[OS_MBTN_LEFT] = 0;
+        inp.mouse_x = r_edit.x + r_edit.w / 2;
+        inp.mouse_y = r_edit.y + r_edit.h / 2;
+        (void)note_app_update_and_render(app, &inp, &cv, 1.3);
+        CHECK(app->popover == POP_MENU_EDIT);
+        os_mem_free(fb);
+    }
+    note_app_shutdown(app);
+    os_mem_free(app);
+}
+
 static void run_w30_chrome_tests(void) {
     test_w30_menu_scroll_kb();
     test_w30_tab_pin_and_ctx();
+    test_w30_menu_hover_switch_regression();
 }
