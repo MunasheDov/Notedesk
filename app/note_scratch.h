@@ -640,9 +640,8 @@ b32 note_app_finish_save_as(NoteApp *app, i32 idx, const char *out_path) {
     if (t->is_diff) return 0;
     ArenaTemp scratch = scratch_begin(0, 0);
     char *err = arena_push(scratch.arena, char, ERR_CAP);
-    if (app->format_on_save && !t->is_scratch && !t->doc.is_binary) {
-        (void)note_format_document(app, t, os_now_sec(), 1);
-    }
+    if (app->format_on_save && !t->is_scratch && !t->doc.is_binary) (void)note_format_document(app, t, os_now_sec(), 1);
+    note_doc_apply_save_hygiene(app, t, os_now_sec());
     if (!note_codec_save_tab(app, t, out_path, err, ERR_CAP)) {
         note_app_set_status_fmt(app, "Save failed: %s", err[0] ? err : "I/O error");
         scratch_end(scratch);
@@ -748,9 +747,8 @@ b32 note_app_save_tab(NoteApp *app, i32 idx, b32 force_save_as) {
         scratch_end(scratch);
         return ok;
     }
-    if (app->format_on_save && !t->is_scratch && !t->doc.is_binary) {
-        (void)note_format_document(app, t, os_now_sec(), 1);
-    }
+    if (app->format_on_save && !t->is_scratch && !t->doc.is_binary) (void)note_format_document(app, t, os_now_sec(), 1);
+    note_doc_apply_save_hygiene(app, t, os_now_sec());
     if (!note_codec_save_tab(app, t, t->path, err, ERR_CAP)) {
         note_app_set_status_fmt(app, "Save failed: %s", err[0] ? err : "I/O error");
         scratch_end(scratch);

@@ -267,10 +267,40 @@ static const f32 NOTE_MARGIN_CUST_MAX_IN = 24.0f;
 static inline void note_v3_init_defaults(NoteApp *app) {
     if (!app) return;
     app->margin_custom_in = NOTE_MARGIN_CUST_DEF_IN;
+    NoteAppV3State *v3 = (NoteAppV3State *)app->v3_app;
+    if (v3) v3->auto_close_pairs = 1;
+}
+
+static inline b32 note_v3_parse_bool(Str val, b32 *out) {
+    if (str_eq_nocase(val, STR("1")) || str_eq_nocase(val, STR("true")) || str_eq_nocase(val, STR("on"))) {
+        *out = 1;
+        return 1;
+    }
+    if (str_eq_nocase(val, STR("0")) || str_eq_nocase(val, STR("false")) || str_eq_nocase(val, STR("off"))) {
+        *out = 0;
+        return 1;
+    }
+    return 0;
 }
 
 static inline b32 note_v3_ini_apply_kv(NoteApp *app, Str key, Str val) {
     f32 fv = 0.0f;
+    b32 bv = 0;
+    if (str_eq_nocase(key, STR("auto_close_pairs")) && note_v3_parse_bool(val, &bv)) {
+        NoteAppV3State *v3 = note_app_v3_ensure(app);
+        if (v3) v3->auto_close_pairs = bv;
+        return 1;
+    }
+    if (str_eq_nocase(key, STR("trim_trailing_whitespace_on_save")) && note_v3_parse_bool(val, &bv)) {
+        NoteAppV3State *v3 = note_app_v3_ensure(app);
+        if (v3) v3->trim_ws_on_save = bv;
+        return 1;
+    }
+    if (str_eq_nocase(key, STR("insert_final_newline")) && note_v3_parse_bool(val, &bv)) {
+        NoteAppV3State *v3 = note_app_v3_ensure(app);
+        if (v3) v3->insert_final_newline = bv;
+        return 1;
+    }
     if (str_eq_nocase(key, STR("margin_custom_in")) && str_parse_f32(val, &fv)) {
         app->margin_custom_in = f32_clamp(NOTE_MARGIN_CUST_MIN_IN, fv, NOTE_MARGIN_CUST_MAX_IN);
         return 1;
@@ -317,4 +347,17 @@ static inline void note_v3_ini_write(const NoteApp *app, StrBuf *sb) {
     if (v3->console_dock_resize.width_dp > 0.0f) {
         sb_fmt(sb, "console_height = %.1f\n", (f64)v3->console_dock_resize.width_dp);
     }
+    sb_fmt(sb, "auto_close_pairs = %d\n", v3->auto_close_pairs ? 1 : 0);
+    sb_fmt(sb, "trim_trailing_whitespace_on_save = %d\n", v3->trim_ws_on_save ? 1 : 0);
+    sb_fmt(sb, "insert_final_newline = %d\n", v3->insert_final_newline ? 1 : 0);
+}
+
+b32 doc_ensure_final_newline(NoteDoc *d, f64 now_sec);
+
+static inline void note_doc_apply_save_hygiene(NoteApp *app, NoteTab *tab, f64 now_sec) {
+    if (!app || !tab || tab->is_scratch || tab->is_diff || tab->doc.is_binary) return;
+    const NoteAppV3State *v3 = note_app_v3_get(app);
+    if (!v3) return;
+    if (v3->trim_ws_on_save) (void)doc_trim_trailing_whitespace(&tab->doc, now_sec);
+    if (v3->insert_final_newline) (void)doc_ensure_final_newline(&tab->doc, now_sec);
 }

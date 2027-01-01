@@ -17,9 +17,12 @@ SET_WORD_WRAP           | Editor     | word_wrap            | TOGGLE   | 1      
 SET_SHOW_WHITESPACE     | Editor     | show_whitespace      | TOGGLE   | 0              | 0    | 1    | Show spaces and tabs                | Draw faint marks for spaces and tab stops
 SET_SYNTAX_HIGHLIGHT    | Editor     | syntax_highlight     | TOGGLE   | 1              | 0    | 1    | Highlight syntax                    | Color keywords, strings, and comments in code and markup
 SET_AUTO_INDENT         | Editor     | auto_indent          | TOGGLE   | 1              | 0    | 1    | Auto-indent                         | Keep the current indentation on new lines
+SET_AUTO_CLOSE_PAIRS    | Editor     | auto_close_pairs     | TOGGLE   | 1              | 0    | 1    | Auto-close brackets and quotes      | Automatically insert matching closing brackets and quotes
 SET_SMART_WRAP_SEL      | Editor     | smart_wrap_selection | TOGGLE   | 1              | 0    | 1    | Wrap selection with quotes          | Surround selected text when typing quotes, brackets, or backticks
 SET_USE_SPACES          | Editor     | use_spaces           | TOGGLE   | 1              | 0    | 1    | Indent with spaces                  | Insert spaces instead of tab characters
 SET_FORMAT_ON_SAVE      | Editor     | format_on_save       | TOGGLE   | 0              | 0    | 1    | Format on save                      | Automatically tidy supported files when saving
+SET_TRIM_WS_ON_SAVE     | Editor     | trim_trailing_whitespace_on_save | TOGGLE | 0 | 0 | 1 | Trim trailing whitespace on save | Remove trailing spaces and tabs from lines when saving
+SET_INSERT_FINAL_NL     | Editor     | insert_final_newline | TOGGLE   | 0              | 0    | 1    | Insert final newline on save        | Ensure non-empty text files end with a newline when saved
 SET_SPELL_CHECK         | Editor     | spell_check          | TOGGLE   | 1              | 0    | 1    | Spell check                         | Underline misspelled words in documents and Markdown notes
 SET_SCROLL_SMOOTH       | Editor     | scroll_smooth        | TOGGLE   | 1              | 0    | 1    | Smooth scrolling                    | Glide smoothly when scrolling with the wheel
 SET_CLASSIC_MENUS       | Editor     | classic_menus        | TOGGLE   | 1              | 0    | 1    | Classic menu bar                    | Show the File, Edit, View, Tools, and Help menus

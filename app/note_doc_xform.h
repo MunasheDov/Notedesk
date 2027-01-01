@@ -393,3 +393,199 @@ b32 doc_number_lines(NoteDoc *d, f64 now_sec) {
     if (trail > 0) doc_gb_append(&b.out, b.src + body, trail);
     return doc_batch_commit(d, &b, 1, b.new_cur, b.new_anc, b.had_sel, now_sec);
 }
+
+b32 doc_ensure_final_newline(NoteDoc *d, f64 now_sec) {
+    if (!d || d->is_binary || d->total_bytes <= 0) return 0;
+    u8 last_b = 0;
+    if (doc_read_bytes(d, d->total_bytes - 1, &last_b, 1) != 1) return 0;
+    if (last_b == '\n' || last_b == '\r') return 0;
+    u8 eol_b[DOC_EOL_MAX_LEN];
+    i64 eol_n = doc_eol_bytes(d->eol, eol_b);
+    if (eol_n <= 0) return 0;
+    i64 saved_cur = d->cursor;
+    i64 saved_anc = d->sel_anchor;
+    b32 saved_sel = d->has_sel;
+    doc_move_cursor(d, d->total_bytes, 0);
+    b32 ok = doc_insert_text(d, str_make(eol_b, (isize)eol_n), now_sec, 0);
+    d->cursor = saved_cur;
+    d->sel_anchor = saved_anc;
+    d->has_sel = saved_sel;
+    return ok;
+}
+
+static i32 doc_str_cmp_ex(Str a, Str b, b32 ignore_case, b32 numeric) {
+    isize i = 0;
+    isize j = 0;
+    while (i < a.len && j < b.len) {
+        u8 ca = a.data[i];
+        u8 cb = b.data[j];
+        if (numeric && ca >= '0' && ca <= '9' && cb >= '0' && cb <= '9') {
+            isize ai0 = i;
+            isize bj0 = j;
+            while (i < a.len && a.data[i] == '0') i++;
+            while (j < b.len && b.data[j] == '0') j++;
+            isize ai1 = i;
+            isize bj1 = j;
+            while (i < a.len && a.data[i] >= '0' && a.data[i] <= '9') i++;
+            while (j < b.len && b.data[j] >= '0' && b.data[j] <= '9') j++;
+            isize la = i - ai1;
+            isize lb = j - bj1;
+            if (la != lb) return (la < lb) ? -1 : 1;
+            for (isize k = 0; k < la; ++k) {
+                if (a.data[ai1 + k] != b.data[bj1 + k]) {
+                    return (a.data[ai1 + k] < b.data[bj1 + k]) ? -1 : 1;
+                }
+            }
+            if ((i - ai0) != (j - bj0)) return ((i - ai0) < (j - bj0)) ? -1 : 1;
+            continue;
+        }
+        if (ignore_case) {
+            if (ca >= 'A' && ca <= 'Z') ca = (u8)(ca + ('a' - 'A'));
+            if (cb >= 'A' && cb <= 'Z') cb = (u8)(cb + ('a' - 'A'));
+        }
+        if (ca != cb) return (ca < cb) ? -1 : 1;
+        i++;
+        j++;
+    }
+    if (i < a.len) return 1;
+    if (j < b.len) return -1;
+    return 0;
+}
+
+static void doc_merge_sort_lines_ex(Str *arr, Str *tmp, isize count,
+                                    b32 desc, b32 ignore_case, b32 numeric) {
+    for (isize w = 1; w < count; w *= 2) {
+        for (isize i = 0; i < count; i += w * 2) {
+            isize mid = isize_min(i + w, count);
+            isize right = isize_min(i + w * 2, count);
+            isize a = i;
+            isize b = mid;
+            isize k = i;
+            while (a < mid && b < right) {
+                i32 c = doc_str_cmp_ex(arr[a], arr[b], ignore_case, numeric);
+                if (desc) c = -c;
+                tmp[k++] = (c <= 0) ? arr[a++] : arr[b++];
+            }
+            while (a < mid) tmp[k++] = arr[a++];
+            while (b < right) tmp[k++] = arr[b++];
+        }
+        mem_copy(arr, tmp, (usize)count * sizeof(Str));
+    }
+}
+
+b32 doc_sort_lines_ex(NoteDoc *d, b32 desc, b32 ignore_case, b32 numeric, f64 now_sec) {
+    if (!d || d->total_bytes <= 0) return 0;
+    DocBatchSpan b;
+    if (!doc_batch_begin(d, DOC_SCOPE_MULTISEL_ALL, (i64)DOC_BATCH_MAX_BYTES, 1, &b)) return 0;
+    if (b.span <= 0 || b.last - b.first + 1 <= 1 || b.last - b.first + 1 > DOC_SORT_MAX_LINES) {
+        doc_batch_end(&b);
+        return 0;
+    }
+    Str *lines = 0;
+    isize li = 0;
+    if (!doc_split_buf_lines(b.src, b.span, (i64)DOC_SORT_MAX_LINES, &lines, &li) || li <= 1) {
+        os_mem_free(lines);
+        doc_batch_end(&b);
+        return 0;
+    }
+    Str *tmp = (Str *)os_mem_alloc((usize)li * sizeof(Str));
+    if (!tmp) {
+        os_mem_free(lines);
+        doc_batch_end(&b);
+        return 0;
+    }
+    doc_merge_sort_lines_ex(lines, tmp, li, desc, ignore_case, numeric);
+    doc_gb_append_lines_joined(&b.out, lines, li, d->eol);
+    os_mem_free(lines);
+    os_mem_free(tmp);
+    return doc_batch_commit(d, &b, 1, b.r_start, b.r_start, 0, now_sec);
+}
+
+static inline b32 doc_ident_is_word_ch(u8 c) {
+    return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') ||
+           (c >= '0' && c <= '9') || c == '_' || c == '-';
+}
+
+static inline u8 doc_ascii_lower_b(u8 c) {
+    return (c >= 'A' && c <= 'Z') ? (u8)(c + ('a' - 'A')) : c;
+}
+
+static inline u8 doc_ascii_upper_b(u8 c) {
+    return (c >= 'a' && c <= 'z') ? (u8)(c - ('a' - 'A')) : c;
+}
+
+/* mode: 0 = camelCase, 1 = snake_case, 2 = kebab-case */
+b32 doc_transform_ident_case(NoteDoc *d, i32 mode, f64 now_sec) {
+    if (!d || d->total_bytes <= 0 || mode < 0 || mode > 2) return 0;
+    i64 lo = 0;
+    i64 hi = 0;
+    b32 had_sel = doc_sel_range(d, &lo, &hi);
+    if (!had_sel) {
+        lo = d->cursor;
+        hi = d->cursor;
+        u8 ch = 0;
+        while (lo > 0 && doc_read_bytes(d, lo - 1, &ch, 1) == 1 && doc_ident_is_word_ch(ch)) lo--;
+        while (hi < d->total_bytes && doc_read_bytes(d, hi, &ch, 1) == 1 && doc_ident_is_word_ch(ch)) hi++;
+    }
+    i64 span = hi - lo;
+    if (span <= 0 || span > (i64)DOC_BATCH_MAX_BYTES) return 0;
+
+    u8 *src = (u8 *)os_mem_alloc((usize)span);
+    u8 *dst = (u8 *)os_mem_alloc((usize)span * 2 + 1);
+    if (!src || !dst) {
+        os_mem_free(src);
+        os_mem_free(dst);
+        return 0;
+    }
+    if (doc_read_bytes(d, lo, src, span) != span) {
+        os_mem_free(src);
+        os_mem_free(dst);
+        return 0;
+    }
+
+    i64 out_n = 0;
+    b32 cap_next = 0;
+    b32 need_sep = 0;
+    u8 sep = (mode == 1) ? '_' : '-';
+    for (i64 i = 0; i < span; ++i) {
+        u8 c = src[i];
+        if (c == '_' || c == '-') {
+            if (out_n > 0) {
+                if (mode == 0) cap_next = 1;
+                else need_sep = 1;
+            }
+            continue;
+        }
+        b32 is_up = (c >= 'A' && c <= 'Z');
+        if (mode == 0) {
+            if (out_n == 0) dst[out_n++] = doc_ascii_lower_b(c);
+            else if (cap_next) {
+                dst[out_n++] = doc_ascii_upper_b(c);
+                cap_next = 0;
+            } else {
+                dst[out_n++] = c;
+            }
+        } else {
+            if (is_up && out_n > 0 && !need_sep) {
+                u8 prev = src[i - 1];
+                b32 prev_lo = (prev >= 'a' && prev <= 'z') || (prev >= '0' && prev <= '9');
+                if (prev_lo) need_sep = 1;
+            }
+            if (need_sep && out_n > 0 && dst[out_n - 1] != sep) {
+                dst[out_n++] = sep;
+            }
+            need_sep = 0;
+            dst[out_n++] = doc_ascii_lower_b(c);
+        }
+    }
+
+    b32 changed = (out_n != span) || (mem_cmp(src, dst, (usize)span) != 0);
+    os_mem_free(src);
+    if (!changed) {
+        os_mem_free(dst);
+        return 0;
+    }
+    b32 ok = doc_replace_range(d, lo, hi, str_make(dst, (isize)out_n), lo + out_n, lo, had_sel, now_sec);
+    os_mem_free(dst);
+    return ok;
+}

@@ -2,6 +2,8 @@
 
 /* app/note_editor_keys.h — Core editor keyboard & text input routing (included by note_views.c). */
 
+#include "app/note_autopair.h"
+
 static void note_handle_editor_keys(NoteApp *app, NoteTab *tab, const OS_Input *inp,
                                     f64 now_sec, b32 *out_redraw) {
     if (!tab) return;
@@ -9,7 +11,11 @@ static void note_handle_editor_keys(NoteApp *app, NoteTab *tab, const OS_Input *
     b32 moved = 0;
 
     b32 code_mode = (tab->lang != SYN_LANG_PLAIN && !tab->doc.is_binary);
-    b32 colon_indent = (tab->lang == SYN_LANG_PYTHON);
+    Str tpath = str_from_cstr(tab->path);
+    b32 colon_indent = (tab->lang == SYN_LANG_PYTHON || tab->lang == SYN_LANG_GDSCRIPT ||
+                        str_ends_with_nocase(tpath, STR(".yml")) ||
+                        str_ends_with_nocase(tpath, STR(".yaml")) ||
+                        str_ends_with_nocase(tpath, STR(".nim")));
     i32 eff_tw = note_tab_effective_tab_width(app, tab);
     b32 eff_sp = note_tab_effective_use_spaces(app, tab);
 
@@ -21,6 +27,8 @@ static void note_handle_editor_keys(NoteApp *app, NoteTab *tab, const OS_Input *
             edited = 1;
         } else if (note_word_try_insert_pending_fmt(app, tab, typed, now_sec)) {
             edited = 1;
+        } else if (note_autopair_handle_text(app, tab, typed, now_sec, &moved)) {
+            if (!moved) edited = 1;
         } else if (doc_insert_text_code(&tab->doc, typed, code_mode && app->auto_indent, eff_tw, now_sec)) {
             edited = 1;
         }
@@ -89,8 +97,9 @@ static void note_handle_editor_keys(NoteApp *app, NoteTab *tab, const OS_Input *
         } else if (k == OS_KEY_TAB && !ctrl && !alt) {
             if (doc_indent_selection(&tab->doc, shift, eff_tw, eff_sp, now_sec)) edited = 1;
         } else if (k == OS_KEY_BACKSPACE) {
-            if (doc_backspace_smart(&tab->doc, ctrl && !shift, ctrl && shift,
-                                    code_mode && eff_sp, eff_tw, now_sec)) edited = 1;
+            if (note_autopair_handle_backspace(app, tab, m, now_sec)) edited = 1;
+            else if (doc_backspace_smart(&tab->doc, ctrl && !shift, ctrl && shift,
+                                         code_mode && eff_sp, eff_tw, now_sec)) edited = 1;
         } else if (k == OS_KEY_DELETE) {
             if (doc_delete(&tab->doc, ctrl, now_sec)) edited = 1;
         } else if (k == OS_KEY_LEFT) {
