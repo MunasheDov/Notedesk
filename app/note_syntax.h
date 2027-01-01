@@ -39,15 +39,34 @@ enum {
     SYN_LANG_ASCIIDOC = 27,
     SYN_LANG_RST      = 28,
     SYN_LANG_LATEX    = 29,
-    SYN_LANG_COUNT    = 30,
+    SYN_LANG_XML      = 30,
+    SYN_LANG_MAKEFILE = 31,
+    SYN_LANG_GDSCRIPT = 32,
+    SYN_LANG_TSCN     = 33,
+    SYN_LANG_LOG      = 34,
+    SYN_LANG_DOT      = 35,
+    SYN_LANG_OBJ      = 36,
+    SYN_LANG_COUNT    = 37,
 };
 
 static inline b32 syn_lang_is_table(SynLang lang) {
-    return lang == SYN_LANG_CSV || lang == SYN_LANG_TSV;
+    return lang == SYN_LANG_CSV || lang == SYN_LANG_TSV || lang == SYN_LANG_LOG;
 }
 
 static inline b32 syn_lang_has_wysiwyg(SynLang lang) {
-    return lang == SYN_LANG_MARKDOWN || lang == SYN_LANG_CSV || lang == SYN_LANG_TSV;
+    return lang == SYN_LANG_MARKDOWN || lang == SYN_LANG_CSV || lang == SYN_LANG_TSV ||
+           lang == SYN_LANG_HTML || lang == SYN_LANG_LOG;
+}
+
+static inline b32 syn_lang_has_visual_preview(SynLang lang) {
+    return lang == SYN_LANG_XML || lang == SYN_LANG_DOT || lang == SYN_LANG_OBJ;
+}
+
+static inline b32 syn_lang_is_code(SynLang lang) {
+    return (lang >= SYN_LANG_C && lang <= SYN_LANG_DIFF && lang != SYN_LANG_HTML) ||
+           lang == SYN_LANG_ODIN || lang == SYN_LANG_TOML || lang == SYN_LANG_INI ||
+           lang == SYN_LANG_XML || lang == SYN_LANG_MAKEFILE || lang == SYN_LANG_GDSCRIPT ||
+           lang == SYN_LANG_TSCN || lang == SYN_LANG_DOT || lang == SYN_LANG_OBJ;
 }
 
 typedef u8 SynTokKind;

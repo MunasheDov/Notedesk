@@ -484,7 +484,8 @@ static void note_save_scratch_tab_quiet(NoteApp *app, NoteTab *t) {
 }
 
 static b32 note_codec_is_readonly(NoteCodecId id) {
-    return (id == CODEC_ID_DOC || id == CODEC_ID_EPUB || id == CODEC_ID_PDF) ? 1 : 0;
+    return (id == CODEC_ID_DOC || id == CODEC_ID_EPUB || id == CODEC_ID_PDF ||
+            id == CODEC_ID_MOBI || id == CODEC_ID_DJVU || id == CODEC_ID_BIN) ? 1 : 0;
 }
 
 i32 note_app_open_path_ex(NoteApp *app, const char *path, b32 is_scratch, b32 replace_current) {
@@ -495,6 +496,7 @@ i32 note_app_open_path_ex(NoteApp *app, const char *path, b32 is_scratch, b32 re
             if (app->active_tab != i) {
                 app->active_tab = i;
                 note_app_apply_file_prefs(app, &app->tabs[i]);
+                if (!app->tabs[i].is_scratch) note_dir_browser_sync_root(app);
                 note_app_mark_config_dirty(app, 0, app->last_time_sec);
             }
             note_app_sync_window_title(app);
@@ -558,6 +560,8 @@ i32 note_app_open_path_ex(NoteApp *app, const char *path, b32 is_scratch, b32 re
         note_tab_free_table_state(t);
         note_tab_free_md_caches(t);
         note_tab_free_syn_cache(t);
+        note_tab_free_bin_view(t);
+        note_tab_free_vis_preview(t);
         note_bookmarks_free(t);
         note_asset_store_free(&t->assets);
         note_sheet_book_free(&t->sheets);
@@ -582,9 +586,12 @@ i32 note_app_open_path_ex(NoteApp *app, const char *path, b32 is_scratch, b32 re
     if (!foreign) note_app_apply_file_prefs(app, t);
     note_app_refresh_tab_meta(app, t);
     note_tab_detect_indent(app, t);
-    if (!is_scratch && syn_lang_is_table(t->lang) && !t->doc.is_binary) t->md_wysiwyg = 1;
     if (!foreign) note_app_apply_file_prefs(app, t);
     note_tab_sync_view_id(t);
+    if (!is_scratch) {
+        note_tab_apply_smart_defaults(app, t);
+        note_dir_browser_sync_root(app);
+    }
     note_app_record_recent(app, t->path, t->display_title, is_scratch);
     note_app_sync_window_title(app);
     scratch_end(scratch);
@@ -632,6 +639,9 @@ b32 note_app_finish_save_as(NoteApp *app, i32 idx, const char *out_path) {
     if (t->is_diff) return 0;
     ArenaTemp scratch = scratch_begin(0, 0);
     char *err = arena_push(scratch.arena, char, ERR_CAP);
+    if (app->format_on_save && !t->is_scratch && !t->doc.is_binary) {
+        (void)note_format_document(app, t, os_now_sec(), 1);
+    }
     if (!note_codec_save_tab(app, t, out_path, err, ERR_CAP)) {
         note_app_set_status_fmt(app, "Save failed: %s", err[0] ? err : "I/O error");
         scratch_end(scratch);
@@ -720,6 +730,9 @@ b32 note_app_save_tab(NoteApp *app, i32 idx, b32 force_save_as) {
         b32 ok = note_app_finish_save_as(app, idx, out_path);
         scratch_end(scratch);
         return ok;
+    }
+    if (app->format_on_save && !t->is_scratch && !t->doc.is_binary) {
+        (void)note_format_document(app, t, os_now_sec(), 1);
     }
     if (!note_codec_save_tab(app, t, t->path, err, ERR_CAP)) {
         note_app_set_status_fmt(app, "Save failed: %s", err[0] ? err : "I/O error");
@@ -872,6 +885,8 @@ void note_app_close_tab(NoteApp *app, i32 idx, b32 force_discard) {
         note_tab_free_table_state(t);
         note_tab_free_md_caches(t);
         note_tab_free_syn_cache(t);
+        note_tab_free_bin_view(t);
+        note_tab_free_vis_preview(t);
         note_bookmarks_free(t);
         note_asset_store_free(&t->assets);
         note_sheet_book_free(&t->sheets);

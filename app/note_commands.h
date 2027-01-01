@@ -42,6 +42,7 @@ const NoteCmdDef *note_cmd_nth_flag(u32 flag, i32 idx);
 NoteCmdId         note_cmd_match_key(OS_Key key, u32 mods, NoteFocusKind focus);
 NoteCmdId         note_cmd_match_key_app(const NoteApp *app, OS_Key key, u32 mods, NoteFocusKind focus);
 Str               note_cmd_shortcut_label(const NoteApp *app, NoteCmdId id, char *buf, isize cap);
+b32               note_cmd_exec_ex(NoteApp *app, NoteCmdId id, f64 now_sec, b32 is_repeat);
 b32               note_cmd_exec(NoteApp *app, NoteCmdId id, f64 now_sec);
 Str               note_cmd_badge(const NoteApp *app, NoteCmdId id);
 
@@ -86,7 +87,7 @@ static const NoteCmdDef kNoteCommands[] = {
       OS_KEY_W, OS_MOD_CTRL, CMD_F_GLOBAL | CMD_F_PALETTE | CMD_F_CTX_TAB | CMD_F_HELP | CMD_F_NEEDS_TAB },
     { CMD_REOPEN_CLOSED_TAB, "File", "Reopen Closed Tab", "Ctrl+Shift+T",
       OS_KEY_T, OS_MOD_CTRL | OS_MOD_SHIFT, CMD_F_GLOBAL | CMD_F_PALETTE | CMD_F_CTX_TAB | CMD_F_HELP },
-    { CMD_RELOAD_FILE, "File", "Reload File from Disk", "Ctrl+R",
+    { CMD_RELOAD_FILE, "File", "Reload from Disk", "Ctrl+R",
       OS_KEY_R, OS_MOD_CTRL, CMD_F_GLOBAL | CMD_F_PALETTE | CMD_F_CTX_TAB | CMD_F_HELP | CMD_F_NEEDS_TAB },
     { CMD_CLOSE_OTHER_TABS, "File", "Close Other Tabs", "",
       OS_KEY_NONE, 0, CMD_F_PALETTE | CMD_F_CTX_TAB | CMD_F_NEEDS_TAB },
@@ -94,7 +95,7 @@ static const NoteCmdDef kNoteCommands[] = {
       OS_KEY_TAB, OS_MOD_CTRL, CMD_F_GLOBAL | CMD_F_PALETTE | CMD_F_HELP },
     { CMD_PREV_TAB, "File", "Previous Tab", "Ctrl+Shift+Tab",
       OS_KEY_TAB, OS_MOD_CTRL | OS_MOD_SHIFT, CMD_F_GLOBAL | CMD_F_PALETTE },
-    { CMD_OPEN_RECENT, "File", "Recent Files & Scratches", "",
+    { CMD_OPEN_RECENT, "File", "Recent Files", "",
       OS_KEY_NONE, 0, CMD_F_PALETTE },
     { CMD_OPEN_SCRATCH_FOLDER, "File", "Open Scratches Folder", "",
       OS_KEY_NONE, 0, CMD_F_PALETTE },
@@ -210,9 +211,9 @@ static const NoteCmdDef kNoteCommands[] = {
       OS_KEY_MINUS, OS_MOD_CTRL, CMD_F_GLOBAL | CMD_F_PALETTE | CMD_F_HELP },
     { CMD_FONT_SIZE_RESET, "View", "Reset Font Size", "Ctrl+0",
       OS_KEY_ZERO, OS_MOD_CTRL, CMD_F_GLOBAL | CMD_F_PALETTE },
-    { CMD_OPEN_HELP, "Help", "Help Card & Shortcuts", "F1",
+    { CMD_OPEN_HELP, "Help", "Keyboard Shortcuts", "F1",
       OS_KEY_F1, 0, CMD_F_GLOBAL | CMD_F_PALETTE | CMD_F_HELP },
-    { CMD_OPEN_CHANGELOG, "Help", "Changelog…", "",
+    { CMD_OPEN_CHANGELOG, "Help", "Changelog\xE2\x80\xA6", "",
       OS_KEY_NONE, 0, CMD_F_PALETTE },
 
     /* Theme */
@@ -240,7 +241,7 @@ static const NoteCmdDef kNoteCommands[] = {
     { CMD_OPEN_PLUGINS, "Settings", "Plugins & Diagnostics\xE2\x80\xA6", "", OS_KEY_NONE, 0, CMD_F_PALETTE },
     { CMD_TOGGLE_RESTORE_SESSION, "Settings", "Restore Open Tabs on Startup", "", OS_KEY_NONE, 0, CMD_F_PALETTE },
     { CMD_TOGGLE_AGENT_IPC, "Settings", "Agent Interface (IPC)", "", OS_KEY_NONE, 0, CMD_F_PALETTE },
-    { CMD_REGISTER_OPEN_WITH, "Settings", "Register in OS 'Open With' Menu", "", OS_KEY_NONE, 0, CMD_F_PALETTE },
+    { CMD_REGISTER_OPEN_WITH, "Settings", "Register in 'Open With' Menu", "", OS_KEY_NONE, 0, CMD_F_PALETTE },
 
     /* Agent */
     { CMD_OVERLAY_NEXT, "Agent", "Next Overlay Hint", "Alt+]", OS_KEY_RBRACKET, OS_MOD_ALT, CMD_F_GLOBAL | CMD_F_PALETTE | CMD_F_HELP },
@@ -328,7 +329,7 @@ static const NoteCmdDef kNoteCommands[] = {
     { CMD_NAV_BACK, "Navigation", "Navigate Back", "Alt+Left", OS_KEY_LEFT, OS_MOD_ALT, CMD_F_GLOBAL | CMD_F_PALETTE | CMD_F_NEEDS_TAB },
     { CMD_NAV_FORWARD, "Navigation", "Navigate Forward", "Alt+Right", OS_KEY_RIGHT, OS_MOD_ALT, CMD_F_GLOBAL | CMD_F_PALETTE | CMD_F_NEEDS_TAB },
     { CMD_FOCUS_ADDRESS, "Navigation", "Focus Address Bar", "Ctrl+L", OS_KEY_L, OS_MOD_CTRL, CMD_F_GLOBAL | CMD_F_PALETTE },
-    { CMD_OPEN_HELP_DOCS, "Help", "Documentation (help://)\xE2\x80\xA6", "Shift+F1", OS_KEY_F1, OS_MOD_SHIFT, CMD_F_GLOBAL | CMD_F_PALETTE | CMD_F_HELP },
+    { CMD_OPEN_HELP_DOCS, "Help", "Documentation\xE2\x80\xA6", "Shift+F1", OS_KEY_F1, OS_MOD_SHIFT, CMD_F_GLOBAL | CMD_F_PALETTE | CMD_F_HELP },
     { CMD_TOGGLE_HTML_WYSIWYG, "View", "Toggle HTML WYSIWYG", "", OS_KEY_NONE, 0, CMD_F_PALETTE | CMD_F_NEEDS_TAB },
     { CMD_PIPE_COMMAND, "Tools", "Pipe Selection\xE2\x80\xA6", "", OS_KEY_NONE, 0, CMD_F_PALETTE | CMD_F_TOOLS | CMD_F_NEEDS_TAB },
     { CMD_OPEN_MODE_PICKER, "View", "Select Document Mode\xE2\x80\xA6", "", OS_KEY_NONE, 0, CMD_F_PALETTE | CMD_F_NEEDS_TAB },
@@ -337,6 +338,19 @@ static const NoteCmdDef kNoteCommands[] = {
     { CMD_RUN_FILE_TASK, "Tools", "Run File Task", "Ctrl+F5", OS_KEY_F5, OS_MOD_CTRL,
       CMD_F_GLOBAL | CMD_F_PALETTE | CMD_F_TOOLS | CMD_F_HELP | CMD_F_NEEDS_TAB },
     { CMD_OPEN_TASK_OUTPUT, "Tools", "Task Output", "", OS_KEY_NONE, 0, CMD_F_PALETTE | CMD_F_TOOLS },
+
+    /* Wave 16-17: Format, Print, Export, Minimap, Sidebar, Previews & About */
+    { CMD_FORMAT_DOC, "Tools", "Format Document", "Shift+Alt+F", OS_KEY_F, OS_MOD_SHIFT | OS_MOD_ALT,
+      CMD_F_GLOBAL | CMD_F_PALETTE | CMD_F_TOOLS | CMD_F_HELP | CMD_F_NEEDS_TAB },
+    { CMD_PRINT, "File", "Print\xE2\x80\xA6", "", OS_KEY_NONE, 0, CMD_F_PALETTE | CMD_F_NEEDS_TAB },
+    { CMD_EXPORT_MENU, "File", "Export\xE2\x80\xA6", "", OS_KEY_NONE, 0, CMD_F_PALETTE | CMD_F_NEEDS_TAB },
+    { CMD_TOGGLE_MINIMAP, "View", "Minimap", "", OS_KEY_NONE, 0, CMD_F_PALETTE },
+    { CMD_TOGGLE_DIR_BROWSER, "View", "Folder Sidebar", "Ctrl+Shift+B", OS_KEY_B, OS_MOD_CTRL | OS_MOD_SHIFT,
+      CMD_F_GLOBAL | CMD_F_PALETTE | CMD_F_HELP },
+    { CMD_TOGGLE_VISUAL_PREVIEW, "View", "Visual Preview", "", OS_KEY_NONE, 0, CMD_F_PALETTE | CMD_F_NEEDS_TAB },
+    { CMD_TOGGLE_BIN_VIEW, "View", "Binary Inspector", "", OS_KEY_NONE, 0, CMD_F_PALETTE | CMD_F_NEEDS_TAB },
+    { CMD_DEFAULT_APPS_SETUP, "Help", "Default Apps & Setup\xE2\x80\xA6", "", OS_KEY_NONE, 0, CMD_F_PALETTE },
+    { CMD_ABOUT, "Help", "About NoteDesk", "", OS_KEY_NONE, 0, CMD_F_PALETTE },
 };
 
 const NoteCmdDef *note_commands_table(isize *out_count) {
@@ -528,27 +542,6 @@ static b32 note_cmd_exec_clipboard(NoteApp *app, NoteTab *tab, b32 is_cut, f64 n
     return 1;
 }
 
-static b32 note_cmd_exec_find_step(NoteApp *app, NoteTab *tab, b32 backward) {
-    if (!tab || tab->is_diff || app->find_box.len <= 0) return 0;
-    Str q = textbox_str(&app->find_box);
-    i64 sel_lo = tab->doc.cursor;
-    i64 sel_hi = tab->doc.cursor;
-    (void)doc_sel_range(&tab->doc, &sel_lo, &sel_hi);
-    i64 start_from = backward ? sel_lo : sel_hi;
-    i64 lo = 0;
-    i64 hi = 0;
-    if (doc_find_next_ex(&tab->doc, q, start_from, app->find_case_sensitive,
-                         app->find_whole_word, backward, &lo, &hi)) {
-        tab->doc.sel_anchor = lo;
-        tab->doc.cursor = hi;
-        tab->doc.has_sel = 1;
-        note_app_center_cursor(app, tab);
-    } else {
-        note_app_set_status(app, "No matches found");
-    }
-    return 1;
-}
-
 static b32 note_cmd_exec_edit(NoteApp *app, NoteTab *tab, NoteCmdId id, f64 now_sec) {
     if (!tab || tab->is_diff) return 0;
     if (id == CMD_UNDO) {
@@ -661,10 +654,11 @@ static b32 note_cmd_is_popover_cmd(NoteCmdId id) {
            id == CMD_OPEN_SETTINGS || id == CMD_OPEN_THEME_STUDIO || id == CMD_OPEN_KEYBINDS ||
            id == CMD_OPEN_TOOLS || id == CMD_OPEN_RECENT ||
            id == CMD_OPEN_LANG || id == CMD_OPEN_INDENT || id == CMD_OPEN_UPDATER ||
-           id == CMD_OPEN_PLUGINS || id == CMD_OPEN_MODE_PICKER;
+           id == CMD_OPEN_PLUGINS || id == CMD_OPEN_MODE_PICKER ||
+           id == CMD_EXPORT_MENU || id == CMD_DEFAULT_APPS_SETUP || id == CMD_ABOUT;
 }
 
-b32 note_cmd_exec(NoteApp *app, NoteCmdId id, f64 now_sec) {
+b32 note_cmd_exec_ex(NoteApp *app, NoteCmdId id, f64 now_sec, b32 is_repeat) {
     if (!app || id == CMD_NONE) return 0;
 
     i32 target_tab = app->active_tab;
@@ -761,9 +755,9 @@ b32 note_cmd_exec(NoteApp *app, NoteCmdId id, f64 now_sec) {
             note_app_open_find(app, 1);
             return 1;
         case CMD_FIND_NEXT:
-            return note_cmd_exec_find_step(app, tab, 0);
+            return note_cmd_exec_find_step_ex(app, tab, 0, is_repeat);
         case CMD_FIND_PREV:
-            return note_cmd_exec_find_step(app, tab, 1);
+            return note_cmd_exec_find_step_ex(app, tab, 1, is_repeat);
         case CMD_GOTO_LINE:
             if (!tab || tab->is_diff) return 0;
             note_app_open_goto(app);
@@ -795,6 +789,7 @@ b32 note_cmd_exec(NoteApp *app, NoteCmdId id, f64 now_sec) {
             return 1;
         case CMD_TOGGLE_LINE_NUMBERS:
             app->show_line_numbers = !app->show_line_numbers;
+            if (tab && !tab->is_diff && tab->path[0]) note_app_save_file_pref(app, tab, FPREF_LINE_NUMS);
             note_app_mark_config_dirty(app, 0, now_sec);
             return 1;
         case CMD_TOGGLE_WHITESPACE:
@@ -903,6 +898,10 @@ b32 note_cmd_exec(NoteApp *app, NoteCmdId id, f64 now_sec) {
         default:
             return 0;
     }
+}
+
+b32 note_cmd_exec(NoteApp *app, NoteCmdId id, f64 now_sec) {
+    return note_cmd_exec_ex(app, id, now_sec, 0);
 }
 
 Str note_cmd_badge(const NoteApp *app, NoteCmdId id) {

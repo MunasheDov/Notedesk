@@ -14,6 +14,25 @@ Rect note_mode_pop_calc_rect(const NoteApp *app, const ChromeAnchors *ca, i32 wi
 void note_mode_pop_draw(NoteUi *ui, UiFrame *puf, Rect pop_rect, b32 pop_allow_click);
 b32  note_mode_pop_handle_keys(NoteApp *app, const OS_Input *inp, b32 *out_redraw);
 
+static inline b32 note_tab_supports_visual_preview(const NoteTab *tab) {
+    if (!tab || tab->is_diff || tab->doc.is_binary) return 0;
+    if (tab->view_id == VIEW_VISUAL_PREVIEW) return 1;
+    if (tab->lang == SYN_LANG_DOT || tab->lang == SYN_LANG_OBJ) return 1;
+    if (!tab->path[0]) return 0;
+    Str p = str_from_cstr(tab->path);
+    return (str_ends_with_nocase(p, STR(".svg")) ||
+            str_ends_with_nocase(p, STR(".dot")) ||
+            str_ends_with_nocase(p, STR(".gv")) ||
+            str_ends_with_nocase(p, STR(".obj")) ||
+            str_ends_with_nocase(p, STR(".mtl"))) ? 1 : 0;
+}
+
+static inline b32 note_tab_wants_line_numbers(const NoteApp *app, const NoteTab *tab) {
+    if (!app || !tab) return 0;
+    if (app->show_line_numbers) return 1;
+    return (app->code_line_numbers && tab->doc_mode == NOTE_MODE_CODE) ? 1 : 0;
+}
+
 #ifdef NOTE_MODES_IMPL
 
 enum {
@@ -76,6 +95,11 @@ static const NoteModeMeta kNoteModeMeta[NOTE_MODE_COUNT] = {
         .title = "Database",
         .desc  = "SQLite database workbench, schema browser and SQL console",
     },
+    [NOTE_MODE_BINARY] = {
+        .pill  = "Binary",
+        .title = "Binary",
+        .desc  = "Binary header inspector and hex viewer",
+    },
 };
 
 static b32 nmode_path_is_sqlite(const char *path) {
@@ -87,11 +111,50 @@ static b32 nmode_path_is_sqlite(const char *path) {
             str_ends_with_nocase(p, STR(".db3"))) ? 1 : 0;
 }
 
+static b32 nmode_path_is_code(const char *path) {
+    if (!path || !path[0]) return 0;
+    Str p = str_from_cstr(path);
+    const char *s1 = cstr_find_last_char(path, '/');
+    const char *s2 = cstr_find_last_char(path, '\\');
+    const char *sep = (s1 && (!s2 || s1 > s2)) ? s1 : s2;
+    Str base = str_from_cstr(sep ? (sep + 1) : path);
+    if (str_eq_nocase(base, STR("Makefile")) || str_eq_nocase(base, STR("GNUmakefile"))) return 1;
+    return (str_ends_with_nocase(p, STR(".gd")) ||
+            str_ends_with_nocase(p, STR(".tscn")) ||
+            str_ends_with_nocase(p, STR(".tres")) ||
+            str_ends_with_nocase(p, STR(".mk")) ||
+            str_ends_with_nocase(p, STR(".csproj")) ||
+            str_ends_with_nocase(p, STR(".xaml")) ||
+            str_ends_with_nocase(p, STR(".xml")) ||
+            str_ends_with_nocase(p, STR(".svg")) ||
+            str_ends_with_nocase(p, STR(".dot")) ||
+            str_ends_with_nocase(p, STR(".gv")) ||
+            str_ends_with_nocase(p, STR(".obj")) ||
+            str_ends_with_nocase(p, STR(".mtl"))) ? 1 : 0;
+}
+
+static b32 nmode_path_is_log(const char *path) {
+    if (!path || !path[0]) return 0;
+    return str_ends_with_nocase(str_from_cstr(path), STR(".log"));
+}
+
+static const NoteFilePref *nmode_find_file_pref(const NoteApp *app, const char *path) {
+    if (!app || !app->file_prefs || !path || !path[0]) return 0;
+    for (i32 i = 0; i < app->file_pref_count && i < NOTE_MAX_FILE_PREFS; ++i) {
+        if (cstr_eq(app->file_prefs[i].path, path)) return &app->file_prefs[i];
+    }
+    return 0;
+}
+
 NoteDocMode note_doc_mode_derive(const NoteTab *tab) {
     if (!tab || tab->is_diff) return NOTE_MODE_PLAIN;
     if (tab->codec_id == CODEC_ID_SQLITE || tab->view_id == VIEW_SQLITE ||
         nmode_path_is_sqlite(tab->path)) {
         return NOTE_MODE_DATABASE;
+    }
+    if (tab->doc.is_binary || tab->codec_id == CODEC_ID_BIN ||
+        tab->view_id == VIEW_BIN_INFO || tab->view_id == VIEW_HEX) {
+        return NOTE_MODE_BINARY;
     }
     if (tab->is_scratch && tab->lang == SYN_LANG_PLAIN && !tab->word_mode &&
         tab->codec_id == CODEC_ID_RAW_TEXT && !tab->sheets && tab->custom_lang_id <= 0) {
@@ -99,8 +162,12 @@ NoteDocMode note_doc_mode_derive(const NoteTab *tab) {
     }
     if (tab->codec_id == CODEC_ID_DOCX || tab->codec_id == CODEC_ID_ODT ||
         tab->codec_id == CODEC_ID_DOC || tab->codec_id == CODEC_ID_RTF ||
-        tab->word_mode) {
+        tab->codec_id == CODEC_ID_PDF || tab->codec_id == CODEC_ID_MOBI ||
+        tab->codec_id == CODEC_ID_DJVU || tab->word_mode) {
         return NOTE_MODE_DOCUMENT;
+    }
+    if (tab->lang == SYN_LANG_LOG || nmode_path_is_log(tab->path)) {
+        return (tab->view_id == VIEW_TABLE || tab->md_wysiwyg) ? NOTE_MODE_SPREADSHEET : NOTE_MODE_PLAIN;
     }
     if (tab->sheets != 0 || syn_lang_is_table(tab->lang) ||
         tab->codec_id == CODEC_ID_XLSX || tab->codec_id == CODEC_ID_ODS) {
@@ -114,7 +181,7 @@ NoteDocMode note_doc_mode_derive(const NoteTab *tab) {
         tab->lang == SYN_LANG_LATEX || tab->codec_id == CODEC_ID_EPUB) {
         return NOTE_MODE_MARKDOWN;
     }
-    if (tab->lang != SYN_LANG_PLAIN || tab->custom_lang_id > 0) {
+    if (tab->lang != SYN_LANG_PLAIN || tab->custom_lang_id > 0 || nmode_path_is_code(tab->path)) {
         return NOTE_MODE_CODE;
     }
     return NOTE_MODE_PLAIN;
@@ -164,6 +231,10 @@ void note_doc_mode_set(NoteApp *app, NoteTab *tab, NoteDocMode mode, b32 manual)
             }
         } else if (mode == NOTE_MODE_DATABASE) {
             (void)note_tab_set_view(app, tab, VIEW_SQLITE);
+        } else if (mode == NOTE_MODE_BINARY) {
+            if (!note_tab_can_view(tab, VIEW_BIN_INFO) || !note_tab_set_view(app, tab, VIEW_BIN_INFO)) {
+                (void)note_tab_set_view(app, tab, VIEW_HEX);
+            }
         } else {
             (void)note_tab_set_view(app, tab, VIEW_RAW);
         }
@@ -172,6 +243,65 @@ void note_doc_mode_set(NoteApp *app, NoteTab *tab, NoteDocMode mode, b32 manual)
     if (app) {
         app->fast_paint.valid = 0;
         note_app_set_status_fmt(app, "Mode: %s", kNoteModeMeta[mode].title);
+    }
+}
+
+void note_tab_apply_smart_defaults(NoteApp *app, NoteTab *tab) {
+    if (!app || !tab || tab->is_diff) return;
+    const NoteFilePref *fp = (!tab->is_scratch && tab->path[0])
+                                 ? nmode_find_file_pref(app, tab->path)
+                                 : 0;
+    b32 has_view_pref = (fp && (fp->mask & (u32)FPREF_WYSIWYG) != 0u) ? 1 : 0;
+    b32 has_ln_pref = (fp && (fp->mask & (u32)FPREF_LINE_NUMS) != 0u) ? 1 : 0;
+
+    if (tab->codec_id == CODEC_ID_SQLITE || nmode_path_is_sqlite(tab->path)) {
+        if (!has_view_pref && tab->view_id != VIEW_SQLITE) {
+            if (note_tab_can_view(tab, VIEW_SQLITE)) (void)note_tab_set_view(app, tab, VIEW_SQLITE);
+            else tab->view_id = VIEW_SQLITE;
+        }
+        tab->doc_mode = NOTE_MODE_DATABASE;
+        return;
+    }
+
+    if (tab->codec_id == CODEC_ID_BIN) {
+        if (!has_view_pref && tab->view_id != VIEW_BIN_INFO) {
+            if (note_tab_can_view(tab, VIEW_BIN_INFO)) (void)note_tab_set_view(app, tab, VIEW_BIN_INFO);
+            else tab->view_id = VIEW_BIN_INFO;
+        }
+        tab->doc_mode = NOTE_MODE_BINARY;
+        return;
+    }
+
+    if (!has_view_pref && app->default_wysiwyg && !tab->doc.is_binary) {
+        if (tab->codec_id == CODEC_ID_DOCX || tab->codec_id == CODEC_ID_ODT ||
+            tab->codec_id == CODEC_ID_DOC || tab->codec_id == CODEC_ID_RTF) {
+            (void)note_tab_set_view(app, tab, VIEW_WORD);
+        } else if (tab->codec_id == CODEC_ID_EPUB || tab->codec_id == CODEC_ID_PDF ||
+                   tab->codec_id == CODEC_ID_MOBI || tab->codec_id == CODEC_ID_DJVU) {
+            if (tab->view_id != VIEW_WORD && tab->view_id != VIEW_MD_HYBRID) {
+                (void)note_tab_set_view(app, tab, VIEW_MD_HYBRID);
+            }
+        } else if (tab->lang == SYN_LANG_HTML || tab->codec_id == CODEC_ID_HTML) {
+            (void)note_tab_set_view(app, tab, VIEW_HTML_WYSIWYG);
+        } else if (tab->lang == SYN_LANG_MARKDOWN) {
+            (void)note_tab_set_view(app, tab, VIEW_MD_HYBRID);
+        } else if (tab->lang == SYN_LANG_CSV || tab->lang == SYN_LANG_TSV ||
+                   tab->codec_id == CODEC_ID_XLSX || tab->codec_id == CODEC_ID_ODS ||
+                   tab->sheets != 0) {
+            (void)note_tab_set_view(app, tab, VIEW_TABLE);
+        } else if (note_tab_supports_visual_preview(tab)) {
+            if (note_tab_can_view(tab, VIEW_VISUAL_PREVIEW)) {
+                (void)note_tab_set_view(app, tab, VIEW_VISUAL_PREVIEW);
+            } else {
+                tab->view_id = VIEW_VISUAL_PREVIEW;
+            }
+        }
+    }
+
+    note_doc_mode_sync(tab);
+
+    if (!has_ln_pref && app->code_line_numbers && note_doc_mode_derive(tab) == NOTE_MODE_CODE) {
+        app->show_line_numbers = 1;
     }
 }
 

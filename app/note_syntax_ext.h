@@ -49,7 +49,7 @@ static const SynExtEntry kSynExtTable[] = {
     { "jsx", SYN_LANG_JS }, { "ts", SYN_LANG_JS }, { "tsx", SYN_LANG_JS },
     { "sh", SYN_LANG_SHELL }, { "bash", SYN_LANG_SHELL }, { "zsh", SYN_LANG_SHELL }, { "fish", SYN_LANG_SHELL },
     { "go", SYN_LANG_GO }, { "java", SYN_LANG_JAVA }, { "cs", SYN_LANG_CSHARP }, { "sql", SYN_LANG_SQL },
-    { "html", SYN_LANG_HTML }, { "htm", SYN_LANG_HTML }, { "xml", SYN_LANG_HTML }, { "svg", SYN_LANG_HTML },
+    { "html", SYN_LANG_HTML }, { "htm", SYN_LANG_HTML },
     { "css", SYN_LANG_CSS }, { "scss", SYN_LANG_CSS }, { "less", SYN_LANG_CSS },
     { "json", SYN_LANG_JSON }, { "jsonl", SYN_LANG_JSON },
     { "s", SYN_LANG_ASM }, { "asm", SYN_LANG_ASM }, { "lua", SYN_LANG_LUA },
@@ -67,7 +67,7 @@ static const SynExtEntry kSynExtTable[] = {
     { "tex", SYN_LANG_LATEX }, { "latex", SYN_LANG_LATEX },
     { "odin", SYN_LANG_ODIN }, { "toml", SYN_LANG_TOML },
     { "csv", SYN_LANG_CSV }, { "tsv", SYN_LANG_TSV }, { "tab", SYN_LANG_TSV },
-    { "txt", SYN_LANG_PLAIN }, { "log", SYN_LANG_PLAIN },
+    { "txt", SYN_LANG_PLAIN },
 };
 
 /* Tag-only aliases not already covered by kSynExtTable */
@@ -837,6 +837,7 @@ SynLang syn_lang_from_tag(Str tag) {
     SynLang lang = SYN_LANG_PLAIN;
     if (syn_lookup_ext_table(kSynExtTable, countof(kSynExtTable), tag, &lang)) return lang;
     if (syn_lookup_ext_table(kSynTagAliases, countof(kSynTagAliases), tag, &lang)) return lang;
+    if (syn_v2_lookup_ext(tag, &lang) || syn_v2_lookup_tag(tag, &lang)) return lang;
     return SYN_LANG_PLAIN;
 }
 
@@ -847,22 +848,24 @@ SynLang syn_detect_lang_by_path(Str path, Str sample) {
             if (path.data[i] == '/' || path.data[i] == '\\') base_start = i + 1;
         }
         Str base = str_slice(path, base_start, path.len);
+        SynLang lang = SYN_LANG_PLAIN;
+        if (syn_v2_detect_basename(base, &lang)) return lang;
         isize last_dot = IDX_NONE;
         for (isize i = 0; i < base.len; ++i) {
             if (base.data[i] == '.') last_dot = i;
         }
         if (last_dot >= 0 && last_dot + 1 < base.len) {
-            SynLang lang = SYN_LANG_PLAIN;
-            if (syn_lookup_ext_table(kSynExtTable, countof(kSynExtTable),
-                                     str_slice(base, last_dot + 1, base.len), &lang)) {
-                return lang;
-            }
+            Str ext = str_slice(base, last_dot + 1, base.len);
+            if (syn_lookup_ext_table(kSynExtTable, countof(kSynExtTable), ext, &lang) ||
+                syn_v2_lookup_ext(ext, &lang)) return lang;
         }
     }
     return syn_detect_lang(sample);
 }
 
 Str syn_line_comment_prefix(SynLang lang) {
+    Str v2 = syn_v2_comment_prefix(lang);
+    if (v2.len > 0) return v2;
     switch (lang) {
     case SYN_LANG_PYTHON:
     case SYN_LANG_SHELL:

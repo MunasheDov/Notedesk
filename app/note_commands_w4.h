@@ -43,6 +43,43 @@ static b32 note_cmd_exec_w5_tbl_col(NoteApp *app, NoteTab *tab, NoteCmdId id, f6
     return 1;
 }
 
+static b32 note_cmd_exec_find_step_ex(NoteApp *app, NoteTab *tab, b32 backward, b32 is_repeat) {
+    if (!tab || tab->is_diff || app->find_box.len <= 0) return 0;
+    Str query = textbox_str(&app->find_box);
+    i64 s_lo = tab->doc.cursor;
+    i64 s_hi = tab->doc.cursor;
+    (void)doc_sel_range(&tab->doc, &s_lo, &s_hi);
+    i64 origin = backward ? s_lo : s_hi;
+    i64 m_lo = 0;
+    i64 m_hi = 0;
+    b32 regex_err = 0;
+    b32 hit = app->find_regex
+        ? doc_find_next_regex(&tab->doc, query, origin, app->find_case_sensitive, backward, &m_lo, &m_hi, &regex_err)
+        : doc_find_next_ex(&tab->doc, query, origin, app->find_case_sensitive, app->find_whole_word, backward, &m_lo, &m_hi);
+    app->find_regex_err = app->find_regex ? regex_err : 0;
+    if (!hit) {
+        app->find_wrap_locked = 0;
+        app->find_wrap_lock_dir = 0;
+        note_app_set_status(app, regex_err ? "Invalid regular expression" : "No matches found");
+        return 1;
+    }
+    b32 did_wrap = backward ? (m_lo >= origin) : (m_lo < origin);
+    if (is_repeat && did_wrap) {
+        app->find_wrap_locked = 1;
+        app->find_wrap_lock_dir = backward ? -1 : 1;
+        note_app_set_status(app, backward ? "Start of file \xE2\x80\x94 press again to wrap"
+                                          : "End of file \xE2\x80\x94 press again to wrap");
+        return 1;
+    }
+    app->find_wrap_locked = 0;
+    app->find_wrap_lock_dir = 0;
+    tab->doc.sel_anchor = m_lo;
+    tab->doc.cursor = m_hi;
+    tab->doc.has_sel = (m_hi != m_lo) ? 1 : 0;
+    note_app_center_cursor(app, tab);
+    return 1;
+}
+
 static b32 note_cmd_exec_w4_fmt(NoteApp *app, NoteTab *tab, NoteWordFmtCmd cmd, f64 now_sec) {
     if (!tab || tab->is_diff) return 0;
     if (!note_word_exec_fmt(app, cmd, now_sec)) return 0;
@@ -255,6 +292,60 @@ static b32 note_cmd_exec_w4(NoteApp *app, NoteTab *tab, i32 target_tab, NoteCmdI
             return note_tasks_run_active(app, now_sec);
         case CMD_OPEN_TASK_OUTPUT:
             return note_tasks_open_output(app);
+        case CMD_FORMAT_DOC:
+            if (!tab || tab->is_diff) return 0;
+            if (note_format_document(app, tab, now_sec, 0)) note_cmd_mark_tab_edited(app, tab, now_sec);
+            return 1;
+        case CMD_PRINT:
+            if (!tab || tab->is_diff) return 0;
+            note_print_active_tab(app, now_sec);
+            return 1;
+        case CMD_EXPORT_MENU:
+            if (!tab || tab->is_diff) return 0;
+            note_app_toggle_popover(app, POP_EXPORT);
+            return 1;
+        case CMD_TOGGLE_MINIMAP:
+            app->show_minimap = !app->show_minimap;
+            app->fast_paint.valid = 0;
+            note_app_mark_config_dirty(app, 0, now_sec);
+            note_app_set_status(app, app->show_minimap ? "Minimap: On" : "Minimap: Off");
+            return 1;
+        case CMD_TOGGLE_DIR_BROWSER:
+            app->show_dir_browser = !app->show_dir_browser;
+            if (app->show_dir_browser) note_dir_browser_sync_root(app);
+            app->fast_paint.valid = 0;
+            note_app_mark_config_dirty(app, 0, now_sec);
+            note_app_set_status(app, app->show_dir_browser ? "Folder sidebar: On" : "Folder sidebar: Off");
+            return 1;
+        case CMD_TOGGLE_VISUAL_PREVIEW: {
+            if (!tab || tab->is_diff || tab->doc.is_binary) return 0;
+            if (tab->view_id != VIEW_VISUAL_PREVIEW && !note_tab_supports_visual_preview(tab)) {
+                note_app_set_status(app, "Visual Preview requires an SVG, DOT, OBJ, or MTL file");
+                return 0;
+            }
+            NoteViewId next_v = (tab->view_id == VIEW_VISUAL_PREVIEW) ? VIEW_RAW : VIEW_VISUAL_PREVIEW;
+            if (!note_tab_set_view(app, tab, next_v)) return 0;
+            note_app_set_status(app, next_v == VIEW_VISUAL_PREVIEW ? "Visual Preview: On" : "Visual Preview: Off");
+            return 1;
+        }
+        case CMD_TOGGLE_BIN_VIEW: {
+            if (!tab || tab->is_diff) return 0;
+            if (!tab->doc.is_binary && tab->codec_id != CODEC_ID_BIN &&
+                tab->view_id != VIEW_BIN_INFO && tab->view_id != VIEW_HEX) {
+                note_app_set_status(app, "Binary Inspector requires a binary file");
+                return 0;
+            }
+            NoteViewId next_v = (tab->view_id == VIEW_BIN_INFO) ? VIEW_HEX : VIEW_BIN_INFO;
+            if (!note_tab_set_view(app, tab, next_v)) return 0;
+            note_app_set_status(app, next_v == VIEW_BIN_INFO ? "Binary Inspector" : "Hex View");
+            return 1;
+        }
+        case CMD_DEFAULT_APPS_SETUP:
+            note_app_toggle_popover(app, POP_FIRST_RUN);
+            return 1;
+        case CMD_ABOUT:
+            note_app_toggle_popover(app, POP_ABOUT);
+            return 1;
         default:
             if (id >= CMD_TBL_COL_FMT_AUTO && id <= CMD_TBL_COL_DROP_EMPTY) {
                 return note_cmd_exec_w5_tbl_col(app, tab, id, now_sec);
@@ -285,6 +376,14 @@ static Str note_cmd_badge_w4(const NoteApp *app, const NoteTab *tab, NoteCmdId i
             return app->split_active ? STR("ON") : STR("OFF");
         case CMD_TOGGLE_WORD_COUNT:
             return app->show_word_count ? STR("ON") : STR("OFF");
+        case CMD_TOGGLE_MINIMAP:
+            return app->show_minimap ? STR("ON") : STR("OFF");
+        case CMD_TOGGLE_DIR_BROWSER:
+            return app->show_dir_browser ? STR("ON") : STR("OFF");
+        case CMD_TOGGLE_VISUAL_PREVIEW:
+            return (tab && !tab->is_diff && tab->view_id == VIEW_VISUAL_PREVIEW) ? STR("ON") : STR("OFF");
+        case CMD_TOGGLE_BIN_VIEW:
+            return (tab && !tab->is_diff && tab->view_id == VIEW_BIN_INFO) ? STR("ON") : STR("OFF");
         case CMD_PAINT_FORMAT_COPY:
             return app->paint_fmt_active ? STR("ON") : STR_EMPTY;
         default:

@@ -218,6 +218,8 @@ static i32 note_pop_two_btn_row(const UiFrame *puf, Rect *row, i32 f12, i32 gap,
     return 0;
 }
 
+#include "app/note_format.h"
+#include "app/note_print.h"
 #include "app/note_gdocs.h"
 #include "app/note_history_pop.h"
 #include "app/note_recent_pop.h"
@@ -230,6 +232,9 @@ static i32 note_pop_two_btn_row(const UiFrame *puf, Rect *row, i32 f12, i32 gap,
 #include "app/note_plugins_pop.h"
 #define NOTE_MENU_IMPL
 #include "app/note_menu.h"
+#include "app/note_about_pop.h"
+#include "app/note_setup_pop.h"
+#include "app/note_export_pop.h"
 
 /* ---- Public Popover Lifecycle & Focused Text Input ---- */
 
@@ -317,6 +322,8 @@ void note_app_toggle_popover(NoteApp *app, NotePopoverKind kind) {
         (void)note_ts_ensure(app);
     } else if (kind == POP_PLUGINS) {
         mem_zero(&app->plugins_scroll, sizeof(app->plugins_scroll));
+    } else if (kind == POP_FIRST_RUN) {
+        note_setup_pop_on_open();
     }
 }
 
@@ -383,26 +390,14 @@ static void note_pop_handle_updater_url_input(NoteApp *app, const OS_Input *inp,
 void note_handle_popover_text_input(NoteApp *app, const OS_Input *inp, b32 *out_needs_redraw) {
     if (!app || !inp || app->focus == FOCUS_SEARCH_PANEL) return;
     if (app->focus == FOCUS_FONT_SEARCH &&
-        (app->popover != POP_SETTINGS || !note_settings_is_font_sub(app->settings_sub_open))) {
-        app->focus = FOCUS_EDITOR;
-    }
+        (app->popover != POP_SETTINGS || !note_settings_is_font_sub(app->settings_sub_open))) app->focus = FOCUS_EDITOR;
     if ((app->focus == FOCUS_UPDATER_URL || app->focus == FOCUS_UPDATER_FALLBACK) &&
-        app->popover != POP_UPDATER) {
-        app->focus = FOCUS_EDITOR;
-    }
-    if (app->focus == FOCUS_PALETTE && app->popover != POP_PALETTE) {
-        app->focus = FOCUS_EDITOR;
-    }
-    if (app->focus == FOCUS_KEYBIND_SEARCH && app->popover != POP_KEYBINDS) {
-        app->focus = FOCUS_EDITOR;
-    }
+        app->popover != POP_UPDATER) app->focus = FOCUS_EDITOR;
+    if (app->focus == FOCUS_PALETTE && app->popover != POP_PALETTE) app->focus = FOCUS_EDITOR;
+    if (app->focus == FOCUS_KEYBIND_SEARCH && app->popover != POP_KEYBINDS) app->focus = FOCUS_EDITOR;
     if ((app->focus == FOCUS_LINK_LABEL || app->focus == FOCUS_LINK_URL) &&
-        app->popover != POP_LINK) {
-        app->focus = FOCUS_EDITOR;
-    }
-    if (app->focus == FOCUS_COMMENT && app->popover != POP_COMMENT) {
-        app->focus = FOCUS_EDITOR;
-    }
+        app->popover != POP_LINK) app->focus = FOCUS_EDITOR;
+    if (app->focus == FOCUS_COMMENT && app->popover != POP_COMMENT) app->focus = FOCUS_EDITOR;
 
     if (app->focus == FOCUS_FONT_SEARCH) {
         note_settings_handle_font_search_input(app, inp, out_needs_redraw);
@@ -754,14 +749,20 @@ b32 note_handle_popover_keys_inner(NoteApp *app, const OS_Input *inp, f64 now_se
 
 b32 note_handle_popover_keys(NoteApp *app, const OS_Input *inp, f64 now_sec, b32 *out_redraw) {
     if (note_kbd_assign_handle_key(app, inp, out_redraw)) return 1;
-    if (app && app->popover == POP_THEME_STUDIO) {
-        return note_theme_studio_handle_keys(app, inp, out_redraw);
-    }
-    if (app && app->popover == POP_MODE) {
-        return note_mode_pop_handle_keys(app, inp, out_redraw);
-    }
-    if (app && app->popover == POP_PLUGINS) {
-        return note_plugins_pop_handle_keys(app, inp, out_redraw);
+    if (app && app->popover == POP_THEME_STUDIO) return note_theme_studio_handle_keys(app, inp, out_redraw);
+    if (app && app->popover == POP_MODE) return note_mode_pop_handle_keys(app, inp, out_redraw);
+    if (app && app->popover == POP_PLUGINS) return note_plugins_pop_handle_keys(app, inp, out_redraw);
+    if (app && app->popover == POP_EXPORT) return note_export_pop_handle_keys(app, inp, now_sec, out_redraw);
+    if (app && app->popover == POP_FIRST_RUN) return note_setup_handle_keys(app, inp, now_sec, out_redraw);
+    if (app && app->popover == POP_ABOUT && inp) {
+        for (isize i = 0; i < inp->key_count; ++i) {
+            if (inp->keys[i].key == OS_KEY_ESCAPE || inp->keys[i].key == OS_KEY_RETURN) {
+                note_app_close_popover(app, 0);
+                if (out_redraw) *out_redraw = 1;
+                return 1;
+            }
+        }
+        return 0;
     }
     return note_handle_popover_keys_inner(app, inp, now_sec, out_redraw);
 }
@@ -850,24 +851,22 @@ static Rect note_calc_popover_rect(const NoteApp *app, const ChromeAnchors *ca,
     }
 }
 
+static b32 note_draw_standalone_popover(NoteUi *ui) {
+    NotePopoverKind p = ui->app->popover;
+    if (p == POP_LINK) note_draw_link_popover(ui);
+    else if (p == POP_COMMENT) note_draw_comment_popover(ui);
+    else if (p == POP_HISTORY) note_draw_history_popover(ui);
+    else if (p == POP_PLUGINS) note_draw_plugins_popover(ui);
+    else if (p == POP_ABOUT) note_draw_about_popover(ui);
+    else if (p == POP_EXPORT) note_draw_export_popover(ui);
+    else if (p == POP_FIRST_RUN) note_draw_first_run_popover(ui);
+    else return 0;
+    return 1;
+}
+
 static void note_draw_popovers_body(NoteUi *ui, ChromeAnchors *ca) {
     NoteApp *app = ui->app;
-    if (app->popover == POP_LINK) {
-        note_draw_link_popover(ui);
-        return;
-    }
-    if (app->popover == POP_COMMENT) {
-        note_draw_comment_popover(ui);
-        return;
-    }
-    if (app->popover == POP_HISTORY) {
-        note_draw_history_popover(ui);
-        return;
-    }
-    if (app->popover == POP_PLUGINS) {
-        note_draw_plugins_popover(ui);
-        return;
-    }
+    if (note_draw_standalone_popover(ui)) return;
     SwCanvas *c = ui->f.c;
     const OS_Input *inp = ui->f.inp;
     const ThemePalette *th = ui->th;

@@ -79,6 +79,15 @@ static b32 syn_list_is_sorted(SynWordList wl) {
     return 1;
 }
 
+static b32 syn_v2_verify_tables_sorted(void);
+static Str syn_v2_lang_label(SynLang lang);
+static const SynLangSpec *syn_v2_lang_spec(SynLang lang);
+static i32 syn_v2_tokenize(const u8 *d, i32 len, SynLang lang, NoteSynState init_state, SynSpan *out, i32 cap);
+static b32 syn_v2_detect_basename(Str base, SynLang *out);
+static b32 syn_v2_lookup_ext(Str key, SynLang *out);
+static b32 syn_v2_lookup_tag(Str key, SynLang *out);
+static Str syn_v2_comment_prefix(SynLang lang);
+
 b32 syn_verify_tables_sorted(void) {
     for (i32 li = 0; li < SYN_LANG_COUNT; ++li) {
         if (!syn_list_is_sorted(kSynLangSpecs[li].keywords)) return 0;
@@ -87,7 +96,7 @@ b32 syn_verify_tables_sorted(void) {
     for (isize i = 1; i < (isize)countof(kDetectWords); ++i) {
         if (cstr_cmp(kDetectWords[i - 1].word, kDetectWords[i].word) >= 0) return 0;
     }
-    return 1;
+    return syn_v2_verify_tables_sorted();
 }
 
 Str syn_lang_label(SynLang lang) {
@@ -96,6 +105,8 @@ Str syn_lang_label(SynLang lang) {
     if (lang == SYN_LANG_ASCIIDOC) return STR("AsciiDoc");
     if (lang == SYN_LANG_RST) return STR("reStructuredText");
     if (lang == SYN_LANG_LATEX) return STR("LaTeX");
+    Str v2 = syn_v2_lang_label(lang);
+    if (v2.len > 0) return v2;
     if (lang >= SYN_LANG_COUNT) lang = SYN_LANG_PLAIN;
     return str_from_cstr(kSynLangSpecs[lang].label);
 }
@@ -509,6 +520,8 @@ i32 syn_tokenize_ex(Str src, SynLang lang, NoteSynState init_state, SynSpan *out
     if (lang >= SYN_LANG_ORG && lang <= SYN_LANG_RST) {
         return syn_tokenize_extra_markup(d, len, lang, out_spans, cap);
     }
+    i32 v2_n = syn_v2_tokenize(d, len, lang, init_state, out_spans, cap);
+    if (v2_n >= 0) return v2_n;
     i32 out_n = 0;
     i32 i = 0;
     if (init_state.mode != SYN_ST_NONE) {
@@ -524,7 +537,8 @@ i32 syn_tokenize_ex(Str src, SynLang lang, NoteSynState init_state, SynSpan *out
         syn_shift_spans(out_spans + out_n, rem_n, i);
         return out_n + rem_n;
     }
-    const SynLangSpec *spec = &kSynLangSpecs[lang];
+    const SynLangSpec *v2_spec = syn_v2_lang_spec(lang);
+    const SynLangSpec *spec = v2_spec ? v2_spec : &kSynLangSpecs[lang];
     SynFlags flags = (lang == SYN_LANG_ODIN) ? (SynFlags)SYNF_ODIN_FLAGS : spec->flags;
     b32 nocase = (flags & SYNF_NOCASE_KW) != 0u;
     b32 at_line_start = (i == 0) ? 1 : 0;
@@ -619,6 +633,8 @@ SynSpan *syn_tokenize_arena(Arena *a, Str src, SynLang lang, i32 *out_count) {
 
 #include "app/note_syntax_ext.h"
 #include "app/note_syntax_langs.h"
+#include "app/note_syntax_v2.h"
+#include "app/note_log_table.h"
 
 static SynLang syn_detect_shebang(const u8 *d, i32 len) {
     if (len < SYN_DETECT_MIN_BYTES || d[0] != '#' || d[1] != '!') return SYN_LANG_PLAIN;
@@ -729,7 +745,9 @@ static const SynPunctRule kSynPunctRules[] = {
     SYN_PR("#partial|#bounds_check|#no_bounds_check|#packed|#raw_union|#soa|#force_inline|#config|#load",
                               SYN_LANG_ODIN,    SYN_W_STRONG,   SYN_PR_STRUCT | SYN_PR_WB, 0),
     SYN_PR("*const",          SYN_LANG_C,       SYN_W_STRONG,   SYN_PR_STRUCT,            0),
-    SYN_PR("<!doctype|<html|<?xml", SYN_LANG_HTML, SYN_W_DECISIVE, SYN_PR_STRUCT | SYN_PR_CI, 0),
+    SYN_PR("<!doctype|<html", SYN_LANG_HTML, SYN_W_DECISIVE, SYN_PR_STRUCT | SYN_PR_CI, 0),
+    SYN_PR("<?xml",           SYN_LANG_XML,  SYN_W_DECISIVE, SYN_PR_STRUCT | SYN_PR_CI, 0),
+    SYN_PR("[gd_scene ",      SYN_LANG_TSCN, SYN_W_DECISIVE, SYN_PR_STRUCT,            0),
     SYN_PR("<body|</body>|</html>|<head|<div|</div>|<span|<script|<table|<form",
                               SYN_LANG_HTML,    SYN_W_STRONG,   SYN_PR_STRUCT | SYN_PR_CI, 0),
     SYN_PR("<!--",            SYN_LANG_HTML,    SYN_W_HIGH,     SYN_PR_STRUCT,            0),

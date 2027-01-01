@@ -210,5 +210,16 @@ enum {
     CMD_RUN_FILE_TASK,
     CMD_OPEN_TASK_OUTPUT,
 
+    /* Wave 16-17: Format, Print, Export, Minimap, Sidebar, Previews & About */
+    CMD_FORMAT_DOC,
+    CMD_PRINT,
+    CMD_EXPORT_MENU,
+    CMD_TOGGLE_MINIMAP,
+    CMD_TOGGLE_DIR_BROWSER,
+    CMD_TOGGLE_VISUAL_PREVIEW,
+    CMD_TOGGLE_BIN_VIEW,
+    CMD_DEFAULT_APPS_SETUP,
+    CMD_ABOUT,
+
     CMD_COUNT,
 };
