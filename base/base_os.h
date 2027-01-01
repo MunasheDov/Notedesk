@@ -442,6 +442,7 @@ typedef struct {
 b32   os_instance_acquire(const char *lock_path, OS_InstanceLock *out_lock);
 void  os_instance_release(OS_InstanceLock *lock);
 b32   os_fs_remove(const char *path);
+b32   os_fs_rename(const char *old_path, const char *new_path);
 b32   os_fs_touch(const char *path);
 i64   os_fs_mtime_sec(const char *path);
 b32   os_fs_stat(const char *path, i64 *out_size, i64 *out_mtime, b32 *out_is_dir);

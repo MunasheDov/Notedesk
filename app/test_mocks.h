@@ -366,6 +366,19 @@ b32 os_fs_remove(const char *path) {
     return 1;
 }
 
+b32 os_fs_rename(const char *old_path, const char *new_path) {
+    if (!old_path || !old_path[0] || !new_path || !new_path[0]) return 0;
+    MockVfsFile *src = mock_vfs_find(old_path);
+    if (!src) return 0;
+    MockVfsFile *dst = mock_vfs_find(new_path);
+    if (dst && dst != src) {
+        os_mem_free(dst->data);
+        mem_zero(dst, sizeof(*dst));
+    }
+    cstr_copy_cstr(src->path, PATH_CAP, new_path);
+    return 1;
+}
+
 b32 os_fs_touch(const char *path) {
     MockVfsFile *f = mock_vfs_find(path);
     if (!f) return 0;

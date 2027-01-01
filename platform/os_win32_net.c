@@ -318,6 +318,15 @@ b32 os_fs_remove(const char *path) {
     return DeleteFileW(wpath) ? 1 : 0;
 }
 
+b32 os_fs_rename(const char *old_path, const char *new_path) {
+    if (!old_path || !old_path[0] || !new_path || !new_path[0]) return 0;
+    wchar_t wold[WIN32_PATH_CAP];
+    wchar_t wnew[WIN32_PATH_CAP];
+    win32_utf8_to_wide(old_path, cstr_len(old_path), wold, WIN32_PATH_CAP);
+    win32_utf8_to_wide(new_path, cstr_len(new_path), wnew, WIN32_PATH_CAP);
+    return MoveFileExW(wold, wnew, 0u) ? 1 : 0;
+}
+
 b32 os_fs_touch(const char *path) {
     if (!path || !path[0]) return 0;
     wchar_t wpath[WIN32_PATH_CAP];

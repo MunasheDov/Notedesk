@@ -127,6 +127,12 @@ typedef struct {
     b32                disk_renamed;
     char               disk_renamed_path[PATH_CAP];
     b32                heal_perm_denied;
+    /* Wave 1-2 per-tab view overrides & state (0 = inherit global / false) */
+    u8                 wrap_ovr;      /* 0=inherit, 1=off, 2=on */
+    u8                 ws_ovr;        /* 0=inherit, 1=off, 2=on */
+    u8                 margin_ovr;    /* 0=inherit, 1..NOTE_MARGIN_COUNT */
+    u8                 pinned;        /* 1 = pinned tab */
+    u8                 encoding;      /* 0=UTF-8, 1=UTF-8 BOM, 2=UTF-16 LE, 3=UTF-16 BE, 4=Win1252 */
 } NoteTabV3Ext;
 
 typedef struct {
@@ -194,6 +200,26 @@ typedef struct {
     f64               nav_hold_since_sec;
     u64               nav_hold_tab_uid;
     b32               nav_hold_opened;
+    /* Wave 1-3 UI polish & Find/Confirm/Menu/Tab overflow state */
+    i32               menu_scroll_y;
+    NotePopoverKind   menu_scroll_pop;
+    i32               tab_scroll_x;
+    b32               tab_list_open;
+    b32               confirm_reload_mode;
+    b32               confirm_close_others_mode;
+    i32               confirm_close_others_keep_uid;
+    i32               confirm_focus_btn;
+    b32               find_in_sel;
+    b32               find_preserve_case;
+    i64               find_sel_lo;
+    i64               find_sel_hi;
+    u64               find_sel_tab_uid;
+    char              find_regex_err_msg[ERR_CAP];
+    TextBox           lang_filter_box;
+    b32               auto_close_pairs;
+    b32               trim_ws_on_save;
+    b32               insert_final_newline;
+    b32               split_sync_scroll;
 } NoteAppV3State;
 
 static inline b32 note_path_is_app_scratch(const NoteApp *app, const char *path) {

@@ -304,6 +304,19 @@ b32 os_fs_writer_commit(OS_FileWriter *w) {
     return 1;
 }
 
+b32 os_fs_rename(const char *old_path, const char *new_path) {
+    if (!old_path || !old_path[0] || !new_path || !new_path[0]) {
+        linux_fs_set_err(OS_FS_IO_ERROR);
+        return 0;
+    }
+    if (rename(old_path, new_path) != 0) {
+        linux_fs_set_errno(errno);
+        return 0;
+    }
+    linux_fs_set_err(OS_FS_OK);
+    return 1;
+}
+
 void os_fs_writer_abort(OS_FileWriter *w) {
     if (!w) return;
     if (w->open) {
