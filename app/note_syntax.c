@@ -113,6 +113,14 @@ static b32 syn_v2_detect_basename(Str base, SynLang *out);
 static b32 syn_v2_lookup_ext(Str key, SynLang *out);
 static b32 syn_v2_lookup_tag(Str key, SynLang *out);
 static Str syn_v2_comment_prefix(SynLang lang);
+static b32 syn_unity_verify_tables_sorted(void);
+static Str syn_unity_lang_label(SynLang lang);
+static b32 syn_unity_detect_basename(Str base, SynLang *out);
+static b32 syn_unity_lookup_ext(Str key, SynLang *out);
+static b32 syn_unity_lookup_tag(Str key, SynLang *out);
+static Str syn_unity_comment_prefix(SynLang lang);
+static i32 syn_tokenize_yaml_ex(const u8 *d, i32 len, SynLang lang, NoteSynState init_state, SynSpan *out, i32 cap);
+static i32 syn_tokenize_shader_ex(const u8 *d, i32 len, NoteSynState init_state, SynSpan *out, i32 cap);
 
 b32 syn_verify_tables_sorted(void) {
     for (i32 li = 0; li < SYN_LANG_COUNT; ++li) {
@@ -122,7 +130,7 @@ b32 syn_verify_tables_sorted(void) {
     for (isize i = 1; i < (isize)countof(kDetectWords); ++i) {
         if (cstr_cmp(kDetectWords[i - 1].word, kDetectWords[i].word) >= 0) return 0;
     }
-    return syn_v2_verify_tables_sorted();
+    return syn_v2_verify_tables_sorted() && syn_unity_verify_tables_sorted();
 }
 
 Str syn_lang_label(SynLang lang) {
@@ -133,6 +141,8 @@ Str syn_lang_label(SynLang lang) {
     if (lang == SYN_LANG_LATEX) return STR("LaTeX");
     Str v2 = syn_v2_lang_label(lang);
     if (v2.len > 0) return v2;
+    Str un = syn_unity_lang_label(lang);
+    if (un.len > 0) return un;
     if (lang >= SYN_LANG_COUNT) lang = SYN_LANG_PLAIN;
     return str_from_cstr(kSynLangSpecs[lang].label);
 }
@@ -500,6 +510,10 @@ i32 syn_tokenize_ex(Str src, SynLang lang, NoteSynState init_state, SynSpan *out
         return syn_tokenize_extra_markup(d, len, lang, out_spans, cap);
     }
     if (lang == SYN_LANG_HTML) return syn_tokenize_html_ex(d, len, init_state, out_spans, cap);
+    if (lang == SYN_LANG_YAML || lang == SYN_LANG_UNITY_YAML) {
+        return syn_tokenize_yaml_ex(d, len, lang, init_state, out_spans, cap);
+    }
+    if (lang == SYN_LANG_SHADER) return syn_tokenize_shader_ex(d, len, init_state, out_spans, cap);
     i32 v2_n = syn_v2_tokenize(d, len, lang, init_state, out_spans, cap);
     if (v2_n >= 0) return v2_n;
     i32 out_n = 0;
@@ -612,6 +626,8 @@ SynSpan *syn_tokenize_arena(Arena *a, Str src, SynLang lang, i32 *out_count) {
 #include "app/note_syntax_ext.h"
 #include "app/note_syntax_langs.h"
 #include "app/note_syntax_v2.h"
+#include "app/note_syn_yaml.h"
+#include "app/note_syn_shader.h"
 #include "app/note_log_table.h"
 
 static SynLang syn_detect_shebang(const u8 *d, i32 len) {

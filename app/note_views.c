@@ -16,6 +16,7 @@
 #include "app/note_fold.h"
 #include "app/note_spell.h"
 #include "app/note_proj_search.h"
+#include "app/note_unity_meta.h"
 #define NOTE_VIEW_DRV_IMPL
 #include "app/note_polish.h"
 static void note_v3_draw_find_match_badge(NoteUi *ui, NoteTab *tab, Rect *io_r1, i32 f12, i32 lh12, i32 gap_m);
@@ -51,6 +52,7 @@ static void note_v3_box_sel_drag(NoteApp *app, NoteTab *tab, const OS_Input *inp
 #include "app/note_preview.h"
 #undef NOTE_PREV_WY_IMPL
 #include "app/note_views_dock.h"
+#include "app/note_unity_view.h"
 #include "app/note_views_ext.h"
 #include "app/note_a11y.h"
 

@@ -553,6 +553,8 @@ b32         note_tasks_run_cmd(NoteApp *app, Str cmd_tpl, Str err_fmt, f64 now_s
 b32         note_tasks_open_output(NoteApp *app);
 b32         note_tasks_open_config(NoteApp *app);
 void        note_console_free(NoteApp *app);
+void        note_console_on_tab_closed(NoteApp *app, u64 tab_uid);
+void        note_console_on_tab_switched(NoteApp *app, u64 tab_uid);
 b32         note_console_is_open(const NoteApp *app);
 void        note_console_set_open(NoteApp *app, b32 open, b32 focus_console);
 void        note_console_toggle(NoteApp *app);
@@ -604,6 +606,10 @@ void        note_codecs_v3_register(void);
 
 void        note_tab_free_v3_ext(NoteTab *tab);
 void        note_app_free_v3_app(NoteApp *app);
+void        note_unity_meta_free(NoteApp *app);
+void        note_unity_view_free(NoteTab *tab);
+void        note_unity_view_draw_pane(NoteUi *ui, NoteTab *tab, Rect preview_r);
+u64         note_unity_ram_bytes(const NoteApp *app);
 void        note_recovery_poll(NoteApp *app, f64 now_sec);
 void        note_recovery_clear_tab(NoteApp *app, NoteTab *tab);
 b32         note_recovery_try_restore(NoteApp *app, NoteTab *tab);
@@ -869,22 +875,40 @@ static inline b32 note_path_is_auto_3d_preview(const char *path) {
             str_ends_with_nocase(p, STR(".ply"))) ? 1 : 0;
 }
 
+static inline b32 note_path_is_unity_previewable(const char *path) {
+    if (!path || !path[0]) return 0;
+    Str p = str_from_cstr(path);
+    return (str_ends_with_nocase(p, STR(".unity")) ||
+            str_ends_with_nocase(p, STR(".prefab")) ||
+            str_ends_with_nocase(p, STR(".mat")) ||
+            str_ends_with_nocase(p, STR(".asset")) ||
+            str_ends_with_nocase(p, STR(".anim")) ||
+            str_ends_with_nocase(p, STR(".controller"))) ? 1 : 0;
+}
+
 static inline b32 note_tab_supports_visual_preview(const NoteTab *tab) {
     if (!tab || tab->is_diff) return 0;
     if (note_path_is_3d_model(tab->path)) return 1;
     if (tab->doc.is_binary) return 0;
     if (tab->view_id == VIEW_VISUAL_PREVIEW) return 1;
-    if (tab->lang == SYN_LANG_DOT || tab->lang == SYN_LANG_OBJ) return 1;
+    if (tab->lang == SYN_LANG_DOT || tab->lang == SYN_LANG_OBJ || tab->lang == SYN_LANG_UNITY_YAML) return 1;
     if (!tab->path[0]) return 0;
     Str p = str_from_cstr(tab->path);
     return (str_ends_with_nocase(p, STR(".svg")) ||
             str_ends_with_nocase(p, STR(".dot")) ||
             str_ends_with_nocase(p, STR(".gv")) ||
-            str_ends_with_nocase(p, STR(".mtl"))) ? 1 : 0;
+            str_ends_with_nocase(p, STR(".mtl")) ||
+            note_path_is_unity_previewable(tab->path)) ? 1 : 0;
 }
 
 static inline Str note_tab_vis_toggle_label(const NoteTab *tab) {
-    return (tab && note_path_is_3d_model(tab->path)) ? STR("3D Preview") : STR("Preview");
+    if (!tab) return STR("Preview");
+    if (note_path_is_3d_model(tab->path)) return STR("3D Preview");
+    if (tab->lang == SYN_LANG_UNITY_YAML || note_path_is_unity_previewable(tab->path)) {
+        if (tab->path[0] && str_ends_with_nocase(str_from_cstr(tab->path), STR(".mat"))) return STR("Material");
+        return STR("Inspector");
+    }
+    return STR("Preview");
 }
 
 typedef struct {

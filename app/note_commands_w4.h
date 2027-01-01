@@ -29,6 +29,7 @@ b32 note_app_switch_tab(NoteApp *app, i32 idx, f64 now_sec) {
         if (!app->tabs[idx].is_scratch) note_dir_browser_sync_root(app);
     }
     app->fast_paint.valid = 0;
+    note_console_on_tab_switched(app, app->tabs[idx].tab_uid);
     note_app_sync_window_title(app);
     note_app_mark_config_dirty(app, 0, now_sec);
     return 1;

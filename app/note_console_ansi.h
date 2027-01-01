@@ -223,6 +223,16 @@ void note_console_free(NoteApp *app) {
     v3->console = 0;
 }
 
+void note_console_on_tab_closed(NoteApp *app, u64 tab_uid) {
+    (void)app;
+    (void)tab_uid;
+}
+
+void note_console_on_tab_switched(NoteApp *app, u64 tab_uid) {
+    (void)app;
+    (void)tab_uid;
+}
+
 b32 note_console_is_open(const NoteApp *app) {
     const NoteConsoleState *con = ncon_get(app);
     return (con && con->open) ? 1 : 0;

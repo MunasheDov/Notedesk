@@ -172,6 +172,7 @@ static void note_tbl_autofit_col(const NoteDoc *doc, u8 delim, NoteTableState *t
 void note_tab_free_v3_ext(NoteTab *tab) {
     if (!tab || !tab->v3_ext) return;
     NoteTabV3Ext *ext = (NoteTabV3Ext *)tab->v3_ext;
+    note_unity_view_free(tab);
     note_fold_free(ext);
     os_mem_free(ext);
     tab->v3_ext = 0;
@@ -186,6 +187,7 @@ void note_app_free_v3_app(NoteApp *app) {
     note_spell_free(v3);
     note_proj_search_free(v3);
     note_console_free(app);
+    note_unity_meta_free(app);
     note_nav_hist_pop_free(app);
     os_mem_free(v3);
     app->v3_app = 0;
@@ -673,9 +675,11 @@ static void note_views_ext_draw_single_pane(NoteUi *ui, Rect pane_r) {
         return;
     }
     if (tab && tab->view_id == VIEW_VISUAL_PREVIEW && !tab->is_diff) {
+        b32 is_unity_vis = (tab->lang == SYN_LANG_UNITY_YAML || note_path_is_unity_previewable(tab->path)) ? 1 : 0;
         i32 min_split_w = ui_sc(ui->f.scale, NVE_VIS_SPLIT_MIN_DP, NVE_VIS_SPLIT_MIN_W);
         if (tab->doc.is_binary || pane_r.w < min_split_w) {
-            note_vis_preview_draw_pane(ui, tab, pane_r);
+            if (is_unity_vis) note_unity_view_draw_pane(ui, tab, pane_r);
+            else note_vis_preview_draw_pane(ui, tab, pane_r);
         } else {
             NoteAppV3State *v3 = note_app_v3_ensure(ui->app);
             Rect left_r = {0};
@@ -694,7 +698,8 @@ static void note_views_ext_draw_single_pane(NoteUi *ui, Rect pane_r) {
                 note_vis_preview_clear_focus(tab);
             }
             draw_editor_viewport(&sub_ui, tab, left_r);
-            note_vis_preview_draw_pane(&sub_ui, tab, right_r);
+            if (is_unity_vis) note_unity_view_draw_pane(&sub_ui, tab, right_r);
+            else note_vis_preview_draw_pane(&sub_ui, tab, right_r);
         }
         ui->app->fast_paint.valid = 0;
         return;

@@ -44,9 +44,12 @@ enum {
     SYN_LANG_GDSCRIPT = 32,
     SYN_LANG_TSCN     = 33,
     SYN_LANG_LOG      = 34,
-    SYN_LANG_DOT      = 35,
-    SYN_LANG_OBJ      = 36,
-    SYN_LANG_COUNT    = 37,
+    SYN_LANG_DOT        = 35,
+    SYN_LANG_OBJ        = 36,
+    SYN_LANG_YAML       = 37,
+    SYN_LANG_SHADER     = 38,
+    SYN_LANG_UNITY_YAML = 39,
+    SYN_LANG_COUNT      = 40,
 };
 
 static inline b32 syn_lang_is_table(SynLang lang) {
@@ -59,14 +62,16 @@ static inline b32 syn_lang_has_wysiwyg(SynLang lang) {
 }
 
 static inline b32 syn_lang_has_visual_preview(SynLang lang) {
-    return lang == SYN_LANG_XML || lang == SYN_LANG_DOT || lang == SYN_LANG_OBJ;
+    return lang == SYN_LANG_XML || lang == SYN_LANG_DOT || lang == SYN_LANG_OBJ ||
+           lang == SYN_LANG_UNITY_YAML;
 }
 
 static inline b32 syn_lang_is_code(SynLang lang) {
     return (lang >= SYN_LANG_C && lang <= SYN_LANG_DIFF && lang != SYN_LANG_HTML) ||
            lang == SYN_LANG_ODIN || lang == SYN_LANG_TOML || lang == SYN_LANG_INI ||
            lang == SYN_LANG_XML || lang == SYN_LANG_MAKEFILE || lang == SYN_LANG_GDSCRIPT ||
-           lang == SYN_LANG_TSCN || lang == SYN_LANG_DOT || lang == SYN_LANG_OBJ;
+           lang == SYN_LANG_TSCN || lang == SYN_LANG_DOT || lang == SYN_LANG_OBJ ||
+           lang == SYN_LANG_YAML || lang == SYN_LANG_SHADER || lang == SYN_LANG_UNITY_YAML;
 }
 
 typedef u8 SynTokKind;
@@ -96,21 +101,41 @@ enum {
 typedef u8 SynStateMode;
 enum {
     SYN_ST_NONE            = 0,
-    SYN_ST_BLOCK_CMT       = 1, /* C/C++/JS/Go/Rust/Java/C#/SQL/CSS/Odin/HTML/Lua/Haskell block comments */
-    SYN_ST_TRIPLE_DQ       = 2, /* Python/TOML """ ... """ */
-    SYN_ST_TRIPLE_SQ       = 3, /* Python/TOML ''' ... ''' */
-    SYN_ST_BACKTICK        = 4, /* Go/JS/Odin ` ... ` */
-    SYN_ST_HTML_STYLE      = 5, /* Embedded CSS inside HTML <style> ... </style> */
-    SYN_ST_HTML_SCRIPT     = 6, /* Embedded JS inside HTML <script> ... </script> */
-    SYN_ST_HTML_STYLE_CMT  = 7, /* Block comment inside HTML <style> */
-    SYN_ST_HTML_SCRIPT_CMT = 8, /* Block comment inside HTML <script> */
-    SYN_ST_HTML_SCRIPT_BT  = 9, /* Template literal `...` inside HTML <script> */
+    SYN_ST_BLOCK_CMT       = 1,  /* C/C++/JS/Go/Rust/Java/C#/SQL/CSS/Odin/HTML/XML/Lua/Haskell/Shader/DOT/ASM block comments */
+    SYN_ST_TRIPLE_DQ       = 2,  /* Python/TOML/GDScript/Java/C# """ ... """ */
+    SYN_ST_TRIPLE_SQ       = 3,  /* Python/TOML/GDScript ''' ... ''' */
+    SYN_ST_BACKTICK        = 4,  /* Go/JS/Odin/Shell ` ... ` */
+    SYN_ST_HTML_STYLE      = 5,  /* Embedded CSS inside HTML/SVG <style> ... </style> */
+    SYN_ST_HTML_SCRIPT     = 6,  /* Embedded JS inside HTML/SVG <script> ... </script> */
+    SYN_ST_HTML_STYLE_CMT  = 7,  /* Block comment inside <style> */
+    SYN_ST_HTML_SCRIPT_CMT = 8,  /* Block comment inside <script> */
+    SYN_ST_HTML_SCRIPT_BT  = 9,  /* Template literal `...` inside <script> */
+    SYN_ST_XML_TAG         = 10, /* Inside multi-line <tag ...> in XML/SVG/HTML */
+    SYN_ST_XML_ATTR_DQ     = 11, /* Inside multi-line "..." attribute inside <tag> */
+    SYN_ST_XML_ATTR_SQ     = 12, /* Inside multi-line '...' attribute inside <tag> */
+    SYN_ST_XML_CDATA       = 13, /* Inside <![CDATA[ ... ]]> */
+    SYN_ST_XML_PI          = 14, /* Inside <? ... ?> processing instruction */
+    SYN_ST_RAW_STR         = 15, /* Rust r#"..."#, C++ R"d(...)d", Lua [=[...]=], C# @"...", SQL/Rust multi-line str */
+    SYN_ST_LINE_CONT       = 16, /* Backslash line-continuation (sub: 0=dq, 1=sq, 2=cmt, 3=preproc) */
+    SYN_ST_YAML_BLOCK      = 17, /* YAML/UnityYAML block scalar | or > (depth = min_indent + 1) */
+    SYN_ST_SHADER_CODE     = 18, /* Unity ShaderLab CGPROGRAM/HLSLPROGRAM/CGINCLUDE/HLSLINCLUDE block */
+    SYN_ST_SHADER_CODE_CMT = 19, /* Block comment inside ShaderLab HLSL/Cg block */
 };
 
 typedef struct {
     SynStateMode mode;
-    u8           depth; /* nesting depth for Rust/Odin/Haskell block comments; 1 for non-nesting */
+    u8           depth; /* nesting depth, '#'/'=' count, YAML indent+1, or JS ${} depth */
+    u8           sub;   /* sub-kind (XML script/style tag, raw-str quote, line-cont kind, ShaderLab end kind) */
+    u8           delim; /* extra delimiter hash (C++ R"d(...)d", Shell heredoc, JS template brace depth) */
 } NoteSynState;
+
+static inline NoteSynState syn_state_none(void) {
+    return (NoteSynState){ SYN_ST_NONE, 0u, 0u, 0u };
+}
+
+static inline b32 syn_state_eq(NoteSynState a, NoteSynState b) {
+    return (a.mode == b.mode && a.depth == b.depth && a.sub == b.sub && a.delim == b.delim) ? 1 : 0;
+}
 
 typedef struct {
     i32        start;

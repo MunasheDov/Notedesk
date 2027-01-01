@@ -39,6 +39,9 @@ BASE_DEFINE_HANDLE(SheetH,      sheet_h,       u8)  /* 1..64    (0 = nil sheet) 
 BASE_DEFINE_HANDLE(TableColH,   table_col_h,   u8)  /* 1..128   (0 = nil column) */
 
 /* ---- App-Level Reference Spaces (Wave C) ---- */
-BASE_DEFINE_HANDLE(TabH,        tab_h,         u8)  /* 1..16    (0 = nil / wildcard active tab) */
-BASE_DEFINE_HANDLE(OverlayH,    overlay_h,     u16) /* 1..256   (0 = nil overlay) */
-BASE_DEFINE_HANDLE(SqlObjH,     sql_obj_h,     u16) /* 1..256   (0 = nil SQLite schema object) */
+BASE_DEFINE_HANDLE(TabH,         tab_h,          u8)  /* 1..16    (0 = nil / wildcard active tab) */
+BASE_DEFINE_HANDLE(OverlayH,     overlay_h,      u16) /* 1..256   (0 = nil overlay) */
+BASE_DEFINE_HANDLE(SqlObjH,      sql_obj_h,      u16) /* 1..256   (0 = nil SQLite schema object) */
+BASE_DEFINE_HANDLE(ConsoleChanH, console_chan_h, u8)  /* 1..16    (0 = no active console channel) */
+BASE_DEFINE_HANDLE(UnityObjH,    unity_obj_h,    u16) /* 1..4095  (0 = nil Unity hierarchy node) */
+BASE_DEFINE_HANDLE(UnityMetaH,   unity_meta_h,   u16) /* 1..8191  (0 = nil Unity .meta GUID entry) */

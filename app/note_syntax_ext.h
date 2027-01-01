@@ -827,6 +827,7 @@ SynLang syn_lang_from_tag(Str tag) {
     }
     if (tag.len <= 0) return SYN_LANG_PLAIN;
     SynLang lang = SYN_LANG_PLAIN;
+    if (syn_unity_lookup_ext(tag, &lang) || syn_unity_lookup_tag(tag, &lang)) return lang;
     if (syn_lookup_ext_table(kSynExtTable, countof(kSynExtTable), tag, &lang)) return lang;
     if (syn_lookup_ext_table(kSynTagAliases, countof(kSynTagAliases), tag, &lang)) return lang;
     if (syn_v2_lookup_ext(tag, &lang) || syn_v2_lookup_tag(tag, &lang)) return lang;
@@ -841,14 +842,15 @@ SynLang syn_detect_lang_by_path(Str path, Str sample) {
         }
         Str base = str_slice(path, base_start, path.len);
         SynLang lang = SYN_LANG_PLAIN;
-        if (syn_v2_detect_basename(base, &lang)) return lang;
+        if (syn_unity_detect_basename(base, &lang) || syn_v2_detect_basename(base, &lang)) return lang;
         isize last_dot = IDX_NONE;
         for (isize i = 0; i < base.len; ++i) {
             if (base.data[i] == '.') last_dot = i;
         }
         if (last_dot >= 0 && last_dot + 1 < base.len) {
             Str ext = str_slice(base, last_dot + 1, base.len);
-            if (syn_lookup_ext_table(kSynExtTable, countof(kSynExtTable), ext, &lang) ||
+            if (syn_unity_lookup_ext(ext, &lang) ||
+                syn_lookup_ext_table(kSynExtTable, countof(kSynExtTable), ext, &lang) ||
                 syn_v2_lookup_ext(ext, &lang)) return lang;
         }
     }
@@ -856,6 +858,8 @@ SynLang syn_detect_lang_by_path(Str path, Str sample) {
 }
 
 Str syn_line_comment_prefix(SynLang lang) {
+    Str un = syn_unity_comment_prefix(lang);
+    if (un.len > 0) return un;
     Str v2 = syn_v2_comment_prefix(lang);
     if (v2.len > 0) return v2;
     switch (lang) {

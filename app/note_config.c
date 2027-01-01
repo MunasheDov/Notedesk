@@ -824,6 +824,7 @@ void note_app_close_tab(NoteApp *app, i32 idx, b32 force_discard) {
     if (will_close) {
         note_tab_hist_free(t);
         note_tab_free_sqlite(t);
+        note_console_on_tab_closed(app, t->tab_uid);
     }
     if (closing_last) app->confirm_quit_after = 1;
     note_app_close_tab_inner(app, idx, force_discard);

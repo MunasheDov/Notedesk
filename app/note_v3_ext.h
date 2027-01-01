@@ -133,6 +133,7 @@ typedef struct {
     u8                 margin_ovr;    /* 0=inherit, 1..NOTE_MARGIN_COUNT */
     u8                 pinned;        /* 1 = pinned tab */
     u8                 encoding;      /* 0=UTF-8, 1=UTF-8 BOM, 2=UTF-16 LE, 3=UTF-16 BE, 4=Win1252 */
+    void              *unity_view;    /* Lazy Unity Hierarchy / Material visual preview state */
 } NoteTabV3Ext;
 
 typedef struct {
@@ -140,6 +141,7 @@ typedef struct {
     void           *async_find;
     void           *proj_search;
     void           *console;
+    void           *unity_meta;
     f64             next_ext_check_sec;
     b32             ctx_has_spell;
     i64             ctx_spell_lo;
