@@ -353,8 +353,12 @@ static inline void nvp_draw_svg_subbar(NoteUi *ui, NoteVisPreview *vp, Rect bar_
         }
     }
 
-    /* Right: Background dropdown + active swatch indicator */
+    /* Right: Background dropdown + active swatch indicator (SVG only) */
     vp->svg_bg_btn_r = rect_make(0, 0, 0, 0);
+    if (vp->kind != VIS_KIND_SVG) {
+        note_surface_end(c);
+        return;
+    }
     NoteSvgBgMode eff_bg = vp->has_hover_svg_bg ? vp->hover_svg_bg_mode : vp->svg_bg_mode;
     u32 eff_rgb = vp->has_hover_custom_bg ? vp->hover_custom_bg_rgb : vp->svg_custom_bg_rgb;
     if (eff_bg >= NVP_SVG_BG_COUNT) eff_bg = SVG_BG_AUTO;
@@ -671,8 +675,11 @@ b32 note_vis_preview_wants_keys(const NoteTab *tab, const OS_Input *inp) {
             if (inp->keys[i].key == OS_KEY_ESCAPE) return 1;
         }
     }
-    b32 active = (vp->preview_focused ||
-                  ui_region_contains(vp->last_body_r, inp->mouse_x, inp->mouse_y)) ? 1 : 0;
+    /* In side-by-side split mode (!is_binary), only claim bare hotkeys when preview is focused.
+     * In full-preview mode (is_binary, no code editor), allow hover or focus. */
+    b32 active = tab->doc.is_binary
+        ? ((vp->preview_focused || ui_region_contains(vp->last_body_r, inp->mouse_x, inp->mouse_y)) ? 1 : 0)
+        : (vp->preview_focused ? 1 : 0);
     if (!active) return 0;
     if (vp->kind == VIS_KIND_OBJ) {
         for (isize i = 0; i < inp->key_count; ++i) {
@@ -686,7 +693,7 @@ b32 note_vis_preview_wants_keys(const NoteTab *tab, const OS_Input *inp) {
                 if (inp->text_utf8[i] == '.') return 1;
             }
         }
-    } else if (vp->kind == VIS_KIND_SVG) {
+    } else if (vp->kind == VIS_KIND_SVG || vp->kind == VIS_KIND_DOT) {
         for (isize i = 0; i < inp->key_count; ++i) {
             if ((inp->keys[i].mods & (OS_MOD_CTRL | OS_MOD_ALT)) != 0u) continue;
             OS_Key k = inp->keys[i].key;
@@ -697,6 +704,13 @@ b32 note_vis_preview_wants_keys(const NoteTab *tab, const OS_Input *inp) {
                 u8 ch = inp->text_utf8[i];
                 if (ch == '0' || ch == '1' || ch == '+' || ch == '=' || ch == '-') return 1;
             }
+        }
+    } else if (vp->kind == VIS_KIND_MTL && vp->preview_focused) {
+        for (isize i = 0; i < inp->key_count; ++i) {
+            if ((inp->keys[i].mods & (OS_MOD_CTRL | OS_MOD_ALT)) != 0u) continue;
+            OS_Key k = inp->keys[i].key;
+            if (k == OS_KEY_UP || k == OS_KEY_DOWN || k == OS_KEY_PAGE_UP ||
+                k == OS_KEY_PAGE_DOWN || k == OS_KEY_HOME || k == OS_KEY_END) return 1;
         }
     }
     return 0;

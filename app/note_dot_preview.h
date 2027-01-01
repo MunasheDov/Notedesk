@@ -711,9 +711,13 @@ static Color dot_contrast_text(Color bg) {
     return (luma >= DOT_LUMA_MID) ? rgb_hex(DOT_NODE_TXT_LIGHT) : rgb_hex(DOT_NODE_TXT_DARK);
 }
 
-static void note_dot_render(Str src, SwCanvas *dst, b32 dark_theme, NoteDotStats *out_stats) {
+static void note_dot_render_view(Str src, SwCanvas *dst, b32 dark_theme,
+                                 f32 zoom, f32 pan_x, f32 pan_y, NoteDotStats *out_stats) {
     if (out_stats) mem_zero(out_stats, sizeof(*out_stats));
     if (!dst || !dst->pixels || dst->w <= 0 || dst->h <= 0) return;
+    f32 z = (zoom == zoom && zoom > 0.0f) ? f32_clamp(SVG_ZOOM_MIN, zoom, SVG_ZOOM_MAX) : 1.0f;
+    f32 px_off = (pan_x == pan_x) ? pan_x : 0.0f;
+    f32 py_off = (pan_y == pan_y) ? pan_y : 0.0f;
 
     Color bg = rgb_hex(dark_theme ? DOT_BG_DARK : DOT_BG_LIGHT);
     canvas_clear(dst, bg);
@@ -748,10 +752,11 @@ static void note_dot_render(Str src, SwCanvas *dst, b32 dark_theme, NoteDotStats
 
         f32 bw = f32_max(1.0f, max_x - min_x);
         f32 bh = f32_max(1.0f, max_y - min_y);
-        f32 scale = f32_min(DOT_MAX_ZOOM, f32_min((f32)i32_max(1, dst->w - DOT_FIT_PAD_PX * 2) / bw,
+        f32 fit_s = f32_min(DOT_MAX_ZOOM, f32_min((f32)i32_max(1, dst->w - DOT_FIT_PAD_PX * 2) / bw,
                                                   (f32)i32_max(1, dst->h - DOT_FIT_PAD_PX * 2) / bh));
-        f32 ox = ((f32)dst->w - bw * scale) * VIS_ROUND_HALF - min_x * scale;
-        f32 oy = ((f32)dst->h - bh * scale) * VIS_ROUND_HALF - min_y * scale;
+        f32 scale = fit_s * z;
+        f32 ox = ((f32)dst->w - bw * scale) * VIS_ROUND_HALF - min_x * scale + px_off;
+        f32 oy = ((f32)dst->h - bh * scale) * VIS_ROUND_HALF - min_y * scale + py_off;
         Color def_edge = rgb_hex(dark_theme ? DOT_EDGE_DARK : DOT_EDGE_LIGHT);
         f32 ew = f32_clamp(1.0f, DOT_EDGE_W * scale, DOT_EDGE_MAX);
         i32 efpx = i32_clamp(DOT_MIN_FONT_PX, (i32)((f32)DOT_EDGE_FONT_PX * scale + VIS_ROUND_HALF), DOT_NODE_FONT_PX);
@@ -865,4 +870,8 @@ static void note_dot_render(Str src, SwCanvas *dst, b32 dark_theme, NoteDotStats
         out_stats->was_capped = g->was_capped;
     }
     scratch_end(scratch);
+}
+
+static void note_dot_render(Str src, SwCanvas *dst, b32 dark_theme, NoteDotStats *out_stats) {
+    note_dot_render_view(src, dst, dark_theme, 1.0f, 0.0f, 0.0f, out_stats);
 }

@@ -133,6 +133,7 @@ typedef struct {
     b32               state_restored;
 } NoteVisPreview;
 
+#include "app/note_vis_ux.h"
 #include "app/note_svg_ui.h"
 
 void note_tab_free_vis_preview(NoteTab *tab) {
@@ -275,7 +276,7 @@ static void nvp_sync_model(NoteVisPreview *vp, const NoteTab *tab, NoteVisKind k
     os_mem_free(vp->mtl_lib);
     vp->mtl_lib = 0;
 
-    if (kind == VIS_KIND_SVG) {
+    if (kind == VIS_KIND_SVG || kind == VIS_KIND_DOT) {
         isize len = 0;
         b32 capped = 0;
         u8 *buf = nvp_read_doc_capped(&tab->doc, SVG_MAX_INPUT, &len, &capped);
@@ -371,7 +372,7 @@ static void nvp_rebuild_cache(NoteVisPreview *vp, const NoteTab *tab, NoteVisKin
     vp->was_capped = 0;
     vp->badge[0] = 0;
 
-    if (kind == VIS_KIND_SVG) {
+    if (kind == VIS_KIND_SVG || kind == VIS_KIND_DOT) {
         nvp_sync_model(vp, tab, kind);
         NoteSvgStats st = {0};
         note_svg_doc_render(vp->svg_doc, off, svg_opt, &st);
@@ -390,7 +391,7 @@ static void nvp_rebuild_cache(NoteVisPreview *vp, const NoteTab *tab, NoteVisKin
         b32 capped = 0;
         u8 *buf = nvp_read_doc_capped(&tab->doc, DOT_MAX_INPUT, &len, &capped);
         NoteDotStats st = {0};
-        note_dot_render(buf ? str_make(buf, len) : STR_EMPTY, off, dark_theme, &st);
+        note_dot_render_view(buf ? str_make(buf, len) : STR_EMPTY, off, dark_theme, vp->svg_zoom, vp->svg_pan_x, vp->svg_pan_y, &st);
         os_mem_free(buf);
         vp->was_capped = (capped || st.was_capped) ? 1 : 0;
         if (vp->was_capped) {
@@ -612,6 +613,7 @@ static void nvp_draw_header(NoteUi *ui, NoteTab *tab, NoteVisPreview *vp,
     }
 
     vp->ctrl_btn_r = rect_make(0, 0, 0, 0);
+    nvp_ux_draw_png_btn(ui, tab, kind, &rem, f11, bpad, gap, vp->last_body_r);
     vp->view_btn_r = rect_make(0, 0, 0, 0);
     if (kind == VIS_KIND_OBJ) {
         Str clbl = str_from_cstr(kN3dCtrlNames[vp->cam.ctrl_preset]);
@@ -767,7 +769,7 @@ void note_vis_preview_draw_pane(NoteUi *ui, NoteTab *tab, Rect preview_r) {
     i32 hdr_h = ui_sc(z, NVP_HDR_H_DP, NVP_HDR_MIN_H);
     i32 hdr2_h = ui_sc(z, NVP_HDR2_H_DP, NVP_HDR2_MIN_H);
     if (body_r.h > hdr_h + NVP_MIN_BODY_H) hdr_r = rect_cut_top(&body_r, hdr_h);
-    if ((kind == VIS_KIND_OBJ || kind == VIS_KIND_SVG) && body_r.h > hdr2_h + NVP_MIN_BODY_H) {
+    if ((kind == VIS_KIND_OBJ || kind == VIS_KIND_SVG || kind == VIS_KIND_DOT) && body_r.h > hdr2_h + NVP_MIN_BODY_H) {
         hdr2_r = rect_cut_top(&body_r, hdr2_h);
     }
     vp->last_body_r = body_r;
@@ -791,7 +793,7 @@ void note_vis_preview_draw_pane(NoteUi *ui, NoteTab *tab, Rect preview_r) {
     b32 in_body = (ui->f.allow_input && vp->open_menu == NVP_MENU_NONE &&
                    ui_region_contains(body_r, inp->mouse_x, inp->mouse_y)) ? 1 : 0;
     b32 allow_vp = (ui->f.allow_input && vp->open_menu == NVP_MENU_NONE) ? 1 : 0;
-    if (kind == VIS_KIND_SVG) {
+    if (kind == VIS_KIND_SVG || kind == VIS_KIND_DOT) {
         vp->cam.drag_mode = N3D_DRAG_NONE;
         if (nvp_svg_handle_input(vp, inp, body_r, rw, rh, allow_vp, in_body,
                                  ui->now_sec, ui->f.cursor)) {
@@ -834,6 +836,7 @@ void note_vis_preview_draw_pane(NoteUi *ui, NoteTab *tab, Rect preview_r) {
                                            note_effective_scroll_speed(app))) {
             if (ui->f.needs_redraw) *ui->f.needs_redraw = 1;
         }
+        if (allow_vp && nvp_ux_mtl_handle_keys(vp, inp, body_r.h) && ui->f.needs_redraw) *ui->f.needs_redraw = 1;
     } else {
         vp->cam.drag_mode = N3D_DRAG_NONE;
     }
@@ -920,6 +923,7 @@ void note_vis_preview_draw_pane(NoteUi *ui, NoteTab *tab, Rect preview_r) {
         nvp_draw_3d_stats_pill(ui, vp, body_r, dark_theme);
     } else if (kind != VIS_KIND_NONE && vp->pixels && vp->pix_w > 0 && vp->pix_h > 0) {
         draw_image_scaled_uncached(c, vp->pixels, vp->pix_w, vp->pix_h, body_r);
+        if (kind == VIS_KIND_MTL) nvp_ux_mtl_scrollbar(c, vp, inp, th, body_r, z, allow_vp, ui->f.needs_redraw);
     } else {
         draw_rect_fill(c, body_r, th->bg);
         i32 f12 = ui_font_px(z, app->tw.font_ui_sm);
@@ -930,6 +934,7 @@ void note_vis_preview_draw_pane(NoteUi *ui, NoteTab *tab, Rect preview_r) {
                   body_r.y + (i32)((f32)body_r.h * NVP_EMPTY_MSG_Y), msg, th->muted_text);
         canvas_pop_clip(c);
     }
+    nvp_ux_draw_focus_ring(c, th, body_r, vp->preview_focused);
     UI_VERIFY_SCOPE_END(c);
 
     if ((kind == VIS_KIND_OBJ || kind == VIS_KIND_SVG) && vp->open_menu != NVP_MENU_NONE) {
