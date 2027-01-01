@@ -13,6 +13,7 @@
 #include "app/note_instances.h"
 #include "app/note_guest_embed.h"
 #include "app/note_ui.h"
+#include "app/note_a11y.h"
 #include "app/note_agent.h"
 #ifndef _WIN32
 #include "gen/icon_data.h"
@@ -560,6 +561,7 @@ static i32 note_run_app(const NoteCliOpts *opts) {
             app->config_save_state = CFG_SAVE_CLEAN;
         }
         for (i32 i = 0; app->tabs && i < app->tab_count; ++i) note_tab_free_diff_snaps(&app->tabs[i]);
+        note_a11y_shutdown(app);
         note_app_shutdown(app);
         os_font_shutdown();
         os_mem_free(app);
@@ -838,6 +840,7 @@ static i32 note_run_app(const NoteCliOpts *opts) {
     os_fast_exit(0);
 #else
     for (i32 i = 0; app->tabs && i < app->tab_count; ++i) note_tab_free_diff_snaps(&app->tabs[i]);
+    note_a11y_shutdown(app);
     note_app_shutdown(app);
     note_jobs_shutdown();
     os_font_shutdown();

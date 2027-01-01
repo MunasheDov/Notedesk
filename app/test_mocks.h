@@ -62,6 +62,45 @@ b32  os_spawn_detached(const char *exe_path, const char *const *argv, isize argc
     (void)argc;
     return 1;
 }
+b32  os_detect_ui_locale(char *out_code, isize out_cap) {
+    if (!out_code || out_cap <= 1) return 0;
+    cstr_copy_cstr(out_code, out_cap, "en");
+    return 1;
+}
+b32  os_a11y_is_active(void) { return 0; }
+void os_a11y_publish(const void *ax_tree) { (void)ax_tree; }
+void os_a11y_announce(Str text, b32 polite) {
+    (void)text;
+    (void)polite;
+}
+void os_clipboard_set_media(u8 *png, isize png_len, u8 *bmp, isize bmp_len,
+                            u8 *orig, isize orig_len, OS_MediaMime orig_mime) {
+    (void)png_len;
+    (void)bmp_len;
+    (void)orig_len;
+    (void)orig_mime;
+    if (png) os_mem_free(png);
+    if (bmp && bmp != png) os_mem_free(bmp);
+    if (orig && orig != png && orig != bmp) os_mem_free(orig);
+}
+OS_Mutex  os_mutex_create(void) { return (OS_Mutex){0}; }
+void      os_mutex_destroy(OS_Mutex m) { (void)m; }
+void      os_mutex_lock(OS_Mutex m) { (void)m; }
+void      os_mutex_unlock(OS_Mutex m) { (void)m; }
+OS_Cond   os_cond_create(void) { return (OS_Cond){0}; }
+void      os_cond_destroy(OS_Cond c) { (void)c; }
+void      os_cond_wait(OS_Cond c, OS_Mutex m) {
+    (void)c;
+    (void)m;
+}
+void      os_cond_signal(OS_Cond c) { (void)c; }
+void      os_cond_broadcast(OS_Cond c) { (void)c; }
+OS_Thread os_thread_spawn(OS_ThreadFn fn, void *arg) {
+    (void)fn;
+    (void)arg;
+    return (OS_Thread){0};
+}
+void      os_thread_join(OS_Thread t) { (void)t; }
 b32  os_unregister_open_with(const char *app_name, const char *const *exts, isize ext_count) {
     (void)app_name;
     (void)exts;

@@ -440,6 +440,7 @@ void os_wake_event_loop(void) {
 #include "platform/os_win32_ime.h"
 #include "platform/os_win32_chrome.h"
 #include "platform/os_win32_proc.h"
+#include "platform/os_win32_a11y.h"
 static void win32_fb_ensure(i32 w, i32 h) {
     w = i32_clamp(WIN32_FB_MIN_DIM, w, WIN32_FB_MAX_DIM);
     h = i32_clamp(WIN32_FB_MIN_DIM, h, WIN32_FB_MAX_DIM);
@@ -801,6 +802,9 @@ static LRESULT CALLBACK win32_wndproc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
         case WM_DROPFILES:
             win32_dnd_handle_drop((HDROP)wp);
             return 0;
+        case WM_GETOBJECT:
+            if ((i32)lp == WIN32_OBJID_CLIENT) return win32_a11y_handle_getobject(hwnd, wp, lp);
+            break;
         case WM_DPICHANGED: {
             const RECT *sug = (const RECT *)lp;
             if (sug) SetWindowPos(hwnd, 0, sug->left, sug->top, sug->right - sug->left, sug->bottom - sug->top, SWP_NOZORDER | SWP_NOACTIVATE);
@@ -819,13 +823,11 @@ b32 os_window_init(i32 w, i32 h, const char *title) {
         g_win.com_init = 1;
     }
     win32_enable_dpi_awareness();
-
     g_win.wake_ev = CreateEventW(0, FALSE, FALSE, 0);
     g_win.fmt_png = RegisterClipboardFormatW(L"PNG");
     g_win.fmt_gif = RegisterClipboardFormatW(L"GIF");
     g_win.fmt_jpg = RegisterClipboardFormatW(L"JFIF");
     win32_init_cursors();
-
     HINSTANCE hinst = GetModuleHandleW(0);
     g_win.hicon = (HICON)LoadImageW(hinst, MAKEINTRESOURCEW(1), IMAGE_ICON,
                                     GetSystemMetrics(SM_CXICON), GetSystemMetrics(SM_CYICON), 0);
@@ -841,7 +843,6 @@ b32 os_window_init(i32 w, i32 h, const char *title) {
     wc.hCursor = g_win.cursors[OS_CURSOR_ARROW];
     wc.lpszClassName = L"OSNativeWindow";
     RegisterClassExW(&wc);
-
     g_win.custom_chrome = g_want_custom_chrome ? 1 : 0;
     i32 init_w = w > WIN32_FB_MIN_DIM ? w : WIN32_INIT_WIN_W;
     i32 init_h = h > WIN32_FB_MIN_DIM ? h : WIN32_INIT_WIN_H;
@@ -881,7 +882,6 @@ b32 os_window_init(i32 w, i32 h, const char *title) {
 
 void os_window_shutdown(void) {
     win32_net_shutdown();
-
     AcquireSRWLockExclusive(&g_clip.lock);
     win32_free_clip_triplet(g_clip.png, g_clip.bmp, g_clip.orig);
     g_clip.png = 0;
@@ -893,7 +893,6 @@ void os_window_shutdown(void) {
     g_clip.orig_mime = OS_MIME_NONE;
     g_clip.has_media = 0;
     ReleaseSRWLockExclusive(&g_clip.lock);
-
     if (g_win.hwnd) {
         DestroyWindow(g_win.hwnd);
         g_win.hwnd = 0;
@@ -917,6 +916,7 @@ void os_window_shutdown(void) {
         g_win.wake_ev = 0;
     }
     win32_chrome_shutdown();
+    win32_a11y_shutdown();
     b32 had_com = g_win.com_init;
     mem_zero(&g_win, sizeof(g_win));
     if (had_com) CoUninitialize();

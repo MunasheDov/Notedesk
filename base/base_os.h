@@ -379,6 +379,10 @@ b32   os_print_document(const char *title, const char *file_path, const char *pd
 void  os_attach_parent_console(void);
 u32   os_get_pid(void);
 b32   os_spawn_detached(const char *exe_path, const char *const *argv, isize argc);
+b32   os_detect_ui_locale(char *out_code, isize out_cap);
+b32   os_a11y_is_active(void);
+void  os_a11y_publish(const void *ax_tree);
+void  os_a11y_announce(Str text, b32 polite);
 
 typedef struct {
     const u8 *data;

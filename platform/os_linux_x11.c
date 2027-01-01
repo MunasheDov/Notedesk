@@ -28,6 +28,7 @@
 #include <X11/extensions/Xdbe.h>
 
 #include "platform/os_linux_x11_dl.h"
+#include "platform/os_linux_a11y.h"
 
 typedef u32 ClipFmt;
 enum {
@@ -534,6 +535,7 @@ void os_window_shutdown(void) {
     x11_incr_reset();
     x11_clipboard_clear_pending();
     x11_xdnd_shutdown();
+    linux_a11y_shutdown();
     g_win.running = 0;
 }
 
@@ -566,6 +568,8 @@ void os_set_window_title(const char *title) {
     if (g_win.dpy && g_win.win && g_win.title_applied && cstr_eq(g_win.pending_title, title)) return;
     isize tlen = cstr_copy(g_win.pending_title, (isize)sizeof(g_win.pending_title),
                            str_from_cstr(title));
+    linux_a11y_set_window_info(g_win.normal_geom.x, g_win.normal_geom.y,
+                               g_win.fb_w, g_win.fb_h, g_win.pending_title);
     if (!g_win.dpy || !g_win.win) return;
     g_win.title_applied = 1;
 
@@ -900,6 +904,9 @@ void os_window_poll(OS_Input *inp) {
     inp->exposed = g_win.exposed;
     inp->refresh_hz = os_window_refresh_hz();
     x11_xdnd_fill_input(inp);
+    linux_a11y_set_window_info(g_win.normal_geom.x, g_win.normal_geom.y,
+                               g_win.fb_w, g_win.fb_h, g_win.pending_title);
+    linux_a11y_poll();
     g_win.exposed = 0;
     PROF_END();
 }

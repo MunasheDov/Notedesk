@@ -753,3 +753,93 @@ b32 os_spawn_detached(const char *exe_path, const char *const *argv, isize argc)
     scratch_end(scratch);
     return ok ? 1 : 0;
 }
+
+typedef int    (WINAPI *WinGetLocaleNameFn)(LPWSTR, int);
+typedef LANGID (WINAPI *WinGetUiLangFn)(void);
+
+enum {
+    WIN32_LOCALE_WCAP      = 96,
+    WIN32_LOCALE_MIN_LEN   = 2,
+    WIN32_LOCALE_MAX_LEN   = 3,
+    WIN32_PRIMARY_LANG_MSK = 0x03FFu,
+    WIN32_LANG_AR          = 0x01u,
+    WIN32_LANG_ZH          = 0x04u,
+    WIN32_LANG_DE          = 0x07u,
+    WIN32_LANG_EN          = 0x09u,
+    WIN32_LANG_ES          = 0x0Au,
+    WIN32_LANG_FR          = 0x0Cu,
+    WIN32_LANG_IT          = 0x10u,
+    WIN32_LANG_JA          = 0x11u,
+    WIN32_LANG_KO          = 0x12u,
+    WIN32_LANG_NL          = 0x13u,
+    WIN32_LANG_PL          = 0x15u,
+    WIN32_LANG_PT          = 0x16u,
+    WIN32_LANG_RU          = 0x19u,
+    WIN32_LANG_TR          = 0x1Fu,
+    WIN32_LANG_UK          = 0x22u,
+    WIN32_LANG_HI          = 0x39u,
+};
+
+static const char *win32_langid_to_code(u32 primary) {
+    switch (primary) {
+        case WIN32_LANG_JA: return "ja";
+        case WIN32_LANG_ZH: return "zh";
+        case WIN32_LANG_KO: return "ko";
+        case WIN32_LANG_DE: return "de";
+        case WIN32_LANG_ES: return "es";
+        case WIN32_LANG_RU: return "ru";
+        case WIN32_LANG_FR: return "fr";
+        case WIN32_LANG_IT: return "it";
+        case WIN32_LANG_PT: return "pt";
+        case WIN32_LANG_PL: return "pl";
+        case WIN32_LANG_NL: return "nl";
+        case WIN32_LANG_TR: return "tr";
+        case WIN32_LANG_UK: return "uk";
+        case WIN32_LANG_AR: return "ar";
+        case WIN32_LANG_HI: return "hi";
+        case WIN32_LANG_EN:
+        default:            return "en";
+    }
+}
+
+b32 os_detect_ui_locale(char *out_code, isize out_cap) {
+    if (!out_code || out_cap <= 1) return 0;
+    HMODULE k32 = GetModuleHandleA("kernel32.dll");
+    if (k32) {
+        WinGetLocaleNameFn get_loc =
+            (WinGetLocaleNameFn)(void *)GetProcAddress(k32, "GetUserDefaultLocaleName");
+        if (get_loc) {
+            wchar_t wloc[WIN32_LOCALE_WCAP];
+            wloc[0] = 0;
+            if (get_loc(wloc, WIN32_LOCALE_WCAP) > 0 && wloc[0]) {
+                char code[WIN32_LOCALE_MAX_LEN + 1];
+                isize n = 0;
+                b32 valid = 1;
+                for (isize i = 0; wloc[i]; ++i) {
+                    wchar_t wc = wloc[i];
+                    if (wc == L'-' || wc == L'_') break;
+                    if (wc >= L'A' && wc <= L'Z') wc = (wchar_t)(wc - L'A' + L'a');
+                    if (wc < L'a' || wc > L'z' || n >= WIN32_LOCALE_MAX_LEN) {
+                        valid = 0;
+                        break;
+                    }
+                    code[n++] = (char)wc;
+                }
+                if (valid && n >= WIN32_LOCALE_MIN_LEN && n + 1 <= out_cap) {
+                    code[n] = 0;
+                    cstr_copy_cstr(out_code, out_cap, code);
+                    return 1;
+                }
+            }
+        }
+        WinGetUiLangFn get_ui_lang =
+            (WinGetUiLangFn)(void *)GetProcAddress(k32, "GetUserDefaultUILanguage");
+        if (get_ui_lang) {
+            u32 primary = (u32)get_ui_lang() & WIN32_PRIMARY_LANG_MSK;
+            cstr_copy_cstr(out_code, out_cap, win32_langid_to_code(primary));
+            return 1;
+        }
+    }
+    cstr_copy_cstr(out_code, out_cap, "en");
+    return 1;
+}

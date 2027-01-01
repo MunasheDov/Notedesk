@@ -31,6 +31,7 @@ static void note_gutter_draw_bookmark(SwCanvas *c, const ThemePalette *th, Rect 
 #include "app/note_preview.h"
 #include "app/note_views_dock.h"
 #include "app/note_views_ext.h"
+#include "app/note_a11y.h"
 
 enum {
     NV_MIN_TAB_H        = 22,  NV_MIN_TOOL_H       = 22,  NV_MIN_FIND_H      = 24,  NV_MIN_STATUS_H   = 18,
@@ -665,10 +666,11 @@ b32 note_app_update_and_render(NoteApp *app, const OS_Input *inp, SwCanvas *canv
     if (!global_hit) {
         if (app->popover != POP_NONE) {
             if ((inp->ime_active || !note_handle_popover_keys(app, inp, now_sec, &pre_redraw)) &&
-                (app->focus == FOCUS_FONT_SEARCH || app->focus == FOCUS_UPDATER_URL ||
-                 app->focus == FOCUS_UPDATER_FALLBACK || app->focus == FOCUS_PALETTE ||
-                 app->focus == FOCUS_KEYBIND_SEARCH || app->focus == FOCUS_LINK_LABEL ||
-                 app->focus == FOCUS_LINK_URL || app->focus == FOCUS_COMMENT)) {
+                (app->focus == FOCUS_FONT_SEARCH || app->focus == FOCUS_LANG_SEARCH ||
+                 app->focus == FOCUS_UPDATER_URL || app->focus == FOCUS_UPDATER_FALLBACK ||
+                 app->focus == FOCUS_PALETTE || app->focus == FOCUS_KEYBIND_SEARCH ||
+                 app->focus == FOCUS_LINK_LABEL || app->focus == FOCUS_LINK_URL ||
+                 app->focus == FOCUS_COMMENT)) {
                 note_handle_popover_text_input(app, inp, &pre_redraw);
             }
         } else if (note_views_w4_handle_input(app, inp, &pre_redraw)) {
@@ -775,6 +777,7 @@ b32 note_app_update_and_render(NoteApp *app, const OS_Input *inp, SwCanvas *canv
     if (fast_hit) {
         if (ca->hit_tooltip) note_draw_hover_tooltip(&ui);
         note_ime_finish_frame(app, inp, ime_pre);
+        note_a11y_frame_publish(app, canvas->w, canvas->h);
         os_set_cursor(cursor);
         app->immediate_redraw = mid_redraw || app->synth_click_release_pending || app->has_synth_inp;
         return app->animating;
@@ -836,5 +839,6 @@ b32 note_app_update_and_render(NoteApp *app, const OS_Input *inp, SwCanvas *canv
         mid_redraw = 1;
     }
     app->immediate_redraw = mid_redraw || app->synth_click_release_pending || app->has_synth_inp;
+    note_a11y_frame_publish(app, canvas->w, canvas->h);
     return app->animating;
 }

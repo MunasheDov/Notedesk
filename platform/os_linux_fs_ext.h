@@ -580,3 +580,40 @@ b32 os_spawn_detached(const char *exe_path, const char *const *argv, isize argc)
     scratch_end(scratch);
     return (WIFEXITED(st) && WEXITSTATUS(st) == 0) ? 1 : 0;
 }
+
+static b32 linux_parse_locale_code(const char *raw, char *out_code, isize out_cap) {
+    if (!raw || !raw[0] || !out_code || out_cap <= 1) return 0;
+    if (cstr_eq(raw, "C") || cstr_eq(raw, "POSIX")) return 0;
+    if ((raw[0] == 'C' && raw[1] == '.') ||
+        str_starts_with(str_from_cstr(raw), STR("POSIX."))) {
+        return 0;
+    }
+    enum { LINUX_LOCALE_MIN = 2, LINUX_LOCALE_MAX = 3 };
+    char code[LINUX_LOCALE_MAX + 1];
+    isize n = 0;
+    for (const char *p = raw; *p; ++p) {
+        u8 c = (u8)*p;
+        if (c == '_' || c == '-' || c == '.' || c == '@') break;
+        if (!ascii_is_alpha(c)) return 0;
+        if (n < LINUX_LOCALE_MAX) code[n++] = (char)ascii_lower(c);
+        else return 0;
+    }
+    if (n < LINUX_LOCALE_MIN || n + 1 > out_cap) return 0;
+    code[n] = 0;
+    cstr_copy_cstr(out_code, out_cap, code);
+    return 1;
+}
+
+b32 os_detect_ui_locale(char *out_code, isize out_cap) {
+    if (!out_code || out_cap <= 1) return 0;
+    static const char *const kEnvKeys[] = { "LC_ALL", "LC_MESSAGES", "LANG" };
+    for (isize i = 0; i < countof(kEnvKeys); ++i) {
+        const char *val = getenv(kEnvKeys[i]);
+        if (linux_parse_locale_code(val, out_code, out_cap)) return 1;
+    }
+    cstr_copy_cstr(out_code, out_cap, "en");
+    return 1;
+}
+
+#define OS_LINUX_A11Y_IMPL
+#include "platform/os_linux_a11y.h"
