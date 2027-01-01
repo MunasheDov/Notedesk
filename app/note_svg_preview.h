@@ -26,15 +26,17 @@ enum {
     SVG_FONT_MIN_PX     = 8,     SVG_FONT_MAX_PX    = 44,    SVG_FONT_DEF_PX     = 14,
     SVG_POW_MAX_EXP     = 256,   SVG_CHECK_LIGHT_A  = 236,   SVG_CHECK_LIGHT_B   = 222,
     SVG_CHECK_DARK_A    = 44,    SVG_CHECK_DARK_B   = 36,    SVG_MAT_E_IDX       = 4,
-    SVG_MAT_F_IDX       = 5,
+    SVG_MAT_F_IDX       = 5,     SVG_MAX_STYLE_PROPS = 64,
 };
 
 static const f32 VIS_PI = 3.14159265f, VIS_TWO_PI = 6.28318531f, VIS_HALF_PI = 1.57079633f, VIS_INV_TWO_PI = 0.15915494f;
 static const f32 VIS_DEG_TO_RAD = 0.01745329f, VIS_EPS = 0.0001f, VIS_PCT_SCALE = 2.55f, VIS_PCT_DIV = 100.0f;
 static const f32 VIS_SIN_C3 = -0.16666667f, VIS_SIN_C5 = 0.00833333f, VIS_SIN_C7 = -0.00019841f;
 static const f32 VIS_COS_C2 = -0.5f, VIS_COS_C4 = 0.04166667f, VIS_COS_C6 = -0.00138889f;
-static const f32 VIS_LINE_THIN_MAX = 1.35f, VIS_LINE_AA_PAD = 1.5f, VIS_STROKE_MAX_PX = 32.0f;
+static const f32 VIS_LINE_THIN_MAX = 1.35f, VIS_LINE_AA_PAD = 1.5f, VIS_STROKE_MAX_PX = 32.0f, VIS_COORD_MAX = 16384.0f;
 static const f32 VIS_TWO = 2.0f, VIS_CUBIC_THREE = 3.0f, VIS_ROUND_HALF = 0.5f, VIS_RGBA_MAX_F = 255.0f;
+
+static inline f32 vis_clamp_coord(f32 v) { return (v == v) ? f32_clamp(-VIS_COORD_MAX, v, VIS_COORD_MAX) : 0.0f; }
 
 /* ---- Shared Pure-C11 Math Helpers (Zero libm) ---- */
 
@@ -79,7 +81,12 @@ static inline void vis_plot_aa(SwCanvas *c, i32 x, i32 y, Color col, f32 cov) {
 
 static inline void vis_draw_line_fast(SwCanvas *c, f32 x0, f32 y0, f32 x1, f32 y1,
                                       f32 thickness, Color col) {
-    if (!c || !c->pixels || col.a == 0 || thickness <= 0.0f) return;
+    if (!c || !c->pixels || col.a == 0 || !(thickness > 0.0f) ||
+        x0 != x0 || y0 != y0 || x1 != x1 || y1 != y1) return;
+    x0 = vis_clamp_coord(x0);
+    y0 = vis_clamp_coord(y0);
+    x1 = vis_clamp_coord(x1);
+    y1 = vis_clamp_coord(y1);
     b32 steep = (f32_abs(y1 - y0) > f32_abs(x1 - x0)) ? 1 : 0;
     f32 u0 = steep ? y0 : x0, v0 = steep ? x0 : y0, u1 = steep ? y1 : x1, v1 = steep ? x1 : y1;
     if (u0 > u1) {
@@ -254,10 +261,11 @@ static inline b32 vis_parse_css_color(Str raw, Color *out_col, b32 *out_none) {
         u8 ch[SVG_HEX_SHORT_RGB];
         for (i32 i = 0; i < SVG_HEX_SHORT_RGB; ++i) {
             f32 v = is_pct[i] ? (vals[i] * VIS_PCT_SCALE) : vals[i];
-            ch[i] = (u8)i32_clamp(0, (i32)(v + VIS_ROUND_HALF), RGBA_MAX);
+            ch[i] = (u8)i32_clamp(0, (i32)(f32_clamp(0.0f, (v == v) ? v : 0.0f, VIS_RGBA_MAX_F) + VIS_ROUND_HALF), RGBA_MAX);
         }
         f32 af = (cnt >= SVG_RGB_ARGS_MAX)
                      ? (is_pct[SVG_HEX_SHORT_RGB] ? (vals[SVG_HEX_SHORT_RGB] / VIS_PCT_DIV) : vals[SVG_HEX_SHORT_RGB]) : 1.0f;
+        af = f32_clamp(0.0f, (af == af) ? af : 0.0f, 1.0f);
         if (out_col) *out_col = rgba(ch[0], ch[1], ch[2],
                                      (u8)i32_clamp(0, (i32)(af * VIS_RGBA_MAX_F + VIS_ROUND_HALF), RGBA_MAX));
         return 1;
@@ -273,21 +281,9 @@ static inline b32 vis_parse_css_color(Str raw, Color *out_col, b32 *out_none) {
 
 /* ---- Shared Vector Segment & Transform Types ---- */
 
-typedef struct {
-    f32 vb_w, vb_h;
-    i32 shape_count, seg_count;
-    b32 was_capped, has_svg;
-} NoteSvgStats;
-
-typedef struct {
-    f32 a, b, c, d, e, f;
-} SvgMat;
-
-typedef struct {
-    f32 x0, y0, x1, y1;
-    u8  kind;
-} SvgSeg;
-
+typedef struct { f32 vb_w, vb_h; i32 shape_count, seg_count; b32 was_capped, has_svg; } NoteSvgStats;
+typedef struct { f32 a, b, c, d, e, f; } SvgMat;
+typedef struct { f32 x0, y0, x1, y1; u8 kind; } SvgSeg;
 typedef struct {
     SvgMat mat;
     Color  fill, stroke;
@@ -295,20 +291,8 @@ typedef struct {
     f32    stroke_w, opacity, fill_op, stroke_op, font_size;
     i32    text_anchor;
 } SvgStyle;
-
-typedef struct {
-    i32   seg_start, seg_count;
-    Color fill, stroke;
-    b32   has_fill, has_stroke;
-    f32   stroke_w;
-} SvgShape;
-
-typedef struct {
-    f32   x, y, font_size;
-    i32   anchor;
-    Color col;
-    Str   text;
-} SvgTextItem;
+typedef struct { i32 seg_start, seg_count; Color fill, stroke; b32 has_fill, has_stroke; f32 stroke_w; } SvgShape;
+typedef struct { f32 x, y, font_size; i32 anchor; Color col; Str text; } SvgTextItem;
 
 typedef struct {
     Arena       *arena;
@@ -322,25 +306,18 @@ typedef struct {
     SvgStyle     text_st;
 } SvgParser;
 
-static inline SvgMat svg_mat_ident(void) {
-    SvgMat m = { 1.0f, 0.0f, 0.0f, 1.0f, 0.0f, 0.0f };
-    return m;
-}
-
+static inline SvgMat svg_mat_ident(void) { return (SvgMat){ 1.0f, 0.0f, 0.0f, 1.0f, 0.0f, 0.0f }; }
 static inline SvgMat svg_mat_mul(SvgMat p, SvgMat c) {
-    SvgMat r = {
+    return (SvgMat){
         p.a * c.a + p.c * c.b, p.b * c.a + p.d * c.b,
         p.a * c.c + p.c * c.d, p.b * c.c + p.d * c.d,
         p.a * c.e + p.c * c.f + p.e, p.b * c.e + p.d * c.f + p.f
     };
-    return r;
 }
-
 static inline void svg_mat_pt(SvgMat m, f32 x, f32 y, f32 *ox, f32 *oy) {
     *ox = m.a * x + m.c * y + m.e;
     *oy = m.b * x + m.d * y + m.f;
 }
-
 static inline f32 svg_mat_scale_est(SvgMat m) {
     return (draw_f32_sqrt(m.a * m.a + m.b * m.b) + draw_f32_sqrt(m.c * m.c + m.d * m.d)) * VIS_ROUND_HALF;
 }
@@ -415,17 +392,18 @@ static inline void vis_emit_rrect_segs(SvgSeg *out, i32 *io_cnt, i32 max_cnt, b3
 
 static void vis_fill_segs_evenodd(SwCanvas *c, const SvgSeg *segs, i32 count,
                                   f32 scale, f32 off_x, f32 off_y, Color col, f32 *xs_buf) {
-    if (!c || !c->pixels || count <= 0 || col.a == 0) return;
+    if (!c || !c->pixels || count <= 0 || col.a == 0 ||
+        scale != scale || off_x != off_x || off_y != off_y) return;
     f32 min_y = (f32)c->h;
     f32 max_y = 0.0f;
     for (i32 i = 0; i < count; ++i) {
-        f32 y0 = segs[i].y0 * scale + off_y;
-        f32 y1 = segs[i].y1 * scale + off_y;
+        f32 y0 = vis_clamp_coord(segs[i].y0 * scale + off_y);
+        f32 y1 = vis_clamp_coord(segs[i].y1 * scale + off_y);
         min_y = f32_min(min_y, f32_min(y0, y1));
         max_y = f32_max(max_y, f32_max(y0, y1));
     }
-    i32 iy0 = i32_max(c->clip.y, (i32)f32_floor(min_y));
-    i32 iy1 = i32_min(c->clip.y + c->clip.h - 1, (i32)f32_ceil(max_y));
+    i32 iy0 = i32_max(c->clip.y, (i32)f32_floor(vis_clamp_coord(min_y)));
+    i32 iy1 = i32_min(c->clip.y + c->clip.h - 1, (i32)f32_ceil(vis_clamp_coord(max_y)));
     if (iy0 > iy1) return;
 
     u32 solid = color_pack_xrgb(col);
@@ -442,7 +420,7 @@ static void vis_fill_segs_evenodd(SwCanvas *c, const SvgSeg *segs, i32 count,
             if ((y0 <= py && y1 > py) || (y1 <= py && y0 > py)) {
                 f32 x0 = segs[i].x0 * scale + off_x;
                 f32 x1 = segs[i].x1 * scale + off_x;
-                f32 ix = x0 + (py - y0) * (x1 - x0) / (y1 - y0);
+                f32 ix = vis_clamp_coord(x0 + (py - y0) * (x1 - x0) / (y1 - y0));
                 i32 j = nx++;
                 while (j > 0 && xs_buf[j - 1] > ix) {
                     xs_buf[j] = xs_buf[j - 1];
@@ -522,7 +500,7 @@ static void svg_apply_transform(SvgStyle *st, Str xform) {
     }
 }
 
-static void svg_apply_attr(SvgStyle *st, Str name, Str val) {
+static void svg_apply_attr(SvgStyle *st, Str name, Str val, b32 allow_style) {
     val = str_trim(val);
     if (str_eq_nocase(name, STR("fill")) || str_eq_nocase(name, STR("stroke"))) {
         b32 is_none = 0;
@@ -551,13 +529,13 @@ static void svg_apply_attr(SvgStyle *st, Str name, Str val) {
                         : (str_eq_nocase(val, STR("end")) ? SVG_TEXT_ANCH_END : SVG_TEXT_ANCH_START);
     } else if (str_eq_nocase(name, STR("transform"))) {
         svg_apply_transform(st, val);
-    } else if (str_eq_nocase(name, STR("style"))) {
+    } else if (allow_style && str_eq_nocase(name, STR("style"))) {
         Str rem = val;
-        while (rem.len > 0) {
+        for (i32 n = 0; rem.len > 0 && n < SVG_MAX_STYLE_PROPS; ++n) {
             Cut c = str_cut(rem, ';');
             rem = c.ok ? c.tail : STR_EMPTY;
             Cut kv = str_cut(str_trim(c.head), ':');
-            if (kv.ok) svg_apply_attr(st, str_trim(kv.head), str_trim(kv.tail));
+            if (kv.ok) svg_apply_attr(st, str_trim(kv.head), str_trim(kv.tail), 0);
         }
     }
 }
@@ -835,7 +813,7 @@ static void svg_parse_document(SvgParser *p, Str src) {
                 has_pending = 1;
                 break;
             }
-            svg_apply_attr(&cur, tok.name, tok.value);
+            svg_apply_attr(&cur, tok.name, tok.value, 1);
             if (str_eq_nocase(tag, STR("svg"))) {
                 p->has_svg = 1;
                 if (str_eq_nocase(tok.name, STR("viewBox"))) {
@@ -954,6 +932,10 @@ static void note_svg_render(Str src, SwCanvas *dst, b32 dark_theme, NoteSvgStats
                         (f32)i32_max(1, dst->h - SVG_FIT_PAD_PX * 2) / f32_max(VIS_EPS, vb_h));
     f32 off_x = ((f32)dst->w - vb_w * scale) * VIS_ROUND_HALF - vb_x * scale;
     f32 off_y = ((f32)dst->h - vb_h * scale) * VIS_ROUND_HALF - vb_y * scale;
+    if (!(scale == scale && scale > 0.0f && off_x == off_x && off_y == off_y)) {
+        scale = 1.0f;
+        off_x = off_y = 0.0f;
+    }
 
     f32 *xs_buf = arena_push_raw(scratch.arena, f32, SVG_SCAN_X_CAP);
     for (i32 i = 0; i < p->shape_count; ++i) {
@@ -975,10 +957,14 @@ static void note_svg_render(Str src, SwCanvas *dst, b32 dark_theme, NoteSvgStats
     for (i32 i = 0; i < p->text_count; ++i) {
         const SvgTextItem *ti = &p->texts[i];
         if (ti->col.a == 0 || ti->text.len <= 0) continue;
-        i32 fpx = i32_clamp(SVG_FONT_MIN_PX, (i32)(ti->font_size * scale + VIS_ROUND_HALF), SVG_FONT_MAX_PX);
+        f32 fx = ti->x * scale + off_x;
+        f32 fy = ti->y * scale + off_y;
+        if (!(fx >= -VIS_COORD_MAX && fx <= VIS_COORD_MAX && fy >= -VIS_COORD_MAX && fy <= VIS_COORD_MAX)) continue;
+        f32 fs = vis_clamp_coord(ti->font_size * scale);
+        i32 fpx = i32_clamp(SVG_FONT_MIN_PX, (i32)(fs + VIS_ROUND_HALF), SVG_FONT_MAX_PX);
         OS_FontMetrics fm = os_font_metrics(OS_FONT_REGULAR, fpx);
-        i32 tx = (i32)(ti->x * scale + off_x + VIS_ROUND_HALF);
-        i32 ty = (i32)(ti->y * scale + off_y + VIS_ROUND_HALF) - fm.ascent;
+        i32 tx = (i32)(fx + VIS_ROUND_HALF);
+        i32 ty = (i32)(fy + VIS_ROUND_HALF) - fm.ascent;
         i32 tw = os_text_width(OS_FONT_REGULAR, fpx, ti->text);
         if (ti->anchor == SVG_TEXT_ANCH_MID) tx -= tw / 2;
         else if (ti->anchor == SVG_TEXT_ANCH_END) tx -= tw;

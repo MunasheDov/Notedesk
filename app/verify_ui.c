@@ -350,6 +350,7 @@ static i32 vui_run_script(VuiSession *s, const char *path) {
 
 #include "app/verify_ui_extra.h"
 #include "app/verify_ui_w15.h"
+#include "app/verify_ui_w19.h"
 
 /* ---- Built-In Scenarios ---- */
 
@@ -456,6 +457,7 @@ static i32 vui_run_scenario(VuiSession *s, const char *name, i32 w, i32 h, f32 z
                                     ? "md_click_hscroll_and_overlays" : name;
             viols += vui_run_extra_scenario(s, alias, &matched);
             if (!matched) viols += vui_run_w15_scenario(s, alias, &matched);
+            if (!matched) viols += vui_run_w19_scenario(s, alias, &matched);
         }
         if (!matched) {
             vui_printf(1, "ERR unknown scenario '%s' (try --list-scenarios)\n", name);
@@ -846,14 +848,10 @@ static void vui_print_help(const char *argv0) {
 }
 
 #if defined(__SANITIZE_ADDRESS__)
-const char *__lsan_default_suppressions(void) {
-    return "leak:libfontconfig\n";
-}
+const char *__lsan_default_suppressions(void) { return "leak:libfontconfig\n"; }
 #endif
 
-static b32 vui_parse_i64(const char *s, i64 *out) {
-    return str_parse_i64(str_from_cstr(s), out);
-}
+static b32 vui_parse_i64(const char *s, i64 *out) { return str_parse_i64(str_from_cstr(s), out); }
 
 int main(int argc, char **argv) {
     char vui_cfg[128];
@@ -887,6 +885,7 @@ int main(int argc, char **argv) {
         } else if (cstr_eq(a, "--list-scenarios")) {
             for (isize k = 0; k < countof(kAllScenarios); ++k) vui_printf(0, "%s\n", kAllScenarios[k].name);
             for (isize k = 0; k < countof(kW15ScenNames); ++k) vui_printf(0, "%s\n", kW15ScenNames[k]);
+            for (isize k = 0; k < countof(kW19ScenNames); ++k) vui_printf(0, "%s\n", kW19ScenNames[k]);
             return 0;
         } else if (cstr_eq(a, "--scenario") && i + 1 < argc) {
             scenario = argv[++i];
@@ -956,9 +955,10 @@ int main(int argc, char **argv) {
             vui_push_job(jobs, &n_jobs, MAX_JOBS, 0, kAllScenarios[k].name, kAllScenarios[k].w, kAllScenarios[k].h, kAllScenarios[k].zoom, filter);
         for (isize k = 0; k < countof(kExtraRuns); ++k)
             vui_push_job(jobs, &n_jobs, MAX_JOBS, 0, kExtraRuns[k].name, kExtraRuns[k].w, kExtraRuns[k].h, kExtraRuns[k].zoom, filter);
-        for (isize k = 0; k < countof(kW15ScenNames); ++k) {
-            vui_push_job(jobs, &n_jobs, MAX_JOBS, 0, kW15ScenNames[k], 1280, 720, 1.0f, filter);
-            vui_push_job(jobs, &n_jobs, MAX_JOBS, 0, kW15ScenNames[k], 800, 600, 1.0f, filter);
+        for (isize k = 0; k < countof(kW15ScenNames) + countof(kW19ScenNames); ++k) {
+            const char *nm = (k < countof(kW15ScenNames)) ? kW15ScenNames[k] : kW19ScenNames[k - countof(kW15ScenNames)];
+            vui_push_job(jobs, &n_jobs, MAX_JOBS, 0, nm, 1280, 720, 1.0f, filter);
+            vui_push_job(jobs, &n_jobs, MAX_JOBS, 0, nm, 800, 600, 1.0f, filter);
         }
         vui_collect_scripts("tests/scripts", jobs, &n_jobs, MAX_JOBS, filter);
         run_fuzz = (fuzz_steps >= 0) ? fuzz_steps : (filter ? 0 : 60);

@@ -1,0 +1,427 @@
+#pragma once
+
+/*
+ * app/verify_ui_w19.h — Headless UI Verifier Scenarios for Waves 19-21 (Pure C11).
+ *
+ * Scenarios (all exercised at 1280x720 and 800x600):
+ *  1. w19_i18n_japanese_live : Japanese switch, Settings + searchable Language dropdown
+ *     (SETTINGS_SUB_LANG), typing "ja", hover live preview + UI pinning, plus File Menu,
+ *     About, Export, and First-Run Setup in Japanese
+ *  2. w19_i18n_de_ru_layout  : German & Russian Menu bar, Find bar, Settings, Status bar
+ *  3. w19_ctx_image_menu     : Markdown tab with inline image -> right-click CTX_IMAGE menu
+ *  4. w19_3d_viewer_modes    : .glb / .stl / .obj in VIEW_VISUAL_PREVIEW, View Mode dropdown
+ *     (Lit, Cel + Ink, Normals, Wire + Solid), Controls Preset dropdown (Blender, Maya, CAD),
+ *     Spin, Grid, and Reset
+ *
+ * Included by app/verify_ui.c after app/verify_ui_w15.h.
+ * Zero libc/POSIX headers, kit scalar types only, Win64 small-stack safe.
+ */
+
+#include "app/note_i18n.h"
+
+static const char *const kW19ScenNames[] = {
+    "w19_i18n_japanese_live",
+    "w19_i18n_de_ru_layout",
+    "w19_ctx_image_menu",
+    "w19_3d_viewer_modes",
+};
+
+/* ---- Shared Binary Fixture Builders ---- */
+
+static void vui_w19_put_f32(u8 *b, isize off, f32 v) {
+    u32 bits = 0;
+    mem_copy(&bits, &v, sizeof(bits));
+    vui_w15_put_u32(b, off, bits);
+}
+
+static b32 vui_w19_write_minimal_glb(const char *path) {
+    static const char kJson[] =
+        "{\"asset\":{\"version\":\"2.0\"},"
+        "\"scene\":0,\"scenes\":[{\"nodes\":[0]}],"
+        "\"nodes\":[{\"mesh\":0}],"
+        "\"materials\":[{\"name\":\"Teal\",\"pbrMetallicRoughness\":{"
+        "\"baseColorFactor\":[0.2,0.7,0.8,1.0],\"metallicFactor\":0.2,\"roughnessFactor\":0.4}}],"
+        "\"meshes\":[{\"primitives\":[{\"attributes\":{\"POSITION\":0},\"indices\":1,\"material\":0}]}],"
+        "\"buffers\":[{\"byteLength\":72}],"
+        "\"bufferViews\":[{\"buffer\":0,\"byteOffset\":0,\"byteLength\":48},"
+        "{\"buffer\":0,\"byteOffset\":48,\"byteLength\":24}],"
+        "\"accessors\":[{\"bufferView\":0,\"componentType\":5126,\"count\":4,\"type\":\"VEC3\"},"
+        "{\"bufferView\":1,\"componentType\":5123,\"count\":12,\"type\":\"SCALAR\"}]}";
+    isize jraw = (isize)sizeof(kJson) - 1;
+    isize jpad = (jraw + 3) & ~((isize)3);
+    isize blen = 72;
+    isize total = 12 + 8 + jpad + 8 + blen;
+
+    ArenaTemp sc = scratch_begin(0, 0);
+    u8 *buf = arena_push(sc.arena, u8, total);
+    vui_w15_put_u32(buf, 0, 0x46546C67u);
+    vui_w15_put_u32(buf, 4, 2u);
+    vui_w15_put_u32(buf, 8, (u32)total);
+
+    isize off = 12;
+    vui_w15_put_u32(buf, off, (u32)jpad);
+    vui_w15_put_u32(buf, off + 4, 0x4E4F534Au);
+    off += 8;
+    mem_copy(buf + off, kJson, (usize)jraw);
+    for (isize i = jraw; i < jpad; ++i) buf[off + i] = ' ';
+    off += jpad;
+
+    vui_w15_put_u32(buf, off, (u32)blen);
+    vui_w15_put_u32(buf, off + 4, 0x004E4942u);
+    off += 8;
+    static const f32 kPos[12] = {
+        0.0f,  1.0f,  0.0f,
+       -1.0f, -0.7f,  0.8f,
+        1.0f, -0.7f,  0.8f,
+        0.0f, -0.7f, -1.0f,
+    };
+    static const u16 kIdx[12] = { 0u, 1u, 2u, 0u, 2u, 3u, 0u, 3u, 1u, 1u, 3u, 2u };
+    for (i32 i = 0; i < 12; ++i) vui_w19_put_f32(buf, off + (isize)i * 4, kPos[i]);
+    for (i32 i = 0; i < 12; ++i) vui_w15_put_u16(buf, off + 48 + (isize)i * 2, kIdx[i]);
+
+    b32 ok = os_fs_write_file_atomic(path, buf, total);
+    scratch_end(sc);
+    return ok;
+}
+
+static b32 vui_w19_write_minimal_stl(const char *path) {
+    isize total = 84 + 2 * 50;
+    ArenaTemp sc = scratch_begin(0, 0);
+    u8 *buf = arena_push(sc.arena, u8, total);
+    mem_copy(buf, "NoteDesk VUI STL", 16u);
+    vui_w15_put_u32(buf, 80, 2u);
+    static const f32 kTris[2][9] = {
+        { -1.0f, -1.0f, 0.0f,  1.0f, -1.0f, 0.0f,  1.0f, 1.0f, 0.0f },
+        { -1.0f, -1.0f, 0.0f,  1.0f,  1.0f, 0.0f, -1.0f, 1.0f, 0.0f },
+    };
+    for (i32 t = 0; t < 2; ++t) {
+        isize base = 84 + (isize)t * 50;
+        vui_w19_put_f32(buf, base + 8, 1.0f);
+        for (i32 k = 0; k < 9; ++k) vui_w19_put_f32(buf, base + 12 + (isize)k * 4, kTris[t][k]);
+    }
+    b32 ok = os_fs_write_file_atomic(path, buf, total);
+    scratch_end(sc);
+    return ok;
+}
+
+/* ---- 1. w19_i18n_japanese_live ---- */
+
+static i32 vui_scen_w19_i18n_japanese_live(VuiSession *s, const char *name) {
+    i32 viols = 0;
+    NoteApp *app = s->app;
+    NoteExtUiState *ext = note_ext_ui_mut(app);
+    if (!ext || !ext->cat_ready) {
+        vui_printf(1, "ASSERT_FAIL %s i18n catalog not ready\n", name);
+        return 1;
+    }
+
+    i32 ja_idx = base_i18n_match_locale(&ext->cat, STR("ja"));
+    if (ja_idx <= 0) {
+        vui_printf(1, "ASSERT_FAIL %s could not resolve Japanese locale\n", name);
+        return 1;
+    }
+    note_i18n_load_pref(app, STR("ja"));
+    viols += vui_step_frame(s, name);
+    if (app->ui_lang_idx != ja_idx) {
+        vui_printf(1, "ASSERT_FAIL %s ui_lang_idx=%d want %d\n", name, app->ui_lang_idx, ja_idx);
+        viols++;
+    }
+
+    /* Open Settings (scrolled to Appearance top) and click Language dropdown */
+    note_app_toggle_popover(app, POP_SETTINGS);
+    cstr_copy_cstr(app->settings_jump_key, (isize)sizeof(app->settings_jump_key), "theme");
+    viols += vui_step_frame(s, name);
+    app->settings_jump_key[0] = 0;
+    viols += vui_step_frame(s, name);
+    viols += vui_click_widget(s, name, STR("\xE6\x97\xA5\xE6\x9C\xAC\xE8\xAA\x9E"));
+    if (app->settings_sub_open != SETTINGS_SUB_LANG || app->preview_kind != PREVIEW_LANG ||
+        !app->pop_pinned) {
+        vui_printf(1, "ASSERT_FAIL %s SETTINGS_SUB_LANG did not open/pin (sub=%d pv=%d pin=%d)\n",
+                   name, (i32)app->settings_sub_open, (i32)app->preview_kind, app->pop_pinned);
+        viols++;
+    }
+
+    Rect pin_pop = app->pop_pin_rect;
+    Rect pin_sub = app->pop_sub_pin_rect;
+
+    /* Type "ja" into search box & hover the matching Japanese option */
+    viols += vui_send_text(s, name, STR("ja"));
+    if (!str_eq(textbox_str(&ext->lang_search_box), STR("ja"))) {
+        vui_printf(1, "ASSERT_FAIL %s lang search box did not receive 'ja'\n", name);
+        viols++;
+    }
+    viols += vui_w15_hover_widget(s, name, STR("Japanese"), 0.0);
+
+    /* Clear search and hover another option (Deutsch) to verify live preview + UI pinning */
+    textbox_clear(&ext->lang_search_box);
+    viols += vui_step_frame(s, name);
+    viols += vui_w15_hover_widget(s, name, STR("Deutsch"), 0.0);
+    i32 de_idx = base_i18n_match_locale(&ext->cat, STR("de"));
+    if (app->ui_lang_idx != de_idx || !app->pop_pinned ||
+        !vui_rect_eq(app->pop_pin_rect, pin_pop) || !vui_rect_eq(app->pop_sub_pin_rect, pin_sub)) {
+        vui_printf(1, "ASSERT_FAIL %s live preview or UI pinning mismatch (lang=%d want=%d pin=%d)\n",
+                   name, app->ui_lang_idx, de_idx, app->pop_pinned);
+        viols++;
+    }
+
+    /* Escape reverts live preview back to Japanese and closes submenu */
+    vui_send_key(s, OS_KEY_ESCAPE, 0);
+    viols += vui_step_frame(s, name);
+    if (app->settings_sub_open != SETTINGS_SUB_NONE || app->ui_lang_idx != ja_idx) {
+        vui_printf(1, "ASSERT_FAIL %s escape did not revert to Japanese (sub=%d lang=%d)\n",
+                   name, (i32)app->settings_sub_open, app->ui_lang_idx);
+        viols++;
+    }
+    note_app_close_popover(app, 0);
+    viols += vui_step_frame(s, name);
+
+    /* Render File Menu, About, Export, and First-Run Setup in Japanese */
+    static const struct { NotePopoverKind pop; const char *id_sub; const char *tag; } kJaPops[] = {
+        { POP_MENU_FILE, "menu",              "POP_MENU_FILE(ja)" },
+        { POP_ABOUT,     "about_popover",     "POP_ABOUT(ja)" },
+        { POP_EXPORT,    "export_popover",    "POP_EXPORT(ja)" },
+        { POP_FIRST_RUN, "first_run_popover", "POP_FIRST_RUN(ja)" },
+    };
+    for (isize k = 0; k < countof(kJaPops); ++k) {
+        note_app_toggle_popover(app, kJaPops[k].pop);
+        viols += vui_step_frame(s, name);
+        if (app->popover != kJaPops[k].pop) {
+            vui_printf(1, "ASSERT_FAIL %s %s did not open\n", name, kJaPops[k].tag);
+            viols++;
+        }
+        if (kJaPops[k].pop != POP_MENU_FILE &&
+            !vui_has_widget_node(s, NOTE_WT_POPOVER, str_from_cstr(kJaPops[k].id_sub))) {
+            vui_printf(1, "ASSERT_FAIL %s %s popover node missing\n", name, kJaPops[k].tag);
+            viols++;
+        }
+        note_app_close_popover(app, 0);
+        viols += vui_step_frame(s, name);
+    }
+
+    viols += vui_w15_step_light_dark(s, name);
+    note_i18n_load_pref(app, STR("en"));
+    return viols;
+}
+
+/* ---- 2. w19_i18n_de_ru_layout ---- */
+
+static i32 vui_scen_w19_i18n_de_ru_layout(VuiSession *s, const char *name) {
+    static const char *const kLangs[] = { "de", "ru" };
+    i32 viols = 0;
+    NoteApp *app = s->app;
+
+    for (isize li = 0; li < countof(kLangs); ++li) {
+        note_i18n_load_pref(app, str_from_cstr(kLangs[li]));
+        viols += vui_step_frame(s, name);
+        if (app->ui_lang_idx <= 0 || app->anchors.toolbar_rect.w <= 0 ||
+            app->anchors.status_rect.w <= 0) {
+            vui_printf(1, "ASSERT_FAIL %s chrome invalid for locale '%s'\n", name, kLangs[li]);
+            viols++;
+        }
+
+        /* Find & Replace bar */
+        note_app_open_find(app, 1);
+        textbox_set(&app->find_box, STR("int32_t"));
+        textbox_set(&app->replace_box, STR("i32"));
+        app->find_query_hash = 0;
+        viols += vui_step_frame(s, name);
+        vui_send_key(s, OS_KEY_ESCAPE, 0);
+        viols += vui_step_frame(s, name);
+        app->find_open = 0;
+        app->replace_open = 0;
+
+        /* Settings popover + Light/Dark */
+        note_app_toggle_popover(app, POP_SETTINGS);
+        viols += vui_step_frame(s, name);
+        viols += vui_w15_step_light_dark(s, name);
+        note_app_close_popover(app, 0);
+        viols += vui_step_frame(s, name);
+    }
+
+    note_i18n_load_pref(app, STR("en"));
+    return viols;
+}
+
+/* ---- 3. w19_ctx_image_menu ---- */
+
+static i32 vui_scen_w19_ctx_image_menu(VuiSession *s, const char *name) {
+    static const char kMdImg[] =
+        "# Inline Photo\n"
+        "\n"
+        "![Sample Shot](w19_inline.png)\n";
+
+    i32 viols = 0;
+    NoteApp *app = s->app;
+    os_fs_mkdir_p(app->config_dir);
+    ArenaTemp sc = scratch_begin(0, 0);
+    char *img_path = arena_push_raw(sc.arena, char, PATH_CAP);
+    char *doc_path = arena_push_raw(sc.arena, char, PATH_CAP);
+    cstr_fmt(img_path, PATH_CAP, "%s/w19_inline.png", app->config_dir);
+    cstr_fmt(doc_path, PATH_CAP, "%s/w19_photo.md", app->config_dir);
+    if (!vui_write_stub_png(img_path)) {
+        vui_printf(1, "ASSERT_FAIL %s could not write stub PNG\n", name);
+        scratch_end(sc);
+        return 1;
+    }
+
+    NoteTab *tab = vui_tbl_setup_tab(app, doc_path, "w19_photo.md",
+                                     SYN_LANG_MARKDOWN, 1, STR(kMdImg));
+    if (!tab) {
+        (void)os_fs_remove(img_path);
+        scratch_end(sc);
+        return 1;
+    }
+    doc_move_cursor(&tab->doc, 0, 0);
+    viols += vui_step_frame(s, name);
+    viols += vui_step_frame(s, name);
+
+    /* Right-click directly on the centered inline image card */
+    Rect er = app->anchors.editor_rect;
+    i32 fpx = app->editor_font_size;
+    i32 lh = os_font_metrics(OS_FONT_MONO, fpx).line_height + 4;
+    i32 h1_h = os_font_metrics(OS_FONT_BOLD, fpx + 8).line_height + 8;
+    i32 gutter_w = vui_ed_gutter_w(app, tab);
+    i32 card_x = er.x + gutter_w + 8;
+    i32 card_w = i32_max(1, er.w - gutter_w - 16);
+    i32 cap_h = os_font_metrics(OS_FONT_REGULAR, i32_max(UI_FONT_PX_MIN, fpx - 2)).line_height + 4;
+    i32 img_cy = er.y + 6 + h1_h + lh + (96 + 12 + cap_h) / 2;
+
+    viols += vui_click(s, name, card_x + card_w / 2, img_cy, OS_MBTN_RIGHT);
+    if (app->popover != POP_CONTEXT || app->ctx_kind != CTX_IMAGE) {
+        vui_printf(1, "ASSERT_FAIL %s right-click on inline image did not open CTX_IMAGE (pop=%d ctx=%d)\n",
+                   name, (i32)app->popover, (i32)app->ctx_kind);
+        viols++;
+    } else {
+        viols += vui_w15_hover_widget(s, name, STR("Copy Image"), 0.0);
+        viols += vui_w15_hover_widget(s, name, STR("Copy Image Path"), 0.0);
+        viols += vui_w15_hover_widget(s, name, STR("Open Image"), 0.0);
+        viols += vui_w15_step_light_dark(s, name);
+        viols += vui_click_widget(s, name, STR("Copy Image Path"));
+        if (app->popover != POP_NONE) {
+            vui_printf(1, "ASSERT_FAIL %s CTX_IMAGE did not close after Copy Image Path\n", name);
+            viols++;
+        }
+    }
+
+    (void)os_fs_remove(img_path);
+    scratch_end(sc);
+    return viols;
+}
+
+/* ---- 4. w19_3d_viewer_modes ---- */
+
+static i32 vui_w19_pick_3d_dropdown(VuiSession *s, const char *name, Str btn_lbl, Str item_lbl) {
+    i32 viols = 0;
+    viols += vui_click_widget(s, name, btn_lbl);
+    if (!vui_has_widget_node(s, NOTE_WT_POPOVER, STR("vis_3d_menu"))) {
+        vui_printf(1, "ASSERT_FAIL %s 3D dropdown '%.*s' did not open\n",
+                   name, (i32)btn_lbl.len, btn_lbl.cdata);
+        return viols + 1;
+    }
+    viols += vui_w15_hover_widget(s, name, item_lbl, 0.0);
+    viols += vui_click_widget(s, name, item_lbl);
+    return viols;
+}
+
+static i32 vui_scen_w19_3d_viewer_modes(VuiSession *s, const char *name) {
+    static const char kObj[] =
+        "v 0.0 1.0 0.0\nv -1.0 -0.7 0.8\nv 1.0 -0.7 0.8\nv 0.0 -0.7 -1.0\n"
+        "f 1 2 3\nf 1 3 4\nf 1 4 2\nf 2 4 3\n";
+
+    i32 viols = 0;
+    NoteApp *app = s->app;
+    app->show_dir_browser = 0;
+    app->show_minimap = 0;
+    os_fs_mkdir_p(app->config_dir);
+
+    ArenaTemp sc = scratch_begin(0, 0);
+    char *glb_path = arena_push_raw(sc.arena, char, PATH_CAP);
+    char *stl_path = arena_push_raw(sc.arena, char, PATH_CAP);
+    cstr_fmt(glb_path, PATH_CAP, "%s/w19_model.glb", app->config_dir);
+    cstr_fmt(stl_path, PATH_CAP, "%s/w19_part.stl", app->config_dir);
+    if (!vui_w19_write_minimal_glb(glb_path) || !vui_w19_write_minimal_stl(stl_path)) {
+        vui_printf(1, "ASSERT_FAIL %s could not write temp 3D fixtures\n", name);
+        scratch_end(sc);
+        return 1;
+    }
+
+    /* 1. Open .glb in VIEW_VISUAL_PREVIEW & exercise all dropdowns + subbar controls */
+    i32 gi = note_app_open_path_ex(app, glb_path, 0, 0);
+    NoteTab *gtab = (gi >= 0 && gi < app->tab_count) ? &app->tabs[gi] : 0;
+    if (!gtab || (gtab->view_id != VIEW_VISUAL_PREVIEW && !note_tab_set_view(app, gtab, VIEW_VISUAL_PREVIEW))) {
+        vui_printf(1, "ASSERT_FAIL %s could not open .glb in VIEW_VISUAL_PREVIEW\n", name);
+        viols++;
+    } else {
+        viols += vui_step_frame(s, name);
+        if (!vui_has_widget_node(s, NOTE_WT_VIS_PREVIEW, STR("vis_preview")) ||
+            !vui_has_widget_node(s, NOTE_WT_FORMAT_BAR, STR("vis_3d_bar"))) {
+            vui_printf(1, "ASSERT_FAIL %s .glb 3D preview or subbar missing\n", name);
+            viols++;
+        }
+
+        /* View Mode dropdown: Lit (Smooth) -> Cel + Ink -> Normals -> Wire + Solid -> Lit (Smooth) */
+        viols += vui_w19_pick_3d_dropdown(s, name, STR("Lit (Smooth)"), STR("Cel + Ink"));
+        viols += vui_w19_pick_3d_dropdown(s, name, STR("Cel + Ink"), STR("Normals"));
+        viols += vui_w19_pick_3d_dropdown(s, name, STR("Normals"), STR("Wire + Solid"));
+        viols += vui_w19_pick_3d_dropdown(s, name, STR("Wire + Solid"), STR("Lit (Smooth)"));
+
+        /* Controls Preset dropdown: Standard -> Blender -> Maya -> CAD */
+        viols += vui_w19_pick_3d_dropdown(s, name, STR("Standard"), STR("Blender"));
+        viols += vui_w19_pick_3d_dropdown(s, name, STR("Blender"), STR("Maya"));
+        viols += vui_w19_pick_3d_dropdown(s, name, STR("Maya"), STR("CAD"));
+
+        /* Spin, Grid, and Reset */
+        viols += vui_click_widget(s, name, STR("Spin"));
+        viols += vui_step_frame(s, name);
+        viols += vui_click_widget(s, name, STR("Spin"));
+        viols += vui_click_widget(s, name, STR("Grid"));
+        viols += vui_click_widget(s, name, STR("Grid"));
+        viols += vui_click_widget(s, name, STR("Reset"));
+        viols += vui_w15_step_light_dark(s, name);
+    }
+
+    /* 2. Open binary .stl in VIEW_VISUAL_PREVIEW */
+    i32 si = note_app_open_path_ex(app, stl_path, 0, 0);
+    NoteTab *stab = (si >= 0 && si < app->tab_count) ? &app->tabs[si] : 0;
+    if (!stab || (stab->view_id != VIEW_VISUAL_PREVIEW && !note_tab_set_view(app, stab, VIEW_VISUAL_PREVIEW))) {
+        vui_printf(1, "ASSERT_FAIL %s could not open .stl in VIEW_VISUAL_PREVIEW\n", name);
+        viols++;
+    } else {
+        viols += vui_step_frame(s, name);
+        if (!vui_has_widget_node(s, NOTE_WT_VIS_PREVIEW, STR("vis_preview"))) {
+            vui_printf(1, "ASSERT_FAIL %s .stl 3D preview missing\n", name);
+            viols++;
+        }
+    }
+
+    /* 3. Open text .obj in VIEW_VISUAL_PREVIEW */
+    NoteTab *otab = vui_tbl_setup_tab(app, "/tmp/notedesk_vui_demo/w19_tetra.obj",
+                                      "w19_tetra.obj", SYN_LANG_OBJ, 0, STR(kObj));
+    if (!otab || !note_tab_set_view(app, otab, VIEW_VISUAL_PREVIEW)) {
+        vui_printf(1, "ASSERT_FAIL %s could not open .obj in VIEW_VISUAL_PREVIEW\n", name);
+        viols++;
+    } else {
+        viols += vui_step_frame(s, name);
+        if (!vui_has_widget_node(s, NOTE_WT_VIS_PREVIEW, STR("vis_preview"))) {
+            vui_printf(1, "ASSERT_FAIL %s .obj 3D preview missing\n", name);
+            viols++;
+        }
+    }
+
+    if (si >= 0 && si < app->tab_count) note_app_close_tab(app, si, 1);
+    if (gi >= 0 && gi < app->tab_count) note_app_close_tab(app, gi, 1);
+    (void)os_fs_remove(stl_path);
+    (void)os_fs_remove(glb_path);
+    scratch_end(sc);
+    return viols;
+}
+
+static i32 vui_run_w19_scenario(VuiSession *s, const char *name, b32 *out_matched) {
+    *out_matched = 1;
+    if (cstr_eq(name, "w19_i18n_japanese_live")) return vui_scen_w19_i18n_japanese_live(s, name);
+    if (cstr_eq(name, "w19_i18n_de_ru_layout"))  return vui_scen_w19_i18n_de_ru_layout(s, name);
+    if (cstr_eq(name, "w19_ctx_image_menu"))     return vui_scen_w19_ctx_image_menu(s, name);
+    if (cstr_eq(name, "w19_3d_viewer_modes"))    return vui_scen_w19_3d_viewer_modes(s, name);
+    *out_matched = 0;
+    return 0;
+}

@@ -838,6 +838,10 @@ static i32 mcts_run_fuzzer(MctsSession *s, u64 seed, i32 total_steps, MctsEngine
 
 /* ---- Entry Point ---- */
 
+#if defined(__SANITIZE_ADDRESS__)
+const char *__lsan_default_suppressions(void) { return "leak:libfontconfig\n"; }
+#endif
+
 int main(int argc, char **argv) {
     u64 seed = 1337ull;
     i32 steps = 320;

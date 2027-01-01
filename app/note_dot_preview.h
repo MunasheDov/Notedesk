@@ -144,86 +144,87 @@ static b32 dot_is_ident_char(u8 c) {
 }
 
 static b32 dot_next_tok(DotLexer *lx, DotTok *out) {
-    out->kind = DTOK_EOF;
-    out->len = 0;
-    out->text[0] = 0;
-    dot_skip_ws_comments(lx);
-    if (lx->pos >= lx->len) return 0;
-
     static const u8 kPunctCh[] = { '{', '}', '[', ']', '=', ';', ',', ':' };
     static const DotTokKind kPunctKind[] = {
         DTOK_LBRACE, DTOK_RBRACE, DTOK_LBRACK, DTOK_RBRACK,
         DTOK_EQ, DTOK_SEMI, DTOK_COMMA, DTOK_COLON,
     };
-    u8 c = lx->src[lx->pos];
-    for (isize i = 0; i < countof(kPunctCh); ++i) {
-        if (c == kPunctCh[i]) {
-            lx->pos++;
-            out->kind = kPunctKind[i];
+    out->kind = DTOK_EOF;
+    out->len = 0;
+    out->text[0] = 0;
+    for (;;) {
+        dot_skip_ws_comments(lx);
+        if (lx->pos >= lx->len) return 0;
+        u8 c = lx->src[lx->pos];
+        for (isize i = 0; i < countof(kPunctCh); ++i) {
+            if (c == kPunctCh[i]) {
+                lx->pos++;
+                out->kind = kPunctKind[i];
+                return 1;
+            }
+        }
+        if (c == '-' && lx->pos + 1 < lx->len && (lx->src[lx->pos + 1] == '>' || lx->src[lx->pos + 1] == '-')) {
+            out->kind = (lx->src[lx->pos + 1] == '>') ? DTOK_ARROW : DTOK_DASH;
+            lx->pos += 2;
             return 1;
         }
-    }
-    if (c == '-' && lx->pos + 1 < lx->len && (lx->src[lx->pos + 1] == '>' || lx->src[lx->pos + 1] == '-')) {
-        out->kind = (lx->src[lx->pos + 1] == '>') ? DTOK_ARROW : DTOK_DASH;
-        lx->pos += 2;
-        return 1;
-    }
-    if (c == '"') {
-        lx->pos++;
-        isize w = 0;
-        while (lx->pos < lx->len && lx->src[lx->pos] != '"') {
-            u8 ch = lx->src[lx->pos++];
-            if (ch == '\\' && lx->pos < lx->len) {
-                u8 nx = lx->src[lx->pos++];
-                ch = (nx == 'n' || nx == 'l' || nx == 'r' || nx == 't') ? (u8)' ' : nx;
+        if (c == '"') {
+            lx->pos++;
+            isize w = 0;
+            while (lx->pos < lx->len && lx->src[lx->pos] != '"') {
+                u8 ch = lx->src[lx->pos++];
+                if (ch == '\\' && lx->pos < lx->len) {
+                    u8 nx = lx->src[lx->pos++];
+                    ch = (nx == 'n' || nx == 'l' || nx == 'r' || nx == 't') ? (u8)' ' : nx;
+                }
+                if (w + 1 < DOT_TOK_CAP) out->text[w++] = (char)ch;
             }
-            if (w + 1 < DOT_TOK_CAP) out->text[w++] = (char)ch;
+            if (lx->pos < lx->len && lx->src[lx->pos] == '"') lx->pos++;
+            out->text[w] = 0;
+            out->len = w;
+            out->kind = DTOK_ID;
+            return 1;
         }
-        if (lx->pos < lx->len && lx->src[lx->pos] == '"') lx->pos++;
+        if (c == '<') {
+            i32 depth = 1;
+            lx->pos++;
+            isize w = 0;
+            b32 in_tag = 0;
+            while (lx->pos < lx->len && depth > 0) {
+                u8 ch = lx->src[lx->pos++];
+                if (ch == '<') {
+                    depth++;
+                    in_tag = 1;
+                } else if (ch == '>') {
+                    depth--;
+                    in_tag = 0;
+                } else if (!in_tag && w + 1 < DOT_TOK_CAP) {
+                    out->text[w++] = ascii_is_space(ch) ? ' ' : (char)ch;
+                }
+            }
+            out->text[w] = 0;
+            out->len = w;
+            out->kind = DTOK_ID;
+            return 1;
+        }
+        isize w = 0;
+        if (c == '-' && lx->pos + 1 < lx->len && ascii_is_digit(lx->src[lx->pos + 1])) {
+            out->text[w++] = '-';
+            lx->pos++;
+        }
+        while (lx->pos < lx->len && dot_is_ident_char(lx->src[lx->pos])) {
+            if (w + 1 < DOT_TOK_CAP) out->text[w++] = (char)lx->src[lx->pos];
+            lx->pos++;
+        }
+        if (w == 0) {
+            lx->pos++;
+            continue;
+        }
         out->text[w] = 0;
         out->len = w;
         out->kind = DTOK_ID;
         return 1;
     }
-    if (c == '<') {
-        i32 depth = 1;
-        lx->pos++;
-        isize w = 0;
-        b32 in_tag = 0;
-        while (lx->pos < lx->len && depth > 0) {
-            u8 ch = lx->src[lx->pos++];
-            if (ch == '<') {
-                depth++;
-                in_tag = 1;
-            } else if (ch == '>') {
-                depth--;
-                in_tag = 0;
-            } else if (!in_tag && w + 1 < DOT_TOK_CAP) {
-                out->text[w++] = ascii_is_space(ch) ? ' ' : (char)ch;
-            }
-        }
-        out->text[w] = 0;
-        out->len = w;
-        out->kind = DTOK_ID;
-        return 1;
-    }
-    isize w = 0;
-    if (c == '-' && lx->pos + 1 < lx->len && ascii_is_digit(lx->src[lx->pos + 1])) {
-        out->text[w++] = '-';
-        lx->pos++;
-    }
-    while (lx->pos < lx->len && dot_is_ident_char(lx->src[lx->pos])) {
-        if (w + 1 < DOT_TOK_CAP) out->text[w++] = (char)lx->src[lx->pos];
-        lx->pos++;
-    }
-    if (w == 0) {
-        lx->pos++;
-        return dot_next_tok(lx, out);
-    }
-    out->text[w] = 0;
-    out->len = w;
-    out->kind = DTOK_ID;
-    return 1;
 }
 
 /* ---- Graph Construction & Parsing ---- */

@@ -127,12 +127,16 @@ static inline f64   f64_max(f64 a, f64 b) { return a > b ? a : b; }
 static inline f64   f64_clamp(f64 lo, f64 x, f64 hi) { return x < lo ? lo : (x > hi ? hi : x); }
 static inline f64   f64_abs(f64 x) { return x < 0.0 ? -x : x; }
 
+static const f32 F32_INT_LIMIT = 8388608.0f; /* 2^23: all f32 with |x| >= 2^23 are exact integers */
+
 static inline f32 f32_floor(f32 x) {
+    if (!(x > -F32_INT_LIMIT && x < F32_INT_LIMIT)) return x;
     i64 i = (i64)x;
     return (x < (f32)i) ? (f32)(i - 1) : (f32)i;
 }
 
 static inline f32 f32_ceil(f32 x) {
+    if (!(x > -F32_INT_LIMIT && x < F32_INT_LIMIT)) return x;
     i64 i = (i64)x;
     return (x > (f32)i) ? (f32)(i + 1) : (f32)i;
 }

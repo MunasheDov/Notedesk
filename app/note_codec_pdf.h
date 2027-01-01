@@ -21,10 +21,12 @@ enum {
     PDFR_MAX_STREAM_OUT   = 8 * 1024 * 1024,  PDFR_STREAM_INIT_CAP  = 8192,
     PDFR_STREAM_MIN_MUL   = 4,    PDFR_MAX_OBJS         = 32768, PDFR_HASH_CAP        = 65536,
     PDFR_INIT_OBJ_CAP     = 256,  PDFR_MAX_PREV_HOPS    = 16,    PDFR_MAX_PAGES       = 500,
-    PDFR_MAX_TREE_DEPTH   = 32,   PDFR_MAX_OBJSTMS      = 256,   PDFR_MAX_OBJSTM_BYTES = 4 * 1024 * 1024,
+    PDFR_MAX_TREE_DEPTH   = 32,   PDFR_MAX_TREE_VISITS  = 2048,  PDFR_MAX_OBJSTMS      = 256,
+    PDFR_MAX_OBJSTM_BYTES = 4 * 1024 * 1024,
     PDFR_MAX_PAGE_FONTS   = 64,   PDFR_MAX_CMAP_CHARS   = 4096,  PDFR_MAX_CMAP_RANGES = 512,
     PDFR_MAX_IMAGES       = 32,   PDFR_MAX_IMAGE_BYTES  = 16 * 1024 * 1024, PDFR_IMG_NAME_CAP = 32,
     PDFR_MAX_OPS          = 8,    PDFR_MAX_FORM_DEPTH   = 4,     PDFR_UTF8_PAIR_CAP   = 16,
+    PDFR_MAX_FORM_DO_PAGE = 64,   PDFR_MAX_FORM_DO_DOC  = 512,
     PDFR_CP1252_LO        = 0x80u, PDFR_CP1252_HI       = 0x9Fu, PDFR_CP1252_COUNT    = 32,
     PDFR_HEX_SHIFT        = 4,    PDFR_OCT_SHIFT        = 3,     PDFR_OCT_MAX_DIGS    = 3,
     PDFR_UTF16_HI_LO      = 0xD800u, PDFR_UTF16_HI_HI   = 0xDBFFu,
@@ -70,7 +72,7 @@ typedef struct {
     isize            hdr_off, img_total_bytes, max_out_bytes;
     PdfRObj         *objs;
     i32             *hash_tbl;
-    i32              obj_count, obj_cap, root_num, page_count, objstm_count, img_count;
+    i32              obj_count, obj_cap, root_num, page_count, objstm_count, img_count, form_do_total;
     b32              encrypted, capped, oom;
     PdfRPageRef     *pages;
     PdfRHeapBuf     *objstm_bufs;
@@ -87,7 +89,8 @@ typedef struct {
     Arena          *arena;
     const PdfRFont *fonts;
     const PdfRFont *cur_font;
-    i32             font_count, form_depth;
+    i32             font_count, form_depth, form_do_page;
+    i32             form_anc[PDFR_MAX_FORM_DEPTH];
     Str             res_dict;
     f64             font_sz, cur_x, cur_y;
     b32             in_bt, has_pos, line_has_text, emitted_any;
@@ -626,8 +629,14 @@ static void pdfr_scan_objects(PdfRDoc *d) {
 
 /* ---- /Pages Tree Traversal ---- */
 
-static void pdfr_collect_pages(PdfRDoc *d, i32 node, Str inh_res, i32 depth) {
-    if (depth >= PDFR_MAX_TREE_DEPTH || d->page_count >= PDFR_MAX_PAGES) return;
+static void pdfr_collect_pages(PdfRDoc *d, i32 node, Str inh_res, i32 depth, i32 *ancestors, i32 *io_visits) {
+    if (depth >= PDFR_MAX_TREE_DEPTH || d->page_count >= PDFR_MAX_PAGES ||
+        !io_visits || *io_visits >= PDFR_MAX_TREE_VISITS) return;
+    for (i32 i = 0; i < depth; ++i) {
+        if (ancestors[i] == node) return;
+    }
+    (*io_visits)++;
+    ancestors[depth] = node;
     Str dict = pdfr_extract_dict(pdfr_obj_body(d, node));
     if (dict.len <= 0) return;
     Str res = pdfr_dict_res(d, dict, "Resources");
@@ -648,12 +657,13 @@ static void pdfr_collect_pages(PdfRDoc *d, i32 node, Str inh_res, i32 depth) {
     }
     isize p = pdfr_skip_ws(kids.data, kids.len, 0);
     if (p >= kids.len || kids.data[p] != '[') return;
-    for (p++; p < kids.len && d->page_count < PDFR_MAX_PAGES; ) {
+    for (p++; p < kids.len && d->page_count < PDFR_MAX_PAGES && *io_visits < PDFR_MAX_TREE_VISITS; ) {
         p = pdfr_skip_ws(kids.data, kids.len, p);
         if (p >= kids.len || kids.data[p] == ']') break;
         i32 kn = 0;
-        if (pdfr_read_ref(kids.data, kids.len, &p, &kn)) pdfr_collect_pages(d, kn, res, depth + 1);
-        else {
+        if (pdfr_read_ref(kids.data, kids.len, &p, &kn)) {
+            pdfr_collect_pages(d, kn, res, depth + 1, ancestors, io_visits);
+        } else {
             isize prev = p;
             p = pdfr_skip_val(kids.data, kids.len, p, 0);
             if (p <= prev) p++;

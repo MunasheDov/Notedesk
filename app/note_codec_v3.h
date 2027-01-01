@@ -574,13 +574,21 @@ static void pdfr_handle_do(PdfRTextCtx *tc, Str xname) {
             tc->line_has_text = 0;
             tc->emitted_any = 1;
         }
-    } else if (str_eq(st, STR("Form")) && tc->form_depth < PDFR_MAX_FORM_DEPTH) {
+    } else if (str_eq(st, STR("Form")) && tc->form_depth < PDFR_MAX_FORM_DEPTH &&
+               tc->form_do_page < PDFR_MAX_FORM_DO_PAGE &&
+               tc->doc->form_do_total < PDFR_MAX_FORM_DO_DOC) {
+        for (i32 i = 0; i < tc->form_depth; ++i) {
+            if (tc->form_anc[i] == xn) return;
+        }
+        tc->form_do_page++;
+        tc->doc->form_do_total++;
         u8 *owned = 0;
         Str fs = STR_EMPTY;
         if (pdfr_decode_stream(tc->doc, xn, &owned, &fs) && fs.len > 0) {
             Str prev = tc->res_dict;
             Str fres = pdfr_dict_res(tc->doc, xd, "Resources");
             if (fres.len > 0) tc->res_dict = fres;
+            tc->form_anc[tc->form_depth] = xn;
             tc->form_depth++;
             pdfr_run_content(tc, fs);
             tc->form_depth--;
@@ -802,7 +810,9 @@ static b32 pdf_extract_markdown(Arena *scratch, Str raw, NoteAssetStore **assets
     if (d->root_num > 0) {
         Str cat = pdfr_extract_dict(pdfr_obj_body(d, d->root_num));
         i32 pnum = 0;
-        if (pdfr_dict_ref(cat, "Pages", &pnum)) pdfr_collect_pages(d, pnum, STR_EMPTY, 0);
+        i32 tree_anc[PDFR_MAX_TREE_DEPTH];
+        i32 tree_visits = 0;
+        if (pdfr_dict_ref(cat, "Pages", &pnum)) pdfr_collect_pages(d, pnum, STR_EMPTY, 0, tree_anc, &tree_visits);
     }
     if (d->page_count == 0) {
         if (xref_ok) pdfr_scan_objects(d);

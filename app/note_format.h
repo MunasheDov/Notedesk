@@ -360,25 +360,30 @@ static b32 fmt_format_markup(Str src, b32 is_html, b32 use_spaces, i32 indent_w,
 
 /* ---- 3. CSS Formatter ---- */
 
-static b32 fmt_css_colon_is_decl(Str src, isize pos, i32 depth) {
+static b32 fmt_css_colon_is_decl(Str src, isize pos, i32 depth, isize *io_end, b32 *io_res) {
     if (depth <= 0 || (pos + 1 < src.len && src.data[pos + 1] == ':')) return 0;
+    if (pos < *io_end) return *io_res;
     i32 paren = 0;
     u8 q = 0;
-    for (isize p = pos + 1; p < src.len; ++p) {
+    b32 res = 0;
+    isize p = pos + 1;
+    for (; p < src.len; ++p) {
         u8 c = src.data[p];
         if (q != 0) {
             if (c == '\\' && p + 1 < src.len) p++;
             else if (c == q) q = 0;
-            continue;
-        }
-        if (c == '"' || c == '\'') q = c;
+        } else if (c == '"' || c == '\'') q = c;
         else if (c == '/' && p + 1 < src.len && src.data[p + 1] == '*') p = fmt_scan_c_comment(src, p) - 1;
         else if (c == '(') paren++;
         else if (c == ')' && paren > 0) paren--;
-        else if (paren == 0 && (c == ';' || c == '}')) return 1;
-        else if (paren == 0 && c == '{') return 0;
+        else if (paren == 0 && (c == ';' || c == '}' || c == '{')) {
+            res = (c != '{') ? 1 : 0;
+            break;
+        }
     }
-    return 0;
+    *io_end = p;
+    *io_res = res;
+    return res;
 }
 
 static void fmt_css_prefix(FmtBuf *out, i32 depth, b32 use_spaces, i32 indent_w, b32 at_start, b32 need_sp) {
@@ -406,10 +411,10 @@ static void fmt_finish_open_line(FmtBuf *out, b32 at_start) {
         fmt_buf_ch(out, '\n');
     }
 }
-
 static b32 fmt_format_css(Str src, b32 use_spaces, i32 indent_w, FmtBuf *out) {
     i32 depth = 0, paren = 0;
-    b32 at_start = 1, need_sp = 0;
+    b32 at_start = 1, need_sp = 0, colon_res = 0;
+    isize colon_end = 0;
     for (isize pos = 0; pos < src.len && !out->oom;) {
         u8 c = src.data[pos];
         if (fmt_is_ws(c)) {
@@ -434,6 +439,7 @@ static b32 fmt_format_css(Str src, b32 use_spaces, i32 indent_w, FmtBuf *out) {
             if (depth < FMT_MAX_INDENT_DEPTH) depth++;
             at_start = 1;
             need_sp = 0;
+            colon_end = 0;
         } else if (c == '}') {
             fmt_finish_open_line(out, at_start);
             if (depth > 0) depth--;
@@ -441,12 +447,13 @@ static b32 fmt_format_css(Str src, b32 use_spaces, i32 indent_w, FmtBuf *out) {
             fmt_buf_cstr(out, "}\n");
             at_start = 1;
             need_sp = 0;
+            colon_end = 0;
         } else if (c == ';' && paren == 0) {
             fmt_buf_trim_line_sp(out);
             fmt_buf_cstr(out, ";\n");
             at_start = 1;
             need_sp = 0;
-        } else if (c == ':' && paren == 0 && fmt_css_colon_is_decl(src, pos, depth)) {
+        } else if (c == ':' && paren == 0 && fmt_css_colon_is_decl(src, pos, depth, &colon_end, &colon_res)) {
             fmt_buf_trim_line_sp(out);
             fmt_buf_cstr(out, ": ");
             at_start = 0;
