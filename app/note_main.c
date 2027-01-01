@@ -10,6 +10,8 @@
 #include "base/base_prof.h"
 #include "app/note_jobs.h"
 #include "app/note_updater_guard.h"
+#include "app/note_instances.h"
+#include "app/note_guest_embed.h"
 #include "app/note_ui.h"
 #include "app/note_agent.h"
 #ifndef _WIN32
@@ -69,10 +71,13 @@ enum {
     NOTE_Q_SGL            = 2,
     NOTE_Q_RAW            = 3,
     NOTE_SEC_WIN_CASCADE  = 28,
+    NOTE_VER_MSG_CAP      = 64,
 };
 
 typedef struct {
+    b32                 guest_mode;
     b32                 show_help;
+    b32                 show_version;
     b32                 no_config;
     b32                 reg_open_with;
     b32                 unreg_open_with;
@@ -89,6 +94,7 @@ typedef struct {
     const char         *agent_ipc_ep;
     const char         *ctl_ep;
     const char         *script_path;
+    const char         *relaunch_manifest;
     const char *const  *ctl_args;
     isize               ctl_argc;
 } NoteCliOpts;
@@ -218,6 +224,24 @@ static void note_poll_agent_ipc(NoteApp *app, f64 now, b32 *out_dirty) {
     const u8 *req_data = 0;
     isize req_len = 0;
     if (!os_ipc_poll_req_view(&app->agent_ipc, &req_data, &req_len) || req_len <= 0) return;
+    Str req_view = str_make(req_data, req_len);
+    if (note_instances_is_update_quit_req(req_view)) {
+        note_app_flush_scratches_and_undo(app, now, 1);
+        if (!app->is_secondary_instance && app->config_save_state != CFG_SAVE_CLEAN) {
+            note_app_save_config(app);
+            app->config_save_state = CFG_SAVE_CLEAN;
+        }
+        ArenaTemp sc = scratch_begin(0, 0);
+        char *rbuf = arena_push_raw(sc.arena, char, NOTE_INST_INI_MAX);
+        StrBuf rsb = sb_from_buf(rbuf, NOTE_INST_INI_MAX);
+        note_instances_format_quit_reply(app, &rsb);
+        (void)os_ipc_reply(&app->agent_ipc, rsb.buf, rsb.len);
+        (void)os_ipc_tick_tx(&app->agent_ipc, now);
+        scratch_end(sc);
+        note_instances_unregister(app);
+        os_window_request_quit();
+        return;
+    }
     if (!app->agent_ipc_enabled) {
         Str msg = STR("ERR IPC agent interface is disabled by user\nEND\n");
         (void)os_ipc_reply(&app->agent_ipc, msg.data, msg.len);
@@ -381,9 +405,19 @@ static void note_start_agent_ipc(NoteApp *app, const char *override_ep) {
     if (!app) return;
     ArenaTemp scratch = scratch_begin(0, 0);
     char *ep = arena_push(scratch.arena, char, PATH_CAP);
-    if (override_ep && override_ep[0]) cstr_copy_cstr(ep, PATH_CAP, override_ep);
-    else note_default_ipc_endpoint(app->cache_dir, 1, ep, PATH_CAP);
-    if (os_ipc_listen(&app->agent_ipc, ep)) app->agent_ipc_active = 1;
+    if (override_ep && override_ep[0]) {
+        cstr_copy_cstr(ep, PATH_CAP, override_ep);
+        if (os_ipc_listen(&app->agent_ipc, ep)) app->agent_ipc_active = 1;
+    } else {
+        if (!app->is_secondary_instance) {
+            note_default_ipc_endpoint(app->cache_dir, 1, ep, PATH_CAP);
+            if (os_ipc_listen(&app->agent_ipc, ep)) app->agent_ipc_active = 1;
+        }
+        if (!app->agent_ipc_active &&
+            note_instances_self_ipc_endpoint(app->cache_dir, os_get_pid(), ep, PATH_CAP)) {
+            if (os_ipc_listen(&app->agent_ipc, ep)) app->agent_ipc_active = 1;
+        }
+    }
     scratch_end(scratch);
 }
 
@@ -459,6 +493,17 @@ static void note_init_fonts(NoteApp *app) {
 }
 
 static i32 note_run_app(const NoteCliOpts *opts) {
+    if (opts && opts->guest_mode) return note_guest_run_embedded();
+    if (opts && (opts->show_help || opts->show_version || opts->ctl_mode || opts->agent_stdio ||
+                 opts->reg_open_with || opts->unreg_open_with || opts->script_path)) {
+        os_attach_parent_console();
+    }
+    if (opts && opts->show_version) {
+        char vbuf[NOTE_VER_MSG_CAP];
+        isize vn = cstr_fmt(vbuf, (isize)sizeof(vbuf), "NoteDesk v%s\n", NOTE_VERSION_STR);
+        if (vn > 0) (void)os_stdio_write((const u8 *)vbuf, vn);
+        return 0;
+    }
     if (opts && opts->show_help) {
         Str help = note_agent_usage_text();
         (void)os_stdio_write(help.data, help.len);
@@ -523,6 +568,13 @@ static i32 note_run_app(const NoteCliOpts *opts) {
         return rc;
     }
 
+    b32 just_updated = 0;
+    if (!bench_startup && app->cache_dir[0]) {
+        ArenaTemp psc = scratch_begin(0, 0);
+        NoteUpdPending *pend = arena_new(psc.arena, NoteUpdPending);
+        just_updated = note_upd_pending_load(app->cache_dir, pend);
+        scratch_end(psc);
+    }
     if (!bench_startup &&
         note_upd_boot_check(app->cache_dir, app->update_rollback_notice,
                             (isize)sizeof(app->update_rollback_notice))) {
@@ -630,6 +682,17 @@ static i32 note_run_app(const NoteCliOpts *opts) {
                 loop.dirty = 1;
             }
             if (!bench_startup && app->update_auto_check && !app->update_auto_checked) app->update_auto_check_at = t_def + NOTE_UPD_AUTO_DELAY_SEC;
+            note_sync_agent_ipc(app, opts, &ipc_prev_enabled, &ipc_start_failed);
+            if (!bench_startup) {
+                const char *rm = opts ? opts->relaunch_manifest : 0;
+                if (just_updated && !note_instances_has_relaunch(app->cache_dir) && (!rm || !rm[0])) {
+                    (void)note_instances_prepare_update_restart(app, 0, 0, 0);
+                }
+                if (just_updated || (rm && rm[0]) || note_instances_has_relaunch(app->cache_dir)) {
+                    (void)note_instances_relaunch_siblings(app, 0, rm);
+                }
+                note_instances_register(app, app->agent_ipc_active ? app->agent_ipc.endpoint : 0);
+            }
         } else if (app->deferred_init_done && !app->deferred_probe_done &&
                    app->deferred_probe_at_sec > 0.0 && os_now_sec() >= app->deferred_probe_at_sec) {
             app->deferred_probe_done = 1;
@@ -755,6 +818,7 @@ static i32 note_run_app(const NoteCliOpts *opts) {
         os_ipc_close(&app->agent_ipc);
         app->agent_ipc_active = 0;
     }
+    if (!bench_startup) note_instances_unregister(app);
     note_jobs_flush_io();
     prof_shutdown();
 
@@ -799,7 +863,11 @@ static void note_parse_cli_args(NoteCliOpts *opts, const char *const *argv, isiz
             else if (ctl_buf && opts->ctl_argc < ctl_cap) ctl_buf[opts->ctl_argc++] = arg;
             continue;
         }
-        if (cstr_eq(arg, "--ctl")) opts->ctl_mode = 1;
+        if (cstr_eq(arg, "--guest-mode")) opts->guest_mode = 1;
+        else if (cstr_eq(arg, "--version")) opts->show_version = 1;
+        else if (cstr_starts_with(arg, "--post-update-relaunch=")) {
+            opts->relaunch_manifest = arg + NOTE_INST_RELAUNCH_PFX;
+        } else if (cstr_eq(arg, "--ctl")) opts->ctl_mode = 1;
         else if (cstr_starts_with(arg, "--ctl=")) {
             opts->ctl_mode = 1;
             opts->ctl_ep = arg + NOTE_CTL_PREFIX_LEN;

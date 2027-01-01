@@ -310,9 +310,6 @@ static b32 run_clint_tests(BuildCfg cfg) {
 #endif
 }
 
-static b32 nob_copy_file(const char *src, const char *dst, b32 exec_perm);
-#include "tools/nob_plugins.h"
-
 static b32 link_binary(const char *cc, TargetOS os, BuildCfg cfg, const char *out_bin,
                        const char *const *objs, isize n_objs, const char *stamp1,
                        const char *stamp2, b32 is_app) {
@@ -393,7 +390,8 @@ static b32 run_linux_headless_bin(BuildCfg cfg, const char *shared_dir, const ch
         submit_cc_batch(&pool, cc, TARGET_LINUX, cfg, 0, 0, shared_dir, shared_stamp, stag,
                         kAppUiSrcs, countof(kAppUiSrcs), objs, link_objs, &n);
     }
-    submit_cc_batch(&pool, cc, TARGET_LINUX, cfg, 1, 0, shared_dir, shared_stamp, stag,
+    submit_cc_batch(&pool, cc, TARGET_LINUX, cfg, 1, extra_tag ? "-DOS_HEADLESS_NO_DESKTOP=1" : 0,
+                    edir, estamp, etag,
                     kLinuxHeadlessOsSrcs, countof(kLinuxHeadlessOsSrcs), objs, link_objs, &n);
     submit_cc_batch(&pool, cc, TARGET_LINUX, cfg, 0, extra_def, edir, estamp, etag,
                     extra_srcs, n_extra, objs, link_objs, &n);
@@ -403,9 +401,10 @@ static b32 run_linux_headless_bin(BuildCfg cfg, const char *shared_dir, const ch
 }
 #endif
 
-static b32 run_verify_ui(BuildCfg cfg, i32 jobs, char **extra_argv, i32 extra_argc) {
+static b32 run_verify_ui_ex(BuildCfg cfg, b32 is_mcts, i32 jobs, char **extra_argv, i32 extra_argc) {
 #ifdef _WIN32
     (void)cfg;
+    (void)is_mcts;
     (void)jobs;
     (void)extra_argv;
     (void)extra_argc;
@@ -413,15 +412,17 @@ static b32 run_verify_ui(BuildCfg cfg, i32 jobs, char **extra_argv, i32 extra_ar
 #else
     BuildCfg use_cfg = (cfg == CFG_DEBUG) ? CFG_DEBUG : CFG_TEST;
     static const char *const kVerifyOnly[] = { "app/note_views.c", "app/note_popovers.c", "app/verify_ui.c" };
+    static const char *const kMctsOnly[] = { "app/note_views.c", "app/note_popovers.c", "app/test_mcts.c" };
     b32 dbg = (use_cfg == CFG_DEBUG);
+    const char *out_bin = is_mcts ? (dbg ? "build/tests/debug/test_mcts" : "build/tests/release/test_mcts")
+                                  : (dbg ? "build/tests/debug/ui_verify" : "build/tests/release/ui_verify");
+    const char *lbl = is_mcts ? (dbg ? "[FUZZ-MCTS] build/tests/debug/test_mcts" : "[FUZZ-MCTS] build/tests/release/test_mcts")
+                              : (dbg ? "[VERIFY-UI] build/tests/debug/ui_verify" : "[VERIFY-UI] build/tests/release/ui_verify");
     return run_linux_headless_bin(use_cfg,
         dbg ? "build/obj/linux-debug" : "build/obj/linux-test",
         dbg ? "build/obj/linux-verify-debug" : "build/obj/linux-verify",
-        "verify", "-DBASE_UI_VERIFY=1", 0, kVerifyOnly, countof(kVerifyOnly),
-        dbg ? "build/tests/debug" : "build/tests/release",
-        dbg ? "build/tests/debug/ui_verify" : "build/tests/release/ui_verify",
-        dbg ? "[VERIFY-UI] build/tests/debug/ui_verify" : "[VERIFY-UI] build/tests/release/ui_verify",
-        jobs, extra_argv, extra_argc);
+        "verify", "-DBASE_UI_VERIFY=1", 0, is_mcts ? kMctsOnly : kVerifyOnly, countof(kVerifyOnly),
+        dbg ? "build/tests/debug" : "build/tests/release", out_bin, lbl, jobs, extra_argv, extra_argc);
 #endif
 }
 
@@ -537,8 +538,6 @@ static b32 build_target(TargetOS os, BuildCfg cfg, b32 build_app, b32 build_test
         app_link[n_app++] = cjk_obj;
         if (res_obj[0]) app_link[n_app++] = res_obj;
         if (!link_binary(cc, os, cfg, out_bin, app_link, n_app, stamp_path, 0, 1)) return 0;
-        if (os == TARGET_WIN32 && !build_win_ctl_shims(cc)) return 0;
-        if (!build_guest_host(os, cc)) return 0;
     }
 
     if (build_test) {
@@ -624,17 +623,19 @@ static b32 run_dist(i32 jobs) {
         return 0;
     }
 
+    static const char *const kStaleDist[] = {
+        "dist/notedesk-linux/notedesk-guest", "dist/notedesk-linux/notedesk-sqlite.so",
+        "dist/notedesk-win64/notedesk-guest.exe", "dist/notedesk-win64/notedesk-sqlite.dll",
+        "dist/notedesk-win64/notedesk.com", "dist/notedesk.com",
+        "dist/notedesk-win64/notedesk-ctl.exe", "dist/notedesk-ctl.exe",
+    };
+    for (isize i = 0; i < countof(kStaleDist); ++i) nob_rm_rf(kStaleDist[i]);
+
     static const struct { const char *src; const char *dst; b32 exec; } kDistCopies[] = {
         { "bin/notedesk",           "dist/notedesk-linux/notedesk",           1 },
         { "bin/notedesk",           "dist/notedesk",                          1 },
-        { "bin/notedesk-guest",     "dist/notedesk-linux/notedesk-guest",     1 },
         { "bin/notedesk.exe",       "dist/notedesk-win64/notedesk.exe",       0 },
         { "bin/notedesk.exe",       "dist/notedesk.exe",                      0 },
-        { "bin/notedesk-guest.exe", "dist/notedesk-win64/notedesk-guest.exe", 0 },
-        { "bin/notedesk.com",       "dist/notedesk-win64/notedesk.com",       0 },
-        { "bin/notedesk.com",       "dist/notedesk.com",                      0 },
-        { "bin/notedesk-ctl.exe",   "dist/notedesk-win64/notedesk-ctl.exe",   0 },
-        { "bin/notedesk-ctl.exe",   "dist/notedesk-ctl.exe",                  0 },
         { "assets/notedesk.png",    "dist/notedesk-linux/notedesk.png",       0 },
     };
     for (isize i = 0; i < countof(kDistCopies); ++i) {
@@ -749,7 +750,7 @@ static b32 run_dist(i32 jobs) {
     free(cl_raw);
     b32 wrote_ok = nob_write_file("dist/notedesk-manifest.ini", manifest, mlen);
     free(manifest);
-    if (!wrote_ok || !dist_copy_plugins()) return 0;
+    if (!wrote_ok) return 0;
 
     nob_print("[DIST] v%s (seq=%llu)\n  Linux: dist/notedesk (%lld bytes)\n  Win64: dist/notedesk.exe (%lld bytes)\n",
               NOTE_VERSION_STR, seq, (i64)lin_len, (i64)win_len);
@@ -845,14 +846,14 @@ static b32 run_test_suite(BuildCfg cfg, i32 jobs, char **extra_argv, i32 extra_a
                                          : "[TEST] ./build/tests/release/test_core";
     if (!run_bin_args(test_bin, 0, 0, lbl)) return 0;
     if (!run_clint_tests(cfg)) return 0;
-    if (!run_verify_ui(cfg, jobs, extra_argv, extra_argc)) return 0;
+    if (!run_verify_ui_ex(cfg, 0, jobs, extra_argv, extra_argc)) return 0;
     return 1;
 }
 
 static b32 run_post_build_checks(BuildCfg cfg, b32 do_test, b32 do_verify_ui,
                                  i32 jobs, char **extra_argv, i32 extra_argc) {
     if (do_test) return run_test_suite(cfg, jobs, extra_argv, extra_argc);
-    if (do_verify_ui) return run_verify_ui(cfg, jobs, extra_argv, extra_argc);
+    if (do_verify_ui) return run_verify_ui_ex(cfg, 0, jobs, extra_argv, extra_argc);
     return 1;
 }
 
@@ -867,14 +868,14 @@ static b32 run_qa_agent(i32 jobs, char **extra_argv, i32 extra_argc) {
 
 enum {
     OPT_CLEAN = 0, OPT_GEN, OPT_LINT, OPT_LINT_STRICT, OPT_NO_LINT,
-    OPT_DEV, OPT_DEBUG, OPT_PROF, OPT_RELEASE, OPT_TEST, OPT_VERIFY_UI,
+    OPT_DEV, OPT_DEBUG, OPT_PROF, OPT_RELEASE, OPT_TEST, OPT_VERIFY_UI, OPT_FUZZ_MCTS,
     OPT_BENCH_CHECK, OPT_QA_AGENT, OPT_WIN, OPT_WIN_TEST, OPT_DIST, OPT_NDPATCH,
     OPT_INSTALL, OPT_KIT_CHECK, OPT_ALL, OPT_COUNT
 };
 
 int main(int argc, char **argv) {
     NOB_SELF_REBUILD(argc, argv, "base/nob.h", "base/base.h", "base/base_str.h",
-                     "base/base_updater.h", "app/note_version.h", "tools/nob_plugins.h");
+                     "base/base_updater.h", "app/note_version.h");
 
     b32 opt[OPT_COUNT] = {0};
     i32 jobs = 0;
@@ -885,7 +886,7 @@ int main(int argc, char **argv) {
         { "clean", OPT_CLEAN }, { "gen", OPT_GEN }, { "lint", OPT_LINT },
         { "lint-strict", OPT_LINT_STRICT }, { "--no-lint", OPT_NO_LINT },
         { "dev", OPT_DEV }, { "debug", OPT_DEBUG }, { "prof", OPT_PROF },
-        { "release", OPT_RELEASE }, { "test", OPT_TEST }, { "verify-ui", OPT_VERIFY_UI },
+        { "release", OPT_RELEASE }, { "test", OPT_TEST }, { "verify-ui", OPT_VERIFY_UI }, { "fuzz-mcts", OPT_FUZZ_MCTS },
         { "bench-check", OPT_BENCH_CHECK }, { "qa-agent", OPT_QA_AGENT }, { "win", OPT_WIN }, { "windows", OPT_WIN },
         { "win-test", OPT_WIN_TEST }, { "dist", OPT_DIST }, { "ndpatch", OPT_NDPATCH },
         { "install", OPT_INSTALL }, { "kit-check", OPT_KIT_CHECK }, { "all", OPT_ALL },
@@ -908,7 +909,7 @@ int main(int argc, char **argv) {
             continue;
         }
         if (cstr_eq(a, "-h") || cstr_eq(a, "--help")) {
-            nob_print("Usage: %s [release|dev|debug|prof|test|verify-ui|bench-check|qa-agent|gen|lint|lint-strict|win|win-test|dist|ndpatch|install|kit-check|all|clean] [-v] [-jN] [--no-lint] [-- <tool-args>]\n", argv[0]);
+            nob_print("Usage: %s [release|dev|debug|prof|test|verify-ui|fuzz-mcts|bench-check|qa-agent|gen|lint|lint-strict|win|win-test|dist|ndpatch|install|kit-check|all|clean] [-v] [-jN] [--no-lint] [-- <tool-args>]\n", argv[0]);
             return 0;
         }
         b32 matched = 0;
@@ -952,9 +953,10 @@ int main(int argc, char **argv) {
         return 0;
     }
 
+    if (opt[OPT_FUZZ_MCTS]) return run_verify_ui_ex(opt[OPT_DEBUG] ? CFG_DEBUG : CFG_TEST, 1, jobs, extra_argv, extra_argc) ? 0 : 1;
     if (opt[OPT_VERIFY_UI] && !opt[OPT_RELEASE] && !opt[OPT_DEV] && !opt[OPT_TEST] &&
         !opt[OPT_BENCH_CHECK] && !opt[OPT_WIN] && !opt[OPT_WIN_TEST]) {
-        return run_verify_ui(opt[OPT_DEBUG] ? CFG_DEBUG : CFG_TEST, jobs, extra_argv, extra_argc) ? 0 : 1;
+        return run_verify_ui_ex(opt[OPT_DEBUG] ? CFG_DEBUG : CFG_TEST, 0, jobs, extra_argv, extra_argc) ? 0 : 1;
     }
 
     if (!has_build_cmd) {

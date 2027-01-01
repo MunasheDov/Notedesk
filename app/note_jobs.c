@@ -7,6 +7,7 @@
 
 #include "app/note_jobs.h"
 #include "app/note_updater_guard.h"
+#include "app/note_instances.h"
 #include "base/base_patch.h"
 #include "app/note_jobs_undo.h"
 
@@ -896,13 +897,8 @@ static b32 note_jobs_launch_dialog_async(b32 is_save, i32 tab_idx,
     }
     req->is_save = is_save ? 1 : 0;
     req->tab_idx = tab_idx;
-    if (initial_dir && initial_dir[0]) {
-        cstr_copy_cstr(req->initial_dir, (isize)sizeof(req->initial_dir), initial_dir);
-    }
-    if (default_name && default_name[0]) {
-        cstr_copy_cstr(req->default_name, (isize)sizeof(req->default_name), default_name);
-    }
-
+    if (initial_dir && initial_dir[0]) cstr_copy_cstr(req->initial_dir, (isize)sizeof(req->initial_dir), initial_dir);
+    if (default_name && default_name[0]) cstr_copy_cstr(req->default_name, (isize)sizeof(req->default_name), default_name);
     os_mutex_lock(g_jobs.mu);
     OS_Thread th = os_thread_spawn(note_dialog_thread_main, req);
     if (!th.h) {
@@ -915,12 +911,10 @@ static b32 note_jobs_launch_dialog_async(b32 is_save, i32 tab_idx,
     os_mutex_unlock(g_jobs.mu);
     return 1;
 }
-
 b32 note_jobs_open_dialog_async(const char *initial_dir) { return note_jobs_launch_dialog_async(0, IDX_NONE, initial_dir, 0); }
 b32 note_jobs_save_dialog_async(i32 tab_idx, const char *initial_dir, const char *default_name) {
     return note_jobs_launch_dialog_async(1, tab_idx, initial_dir, default_name);
 }
-
 b32 note_jobs_poll_dialog(b32 *out_is_save, i32 *out_tab_idx, b32 *out_accepted,
                           char *out_path, isize out_cap) {
     if (!g_jobs.running) return 0;
@@ -931,9 +925,7 @@ b32 note_jobs_poll_dialog(b32 *out_is_save, i32 *out_tab_idx, b32 *out_accepted,
         if (out_is_save) *out_is_save = g_jobs.dialog_is_save;
         if (out_tab_idx) *out_tab_idx = g_jobs.dialog_tab_idx;
         if (out_accepted) *out_accepted = g_jobs.dialog_accepted;
-        if (out_path && out_cap > 0) {
-            cstr_copy_cstr(out_path, out_cap, g_jobs.dialog_path);
-        }
+        if (out_path && out_cap > 0) cstr_copy_cstr(out_path, out_cap, g_jobs.dialog_path);
         g_jobs.dialog_ready = 0;
         if (!g_jobs.dialog_active && g_jobs.dialog_thread.h) {
             to_join = g_jobs.dialog_thread;
@@ -945,7 +937,6 @@ b32 note_jobs_poll_dialog(b32 *out_is_save, i32 *out_tab_idx, b32 *out_accepted,
     if (to_join.h) os_thread_join(to_join);
     return got;
 }
-
 void note_jobs_list_fonts_async(void) {
     if (!note_jobs_ensure_started()) return;
     b32 wake_now = 0;
@@ -964,15 +955,12 @@ void note_jobs_list_fonts_async(void) {
     os_mutex_unlock(g_jobs.mu);
     if (wake_now) os_wake_event_loop();
 }
-
 b32 note_jobs_poll_fonts(OS_FontFamily *out_families, isize cap, isize *out_count) {
     if (!g_jobs.running) return 0;
     b32 got = 0;
     os_mutex_lock(g_jobs.mu);
     if (g_jobs.fonts_ready) {
-        isize n = (g_jobs.fonts_buf && out_families && cap > 0)
-                      ? isize_min(g_jobs.fonts_count, cap)
-                      : 0;
+        isize n = (g_jobs.fonts_buf && out_families && cap > 0) ? isize_min(g_jobs.fonts_count, cap) : 0;
         if (n > 0) mem_copy(out_families, g_jobs.fonts_buf, (usize)n * sizeof(OS_FontFamily));
         if (out_count) *out_count = n;
         g_jobs.fonts_ready = 0;
@@ -981,10 +969,8 @@ b32 note_jobs_poll_fonts(OS_FontFamily *out_families, isize cap, isize *out_coun
     os_mutex_unlock(g_jobs.mu);
     return got;
 }
-
 void note_jobs_prune_undo_async(const char *cache_dir) {
-    if (!cache_dir || !cache_dir[0]) return;
-    if (!note_jobs_ensure_started()) return;
+    if (!cache_dir || !cache_dir[0] || !note_jobs_ensure_started()) return;
     os_mutex_lock(g_jobs.mu);
     NoteJob *slot = note_jobs_alloc_slot_locked();
     if (slot) {
@@ -993,4 +979,21 @@ void note_jobs_prune_undo_async(const char *cache_dir) {
         note_jobs_commit_slot_locked();
     }
     os_mutex_unlock(g_jobs.mu);
+}
+b32 note_updater_apply_and_restart(NoteApp *app) {
+    if (!app || !app->updater.staged_path[0]) return 0;
+    (void)note_instances_prepare_update_restart(app, 0, 0, 0);
+    note_instances_unregister(app);
+    note_upd_arm_backup_ex(app->cache_dir, app->updater.available_version,
+                           NOTE_VERSION_STR, !app->is_secondary_instance);
+    if (app->agent_ipc_active) {
+        os_window_set_extra_wait_fd_ex(IDX_NONE, 0);
+        os_window_set_extra_wait_handle(0);
+        os_ipc_close(&app->agent_ipc);
+        app->agent_ipc_active = 0;
+    }
+    os_instance_release(&app->instance_lock);
+    if (os_self_replace_and_restart(app->updater.staged_path)) return 1;
+    note_upd_clear_pending(app->cache_dir);
+    return 0;
 }
