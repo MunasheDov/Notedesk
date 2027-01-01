@@ -18,7 +18,10 @@ enum {
     WIN32_DEFAPP_NAME_CAP      = 256,
     WIN32_DEFAPP_EXT_CAP       = 64,
     WIN32_DEFAPP_SHCNE_CHANGED = 0x08000000,
+    WIN32_DEFAPP_SHCNE_UPDATE  = 0x00002000,
     WIN32_DEFAPP_SHCNF_IDLIST  = 0x0000,
+    WIN32_DEFAPP_SHCNF_PATHW   = 0x0005,
+    WIN32_DEFAPP_SHCNF_NOWAIT  = 0x3000,
     WIN32_DETACH_CMD_WCAP      = 16384,
     WIN32_DETACH_ARG_WCAP      = 4096,
     WIN32_DETACHED_PROC_FLAG   = 0x00000008,
@@ -599,6 +602,20 @@ b32 os_register_default_apps(const char *app_name, const char *exe_path,
             }
             reg.close_key(hfa);
         }
+        /* Also register HKCU\Software\Classes\.<ext>\OpenWithProgids -> <progid> */
+        for (isize i = 0; i < ext_count; ++i) {
+            if (!win32_fs_norm_ext_w(exts[i], wext, WIN32_DEFAPP_EXT_CAP)) continue;
+            wstr_copy(wkey, WIN32_DEFAPP_BUF_CAP, L"Software\\Classes\\");
+            wstr_append(wkey, WIN32_DEFAPP_BUF_CAP, wext);
+            wstr_append(wkey, WIN32_DEFAPP_BUF_CAP, L"\\OpenWithProgids");
+            HKEY hop = 0;
+            if (reg.create_key(HKEY_CURRENT_USER, wkey, 0, 0,
+                               REG_OPTION_NON_VOLATILE, KEY_WRITE, 0, &hop, 0) == ERROR_SUCCESS) {
+                static const wchar_t kEmptyW[1] = { 0 };
+                (void)reg.set_value(hop, wprogid, 0, REG_NONE, (const BYTE *)kEmptyW, 0);
+                reg.close_key(hop);
+            }
+        }
     }
 
     wstr_copy(wkey, WIN32_DEFAPP_BUF_CAP, L"Software\\Classes\\");
@@ -631,7 +648,11 @@ b32 os_register_default_apps(const char *app_name, const char *exe_path,
     HMODULE sh = LoadLibraryA("shell32.dll");
     if (sh) {
         WinFsSHChangeNotifyFn notify = (WinFsSHChangeNotifyFn)(void *)GetProcAddress(sh, "SHChangeNotify");
-        if (notify) notify(WIN32_DEFAPP_SHCNE_CHANGED, WIN32_DEFAPP_SHCNF_IDLIST, 0, 0);
+        if (notify) {
+            notify(WIN32_DEFAPP_SHCNE_UPDATE,
+                   WIN32_DEFAPP_SHCNF_PATHW | WIN32_DEFAPP_SHCNF_NOWAIT, wexe, 0);
+            notify(WIN32_DEFAPP_SHCNE_CHANGED, WIN32_DEFAPP_SHCNF_IDLIST, 0, 0);
+        }
         FreeLibrary(sh);
     }
 

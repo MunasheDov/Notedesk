@@ -197,3 +197,8 @@ b32 os_unregister_open_with(const char *app_name, const char *const *exts, isize
     scratch_end(scratch);
     return 1;
 }
+
+void os_sync_shell_icons(const char *app_name, b32 force_notify) {
+    (void)app_name;
+    (void)force_notify;
+}
