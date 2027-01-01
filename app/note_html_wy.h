@@ -561,6 +561,8 @@ void note_html_wysiwyg_toggle(NoteApp *app) {
             note_app_set_status(app, "HTML Source view");
         }
     } else if (note_tab_set_view(app, tab, VIEW_HTML_WYSIWYG)) note_app_set_status(app, "HTML Preview (Read-Only)");
+    note_app_save_file_pref(app, tab, FPREF_WYSIWYG);
+    note_app_mark_config_dirty(app, 0, app->last_time_sec);
     app->fast_paint.valid = 0;
     app->immediate_redraw = 1;
 }

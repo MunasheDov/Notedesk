@@ -491,6 +491,10 @@ void note_app_toggle_md_wysiwyg(NoteApp *app) {
     if (!app) return;
     NoteTab *tab = note_app_active_tab(app);
     if (!tab || tab->is_diff || !syn_lang_has_wysiwyg(tab->lang)) return;
+    if (tab->lang == SYN_LANG_HTML || tab->codec_id == CODEC_ID_HTML) {
+        note_html_wysiwyg_toggle(app);
+        return;
+    }
     if (syn_lang_is_table(tab->lang) && tab->doc.is_binary) {
         note_app_set_status(app, "Table Grid unavailable for binary files");
         return;

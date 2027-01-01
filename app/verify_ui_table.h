@@ -823,18 +823,23 @@ static i32 vui_scen_w10_w13_surfaces(VuiSession *s, const char *name) {
     NoteTab *html_tab = vui_tbl_setup_tab(app, "/tmp/notedesk_vui_demo/preview.html",
                                           "preview.html", SYN_LANG_HTML, 0, STR(kHtmlDoc));
     if (!html_tab) return viols + 1;
-    note_html_wysiwyg_toggle(app);
     viols += vui_step_frame(s, name);
-    if (html_tab->view_id != VIEW_HTML_WYSIWYG ||
+    viols += vui_click_widget(s, name, STR("WYSIWYG"));
+    if (html_tab->view_id != VIEW_HTML_WYSIWYG || !html_tab->md_wysiwyg ||
         !vui_has_widget_node(s, NOTE_WT_FORMAT_BAR, STR("html_wy_bar"))) {
-        vui_printf(1, "ASSERT_FAIL %s VIEW_HTML_WYSIWYG did not render banner\n", name);
+        vui_printf(1, "ASSERT_FAIL %s toolbar WYSIWYG did not enter VIEW_HTML_WYSIWYG\n", name);
         viols++;
     }
     app->theme_id = THEME_LIGHT;
     viols += vui_step_frame(s, name);
     app->theme_id = THEME_DARK;
     viols += vui_click_widget(s, name, STR("Edit HTML Source"));
-    if (html_tab->view_id != VIEW_RAW) viols++;
+    if (html_tab->view_id != VIEW_RAW || html_tab->md_wysiwyg) viols++;
+    note_app_toggle_md_wysiwyg(app);
+    viols += vui_step_frame(s, name);
+    if (html_tab->view_id != VIEW_HTML_WYSIWYG || !html_tab->md_wysiwyg) viols++;
+    viols += vui_click_widget(s, name, STR("WYSIWYG"));
+    if (html_tab->view_id != VIEW_RAW || html_tab->md_wysiwyg) viols++;
 
     /* 6. VIEW_SQLITE tab: real minimal SQLite 3 DB in /tmp + Schema + WGrid + DDL + SQL */
     ArenaTemp sc = scratch_begin(0, 0);

@@ -214,7 +214,7 @@ static i32 note_menu_build_view(const NoteApp *app, const NoteTab *tab, NoteMenu
     note_menu_push(app, POP_MENU_VIEW, items, &n, "Show Whitespace", CMD_TOGGLE_WHITESPACE, 'S', 1, app->show_whitespace, 1, NMENU_ACT_NONE, 0);
     note_menu_push(app, POP_MENU_VIEW, items, &n, "Minimap", CMD_TOGGLE_MINIMAP, 'M', 1, app->show_minimap, 1, NMENU_ACT_NONE, 0);
     note_menu_push(app, POP_MENU_VIEW, items, &n, "Folder Sidebar", CMD_TOGGLE_DIR_BROWSER, 'R', 1, app->show_dir_browser, 1, NMENU_ACT_NONE, 0);
-    if (is_text && syn_lang_has_wysiwyg(tab->lang)) {
+    if (is_text && syn_lang_has_wysiwyg(tab->lang) && tab->lang != SYN_LANG_HTML) {
         b32 is_tbl = syn_lang_is_table(tab->lang);
         note_menu_push(app, POP_MENU_VIEW, items, &n, is_tbl ? "Table Grid" : "Markdown WYSIWYG", CMD_TOGGLE_MD_WYSIWYG, 'Y', 1, tab->md_wysiwyg, 1, NMENU_ACT_NONE, 0);
         if (is_tbl && tab->md_wysiwyg) {
@@ -525,10 +525,12 @@ void note_menu_draw_bar(NoteUi *ui, NoteTab *tab, ChromeAnchors *ca, Rect row, i
 
     if (tab && !tab->is_diff && syn_lang_has_wysiwyg(tab->lang)) {
         b32 is_tbl = syn_lang_is_table(tab->lang);
-        Str wtip = note_cmd_fmt_tip(app, note_tr_c(app, is_tbl ? "Toggle Table Grid" : "Toggle Markdown WYSIWYG"),
-                                    CMD_TOGGLE_MD_WYSIWYG);
+        b32 is_html = (tab->lang == SYN_LANG_HTML || tab->codec_id == CODEC_ID_HTML) ? 1 : 0;
+        b32 wy_on = is_html ? (tab->view_id == VIEW_HTML_WYSIWYG) : tab->md_wysiwyg;
+        const char *tip_c = is_tbl ? "Toggle Table Grid" : (is_html ? "Toggle HTML WYSIWYG" : "Toggle Markdown WYSIWYG");
+        Str wtip = note_cmd_fmt_tip(app, note_tr_c(app, tip_c), CMD_TOGGLE_MD_WYSIWYG);
         if (note_menu_bar_toggle(ui, ca, &row, menus_min_w, pad, f12,
-                                 note_tr(app, is_tbl ? STR("Table") : STR("WYSIWYG")), tab->md_wysiwyg, wtip)) {
+                                 note_tr(app, is_tbl ? STR("Table") : STR("WYSIWYG")), wy_on, wtip)) {
             note_app_toggle_md_wysiwyg(app);
             *ui->f.needs_redraw = 1;
         }

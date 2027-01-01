@@ -181,7 +181,7 @@ static void note_views_draw_single_pane(NoteUi *ui, Rect pane_r) {
                !tab->doc.is_binary && tab->lang == SYN_LANG_JSON) {
         note_json_tree_draw_viewport(ui, tab, pane_r);
     } else if (tab && tab->view_id == VIEW_HTML_WYSIWYG && !tab->is_diff &&
-               !tab->doc.is_binary && tab->lang == SYN_LANG_HTML) {
+               !tab->doc.is_binary && (tab->lang == SYN_LANG_HTML || tab->codec_id == CODEC_ID_HTML)) {
         note_html_wy_draw_viewport(ui, tab, pane_r);
     } else if (tab && tab->view_id == VIEW_SQLITE && !tab->is_diff) {
         note_sqlite_draw_viewport(ui, tab, pane_r);

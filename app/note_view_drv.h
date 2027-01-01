@@ -173,7 +173,7 @@ static void nvd_html_wy_on_enter(NoteApp *app, NoteTab *tab) {
     if (!tab) return;
     tab->hex_mode = 0;
     tab->word_mode = 0;
-    tab->md_wysiwyg = 0;
+    tab->md_wysiwyg = 1;
 }
 
 static b32 nvd_sqlite_can_display(const NoteTab *tab) {
@@ -361,7 +361,7 @@ static inline NoteViewId note_tab_derive_view_id(const NoteTab *tab) {
         tab->lang == SYN_LANG_JSON) {
         return VIEW_JSON_TREE;
     }
-    if (tab->view_id == VIEW_HTML_WYSIWYG && nvd_html_wy_can_display(tab)) {
+    if (!tab->doc.is_binary && tab->md_wysiwyg && nvd_html_wy_can_display(tab)) {
         return VIEW_HTML_WYSIWYG;
     }
     if (tab->view_id == VIEW_SQLITE && !tab->is_diff) {
@@ -388,7 +388,7 @@ void note_tab_sync_view_id(NoteTab *tab) {
     if (!tab) return;
     NoteViewId derived = note_tab_derive_view_id(tab);
     if (tab->doc.is_binary && tab->md_wysiwyg &&
-        (syn_lang_is_table(tab->lang) || tab->lang == SYN_LANG_MARKDOWN)) {
+        (syn_lang_is_table(tab->lang) || tab->lang == SYN_LANG_MARKDOWN || tab->lang == SYN_LANG_HTML)) {
         tab->md_wysiwyg = 0;
     }
     tab->view_id = derived;

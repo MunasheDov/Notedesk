@@ -480,12 +480,12 @@ static void draw_tool_bar(NoteUi *ui, NoteTab *tab, ChromeAnchors *ca) {
         *ui->f.needs_redraw = 1;
     }
     if (has_text && syn_lang_has_wysiwyg(tab->lang)) {
-        b32 is_tbl = syn_lang_is_table(tab->lang);
-        b32 can_wy = !tab->doc.is_binary;
-        Str wy_tip = can_wy ? note_cmd_fmt_tip(app, note_tr_c(app, is_tbl ? "Toggle Table Grid" : "Toggle Markdown WYSIWYG"), CMD_TOGGLE_MD_WYSIWYG)
+        b32 is_tbl = syn_lang_is_table(tab->lang), is_html = (tab->lang == SYN_LANG_HTML || tab->codec_id == CODEC_ID_HTML) ? 1 : 0;
+        b32 can_wy = !tab->doc.is_binary, wy_on = is_html ? (tab->view_id == VIEW_HTML_WYSIWYG) : tab->md_wysiwyg;
+        Str wy_tip = can_wy ? note_cmd_fmt_tip(app, note_tr_c(app, is_tbl ? "Toggle Table Grid" : (is_html ? "Toggle HTML WYSIWYG" : "Toggle Markdown WYSIWYG")), CMD_TOGGLE_MD_WYSIWYG)
                             : note_tr(app, STR("Table view unavailable for binary file"));
         if (chrome_tool_slot(ui, ca, &row, 1, f12, note_tr(app, is_tbl ? STR("Table") : STR("WYSIWYG")),
-                             wy_tip, can_wy, can_wy && tab->md_wysiwyg, 0, CMD_TOGGLE_MD_WYSIWYG) && can_wy) {
+                             wy_tip, can_wy, can_wy && wy_on, 0, CMD_TOGGLE_MD_WYSIWYG) && can_wy) {
             note_app_toggle_md_wysiwyg(app);
             note_tab_sync_view_id(tab);
             *ui->f.needs_redraw = 1;

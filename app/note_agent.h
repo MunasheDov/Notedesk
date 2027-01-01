@@ -865,6 +865,7 @@ static i32 agent_cmd_app(AgentCtx *c, NoteTab *tab) {
                agent_parse_enum(val, kMargins, countof(kMargins), NOTE_MARGIN_COUNT, &ev)) note_app_set_margin(app, (NoteMarginMode)ev);
     else if ((agent_is(key, "md_wysiwyg") || agent_is(key, "wysiwyg")) && tab && agent_parse_bool(val, &bv)) {
         tab->md_wysiwyg = bv;
+        note_tab_sync_view_id(tab);
         note_app_save_file_pref(app, tab, FPREF_WYSIWYG);
     } else if (agent_is(key, "lang") && tab && agent_parse_lang(val, &lang, &lang_auto)) {
         tab->lang_manual = lang_auto ? 0 : 1;
