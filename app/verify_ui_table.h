@@ -26,6 +26,10 @@ static VuiTblMetrics vui_tbl_calc_metrics(const NoteApp *app, const NoteTab *tab
     m.sb_w = ui_sc(z, app->tw.sbar_w, 8);
     if (tab && tab->lang != SYN_LANG_LOG && app->anchors.editor_rect.h >= 240) {
         m.top_bar_h = ui_sc(z, 28.0f, 24);
+        i32 cbar_h = ui_sc(z, 26.0f, 22);
+        if (app->anchors.editor_rect.h - m.top_bar_h > cbar_h + m.hdr_h + m.row_h) {
+            m.top_bar_h += cbar_h;
+        }
     }
     i32 digs = 1;
     for (i64 v = i64_max(1, doc_total_lines(&tab->doc)); v >= 10; v /= 10) digs++;

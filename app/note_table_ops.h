@@ -454,8 +454,8 @@ static Str note_tbl_autofill_gen(Arena *a, const Str *src, i32 src_n, i64 step_i
 
 /* ---- Atomic Batch Fill (Ctrl+Enter), Directional Fill (Ctrl+D / Ctrl+R) & Auto-Fill ---- */
 
-static b32 note_tbl_fill_batch_value(NoteDoc *doc, u8 delim, i64 r0, i32 c0, i64 r1, i32 c1,
-                                     Str val, f64 now_sec) {
+static b32 note_tbl_fill_batch_value_ts(NoteDoc *doc, u8 delim, const NoteTableState *ts,
+                                        i64 r0, i32 c0, i64 r1, i32 c1, Str val, f64 now_sec) {
     if (!note_tbl_norm_range(doc, &r0, &c0, &r1, &c1)) return 0;
     if (r1 - r0 + 1 > (i64)NTBL_OPS_AUTOFILL_MAX_R) return 0;
     i64 span_s = 0, span_len = 0, pos = 0;
@@ -469,13 +469,15 @@ static b32 note_tbl_fill_batch_value(NoteDoc *doc, u8 delim, i64 r0, i32 c0, i64
     NoteTblCell *cells = arena_push_raw(sc.arena, NoteTblCell, NOTE_TBL_MAX_COLS);
     i32 vcount = c1 - c0 + 1;
     Str *vals = arena_push_raw(sc.arena, Str, vcount);
-    for (i32 i = 0; i < vcount; ++i) vals[i] = val;
-    NoteTblBuf out = note_tbl_buf_init(span_len + (r1 - r0 + 1) * (i64)vcount * (val.len + 2));
+    NoteTblBuf out = note_tbl_buf_init(span_len + (r1 - r0 + 1) * (i64)vcount * (val.len + NTBL_OPS_FILL_HINT_PAD));
     for (i64 r = r0; r <= r1 && !out.failed; ++r) {
         i64 ls = pos;
         Str line = (src && span_len > 0) ? note_tbl_next_line(src, span_len, &pos) : STR_EMPTY;
         i32 nc = note_tbl_parse_row(line, delim, cells, NOTE_TBL_MAX_COLS, 0, 0, 0);
         ArenaTemp rt = arena_temp_begin(sc.arena);
+        for (i32 i = 0; i < vcount; ++i) {
+            vals[i] = ts ? note_tbl_format_committed_val(sc.arena, ts, r, c0 + i, val) : val;
+        }
         note_tbl_emit_row_merged(sc.arena, &out, line, delim, cells, nc, c0, vals, vcount);
         arena_temp_end(rt);
         i64 eol_s = ls + (i64)line.len;
@@ -488,10 +490,15 @@ static b32 note_tbl_fill_batch_value(NoteDoc *doc, u8 delim, i64 r0, i32 c0, i64
     return ok;
 }
 
-static b32 note_tbl_autofill_range(NoteDoc *doc, u8 delim,
-                                   i64 sr0, i32 sc0, i64 sr1, i32 sc1,
-                                   i64 dr0, i32 dc0, i64 dr1, i32 dc1,
-                                   NoteTblFillMode mode, f64 now_sec) {
+static b32 note_tbl_fill_batch_value(NoteDoc *doc, u8 delim, i64 r0, i32 c0, i64 r1, i32 c1,
+                                     Str val, f64 now_sec) {
+    return note_tbl_fill_batch_value_ts(doc, delim, 0, r0, c0, r1, c1, val, now_sec);
+}
+
+static b32 note_tbl_autofill_range_ts(NoteDoc *doc, u8 delim, const NoteTableState *ts,
+                                      i64 sr0, i32 sc0, i64 sr1, i32 sc1,
+                                      i64 dr0, i32 dc0, i64 dr1, i32 dc1,
+                                      NoteTblFillMode mode, f64 now_sec) {
     if (!doc) return 0;
     i64 sra = i64_max(0, i64_min(sr0, sr1)), srb = i64_max(sra, i64_max(sr0, sr1));
     i32 sca = i32_clamp(0, i32_min(sc0, sc1), NOTE_TBL_MAX_COLS - 1);
@@ -576,6 +583,9 @@ static b32 note_tbl_autofill_range(NoteDoc *doc, u8 delim,
                 i32 base_c = sca + (i32)(((step_i % (i64)src_cols) + (i64)src_cols) % (i64)src_cols);
                 row_vals[ci] = note_tbl_autofill_gen(sc.arena, seq_tmp, src_cols, step_i, 0, gc - base_c, mode);
             }
+            if (ts && !(r >= sra && r <= srb && gc >= sca && gc <= scb)) {
+                row_vals[ci] = note_tbl_format_committed_val(sc.arena, ts, r, gc, row_vals[ci]);
+            }
         }
         note_tbl_emit_row_merged(sc.arena, &out, oline, delim, cells, onc, dca, row_vals, dst_cols);
         arena_temp_end(rt);
@@ -587,6 +597,13 @@ static b32 note_tbl_autofill_range(NoteDoc *doc, u8 delim,
     arena_destroy(&src_arena);
     scratch_end(sc);
     return ok;
+}
+
+static b32 note_tbl_autofill_range(NoteDoc *doc, u8 delim,
+                                   i64 sr0, i32 sc0, i64 sr1, i32 sc1,
+                                   i64 dr0, i32 dc0, i64 dr1, i32 dc1,
+                                   NoteTblFillMode mode, f64 now_sec) {
+    return note_tbl_autofill_range_ts(doc, delim, 0, sr0, sc0, sr1, sc1, dr0, dc0, dr1, dc1, mode, now_sec);
 }
 
 static b32 note_tbl_fill_dir(NoteDoc *doc, u8 delim, i64 r0, i32 c0, i64 r1, i32 c1,

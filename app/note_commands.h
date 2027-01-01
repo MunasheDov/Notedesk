@@ -655,6 +655,10 @@ static b32 note_cmd_exec_edit(NoteApp *app, NoteTab *tab, NoteCmdId id, f64 now_
         return 1;
     }
     if (id == CMD_INSERT_DATETIME) {
+        if ((tab->view_id == VIEW_TABLE || (syn_lang_is_table(tab->lang) && tab->md_wysiwyg)) &&
+            !tab->is_diff && !tab->doc.is_binary) {
+            return note_table_insert_datetime(app, tab, now_sec);
+        }
         char dt_buf[NPREV_FMT_CAP];
         note_format_date_full(os_unix_time_sec(), os_utc_offset_sec(), dt_buf, (isize)sizeof(dt_buf));
         if (dt_buf[0] && doc_insert_text(&tab->doc, str_from_cstr(dt_buf), now_sec, 0)) {

@@ -6,6 +6,7 @@
  * Doc BG, Pan/Zoom/BG Modes), and 3D Multi-Object Picking & Camera Focus.
  */
 
+#include "app/note_table_common.h"
 #include "app/note_svg_preview.h"
 #include "app/note_obj_preview.h"
 
@@ -323,6 +324,55 @@ static void test_sheet_dates_google_sheets(void) {
     CHECK(str_eq(note_tbl_format_committed_val(scratch.arena, &ts, 1, 1, STR("2026-12-31")), STR("2026-12-31")));
     CHECK(str_eq(note_tbl_format_committed_val(scratch.arena, &ts, 1, 2, STR("67")), STR("$67.00")));
     CHECK(str_eq(note_tbl_format_committed_val(scratch.arena, &ts, 0, 1, STR("12/31")), STR("12/31")));
+
+    /* Batch fill (Ctrl+Enter) & auto-fill respect column formats */
+    CHECK(note_tbl_fill_batch_value_ts(&doc, ',', &ts, 2, 2, 3, 2, STR("42"), 2.0));
+    gl = doc_read_line(&doc, 2, lb, sizeof(lb), 0, 0);
+    CHECK(str_eq(str_make(lb, (isize)gl), STR("2,1/1/2027,$42.00")));
+
+    /* F5 Date/Time respects highlighted cell & active edit box + Date column format */
+    NoteApp *app = (NoteApp *)os_mem_calloc(1, sizeof(NoteApp));
+    CHECK(app != 0);
+    note_app_init_opts(app, 0, 1);
+    NoteTab *tab = note_app_active_tab(app);
+    tab->lang = SYN_LANG_CSV;
+    tab->md_wysiwyg = 1;
+    tab->view_id = VIEW_TABLE;
+    doc_set_text_mem(&tab->doc, STR("index,date,note\n1,,hello\n2,,world"));
+    NoteTableState *tts = note_tab_ensure_table_state(tab);
+    tts->has_header = 1;
+    tts->col_fmt[1] = COL_FMT_DATE;
+    tts->cur_row = 1;
+    tts->cur_col = 1;
+    CHECK(note_table_insert_datetime(app, tab, 3.0));
+    gl = doc_read_line(&tab->doc, 1, lb, sizeof(lb), 0, 0);
+    CHECK(str_eq(str_make(lb, (isize)gl), STR("1,12/31/2026,hello")));
+    /* Active cell edit mode: F5 inserts into edit_box at cursor */
+    tts->editing = 1;
+    tts->edit_row = 2;
+    tts->edit_col = 2;
+    textbox_set(&tts->edit_box, STR("ts: "));
+    CHECK(note_table_insert_datetime(app, tab, 4.0));
+    CHECK(str_starts_with(textbox_str(&tts->edit_box), STR("ts: 2026-12-31")));
+    /* Full cell text selection: double-click word, triple-click all, drag-select */
+    textbox_set(&tts->edit_box, STR("alpha beta gamma"));
+    tts->edit_box.click_count = 0;
+    note_table_edit_box_click(app, &tts->edit_box, 0, 60, 14, 1.0f, 0, 5.0);
+    CHECK(!tts->edit_box.has_sel && tts->edit_box.dragging == 1);
+    note_table_edit_box_click(app, &tts->edit_box, 0, 60, 14, 1.0f, 0, 5.1);
+    isize slo = 0, shi = 0;
+    CHECK(textbox_sel_range(&tts->edit_box, &slo, &shi) && shi > slo);
+    note_table_edit_box_click(app, &tts->edit_box, 0, 60, 14, 1.0f, 0, 5.2);
+    CHECK(textbox_sel_range(&tts->edit_box, &slo, &shi) && slo == 0 && shi == tts->edit_box.len);
+    OS_Input drag_inp = {0};
+    drag_inp.btn_down[OS_MBTN_LEFT] = 1;
+    note_table_edit_box_click(app, &tts->edit_box, 0, 10, 14, 1.0f, 0, 6.0);
+    drag_inp.mouse_x = 90;
+    CHECK(note_table_edit_box_drag(app, &tts->edit_box, 0, &drag_inp, 14, 1.0f, 6.05));
+    CHECK(textbox_sel_range(&tts->edit_box, &slo, &shi) && shi > slo);
+    note_app_shutdown(app);
+    os_mem_free(app);
+
     doc_free(&doc);
     scratch_end(scratch);
     g_mock_unix_time = saved_unix;

@@ -210,10 +210,83 @@ static inline b32 note_table_handle_drag_select(Rect body_r, i32 mx, i32 my, i32
 static inline void note_table_edit_box_click(NoteApp *app, TextBox *tb, i32 cell_x, i32 mx,
                                              i32 fpx, f32 dpi, b32 shift, f64 now_sec) {
     i32 pad_x = ui_sc(dpi, (f32)NTBL_CMN_EDIT_PAD_X_DP, NTBL_CMN_EDIT_PAD_MIN);
-    isize pos = textbox_pos_from_x_style(textbox_str(tb), mx - (cell_x + pad_x) + tb->scroll_x, OS_FONT_MONO, fpx);
-    textbox_move_cursor(tb, pos, shift);
+    isize hit_pos = textbox_pos_from_x_style(textbox_str(tb), mx - (cell_x + pad_x) + tb->scroll_x, OS_FONT_MONO, fpx);
+    b32 same_spot = (i32_abs(mx - tb->last_click_x) <= UI_TB_DBLCLK_DIST) ? 1 : 0;
+    if (!shift && tb->click_count > 0 && same_spot &&
+        (now_sec - tb->last_click_t) >= 0.0 && (now_sec - tb->last_click_t) <= UI_TB_DBLCLK_SEC) {
+        tb->click_count = (tb->click_count >= UI_TB_CLICK_ALL) ? 1 : (tb->click_count + 1);
+    } else {
+        tb->click_count = 1;
+    }
+    tb->last_click_t = now_sec;
+    tb->last_click_x = mx;
+    tb->last_click_y = 0;
+
+    if (shift) {
+        textbox_move_cursor(tb, hit_pos, 1);
+        tb->anchor_lo = tb->sel_anchor;
+        tb->anchor_hi = tb->sel_anchor;
+    } else if (tb->click_count == UI_TB_CLICK_WORD) {
+        isize w0 = 0, w1 = 0;
+        str_expand_word_at(textbox_str(tb), hit_pos, &w0, &w1);
+        tb->anchor_lo = w0;
+        tb->anchor_hi = w1;
+        tb->sel_anchor = w0;
+        tb->cursor = w1;
+        tb->has_sel = (w1 > w0);
+    } else if (tb->click_count >= UI_TB_CLICK_ALL) {
+        tb->anchor_lo = 0;
+        tb->anchor_hi = tb->len;
+        textbox_select_all(tb);
+    } else {
+        tb->anchor_lo = hit_pos;
+        tb->anchor_hi = hit_pos;
+        tb->cursor = hit_pos;
+        tb->sel_anchor = hit_pos;
+        tb->has_sel = 0;
+    }
+    tb->dragging = 1;
     app->caret_blink_epoch = now_sec;
     app->caret_visible = 1;
+}
+
+static inline b32 note_table_edit_box_drag(NoteApp *app, TextBox *tb, i32 cell_x, const OS_Input *inp,
+                                           i32 fpx, f32 dpi, f64 now_sec) {
+    if (!tb || !tb->dragging) return 0;
+    if (!inp->btn_down[OS_MBTN_LEFT]) {
+        tb->dragging = 0;
+        return 0;
+    }
+    i32 pad_x = ui_sc(dpi, (f32)NTBL_CMN_EDIT_PAD_X_DP, NTBL_CMN_EDIT_PAD_MIN);
+    isize drag_pos = textbox_pos_from_x_style(textbox_str(tb), inp->mouse_x - (cell_x + pad_x) + tb->scroll_x, OS_FONT_MONO, fpx);
+    isize new_anc = tb->sel_anchor;
+    isize new_cur = drag_pos;
+    if (tb->click_count == UI_TB_CLICK_WORD) {
+        isize w0 = 0, w1 = 0;
+        str_expand_word_at(textbox_str(tb), drag_pos, &w0, &w1);
+        if (w0 < tb->anchor_lo) {
+            new_anc = tb->anchor_hi;
+            new_cur = w0;
+        } else if (w1 > tb->anchor_hi) {
+            new_anc = tb->anchor_lo;
+            new_cur = w1;
+        } else {
+            new_anc = tb->anchor_lo;
+            new_cur = tb->anchor_hi;
+        }
+    } else if (tb->click_count >= UI_TB_CLICK_ALL) {
+        new_anc = 0;
+        new_cur = tb->len;
+    }
+    if (new_cur != tb->cursor || new_anc != tb->sel_anchor) {
+        tb->sel_anchor = new_anc;
+        tb->cursor = new_cur;
+        tb->has_sel = (tb->cursor != tb->sel_anchor);
+        app->caret_blink_epoch = now_sec;
+        app->caret_visible = 1;
+        return 1;
+    }
+    return 0;
 }
 
 static inline b32 note_table_nav_key(OS_Key k, u32 mods, i64 cur_row, i32 cur_col,
