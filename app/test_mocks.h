@@ -58,6 +58,12 @@ void os_attach_parent_console(void) {}
 static u32 g_mock_alive_pid = 0u;
 u32  os_get_pid(void) { return 4242u; }
 b32  os_pid_alive(u32 pid) { return (pid == 4242u || (g_mock_alive_pid != 0u && pid == g_mock_alive_pid)) ? 1 : 0; }
+b32  os_fs_abs_path(const char *path, char *out, isize cap) {
+    if (!path || !path[0] || !out || cap <= 1) return 0;
+    cstr_copy_cstr(out, cap, path);
+    return 1;
+}
+void os_allow_focus_handoff(void) {}
 b32  os_spawn_detached(const char *exe_path, const char *const *argv, isize argc) {
     (void)exe_path;
     (void)argv;
@@ -462,8 +468,24 @@ void os_window_request_quit(void) { g_mock_quit_requested = 1; }
 void os_window_toggle_fullscreen(void) { g_mock_fullscreen = !g_mock_fullscreen; }
 b32  os_window_is_fullscreen(void) { return g_mock_fullscreen; }
 void os_window_set_start_hidden(b32 hidden) { (void)hidden; }
+static i32 g_mock_focus_calls = 0;
+static i32 g_mock_cursor_sx = 0;
+static i32 g_mock_cursor_sy = 0;
 void os_window_show(void) {}
 void os_window_hide(void) {}
+void os_window_focus(void) { g_mock_focus_calls++; }
+b32  os_window_get_screen_rect(i32 *out_x, i32 *out_y, i32 *out_w, i32 *out_h) {
+    if (out_x) *out_x = 100;
+    if (out_y) *out_y = 100;
+    if (out_w) *out_w = 1280;
+    if (out_h) *out_h = 720;
+    return 1;
+}
+b32  os_cursor_screen_pos(i32 *out_x, i32 *out_y) {
+    if (out_x) *out_x = g_mock_cursor_sx;
+    if (out_y) *out_y = g_mock_cursor_sy;
+    return 1;
+}
 void os_window_set_extra_wait_fd(i32 fd) {
     (void)fd;
 }

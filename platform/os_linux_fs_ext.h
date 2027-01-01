@@ -550,6 +550,89 @@ b32 os_pid_alive(u32 pid) {
     return (errno == EPERM) ? 1 : 0;
 }
 
+static b32 linux_normalize_abs_path(const char *raw, char *out, isize cap) {
+    if (!raw || raw[0] != '/' || !out || cap <= 1) return 0;
+    isize n = 0;
+    out[n++] = '/';
+    const char *p = raw;
+    while (*p) {
+        while (*p == '/') ++p;
+        if (!*p) break;
+        const char *seg = p;
+        while (*p && *p != '/') ++p;
+        isize slen = (isize)(p - seg);
+        if (slen == 1 && seg[0] == '.') {
+            continue;
+        }
+        if (slen == 2 && seg[0] == '.' && seg[1] == '.') {
+            if (n > 1) {
+                --n;
+                while (n > 1 && out[n - 1] != '/') --n;
+                if (n > 1 && out[n - 1] == '/') --n;
+            }
+            continue;
+        }
+        isize need = (n > 1 ? 1 : 0) + slen;
+        if (n + need >= cap) {
+            out[0] = 0;
+            return 0;
+        }
+        if (n > 1) out[n++] = '/';
+        mem_copy(out + n, seg, (usize)slen);
+        n += slen;
+    }
+    out[n] = 0;
+    return 1;
+}
+
+b32 os_fs_abs_path(const char *path, char *out, isize cap) {
+    if (out && cap > 0) out[0] = 0;
+    if (!path || !path[0] || !out || cap <= 1) return 0;
+
+    ArenaTemp scratch = scratch_begin(0, 0);
+    char *rp = arena_push(scratch.arena, char, PATH_MAX);
+    if (realpath(path, rp)) {
+        isize rlen = cstr_len(rp);
+        if (rlen + 1 <= cap) {
+            mem_copy(out, rp, (usize)rlen + 1u);
+            scratch_end(scratch);
+            return 1;
+        }
+        scratch_end(scratch);
+        return 0;
+    }
+
+    isize raw_cap = isize_max((isize)PATH_MAX, cap) + (isize)PATH_MAX;
+    char *raw = arena_push(scratch.arena, char, raw_cap);
+    b32 ok = 0;
+    if (path[0] == '/') {
+        isize plen = cstr_len(path);
+        if (plen + 1 <= raw_cap) {
+            mem_copy(raw, path, (usize)plen + 1u);
+            ok = linux_normalize_abs_path(raw, out, cap);
+        }
+    } else {
+        char *cwd = arena_push(scratch.arena, char, PATH_MAX);
+        if (getcwd(cwd, (usize)PATH_MAX) && cwd[0] == '/') {
+            isize clen = cstr_len(cwd);
+            isize plen = cstr_len(path);
+            b32 need_sep = (clen > 0 && cwd[clen - 1] != '/') ? 1 : 0;
+            if (clen + (need_sep ? 1 : 0) + plen + 1 <= raw_cap) {
+                mem_copy(raw, cwd, (usize)clen);
+                isize pos = clen;
+                if (need_sep) raw[pos++] = '/';
+                mem_copy(raw + pos, path, (usize)plen + 1u);
+                ok = linux_normalize_abs_path(raw, out, cap);
+            }
+        }
+    }
+    scratch_end(scratch);
+    return ok;
+}
+
+void os_allow_focus_handoff(void) {
+}
+
 b32 os_spawn_detached(const char *exe_path, const char *const *argv, isize argc) {
 #if defined(OS_HEADLESS_NO_DESKTOP) && OS_HEADLESS_NO_DESKTOP
     (void)exe_path;

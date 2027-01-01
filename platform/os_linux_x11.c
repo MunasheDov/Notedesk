@@ -86,7 +86,7 @@ static struct {
     Atom            atom_image_gif, atom_image_jpeg, atom_image_jpg, atom_prop;
     Atom            atom_net_wm_state, atom_net_wm_state_hidden, atom_net_wm_icon;
     Atom            atom_net_wm_max_h, atom_net_wm_max_v, atom_net_wm_fs, atom_net_frame_ext;
-    Atom            atom_motif_wm_hints, atom_net_wm_moveresize;
+    Atom            atom_motif_wm_hints, atom_net_wm_moveresize, atom_net_active_window;
 
     Cursor          cursors[X11_CURSOR_COUNT];
     Cursor          resize_cursors[X11_RESIZE_DIR_COUNT];
@@ -394,7 +394,7 @@ b32 os_window_init(i32 w, i32 h, const char *title) {
         "_NET_WM_STATE", "_NET_WM_STATE_HIDDEN", "_NET_WM_ICON",
         "_NET_WM_STATE_MAXIMIZED_HORZ", "_NET_WM_STATE_MAXIMIZED_VERT",
         "_NET_WM_STATE_FULLSCREEN", "_NET_FRAME_EXTENTS",
-        "_MOTIF_WM_HINTS", "_NET_WM_MOVERESIZE",
+        "_MOTIF_WM_HINTS", "_NET_WM_MOVERESIZE", "_NET_ACTIVE_WINDOW",
     };
     Atom atoms[X11_ATOM_COUNT] = {0};
     if (g_x11.intern_atoms) {
@@ -411,7 +411,7 @@ b32 os_window_init(i32 w, i32 h, const char *title) {
         &g_win.atom_image_msbmp, &g_win.atom_image_gif, &g_win.atom_image_jpeg, &g_win.atom_image_jpg,
         &g_win.atom_prop, &g_win.atom_net_wm_state, &g_win.atom_net_wm_state_hidden, &g_win.atom_net_wm_icon,
         &g_win.atom_net_wm_max_h, &g_win.atom_net_wm_max_v, &g_win.atom_net_wm_fs, &g_win.atom_net_frame_ext,
-        &g_win.atom_motif_wm_hints, &g_win.atom_net_wm_moveresize,
+        &g_win.atom_motif_wm_hints, &g_win.atom_net_wm_moveresize, &g_win.atom_net_active_window,
     };
     for (int i = 0; i < X11_ATOM_COUNT; ++i) *atom_dst[i] = atoms[i];
     g_x11.set_wm_protocols(g_win.dpy, g_win.win, &g_win.wm_delete, 1);
@@ -547,6 +547,68 @@ void os_window_hide(void) {
     if (!g_win.dpy || !g_win.win) return;
     if (g_x11.unmap_window) g_x11.unmap_window(g_win.dpy, g_win.win);
     g_x11.flush(g_win.dpy);
+}
+
+void os_window_focus(void) {
+    if (!g_win.dpy || !g_win.win) return;
+    os_window_show();
+    if (g_x11.map_raised) {
+        g_x11.map_raised(g_win.dpy, g_win.win);
+    } else if (g_x11.raise_window) {
+        g_x11.raise_window(g_win.dpy, g_win.win);
+    }
+    if (g_win.atom_net_active_window != None && g_x11.send_event) {
+        XEvent ev = {0};
+        ev.xclient.type = ClientMessage;
+        ev.xclient.window = g_win.win;
+        ev.xclient.message_type = g_win.atom_net_active_window;
+        ev.xclient.format = X11_PROP_FMT_32;
+        ev.xclient.data.l[0] = X11_EWMH_SRC_APP;
+        ev.xclient.data.l[1] = (long)g_win.last_event_time;
+        ev.xclient.data.l[2] = 0;
+        g_x11.send_event(g_win.dpy, RootWindow(g_win.dpy, g_win.screen), False,
+                         SubstructureRedirectMask | SubstructureNotifyMask, &ev);
+    }
+    g_x11.flush(g_win.dpy);
+}
+
+b32 os_window_get_screen_rect(i32 *out_x, i32 *out_y, i32 *out_w, i32 *out_h) {
+    if (!g_win.dpy || !g_win.win ||
+        !g_x11.get_window_attributes || !g_x11.translate_coords) {
+        return 0;
+    }
+    XWindowAttributes attr = {0};
+    if (!g_x11.get_window_attributes(g_win.dpy, g_win.win, &attr)) return 0;
+    int rx = 0;
+    int ry = 0;
+    Window child = None;
+    if (!g_x11.translate_coords(g_win.dpy, g_win.win, RootWindow(g_win.dpy, g_win.screen),
+                                0, 0, &rx, &ry, &child)) {
+        return 0;
+    }
+    if (out_x) *out_x = (i32)rx;
+    if (out_y) *out_y = (i32)ry;
+    if (out_w) *out_w = (i32)attr.width;
+    if (out_h) *out_h = (i32)attr.height;
+    return 1;
+}
+
+b32 os_cursor_screen_pos(i32 *out_x, i32 *out_y) {
+    if (!g_win.dpy || !g_x11.query_pointer) return 0;
+    Window rwin = None;
+    Window cwin = None;
+    int rx = 0;
+    int ry = 0;
+    int wx = 0;
+    int wy = 0;
+    unsigned int mask = 0;
+    if (!g_x11.query_pointer(g_win.dpy, RootWindow(g_win.dpy, g_win.screen),
+                             &rwin, &cwin, &rx, &ry, &wx, &wy, &mask)) {
+        return 0;
+    }
+    if (out_x) *out_x = (i32)rx;
+    if (out_y) *out_y = (i32)ry;
+    return 1;
 }
 
 void os_window_request_quit(void) {

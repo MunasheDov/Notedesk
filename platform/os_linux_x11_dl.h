@@ -32,7 +32,7 @@ enum {
     X11_WIN_MIN_W             = 320,
     X11_WIN_MIN_H             = 240,
     X11_WIN_BG_COLOR          = 0x1D1F21u,
-    X11_ATOM_COUNT            = 26,
+    X11_ATOM_COUNT            = 27,
     X11_EWMH_STATE_TOGGLE     = 2,
     X11_EWMH_SRC_APP          = 1,
     X11_EWMH_IDX_SRC          = 3,
@@ -87,6 +87,7 @@ enum {
     X11_ATOM_NET_FRAME_EXT    = 23,
     X11_ATOM_MOTIF_WM_HINTS   = 24,
     X11_ATOM_NET_WM_MOVERESIZE = 25,
+    X11_ATOM_NET_ACTIVE_WIN   = 26,
     X11_CM_ATOM_CAP           = 32,
     X11_KEY_BITS_WORDS        = 8,
     X11_KEY_BITS_SHIFT        = 5,
@@ -166,6 +167,8 @@ static struct {
     int      (*change_window_attributes)(Display *, Window, unsigned long, XSetWindowAttributes *);
     int      (*select_input)(Display *, Window, long);
     int      (*map_window)(Display *, Window);
+    int      (*map_raised)(Display *, Window);
+    int      (*raise_window)(Display *, Window);
     int      (*unmap_window)(Display *, Window);
     int      (*destroy_window)(Display *, Window);
     int      (*store_name)(Display *, Window, const char *);
@@ -214,6 +217,9 @@ static struct {
     Bool     (*filter_event)(XEvent *, Window);
     int      (*utf8_lookup_string)(XIC, XKeyPressedEvent *, char *, int, KeySym *, Status *);
     Bool     (*translate_coords)(Display *, Window, Window, int, int, int *, int *, Window *);
+    Status   (*get_window_attributes)(Display *, Window, XWindowAttributes *);
+    Bool     (*query_pointer)(Display *, Window, Window *, Window *,
+                              int *, int *, int *, int *, unsigned int *);
     char    *(*resource_manager_string)(Display *);
     int      (*move_resize_window)(Display *, Window, int, int, unsigned int, unsigned int);
     void     (*set_wm_normal_hints)(Display *, Window, XSizeHints *);
@@ -276,6 +282,8 @@ static b32 x11_load_symbols(void) {
         DL_OPT_ENTRY(g_x11.change_window_attributes,  "XChangeWindowAttributes"),
         DL_REQ_ENTRY(g_x11.select_input,              "XSelectInput"),
         DL_REQ_ENTRY(g_x11.map_window,                "XMapWindow"),
+        DL_OPT_ENTRY(g_x11.map_raised,                "XMapRaised"),
+        DL_OPT_ENTRY(g_x11.raise_window,              "XRaiseWindow"),
         DL_OPT_ENTRY(g_x11.unmap_window,              "XUnmapWindow"),
         DL_REQ_ENTRY(g_x11.destroy_window,            "XDestroyWindow"),
         DL_REQ_ENTRY(g_x11.store_name,                "XStoreName"),
@@ -319,6 +327,8 @@ static b32 x11_load_symbols(void) {
         DL_OPT_ENTRY(g_x11.filter_event,              "XFilterEvent"),
         DL_OPT_ENTRY(g_x11.utf8_lookup_string,        "Xutf8LookupString"),
         DL_OPT_ENTRY(g_x11.translate_coords,          "XTranslateCoordinates"),
+        DL_OPT_ENTRY(g_x11.get_window_attributes,     "XGetWindowAttributes"),
+        DL_OPT_ENTRY(g_x11.query_pointer,             "XQueryPointer"),
         DL_OPT_ENTRY(g_x11.resource_manager_string,   "XResourceManagerString"),
         DL_OPT_ENTRY(g_x11.move_resize_window,        "XMoveResizeWindow"),
         DL_OPT_ENTRY(g_x11.set_wm_normal_hints,       "XSetWMNormalHints"),

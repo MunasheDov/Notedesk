@@ -68,6 +68,19 @@ void os_wake_event_loop(void) {}
 void os_window_set_start_hidden(b32 hidden) { (void)hidden; }
 void os_window_show(void) {}
 void os_window_hide(void) {}
+void os_window_focus(void) {}
+b32  os_window_get_screen_rect(i32 *out_x, i32 *out_y, i32 *out_w, i32 *out_h) {
+    if (out_x) *out_x = 0;
+    if (out_y) *out_y = 0;
+    if (out_w) *out_w = 1280;
+    if (out_h) *out_h = 720;
+    return 1;
+}
+b32  os_cursor_screen_pos(i32 *out_x, i32 *out_y) {
+    if (out_x) *out_x = 0;
+    if (out_y) *out_y = 0;
+    return 1;
+}
 b32  os_window_begin_drag_text(Str utf8_text) { return utf8_text.len > 0 ? 1 : 0; }
 b32  os_window_begin_drag_file(const char *abs_path) { return (abs_path && abs_path[0]) ? 1 : 0; }
 

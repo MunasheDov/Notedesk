@@ -441,6 +441,7 @@ void os_wake_event_loop(void) {
 #include "platform/os_win32_chrome.h"
 #include "platform/os_win32_proc.h"
 #include "platform/os_win32_a11y.h"
+#include "platform/os_win32_win_ext.h"
 static void win32_fb_ensure(i32 w, i32 h) {
     w = i32_clamp(WIN32_FB_MIN_DIM, w, WIN32_FB_MAX_DIM);
     h = i32_clamp(WIN32_FB_MIN_DIM, h, WIN32_FB_MAX_DIM);
@@ -808,6 +809,7 @@ static LRESULT CALLBACK win32_wndproc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
         case WM_DPICHANGED: {
             const RECT *sug = (const RECT *)lp;
             if (sug) SetWindowPos(hwnd, 0, sug->left, sug->top, sug->right - sug->left, sug->bottom - sug->top, SWP_NOZORDER | SWP_NOACTIVATE);
+            win32_apply_window_icons(hwnd);
             g_win.exposed = 1;
             return 0;
         }
@@ -829,17 +831,12 @@ b32 os_window_init(i32 w, i32 h, const char *title) {
     g_win.fmt_jpg = RegisterClipboardFormatW(L"JFIF");
     win32_init_cursors();
     HINSTANCE hinst = GetModuleHandleW(0);
-    g_win.hicon = (HICON)LoadImageW(hinst, MAKEINTRESOURCEW(1), IMAGE_ICON,
-                                    GetSystemMetrics(SM_CXICON), GetSystemMetrics(SM_CYICON), 0);
-    g_win.hicon_sm = (HICON)LoadImageW(hinst, MAKEINTRESOURCEW(1), IMAGE_ICON,
-                                       GetSystemMetrics(SM_CXSMICON), GetSystemMetrics(SM_CYSMICON), 0);
     WNDCLASSEXW wc = {0};
     wc.cbSize = sizeof(wc);
     wc.style = CS_HREDRAW | CS_VREDRAW;
     wc.lpfnWndProc = win32_wndproc;
     wc.hInstance = hinst;
-    wc.hIcon = g_win.hicon ? g_win.hicon : LoadIconA(0, IDI_APPLICATION);
-    wc.hIconSm = g_win.hicon_sm ? g_win.hicon_sm : wc.hIcon;
+    win32_set_class_icons(&wc, hinst);
     wc.hCursor = g_win.cursors[OS_CURSOR_ARROW];
     wc.lpszClassName = L"OSNativeWindow";
     RegisterClassExW(&wc);
@@ -860,6 +857,7 @@ b32 os_window_init(i32 w, i32 h, const char *title) {
         0, 0, hinst, 0);
     if (!g_win.hwnd) return 0;
     win32_init_window_hooks(g_win.hwnd);
+    win32_apply_window_icons(g_win.hwnd);
 
     i32 dib_w = init_w;
     i32 dib_h = init_h;

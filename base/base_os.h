@@ -380,6 +380,8 @@ b32   os_print_document(const char *title, const char *file_path, const char *pd
 void  os_attach_parent_console(void);
 u32   os_get_pid(void);
 b32   os_pid_alive(u32 pid);
+b32   os_fs_abs_path(const char *path, char *out, isize cap);
+void  os_allow_focus_handoff(void);
 b32   os_spawn_detached(const char *exe_path, const char *const *argv, isize argc);
 b32   os_detect_ui_locale(char *out_code, isize out_cap);
 b32   os_a11y_is_active(void);
@@ -582,6 +584,9 @@ void  os_window_minimize(void);
 void  os_window_set_start_hidden(b32 hidden);
 void  os_window_show(void);
 void  os_window_hide(void);
+void  os_window_focus(void);
+b32   os_window_get_screen_rect(i32 *out_x, i32 *out_y, i32 *out_w, i32 *out_h);
+b32   os_cursor_screen_pos(i32 *out_x, i32 *out_y);
 void  os_window_toggle_maximize(void);
 b32   os_window_is_maximized(void);
 b32   os_window_init(i32 w, i32 h, const char *title);

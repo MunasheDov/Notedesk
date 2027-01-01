@@ -572,9 +572,8 @@ b32 os_register_default_apps(const char *app_name, const char *exe_path,
     wstr_append(wcap, WIN32_DEFAPP_BUF_CAP, wapp);
     wstr_append(wcap, WIN32_DEFAPP_BUF_CAP, L"\\Capabilities");
 
-    wstr_copy(wicon, WIN32_DEFAPP_BUF_CAP, L"\"");
-    wstr_append(wicon, WIN32_DEFAPP_BUF_CAP, wexe);
-    wstr_append(wicon, WIN32_DEFAPP_BUF_CAP, L"\",0");
+    wstr_copy(wicon, WIN32_DEFAPP_BUF_CAP, wexe);
+    wstr_append(wicon, WIN32_DEFAPP_BUF_CAP, L",0");
 
     wstr_copy(wcmd, WIN32_DEFAPP_BUF_CAP, L"\"");
     wstr_append(wcmd, WIN32_DEFAPP_BUF_CAP, wexe);
@@ -584,6 +583,7 @@ b32 os_register_default_apps(const char *app_name, const char *exe_path,
     if (!win32_fs_reg_write_sz(&reg, wcap, L"ApplicationName", wapp)) ok = 0;
     if (!win32_fs_reg_write_sz(&reg, wcap, L"ApplicationDescription",
                                L"Fast text, document, and data editor")) ok = 0;
+    if (!win32_fs_reg_write_sz(&reg, wcap, L"ApplicationIcon", wicon)) ok = 0;
 
     if (exts && ext_count > 0) {
         wstr_copy(wkey, WIN32_DEFAPP_BUF_CAP, wcap);
@@ -860,5 +860,44 @@ b32 os_detect_ui_locale(char *out_code, isize out_cap) {
         }
     }
     cstr_copy_cstr(out_code, out_cap, "en");
+    return 1;
+}
+
+typedef BOOL (WINAPI *WinAllowSetFgFn)(DWORD);
+
+static const DWORD WIN32_ASFW_ANY = 0xFFFFFFFFu;
+
+b32 os_fs_abs_path(const char *path, char *out, isize cap) {
+    if (out && cap > 0) out[0] = 0;
+    if (!path || !path[0] || !out || cap <= 1) return 0;
+
+    ArenaTemp scratch = scratch_begin(0, 0);
+    wchar_t *wsrc = arena_push(scratch.arena, wchar_t, WIN32_PATH_CAP);
+    wchar_t *wabs = arena_push(scratch.arena, wchar_t, WIN32_PATH_CAP);
+    b32 ok = 0;
+    if (win32_utf8_to_wide(path, cstr_len(path), wsrc, WIN32_PATH_CAP) > 0) {
+        DWORD n = GetFullPathNameW(wsrc, WIN32_PATH_CAP, wabs, 0);
+        if (n > 0 && n < (DWORD)WIN32_PATH_CAP) {
+            i32 ulen = (i32)win32_wide_to_utf8(wabs, (int)n, out, (int)cap);
+            if (ulen > 0) ok = 1;
+            else out[0] = 0;
+        }
+    }
+    scratch_end(scratch);
+    return ok;
+}
+
+void os_allow_focus_handoff(void) {
+    HMODULE u32 = GetModuleHandleA("user32.dll");
+    if (!u32) return;
+    WinAllowSetFgFn fn = (WinAllowSetFgFn)(void *)GetProcAddress(u32, "AllowSetForegroundWindow");
+    if (fn) (void)fn(WIN32_ASFW_ANY);
+}
+
+b32 os_cursor_screen_pos(i32 *out_x, i32 *out_y) {
+    POINT pt = {0};
+    if (!GetCursorPos(&pt)) return 0;
+    if (out_x) *out_x = (i32)pt.x;
+    if (out_y) *out_y = (i32)pt.y;
     return 1;
 }

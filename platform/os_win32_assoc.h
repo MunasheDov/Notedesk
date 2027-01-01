@@ -162,13 +162,12 @@ b32 os_register_open_with(const char *app_name, const char *exe_path,
     wstr_append(wkey, WIN32_ASSOC_BUF_CAP, wbase);
     b32 ok = win32_assoc_set_sz(&api, wkey, L"FriendlyAppName", wapp);
 
-    /* ...\DefaultIcon -> "<exe_path>",0 */
+    /* ...\DefaultIcon -> <exe_path>,0 */
     wstr_copy(wkey, WIN32_ASSOC_BUF_CAP, L"Software\\Classes\\Applications\\");
     wstr_append(wkey, WIN32_ASSOC_BUF_CAP, wbase);
     wstr_append(wkey, WIN32_ASSOC_BUF_CAP, L"\\DefaultIcon");
-    wstr_copy(wval, WIN32_ASSOC_BUF_CAP, L"\"");
-    wstr_append(wval, WIN32_ASSOC_BUF_CAP, wexe);
-    wstr_append(wval, WIN32_ASSOC_BUF_CAP, L"\",0");
+    wstr_copy(wval, WIN32_ASSOC_BUF_CAP, wexe);
+    wstr_append(wval, WIN32_ASSOC_BUF_CAP, L",0");
     if (!win32_assoc_set_sz(&api, wkey, 0, wval)) ok = 0;
 
     /* ...\shell\open\command -> "<exe_path>" "%1" */

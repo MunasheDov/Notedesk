@@ -2,7 +2,7 @@
  * Native Deterministic NoteDesk Icon Generator (Pure C11, zero external deps).
  *
  * Emits:
- *   - assets/notedesk.ico   (multi-res ICO: 16/24/32/48 32-bit DIB + 256 PNG)
+ *   - assets/notedesk.ico   (multi-res ICO: 16/20/24/32/40/48/64/96/128 32-bit DIB + 256 PNG)
  *   - assets/notedesk.png   (256x256 RGBA PNG for Linux .desktop / preview)
  *   - gen/icon_data.h       (embedded 16/32/48 0xAARRGGBB arrays for X11 _NET_WM_ICON)
  */
@@ -26,12 +26,12 @@ enum {
     ICON_MAX_MATCH    = 258,
     ICON_MIN_MATCH    = 3,
     ICON_MAX_PAYLOAD  = 512 * 1024,
-    ICON_ENTRY_COUNT  = 5,
+    ICON_ENTRY_COUNT  = 10,
     ICON_HEADER_SIZE  = 6,
     ICON_ENTRY_SIZE   = 16,
 };
 
-static const i32 kIconSizes[ICON_ENTRY_COUNT] = { 16, 24, 32, 48, 256 };
+static const i32 kIconSizes[ICON_ENTRY_COUNT] = { 16, 20, 24, 32, 40, 48, 64, 96, 128, 256 };
 
 typedef struct {
     f64 r;
@@ -248,10 +248,11 @@ static void icon_render_rgba(i32 size, u8 *out) {
                 g_avg = sg / sa;
                 b_avg = sb / sa;
             }
-            out[idx + 0u] = icon_quant(r_avg);
-            out[idx + 1u] = icon_quant(g_avg);
-            out[idx + 2u] = icon_quant(b_avg);
-            out[idx + 3u] = icon_quant(a_avg);
+            u8 qa = icon_quant(a_avg);
+            out[idx + 0u] = qa ? icon_quant(r_avg) : 0u;
+            out[idx + 1u] = qa ? icon_quant(g_avg) : 0u;
+            out[idx + 2u] = qa ? icon_quant(b_avg) : 0u;
+            out[idx + 3u] = qa;
             idx += 4u;
         }
     }
@@ -575,16 +576,17 @@ static b32 ic_encode_dib(i32 w, i32 h, const u8 *rgba, u8 *out, usize cap, usize
     ic_put_u16_le(out + 12u, 1u);
     ic_put_u16_le(out + 14u, 32u);
     ic_put_u32_le(out + 16u, 0u);
-    ic_put_u32_le(out + 20u, (u32)xor_len);
+    ic_put_u32_le(out + 20u, 0u);
     usize dst = 40u;
     for (i32 y = h - 1; y >= 0; --y) {
         usize row_off = (usize)y * (usize)w * 4u;
         for (i32 x = 0; x < w; ++x) {
             usize p = row_off + (usize)x * 4u;
-            out[dst++] = rgba[p + 2u];
-            out[dst++] = rgba[p + 1u];
-            out[dst++] = rgba[p + 0u];
-            out[dst++] = rgba[p + 3u];
+            u8 a = rgba[p + 3u];
+            out[dst++] = a ? rgba[p + 2u] : 0u;
+            out[dst++] = a ? rgba[p + 1u] : 0u;
+            out[dst++] = a ? rgba[p + 0u] : 0u;
+            out[dst++] = a;
         }
     }
     usize and_off = 40u + xor_len;
@@ -631,7 +633,7 @@ static b32 ic_validate_ico(const u8 *ico, usize ico_len) {
             if (ic_get_u32_le(p + 4u) != (u32)sz) return 0;
             if (ic_get_u32_le(p + 8u) != (u32)(sz * 2)) return 0;
             if (ic_get_u16_le(p + 12u) != 1u || ic_get_u16_le(p + 14u) != 32u) return 0;
-            if (ic_get_u32_le(p + 16u) != 0u || ic_get_u32_le(p + 20u) != xor_len) return 0;
+            if (ic_get_u32_le(p + 16u) != 0u || ic_get_u32_le(p + 20u) != 0u) return 0;
         }
     }
     return 1;
