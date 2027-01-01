@@ -282,8 +282,55 @@ static void test_3d_objects_pick_focus(void) {
     os_mem_free(stl);
 }
 
+static void test_sheet_dates_google_sheets(void) {
+    i64 saved_unix = g_mock_unix_time;
+    g_mock_unix_time = 1798704000; /* 2026-12-31 08:00:00 UTC */
+    ArenaTemp scratch = scratch_begin(0, 0);
+    /* 12/31 -> M/D/YYYY with current year (2026 fallback when mock clock=0) */
+    CHECK(str_eq(note_tbl_fmt_cell_val(scratch.arena, STR("12/31"), COL_FMT_DATE), STR("12/31/2026")));
+    CHECK(str_eq(note_tbl_fmt_cell_val(scratch.arena, STR("1/5"), COL_FMT_DATE), STR("1/5/2026")));
+    CHECK(str_eq(note_tbl_fmt_cell_val(scratch.arena, STR("12-31"), COL_FMT_DATE), STR("12/31/2026")));
+    CHECK(str_eq(note_tbl_fmt_cell_val(scratch.arena, STR("1/5/26"), COL_FMT_DATE), STR("1/5/2026")));
+    CHECK(str_eq(note_tbl_fmt_cell_val(scratch.arena, STR("12/31/99"), COL_FMT_DATE), STR("12/31/1999")));
+    CHECK(str_eq(note_tbl_fmt_cell_val(scratch.arena, STR("2026-12-31"), COL_FMT_DATE), STR("12/31/2026")));
+    CHECK(str_eq(note_tbl_fmt_cell_val(scratch.arena, STR("Dec 31"), COL_FMT_DATE), STR("12/31/2026")));
+    CHECK(str_eq(note_tbl_fmt_cell_val(scratch.arena, STR("December 31, 2025"), COL_FMT_DATE), STR("12/31/2025")));
+    CHECK(str_eq(note_tbl_fmt_cell_val(scratch.arena, STR("31 Dec 2026"), COL_FMT_DATE), STR("12/31/2026")));
+    /* Invalid calendar dates rejected */
+    CHECK(note_tbl_fmt_cell_val(scratch.arena, STR("2/30/2026"), COL_FMT_DATE).len == 0);
+    CHECK(note_tbl_fmt_cell_val(scratch.arena, STR("2/29/2026"), COL_FMT_DATE).len == 0);
+    CHECK(str_eq(note_tbl_fmt_cell_val(scratch.arena, STR("2/29/2024"), COL_FMT_DATE), STR("2/29/2024")));
+    CHECK(note_tbl_fmt_cell_val(scratch.arena, STR("4/31"), COL_FMT_DATE).len == 0);
+    CHECK(note_tbl_fmt_cell_val(scratch.arena, STR("'12/31"), COL_FMT_DATE).len == 0);
+
+    /* Auto-fill on 12/31/2026 rolls cleanly across year boundary into 1/1/2027, 1/2/2027 */
+    NoteDoc doc = {0};
+    doc_init(&doc);
+    doc_set_text_mem(&doc, STR("index,date,price\n1,12/31/2026,$67.00\n2,,\n3,,"));
+    CHECK(note_tbl_autofill_range(&doc, ',', 1, 1, 1, 1, 1, 1, 3, 1, NTBL_FILL_SMART, 1.0));
+    u8 lb[128];
+    i64 gl = doc_read_line(&doc, 2, lb, sizeof(lb), 0, 0);
+    CHECK(str_eq(str_make(lb, (isize)gl), STR("2,1/1/2027,")));
+    gl = doc_read_line(&doc, 3, lb, sizeof(lb), 0, 0);
+    CHECK(str_eq(str_make(lb, (isize)gl), STR("3,1/2/2027,")));
+
+    /* Committed cell auto-formatting in Auto & Currency/Date columns */
+    NoteTableState ts = {0};
+    ts.has_header = 1;
+    ts.col_fmt[1] = COL_FMT_AUTO;
+    ts.col_fmt[2] = COL_FMT_CURRENCY;
+    CHECK(str_eq(note_tbl_format_committed_val(scratch.arena, &ts, 1, 1, STR("12/31")), STR("12/31/2026")));
+    CHECK(str_eq(note_tbl_format_committed_val(scratch.arena, &ts, 1, 1, STR("2026-12-31")), STR("2026-12-31")));
+    CHECK(str_eq(note_tbl_format_committed_val(scratch.arena, &ts, 1, 2, STR("67")), STR("$67.00")));
+    CHECK(str_eq(note_tbl_format_committed_val(scratch.arena, &ts, 0, 1, STR("12/31")), STR("12/31")));
+    doc_free(&doc);
+    scratch_end(scratch);
+    g_mock_unix_time = saved_unix;
+}
+
 static void run_vis_ext_tests(void) {
     test_sheet_formula_chain();
+    test_sheet_dates_google_sheets();
     test_svg_bugs_and_view();
     test_3d_objects_pick_focus();
 }

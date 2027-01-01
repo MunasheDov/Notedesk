@@ -311,40 +311,26 @@ static Str note_tbl_shift_formula(Arena *a, Str formula, i64 drow, i32 dcol) {
     return str_make(sb.buf, sb.len);
 }
 
-/* ---- ISO Date Civil Calendar Math (for Auto-Fill Date Series) ---- */
+/* ---- Committed Cell Auto-Formatting (Google Sheets parity) ---- */
 
-static b32 note_tbl_parse_iso_date(Str s, i64 *out_days) {
-    s = str_trim(s);
-    if (s.len != NTBL_OPS_DATE_LEN || s.data[NTBL_OPS_DATE_DASH1] != '-' ||
-        s.data[NTBL_OPS_DATE_DASH2] != '-') return 0;
-    i64 y = 0, m = 0, d = 0;
-    if (!str_parse_i64(str_slice(s, 0, NTBL_OPS_DATE_DASH1), &y) ||
-        !str_parse_i64(str_slice(s, NTBL_OPS_DATE_MON_S, NTBL_OPS_DATE_DASH2), &m) ||
-        !str_parse_i64(str_slice(s, NTBL_OPS_DATE_DAY_S, NTBL_OPS_DATE_LEN), &d)) return 0;
-    if (y < NOTE_TBL_DATE_YEAR_MIN || y > NOTE_TBL_DATE_YEAR_MAX ||
-        m < 1 || m > NOTE_TBL_DATE_MON_MAX || d < 1 || d > NOTE_TBL_DATE_DAY_MAX) return 0;
-    i64 yr = y - ((m <= 2) ? 1 : 0);
-    i64 era = (yr >= 0 ? yr : yr - (NTBL_OPS_ERA_YEARS - 1)) / NTBL_OPS_ERA_YEARS;
-    i64 yoe = yr - era * NTBL_OPS_ERA_YEARS;
-    i64 mp = m + (m > 2 ? -NTBL_OPS_MONTH_SHIFT : (NTBL_OPS_MONTH_MOD - NTBL_OPS_MONTH_SHIFT));
-    i64 doy = (NTBL_OPS_DOY_MUL * mp + NTBL_OPS_DOY_ADD) / NTBL_OPS_DOY_DIV + d - 1;
-    i64 doe = yoe * NTBL_OPS_DAYS_IN_YR + yoe / NTBL_OPS_YEAR_DIV_4 - yoe / NTBL_OPS_YEAR_DIV_100 + doy;
-    *out_days = era * NTBL_OPS_DAYS_PER_400Y + doe - NTBL_OPS_EPOCH_SHIFT;
-    return 1;
-}
-
-static Str note_tbl_fmt_iso_date(Arena *a, i64 days) {
-    i64 z = days + NTBL_OPS_EPOCH_SHIFT;
-    i64 era = (z >= 0 ? z : z - (NTBL_OPS_DAYS_PER_400Y - 1)) / NTBL_OPS_DAYS_PER_400Y;
-    i64 doe = z - era * NTBL_OPS_DAYS_PER_400Y;
-    i64 yoe = (doe - doe / NTBL_OPS_ERA_DAYS_ADJ1 + doe / NTBL_OPS_ERA_DAYS_ADJ2 - doe / NTBL_OPS_ERA_DAYS_ADJ3) / NTBL_OPS_DAYS_IN_YR;
-    i64 y = yoe + era * NTBL_OPS_ERA_YEARS;
-    i64 doy = doe - (NTBL_OPS_DAYS_IN_YR * yoe + yoe / NTBL_OPS_YEAR_DIV_4 - yoe / NTBL_OPS_YEAR_DIV_100);
-    i64 mp = (NTBL_OPS_YOE_DAY_MUL * doy + NTBL_OPS_YOE_DAY_ADD) / NTBL_OPS_YOE_DAY_DIV;
-    i64 d = doy - (NTBL_OPS_DOY_MUL * mp + NTBL_OPS_DOY_ADD) / NTBL_OPS_DOY_DIV + 1;
-    i64 m = mp + (mp < (NTBL_OPS_MONTH_MOD - 2) ? NTBL_OPS_MONTH_SHIFT : -(NTBL_OPS_MONTH_MOD - NTBL_OPS_MONTH_SHIFT));
-    if (m <= 2) y++;
-    return str_fmt(a, "%04lld-%02lld-%02lld", y, m, d);
+static Str note_tbl_format_committed_val(Arena *a, const NoteTableState *ts, i64 erow, i32 ecol, Str val) {
+    if (!a || !ts || (erow == 0 && ts->has_header) || val.len <= 0 ||
+        val.data[0] == '=' || val.data[0] == '\'' || ecol < 0 || ecol >= NOTE_TBL_MAX_COLS) {
+        return val;
+    }
+    NoteColFmt cfmt = (NoteColFmt)ts->col_fmt[ecol];
+    if (cfmt == COL_FMT_NUMBER || cfmt == COL_FMT_CURRENCY ||
+        cfmt == COL_FMT_PERCENT || cfmt == COL_FMT_DATE) {
+        Str fval = note_tbl_fmt_cell_val(a, val, cfmt);
+        if (fval.len > 0) return fval;
+    } else if (cfmt == COL_FMT_AUTO) {
+        i64 dy = 0, dm = 0, dd = 0;
+        NoteDateStyle dsty = NDATE_STYLE_MDY;
+        if (note_sheet_parse_date(val, &dy, &dm, &dd, &dsty)) {
+            return note_sheet_fmt_date(a, dy, dm, dd, dsty);
+        }
+    }
+    return val;
 }
 
 static b32 note_tbl_split_trailing_num(Str s, Str *out_pfx, i64 *out_num, i32 *out_digs) {
@@ -395,22 +381,24 @@ static Str note_tbl_autofill_gen(Arena *a, const Str *src, i32 src_n, i64 step_i
         return note_tbl_shift_formula(a, base, drow, dcol);
     }
     if (mode == NTBL_FILL_COPY) return base;
-    /* 2. ISO date linear series (YYYY-MM-DD) */
+    /* 2. Date linear series (M/D/YYYY, M/D, YYYY-MM-DD, named months; preserves style) */
     i64 d0 = 0, d1 = 0;
-    if (src_n == 1 && note_tbl_parse_iso_date(src[0], &d0)) {
-        return note_tbl_fmt_iso_date(a, d0 + step_idx);
+    NoteDateStyle dsty = NDATE_STYLE_MDY;
+    if (src_n == 1 && note_sheet_parse_date_days(src[0], &d0, &dsty)) {
+        return note_sheet_fmt_days(a, d0 + step_idx, dsty);
     }
-    if (src_n >= 2 && note_tbl_parse_iso_date(src[0], &d0) && note_tbl_parse_iso_date(src[1], &d1)) {
+    if (src_n >= 2 && note_sheet_parse_date_days(src[0], &d0, &dsty) &&
+        note_sheet_parse_date_days(src[1], &d1, 0)) {
         i64 dstep = d1 - d0;
         b32 all_d = 1;
         for (i32 i = 2; i < src_n; ++i) {
             i64 di = 0;
-            if (!note_tbl_parse_iso_date(src[i], &di) || di != d0 + (i64)i * dstep) {
+            if (!note_sheet_parse_date_days(src[i], &di, 0) || di != d0 + (i64)i * dstep) {
                 all_d = 0;
                 break;
             }
         }
-        if (all_d) return note_tbl_fmt_iso_date(a, d0 + step_idx * dstep);
+        if (all_d) return note_sheet_fmt_days(a, d0 + step_idx * dstep, dsty);
     }
     /* 3. Pure numeric linear progression */
     f64 n0 = 0.0, n1 = 0.0;

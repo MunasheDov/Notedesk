@@ -10,6 +10,7 @@
  */
 
 #include "app/note_types.h"
+#include "app/note_sheet_date.h"
 
 enum {
     NOTE_TBL_EOL_MAX = 2, NOTE_TBL_SCRATCH_EDIT_MAX = 65536, NOTE_TBL_SAMPLE_ROWS = 64,
@@ -846,30 +847,9 @@ static Str note_tbl_fmt_scaled_num(Arena *a, f64 val, i32 decimals, Str prefix, 
     return str_make(out, p);
 }
 static Str note_tbl_norm_date(Arena *a, Str s) {
-    s = str_trim(s);
-    if (!s.data || s.len <= 0) return STR_EMPTY;
-    i64 parts[NOTE_TBL_DEC_GROUP] = { 0, 0, 0 };
-    i32 pi = 0;
-    isize i = 0;
-    while (i < s.len && pi < NOTE_TBL_DEC_GROUP) {
-        isize start = i;
-        while (i < s.len && ascii_is_digit(s.data[i])) i++;
-        if (i == start || !str_parse_i64(str_slice(s, start, i), &parts[pi++])) return STR_EMPTY;
-        if (pi < NOTE_TBL_DEC_GROUP) {
-            if (i >= s.len || (s.data[i] != '/' && s.data[i] != '-')) return STR_EMPTY;
-            i++;
-        }
-    }
-    if (pi != NOTE_TBL_DEC_GROUP || i != s.len) return STR_EMPTY;
-    b32 ymd = (parts[0] >= NOTE_TBL_DATE_YEAR_MIN && parts[0] <= NOTE_TBL_DATE_YEAR_MAX) ? 1 : 0;
-    b32 end_y = (!ymd && parts[2] >= NOTE_TBL_DATE_YEAR_MIN && parts[2] <= NOTE_TBL_DATE_YEAR_MAX) ? 1 : 0;
-    if (!ymd && !end_y) return STR_EMPTY;
-    b32 mdy = (parts[0] >= 1 && parts[0] <= NOTE_TBL_DATE_MON_MAX) ? 1 : 0;
-    i64 yy = ymd ? parts[0] : parts[2];
-    i64 mm = ymd ? parts[1] : (mdy ? parts[0] : parts[1]);
-    i64 dd = ymd ? parts[2] : (mdy ? parts[1] : parts[0]);
-    return (mm >= 1 && mm <= NOTE_TBL_DATE_MON_MAX && dd >= 1 && dd <= NOTE_TBL_DATE_DAY_MAX)
-           ? str_fmt(a, "%04lld-%02lld-%02lld", yy, mm, dd) : STR_EMPTY;
+    i64 y = 0, m = 0, d = 0;
+    if (!note_sheet_parse_date(s, &y, &m, &d, 0)) return STR_EMPTY;
+    return note_sheet_fmt_date(a, y, m, d, NDATE_STYLE_MDY);
 }
 static Str note_tbl_fmt_cell_val(Arena *a, Str cur, NoteColFmt fmt) {
     if (fmt == COL_FMT_DATE) return note_tbl_norm_date(a, cur);

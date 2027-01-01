@@ -225,7 +225,10 @@ static b32 note_tbl_commit_edit(NoteApp *app, NoteTab *tab, NoteTableState *ts, 
     i32 ecol = ts->edit_col;
     ts->editing = 0;
     ts->editing_in_fx = 0;
+    ArenaTemp scratch = scratch_begin(0, 0);
+    val = note_tbl_format_committed_val(scratch.arena, ts, erow, ecol, val);
     b32 changed = note_tbl_set_cell(&tab->doc, note_tbl_delim(tab->lang), erow, ecol, val, now_sec);
+    scratch_end(scratch);
     if (changed) note_tbl_after_mut(app, tab, ts, 1, 0, now_sec);
     return changed;
 }
@@ -796,9 +799,15 @@ static i32 note_tbl_cell_text_x(const NoteTableState *ts, i32 col, u8 cell_align
     NoteColAlign al = (cell_align != (u8)NCELL_ALIGN_AUTO) ? (NoteColAlign)cell_align : (NoteColAlign)ts->col_align[col];
     if (al == COL_ALIGN_AUTO) {
         NoteColFmt fmt = (NoteColFmt)ts->col_fmt[col];
-        if (fmt == COL_FMT_NUMBER || fmt == COL_FMT_CURRENCY || fmt == COL_FMT_PERCENT) al = COL_ALIGN_RIGHT;
-        else if (fmt == COL_FMT_AUTO && cs.len > 0 && note_tbl_str_is_numeric(cs, 0)) al = COL_ALIGN_RIGHT;
-        else al = COL_ALIGN_LEFT;
+        if (fmt == COL_FMT_NUMBER || fmt == COL_FMT_CURRENCY ||
+            fmt == COL_FMT_PERCENT || fmt == COL_FMT_DATE) {
+            al = COL_ALIGN_RIGHT;
+        } else if (fmt == COL_FMT_AUTO && cs.len > 0 &&
+                   (note_tbl_str_is_numeric(cs, 0) || note_sheet_is_date(cs))) {
+            al = COL_ALIGN_RIGHT;
+        } else {
+            al = COL_ALIGN_LEFT;
+        }
     }
     return note_table_align_text_x((u8)al, fst, fpx, fit, cr, pad_x);
 }
