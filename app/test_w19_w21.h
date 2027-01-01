@@ -115,7 +115,7 @@ static void test_w19_i18n_catalog_and_plurals(void) {
     }
 
     CHECK(base_i18n_locale_count(&ext->cat) == 8);
-    CHECK(base_i18n_key_count(&ext->cat) == 530);
+    CHECK(base_i18n_key_count(&ext->cat) >= 530);
     CHECK(base_i18n_key_count(&ext->cat) == I18N_KEY_COUNT);
 
     static const char *const kWantCodes[8] = { "en", "ja", "zh", "ko", "de", "es", "ru", "fr" };

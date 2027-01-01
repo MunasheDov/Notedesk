@@ -258,21 +258,16 @@ static void w_tree_draw(UiFrame *f, const UiStyle *st, const WTreeModel *m,
     b32 redraw = 0;
 
     ui_surface_begin(uf.c, STR("w_tree"), r, UI_WF_NONE);
+    const OS_Input *inp = uf.inp;
+    b32 hot_wheel = uf.allow_input && ui_region_contains(r, inp->mouse_x, inp->mouse_y);
+    if (hot_wheel && ui_wheel_scroll_i32(&ts->scroll_row, max_sr, inp->scroll_y, (f32)WTREE_WHEEL_ROWS, 1.0f)) {
+        redraw = 1;
+    }
     wtree_draw_vbar(&uf, vbar_r, total, vis_rows, ts, &redraw);
 
     UI_VERIFY_SCOPE_BEGIN(uf.c, UI_WT_LIST_ROW, UI_WK_INTERACTIVE, STR("tree_body"), body_r,
                           UI_WF_ENABLED | UI_WF_ALLOW_TEXT_CLIP, "base/base_ui.h", __FILE__, __LINE__);
-    const OS_Input *inp = uf.inp;
     b32 hot = uf.allow_input && ui_region_contains(body_r, inp->mouse_x, inp->mouse_y);
-    if (hot && f32_abs(inp->scroll_y) > OS_SCROLL_EPS && max_sr > 0) {
-        i32 delta = (i32)(-inp->scroll_y * (f32)WTREE_WHEEL_ROWS);
-        if (delta == 0) delta = (inp->scroll_y > 0.0f) ? -1 : 1;
-        i32 nsr = i32_clamp(0, ts->scroll_row + delta, max_sr);
-        if (nsr != ts->scroll_row) {
-            ts->scroll_row = nsr;
-            redraw = 1;
-        }
-    }
     if (hot && total > 0) {
         i32 hr = ts->scroll_row + (inp->mouse_y - body_r.y) / lh;
         if (hr >= 0 && hr < total) {

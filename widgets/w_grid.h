@@ -270,13 +270,9 @@ static void w_grid_draw(UiFrame *f, const UiStyle *st, const WGridModel *m, WGri
     const OS_Input *inp = uf.inp;
     i32 mx = inp->mouse_x, my = inp->mouse_y, hover_div = IDX_NONE;
     b32 hot = uf.allow_input && ui_region_contains(grid_r, mx, my);
-    if (hot && f32_abs(inp->scroll_y) > OS_SCROLL_EPS && max_sr > 0) {
-        i64 d = (i64)(-inp->scroll_y * (f32)WGRID_WHEEL_N);
-        gs->scroll_row = i64_clamp(0, gs->scroll_row + ((d != 0) ? d : ((inp->scroll_y > 0.0f) ? -1 : 1)), max_sr);
-        redraw = 1;
-    }
-    if (hot && f32_abs(inp->scroll_x) > OS_SCROLL_EPS && max_sx > 0) {
-        gs->scroll_x = i32_clamp(0, gs->scroll_x + (i32)(-inp->scroll_x * (f32)ui_sc(z, WGRID_HSCR_DP, WGRID_HSCR_MIN)), max_sx);
+    if (hot && ui_wheel_scroll_i64(&gs->scroll_row, max_sr, inp, (f32)WGRID_WHEEL_N, 1.0f)) redraw = 1;
+    f32 hx_axis = ui_wheel_horiz_axis(inp);
+    if (hot && ui_wheel_scroll_i32(&gs->scroll_x, max_sx, hx_axis, (f32)ui_sc(z, WGRID_HSCR_DP, WGRID_HSCR_MIN), 1.0f)) {
         redraw = 1;
     }
     if (gs->resize_col >= 0) {

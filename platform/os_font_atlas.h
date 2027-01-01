@@ -8,9 +8,13 @@
 #include "base/base_os.h"
 
 enum {
-    OS_FONT_GLYPH_TABLE_CAP = 256,   /* Non-ASCII Unicode glyph slots (ASCII lives directly in page) */
-    OS_FONT_SLAB_BYTES      = 16384, /* Compact 16 KiB slabs (up to 512 KiB/bucket) */
-    OS_FONT_MAX_SLABS       = 32,
+    OS_FONT_GLYPH_INIT_CAP  = 1024,  /* Lazy initial non-ASCII hash table capacity (power of 2) */
+    OS_FONT_GLYPH_MAX_CAP   = 8192,  /* Max non-ASCII hash table capacity before clean recycle */
+    OS_FONT_LOAD_NUM        = 3,
+    OS_FONT_LOAD_DEN        = 4,
+    OS_FONT_SLAB_BYTES      = 16384, /* Compact 16 KiB slabs (up to 1 MiB/bucket, lazily allocated) */
+    OS_FONT_MAX_SLABS       = 64,
+    OS_FONT_SLAB_HEADROOM   = 4096,  /* Recycle before running dry on a large glyph */
     OS_FONT_GLYPH_MAX_DIM   = 256,
     OS_FONT_ASCII_LAST      = 126,
     OS_FONT_TAB_SPACES      = 4,
@@ -45,13 +49,15 @@ typedef struct {
 } OS_GlyphSlot;
 
 typedef struct {
-    u8          *slabs[OS_FONT_MAX_SLABS];
-    i32          slab_idx;
-    u32          slab_used;
-    OS_GlyphSlot slots[OS_FONT_GLYPH_TABLE_CAP];
-    OS_FontPage  page;
-    b32          page_ready;
-    b32          kern_ready;
+    u8           *slabs[OS_FONT_MAX_SLABS];
+    i32           slab_idx;
+    u32           slab_used;
+    OS_GlyphSlot *slots;
+    u32           slot_cap;
+    u32           slot_count;
+    OS_FontPage   page;
+    b32           page_ready;
+    b32           kern_ready;
 } OS_FontAtlas;
 
 static inline void os_font_atlas_reset(OS_FontAtlas *a) {
@@ -65,7 +71,10 @@ static inline void os_font_atlas_reset(OS_FontAtlas *a) {
     a->slab_used  = 0u;
     a->page_ready = 0;
     a->kern_ready = 0;
-    mem_zero(a->slots, sizeof(a->slots));
+    a->slot_count = 0u;
+    if (a->slots && a->slot_cap > 0u) {
+        mem_zero(a->slots, (usize)a->slot_cap * sizeof(OS_GlyphSlot));
+    }
     mem_zero(a->page.ascii_kern_26_6, sizeof(a->page.ascii_kern_26_6));
     mem_zero(a->page.ascii_subpx_ready, sizeof(a->page.ascii_subpx_ready));
 }
@@ -77,6 +86,12 @@ static inline void os_font_atlas_free(OS_FontAtlas *a) {
             a->slabs[si] = 0;
         }
     }
+    if (a->slots) {
+        os_mem_free(a->slots);
+        a->slots = 0;
+    }
+    a->slot_cap   = 0u;
+    a->slot_count = 0u;
     a->slab_idx   = 0;
     a->slab_used  = 0u;
     a->page_ready = 0;
@@ -88,6 +103,11 @@ static inline void os_font_atlas_mem_stats(const OS_FontAtlas *a, u64 struct_byt
     u64 cap = struct_bytes;
     u64 used = struct_bytes;
     if (a) {
+        if (a->slots && a->slot_cap > 0u) {
+            u64 tbytes = (u64)a->slot_cap * (u64)sizeof(OS_GlyphSlot);
+            cap += tbytes;
+            used += (u64)a->slot_count * (u64)sizeof(OS_GlyphSlot);
+        }
         for (i32 si = 0; si < OS_FONT_MAX_SLABS; ++si) {
             if (!a->slabs[si]) continue;
             cap += (u64)OS_FONT_SLAB_BYTES;
@@ -115,17 +135,79 @@ static inline u8 *os_font_atlas_alloc_glyph(OS_FontAtlas *a, u32 need) {
     return dst;
 }
 
+static inline void os_font_atlas_recycle_glyphs(OS_FontAtlas *a) {
+    a->slab_idx = 0;
+    a->slab_used = 0u;
+    a->slot_count = 0u;
+    if (a->slots && a->slot_cap > 0u) {
+        mem_zero(a->slots, (usize)a->slot_cap * sizeof(OS_GlyphSlot));
+    }
+    mem_zero(a->page.ascii_subpx_ready, sizeof(a->page.ascii_subpx_ready));
+}
+
+static inline b32 os_font_atlas_grow_slots(OS_FontAtlas *a, u32 new_cap) {
+    OS_GlyphSlot *ns = (OS_GlyphSlot *)os_mem_calloc((usize)new_cap, sizeof(OS_GlyphSlot));
+    if (!ns) return 0;
+    u32 nmask = new_cap - 1u;
+    if (a->slots && a->slot_cap > 0u) {
+        for (u32 i = 0u; i < a->slot_cap; ++i) {
+            if (!a->slots[i].valid) continue;
+            u32 key = (a->slots[i].codepoint << OS_FONT_KEY_PHASE_SHIFT) |
+                      (u32)(a->slots[i].phase & OS_FONT_PHASE_MASK);
+            u32 pos = (key * OS_FONT_HASH_MULT) & nmask;
+            for (u32 probe = 0u; probe < new_cap; ++probe) {
+                OS_GlyphSlot *dst = &ns[(pos + probe) & nmask];
+                if (!dst->valid) {
+                    *dst = a->slots[i];
+                    break;
+                }
+            }
+        }
+        os_mem_free(a->slots);
+    }
+    a->slots = ns;
+    a->slot_cap = new_cap;
+    return 1;
+}
+
 static inline OS_GlyphSlot *os_font_atlas_lookup(OS_FontAtlas *a, u32 cp, u8 phase, b32 *out_hit) {
-    u32 mask = OS_FONT_GLYPH_TABLE_CAP - 1u;
-    u32 key  = (cp << OS_FONT_KEY_PHASE_SHIFT) | (u32)(phase & OS_FONT_PHASE_MASK);
+    u8 ph = phase & OS_FONT_PHASE_MASK;
+    if (!a->slots || a->slot_cap == 0u) {
+        if (!os_font_atlas_grow_slots(a, OS_FONT_GLYPH_INIT_CAP)) {
+            *out_hit = 0;
+            return 0;
+        }
+    }
+    u32 mask = a->slot_cap - 1u;
+    u32 key  = (cp << OS_FONT_KEY_PHASE_SHIFT) | (u32)ph;
     u32 slot = (key * OS_FONT_HASH_MULT) & mask;
-    for (u32 probe = 0u; probe < OS_FONT_GLYPH_TABLE_CAP; ++probe) {
+    for (u32 probe = 0u; probe < a->slot_cap; ++probe) {
         OS_GlyphSlot *s = &a->slots[(slot + probe) & mask];
-        if (s->valid && s->codepoint == cp && s->phase == phase) {
+        if (s->valid && s->codepoint == cp && s->phase == ph) {
             *out_hit = 1;
             return s;
         }
+        if (!s->valid) break;
+    }
+
+    b32 slabs_low = (a->slab_idx + 1 >= OS_FONT_MAX_SLABS &&
+                     a->slab_used + OS_FONT_SLAB_HEADROOM > OS_FONT_SLAB_BYTES) ? 1 : 0;
+    if (slabs_low) {
+        os_font_atlas_recycle_glyphs(a);
+    } else if (a->slot_count * OS_FONT_LOAD_DEN >= a->slot_cap * OS_FONT_LOAD_NUM) {
+        if (a->slot_cap < OS_FONT_GLYPH_MAX_CAP) {
+            if (!os_font_atlas_grow_slots(a, a->slot_cap * 2u)) os_font_atlas_recycle_glyphs(a);
+        } else {
+            os_font_atlas_recycle_glyphs(a);
+        }
+    }
+
+    mask = a->slot_cap - 1u;
+    slot = (key * OS_FONT_HASH_MULT) & mask;
+    for (u32 probe = 0u; probe < a->slot_cap; ++probe) {
+        OS_GlyphSlot *s = &a->slots[(slot + probe) & mask];
         if (!s->valid) {
+            a->slot_count++;
             *out_hit = 0;
             return s;
         }

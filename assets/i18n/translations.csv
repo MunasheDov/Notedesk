@@ -547,3 +547,178 @@ vis_maya,,Maya,Maya,Maya,Maya,Maya,Maya,Maya,Maya
 vis_cad,,CAD,CAD,CAD,CAD,CAD,CAD,CAD,CAO
 vis_simplified,,Simplified preview (complex file),簡易プレビュー (複雑なファイル),简化预览 (复杂文件),간략화된 미리 보기 (복잡한 파일),Vereinfachte Vorschau (komplexe Datei),Vista previa simplificada (archivo complejo),Упрощённый просмотр (сложный файл),Aperçu simplifié (fichier complexe)
 vis_simplified_mesh,,Simplified mesh preview,簡易メッシュプレビュー,简化网格预览,간략화된 메시 미리 보기,Vereinfachte Netzvorschau,Vista previa de malla simplificada,Упрощённый просмотр сетки,Aperçu du maillage simplifié
+# ---- Spell Check, Language Picker, Banners, Export & Palette ----
+set_spell_check,,Spell check,スペルチェック,拼写检查,맞춤법 검사,Rechtschreibprüfung,Corrector ortográfico,Проверка орфографии,Vérification orthographique
+set_spell_check_help,,Underline misspelled words in documents and Markdown notes,文書や Markdown メモでスペルミスの単語に下線を表示します,在文档和 Markdown 笔记中为拼写错误的单词添加下划线,문서 및 Markdown 메모에서 철자가 틀린 단어에 밑줄 표시,Falsch geschriebene Wörter in Dokumenten und Markdown-Notizen unterstreichen,Subrayar las palabras mal escritas en documentos y notas Markdown,Подчёркивать слова с ошибками в документах и заметках Markdown,Souligner les mots mal orthographiés dans les documents et notes Markdown
+set_search_languages,,Search languages…,言語を検索…,搜索语言…,언어 검색…,Sprachen suchen…,Buscar idiomas…,Поиск языков…,Rechercher une langue…
+set_no_matching_languages,,No matching languages,一致する言語がありません,没有匹配的语言,일치하는 언어 없음,Keine passenden Sprachen,No hay idiomas coincidentes,Языки не найдены,Aucune langue correspondante
+ctx_add_to_dict,,Add to Dictionary,辞書に追加,添加到词典,사전에 추가,Zum Wörterbuch hinzufügen,Añadir al diccionario,Добавить в словарь,Ajouter au dictionnaire
+ctx_ignore_word,,Ignore Word,単語を無視,忽略此词,단어 무시,Wort ignorieren,Ignorar palabra,Пропустить слово,Ignorer le mot
+cat_search,,Search,検索,搜索,검색,Suchen,Buscar,Поиск,Recherche
+cat_view_md_help,,"View, Markdown & Help",表示、Markdown、ヘルプ,查看、Markdown 与帮助,"보기, Markdown 및 도움말","Ansicht, Markdown & Hilfe","Ver, Markdown y ayuda","Вид, Markdown и справка","Affichage, Markdown et aide"
+export_tip_csv_plain,,Exports rows as plain separated text without column widths or formatting.,列幅や書式を含まない区切り文字テキストとして行をエクスポートします。,将行导出为不含列宽或格式的纯分隔文本。,열 너비나 서식 없이 일반 구분 텍스트로 행을 내보냅니다.,Exportiert Zeilen als einfachen getrennten Text ohne Spaltenbreiten oder Formatierung.,Exporta las filas como texto plano separado sin anchos de columna ni formato.,Экспортирует строки как обычный текст с разделителями без ширины столбцов и форматирования.,Exporte les lignes en texte séparé brut sans largeur de colonne ni mise en forme.
+export_tip_pdf_imgs,,Fixed-page document ready for sharing or printing. Embedded images appear as captions.,共有や印刷に適した固定レイアウトの文書です。埋め込み画像はキャプションとして表示されます。,适合分享或打印的固定版式文档。嵌入图片将显示为标题说明。,공유하거나 인쇄하기 좋은 고정 페이지 문서입니다. 포함된 이미지는 캡션으로 표시됩니다.,Dokument mit festem Seitenlayout zum Teilen oder Drucken. Eingebettete Bilder erscheinen als Beschriftungen.,Documento de páginas fijas listo para compartir o imprimir. Las imágenes incrustadas aparecen como pies de foto.,Документ с фиксированной вёрсткой для отправки или печати. Встроенные изображения отображаются подписями.,Document à mise en page fixe prêt pour le partage ou l'impression. Les images intégrées apparaissent en légendes.
+export_tip_pdf_tables,,Fixed-page document ready for sharing or printing. Wide tables may wrap across pages.,共有や印刷に適した固定レイアウトの文書です。幅の広い表は複数ページに折り返される場合があります。,适合分享或打印的固定版式文档。宽表格可能会跨页换行。,공유하거나 인쇄하기 좋은 고정 페이지 문서입니다. 넓은 표는 여러 페이지에 걸쳐 줄 바꿈될 수 있습니다.,Dokument mit festem Seitenlayout zum Teilen oder Drucken. Breite Tabellen können über Seiten umbrechen.,Documento de páginas fijas listo para compartir o imprimir. Las tablas anchas pueden dividirse entre páginas.,Документ с фиксированной вёрсткой для отправки или печати. Широкие таблицы могут переноситься на другие страницы.,Document à mise en page fixe prêt pour le partage ou l'impression. Les tableaux larges peuvent passer sur plusieurs pages.
+export_tip_html_table,,Standalone web page with a formatted table.,整形された表を含む単体の Web ページです。,包含格式化表格的独立网页。,서식이 적용된 표가 포함된 독립 실행형 웹 페이지입니다.,Eigenständige Webseite mit einer formatierten Tabelle.,Página web independiente con una tabla con formato.,Автономная веб-страница с форматированной таблицей.,Page Web autonome contenant un tableau mis en forme.
+export_tip_copy_doc,,Export a copy of this document.,このドキュメントのコピーをエクスポートします。,导出此文档的副本。,이 문서의 사본을 내보냅니다.,Eine Kopie dieses Dokuments exportieren.,Exportar una copia de este documento.,Экспортировать копию этого документа.,Exporter une copie de ce document.
+palette_type_cmd,,Type a command…,コマンドを入力…,输入命令…,명령 입력…,Befehl eingeben…,Escribe un comando…,Введите команду…,Saisir une commande…
+banner_recovered,,Recovered unsaved changes from a previous session,前回のセッションから未保存の変更を復元しました,已从上次会话恢复未保存的更改,이전 세션에서 저장되지 않은 변경 사항을 복구함,Ungespeicherte Änderungen aus einer vorherigen Sitzung wiederhergestellt,Se recuperaron cambios sin guardar de una sesión anterior,Восстановлены несохранённые изменения из предыдущего сеанса,Modifications non enregistrées récupérées d'une session précédente
+btn_discard_reload,,Discard & Reload,破棄して再読み込み,放弃并重新加载,버리고 다시 불러오기,Verwerfen & neu laden,Descartar y recargar,Отменить и перезагрузить,Ignorer et recharger
+btn_keep,,Keep,保持,保留,유지,Behalten,Conservar,Оставить,Conserver
+banner_disk_changed,,This file changed on disk,このファイルはディスク上で変更されました,此文件已在磁盘上被修改,이 파일이 디스크에서 변경되었습니다,Diese Datei wurde auf dem Datenträger geändert,Este archivo ha cambiado en el disco,Этот файл был изменён на диске,Ce fichier a été modifié sur le disque
+btn_keep_mine,,Keep Mine,自分の変更を保持,保留我的版本,내 변경 사항 유지,Meine behalten,Conservar los míos,Оставить мою версию,Garder ma version
+btn_compare,,Compare,比較,比较,비교,Vergleichen,Comparar,Сравнить,Comparer
+banner_disk_removed,,This file was removed from disk,このファイルはディスクから削除されました,此文件已从磁盘中删除,이 파일이 디스크에서 제거되었습니다,Diese Datei wurde vom Datenträger entfernt,Este archivo se eliminó del disco,Этот файл был удалён с диска,Ce fichier a été supprimé du disque
+btn_dismiss,,Dismiss,閉じる,忽略,닫기,Schließen,Descartar,Скрыть,Ignorer
+btn_save_again,,Save Again,もう一度保存,重新保存,다시 저장,Erneut speichern,Guardar de nuevo,Сохранить снова,Enregistrer à nouveau
+find_searching,,Searching…,検索中…,正在搜索…,검색 중…,Suche läuft…,Buscando…,Поиск…,Recherche…
+# ---- Chrome & Status Bar Additions ----
+tab_diff,,Diff,差分,差异,비교,Diff,Diferencias,Сравнение,Diff
+cmd_toggle_table_grid,,Toggle Table Grid,テーブルグリッドを切り替え,切换表格网格,표 격자 전환,Tabellenraster umschalten,Alternar cuadrícula de tabla,Переключить табличную сетку,Activer/désactiver la grille de tableau
+tip_table_binary_unavail,,Table view unavailable for binary file,バイナリファイルではテーブルビューを使用できません,二进制文件不可使用表格视图,바이너리 파일에는 표 보기를 사용할 수 없습니다,Tabellenansicht für Binärdateien nicht verfügbar,La vista de tabla no está disponible para archivos binarios,Табличный вид недоступен для бинарных файлов,Vue tableau indisponible pour un fichier binaire
+tip_overlay_prev,,Previous hint,前のヒント,上一条提示,이전 힌트,Vorheriger Hinweis,Sugerencia anterior,Предыдущая подсказка,Indication précédente
+tip_overlay_next,,Next hint,次のヒント,下一条提示,다음 힌트,Nächster Hinweis,Siguiente sugerencia,Следующая подсказка,Indication suivante
+tip_overlay_clear,,Clear hints,ヒントをクリア,清除提示,힌트 지우기,Hinweise löschen,Borrar sugerencias,Очистить подсказки,Effacer les indications
+tip_lang_manual,,Language: {0} (set by user) - click to change or reset to Auto,言語: {0} (手動設定) - クリックして変更または自動に戻す,语言：{0}（手动设置）- 点击更改或重置为自动,언어: {0} (사용자 설정) - 클릭하여 변경하거나 자동으로 재설정,Sprache: {0} (manuell festgelegt) – klicken zum Ändern oder Zurücksetzen auf Auto,Idioma: {0} (manual) — haz clic para cambiar o restablecer a Auto,Язык: {0} (задан вручную) — нажмите для смены или сброса на Авто,Langage : {0} (manuel) — cliquer pour changer ou rétablir Auto
+tip_convert_eol,,Convert line endings (LF / CRLF / CR),改行コードを変換 (LF / CRLF / CR),转换换行符 (LF / CRLF / CR),줄 끝 문자 변환 (LF / CRLF / CR),Zeilenenden konvertieren (LF / CRLF / CR),Convertir saltos de línea (LF / CRLF / CR),Преобразовать концы строк (LF / CRLF / CR),Convertir les fins de ligne (LF / CRLF / CR)
+status_scratch_unsaved,,Scratch (unsaved),メモ (未保存),草稿（未保存）,메모 (저장되지 않음),Notiz (ungespeichert),Borrador (sin guardar),Черновик (не сохранён),Brouillon (non enregistré)
+status_scratch_autosaved,,Scratch (auto-saved),メモ (自動保存済み),草稿（自动保存）,메모 (자동 저장됨),Notiz (automatisch gespeichert),Borrador (guardado automáticamente),Черновик (автосохранение),Brouillon (enregistré auto)
+status_row_col,,"Row {0}, Col {1}",{0} 行、{1} 列,"行 {0}, 列 {1}","행 {0}, 열 {1}","Zeile {0}, Sp {1}","Fila {0}, Col. {1}","Стр {0}, Стлб {1}","Lig {0}, Col {1}"
+status_tbl_sel,,{0}×{1} sel,{0}×{1} 選択,{0}×{1} 已选,{0}×{1} 선택,{0}×{1} ausgew.,{0}×{1} sel.,{0}×{1} выд.,{0}×{1} sél.
+status_sel_approx,,Sel: {0},選択: {0},已选：{0},선택: {0},Ausw.: {0},Sel.: {0},Выд.: {0},Sél. : {0}
+status_sel_chars_words,,Sel: {0} ({1}),選択: {0} ({1}),已选：{0} ({1}),선택: {0} ({1}),Ausw.: {0} ({1}),Sel.: {0} ({1}),Выд.: {0} ({1}),Sél. : {0} ({1})
+status_word,status,Word,文書,文档,문서,Dokument,Documento,Документ,Document
+status_rec,,REC,記録中,录制中,기록 중,AUFN,GRAB,ЗАП,ENR
+n_cursor_one,plural_one,{0} cursor,{0} カーソル,{0} 个光标,커서 {0}개,{0} Cursor,{0} cursor,{0} курсор,{0} curseur
+n_cursor_few,plural_few,{0} cursors,{0} カーソル,{0} 个光标,커서 {0}개,{0} Cursor,{0} cursores,{0} курсора,{0} curseurs
+n_cursor_many,plural_many,{0} cursors,{0} カーソル,{0} 个光标,커서 {0}개,{0} Cursor,{0} cursores,{0} курсоров,{0} curseurs
+# ---- Recent Files Additions ----
+recent_removed_missing,,Removed missing file from Recent,存在しないファイルを履歴から削除しました,已从最近列表中移除缺失文件,최근 목록에서 없는 파일을 제거함,Fehlende Datei aus „Zuletzt verwendet“ entfernt,Se eliminó el archivo no encontrado de Recientes,Отсутствующий файл удалён из недавних,Fichier introuvable retiré des récents
+recent_missing,,Missing,不明,缺失,없음,Fehlt,No encontrado,Отсутствует,Introuvable
+col_lines,col,Lines,行数,行数,줄 수,Zeilen,Líneas,Строки,Lignes
+# ---- Folder Sidebar & Outline ----
+dir_folder,,Folder,フォルダー,文件夹,폴더,Ordner,Carpeta,Папка,Dossier
+dir_close_sidebar,,Close Folder Sidebar,フォルダーサイドバーを閉じる,关闭文件夹侧边栏,폴더 사이드바 닫기,Ordner-Seitenleiste schließen,Cerrar panel de carpetas,Закрыть панель папок,Fermer le panneau des dossiers
+dir_refresh,,Refresh Folder,フォルダーを更新,刷新文件夹,폴더 새로 고침,Ordner aktualisieren,Actualizar carpeta,Обновить папку,Actualiser le dossier
+dir_parent,,Parent Folder (..),親フォルダー (..),上级文件夹 (..),상위 폴더 (..),Übergeordneter Ordner (..),Carpeta superior (..),Родительская папка (..),Dossier parent (..)
+dir_empty_folder,,(Empty folder),(空のフォルダー),（空文件夹）,(빈 폴더),(Leerer Ordner),(Carpeta vacía),(Пустая папка),(Dossier vide)
+dir_empty_badge,,(empty),(空),（空）,(비어 있음),(leer),(vacía),(пусто),(vide)
+outline_title,,Outline,アウトライン,大纲,개요,Gliederung,Esquema,Структура,Plan
+outline_empty,,No headings or symbols,見出しやシンボルがありません,无标题或符号,제목이나 심볼 없음,Keine Überschriften oder Symbole,Sin encabezados ni símbolos,Нет заголовков или символов,Aucun titre ni symbole
+outline_close_tip,,Close Document Map (Ctrl+Shift+O),ドキュメントマップを閉じる (Ctrl+Shift+O),关闭文档大纲 (Ctrl+Shift+O),문서 개요 닫기 (Ctrl+Shift+O),Dokumentgliederung schließen (Ctrl+Shift+O),Cerrar mapa del documento (Ctrl+Shift+O),Закрыть структуру документа (Ctrl+Shift+O),Fermer le plan du document (Ctrl+Shift+O)
+# ---- Document Modes ----
+mode_plain,,Plain,プレーン,纯文本,일반,Text,Plano,Текст,Brut
+mode_code,,Code,コード,代码,코드,Code,Código,Код,Code
+mode_document,,Document,文書,文档,문서,Dokument,Documento,Документ,Document
+mode_markdown,,Markdown,Markdown,Markdown,Markdown,Markdown,Markdown,Markdown,Markdown
+mode_html,,HTML,HTML,HTML,HTML,HTML,HTML,HTML,HTML
+mode_sheet,,Sheet,シート,表格,시트,Tabelle,Hoja,Таблица,Feuille
+mode_spreadsheet,,Spreadsheet,スプレッドシート,电子表格,스프레드시트,Tabelle,Hoja de cálculo,Таблица,Feuille de calcul
+mode_db,,DB,DB,数据库,DB,DB,BD,БД,BD
+mode_database,,Database,データベース,数据库,데이터베이스,Datenbank,Base de datos,База данных,Base de données
+mode_desc_plain,,Clean plain text and distraction-free scratch notes,シンプルなプレーンテキストと集中して書けるメモ,简洁纯文本与免打扰草稿笔记,깔끔한 일반 텍스트와 방해 없는 메모,Schlichter Klartext und ablenkungsfreie Notizen,Texto plano limpio y borradores sin distracciones,Чистый текст и черновики без отвлечений,Texte brut épuré et brouillons sans distraction
+mode_desc_code,,"Syntax highlighting, indentation and code navigation",シンタックスハイライト、インデント、コードナビゲーション,语法高亮、智能缩进与代码导航,"구문 강조, 들여쓰기 및 코드 탐색","Syntaxhervorhebung, Einrückung und Code-Navigation","Resaltado de sintaxis, sangría y navegación de código","Подсветка синтаксиса, отступы и навигация по коду","Coloration syntaxique, indentation et navigation dans le code"
+mode_desc_document,,Word processing with formatting bar and page ruler,書式バーとページルーラーを備えた文書作成モード,带有格式工具栏和页面标尺的文字处理模式,서식 표시줄과 페이지 눈금자가 있는 문서 작성,Textverarbeitung mit Formatierungsleiste und Seitenlineal,Procesador de textos con barra de formato y regla de página,Текстовый процессор с панелью форматирования и линейкой,Traitement de texte avec barre de mise en forme et règle de page
+mode_desc_markdown,,Obsidian-style hybrid Markdown WYSIWYG editing,Obsidian 風のハイブリッド Markdown WYSIWYG 編集,类 Obsidian 的混合 Markdown 所见即所得编辑,Obsidian 스타일의 하이브리드 Markdown WYSIWYG 편집,Hybride Markdown-WYSIWYG-Bearbeitung im Obsidian-Stil,Edición híbrida Markdown WYSIWYG al estilo Obsidian,Гибридное WYSIWYG-редактирование Markdown в стиле Obsidian,Édition hybride Markdown WYSIWYG de style Obsidian
+mode_desc_html,,Live HTML WYSIWYG preview and clean source editing,ライブ HTML WYSIWYG プレビューとソース編集,实时 HTML 所见即所得预览与源码编辑,실시간 HTML WYSIWYG 미리 보기 및 소스 편집,Live-HTML-WYSIWYG-Vorschau und Quellcodebearbeitung,Vista previa HTML WYSIWYG en vivo y edición de código fuente,Живой WYSIWYG-просмотр HTML и редактирование исходного кода,Aperçu HTML WYSIWYG en direct et édition du code source
+mode_desc_sheet,,"Interactive CSV, TSV and multi-sheet table grid",CSV・TSV・複数シート対応のインタラクティブ表グリッド,交互式 CSV、TSV 与多工作表表格网格,"대화형 CSV, TSV 및 다중 시트 표 격자","Interaktives CSV-, TSV- und mehrseitiges Tabellenraster","Cuadrícula interactiva para CSV, TSV y libros con varias hojas","Интерактивная табличная сетка для CSV, TSV и многолистовых книг","Grille interactive pour CSV, TSV et classeurs multi-feuilles"
+mode_desc_db,,"SQLite database workbench, schema browser and SQL console",SQLite データベースワークベンチ、スキーマブラウザー、SQL コンソール,SQLite 数据库工作台、架构浏览器与 SQL 控制台,"SQLite 데이터베이스 워크벤치, 스키마 브라우저 및 SQL 콘솔","SQLite-Datenbank-Workbench, Schema-Browser und SQL-Konsole","Entorno SQLite, explorador de esquemas y consola SQL","Среда SQLite, обозреватель схемы и SQL-консоль","Atelier SQLite, explorateur de schéma et console SQL"
+mode_desc_binary,,Binary header inspector and hex viewer,バイナリヘッダーインスペクターと 16進数ビューアー,二进制文件头检查器与十六进制查看器,바이너리 헤더 검사기 및 16진수 뷰어,Binärheader-Inspektor und Hex-Betrachter,Inspector de cabeceras binarias y visor hexadecimal,Инспектор заголовков бинарных файлов и Hex-просмотр,Inspecteur d'en-têtes binaires et visionneuse hexadécimale
+status_mode,,Mode: {0},モード: {0},模式：{0},모드: {0},Modus: {0},Modo: {0},Режим: {0},Mode : {0}
+tip_doc_mode,,Document Mode: {0} (click to switch),ドキュメントモード: {0} (クリックして切り替え),文档模式：{0}（点击切换）,문서 모드: {0} (클릭하여 전환),Dokumentmodus: {0} (zum Wechseln klicken),Modo de documento: {0} (haz clic para cambiar),Режим документа: {0} (нажмите для смены),Mode de document : {0} (cliquer pour changer)
+# ---- 3D & Visual Preview Additions ----
+vis_3d_preview_short,,3D Preview,3D プレビュー,3D 预览,3D 미리 보기,3D-Vorschau,Vista previa 3D,3D-просмотр,Aperçu 3D
+vis_3d_mesh_preview,,3D Mesh Preview,3D メッシュプレビュー,3D 网格预览,3D 메시 미리 보기,3D-Netzvorschau,Vista previa de malla 3D,Просмотр 3D-сетки,Aperçu de maillage 3D
+vis_3d_viewport,,3D Viewport,3D ビューポート,3D 视口,3D 뷰포트,3D-Ansichtsfenster,Visor 3D,3D-окно,Vue 3D
+vis_empty_3d,,Empty 3D mesh,空の 3D メッシュ,空 3D 网格,빈 3D 메시,Leeres 3D-Netz,Malla 3D vacía,Пустая 3D-сетка,Maillage 3D vide
+vis_no_preview,,No visual preview available,ビジュアルプレビューは利用できません,无可用可视化预览,사용 가능한 시각 미리 보기 없음,Keine visuelle Vorschau verfügbar,No hay vista previa visual disponible,Визуальный просмотр недоступен,Aucun aperçu visuel disponible
+vis_cam_iso,,Iso,等角,等轴测,등각,Iso,Iso,Изометрия,Iso
+vis_cam_front,,Front,正面,正面,정면,Vorne,Frontal,Спереди,Face
+vis_cam_side,,Side,側面,侧面,측면,Seite,Lateral,Сбоку,Côté
+vis_cam_top,,Top,上面,顶面,윗면,Oben,Superior,Сверху,Dessus
+vis_cam_view_fmt,,View: {0},視点: {0},视角：{0},보기: {0},Ansicht: {0},Vista: {0},Вид: {0},Vue : {0}
+vis_3d_stats_simp,,Simplified · {0} tris · {1} verts,簡易表示 · {0} 三角形 · {1} 頂点,简化 · {0} 三角面 · {1} 顶点,간략화 · {0} 삼각형 · {1} 정점,Vereinfacht · {0} Dreiecke · {1} Vertices,Simplificado · {0} tri. · {1} vért.,Упрощённо · {0} треуг. · {1} верш.,Simplifié · {0} tri. · {1} sommets
+vis_3d_stats,,{0} tris · {1} verts,{0} 三角形 · {1} 頂点,{0} 三角面 · {1} 顶点,{0} 삼각형 · {1} 정점,{0} Dreiecke · {1} Vertices,{0} tri. · {1} vért.,{0} треуг. · {1} верш.,{0} tri. · {1} sommets
+vis_3d_stats_mats,,{0} tris · {1} verts · {2},{0} 三角形 · {1} 頂点 · {2},{0} 三角面 · {1} 顶点 · {2},{0} 삼각형 · {1} 정점 · {2},{0} Dreiecke · {1} Vertices · {2},{0} tri. · {1} vért. · {2},{0} треуг. · {1} верш. · {2},{0} tri. · {1} sommets · {2}
+n_mat_one,plural_one,{0} mat,{0} 材質,{0} 材质,재질 {0}개,{0} Mat.,{0} mat.,{0} мат.,{0} mat.
+n_mat_few,plural_few,{0} mats,{0} 材質,{0} 材质,재질 {0}개,{0} Mat.,{0} mats.,{0} мат.,{0} mat.
+n_mat_many,plural_many,{0} mats,{0} 材質,{0} 材质,재질 {0}개,{0} Mat.,{0} mats.,{0} мат.,{0} mat.
+vis_graph_stats,,"{0} nodes, {1} edges",{0} ノード、{1} エッジ,{0} 个节点，{1} 条边,"노드 {0}개, 엣지 {1}개","{0} Knoten, {1} Kanten","{0} nodos, {1} aristas","{0} узл., {1} рёбер","{0} nœuds, {1} arêtes"
+n_material_one,plural_one,{0} material,{0} マテリアル,{0} 个材质,재질 {0}개,{0} Material,{0} material,{0} материал,{0} matériau
+n_material_few,plural_few,{0} materials,{0} マテリアル,{0} 个材质,재질 {0}개,{0} Materialien,{0} materiales,{0} материала,{0} matériaux
+n_material_many,plural_many,{0} materials,{0} マテリアル,{0} 个材质,재질 {0}개,{0} Materialien,{0} materiales,{0} материалов,{0} matériaux
+vis_ctrl_hint_std,,LMB Orbit · RMB/Shift+LMB Pan · Wheel Zoom · F Frame,左ドラッグ 回転 · 右/Shift+左 パン · ホイール 拡大縮小 · F 全体表示,左键 旋转 · 右键/Shift+左键 平移 · 滚轮 缩放 · F 居中,좌클릭 회전 · 우클릭/Shift+좌클릭 이동 · 휠 확대/축소 · F 맞추기,LMT Drehen · RMT/Shift+LMT Verschieben · Rad Zoom · F Zentrieren,BI Rotar · BD/Shift+BI Desplazar · Rueda Zoom · F Encuadrar,ЛКМ Орбита · ПКМ/Shift+ЛКМ Сдвиг · Колесо Зум · F В кадр,BG Orbiter · BD/Maj+BG Panoramique · Molette Zoom · F Cadrer
+vis_ctrl_hint_blender,,MMB Orbit · Shift+MMB Pan · Ctrl+MMB/Wheel Zoom · F Frame,中ドラッグ 回転 · Shift+中 パン · Ctrl+中/ホイール 拡大縮小 · F 全体表示,中键 旋转 · Shift+中键 平移 · Ctrl+中键/滚轮 缩放 · F 居中,가운데 클릭 회전 · Shift+가운데 이동 · Ctrl+가운데/휠 확대/축소 · F 맞추기,MMT Drehen · Shift+MMT Verschieben · Strg+MMT/Rad Zoom · F Zentrieren,BC Rotar · Shift+BC Desplazar · Ctrl+BC/Rueda Zoom · F Encuadrar,СКМ Орбита · Shift+СКМ Сдвиг · Ctrl+СКМ/Колесо Зум · F В кадр,BM Orbiter · Maj+BM Panoramique · Ctrl+BM/Molette Zoom · F Cadrer
+vis_ctrl_hint_maya,,Alt+LMB Orbit · Alt+MMB Pan · Alt+RMB/Wheel Zoom · F Frame,Alt+左 回転 · Alt+中 パン · Alt+右/ホイール 拡大縮小 · F 全体表示,Alt+左键 旋转 · Alt+中键 平移 · Alt+右键/滚轮 缩放 · F 居中,Alt+좌클릭 회전 · Alt+가운데 이동 · Alt+우클릭/휠 확대/축소 · F 맞추기,Alt+LMT Drehen · Alt+MMT Verschieben · Alt+RMT/Rad Zoom · F Zentrieren,Alt+BI Rotar · Alt+BC Desplazar · Alt+BD/Rueda Zoom · F Encuadrar,Alt+ЛКМ Орбита · Alt+СКМ Сдвиг · Alt+ПКМ/Колесо Зум · F В кадр,Alt+BG Orbiter · Alt+BM Panoramique · Alt+BD/Molette Zoom · F Cadrer
+vis_ctrl_hint_cad,,MMB/RMB Orbit · Ctrl+MMB/Shift+RMB Pan · Wheel Zoom · F Frame,中/右ドラッグ 回転 · Ctrl+中/Shift+右 パン · ホイール 拡大縮小 · F 全体表示,中/右键 旋转 · Ctrl+中键/Shift+右键 平移 · 滚轮 缩放 · F 居中,가운데/우클릭 회전 · Ctrl+가운데/Shift+우클릭 이동 · 휠 확대/축소 · F 맞추기,MMT/RMT Drehen · Strg+MMT/Shift+RMT Verschieben · Rad Zoom · F Zentrieren,BC/BD Rotar · Ctrl+BC/Shift+BD Desplazar · Rueda Zoom · F Encuadrar,СКМ/ПКМ Орбита · Ctrl+СКМ/Shift+ПКМ Сдвиг · Колесо Зум · F В кадр,BM/BD Orbiter · Ctrl+BM/Maj+BD Panoramique · Molette Zoom · F Cadrer
+# ---- Binary Inspector Additions ----
+bin_dynamic_libs,,Dynamic — {0},動的 — {0},动态 — {0},동적 — {0},Dynamisch — {0},Dinámico — {0},Динамическая — {0},Dynamique — {0}
+bin_size_bytes,,{0} ({1} bytes),{0} ({1} バイト),{0} ({1} 字节),{0} ({1}바이트),{0} ({1} Bytes),{0} ({1} bytes),{0} ({1} байт),{0} ({1} octets)
+bin_sections_hi_ent,,Sections ({0}) — {1} high-entropy (> 7.2),セクション ({0}) — 高エントロピー {1} 件 (> 7.2),区段 ({0}) — {1} 个高熵 (> 7.2),섹션 ({0}) — 높은 엔트로피 {1}개 (> 7.2),Abschnitte ({0}) — {1} hohe Entropie (> 7.2),Secciones ({0}) — {1} de alta entropía (> 7.2),Разделы ({0}) — {1} с высокой энтропией (> 7.2),Sections ({0}) — {1} haute entropie (> 7.2)
+bin_view_all_sections,,View all {0} sections →,すべてのセクション ({0}) を表示 →,查看全部 {0} 个区段 →,모든 섹션 {0}개 보기 →,Alle {0} Abschnitte anzeigen →,Ver las {0} secciones →,Показать все разделы ({0}) →,Voir les {0} sections →
+bin_linked_libs,,Linked Libraries ({0}),リンク済みライブラリ ({0}),已链接库 ({0}),연결된 라이브러리 ({0}),Verknüpfte Bibliotheken ({0}),Bibliotecas enlazadas ({0}),Подключённые библиотеки ({0}),Bibliothèques liées ({0})
+bin_view_all_libs,,View all {0} libraries →,すべてのライブラリ ({0}) を表示 →,查看全部 {0} 个库 →,모든 라이브러리 {0}개 보기 →,Alle {0} Bibliotheken anzeigen →,Ver las {0} bibliotecas →,Показать все библиотеки ({0}) →,Voir les {0} bibliothèques →
+bin_printable_strs,,Printable Strings ({0}),印字可能な文字列 ({0}),可打印字符串 ({0}),출력 가능한 문자열 ({0}),Druckbare Zeichenketten ({0}),Cadenas imprimibles ({0}),Печатные строки ({0}),Chaînes imprimables ({0})
+bin_view_all_strs,,View all {0} strings →,すべての文字列 ({0}) を表示 →,查看全部 {0} 条字符串 →,모든 문자열 {0}개 보기 →,Alle {0} Zeichenketten anzeigen →,Ver las {0} cadenas →,Показать все строки ({0}) →,Voir les {0} chaînes →
+bin_of_count,,{0} of {1},{0} / {1},{0} / {1},{0} / {1},{0} von {1},{0} de {1},{0} из {1},{0} sur {1}
+bin_capped_suffix,, (capped), (上限到達),（已截断）, (상한), (begrenzt), (limitado), (ограничено), (plafonné)
+bin_col_library,,Library,ライブラリ,依赖库,라이브러리,Bibliothek,Biblioteca,Библиотека,Bibliothèque
+bin_col_section,,Section,セクション,区段,섹션,Abschnitt,Sección,Раздел,Section
+bin_col_export_sym,,Exported Symbol,エクスポートシンボル,导出符号,내보낸 심볼,Exportiertes Symbol,Símbolo exportado,Экспортируемый символ,Symbole exporté
+bin_col_import_sym,,Imported Symbol,インポートシンボル,导入符号,가져온 심볼,Importiertes Symbol,Símbolo importado,Импортируемый символ,Symbole importé
+bin_col_string,,String,文字列,字符串,문자열,Zeichenkette,Cadena,Строка,Chaîne
+bin_col_kind,,Kind,種別,类型,종류,Typ,Tipo,Тип,Type
+bin_col_sec_meta,,Perms  |  Virt Addr  |  Size  |  Entropy,権限  |  仮想アドレス  |  サイズ  |  エントロピー,权限  |  虚拟地址  |  大小  |  熵值,권한  |  가상 주소  |  크기  |  엔트로피,Rechte  |  Virt. Adr.  |  Größe  |  Entropie,Perm.  |  Dir. virt.  |  Tamaño  |  Entropía,Права  |  Вирт. адрес  |  Размер  |  Энтропия,Droits  |  Adr. virt.  |  Taille  |  Entropie
+bin_col_address,,Address,アドレス,地址,주소,Adresse,Dirección,Адрес,Adresse
+bin_col_file_offset,,File Offset,ファイルオフセット,文件偏移,파일 오프셋,Dateioffset,Desplazamiento,Смещение в файле,Décalage fichier
+bin_showing_imports,,Showing imports from {0},{0} からのインポートを表示中,正在显示来自 {0} 的导入,{0}에서 가져온 항목 표시 중,Importe aus {0} werden angezeigt,Mostrando importaciones de {0},Показаны импорты из {0},Affichage des imports de {0}
+bin_kind_sys_driver,,System Driver,システムドライバー,系统驱动程序,시스템 드라이버,Systemtreiber,Controlador del sistema,Системный драйвер,Pilote système
+bin_kind_dll,,Dynamic Library (DLL),動的ライブラリ (DLL),动态链接库 (DLL),동적 라이브러리 (DLL),Dynamische Bibliothek (DLL),Biblioteca dinámica (DLL),Динамическая библиотека (DLL),Bibliothèque dynamique (DLL)
+bin_kind_exe,,Application (EXE),アプリケーション (EXE),应用程序 (EXE),응용 프로그램 (EXE),Anwendung (EXE),Aplicación (EXE),Приложение (EXE),Application (EXE)
+bin_kind_reloc_obj,,Relocatable Object,再配置可能オブジェクト,可重定位目标文件,재배치 가능 개체,Relozierbares Objekt,Objeto reubicable,Перемещаемый объект,Objet relogeable
+bin_kind_executable,,Executable,実行可能ファイル,可执行文件,실행 파일,Ausführbare Datei,Ejecutable,Исполняемый файл,Exécutable
+bin_kind_shared_lib_title,,Shared Library,共有ライブラリ,共享库,공유 라이브러리,Gemeinsame Bibliothek,Biblioteca compartida,Разделяемая библиотека,Bibliothèque partagée
+bin_kind_core_dump,,Core Dump,コアダンプ,核心转储,코어 덤프,Speicherauszug,Volcado de memoria,Дамп памяти,Vidage mémoire
+bin_link_dynamic,,Dynamic,動的,动态,동적,Dynamisch,Dinámico,Динамическая,Dynamique
+bin_link_static,,Static,静的,静态,정적,Statisch,Estático,Статическая,Statique
+bin_link_static_pie,,Static PIE,静的 PIE,静态 PIE,정적 PIE,Statisch PIE,PIE estático,Статический PIE,PIE statique
+bin_link_reloc,,Relocatable,再配置可能,可重定位,재배치 가능,Relozierbar,Reubicable,Перемещаемый,Relogeable
+bin_sec_signed,,Signed,署名済み,已签名,서명됨,Signiert,Firmado,Подписан,Signé
+bin_sec_canary,,Stack Canary,スタックカナリア,栈保护 (Canary),스택 카나리,Stack-Canary,Canario de pila,Стек-канарейка,Canari de pile
+bin_sec_relro_full,,RELRO: Full,RELRO: 完全,RELRO：完全,RELRO: 전체,RELRO: Vollständig,RELRO: Completo,RELRO: Полный,RELRO : Complet
+bin_sec_relro_partial,,RELRO: Partial,RELRO: 部分,RELRO：部分,RELRO: 부분,RELRO: Teilweise,RELRO: Parcial,RELRO: Частичный,RELRO : Partiel
+bin_sec_relro_none,,RELRO: None,RELRO: なし,RELRO：无,RELRO: 없음,RELRO: Keine,RELRO: Ninguno,RELRO: Нет,RELRO : Aucun
+# ---- Settings & Diagnostics Additions ----
+set_tag_custom,,(Custom),(カスタム),（自定义）,(사용자 지정),(Benutzerdef.),(Personalizado),(Вручную),(Perso.)
+set_tag_os,,(OS),(OS),（系统）,(OS),(OS),(SO),(ОС),(OS)
+diag_settings_disabled,,Settings file: disabled (--no-config),設定ファイル: 無効 (--no-config),设置文件：已禁用 (--no-config),설정 파일: 사용 안 함 (--no-config),Einstellungsdatei: deaktiviert (--no-config),Archivo de ajustes: desactivado (--no-config),Файл настроек: отключён (--no-config),Fichier de paramètres : désactivé (--no-config)
+diag_settings_file,,Settings file: {0},設定ファイル: {0},设置文件：{0},설정 파일: {0},Einstellungsdatei: {0},Archivo de ajustes: {0},Файл настроек: {0},Fichier de paramètres : {0}
+diag_settings_unconf,,Settings file: not configured,設定ファイル: 未設定,设置文件：未配置,설정 파일: 구성되지 않음,Einstellungsdatei: nicht konfiguriert,Archivo de ajustes: sin configurar,Файл настроек: не настроен,Fichier de paramètres : non configuré
+diag_save_failed,,Could not save config.ini. Check folder permissions.,config.ini を保存できませんでした。フォルダーのアクセス権限を確認してください。,无法保存 config.ini，请检查文件夹权限。,config.ini를 저장할 수 없습니다. 폴더 권한을 확인하세요.,config.ini konnte nicht gespeichert werden. Ordnerberechtigungen prüfen.,No se pudo guardar config.ini. Comprueba los permisos de la carpeta.,Не удалось сохранить config.ini. Проверьте права доступа к папке.,Impossible d'enregistrer config.ini. Vérifiez les permissions du dossier.
+diag_theme_custom,,Theme: {0} (custom),テーマ: {0} (カスタム),主题：{0}（自定义）,테마: {0} (사용자 지정),Farbschema: {0} (benutzerdefiniert),Tema: {0} (personalizado),Тема: {0} (пользовательская),Thème : {0} (personnalisé)
+diag_theme,,Theme: {0},テーマ: {0},主题：{0},테마: {0},Farbschema: {0},Tema: {0},Тема: {0},Thème : {0}
+opt_custom,,Custom,カスタム,自定义,사용자 지정,Benutzerdefiniert,Personalizado,Пользовательский,Personnalisé
+opt_default,,Default,既定,默认,기본값,Standard,Predeterminado,По умолчанию,Par défaut
+diag_plugins_err,,"Plugins: {0} loaded, {1}",プラグイン: {0} 件読み込み済み、{1},"插件：已加载 {0} 个，{1}","플러그인: {0}개 로드됨, {1}","Plugins: {0} geladen, {1}","Complementos: {0} cargados, {1}","Плагины: загружено {0}, {1}","Extensions : {0} chargées, {1}"
+diag_plugins_ok,,"Plugins: {0} loaded, no errors",プラグイン: {0} 件読み込み済み、エラーなし,插件：已加载 {0} 个，无错误,"플러그인: {0}개 로드됨, 오류 없음","Plugins: {0} geladen, keine Fehler","Complementos: {0} cargados, sin errores","Плагины: загружено {0}, без ошибок","Extensions : {0} chargées, aucune erreur"
+n_error_one,plural_one,{0} error,{0} 件のエラー,{0} 个错误,오류 {0}개,{0} Fehler,{0} error,{0} ошибка,{0} erreur
+n_error_few,plural_few,{0} errors,{0} 件のエラー,{0} 个错误,오류 {0}개,{0} Fehler,{0} errores,{0} ошибки,{0} erreurs
+n_error_many,plural_many,{0} errors,{0} 件のエラー,{0} 个错误,오류 {0}개,{0} Fehler,{0} errores,{0} ошибок,{0} erreurs
+diag_task_warns,,Task warnings: {0} active,タスクの警告: {0} 件,任务警告：{0} 个活动,작업 경고: {0}개 활성,Aufgabenwarnungen: {0} aktiv,Advertencias de tareas: {0} activas,Предупреждения задач: {0} активн.,Avertissements de tâches : {0} actifs
+diag_task_warns_none,,Task warnings: none,タスクの警告: なし,任务警告：无,작업 경고: 없음,Aufgabenwarnungen: keine,Advertencias de tareas: ninguna,Предупреждения задач: нет,Avertissements de tâches : aucun
+diag_updates_err,,Updates: {0},アップデート: {0},更新：{0},업데이트: {0},Updates: {0},Actualizaciones: {0},Обновления: {0},Mises à jour : {0}
+# ---- SQLite Workbench Additions ----
+sql_rows_ro,,{0} (Read-Only),{0} (読み取り専用),{0}（只读）,{0} (읽기 전용),{0} (Schreibgeschützt),{0} (Solo lectura),{0} (Только чтение),{0} (Lecture seule)
+sql_query_failed,,SQL query failed,SQL クエリに失敗しました,SQL 查询失败,SQL 쿼리 실패,SQL-Abfrage fehlgeschlagen,Error en la consulta SQL,Ошибка SQL-запроса,Échec de la requête SQL
+sql_need_plugin,,Full SQL queries require the SQLite plugin (Read-Only),完全な SQL クエリには SQLite プラグインが必要です (読み取り専用),完整 SQL 查询需要 SQLite 插件（只读）,전체 SQL 쿼리를 실행하려면 SQLite 플러그인이 필요합니다 (읽기 전용),Vollständige SQL-Abfragen erfordern das SQLite-Plugin (Schreibgeschützt),Las consultas SQL completas requieren el complemento SQLite (Solo lectura),Для полных SQL-запросов требуется плагин SQLite (Только чтение),Les requêtes SQL complètes nécessitent l'extension SQLite (Lecture seule)
+sql_staged_del,,Staged DELETE row {0} (click Commit),行 {0} の DELETE を保留中 (「コミット」をクリック),已暂存删除第 {0} 行（点击提交）,행 {0} DELETE 대기 중 (커밋 클릭),DELETE für Zeile {0} vorgemerkt (Commit klicken),DELETE de la fila {0} preparado (haz clic en Confirmar),Подготовлено удаление строки {0} (нажмите «Применить»),Suppression de la ligne {0} en attente (cliquer sur Valider)
+sql_staged_ins,,Staged INSERT into {0} (click Commit),{0} への INSERT を保留中 (「コミット」をクリック),已暂存向 {0} 插入行（点击提交）,{0}에 INSERT 대기 중 (커밋 클릭),INSERT in {0} vorgemerkt (Commit klicken),INSERT en {0} preparado (haz clic en Confirmar),Подготовлена вставка в {0} (нажмите «Применить»),Insertion dans {0} en attente (cliquer sur Valider)
+sql_committed,,Committed {0},{0} をコミットしました,已提交 {0},{0} 커밋됨,{0} angewendet,Confirmado: {0},Применено: {0},Validé : {0}
+sql_commit_failed,,Commit failed,コミットに失敗しました,提交失败,커밋 실패,Commit fehlgeschlagen,Error al confirmar,Ошибка применения изменений,Échec de la validation
+sql_commit_failed_fmt,,SQLite commit failed: {0},SQLite コミットに失敗しました: {0},SQLite 提交失败：{0},SQLite 커밋 실패: {0},SQLite-Commit fehlgeschlagen: {0},Error al confirmar en SQLite: {0},Ошибка коммита SQLite: {0},Échec de validation SQLite : {0}
+sql_export_failed,,Export CSV failed: {0},CSV エクスポートに失敗しました: {0},导出 CSV 失败：{0},CSV 내보내기 실패: {0},CSV-Export fehlgeschlagen: {0},Error al exportar CSV: {0},Ошибка экспорта CSV: {0},Échec de l'export CSV : {0}
+sql_invalid_path,,invalid path,無効なパス,无效路径,잘못된 경로,ungültiger Pfad,ruta no válida,недопустимый путь,chemin invalide
+sql_staged_edit_one,plural_one,Staged {0} pending edit (click Commit),保留中の編集 {0} 件 (「コミット」をクリック),已暂存 {0} 处待提交编辑（点击提交）,대기 중인 편집 {0}개 (커밋 클릭),{0} ausstehende Änderung vorgemerkt (Commit klicken),{0} edición pendiente preparada (haz clic en Confirmar),Подготовлена {0} правка (нажмите «Применить»),{0} modification en attente (cliquer sur Valider)
+sql_staged_edit_few,plural_few,Staged {0} pending edits (click Commit),保留中の編集 {0} 件 (「コミット」をクリック),已暂存 {0} 处待提交编辑（点击提交）,대기 중인 편집 {0}개 (커밋 클릭),{0} ausstehende Änderungen vorgemerkt (Commit klicken),{0} ediciones pendientes preparadas (haz clic en Confirmar),Подготовлены {0} правки (нажмите «Применить»),{0} modifications en attente (cliquer sur Valider)
+sql_staged_edit_many,plural_many,Staged {0} pending edits (click Commit),保留中の編集 {0} 件 (「コミット」をクリック),已暂存 {0} 处待提交编辑（点击提交）,대기 중인 편집 {0}개 (커밋 클릭),{0} ausstehende Änderungen vorgemerkt (Commit klicken),{0} ediciones pendientes preparadas (haz clic en Confirmar),Подготовлено {0} правок (нажмите «Применить»),{0} modifications en attente (cliquer sur Valider)
+sql_no_ddl,,-- No schema definition available,-- スキーマ定義がありません,-- 无可用架构定义,-- 스키마 정의를 사용할 수 없습니다,-- Keine Schemadefinition verfügbar,-- No hay definición de esquema disponible,-- Определение схемы недоступно,-- Aucune définition de schéma disponible
