@@ -704,7 +704,7 @@ static void note_tbl_draw_sheet_bar(NoteUi *ui, NoteTab *tab, Rect bar_r) {
         i32 tw = os_text_width(OS_FONT_BOLD, f11, lbl) + pad;
         if (row.w < tw + add_w) break;
         Rect tr = rect_cut_left(&row, tw);
-        b32 act = (i == tab->sheets->active_idx) ? 1 : 0;
+        b32 act = (i == sheet_h_to_idx0(tab->sheets->active_sheet)) ? 1 : 0;
         UiBtnResult res = ui_button(&ui->f, tr, lbl, f11, 1, act, 0, 1);
         if (act && tr.w > 2) draw_rect_fill(c, rect_get_bottom(tr, NTBL_STRIPE_H), th->accent_bg);
         draw_rect_fill(c, rect_get_right(tr, 1), th->bar_border);

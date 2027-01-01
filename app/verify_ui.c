@@ -415,7 +415,7 @@ static i32 vui_run_scenario(VuiSession *s, const char *name, i32 w, i32 h, f32 z
             app->updater_source_open = 1;
         } else {
             app->popover = POP_CONFIRM_CLOSE;
-            app->confirm_close_tab = 0;
+            app->confirm_close_tab = tab_h_from_idx0(0);
         }
         viols += vui_step_frame(s, name);
     } else if (cstr_eq(name, "ime_preedit")) {

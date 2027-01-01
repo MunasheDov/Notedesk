@@ -76,7 +76,7 @@ static inline void note_ime_draw_and_spot(NoteApp *app, SwCanvas *c, const Theme
     }
     os_window_set_ime_spot(spot_x, y, spot_w, lh);
     app->caret_anchor_rect = rect_make(spot_x, y, i32_max(2, spot_w), lh);
-    app->caret_anchor_tab = app->active_tab;
+    app->caret_anchor_tab = tab_h_from_idx0(app->active_tab);
     app->caret_anchor_valid = 1;
 }
 

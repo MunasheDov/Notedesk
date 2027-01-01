@@ -173,7 +173,7 @@ b32 note_bincache_save_session(const NoteApp *app) {
     for (i32 i = 0; app->tabs && i < app->tab_count && i < NOTE_MAX_TABS; ++i) {
         if (!ndbc_tab_is_persistable(&app->tabs[i])) continue;
         if (i == app->active_tab) saved_active = saved_count;
-        if (app->split_active && i == app->split_tab_idx) saved_split = saved_count;
+        if (app->split_active && i == tab_h_to_idx0(app->split_tab)) saved_split = saved_count;
         saved_count++;
     }
 
@@ -436,7 +436,7 @@ b32 note_bincache_load_session(NoteApp *app) {
         i32 mapped_split = (split_tab_idx >= 0 && (u32)split_tab_idx < tab_count) ? idx_map[split_tab_idx] : IDX_NONE;
         if (split_active && mapped_split >= 0 && mapped_split < app->tab_count) {
             app->split_active = 1;
-            app->split_tab_idx = mapped_split;
+            app->split_tab = tab_h_from_idx0(mapped_split);
             app->split_focus_right = split_focus_right;
             app->split_ratio = f32_clamp(NDBC_SPLIT_MIN_RATIO, split_ratio, NDBC_SPLIT_MAX_RATIO);
             app->split_top_line = i64_max(0, split_top_line);

@@ -520,7 +520,7 @@ i32 note_app_open_path_ex(NoteApp *app, const char *path, b32 is_scratch, b32 re
         } else {
             cstr_copy_cstr(app->confirm_replace_path, (isize)sizeof(app->confirm_replace_path), path);
             app->confirm_replace_scratch = is_scratch ? 1 : 0;
-            app->confirm_close_tab = app->active_tab;
+            app->confirm_close_tab = tab_h_from_idx0(app->active_tab);
             app->confirm_quit_after = 0;
             app->popover = POP_CONFIRM_CLOSE;
             note_app_sync_window_title(app);
@@ -887,7 +887,7 @@ void note_app_close_tab(NoteApp *app, i32 idx, b32 force_discard) {
             else if (t->undo_cache_path[0]) (void)os_fs_remove(t->undo_cache_path);
         } else if (t->doc.dirty && !force_discard) {
             app->active_tab = idx;
-            app->confirm_close_tab = idx;
+            app->confirm_close_tab = tab_h_from_idx0(idx);
             app->confirm_replace_path[0] = 0;
             app->confirm_replace_scratch = 0;
             app->popover = POP_CONFIRM_CLOSE;
@@ -916,11 +916,11 @@ void note_app_close_tab(NoteApp *app, i32 idx, b32 force_discard) {
     if (tail > 0) mem_move(&app->tabs[idx], &app->tabs[idx + 1], (usize)tail * sizeof(NoteTab));
     app->tab_count--;
 
-    if (app->confirm_close_tab == idx) app->confirm_close_tab = IDX_NONE;
-    else if (app->confirm_close_tab > idx) app->confirm_close_tab--;
+    if (tab_h_to_idx0(app->confirm_close_tab) == idx) app->confirm_close_tab = tab_h_nil();
+    else if (tab_h_to_idx0(app->confirm_close_tab) > idx) app->confirm_close_tab = tab_h_from_idx0(tab_h_to_idx0(app->confirm_close_tab) - 1);
     if (app->split_active) {
-        if (app->split_tab_idx == idx || app->tab_count <= 0) note_split_close(app);
-        else if (idx < app->split_tab_idx) app->split_tab_idx--;
+        if (tab_h_to_idx0(app->split_tab) == idx || app->tab_count <= 0) note_split_close(app);
+        else if (idx < tab_h_to_idx0(app->split_tab)) app->split_tab = tab_h_from_idx0(tab_h_to_idx0(app->split_tab) - 1);
     }
 
     if (app->tab_count <= 0) {
@@ -962,9 +962,9 @@ void note_app_reorder_tab(NoteApp *app, i32 from_idx, i32 to_idx) {
         app->active_tab++;
     }
     if (app->split_active) {
-        if (app->split_tab_idx == from_idx) app->split_tab_idx = to_idx;
-        else if (from_idx < app->split_tab_idx && app->split_tab_idx <= to_idx) app->split_tab_idx--;
-        else if (to_idx <= app->split_tab_idx && app->split_tab_idx < from_idx) app->split_tab_idx++;
+        if (tab_h_to_idx0(app->split_tab) == from_idx) app->split_tab = tab_h_from_idx0(to_idx);
+        else if (from_idx < tab_h_to_idx0(app->split_tab) && tab_h_to_idx0(app->split_tab) <= to_idx) app->split_tab = tab_h_from_idx0(tab_h_to_idx0(app->split_tab) - 1);
+        else if (to_idx <= tab_h_to_idx0(app->split_tab) && tab_h_to_idx0(app->split_tab) < from_idx) app->split_tab = tab_h_from_idx0(tab_h_to_idx0(app->split_tab) + 1);
     }
     note_app_mark_config_dirty(app, 0, app->last_time_sec);
     scratch_end(scratch);
@@ -982,7 +982,7 @@ void note_app_request_quit(NoteApp *app) {
     for (i32 i = 0; i < app->tab_count; ++i) {
         if (!app->tabs[i].is_diff && !app->tabs[i].is_scratch && app->tabs[i].doc.dirty) {
             app->active_tab = i;
-            app->confirm_close_tab = i;
+            app->confirm_close_tab = tab_h_from_idx0(i);
             app->confirm_quit_after = 1;
             app->confirm_replace_path[0] = 0;
             app->confirm_replace_scratch = 0;
@@ -992,7 +992,7 @@ void note_app_request_quit(NoteApp *app) {
         }
     }
     app->confirm_quit_after = 0;
-    app->confirm_close_tab = IDX_NONE;
+    app->confirm_close_tab = tab_h_nil();
     app->popover = POP_NONE;
     app->quit_requested = 1;
     os_window_request_quit();

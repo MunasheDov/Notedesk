@@ -545,8 +545,8 @@ static inline void note_sheet_styles_shift_cols(NoteSheetStyles *st, i32 at_col,
 static inline NoteSheetStyles *note_sheet_styles_active(const NoteTab *tab) {
     if (!tab) return 0;
     if (tab->sheets && tab->sheets->sheets &&
-        tab->sheets->active_idx >= 0 && tab->sheets->active_idx < tab->sheets->count) {
-        return (NoteSheetStyles *)tab->sheets->sheets[tab->sheets->active_idx].styles;
+        sheet_h_is_valid(tab->sheets->active_sheet) && sheet_h_to_idx0(tab->sheets->active_sheet) < tab->sheets->count) {
+        return (NoteSheetStyles *)tab->sheets->sheets[sheet_h_to_idx0(tab->sheets->active_sheet)].styles;
     }
     if (tab->table) return (NoteSheetStyles *)tab->table->local_styles;
     return 0;
@@ -555,8 +555,8 @@ static inline NoteSheetStyles *note_sheet_styles_active(const NoteTab *tab) {
 static inline NoteSheetStyles *note_sheet_styles_ensure(NoteTab *tab) {
     if (!tab) return 0;
     if (tab->sheets && tab->sheets->sheets &&
-        tab->sheets->active_idx >= 0 && tab->sheets->active_idx < tab->sheets->count) {
-        NoteSheetEntry *se = &tab->sheets->sheets[tab->sheets->active_idx];
+        sheet_h_is_valid(tab->sheets->active_sheet) && sheet_h_to_idx0(tab->sheets->active_sheet) < tab->sheets->count) {
+        NoteSheetEntry *se = &tab->sheets->sheets[sheet_h_to_idx0(tab->sheets->active_sheet)];
         if (!se->styles) {
             se->styles = note_sheet_styles_new();
             se->free_styles = note_sheet_styles_free_void;

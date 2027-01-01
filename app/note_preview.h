@@ -409,8 +409,8 @@ static inline void note_prev_draw_syn_line(SwCanvas *c, const ThemePalette *th, 
 static inline void note_draw_recent_preview_card(NoteUi *ui) {
     if (!ui || !ui->app || !ui->f.c || !ui->th) return;
     NoteApp *app = ui->app;
-    if (app->popover != POP_RECENT || app->recent_hover_idx < 0 ||
-        app->recent_hover_idx >= app->recent_count) return;
+    if (app->popover != POP_RECENT || recent_h_is_nil(app->recent_hover) ||
+        recent_h_to_idx0(app->recent_hover) >= app->recent_count) return;
     NotePrevMetrics m = {0};
     if (!note_prev_prepare(ui, app->recent_hover_since_sec, &app->recent_preview_last_sec,
                            NPREV_RECENT_DWELL_SEC, NPREV_WARM_SEC, NPREV_MONO_FONT_DP, &m)) return;
@@ -418,8 +418,8 @@ static inline void note_draw_recent_preview_card(NoteUi *ui) {
     SwCanvas *c = ui->f.c;
     const ThemePalette *th = ui->th;
 
-    const NoteRecentItem *item = &app->recent[app->recent_hover_idx];
-    const NoteRecentMeta *meta = note_recent_ensure_meta(app, app->recent_hover_idx);
+    const NoteRecentItem *item = &app->recent[recent_h_to_idx0(app->recent_hover)];
+    const NoteRecentMeta *meta = note_recent_ensure_meta(app, recent_h_to_idx0(app->recent_hover));
     i32 prev_lines = NPREV_EMPTY_BOX_LINES;
     if (meta && !meta->missing && !meta->is_binary && meta->preview[0]) {
         Str ps = str_from_cstr(meta->preview);
@@ -594,7 +594,7 @@ static inline void note_draw_tab_preview_card(NoteUi *ui) {
     if (!ui || !ui->app || !ui->f.c || !ui->th) return;
     NoteApp *app = ui->app;
     if (app->popover != POP_NONE || app->tab_drag_state != TAB_DRAG_IDLE ||
-        !app->tabs || app->tab_hover_idx < 0 || app->tab_hover_idx >= app->tab_count) return;
+        !app->tabs || tab_h_is_nil(app->tab_hover) || tab_h_to_idx0(app->tab_hover) >= app->tab_count) return;
     NotePrevMetrics m = {0};
     if (!note_prev_prepare(ui, app->tab_hover_since_sec, &app->tab_preview_last_sec,
                            NPREV_TAB_DWELL_SEC, NPREV_WARM_SEC, NPREV_MINI_FONT_DP, &m)) return;
@@ -602,7 +602,7 @@ static inline void note_draw_tab_preview_card(NoteUi *ui) {
     SwCanvas *c = ui->f.c;
     const ThemePalette *th = ui->th;
 
-    const NoteTab *tab = &app->tabs[app->tab_hover_idx];
+    const NoteTab *tab = &app->tabs[tab_h_to_idx0(app->tab_hover)];
     i32 want_h = m.pad * 2 + m.lh13 + m.lh11 * 2 + m.row_gap * NPREV_TAB_GAPS + 1 +
                  m.box_pad * 2 + NPREV_TAB_MAX_LINES * m.mono_lh;
     i32 card_w = 0;

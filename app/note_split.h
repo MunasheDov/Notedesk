@@ -121,7 +121,7 @@ void note_split_close(NoteApp *app) {
     app->split_active = 0;
     app->split_dragging = 0;
     app->split_focus_right = 0;
-    app->split_tab_idx = IDX_NONE;
+    app->split_tab = tab_h_nil();
     g_split_sec_rem_px = 0.0f;
     g_split_sec_vel_px = 0.0f;
     app->fast_paint.valid = 0;
@@ -132,7 +132,7 @@ void note_split_close(NoteApp *app) {
 void note_split_toggle(NoteApp *app, b32 same_file) {
     if (!app || !app->tabs || app->tab_count <= 0) return;
     b32 want_same = same_file ? 1 : 0;
-    b32 cur_same = (app->split_active && app->split_tab_idx == app->active_tab) ? 1 : 0;
+    b32 cur_same = (app->split_active && tab_h_to_idx0(app->split_tab) == app->active_tab) ? 1 : 0;
     if (app->split_active && want_same == cur_same) {
         note_split_close(app);
         note_app_set_status(app, "Split Editor OFF");
@@ -145,7 +145,7 @@ void note_split_toggle(NoteApp *app, b32 same_file) {
     }
 
     app->split_active = 1;
-    app->split_tab_idx = target;
+    app->split_tab = tab_h_from_idx0(target);
     app->split_focus_right = 0;
     app->split_dragging = 0;
     if (app->split_ratio <= NSPLIT_RATIO_EPS || app->split_ratio >= 1.0f - NSPLIT_RATIO_EPS) {
@@ -166,19 +166,19 @@ void note_split_toggle(NoteApp *app, b32 same_file) {
 
 void note_split_switch_focus(NoteApp *app) {
     if (!app || !app->split_active || !app->tabs || app->tab_count <= 0) return;
-    if (app->split_tab_idx < 0 || app->split_tab_idx >= app->tab_count) {
-        app->split_tab_idx = app->active_tab;
+    if (tab_h_is_nil(app->split_tab) || tab_h_to_idx0(app->split_tab) >= app->tab_count) {
+        app->split_tab = tab_h_from_idx0(app->active_tab);
     }
 
     app->split_focus_right = !app->split_focus_right;
-    if (app->split_tab_idx == app->active_tab) {
+    if (tab_h_to_idx0(app->split_tab) == app->active_tab) {
         note_split_swap_same_file_state(app, &app->tabs[app->active_tab]);
     } else {
         i32 prev = app->active_tab;
-        app->active_tab = app->split_tab_idx;
-        app->split_tab_idx = prev;
+        app->active_tab = tab_h_to_idx0(app->split_tab);
+        app->split_tab = tab_h_from_idx0(prev);
         app->tabs[app->active_tab].max_scroll_valid = 0;
-        app->tabs[app->split_tab_idx].max_scroll_valid = 0;
+        app->tabs[tab_h_to_idx0(app->split_tab)].max_scroll_valid = 0;
         note_app_sync_window_title(app);
     }
 
@@ -273,7 +273,7 @@ static void note_split_draw_pane_hdr(NoteUi *ui, Rect hdr_r, i32 tab_idx, b32 is
 static void note_split_draw_secondary(NoteUi *ui, Rect sec_r, void (*draw_one)(NoteUi *, Rect)) {
     NoteApp *app = ui->app;
     i32 saved_active = app->active_tab;
-    b32 same_file = (app->split_tab_idx == saved_active) ? 1 : 0;
+    b32 same_file = (tab_h_to_idx0(app->split_tab) == saved_active) ? 1 : 0;
     NoteTab *cur_tab = &app->tabs[saved_active];
     NoteSplitSavedPane saved;
     mem_zero(&saved, sizeof(saved));
@@ -309,7 +309,7 @@ static void note_split_draw_secondary(NoteUi *ui, Rect sec_r, void (*draw_one)(N
         cur_tab->drag_text_state = DRAG_TEXT_IDLE;
         note_split_clamp_tab_state(cur_tab);
     } else {
-        app->active_tab = app->split_tab_idx;
+        app->active_tab = tab_h_to_idx0(app->split_tab);
     }
 
     const OS_Input *orig_inp = ui->f.inp;
@@ -373,8 +373,8 @@ b32 note_split_render_panes(NoteUi *ui, Rect ed_r, void (*draw_one)(NoteUi *, Re
         return 0;
     }
 
-    if (app->split_tab_idx < 0 || app->split_tab_idx >= app->tab_count) {
-        app->split_tab_idx = app->active_tab;
+    if (tab_h_is_nil(app->split_tab) || tab_h_to_idx0(app->split_tab) >= app->tab_count) {
+        app->split_tab = tab_h_from_idx0(app->active_tab);
     }
     app->split_ratio = f32_clamp(NSPLIT_RATIO_MIN,
                                  app->split_ratio > NSPLIT_RATIO_EPS ? app->split_ratio : NSPLIT_RATIO_DEF,
@@ -402,7 +402,7 @@ b32 note_split_render_panes(NoteUi *ui, Rect ed_r, void (*draw_one)(NoteUi *, Re
             left_w = i32_clamp(min_pane, (i32)((f32)avail_w * app->split_ratio + NSPLIT_ROUND_HALF),
                                i32_max(min_pane, avail_w - min_pane));
             app->tabs[app->active_tab].max_scroll_valid = 0;
-            app->tabs[app->split_tab_idx].max_scroll_valid = 0;
+            app->tabs[tab_h_to_idx0(app->split_tab)].max_scroll_valid = 0;
             app->fast_paint.valid = 0;
             *ui->f.needs_redraw = 1;
         } else {
@@ -419,7 +419,7 @@ b32 note_split_render_panes(NoteUi *ui, Rect ed_r, void (*draw_one)(NoteUi *, Re
         left_w = i32_clamp(min_pane, (i32)((f32)avail_w * app->split_ratio + NSPLIT_ROUND_HALF),
                            i32_max(min_pane, avail_w - min_pane));
         app->tabs[app->active_tab].max_scroll_valid = 0;
-        app->tabs[app->split_tab_idx].max_scroll_valid = 0;
+        app->tabs[tab_h_to_idx0(app->split_tab)].max_scroll_valid = 0;
         app->fast_paint.valid = 0;
         *ui->f.needs_redraw = 1;
     }
@@ -444,9 +444,9 @@ b32 note_split_render_panes(NoteUi *ui, Rect ed_r, void (*draw_one)(NoteUi *, Re
     if (left_r.h > hdr_h + NSPLIT_MIN_BODY_H && right_r.h > hdr_h + NSPLIT_MIN_BODY_H) {
         Rect l_hdr = rect_cut_top(&left_r, hdr_h);
         Rect r_hdr = rect_cut_top(&right_r, hdr_h);
-        b32 is_same = (app->split_tab_idx == app->active_tab) ? 1 : 0;
-        i32 l_tab = app->split_focus_right ? app->split_tab_idx : app->active_tab;
-        i32 r_tab = app->split_focus_right ? app->active_tab : app->split_tab_idx;
+        b32 is_same = (tab_h_to_idx0(app->split_tab) == app->active_tab) ? 1 : 0;
+        i32 l_tab = app->split_focus_right ? tab_h_to_idx0(app->split_tab) : app->active_tab;
+        i32 r_tab = app->split_focus_right ? app->active_tab : tab_h_to_idx0(app->split_tab);
 
         note_split_draw_pane_hdr(ui, l_hdr, l_tab, !app->split_focus_right, 0, is_same, 0, 0);
         note_split_draw_pane_hdr(ui, r_hdr, r_tab, app->split_focus_right, 1, is_same,
@@ -460,7 +460,7 @@ b32 note_split_render_panes(NoteUi *ui, Rect ed_r, void (*draw_one)(NoteUi *, Re
         return 0;
     }
     if (toggled_mode) {
-        b32 cur_same = (app->split_tab_idx == app->active_tab) ? 1 : 0;
+        b32 cur_same = (tab_h_to_idx0(app->split_tab) == app->active_tab) ? 1 : 0;
         note_split_toggle(app, !cur_same);
         *ui->f.needs_redraw = 1;
     }

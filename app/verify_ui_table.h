@@ -462,6 +462,7 @@ static b32 vui_has_widget_node(const VuiSession *s, UiWidgetType wt, Str id_sub)
 static NoteSheetBook *vui_sheet_book_make(const Str *names, const Str *csvs, i32 count) {
     if (!names || !csvs || count <= 0 || count > NOTE_SHEET_MAX_COUNT) return 0;
     NoteSheetBook *book = (NoteSheetBook *)os_mem_calloc(1, sizeof(NoteSheetBook));
+    if (book) book->active_sheet = sheet_h_from_idx0(0);
     if (!book) return 0;
     book->sheets = (NoteSheetEntry *)os_mem_calloc((usize)count, sizeof(NoteSheetEntry));
     if (!book->sheets) {
@@ -513,9 +514,9 @@ static i32 vui_check_multisheet_bar(VuiSession *s, const char *name) {
 
     viols += vui_click_widget(s, name, STR("Costs"));
     viols += vui_step_frame(s, name);
-    if (tab->sheets->active_idx != 1) {
-        vui_printf(1, "ASSERT_FAIL %s clicking Costs sheet did not switch active_idx=%d\n",
-                   name, tab->sheets->active_idx);
+    if (sheet_h_to_idx0(tab->sheets->active_sheet) != 1) {
+        vui_printf(1, "ASSERT_FAIL %s clicking Costs sheet did not switch active_sheet=%d\n",
+                   name, sheet_h_to_idx0(tab->sheets->active_sheet));
         viols++;
     }
     viols += vui_expect_line(&tab->doc, 0, STR("Category,Budget,Actual,Delta"), name, "sheet_costs_hdr");
@@ -544,7 +545,7 @@ static i32 vui_check_multisheet_bar(VuiSession *s, const char *name) {
 
     viols += vui_click_widget(s, name, STR("Summary"));
     viols += vui_step_frame(s, name);
-    if (tab->sheets->active_idx != 2) viols++;
+    if (sheet_h_to_idx0(tab->sheets->active_sheet) != 2) viols++;
     viols += vui_expect_line(&tab->doc, 0, STR("Metric,Value,Notes"), name, "sheet_summary_hdr");
     note_sheet_book_free(&tab->sheets);
     return viols;
@@ -572,10 +573,10 @@ static i32 vui_check_split_view(VuiSession *s, const char *name) {
     /* 1. Same-file split view */
     note_split_toggle(app, 1);
     viols += vui_step_frame(s, name);
-    if (!app->split_active || app->split_tab_idx != app->active_tab ||
+    if (!app->split_active || tab_h_to_idx0(app->split_tab) != app->active_tab ||
         !vui_has_widget_node(s, NOTE_WT_SPLIT_BAR, STR("split_bar"))) {
         vui_printf(1, "ASSERT_FAIL %s same-file split failed active=%d idx=%d\n",
-                   name, app->split_active, app->split_tab_idx);
+                   name, app->split_active, tab_h_to_idx0(app->split_tab));
         viols++;
     }
     note_split_switch_focus(app);
@@ -587,9 +588,9 @@ static i32 vui_check_split_view(VuiSession *s, const char *name) {
     /* 2. Multi-tab split view */
     note_split_toggle(app, 0);
     viols += vui_step_frame(s, name);
-    if (!app->split_active || app->split_tab_idx == app->active_tab) {
+    if (!app->split_active || tab_h_to_idx0(app->split_tab) == app->active_tab) {
         vui_printf(1, "ASSERT_FAIL %s multi-tab split failed active=%d idx=%d act=%d\n",
-                   name, app->split_active, app->split_tab_idx, app->active_tab);
+                   name, app->split_active, tab_h_to_idx0(app->split_tab), app->active_tab);
         viols++;
     }
     note_split_switch_focus(app);

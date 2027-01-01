@@ -94,7 +94,7 @@ static const f64 NOTE_NS_TO_MS             = 1e-6;
 static void note_min_deadline(f64 *dst, f64 cand) { if (cand > 0.0 && (*dst <= 0.0 || cand < *dst)) *dst = cand; }
 
 static f64 note_tab_hover_due_sec(const NoteApp *app) {
-    if (!app || app->tab_hover_idx < 0 || app->tab_hover_since_sec <= 0.0) return 0.0;
+    if (!app || tab_h_is_nil(app->tab_hover) || app->tab_hover_since_sec <= 0.0) return 0.0;
     if (app->tab_preview_last_sec >= app->tab_hover_since_sec) return 0.0;
     b32 warm = (app->tab_preview_last_sec > 0.0 &&
                 app->tab_hover_since_sec >= app->tab_preview_last_sec &&
@@ -108,7 +108,7 @@ static f64 note_tab_hover_due_sec(const NoteApp *app) {
 }
 
 static f64 note_recent_hover_due_sec(const NoteApp *app) {
-    if (!app || app->popover != POP_RECENT || app->recent_hover_idx < 0 ||
+    if (!app || app->popover != POP_RECENT || recent_h_is_nil(app->recent_hover) ||
         app->recent_hover_since_sec <= 0.0) {
         return 0.0;
     }

@@ -64,6 +64,7 @@ static b32 tc_sheet_book_add(NoteSheetBook **io_book, Str name, Str csv) {
     if (!*io_book) {
         *io_book = (NoteSheetBook *)os_mem_calloc(1, sizeof(NoteSheetBook));
         if (!*io_book) return 0;
+        (*io_book)->active_sheet = sheet_h_from_idx0(0);
     }
     NoteSheetBook *b = *io_book;
     NoteSheetEntry *ns = (NoteSheetEntry *)os_mem_realloc(
@@ -642,7 +643,7 @@ static void tc_verify_sheet_roundtrip(NoteApp *app, const char *path, NoteCodecI
     CHECK(doc_insert_text(&dst->doc, STR("Extra0,99\n"), 1.0, 0));
     CHECK(note_sheet_book_switch(app, dst, 1));
     if (dst->sheets && dst->sheets->count >= 2) {
-        CHECK(dst->sheets->active_idx == 1);
+        CHECK(sheet_h_to_idx0(dst->sheets->active_sheet) == 1);
         CHECK(tc_doc_contains(&dst->doc, STR("Metric,Value")));
         CHECK(tc_doc_contains(&dst->doc, STR("Count,2")));
         doc_move_cursor(&dst->doc, dst->doc.total_bytes, 0);
@@ -716,7 +717,7 @@ static void test_xlsx_ods_doc_epub_rtf_roundtrip(void) {
     t0->lang = SYN_LANG_CSV;
     CHECK(tc_sheet_book_add(&t0->sheets, STR("Sales"), s0_csv));
     CHECK(tc_sheet_book_add(&t0->sheets, STR("Summary"), s1_csv));
-    t0->sheets->active_idx = 0;
+    t0->sheets->active_sheet = sheet_h_from_idx0(0);
 
     tc_verify_sheet_roundtrip(app, "/docs/book.xlsx", CODEC_ID_XLSX, STR("[XLSX]"), 0);
     tc_verify_sheet_roundtrip(app, "/docs/book.ods", CODEC_ID_ODS, STR("[ODS]"), 1);

@@ -709,8 +709,8 @@ b32 note_cmd_exec_ex(NoteApp *app, NoteCmdId id, f64 now_sec, b32 is_repeat) {
 
     i32 target_tab = app->active_tab;
     if (app->popover == POP_CONTEXT && app->ctx_kind == CTX_TAB &&
-        app->ctx_tab_idx >= 0 && app->ctx_tab_idx < app->tab_count) {
-        target_tab = app->ctx_tab_idx;
+        tab_h_is_valid(app->ctx_tab) && tab_h_to_idx0(app->ctx_tab) < app->tab_count) {
+        target_tab = tab_h_to_idx0(app->ctx_tab);
     }
     if (!note_cmd_is_popover_cmd(id) &&
         (app->popover == POP_TOOLS || app->popover == POP_CONTEXT || app->popover == POP_PALETTE)) {

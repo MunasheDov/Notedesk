@@ -338,7 +338,7 @@ static void note_draw_recent_popover(NoteUi *ui, UiFrame *puf, Rect pop_rect, b3
 
     if (app->recent_count <= 0) {
         Rect inner = rect_pad(client, pad);
-        app->recent_hover_idx = IDX_NONE;
+        app->recent_hover = recent_h_nil();
         app->recent_hover_since_sec = 0.0;
         draw_text(c, OS_FONT_REGULAR, pf.f12, inner.x + text_pad,
                   inner.y + (row_h - pf.fm12.line_height) / 2,
@@ -374,7 +374,7 @@ static void note_draw_recent_popover(NoteUi *ui, UiFrame *puf, Rect pop_rect, b3
     UiFrame list_f = {0};
     if (!note_pop_begin_scroll_list(ui, puf, &inner, tot_h, sb_w, pop_allow_click,
                                     &app->recent_pop_scroll, &list_sb, &need_sb, &list_f)) {
-        app->recent_hover_idx = IDX_NONE;
+        app->recent_hover = recent_h_nil();
         app->recent_hover_since_sec = 0.0;
         return;
     }
@@ -536,13 +536,13 @@ static void note_draw_recent_popover(NoteUi *ui, UiFrame *puf, Rect pop_rect, b3
     if (need_sb) ui_scrollbar(puf, list_sb, tot_h, (f32)list_r.h, &app->recent_pop_scroll);
 
     if (hovered_idx >= 0) {
-        if (app->recent_hover_idx != hovered_idx) {
-            app->recent_hover_idx = hovered_idx;
+        if (recent_h_to_idx0(app->recent_hover) != hovered_idx) {
+            app->recent_hover = recent_h_from_idx0(hovered_idx);
             app->recent_hover_since_sec = ui->now_sec;
         }
         app->recent_hover_rect = hovered_rect;
     } else {
-        app->recent_hover_idx = IDX_NONE;
+        app->recent_hover = recent_h_nil();
         app->recent_hover_since_sec = 0.0;
     }
 

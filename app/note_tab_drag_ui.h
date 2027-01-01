@@ -70,15 +70,15 @@ static const f32 NTDU_MAX_RESTORE_X  = 0.35f;
 
 static inline void note_tab_drag_begin(NoteApp *app, i32 ti, i32 mx, i32 my, i32 tab_x) {
     if (!app) return;
-    app->dragging_tab_idx = ti;
+    app->dragging_tab = tab_h_from_idx0(ti);
     app->drag_tab_start_x = mx;
     app->tab_drag_state = TAB_DRAG_PRESSED;
-    app->drag_tab_target_idx = ti;
+    app->drag_tab_target = tab_h_from_idx0(ti);
     app->fast_paint.valid = 0;
     NoteAppV3State *v3 = note_app_v3_ensure(app);
     if (v3) {
         v3->tab_drag_start_y = my;
-        v3->tab_drag_orig_idx = ti;
+        v3->tab_drag_orig = tab_h_from_idx0(ti);
         v3->tab_drag_grab_x = i32_max(0, mx - tab_x);
         v3->tab_drag_grab_y = i32_max(0, my);
         v3->tab_drag_win_grab_x = i32_max(0, mx);
@@ -111,8 +111,8 @@ static inline void note_tab_drag_end_visuals(NoteAppV3State *v3) {
 static inline void note_tab_drag_cancel(NoteApp *app, NoteAppV3State *v3) {
     if (!app) return;
     if (v3) {
-        i32 cur = app->dragging_tab_idx;
-        i32 orig = v3->tab_drag_orig_idx;
+        i32 cur = tab_h_to_idx0(app->dragging_tab);
+        i32 orig = tab_h_to_idx0(v3->tab_drag_orig);
         if (cur >= 0 && cur < app->tab_count && orig >= 0 && orig < app->tab_count && cur != orig) {
             note_app_reorder_tab(app, cur, orig);
         }
@@ -120,8 +120,8 @@ static inline void note_tab_drag_cancel(NoteApp *app, NoteAppV3State *v3) {
         mem_zero(v3->tab_anim_off_x, sizeof(v3->tab_anim_off_x));
     }
     app->tab_drag_state = TAB_DRAG_IDLE;
-    app->dragging_tab_idx = IDX_NONE;
-    app->drag_tab_target_idx = IDX_NONE;
+    app->dragging_tab = tab_h_nil();
+    app->drag_tab_target = tab_h_nil();
     app->fast_paint.valid = 0;
 }
 
@@ -350,7 +350,7 @@ static inline void note_tab_drag_update_and_draw(NoteUi *ui, ChromeAnchors *ca, 
     const OS_Input *inp = ui->f.inp;
     const ThemePalette *th = ui->th;
     f32 z = ui->f.scale;
-    i32 from = app->dragging_tab_idx;
+    i32 from = tab_h_to_idx0(app->dragging_tab);
 
     if (from < 0 || from >= app->tab_count || ntdu_cancel_requested(inp)) {
         note_tab_drag_cancel(app, v3);
@@ -367,8 +367,8 @@ static inline void note_tab_drag_update_and_draw(NoteUi *ui, ChromeAnchors *ca, 
             v3->tab_drag_preview_shown = 0;
         }
         app->tab_drag_state = TAB_DRAG_IDLE;
-        app->dragging_tab_idx = IDX_NONE;
-        app->drag_tab_target_idx = IDX_NONE;
+        app->dragging_tab = tab_h_nil();
+        app->drag_tab_target = tab_h_nil();
         if (was_active && !app->tabs[from].is_diff && (was_detached || was_win_move)) {
             note_tab_drag_complete_detached(app, v3, from, was_win_move ? 1 : 0);
             *ui->f.needs_redraw = 1;
@@ -492,8 +492,8 @@ static inline void note_tab_drag_update_and_draw(NoteUi *ui, ChromeAnchors *ca, 
             cx < ca->tab_rects[from - 1].x + ca->tab_rects[from - 1].w / 2) {
             note_app_reorder_tab(app, from, from - 1);
             if (v3) v3->tab_anim_off_x[from] -= (f32)src_r.w;
-            app->dragging_tab_idx = from - 1;
-            app->drag_tab_target_idx = from - 1;
+            app->dragging_tab = tab_h_from_idx0(from - 1);
+            app->drag_tab_target = tab_h_from_idx0(from - 1);
             app->active_tab = from - 1;
             from = from - 1;
             app->animating = 1;
@@ -501,8 +501,8 @@ static inline void note_tab_drag_update_and_draw(NoteUi *ui, ChromeAnchors *ca, 
                    cx > ca->tab_rects[from + 1].x + ca->tab_rects[from + 1].w / 2) {
             note_app_reorder_tab(app, from, from + 1);
             if (v3) v3->tab_anim_off_x[from] += (f32)src_r.w;
-            app->dragging_tab_idx = from + 1;
-            app->drag_tab_target_idx = from + 1;
+            app->dragging_tab = tab_h_from_idx0(from + 1);
+            app->drag_tab_target = tab_h_from_idx0(from + 1);
             app->active_tab = from + 1;
             from = from + 1;
             app->animating = 1;

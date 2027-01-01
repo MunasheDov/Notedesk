@@ -146,7 +146,7 @@ static inline void note_tbl_common_set_caret_anchor(NoteApp *app, Rect clip_r, R
     Rect vis_r = rect_intersect(clip_r, cell_r);
     if (vis_r.w > 0 && vis_r.h > 0) {
         app->caret_anchor_rect = vis_r;
-        app->caret_anchor_tab = app->active_tab;
+        app->caret_anchor_tab = tab_h_from_idx0(app->active_tab);
         app->caret_anchor_valid = 1;
     }
 }

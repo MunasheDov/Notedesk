@@ -52,7 +52,7 @@ static NoteAutoScrollSpriteCache g_note_as_sprite = {0};
 static b32 note_tick_autoscroll(NoteApp *app, const NoteTab *tab, const OS_Input *inp,
                                 b32 *out_needs_redraw) {
     if (!app || !inp || app->autoscroll.mode == NOTE_AUTOSCROLL_IDLE) return 0;
-    if (!inp->focused || !tab || app->active_tab != app->autoscroll.tab_idx ||
+    if (!inp->focused || !tab || app->active_tab != tab_h_to_idx0(app->autoscroll.tab) ||
         app->popover != POP_NONE) {
         app->autoscroll.mode = NOTE_AUTOSCROLL_IDLE;
         if (out_needs_redraw) *out_needs_redraw = 1;
@@ -103,9 +103,9 @@ static void note_maybe_start_autoscroll(NoteUi *ui, NoteTab *tab, Rect viewport,
     app->autoscroll.anchor_x = inp->mouse_x;
     app->autoscroll.anchor_y = inp->mouse_y;
     app->autoscroll.dragged = 0;
-    app->autoscroll.tab_idx = app->active_tab;
+    app->autoscroll.tab = tab_h_from_idx0(app->active_tab);
     app->hover_tooltip.active = 0;
-    app->tab_hover_idx = IDX_NONE;
+    app->tab_hover = tab_h_nil();
     tab->scroll_rem_px = 0.0f;
     tab->scroll_vel_px = 0.0f;
     if (ui->f.cursor) *ui->f.cursor = OS_CURSOR_NS;

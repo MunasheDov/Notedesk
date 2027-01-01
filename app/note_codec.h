@@ -147,6 +147,7 @@ static inline b32 note_sheet_book_add(NoteSheetBook **io_book, Str name, const u
     if (!*io_book) {
         *io_book = (NoteSheetBook *)os_mem_calloc(1, sizeof(NoteSheetBook));
         if (!*io_book) return 0;
+        (*io_book)->active_sheet = sheet_h_from_idx0(0);
     }
     NoteSheetBook *b = *io_book;
     if (b->count >= NOTE_SHEET_MAX_COUNT) return 0;
@@ -175,7 +176,7 @@ static inline b32 note_sheet_book_add(NoteSheetBook **io_book, Str name, const u
 
 static b32 note_sheet_book_sync_active(NoteTab *tab) {
     if (!tab || !tab->sheets || tab->sheets->count <= 0) return 1;
-    i32 cur = tab->sheets->active_idx;
+    i32 cur = sheet_h_to_idx0(tab->sheets->active_sheet);
     if (cur < 0 || cur >= tab->sheets->count) return 0;
     NoteSheetEntry *se = &tab->sheets->sheets[cur];
 
@@ -206,7 +207,7 @@ static b32 note_sheet_book_sync_active(NoteTab *tab) {
 
 b32 note_sheet_book_switch(NoteApp *app, NoteTab *tab, i32 next_idx) {
     if (!tab || !tab->sheets || next_idx < 0 || next_idx >= tab->sheets->count) return 0;
-    if (next_idx == tab->sheets->active_idx) return 1;
+    if (next_idx == sheet_h_to_idx0(tab->sheets->active_sheet)) return 1;
     b32 was_dirty = tab->doc.dirty;
     if (!note_sheet_book_sync_active(tab)) return 0;
 
@@ -229,7 +230,7 @@ b32 note_sheet_book_switch(NoteApp *app, NoteTab *tab, i32 next_idx) {
         tab->table->cur_row = 0;
         tab->table->cur_col = 0;
     }
-    tab->sheets->active_idx = next_idx;
+    tab->sheets->active_sheet = sheet_h_from_idx0(next_idx);
     if (app) {
         app->fast_paint.valid = 0;
         app->immediate_redraw = 1;

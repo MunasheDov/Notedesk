@@ -561,7 +561,7 @@ static void nvs_capture_tab_into(const NoteTab *tab, NoteFileViewState *e) {
             fl |= (u32)NVS_F_TBL_HEADER;
             e->tbl_sort_col = IDX_NONE;
         }
-        e->active_sheet_idx = tab->sheets ? i32_max(0, tab->sheets->active_idx) : 0;
+        e->active_sheet_idx = tab->sheets ? i32_max(0, sheet_h_to_idx0(tab->sheets->active_sheet)) : 0;
     }
 
     if (note_json_tree_get_snap(tab, &e->json_scroll_row, &e->json_sel_node)) {

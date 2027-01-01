@@ -243,10 +243,10 @@ void note_app_close_popover(NoteApp *app, b32 revert_preview) {
     app->menu_kb_active = 0;
     app->menu_prev_valid = 0;
     app->ctx_kind = CTX_NONE;
-    app->ctx_tab_idx = IDX_NONE;
+    app->ctx_tab = tab_h_nil();
     app->ctx_ovl_idx = overlay_h_nil();
     app->dragging_scroll_slider = 0;
-    app->recent_hover_idx = IDX_NONE;
+    app->recent_hover = recent_h_nil();
     app->recent_hover_since_sec = 0.0;
     app->keybind_rec_cmd = 0;
     if (app->focus == FOCUS_FONT_SEARCH || app->focus == FOCUS_LANG_SEARCH ||
@@ -257,7 +257,7 @@ void note_app_close_popover(NoteApp *app, b32 revert_preview) {
         app->focus = FOCUS_EDITOR;
     }
     if (app->popover == POP_CONFIRM_CLOSE) {
-        app->confirm_close_tab = IDX_NONE;
+        app->confirm_close_tab = tab_h_nil();
         app->confirm_quit_after = 0;
         app->confirm_replace_path[0] = 0;
         app->confirm_replace_scratch = 0;
@@ -325,7 +325,7 @@ void note_app_open_context_menu(NoteApp *app, NoteContextKind kind, i32 x, i32 y
     app->ctx_kind = kind;
     app->ctx_x = x;
     app->ctx_y = y;
-    app->ctx_tab_idx = tab_idx;
+    app->ctx_tab = tab_h_from_idx0(tab_idx);
     app->pop_kbd_idx = IDX_NONE;
 }
 
@@ -605,7 +605,7 @@ static void note_draw_indent_popover(NoteUi *ui, UiFrame *puf, Rect pop_rect, b3
 
 static void note_exec_confirm_close(NoteApp *app, b32 do_save) {
     if (!app) return;
-    i32 idx = app->confirm_close_tab;
+    i32 idx = tab_h_to_idx0(app->confirm_close_tab);
     b32 quit_after = app->confirm_quit_after;
     b32 has_replace = (app->confirm_replace_path[0] != 0) ? 1 : 0;
     const char *rpath = has_replace
@@ -670,8 +670,8 @@ static void note_draw_confirm_close_popover(NoteUi *ui, UiFrame *puf, Rect pop_r
     Rect body = rect_pad(client, pad);
 
     const char *tab_title = "document";
-    if (app->confirm_close_tab >= 0 && app->confirm_close_tab < app->tab_count) {
-        const NoteTab *ct = &app->tabs[app->confirm_close_tab];
+    if (tab_h_is_valid(app->confirm_close_tab) && tab_h_to_idx0(app->confirm_close_tab) < app->tab_count) {
+        const NoteTab *ct = &app->tabs[tab_h_to_idx0(app->confirm_close_tab)];
         if (ct->display_title[0]) tab_title = ct->display_title;
     }
     Str raw_title = note_tr_fmt1(app, I18N_KEY_CONFIRM_SAVE_CHANGES_TO, str_from_cstr(tab_title));

@@ -148,7 +148,7 @@ typedef struct {
     NoteSidebarResize console_dock_resize;
     NoteRatioSplit    vis_preview_split;
     i32               tab_drag_start_y;
-    i32               tab_drag_orig_idx;
+    TabH              tab_drag_orig;
     i32               tab_drag_grab_x;
     i32               tab_drag_grab_y;
     i32               tab_drag_win_grab_x;

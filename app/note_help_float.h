@@ -270,7 +270,7 @@ void note_help_float_draw(NoteUi *ui, ChromeAnchors *ca) {
     UI_VERIFY_LAYER(c, UI_LAYER_BG);
 
     b32 hit_tip = (ca && ca->hit_tooltip) ? 1 : 0;
-    b32 tab_card = (!app->distraction_free && app->popover == POP_NONE && app->tab_hover_idx >= 0) ? 1 : 0;
+    b32 tab_card = (!app->distraction_free && app->popover == POP_NONE && tab_h_is_valid(app->tab_hover)) ? 1 : 0;
     b32 mouse_in = ui_region_contains(pop_rect, inp->mouse_x, inp->mouse_y);
     b32 scroll_busy = (app->sheet_help_scroll.dragging_bar ||
                        app->sheet_help_scroll.cur_y != app->sheet_help_scroll.target_y ||
@@ -298,7 +298,7 @@ b32 note_try_help_float_fast_paint(NoteUi *ui, ChromeAnchors *ca) {
     if (note_help_float_other_modal(app) || note_kbd_assign_is_open(app)) return 0;
     if (app->popover != POP_NONE && app->popover != POP_HELP) return 0;
     if (ca->clicked_chrome_toggle || app->autoscroll.mode != NOTE_AUTOSCROLL_IDLE) return 0;
-    if (!app->distraction_free && app->popover == POP_NONE && app->tab_hover_idx >= 0) return 0;
+    if (!app->distraction_free && app->popover == POP_NONE && tab_h_is_valid(app->tab_hover)) return 0;
 
     SwCanvas *c = ui->f.c;
     const OS_Input *inp = ui->f.inp;

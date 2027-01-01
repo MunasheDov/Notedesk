@@ -873,11 +873,6 @@ void note_app_init_opts(NoteApp *app, b32 secondary_instance, b32 no_config) {
     cstr_copy_cstr(app->update_url, (isize)sizeof(app->update_url), NOTE_DEFAULT_UPDATE_URL);
     textbox_set(&app->updater_url_box, str_from_cstr(app->update_url));
     textbox_set(&app->updater_fallback_box, STR_EMPTY);
-    app->confirm_close_tab = IDX_NONE;
-    app->dragging_tab_idx = IDX_NONE;
-    app->drag_tab_target_idx = IDX_NONE;
-    app->recent_hover_idx = IDX_NONE;
-    app->tab_hover_idx = IDX_NONE;
     app->recent_meta_dirty = 1;
     app->prev_focused_state = 1;
     app->caret_visible = 1;

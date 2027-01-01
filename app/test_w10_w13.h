@@ -392,7 +392,7 @@ static void test_w11_bincache_and_history(void) {
     app1->tabs[tb].top_line = 2;
     app1->active_tab = tb;
     app1->split_active = 1;
-    app1->split_tab_idx = ta;
+    app1->split_tab = tab_h_from_idx0(ta);
     app1->split_ratio = 0.42f;
 
     note_tab_hist_free(&app1->tabs[tb]);
@@ -420,7 +420,7 @@ static void test_w11_bincache_and_history(void) {
     CHECK(cstr_eq(app2->tabs[1].path, "/work/b.c"));
     CHECK(app2->tabs[0].doc.cursor == 4 && app2->tabs[0].top_line == 1);
     CHECK(app2->tabs[1].doc.cursor == 8 && app2->tabs[1].top_line == 2);
-    CHECK(app2->split_active == 1 && app2->split_tab_idx == 0);
+    CHECK(app2->split_active == 1 && tab_h_to_idx0(app2->split_tab) == 0);
     CHECK(f32_abs(app2->split_ratio - 0.42f) < 0.01f);
 
     /* Verify history.ndbin restored + deleted-file skip on Back + Forward return */

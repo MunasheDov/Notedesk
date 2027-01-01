@@ -37,14 +37,13 @@ static void nds_clear_all_tabs(NoteApp *app) {
     }
     app->tab_count = 0;
     app->active_tab = IDX_NONE;
-    app->confirm_close_tab = IDX_NONE;
     app->confirm_quit_after = 0;
     app->confirm_replace_path[0] = 0;
     app->confirm_replace_scratch = 0;
-    app->tab_hover_idx = IDX_NONE;
+    app->tab_hover = tab_h_nil();
     app->tab_drag_state = TAB_DRAG_IDLE;
-    app->dragging_tab_idx = IDX_NONE;
-    app->ctx_tab_idx = IDX_NONE;
+    app->dragging_tab = tab_h_nil();
+    app->ctx_tab = tab_h_nil();
     app->caret_anchor_valid = 0;
     app->find_query_hash = 0;
     app->fast_paint.valid = 0;

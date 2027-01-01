@@ -96,8 +96,8 @@ typedef struct {
 
 static i32 note_ctx_tab_extras(const NoteApp *app, NoteCtxTabExtra *out) {
     if (!app || app->ctx_kind != CTX_TAB || !out) return 0;
-    i32 tab_idx = (app->ctx_tab_idx >= 0 && app->ctx_tab_idx < app->tab_count)
-                      ? app->ctx_tab_idx : app->active_tab;
+    i32 tab_idx = (tab_h_is_valid(app->ctx_tab) && tab_h_to_idx0(app->ctx_tab) < app->tab_count)
+                      ? tab_h_to_idx0(app->ctx_tab) : app->active_tab;
     const NoteTab *ctab = (app->tabs && tab_idx >= 0 && tab_idx < app->tab_count)
                               ? &app->tabs[tab_idx] : 0;
     i32 n = 0;
@@ -124,8 +124,8 @@ static i32 note_ctx_tab_extras(const NoteApp *app, NoteCtxTabExtra *out) {
 
 static void note_ctx_exec_tab_extra(NoteApp *app, i32 kind, f64 now_sec) {
     if (!app || kind == CPOP_TAB_X_NONE) return;
-    i32 tab_idx = (app->ctx_tab_idx >= 0 && app->ctx_tab_idx < app->tab_count)
-                      ? app->ctx_tab_idx : app->active_tab;
+    i32 tab_idx = (tab_h_is_valid(app->ctx_tab) && tab_h_to_idx0(app->ctx_tab) < app->tab_count)
+                      ? tab_h_to_idx0(app->ctx_tab) : app->active_tab;
     note_app_close_popover(app, 0);
     if (kind == CPOP_TAB_X_ACTIVE) {
         (void)note_diff_open_tabs(app, app->active_tab, tab_idx);

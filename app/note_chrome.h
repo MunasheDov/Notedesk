@@ -172,7 +172,7 @@ static void draw_tab_bar(NoteUi *ui, ChromeAnchors *ca) {
     mem_zero(tab_labels, sizeof(tab_labels));
 
     b32 drag_vis = (app->tab_drag_state == TAB_DRAG_ACTIVE && app->tab_count >= 1 &&
-                    app->dragging_tab_idx >= 0 && app->dragging_tab_idx < app->tab_count &&
+                    tab_h_is_valid(app->dragging_tab) && tab_h_to_idx0(app->dragging_tab) < app->tab_count &&
                     inp->btn_down[OS_MBTN_LEFT]);
 
     f32 dot_r = f32_max(NC_DIRTY_DOT_R_MIN, NC_DIRTY_DOT_R_DP * z);
@@ -202,7 +202,7 @@ static void draw_tab_bar(NoteUi *ui, ChromeAnchors *ca) {
         Rect dtr = rect_make(tr.x + anim_dx, tr.y, tr.w, tr.h);
 
         b32 is_act = (ti == app->active_tab);
-        b32 is_drag_src = (drag_vis && ti == app->dragging_tab_idx);
+        b32 is_drag_src = (drag_vis && ti == tab_h_to_idx0(app->dragging_tab));
 
         Rect xr = rect_make(dtr.x + dtr.w - tab_x_w, dtr.y, tab_x_w, i32_max(1, dtr.h - 1));
         b32 show_close = (dtr.w >= tab_x_w * 2);
@@ -219,8 +219,8 @@ static void draw_tab_bar(NoteUi *ui, ChromeAnchors *ca) {
             } else {
                 app->tab_hover_hit_frame = 1;
                 app->tab_hover_rect = dtr;
-                if (app->tab_hover_idx != ti) {
-                    app->tab_hover_idx = ti;
+                if (tab_h_to_idx0(app->tab_hover) != ti) {
+                    app->tab_hover = tab_h_from_idx0(ti);
                     app->tab_hover_since_sec = ui->now_sec;
                 }
             }
@@ -296,7 +296,7 @@ static void draw_tab_bar(NoteUi *ui, ChromeAnchors *ca) {
         note_tab_end(c);
     }
     if (!app->tab_hover_hit_frame) {
-        app->tab_hover_idx = IDX_NONE;
+        app->tab_hover = tab_h_nil();
         app->tab_hover_since_sec = 0.0;
     }
 

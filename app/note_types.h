@@ -266,7 +266,7 @@ typedef struct {
 typedef struct {
     NoteSheetEntry *sheets;
     i32             count;
-    i32             active_idx;
+    SheetH          active_sheet;
 } NoteSheetBook;
 typedef u32 SettingsSubKind;
 enum {
@@ -537,7 +537,7 @@ enum { NOTE_TOAST_OK = 0, NOTE_TOAST_INFO = 1, NOTE_TOAST_ERR = 2 };
 typedef struct {
     b32  active;
     u8   kind;
-    i32  tab_idx;
+    TabH tab;
     i32  anchor_x;
     i32  anchor_y;
     i32  anchor_h;
@@ -560,7 +560,7 @@ typedef struct {
     i32                anchor_x;
     i32                anchor_y;
     b32                dragged;
-    i32                tab_idx;
+    TabH               tab;
 } NoteAutoScrollState;
 
 typedef struct {
@@ -791,12 +791,12 @@ typedef struct {
     u64             next_scratch_seq;
     u64             next_tab_uid;
     TabDragState    tab_drag_state;
-    i32             dragging_tab_idx;
+    TabH            dragging_tab;
     i32             drag_tab_start_x;
-    i32             drag_tab_target_idx;
+    TabH            drag_tab_target;
 
     /* Unsaved close/replace confirmation & async open target */
-    i32             confirm_close_tab;
+    TabH            confirm_close_tab;
     b32             confirm_quit_after;
     char            confirm_replace_path[PATH_CAP];
     b32             confirm_replace_scratch;
@@ -808,14 +808,14 @@ typedef struct {
     ScrollState     recent_pop_scroll;
     NoteRecentMeta *recent_meta;
     b32             recent_meta_dirty;
-    i32             recent_hover_idx;
+    RecentH         recent_hover;
     f64             recent_hover_since_sec;
     f64             recent_preview_last_sec;
     Rect            recent_hover_rect;
     Rect            recent_pop_rect;
 
     /* Top tab hover window preview */
-    i32             tab_hover_idx;
+    TabH            tab_hover;
     f64             tab_hover_since_sec;
     f64             tab_preview_last_sec;
     Rect            tab_hover_rect;
@@ -847,7 +847,7 @@ typedef struct {
     TextBox         comment_box;
     ScrollState     history_scroll;
     b32             split_active;
-    i32             split_tab_idx;
+    TabH            split_tab;
     b32             split_focus_right;
     f32             split_ratio;
     b32             split_dragging;
@@ -880,7 +880,7 @@ typedef struct {
     NoteContextKind ctx_kind;
     i32             ctx_x;
     i32             ctx_y;
-    i32             ctx_tab_idx;
+    TabH            ctx_tab;
     OverlayH        ctx_ovl_idx;
 
     /* Updater */
@@ -977,7 +977,7 @@ typedef struct {
     HoverTooltip        hover_tooltip;
     NoteSaveToast       save_toast;
     Rect                caret_anchor_rect;
-    i32                 caret_anchor_tab;
+    TabH                caret_anchor_tab;
     b32                 caret_anchor_valid;
     NoteAutoScrollState autoscroll;
     ChromeAnchors       anchors;

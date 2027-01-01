@@ -508,7 +508,7 @@ static i32 vui_scen_previews_and_click_open(VuiSession *s, const char *name) {
         viols += vui_step_frame(s, name);
         s->now_sec += 0.30;
         viols += vui_step_frame(s, name);
-        if (app->recent_hover_idx != 0) viols++;
+        if (recent_h_to_idx0(app->recent_hover) != 0) viols++;
         i32 tabs_before = app->tab_count;
         viols += vui_click(s, name, rx, ry, OS_MBTN_MIDDLE);
         if (app->tab_count != tabs_before + 1) viols++;
@@ -532,7 +532,7 @@ static i32 vui_scen_previews_and_click_open(VuiSession *s, const char *name) {
         viols += vui_step_frame(s, name);
         s->now_sec += 0.55;
         viols += vui_step_frame(s, name);
-        if (app->tab_hover_idx != 0) viols++;
+        if (tab_h_to_idx0(app->tab_hover) != 0) viols++;
     }
     (void)os_fs_remove(p1);
     (void)os_fs_remove(p2);

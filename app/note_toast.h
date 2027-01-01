@@ -71,7 +71,7 @@ void note_app_show_toast_ex(NoteApp *app, i32 tab_idx, const char *text, u8 kind
 
     Rect ed = app->anchors.editor_rect;
     Rect inter = rect_intersect(app->caret_anchor_rect, ed);
-    if (app->caret_anchor_valid && app->caret_anchor_tab == tab_idx && inter.w > 0 && inter.h > 0) {
+    if (app->caret_anchor_valid && tab_h_to_idx0(app->caret_anchor_tab) == tab_idx && inter.w > 0 && inter.h > 0) {
         st->anchor_x = app->caret_anchor_rect.x;
         st->anchor_y = app->caret_anchor_rect.y;
         st->anchor_h = app->caret_anchor_rect.h;
@@ -85,7 +85,7 @@ void note_app_show_toast_ex(NoteApp *app, i32 tab_idx, const char *text, u8 kind
     f64 hold = (hold_sec > 0.0) ? hold_sec : NTOAST_HOLD_SEC;
     st->active = 1;
     st->kind = kind;
-    st->tab_idx = tab_idx;
+    st->tab = tab_h_from_idx0(tab_idx);
     st->start_sec = t0;
     st->fade_sec = t0 + hold;
     st->until_sec = st->fade_sec + NTOAST_FADE_SEC;
@@ -108,11 +108,11 @@ static inline Color note_toast_scale_alpha(Color col, u8 base_a, f32 alpha) {
 static b32 note_toast_should_dismiss(const NoteApp *app, f64 now_sec) {
     const NoteSaveToast *st = &app->save_toast;
     if (!st->active) return 0;
-    if (st->tab_idx < 0 || st->tab_idx >= app->tab_count) return 1;
-    if (st->tab_idx != app->active_tab) return 1;
+    if (tab_h_is_nil(st->tab) || tab_h_to_idx0(st->tab) >= app->tab_count) return 1;
+    if (tab_h_to_idx0(st->tab) != app->active_tab) return 1;
     if (app->popover != POP_NONE) return 1;
     if (now_sec >= st->until_sec) return 1;
-    if (app->tabs[st->tab_idx].doc.edit_gen != st->edit_gen) return 1;
+    if (app->tabs[tab_h_to_idx0(st->tab)].doc.edit_gen != st->edit_gen) return 1;
     return 0;
 }
 

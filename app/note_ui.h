@@ -684,8 +684,8 @@ static inline b32 note_sidebar_cut_with_resize(NoteUi *ui, Rect *io_rem, NoteSid
         NoteTab *at = note_app_active_tab(app);
         if (at) at->max_scroll_valid = 0;
         if (app->split_active && app->tabs &&
-            app->split_tab_idx >= 0 && app->split_tab_idx < app->tab_count) {
-            app->tabs[app->split_tab_idx].max_scroll_valid = 0;
+            tab_h_is_valid(app->split_tab) && tab_h_to_idx0(app->split_tab) < app->tab_count) {
+            app->tabs[tab_h_to_idx0(app->split_tab)].max_scroll_valid = 0;
         }
         if (ui->f.needs_redraw) *ui->f.needs_redraw = 1;
     }

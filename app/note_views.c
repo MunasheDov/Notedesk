@@ -973,7 +973,7 @@ b32 note_app_update_and_render(NoteApp *app, const OS_Input *inp, SwCanvas *canv
         app->hover_tooltip.visible_now = 0;
     }
     if (!app->distraction_free && app->popover == POP_NONE &&
-        !inp->drag_hovering && app->tab_hover_idx >= 0) {
+        !inp->drag_hovering && tab_h_is_valid(app->tab_hover)) {
         note_draw_tab_preview_card(&ui);
         app->fast_paint.valid = 0;
     }
