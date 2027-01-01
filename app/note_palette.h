@@ -11,6 +11,7 @@ enum {
     PAL_MIN_H            = 120,
     PAL_PAD_MIN          = 6,
     PAL_SEARCH_MIN_H     = 22,
+    PAL_HINT_MIN_H       = 14,
     PAL_GAP_MIN          = 5,
     PAL_ROW_MIN_H        = 20,
     PAL_TOP_MIN          = 18,
@@ -30,6 +31,7 @@ static const f32 PAL_W_DP       = 540.0f;
 static const f32 PAL_MAX_H_DP   = 380.0f;
 static const f32 PAL_PAD_DP     = 10.0f;
 static const f32 PAL_SEARCH_DP  = 28.0f;
+static const f32 PAL_HINT_DP    = 16.0f;
 static const f32 PAL_GAP_DP     = 8.0f;
 static const f32 PAL_ROW_H_DP   = 25.0f;
 static const f32 PAL_TOP_DP     = 48.0f;
@@ -118,7 +120,9 @@ static i32 note_palette_fuzzy_score(Str query, Str hay) {
     return best;
 }
 
-static i32 note_palette_collect(NoteApp *app, Arena *a, NotePaletteMatch **out_matches) {
+#include "app/note_quick_open.h"
+
+static i32 note_palette_collect(NoteApp *app, Arena *a, Str q, NotePaletteMatch **out_matches) {
     static struct {
         u64              q_hash;
         isize            q_len;
@@ -128,7 +132,6 @@ static i32 note_palette_collect(NoteApp *app, Arena *a, NotePaletteMatch **out_m
     } s_pal;
     isize cmd_count = 0;
     const NoteCmdDef *table = note_commands_table(&cmd_count);
-    Str q = str_trim(textbox_str(&app->palette_box));
     b32 has_tab = (note_app_active_tab(app) != 0);
     u64 qh = (q.len > 0) ? hash64_str(q) : 0u;
     if (s_pal.count > 0 && s_pal.q_hash == qh && s_pal.q_len == q.len &&
@@ -190,15 +193,17 @@ static i32 note_palette_collect(NoteApp *app, Arena *a, NotePaletteMatch **out_m
 static void note_palette_layout(f32 z, i32 win_h, i32 *out_top_y, i32 *out_ph, i32 *out_view_h) {
     i32 pad = ui_sc(z, PAL_PAD_DP, PAL_PAD_MIN);
     i32 sh = ui_sc(z, PAL_SEARCH_DP, PAL_SEARCH_MIN_H);
+    i32 hh = ui_sc(z, PAL_HINT_DP, PAL_HINT_MIN_H);
     i32 gap = ui_sc(z, PAL_GAP_DP, PAL_GAP_MIN);
     i32 rh = ui_sc(z, PAL_ROW_H_DP, PAL_ROW_MIN_H);
     i32 top_y = ui_sc(z, PAL_TOP_DP, PAL_TOP_MIN);
     i32 max_h = note_pop_fit_dim(z, PAL_MAX_H_DP, PAL_MIN_H, win_h - top_y - POP_EDGE_PAD);
-    i32 want_h = pad * 2 + sh + gap * 2 + 1 + PAL_MAX_VIS_ROWS * rh;
+    i32 chrome_h = pad * 2 + sh + hh + gap * 2 + 1;
+    i32 want_h = chrome_h + PAL_MAX_VIS_ROWS * rh;
     i32 ph = i32_min(want_h, max_h);
     if (out_top_y) *out_top_y = top_y;
     if (out_ph) *out_ph = ph;
-    if (out_view_h) *out_view_h = i32_max(rh, ph - pad * 2 - sh - gap * 2 - 1);
+    if (out_view_h) *out_view_h = i32_max(rh, ph - chrome_h);
 }
 
 static Rect note_palette_calc_rect(const NoteApp *app, const ChromeAnchors *ca,
@@ -231,8 +236,26 @@ static b32 note_palette_handle_keys(NoteApp *app, const OS_Input *inp, f64 now_s
     if (!app || !inp || app->popover != POP_PALETTE || inp->key_count <= 0) return 0;
 
     ArenaTemp scratch = scratch_begin(0, 0);
-    NotePaletteMatch *matches = 0;
-    i32 count = note_palette_collect(app, scratch.arena, &matches);
+    Str q = STR_EMPTY;
+    NotePalMode mode = qo_detect_mode(app, &q);
+
+    NotePaletteMatch *cmd_matches = 0;
+    QoSymMatch *sym_matches = 0;
+    const QoSymCache *sym_cache = 0;
+    QoFileMatch *file_matches = 0;
+    QoLineRow line_rows[QO_LINE_ROW_MAX];
+    i32 count = 0;
+
+    if (mode == PAL_MODE_COMMANDS) {
+        count = note_palette_collect(app, scratch.arena, q, &cmd_matches);
+    } else if (mode == PAL_MODE_SYMBOLS) {
+        count = qo_collect_symbols(app, q, &sym_matches, &sym_cache);
+    } else if (mode == PAL_MODE_FILES) {
+        count = qo_collect_files(app, q, &file_matches);
+    } else {
+        count = qo_collect_line_rows(app, q, line_rows);
+    }
+
     isize cmd_count = 0;
     const NoteCmdDef *table = note_commands_table(&cmd_count);
     (void)cmd_count;
@@ -252,14 +275,31 @@ static b32 note_palette_handle_keys(NoteApp *app, const OS_Input *inp, f64 now_s
         } else if (nav == POP_NAV_COMMIT) {
             if (count > 0) {
                 i32 pick = (app->pop_kbd_idx >= 0 && app->pop_kbd_idx < count) ? app->pop_kbd_idx : 0;
-                NoteCmdId cid = table[matches[pick].cmd_idx].id;
-                note_app_close_popover(app, 0);
-                (void)note_cmd_exec(app, cid, now_sec);
+                if (mode == PAL_MODE_COMMANDS && cmd_matches) {
+                    NoteCmdId cid = table[cmd_matches[pick].cmd_idx].id;
+                    qo_reset_file_mode();
+                    note_app_close_popover(app, 0);
+                    (void)note_cmd_exec(app, cid, now_sec);
+                } else if (mode == PAL_MODE_SYMBOLS && sym_matches && sym_cache) {
+                    i64 target_ln = sym_cache->items[sym_matches[pick].sym_idx].line + 1;
+                    qo_reset_file_mode();
+                    note_app_close_popover(app, 0);
+                    (void)qo_jump_line_col(app, target_ln, 1);
+                } else if (mode == PAL_MODE_FILES && file_matches) {
+                    qo_commit_file(app, &file_matches[pick], now_sec);
+                } else if (mode == PAL_MODE_LINE && line_rows[pick].can_jump) {
+                    i64 tln = line_rows[pick].line;
+                    i64 tcol = line_rows[pick].col;
+                    qo_reset_file_mode();
+                    note_app_close_popover(app, 0);
+                    (void)qo_jump_line_col(app, tln, tcol);
+                }
                 if (out_redraw) *out_redraw = 1;
             }
             consumed = 1;
             break;
         } else if (nav == POP_NAV_ESCAPE) {
+            qo_reset_file_mode();
             note_app_close_popover(app, 1);
             consumed = 1;
             break;
@@ -270,35 +310,84 @@ static b32 note_palette_handle_keys(NoteApp *app, const OS_Input *inp, f64 now_s
     return consumed;
 }
 
+static Str note_palette_mode_badge(NotePalMode mode) {
+    if (mode == PAL_MODE_FILES) return STR("Files");
+    if (mode == PAL_MODE_SYMBOLS) return STR("Symbols");
+    if (mode == PAL_MODE_LINE) return STR("Go to Line");
+    return STR("Commands");
+}
+
+static Str note_palette_empty_msg(NoteApp *app, NotePalMode mode) {
+    if (mode == PAL_MODE_FILES) return note_tr(app, STR("No matching files"));
+    if (mode == PAL_MODE_SYMBOLS) return note_tr(app, STR("No matching symbols"));
+    if (mode == PAL_MODE_LINE) return note_tr(app, STR("No active text document"));
+    return note_tr(app, STR("No matching commands"));
+}
+
 static void note_draw_palette_popover(NoteUi *ui, UiFrame *puf, Rect pop_rect, b32 pop_allow_click) {
     NoteApp *app = ui->app;
     SwCanvas *c = ui->f.c;
     const ThemePalette *th = ui->th;
     f32 z = ui->f.scale;
 
+    i32 f11 = ui_font_px(z, app->tw.font_ui_xs);
     i32 f12 = ui_font_px(z, app->tw.font_ui_sm);
+    OS_FontMetrics fm11 = os_font_metrics(OS_FONT_REGULAR, f11);
     OS_FontMetrics fm12 = os_font_metrics(OS_FONT_REGULAR, f12);
     i32 pad = ui_sc(z, PAL_PAD_DP, PAL_PAD_MIN);
     i32 search_h = ui_sc(z, PAL_SEARCH_DP, PAL_SEARCH_MIN_H);
+    i32 hint_h = ui_sc(z, PAL_HINT_DP, PAL_HINT_MIN_H);
     i32 gap = ui_sc(z, PAL_GAP_DP, PAL_GAP_MIN);
     i32 row_h = ui_sc(z, PAL_ROW_H_DP, PAL_ROW_MIN_H);
     i32 sb_w = ui_sc(z, POP_SB_W_DP, POP_SB_MIN_W);
     i32 text_pad = ui_sc(z, UI_MENU_TEXT_PAD, UI_MENU_TEXT_PAD_MIN);
 
+    Str q = STR_EMPTY;
+    NotePalMode mode = qo_detect_mode(app, &q);
+
     Rect inner = rect_pad(pop_rect, pad);
     Rect search_r = rect_cut_top(&inner, search_h);
+    Str hint_s = STR("> Commands \xC2\xB7 @ Symbols \xC2\xB7 : Line \xC2\xB7 Files");
     NotePopSearchRes sr = note_pop_draw_search_box(ui, puf, 0, search_r, &app->palette_box,
-                                                   note_tr(app, STR("Type a command\xE2\x80\xA6")), FOCUS_PALETTE,
+                                                   hint_s, FOCUS_PALETTE,
                                                    app->focus == FOCUS_PALETTE, 0, 1,
                                                    &app->palette_scroll);
     if (sr.cleared) app->pop_kbd_idx = 0;
+
+    Rect hint_r = rect_cut_top(&inner, hint_h);
+    Str mbadge = note_palette_mode_badge(mode);
+    i32 mbw = os_text_width(OS_FONT_BOLD, f11, mbadge);
+    i32 hy = hint_r.y + i32_max(0, (hint_r.h - fm11.line_height) / 2);
+    canvas_push_clip(c, hint_r);
+    if (hint_r.w > mbw + text_pad * 2) {
+        Str fit_hint = note_pop_ellipsize(&app->frame, OS_FONT_REGULAR, f11, hint_s,
+                                          hint_r.w - mbw - text_pad * 2);
+        draw_text(c, OS_FONT_REGULAR, f11, hint_r.x + 2, hy, fit_hint, th->muted_text);
+        draw_text(c, OS_FONT_BOLD, f11, hint_r.x + hint_r.w - mbw - 2, hy, mbadge, th->accent_bg);
+    }
+    canvas_pop_clip(c);
 
     (void)rect_cut_top(&inner, gap);
     draw_rect_fill(c, rect_cut_top(&inner, 1), th->bar_border);
     (void)rect_cut_top(&inner, gap);
 
-    NotePaletteMatch *matches = 0;
-    i32 count = note_palette_collect(app, &app->frame, &matches);
+    NotePaletteMatch *cmd_matches = 0;
+    QoSymMatch *sym_matches = 0;
+    const QoSymCache *sym_cache = 0;
+    QoFileMatch *file_matches = 0;
+    QoLineRow line_rows[QO_LINE_ROW_MAX];
+    i32 count = 0;
+
+    if (mode == PAL_MODE_COMMANDS) {
+        count = note_palette_collect(app, &app->frame, q, &cmd_matches);
+    } else if (mode == PAL_MODE_SYMBOLS) {
+        count = qo_collect_symbols(app, q, &sym_matches, &sym_cache);
+    } else if (mode == PAL_MODE_FILES) {
+        count = qo_collect_files(app, q, &file_matches);
+    } else {
+        count = qo_collect_line_rows(app, q, line_rows);
+    }
+
     isize cmd_count = 0;
     const NoteCmdDef *table = note_commands_table(&cmd_count);
     (void)cmd_count;
@@ -306,7 +395,7 @@ static void note_draw_palette_popover(NoteUi *ui, UiFrame *puf, Rect pop_rect, b
     if (count <= 0) {
         draw_text(c, OS_FONT_REGULAR, f12, inner.x + text_pad,
                   inner.y + (row_h - fm12.line_height) / 2,
-                  note_tr(app, STR("No matching commands")), th->muted_text);
+                  note_palette_empty_msg(app, mode), th->muted_text);
         return;
     }
 
@@ -323,7 +412,7 @@ static void note_draw_palette_popover(NoteUi *ui, UiFrame *puf, Rect pop_rect, b
         return;
     }
     Rect list_r = inner;
-    NoteCmdId clicked_cmd = CMD_NONE;
+    i32 clicked_idx = IDX_NONE;
     NoteCmdId rclick_cmd = CMD_NONE;
 
     canvas_push_clip(c, list_r);
@@ -332,30 +421,51 @@ static void note_draw_palette_popover(NoteUi *ui, UiFrame *puf, Rect pop_rect, b
     for (i32 i = 0; i < count; ++i) {
         Rect rr = rect_cut_top(&row_rem, row_h);
         if (rr.y + rr.h < list_r.y || rr.y > list_r.y + list_r.h) continue;
-        const NoteCmdDef *cmd = &table[matches[i].cmd_idx];
-        Str badge = note_cmd_badge(app, cmd->id);
-        char kb_buf[NOTE_TITLE_CAP];
-        Str sc_s = note_cmd_shortcut_label(app, cmd->id, kb_buf, (isize)sizeof(kb_buf));
+
+        Str raw_lbl = STR_EMPTY;
         Str right_s = STR_EMPTY;
-        if (badge.len > 0 && sc_s.len > 0) {
-            right_s = str_fmt(&app->frame, "[%.*s]  %.*s",
-                              (i32)badge.len, badge.cdata, (i32)sc_s.len, sc_s.cdata);
-        } else if (badge.len > 0) {
-            right_s = str_fmt(&app->frame, "[%.*s]", (i32)badge.len, badge.cdata);
+        NoteCmdId row_cid = CMD_NONE;
+
+        if (mode == PAL_MODE_COMMANDS && cmd_matches) {
+            const NoteCmdDef *cmd = &table[cmd_matches[i].cmd_idx];
+            row_cid = cmd->id;
+            Str badge = note_cmd_badge(app, cmd->id);
+            char kb_buf[NOTE_TITLE_CAP];
+            Str sc_s = note_cmd_shortcut_label(app, cmd->id, kb_buf, (isize)sizeof(kb_buf));
+            if (badge.len > 0 && sc_s.len > 0) {
+                right_s = str_fmt(&app->frame, "[%.*s]  %.*s",
+                                  (i32)badge.len, badge.cdata, (i32)sc_s.len, sc_s.cdata);
+            } else if (badge.len > 0) {
+                right_s = str_fmt(&app->frame, "[%.*s]", (i32)badge.len, badge.cdata);
+            } else {
+                right_s = sc_s;
+            }
+            Str tcat = note_tr_cat(app, str_from_cstr(cmd->category));
+            Str tlbl = note_tr_cstr(app, cmd->label);
+            raw_lbl = str_fmt(&app->frame, "[%.*s] %.*s",
+                              (i32)tcat.len, tcat.cdata, (i32)tlbl.len, tlbl.cdata);
+        } else if (mode == PAL_MODE_SYMBOLS && sym_matches && sym_cache) {
+            const QoSymItem *it = &sym_cache->items[sym_matches[i].sym_idx];
+            raw_lbl = str_fmt(&app->frame, "[%s] %s", it->kind, it->label);
+            right_s = str_fmt(&app->frame, "Line %lld", (i64)(it->line + 1));
+        } else if (mode == PAL_MODE_FILES && file_matches) {
+            const QoFileMatch *fm = &file_matches[i];
+            raw_lbl = str_from_cstr(fm->display);
+            right_s = fm->badge[0] ? str_from_cstr(fm->badge) : STR_EMPTY;
         } else {
-            right_s = sc_s;
+            raw_lbl = str_from_cstr(line_rows[i].left);
+            right_s = str_from_cstr(line_rows[i].right);
         }
+
         i32 rw = (right_s.len > 0) ? os_text_width(OS_FONT_REGULAR, f12, right_s) : 0;
         i32 lbl_max_w = i32_max(POP_ROW_MIN_SZ, list_r.w - rw - text_pad * POP_ROW_TEXT_GAP_MUL);
-        Str tcat = note_tr_cat(app, str_from_cstr(cmd->category));
-        Str tlbl = note_tr_cstr(app, cmd->label);
-        Str raw_lbl = str_fmt(&app->frame, "[%.*s] %.*s", (i32)tcat.len, tcat.cdata, (i32)tlbl.len, tlbl.cdata);
         Str fit_lbl = note_pop_ellipsize(&app->frame, OS_FONT_REGULAR, f12, raw_lbl, lbl_max_w);
         b32 is_kbd = (i == app->pop_kbd_idx);
         UiBtnResult rres = ui_list_row(&list_f, rr, fit_lbl, right_s, f12, is_kbd, pop_allow_click);
-        if (rres.clicked) clicked_cmd = cmd->id;
-        else if (rres.hovered && list_f.allow_input && ui->f.inp->btn_pressed[OS_MBTN_RIGHT]) {
-            rclick_cmd = cmd->id;
+        if (rres.clicked) clicked_idx = i;
+        else if (row_cid != CMD_NONE && rres.hovered && list_f.allow_input &&
+                 ui->f.inp->btn_pressed[OS_MBTN_RIGHT]) {
+            rclick_cmd = row_cid;
         }
     }
     canvas_pop_clip(c);
@@ -364,9 +474,26 @@ static void note_draw_palette_popover(NoteUi *ui, UiFrame *puf, Rect pop_rect, b
     if (rclick_cmd != CMD_NONE) {
         note_kbd_assign_open(app, rclick_cmd, ui->f.inp->mouse_x, ui->f.inp->mouse_y);
         *ui->f.needs_redraw = 1;
-    } else if (clicked_cmd != CMD_NONE) {
-        note_app_close_popover(app, 0);
-        (void)note_cmd_exec(app, clicked_cmd, ui->now_sec);
+    } else if (clicked_idx >= 0 && clicked_idx < count) {
+        if (mode == PAL_MODE_COMMANDS && cmd_matches) {
+            NoteCmdId cid = table[cmd_matches[clicked_idx].cmd_idx].id;
+            qo_reset_file_mode();
+            note_app_close_popover(app, 0);
+            (void)note_cmd_exec(app, cid, ui->now_sec);
+        } else if (mode == PAL_MODE_SYMBOLS && sym_matches && sym_cache) {
+            i64 tln = sym_cache->items[sym_matches[clicked_idx].sym_idx].line + 1;
+            qo_reset_file_mode();
+            note_app_close_popover(app, 0);
+            (void)qo_jump_line_col(app, tln, 1);
+        } else if (mode == PAL_MODE_FILES && file_matches) {
+            qo_commit_file(app, &file_matches[clicked_idx], ui->now_sec);
+        } else if (mode == PAL_MODE_LINE && line_rows[clicked_idx].can_jump) {
+            i64 tln = line_rows[clicked_idx].line;
+            i64 tcol = line_rows[clicked_idx].col;
+            qo_reset_file_mode();
+            note_app_close_popover(app, 0);
+            (void)qo_jump_line_col(app, tln, tcol);
+        }
         *ui->f.needs_redraw = 1;
     }
 }

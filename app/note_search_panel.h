@@ -10,6 +10,7 @@
  */
 
 #include "app/note_ui.h"
+#include "app/note_proj_replace.h"
 #include "base/base_regex.h"
 
 enum {
@@ -451,6 +452,7 @@ void note_search_panel_open(NoteApp *app) {
     }
 
     textbox_select_all(&app->search_panel_box);
+    npr_tabs_reset_focus();
     app->focus = FOCUS_SEARCH_PANEL;
     app->fast_paint.valid = 0;
     app->immediate_redraw = 1;
@@ -477,6 +479,15 @@ void note_search_panel_handle_input(NoteApp *app, const OS_Input *inp, b32 *out_
                 if (out_needs_redraw) *out_needs_redraw = 1;
             }
         }
+    }
+
+    b32 did_rep = 0;
+    if (npr_tabs_handle_input(app, inp, out_needs_redraw, &did_rep)) {
+        if (did_rep) {
+            nsp_reset_scroll(app);
+            g_nsp_cache.tabs_sig = 0;
+        }
+        return;
     }
 
     b32 submit = 0;
@@ -528,8 +539,9 @@ static void nsp_draw_header(NoteUi *ui, Rect hdr_r, i32 f12) {
         clr_r = rect_cut_right(&box_r, box_r.h);
     }
     if (ui_textbox(&ui->f, box_r, &app->search_panel_box, STR("Search open tabs\xE2\x80\xA6"),
-                   app->focus == FOCUS_SEARCH_PANEL)) {
+                   app->focus == FOCUS_SEARCH_PANEL && !npr_tabs_is_replace_focused())) {
         app->focus = FOCUS_SEARCH_PANEL;
+        npr_tabs_reset_focus();
         app->anchors.textbox_clicked = 1;
         if (ui->f.needs_redraw) *ui->f.needs_redraw = 1;
     }
@@ -538,6 +550,7 @@ static void nsp_draw_header(NoteUi *ui, Rect hdr_r, i32 f12) {
         nsp_reset_scroll(app);
         g_nsp_cache.tabs_sig = 0;
         app->focus = FOCUS_SEARCH_PANEL;
+        npr_tabs_reset_focus();
         app->anchors.textbox_clicked = 1;
         if (ui->f.needs_redraw) *ui->f.needs_redraw = 1;
     }
@@ -643,6 +656,13 @@ void note_search_panel_draw(NoteUi *ui, Rect dock_r) {
     Rect rem = rect_make(dock_r.x, dock_r.y + 1, dock_r.w, i32_max(0, dock_r.h - 1));
     Rect hdr_r = rect_cut_top(&rem, i32_min(hdr_h, rem.h));
     nsp_draw_header(ui, hdr_r, f12);
+    b32 did_rep = 0;
+    npr_draw_tabs_replace_row(ui, &rem, hdr_h, f12, g_nsp_cache.hit_count,
+                              g_nsp_cache.bad_regex, &did_rep);
+    if (did_rep) {
+        nsp_reset_scroll(app);
+        g_nsp_cache.tabs_sig = 0;
+    }
 
     Rect body_r = rem;
     if (body_r.h <= 0 || body_r.w <= 0) {

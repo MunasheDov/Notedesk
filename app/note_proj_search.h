@@ -68,6 +68,10 @@ static const NoteProjFile *nps_file_get(const NoteProjSearch *ps, NpsFileH h) {
     return BASE_HANDLE_PTR(ps->files, h, ps->file_count);
 }
 
+static void nps_start_scan(NoteApp *app, NoteProjSearch *ps);
+#define NOTE_PROJ_SEARCH_TYPES_READY 1
+#include "app/note_proj_replace.h"
+
 typedef struct {
     char path[PATH_CAP];
     char rel[PATH_CAP];
@@ -76,13 +80,11 @@ typedef struct {
 
 /* ---- Path, Glob & Preview Helpers ---- */
 
-static inline b32 nps_is_sep(char ch) { return (ch == '/' || ch == '\\') ? 1 : 0; }
 static inline char nps_dir_sep(const char *p) { return (p && cstr_find_char(p, '\\') && !cstr_find_char(p, '/')) ? '\\' : '/'; }
-static inline b32 nps_is_word_byte(u8 ch) { return (ascii_is_alnum(ch) || ch == '_' || ch > (u8)ASCII_DEL) ? 1 : 0; }
 
 static isize nps_trimmed_len(const char *path) {
     isize n = cstr_len(path);
-    while (n > 1 && nps_is_sep(path[n - 1])) {
+    while (n > 1 && npr_is_sep(path[n - 1])) {
         if (n == NPS_WIN_DRIVE_LEN && ascii_is_alpha((u8)path[0]) && path[1] == ':') break;
         n--;
     }
@@ -93,7 +95,7 @@ static b32 nps_parent_dir(const char *path, char *out, isize cap) {
     if (!path || !path[0] || !out || cap <= 1) return 0;
     isize n = nps_trimmed_len(path);
     isize last = n - 1;
-    while (last >= 0 && !nps_is_sep(path[last])) last--;
+    while (last >= 0 && !npr_is_sep(path[last])) last--;
     if (last < 0) return 0;
     if (last == 0) {
         if (n <= 1) return 0;
@@ -112,7 +114,7 @@ static Str nps_dir_leaf(const char *dir) {
     if (!dir || !dir[0]) return STR("Folder");
     isize n = nps_trimmed_len(dir);
     for (isize i = n - 1; i >= 0; --i) {
-        if (nps_is_sep(dir[i]) && i + 1 < n) return str_make(dir + i + 1, n - i - 1);
+        if (npr_is_sep(dir[i]) && i + 1 < n) return str_make(dir + i + 1, n - i - 1);
     }
     return str_make(dir, n);
 }
@@ -276,20 +278,6 @@ static b32 nps_emit_hit(NoteProjSearch *ps, u64 my_gen, const char *full_path, c
     if (wake) os_wake_event_loop();
     return stored;
 }
-static b32 nps_lit_eq(const u8 *a, const u8 *b, isize len, b32 cs) {
-    if (cs) return mem_eq(a, b, (usize)len);
-    for (isize i = 0; i < len; ++i) {
-        if (ascii_lower(a[i]) != ascii_lower(b[i])) return 0;
-    }
-    return 1;
-}
-static b32 nps_word_ok(Str line, isize lo, isize hi) {
-    if (hi <= lo) return 1;
-    if (nps_is_word_byte(line.data[lo]) && lo > 0 && nps_is_word_byte(line.data[lo - 1])) return 0;
-    if (nps_is_word_byte(line.data[hi - 1]) && hi < line.len && nps_is_word_byte(line.data[hi])) return 0;
-    return 1;
-}
-
 static void nps_scan_file_buf(NoteProjSearch *ps, u64 my_gen, const char *full_path,
                               const char *rel_path, const u8 *data, isize len,
                               Str query, b32 cs, b32 ww, const BaseRegex *re,
@@ -320,7 +308,7 @@ static void nps_scan_file_buf(NoteProjSearch *ps, u64 my_gen, const char *full_p
                 isize m0 = caps[0].start;
                 isize m1 = caps[0].end;
                 if (m0 < 0 || m1 < m0 || m1 > line.len) break;
-                if (!ww || nps_word_ok(line, m0, m1)) {
+                if (!ww || npr_word_ok(line, m0, m1)) {
                     if (!nps_emit_hit(ps, my_gen, full_path, rel_path, &fh, line_no, ls,
                                       line, m0, m1, tmp, io_since_wake)) return;
                 }
@@ -332,8 +320,8 @@ static void nps_scan_file_buf(NoteProjSearch *ps, u64 my_gen, const char *full_p
             isize lim = line.len - query.len;
             for (isize i = 0; i <= lim;) {
                 u8 c0 = cs ? line.data[i] : ascii_lower(line.data[i]);
-                if (c0 == first && nps_lit_eq(line.data + i, query.data, query.len, cs) &&
-                    (!ww || nps_word_ok(line, i, i + query.len))) {
+                if (c0 == first && npr_lit_eq(line.data + i, query.data, query.len, cs) &&
+                    (!ww || npr_word_ok(line, i, i + query.len))) {
                     if (!nps_emit_hit(ps, my_gen, full_path, rel_path, &fh, line_no, ls,
                                       line, i, i + query.len, tmp, io_since_wake)) return;
                     i += query.len;
@@ -347,7 +335,8 @@ static void nps_scan_file_buf(NoteProjSearch *ps, u64 my_gen, const char *full_p
 }
 
 static void nps_scan_once(NoteProjSearch *ps, u64 my_gen, const char *root_dir,
-                          Str query, Str globs, b32 cs, b32 ww, b32 use_regex, i32 max_files) {
+                          Str query, Str globs, b32 cs, b32 ww, b32 use_regex,
+                          i32 max_files, const NprOpenSnapList *snaps) {
     if (query.len <= 0 || !root_dir || !root_dir[0]) return;
     BaseRegex re;
     mem_zero(&re, sizeof(re));
@@ -389,7 +378,7 @@ static void nps_scan_once(NoteProjSearch *ps, u64 my_gen, const char *root_dir,
             if (nm.len <= 0 || str_eq(nm, STR(".")) || str_eq(nm, STR(".."))) continue;
 
             isize plen = cstr_len(cur->path);
-            if (plen > 0 && nps_is_sep(cur->path[plen - 1])) {
+            if (plen > 0 && npr_is_sep(cur->path[plen - 1])) {
                 cstr_fmt(child_path, PATH_CAP, "%s%s", cur->path, ents[i].name);
             } else {
                 cstr_fmt(child_path, PATH_CAP, "%s%c%s", cur->path, sep, ents[i].name);
@@ -406,15 +395,15 @@ static void nps_scan_once(NoteProjSearch *ps, u64 my_gen, const char *root_dir,
                 }
                 continue;
             }
-            if (ents[i].size <= 0 || ents[i].size > NPS_MAX_FILE_BYTES) continue;
             if (!nps_glob_match_list(globs, nm, str_from_cstr(child_rel))) continue;
 
             u8 *fdata = 0;
             isize flen = 0;
-            if (os_fs_read_file(child_path, NPS_MAX_FILE_BYTES, &fdata, &flen) && fdata && flen > 0) {
+            b32 need_free = 0;
+            if (npr_scan_read_or_snap(snaps, child_path, ents[i].size, &fdata, &flen, &need_free)) {
                 nps_scan_file_buf(ps, my_gen, child_path, child_rel, fdata, flen, query,
                                   cs, ww, use_regex ? &re : 0, tmp_hit, &since_wake);
-                os_mem_free(fdata);
+                if (need_free) os_mem_free(fdata);
             }
             files_done++;
             os_mutex_lock(ps->lock);
@@ -462,8 +451,10 @@ static void nps_worker_main(void *arg) {
         cstr_copy_cstr(qbuf, BASE_TEXTBOX_CAP, ps->req_query);
         cstr_copy_cstr(gbuf, BASE_TEXTBOX_CAP, ps->req_glob);
         cstr_copy_cstr(rbuf, PATH_CAP, ps->req_root);
+        NprOpenSnapList *snaps = npr_snap_take_pending_locked(ps);
         os_mutex_unlock(ps->lock);
-        nps_scan_once(ps, my_gen, rbuf, str_from_cstr(qbuf), str_from_cstr(gbuf), cs, ww, rx, 0);
+        nps_scan_once(ps, my_gen, rbuf, str_from_cstr(qbuf), str_from_cstr(gbuf), cs, ww, rx, 0, snaps);
+        npr_snap_free(snaps);
     }
 done:
     os_mem_free(qbuf);
@@ -499,6 +490,7 @@ static void note_proj_search_free(NoteAppV3State *v3) {
         os_thread_join(ps->worker);
         ps->worker_has_handle = 0;
     }
+    npr_folder_free(ps);
     os_mutex_destroy(ps->lock);
     os_mem_free(ps->hits);
     os_mem_free(ps->files);
@@ -542,6 +534,7 @@ static void nps_start_scan(NoteApp *app, NoteProjSearch *ps) {
     ps->sel_idx = 0;
     Str q = textbox_str(&ps->query_box);
     Str g = textbox_str(&ps->glob_box);
+    NprOpenSnapList *snaps = (q.len > 0 && ps->root_dir[0]) ? npr_snap_capture(app) : 0;
 
     b32 need_join = 0;
     b32 need_spawn = 0;
@@ -564,7 +557,9 @@ static void nps_start_scan(NoteApp *app, NoteProjSearch *ps) {
     if (q.len <= 0 || !ps->root_dir[0]) {
         ps->req_pending = 0;
         ps->searching = 0;
+        npr_snap_set_pending_locked(ps, 0);
         os_mutex_unlock(ps->lock);
+        npr_snap_free(snaps);
         return;
     }
     ps->req_pending = 1;
@@ -575,6 +570,7 @@ static void nps_start_scan(NoteApp *app, NoteProjSearch *ps) {
     cstr_copy(ps->req_query, BASE_TEXTBOX_CAP, q);
     cstr_copy(ps->req_glob, BASE_TEXTBOX_CAP, g);
     cstr_copy_cstr(ps->req_root, PATH_CAP, ps->root_dir);
+    npr_snap_set_pending_locked(ps, snaps);
     ps->searching = 1;
     if (!ps->worker_running) {
         need_join = ps->worker_has_handle ? 1 : 0;
@@ -596,9 +592,11 @@ static void nps_start_scan(NoteApp *app, NoteProjSearch *ps) {
             os_mutex_lock(ps->lock);
             ps->req_pending = 0;
             ps->worker_running = 0;
+            NprOpenSnapList *sync_snaps = npr_snap_take_pending_locked(ps);
             os_mutex_unlock(ps->lock);
             nps_scan_once(ps, new_gen, ps->root_dir, q, g, ps->case_sens,
-                          ps->whole_word, ps->regex, NPS_SYNC_MAX_FILES);
+                          ps->whole_word, ps->regex, NPS_SYNC_MAX_FILES, sync_snaps);
+            npr_snap_free(sync_snaps);
             os_mutex_lock(ps->lock);
             ps->searching = 0;
             ps->dirty_ui = 1;
@@ -620,6 +618,7 @@ void note_proj_search_open(NoteApp *app) {
     ps->active = 1;
     ps->folder_mode = 1;
     ps->focus_glob = 0;
+    npr_folder_on_open(ps);
     app->show_search_panel = 1;
     app->show_reveal_codes = 0;
 
@@ -672,25 +671,6 @@ static b32 note_proj_search_is_folder_mode(const NoteApp *app) {
 
 /* ---- Hit Navigation & Keyboard Input ---- */
 
-static b32 nps_jump_to_hit(NoteApp *app, const char *file_path, i64 byte_off, i32 match_len) {
-    if (!app || !file_path || !file_path[0]) return 0;
-    i32 tidx = note_app_open_path(app, file_path, 0);
-    if (tidx < 0 || !app->tabs || tidx >= app->tab_count) return 0;
-    NoteTab *tab = &app->tabs[tidx];
-    if (tab->is_diff) return 0;
-    i64 lo = i64_clamp(0, byte_off, tab->doc.total_bytes);
-    i64 hi = i64_clamp(lo, lo + (i64)match_len, tab->doc.total_bytes);
-    doc_move_cursor(&tab->doc, lo, 0);
-    if (hi > lo) doc_move_cursor(&tab->doc, hi, 1);
-    tab->preferred_x_px = IDX_NONE;
-    note_app_center_cursor(app, tab);
-    app->focus = FOCUS_EDITOR;
-    note_app_sync_window_title(app);
-    app->fast_paint.valid = 0;
-    app->immediate_redraw = 1;
-    return 1;
-}
-
 static void nps_close_panel(NoteApp *app, NoteProjSearch *ps, b32 *out_redraw) {
     ps->panel_open = 0;
     ps->active = 0;
@@ -702,6 +682,7 @@ static void nps_close_panel(NoteApp *app, NoteProjSearch *ps, b32 *out_redraw) {
 static void nps_focus_box(NoteApp *app, NoteProjSearch *ps, b32 glob, b32 *out_redraw) {
     app->focus = FOCUS_SEARCH_PANEL;
     ps->focus_glob = glob;
+    npr_folder_clear_focus();
     app->anchors.textbox_clicked = 1;
     if (out_redraw) *out_redraw = 1;
 }
@@ -724,8 +705,7 @@ static b32 note_proj_search_handle_input(NoteApp *app, const OS_Input *inp, b32 
                 return 1;
             }
             if (k == OS_KEY_TAB) {
-                ps->focus_glob = !ps->focus_glob;
-                textbox_select_all(ps->focus_glob ? &ps->glob_box : &ps->query_box);
+                npr_folder_cycle_tab(ps);
                 if (out_redraw) *out_redraw = 1;
                 return 1;
             }
@@ -739,6 +719,7 @@ static b32 note_proj_search_handle_input(NoteApp *app, const OS_Input *inp, b32 
         }
     }
 
+    if (npr_folder_handle_replace_input(app, ps, inp, out_redraw)) return 1;
     TextBox *tb = ps->focus_glob ? &ps->glob_box : &ps->query_box;
     b32 submit = 0;
     if (textbox_handle_input(tb, inp, &app->frame, &submit)) {
@@ -817,7 +798,7 @@ static void nps_draw_header(NoteUi *ui, NoteProjSearch *ps, Rect hdr_r, i32 f12,
     i32 qw = i32_min(ui_sc(z, (f32)NPS_QUERY_W_DP, NPS_QUERY_MIN_W), i32_max(NPS_QUERY_MIN_W, row.w / NPS_QUERY_W_DIV));
     Rect q_r = rect_cut_left(&row, qw);
     Rect q_clr = (ps->query_box.len > 0 && q_r.w > q_r.h * 2) ? rect_cut_right(&q_r, q_r.h) : rect_make(0, 0, 0, 0);
-    if (ui_textbox(&ui->f, q_r, &ps->query_box, STR("Find in folder\xE2\x80\xA6"), app->focus == FOCUS_SEARCH_PANEL && !ps->focus_glob)) {
+    if (ui_textbox(&ui->f, q_r, &ps->query_box, STR("Find in folder\xE2\x80\xA6"), app->focus == FOCUS_SEARCH_PANEL && !ps->focus_glob && !npr_folder_is_replace_focused())) {
         nps_focus_box(app, ps, 0, ui->f.needs_redraw);
     }
     if (q_clr.w > 0 && ui_icon_button(&ui->f, q_clr, DRAW_ICON_CLOSE, 1, 0, 0, 1).clicked) {
@@ -828,7 +809,7 @@ static void nps_draw_header(NoteUi *ui, NoteProjSearch *ps, Rect hdr_r, i32 f12,
     (void)rect_cut_left(&row, gap_s);
     if (hdr_r.w >= NPS_GLOB_SHOW_MIN) {
         Rect g_r = rect_cut_left(&row, ui_sc(z, (f32)NPS_GLOB_W_DP, NPS_GLOB_MIN_W));
-        if (ui_textbox(&ui->f, g_r, &ps->glob_box, STR("Files (*.c)"), app->focus == FOCUS_SEARCH_PANEL && ps->focus_glob)) {
+        if (ui_textbox(&ui->f, g_r, &ps->glob_box, STR("Files (*.c)"), app->focus == FOCUS_SEARCH_PANEL && ps->focus_glob && !npr_folder_is_replace_focused())) {
             nps_focus_box(app, ps, 1, ui->f.needs_redraw);
         }
         (void)rect_cut_left(&row, gap_s);
@@ -836,6 +817,7 @@ static void nps_draw_header(NoteUi *ui, NoteProjSearch *ps, Rect hdr_r, i32 f12,
     nps_flag_toggle(ui, ps, &row, f12, gap_s, STR("Aa"), STR("Match Case"), &ps->case_sens, &app->find_case_sensitive);
     nps_flag_toggle(ui, ps, &row, f12, gap_s, STR("W"), STR("Match Whole Word"), &ps->whole_word, &app->find_whole_word);
     nps_flag_toggle(ui, ps, &row, f12, 0, STR(".*"), STR("Regular Expression"), &ps->regex, &app->find_regex);
+    npr_draw_folder_replace_toggle(ui, ps, &row, f12, gap_s);
     Rect cls_r = rect_cut_right(&row, row.h);
     if (ui_icon_button(&ui->f, cls_r, DRAW_ICON_CLOSE, 1, 0, 0, 1).clicked) nps_close_panel(app, ps, ui->f.needs_redraw);
 
@@ -886,6 +868,7 @@ static void note_proj_search_draw(NoteUi *ui, Rect panel_r) {
     Rect rem = rect_make(panel_r.x, panel_r.y + 1, panel_r.w, i32_max(0, panel_r.h - 1));
     Rect hdr_r = rect_cut_top(&rem, i32_min(hdr_h, rem.h));
     nps_draw_header(ui, ps, hdr_r, f12, hit_cnt, files_sc, searching, trunc, bad_re);
+    npr_draw_folder_replace_row(ui, ps, &rem, hdr_h, f12, hit_cnt, searching, bad_re);
 
     Rect body_r = rem;
     if (body_r.h <= 0 || body_r.w <= 0) {
