@@ -16,7 +16,6 @@ static NoteDiffView *diff_view_alloc(void) {
     NoteDiffView *dv = (NoteDiffView *)os_mem_calloc(1, sizeof(NoteDiffView));
     if (!dv) return 0;
     dv->split_ratio = DIFF_DEFAULT_SPLIT_RATIO;
-    dv->cur_hunk = IDX_NONE;
     dv->last_click_row = IDX_NONE;
     dv->last_click_side = IDX_NONE;
     dv->left.tab_idx = IDX_NONE;
@@ -183,7 +182,7 @@ static b32 diff_commit_view(NoteApp *app, NoteDiffView *cand) {
     }
     cand->scroll_row = 0;
     cand->scroll_x = 0;
-    cand->cur_hunk = 0;
+    cand->cur_hunk = diff_hunk_h_from_idx0(0);
     cand->scroll_px_off = 0.0f;
     cand->scroll_rem_px = 0.0f;
     cand->scroll_vel_px = 0.0f;
@@ -415,29 +414,31 @@ void note_diff_set_opts(NoteApp *app, i32 unified, i32 ignore_ws, i32 changes_on
 
 static i32 diff_find_hunk_vis(const NoteDiffView *dv, i32 hi) {
     if (!dv || hi < 0 || hi >= dv->hunk_count || dv->vis_count <= 0) return IDX_NONE;
+    DiffHunkH hh = diff_hunk_h_from_idx0(hi);
     i32 target_raw = dv->hunks[hi].first_row;
     if (!dv->unified && !dv->changes_only && target_raw >= 0 && target_raw < dv->vis_count &&
-        dv->vis[target_raw].hunk_idx == hi) {
+        diff_hunk_h_eq(dv->vis[target_raw].hunk_h, hh)) {
         return target_raw;
     }
     i32 lo = 0;
     i32 hi_i = dv->vis_count;
     while (lo < hi_i) {
         i32 mid = lo + (hi_i - lo) / 2;
-        if (dv->vis[mid].raw_row < target_raw) lo = mid + 1;
+        if ((i32)dv->vis[mid].raw_row < target_raw) lo = mid + 1;
         else hi_i = mid;
     }
-    return (lo < dv->vis_count && dv->vis[lo].hunk_idx == hi) ? lo : IDX_NONE;
+    return (lo < dv->vis_count && diff_hunk_h_eq(dv->vis[lo].hunk_h, hh)) ? lo : IDX_NONE;
 }
 
 void note_diff_scroll_to_hunk(NoteDiffView *dv, i32 hunk_idx, i32 vis_rows) {
     if (!dv || dv->hunk_count <= 0) return;
-    dv->cur_hunk = i32_clamp(0, hunk_idx, dv->hunk_count - 1);
-    i32 tv = diff_find_hunk_vis(dv, dv->cur_hunk);
+    i32 clamped = i32_clamp(0, hunk_idx, dv->hunk_count - 1);
+    dv->cur_hunk = diff_hunk_h_from_idx0(clamped);
+    i32 tv = diff_find_hunk_vis(dv, clamped);
     if (tv < 0 && dv->fold_expanded) {
         mem_set(dv->fold_expanded, 1, (usize)NOTE_DIFF_MAX_FOLDS);
         note_diff_rebuild_vis(dv);
-        tv = diff_find_hunk_vis(dv, dv->cur_hunk);
+        tv = diff_find_hunk_vis(dv, clamped);
     }
     if (tv < 0) return;
     if (vis_rows <= 0) vis_rows = (dv->last_vis_rows > 0) ? dv->last_vis_rows : DIFF_DEFAULT_VIS_ROWS;
@@ -451,9 +452,10 @@ void note_diff_scroll_to_hunk(NoteDiffView *dv, i32 hunk_idx, i32 vis_rows) {
 b32 note_diff_step_hunk(NoteApp *app, i32 delta) {
     NoteDiffView *dv = note_diff_get(app);
     if (!dv || !dv->active || dv->hunk_count <= 0) return 0;
-    i32 next = (dv->cur_hunk < 0 || dv->cur_hunk >= dv->hunk_count)
+    i32 cur = diff_hunk_h_to_idx0(dv->cur_hunk);
+    i32 next = (cur < 0 || cur >= dv->hunk_count)
                    ? ((delta >= 0) ? 0 : (dv->hunk_count - 1))
-                   : ((dv->cur_hunk + delta) % dv->hunk_count);
+                   : ((cur + delta) % dv->hunk_count);
     if (next < 0) next += dv->hunk_count;
     note_diff_scroll_to_hunk(dv, next, dv->last_vis_rows);
     app->fast_paint.valid = 0;

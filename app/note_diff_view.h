@@ -341,9 +341,8 @@ static void note_diff_draw_header(NoteUi *ui, NoteDiffView *dv, const NoteDiffPa
     if (dv->hunk_count > 0) {
         s_add = str_fmt(&app->frame, "+%d", dv->stat_added);
         s_del = str_fmt(&app->frame, "-%d", dv->stat_removed);
-        s_hnk = str_fmt(&app->frame, "Hunk %d/%d",
-                        (dv->cur_hunk >= 0 && dv->cur_hunk < dv->hunk_count) ? (dv->cur_hunk + 1) : 1,
-                        dv->hunk_count);
+        i32 cur_h0 = diff_hunk_h_to_idx0(dv->cur_hunk);
+        s_hnk = str_fmt(&app->frame, "Hunk %d/%d", (cur_h0 >= 0 && cur_h0 < dv->hunk_count) ? (cur_h0 + 1) : 1, dv->hunk_count);
         stats_w = bpad * 2 + os_text_width(OS_FONT_BOLD, fpx, s_add) + bpad +
                   os_text_width(OS_FONT_BOLD, fpx, s_del) + bpad + os_text_width(OS_FONT_REGULAR, fpx, s_hnk);
     }
@@ -459,7 +458,7 @@ static NoteDiffSideSyn note_diff_tokenize_visible(NoteApp *app, const NoteDiffVi
         out.row_syn_off[i] = IDX_NONE;
         const NoteDiffVisRow *vr = &dv->vis[first_row + i];
         if (vr->kind == DIFF_ROW_FOLD || vr->is_hunk_hdr) continue;
-        i32 li = is_right ? vr->right_line : vr->left_line;
+        i32 li = diff_line_h_to_idx0(is_right ? vr->right_line : vr->left_line);
         if (li < 0 || li >= side->line_count) continue;
         Str ls = note_diff_side_line(side, li);
         if (len + (i32)ls.len + 1 >= NE_SYN_BUF_CAP) continue;
@@ -479,11 +478,11 @@ static NoteDiffSideSyn note_diff_tokenize_visible(NoteApp *app, const NoteDiffVi
 static i32 note_diff_hunk_vis_start(const NoteDiffView *dv, i32 hi, i32 v_lo) {
     i32 target_raw = dv->hunks[hi].first_row;
     if (!dv->unified && !dv->changes_only && target_raw >= 0 && target_raw < dv->vis_count &&
-        dv->vis[target_raw].hunk_idx == hi) return target_raw;
+        diff_hunk_h_to_idx0(dv->vis[target_raw].hunk_h) == hi) return target_raw;
     i32 lo = v_lo, hi_i = dv->vis_count;
     while (lo < hi_i) {
         i32 mid = lo + (hi_i - lo) / 2;
-        if (dv->vis[mid].raw_row < target_raw) lo = mid + 1;
+        if ((i32)dv->vis[mid].raw_row < target_raw) lo = mid + 1;
         else hi_i = mid;
     }
     return lo;
@@ -647,7 +646,7 @@ static void note_diff_draw_gutter_num(SwCanvas *c, Arena *a, Rect gr, i32 line_i
 }
 static void note_diff_handle_body_click(NoteUi *ui, NoteDiffView *dv, i32 vi, i32 side,
                                         i32 line_idx, i32 hunk_idx, NoteDiffBodyAct *act) {
-    if (hunk_idx >= 0 && hunk_idx < dv->hunk_count) dv->cur_hunk = hunk_idx;
+    if (hunk_idx >= 0 && hunk_idx < dv->hunk_count) dv->cur_hunk = diff_hunk_h_from_idx0(hunk_idx);
     f64 dt = ui->now_sec - dv->last_click_t;
     if (dv->last_click_row == vi && dv->last_click_side == side && dt >= 0.0 && dt <= NE_DBLCLK_SEC && line_idx >= 0) {
         const NoteDiffSide *s = (side == 0) ? &dv->left : &dv->right;
@@ -771,33 +770,36 @@ static void note_diff_draw_body(NoteUi *ui, NoteDiffView *dv, const NoteDiffGeom
         Rect row_r = rect_make(g->body_r.x, ry, g->body_r.w, g->lh);
 
         if (vr->kind == DIFF_ROW_FOLD) {
-            if (note_diff_draw_fold_row(ui, g, vr, row_r, hot)) act.toggle_fold = vr->fold_idx;
+            if (note_diff_draw_fold_row(ui, g, vr, row_r, hot)) act.toggle_fold = diff_fold_h_to_idx0(vr->fold_h);
             continue;
         }
-        b32 is_cur_h = (vr->hunk_idx >= 0 && vr->hunk_idx == dv->cur_hunk) ? 1 : 0;
+        i32 hi = diff_hunk_h_to_idx0(vr->hunk_h);
+        i32 ll = diff_line_h_to_idx0(vr->left_line);
+        i32 rl = diff_line_h_to_idx0(vr->right_line);
+        b32 is_cur_h = (!diff_hunk_h_is_nil(vr->hunk_h) && diff_hunk_h_eq(vr->hunk_h, dv->cur_hunk)) ? 1 : 0;
 
         if (!dv->unified) {
-            b32 has_l = (vr->left_line >= 0 && vr->left_line < dv->left.line_count) ? 1 : 0;
-            b32 has_r = (vr->right_line >= 0 && vr->right_line < dv->right.line_count) ? 1 : 0;
-            Str ls = has_l ? note_diff_side_line(&dv->left, vr->left_line) : STR_EMPTY;
-            Str rs = has_r ? note_diff_side_line(&dv->right, vr->right_line) : STR_EMPTY;
+            b32 has_l = (ll >= 0 && ll < dv->left.line_count) ? 1 : 0;
+            b32 has_r = (rl >= 0 && rl < dv->right.line_count) ? 1 : 0;
+            Str ls = has_l ? note_diff_side_line(&dv->left, ll) : STR_EMPTY;
+            Str rs = has_r ? note_diff_side_line(&dv->right, rl) : STR_EMPTY;
             const NoteDiffIntraSlot *isl = 0;
             if (vr->kind == DIFF_ROW_MOD && has_l && has_r) {
-                isl = note_diff_get_intraline(dv, vr->raw_row, vr->left_line, vr->right_line, ls, rs);
+                isl = note_diff_get_intraline(dv, (i32)vr->raw_row, ll, rl, ls, rs);
             }
             i32 lw_px = note_diff_draw_split_side(ui, dv, g, pal, g->left_pane, g->left_gut, g->left_txt,
-                                                  ry, ri, vr->left_line, has_l, ls,
+                                                  ry, ri, ll, has_l, ls,
                                                   (vr->kind == DIFF_ROW_DEL || vr->kind == DIFF_ROW_MOD),
                                                   pal->del_bg, pal->del_em, is_cur_h,
                                                   isl ? isl->sp_l : 0, isl ? isl->nl : 0, &syn_l, dpi, tab_w);
             i32 rw_px = note_diff_draw_split_side(ui, dv, g, pal, g->right_pane, g->right_gut, g->right_txt,
-                                                  ry, ri, vr->right_line, has_r, rs,
+                                                  ry, ri, rl, has_r, rs,
                                                   (vr->kind == DIFF_ROW_INS || vr->kind == DIFF_ROW_MOD),
                                                   pal->ins_bg, pal->ins_em, is_cur_h,
                                                   isl ? isl->sp_r : 0, isl ? isl->nr : 0, &syn_r, dpi, tab_w);
             vis_max_px = i32_max(vis_max_px, i32_max(lw_px, rw_px));
 
-            b32 first_h = (vr->hunk_idx >= 0 && (vi == first || dv->vis[vi - 1].hunk_idx != vr->hunk_idx)) ? 1 : 0;
+            b32 first_h = (hi >= 0 && (vi == first || !diff_hunk_h_eq(dv->vis[vi - 1].hunk_h, vr->hunk_h))) ? 1 : 0;
             if (first_h && (g->can_l2r || g->can_r2l)) {
                 Rect drow = rect_make(g->div_r.x + 1, ry + 1, i32_max(1, g->div_r.w - 2), i32_max(1, g->lh - 2));
                 if (g->can_r2l && g->can_l2r) {
@@ -807,11 +809,11 @@ static void note_diff_draw_body(NoteUi *ui, NoteDiffView *dv, const NoteDiffGeom
                     if (hot && (ui_region_contains(bl, inp->mouse_x, inp->mouse_y) ||
                                 ui_region_contains(br, inp->mouse_x, inp->mouse_y))) div_btn_hit = 1;
                     if (note_diff_draw_action_pill(ui, bl, STR("\xC2\xAB"), u_fpx, hot, STR("Copy change Right \xE2\x86\x92 Left"))) {
-                        act.apply_hunk = vr->hunk_idx;
+                        act.apply_hunk = hi;
                         act.apply_l2r = 0;
                     }
                     if (note_diff_draw_action_pill(ui, br, STR("\xC2\xBB"), u_fpx, hot, STR("Copy change Left \xE2\x86\x92 Right"))) {
-                        act.apply_hunk = vr->hunk_idx;
+                        act.apply_hunk = hi;
                         act.apply_l2r = 1;
                     }
                 } else {
@@ -819,28 +821,28 @@ static void note_diff_draw_body(NoteUi *ui, NoteDiffView *dv, const NoteDiffGeom
                     if (note_diff_draw_action_pill(ui, drow, g->can_l2r ? STR("\xC2\xBB") : STR("\xC2\xAB"), u_fpx, hot,
                                                    g->can_l2r ? STR("Copy change Left \xE2\x86\x92 Right")
                                                               : STR("Copy change Right \xE2\x86\x92 Left"))) {
-                        act.apply_hunk = vr->hunk_idx;
+                        act.apply_hunk = hi;
                         act.apply_l2r = g->can_l2r;
                     }
                 }
             }
             if (hot && !dv->dragging_split && inp->btn_pressed[OS_MBTN_LEFT]) {
-                if (ui_region_contains(rect_make(g->left_pane.x, ry, g->left_pane.w, g->lh), inp->mouse_x, inp->mouse_y)) note_diff_handle_body_click(ui, dv, vi, 0, vr->left_line, vr->hunk_idx, &act);
-                else if (ui_region_contains(rect_make(g->right_pane.x, ry, g->right_pane.w, g->lh), inp->mouse_x, inp->mouse_y)) note_diff_handle_body_click(ui, dv, vi, 1, vr->right_line, vr->hunk_idx, &act);
+                if (ui_region_contains(rect_make(g->left_pane.x, ry, g->left_pane.w, g->lh), inp->mouse_x, inp->mouse_y)) note_diff_handle_body_click(ui, dv, vi, 0, ll, hi, &act);
+                else if (ui_region_contains(rect_make(g->right_pane.x, ry, g->right_pane.w, g->lh), inp->mouse_x, inp->mouse_y)) note_diff_handle_body_click(ui, dv, vi, 1, rl, hi, &act);
             }
             continue;
         }
 
         /* Unified view row */
-        if (vr->is_hunk_hdr && vr->hunk_idx >= 0 && vr->hunk_idx < dv->hunk_count) {
-            const NoteDiffHunk *h = &dv->hunks[vr->hunk_idx];
+        if (vr->is_hunk_hdr && hi >= 0 && hi < dv->hunk_count) {
+            const NoteDiffHunk *h = &dv->hunks[hi];
             draw_rect_fill(c, row_r, th->bar_bg);
             draw_rect_fill(c, rect_get_top(row_r, 1), th->bar_border);
             draw_rect_fill(c, rect_get_bottom(row_r, 1), th->bar_border);
             if (is_cur_h) draw_rect_fill(c, rect_make(row_r.x, ry, NDIFF_HUNK_BAR_W, g->lh), th->accent_bg);
             Rect rem_h = rect_pad_xy(row_r, g->text_pad_x, 2);
-            if (g->can_r2l) note_diff_draw_uni_hdr_pill(ui, &rem_h, STR("Apply R\xE2\x86\x92L"), u_fpx, ppad, pgap, hot, STR("Copy change Right \xE2\x86\x92 Left"), vr->hunk_idx, 0, &act);
-            if (g->can_l2r) note_diff_draw_uni_hdr_pill(ui, &rem_h, STR("Apply L\xE2\x86\x92R"), u_fpx, ppad, pgap, hot, STR("Copy change Left \xE2\x86\x92 Right"), vr->hunk_idx, 1, &act);
+            if (g->can_r2l) note_diff_draw_uni_hdr_pill(ui, &rem_h, STR("Apply R\xE2\x86\x92L"), u_fpx, ppad, pgap, hot, STR("Copy change Right \xE2\x86\x92 Left"), hi, 0, &act);
+            if (g->can_l2r) note_diff_draw_uni_hdr_pill(ui, &rem_h, STR("Apply L\xE2\x86\x92R"), u_fpx, ppad, pgap, hot, STR("Copy change Left \xE2\x86\x92 Right"), hi, 1, &act);
             Str hs = str_fmt(&app->frame, "@@ -%d,%d +%d,%d @@",
                              (h->left_count > 0) ? (h->left_start + 1) : h->left_start, h->left_count,
                              (h->right_count > 0) ? (h->right_start + 1) : h->right_start, h->right_count);
@@ -856,9 +858,9 @@ static void note_diff_draw_body(NoteUi *ui, NoteDiffView *dv, const NoteDiffGeom
         else if (is_ins) draw_rect_fill(c, row_r, pal->ins_bg);
         if (g->gutter_w > 0) {
             note_diff_draw_gutter_num(c, &app->frame, rect_make(g->uni_old_gut.x, ry, g->uni_old_gut.w, g->lh),
-                                      is_ins ? IDX_NONE : vr->left_line, g->fpx, g->gut_pad_x, g->text_dy, th->gutter_fg);
+                                      is_ins ? IDX_NONE : ll, g->fpx, g->gut_pad_x, g->text_dy, th->gutter_fg);
             note_diff_draw_gutter_num(c, &app->frame, rect_make(g->uni_new_gut.x, ry, g->uni_new_gut.w, g->lh),
-                                      is_del ? IDX_NONE : vr->right_line, g->fpx, g->gut_pad_x, g->text_dy, th->gutter_fg);
+                                      is_del ? IDX_NONE : rl, g->fpx, g->gut_pad_x, g->text_dy, th->gutter_fg);
         }
         if (is_del || is_ins) {
             Str sgn = is_del ? STR("-") : STR("+");
@@ -868,14 +870,15 @@ static void note_diff_draw_body(NoteUi *ui, NoteDiffView *dv, const NoteDiffGeom
         }
         if (is_cur_h) draw_rect_fill(c, rect_make(g->body_r.x, ry, NDIFF_HUNK_BAR_W, g->lh), th->accent_bg);
 
-        Str line = is_ins ? note_diff_side_line(&dv->right, vr->right_line) : note_diff_side_line(&dv->left, vr->left_line);
+        Str line = is_ins ? note_diff_side_line(&dv->right, rl) : note_diff_side_line(&dv->left, ll);
         const NoteDiffIntraSlot *isl = 0;
-        if ((is_del || is_ins) && vr->raw_row >= 0 && vr->raw_row < dv->row_count &&
+        if ((is_del || is_ins) && (i32)vr->raw_row >= 0 && (i32)vr->raw_row < dv->row_count &&
             dv->rows[vr->raw_row].kind == DIFF_ROW_MOD) {
             const NoteDiffRow *raw = &dv->rows[vr->raw_row];
-            isl = note_diff_get_intraline(dv, vr->raw_row, raw->left_line, raw->right_line,
-                                          note_diff_side_line(&dv->left, raw->left_line),
-                                          note_diff_side_line(&dv->right, raw->right_line));
+            i32 rll = diff_line_h_to_idx0(raw->left_line), rrl = diff_line_h_to_idx0(raw->right_line);
+            isl = note_diff_get_intraline(dv, (i32)vr->raw_row, rll, rrl,
+                                          note_diff_side_line(&dv->left, rll),
+                                          note_diff_side_line(&dv->right, rrl));
         }
         i32 upx = note_diff_draw_code_line(ui, dv, g, g->uni_txt, ry, ri, line,
                                            isl ? (is_ins ? isl->sp_r : isl->sp_l) : 0,
@@ -885,7 +888,7 @@ static void note_diff_draw_body(NoteUi *ui, NoteDiffView *dv, const NoteDiffGeom
         vis_max_px = i32_max(vis_max_px, upx);
         if (hot && inp->btn_pressed[OS_MBTN_LEFT] && ui_region_contains(row_r, inp->mouse_x, inp->mouse_y)) {
             i32 side = is_ins ? 1 : (is_del ? 0 : (dv->right.kind == DIFF_SRC_TAB ? 1 : 0));
-            note_diff_handle_body_click(ui, dv, vi, side, (side == 1) ? vr->right_line : vr->left_line, vr->hunk_idx, &act);
+            note_diff_handle_body_click(ui, dv, vi, side, (side == 1) ? rl : ll, hi, &act);
         }
     }
     canvas_pop_clip(c);

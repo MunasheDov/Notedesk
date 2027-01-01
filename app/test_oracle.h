@@ -894,17 +894,17 @@ static void oracle_run_diff_tests(b32 *io_ok) {
             for (i32 v = 0; v < dv->vis_count && *io_ok; ++v) {
                 const NoteDiffVisRow *vr = &dv->vis[v];
                 if (vr->is_hunk_hdr) {
-                    if (vr->left_line > lc || vr->right_line > rc) *io_ok = 0;
+                    if (diff_line_h_to_idx0(vr->left_line) > lc || diff_line_h_to_idx0(vr->right_line) > rc) *io_ok = 0;
                 } else {
-                    if (vr->left_line >= lc || vr->right_line >= rc) *io_ok = 0;
+                    if (diff_line_h_to_idx0(vr->left_line) >= lc || diff_line_h_to_idx0(vr->right_line) >= rc) *io_ok = 0;
                 }
             }
 
             /* 3. Verify intra-line spans on modified rows */
             for (i32 ri = 0; ri < dv->row_count && *io_ok; ++ri) {
                 if (dv->rows[ri].kind != DIFF_ROW_MOD) continue;
-                Str sl = note_diff_side_line(&dv->left, dv->rows[ri].left_line);
-                Str sr = note_diff_side_line(&dv->right, dv->rows[ri].right_line);
+                Str sl = note_diff_side_line(&dv->left, diff_line_h_to_idx0(dv->rows[ri].left_line));
+                Str sr = note_diff_side_line(&dv->right, diff_line_h_to_idx0(dv->rows[ri].right_line));
                 i32 nl = 0;
                 i32 nr = 0;
                 note_diff_compute_intraline(sl, sr, 0, l_sp, NOTE_DIFF_MAX_INTRA_SPANS, &nl,

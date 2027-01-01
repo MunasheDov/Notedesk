@@ -262,20 +262,21 @@ typedef struct {
     b32           oom;
 } DiffEmit;
 
-static void diff_emit_row(DiffEmit *e, NoteDiffRowKind kind, i32 l, i32 r, i32 hi) {
+static void diff_emit_row(DiffEmit *e, NoteDiffRowKind kind, DiffLineH l, DiffLineH r, DiffHunkH hh) {
     NoteDiffView *dv = e->dv;
     if (e->oom || !diff_vec_grow((void **)&dv->rows, &dv->row_cap, dv->row_count,
                                  sizeof(NoteDiffRow), DIFF_INIT_ROW_CAP)) {
         e->oom = 1;
         return;
     }
-    NoteDiffRow row = { kind, l, r, hi };
+    NoteDiffRow row = { kind, l, r, hh };
     dv->rows[dv->row_count++] = row;
 }
 static void diff_emit_flush(DiffEmit *e, i32 cur_l, i32 cur_r) {
     if (e->oom || (e->del_cnt == 0 && e->ins_cnt == 0)) return;
     NoteDiffView *dv = e->dv;
     i32 hi = dv->hunk_count, first_row = dv->row_count;
+    DiffHunkH hh = diff_hunk_h_from_idx0(hi);
     i32 ls = (e->del_cnt > 0) ? e->del_start : cur_l;
     i32 rs = (e->ins_cnt > 0) ? e->ins_start : cur_r;
     i32 nmod = 0;
@@ -283,13 +284,13 @@ static void diff_emit_flush(DiffEmit *e, i32 cur_l, i32 cur_r) {
         ArenaTemp sc = scratch_begin(&e->conflict_arena, e->conflict_arena ? 1 : 0);
         NoteDiffRow *pr = arena_push_raw(sc.arena, NoteDiffRow, (isize)(e->del_cnt + e->ins_cnt));
         i32 pcnt = diff_pair_hunk_sim(sc.arena, dv, ls, e->del_cnt, rs, e->ins_cnt, hi, pr, &nmod);
-        for (i32 k = 0; k < pcnt; ++k) diff_emit_row(e, pr[k].kind, pr[k].left_line, pr[k].right_line, hi);
+        for (i32 k = 0; k < pcnt; ++k) diff_emit_row(e, pr[k].kind, pr[k].left_line, pr[k].right_line, hh);
         scratch_end(sc);
     } else {
         nmod = i32_min(e->del_cnt, e->ins_cnt);
-        for (i32 k = 0; k < nmod; ++k) diff_emit_row(e, DIFF_ROW_MOD, ls + k, rs + k, hi);
-        for (i32 k = nmod; k < e->del_cnt; ++k) diff_emit_row(e, DIFF_ROW_DEL, ls + k, IDX_NONE, hi);
-        for (i32 k = nmod; k < e->ins_cnt; ++k) diff_emit_row(e, DIFF_ROW_INS, IDX_NONE, rs + k, hi);
+        for (i32 k = 0; k < nmod; ++k) diff_emit_row(e, DIFF_ROW_MOD, diff_line_h_from_idx0(ls + k), diff_line_h_from_idx0(rs + k), hh);
+        for (i32 k = nmod; k < e->del_cnt; ++k) diff_emit_row(e, DIFF_ROW_DEL, diff_line_h_from_idx0(ls + k), diff_line_h_nil(), hh);
+        for (i32 k = nmod; k < e->ins_cnt; ++k) diff_emit_row(e, DIFF_ROW_INS, diff_line_h_nil(), diff_line_h_from_idx0(rs + k), hh);
     }
     if (!diff_vec_grow((void **)&dv->hunks, &dv->hunk_cap, dv->hunk_count, sizeof(NoteDiffHunk), DIFF_INIT_HUNK_CAP)) e->oom = 1;
     else {
@@ -303,7 +304,7 @@ static void diff_emit_flush(DiffEmit *e, i32 cur_l, i32 cur_r) {
 }
 static void diff_emit_eq(DiffEmit *e, i32 li, i32 ri) {
     diff_emit_flush(e, li, ri);
-    diff_emit_row(e, DIFF_ROW_EQ, li, ri, IDX_NONE);
+    diff_emit_row(e, DIFF_ROW_EQ, diff_line_h_from_idx0(li), diff_line_h_from_idx0(ri), diff_hunk_h_nil());
 }
 static void diff_emit_del(DiffEmit *e, i32 li) {
     if (e->del_cnt++ == 0) e->del_start = li;
@@ -514,7 +515,7 @@ b32 note_diff_compute_buffers(NoteDiffView *dv) {
     if (dv->fold_expanded) mem_zero(dv->fold_expanded, (usize)NOTE_DIFF_MAX_FOLDS);
     i32 n = dv->left.line_count, m = dv->right.line_count;
     if (dv->left.is_binary || dv->right.is_binary || (n == 0 && m == 0)) {
-        dv->cur_hunk = IDX_NONE;
+        dv->cur_hunk = diff_hunk_h_nil();
         note_diff_rebuild_vis(dv);
         return 1;
     }
@@ -540,7 +541,8 @@ b32 note_diff_compute_buffers(NoteDiffView *dv) {
     diff_emit_flush(&em, a1, b1);
     for (i32 k = 0; k < suf; ++k) diff_emit_eq(&em, a1 + k, b1 + k);
     diff_emit_flush(&em, n, m);
-    dv->cur_hunk = (dv->hunk_count > 0) ? i32_clamp(0, dv->cur_hunk, dv->hunk_count - 1) : IDX_NONE;
+    i32 cur_h0 = diff_hunk_h_to_idx0(dv->cur_hunk);
+    dv->cur_hunk = (dv->hunk_count > 0) ? diff_hunk_h_from_idx0(i32_clamp(0, cur_h0, dv->hunk_count - 1)) : diff_hunk_h_nil();
     note_diff_rebuild_vis(dv);
     return !em.oom;
 }
@@ -554,7 +556,7 @@ static void diff_vis_push(NoteDiffView *dv, NoteDiffVisRow vr) {
 static void diff_vis_push_eq(NoteDiffView *dv, i32 lo, i32 hi) {
     for (i32 k = lo; k < hi; ++k) {
         const NoteDiffRow *r = &dv->rows[k];
-        NoteDiffVisRow vr = { DIFF_ROW_EQ, k, IDX_NONE, 0, r->left_line, r->right_line, IDX_NONE, 0 };
+        NoteDiffVisRow vr = { (u32)k, 0, r->left_line, r->right_line, diff_hunk_h_nil(), diff_fold_h_nil(), DIFF_ROW_EQ, 0 };
         diff_vis_push(dv, vr);
     }
 }
@@ -573,8 +575,8 @@ static void diff_vis_emit_eq_run(NoteDiffView *dv, i32 start, i32 len, b32 has_p
         diff_vis_push_eq(dv, hs, hs + hidden);
     } else {
         const NoteDiffRow *hr = &dv->rows[hs];
-        NoteDiffVisRow vr = { DIFF_ROW_FOLD, hs, (fidx < NOTE_DIFF_MAX_FOLDS) ? fidx : IDX_NONE,
-                              hidden, hr->left_line, hr->right_line, IDX_NONE, 0 };
+        DiffFoldH fh = (fidx < NOTE_DIFF_MAX_FOLDS) ? diff_fold_h_from_idx0(fidx) : diff_fold_h_nil();
+        NoteDiffVisRow vr = { (u32)hs, (u32)hidden, hr->left_line, hr->right_line, diff_hunk_h_nil(), fh, DIFF_ROW_FOLD, 0 };
         diff_vis_push(dv, vr);
     }
     diff_vis_push_eq(dv, start + len - bot, start + len);
@@ -590,19 +592,20 @@ void note_diff_rebuild_vis(NoteDiffView *dv) {
             diff_vis_emit_eq_run(dv, start, i - start, start > 0, i < dv->row_count);
             continue;
         }
-        i32 hi = dv->rows[i].hunk_idx, start = i;
-        while (i < dv->row_count && dv->rows[i].kind != DIFF_ROW_EQ && dv->rows[i].hunk_idx == hi) i++;
+        DiffHunkH hh = dv->rows[i].hunk_h;
+        i32 hi = diff_hunk_h_to_idx0(hh), start = i;
+        while (i < dv->row_count && dv->rows[i].kind != DIFF_ROW_EQ && diff_hunk_h_eq(dv->rows[i].hunk_h, hh)) i++;
         if (!dv->unified) {
             for (i32 k = start; k < i; ++k) {
                 const NoteDiffRow *r = &dv->rows[k];
-                NoteDiffVisRow vr = { r->kind, k, IDX_NONE, 0, r->left_line, r->right_line, hi, 0 };
+                NoteDiffVisRow vr = { (u32)k, 0, r->left_line, r->right_line, hh, diff_fold_h_nil(), r->kind, 0 };
                 diff_vis_push(dv, vr);
             }
             continue;
         }
         if (hi >= 0 && hi < dv->hunk_count) {
             const NoteDiffHunk *h = &dv->hunks[hi];
-            NoteDiffVisRow hdr = { DIFF_ROW_EQ, start, IDX_NONE, 0, h->left_start, h->right_start, hi, 1 };
+            NoteDiffVisRow hdr = { (u32)start, 0, diff_line_h_from_idx0(h->left_start), diff_line_h_from_idx0(h->right_start), hh, diff_fold_h_nil(), DIFF_ROW_EQ, 1 };
             diff_vis_push(dv, hdr);
         }
         for (i32 pass = 0; pass < 2; ++pass) {
@@ -610,9 +613,9 @@ void note_diff_rebuild_vis(NoteDiffView *dv) {
             for (i32 k = start; k < i; ++k) {
                 const NoteDiffRow *r = &dv->rows[k];
                 if (r->kind != want && r->kind != DIFF_ROW_MOD) continue;
-                i32 ll = (pass == 0 || r->kind == DIFF_ROW_MOD) ? r->left_line : IDX_NONE;
-                i32 rl = (pass == 1 || r->kind == DIFF_ROW_MOD) ? r->right_line : IDX_NONE;
-                NoteDiffVisRow vr = { want, k, IDX_NONE, 0, ll, rl, hi, 0 };
+                DiffLineH ll = (pass == 0 || r->kind == DIFF_ROW_MOD) ? r->left_line : diff_line_h_nil();
+                DiffLineH rl = (pass == 1 || r->kind == DIFF_ROW_MOD) ? r->right_line : diff_line_h_nil();
+                NoteDiffVisRow vr = { (u32)k, 0, ll, rl, hh, diff_fold_h_nil(), want, 0 };
                 diff_vis_push(dv, vr);
             }
         }

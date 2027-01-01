@@ -9,6 +9,7 @@
  * collapsed unchanged context folds; and single-click undoable hunk merging.
  */
 
+#include "app/note_handles.h"
 #include "app/note_types.h"
 
 enum {
@@ -32,11 +33,12 @@ enum {
 
 typedef u8 NoteDiffRowKind;
 enum {
-    DIFF_ROW_EQ   = 0,
-    DIFF_ROW_DEL  = 1,
-    DIFF_ROW_INS  = 2,
-    DIFF_ROW_MOD  = 3,
-    DIFF_ROW_FOLD = 4, /* visual-only collapsed unchanged region */
+    DIFF_ROW_NONE = 0,
+    DIFF_ROW_EQ   = 1,
+    DIFF_ROW_DEL  = 2,
+    DIFF_ROW_INS  = 3,
+    DIFF_ROW_MOD  = 4,
+    DIFF_ROW_FOLD = 5, /* visual-only collapsed unchanged region */
 };
 
 typedef struct {
@@ -59,9 +61,9 @@ typedef struct {
 
 typedef struct {
     NoteDiffRowKind kind;
-    i32             left_line;  /* 0-based line index in left side, or IDX_NONE */
-    i32             right_line; /* 0-based line index in right side, or IDX_NONE */
-    i32             hunk_idx;   /* hunk index or IDX_NONE for EQ/FOLD */
+    DiffLineH       left_line;  /* 1-based line handle, or 0 for blank/none */
+    DiffLineH       right_line; /* 1-based line handle, or 0 for blank/none */
+    DiffHunkH       hunk_h;     /* 1-based hunk handle, or 0 for EQ/FOLD */
 } NoteDiffRow;
 
 typedef struct {
@@ -76,15 +78,16 @@ typedef struct {
 } NoteDiffHunk;
 
 typedef struct {
-    NoteDiffRowKind kind;      /* EQ / DEL / INS / MOD / FOLD */
-    i32             raw_row;   /* index into rows[] (or first hidden row for FOLD) */
-    i32             fold_idx;  /* fold index when kind == DIFF_ROW_FOLD, else IDX_NONE */
-    i32             fold_cnt;  /* number of hidden rows when kind == DIFF_ROW_FOLD */
-    i32             left_line;
-    i32             right_line;
-    i32             hunk_idx;
-    b32             is_hunk_hdr; /* Unified view: optional @@ header row */
+    u32             raw_row;     /* index into rows[] (or first hidden row for FOLD) */
+    u32             fold_cnt;    /* number of hidden rows when kind == DIFF_ROW_FOLD */
+    DiffLineH       left_line;   /* 1-based line handle, or 0 for blank/none */
+    DiffLineH       right_line;  /* 1-based line handle, or 0 for blank/none */
+    DiffHunkH       hunk_h;      /* 1-based hunk handle, or 0 for none */
+    DiffFoldH       fold_h;      /* 1-based fold handle when kind == DIFF_ROW_FOLD, else 0 */
+    NoteDiffRowKind kind;        /* NONE / EQ / DEL / INS / MOD / FOLD */
+    u8              is_hunk_hdr; /* Unified view: optional @@ header row */
 } NoteDiffVisRow;
+BASE_STATIC_ASSERT(sizeof(NoteDiffVisRow) <= 24, "NoteDiffVisRow compact");
 
 typedef struct {
     i32 start;
@@ -119,7 +122,7 @@ typedef struct {
     i32            stat_added;
     i32            stat_removed;
     i32            stat_modified;
-    i32            cur_hunk;
+    DiffHunkH      cur_hunk;
 
     /* Viewport & interaction state */
     f32            split_ratio;
@@ -259,17 +262,17 @@ static i32 diff_pair_hunk_sim(Arena *a, const NoteDiffView *dv, i32 ls, i32 dn, 
     while (i < dn || j < rn) {
         u8 act = (i < dn && j < rn) ? dir[i * cols + j] : (u8)((i < dn) ? NOTE_DIFF_ACT_DEL : NOTE_DIFF_ACT_INS);
         if (act == (u8)NOTE_DIFF_ACT_MOD) {
-            NoteDiffRow r = { DIFF_ROW_MOD, ls + i, rs + j, hi };
+            NoteDiffRow r = { DIFF_ROW_MOD, diff_line_h_from_idx0(ls + i), diff_line_h_from_idx0(rs + j), diff_hunk_h_from_idx0(hi) };
             out_rows[cnt++] = r;
             nmod++;
             i++;
             j++;
         } else if (act == (u8)NOTE_DIFF_ACT_DEL) {
-            NoteDiffRow r = { DIFF_ROW_DEL, ls + i, IDX_NONE, hi };
+            NoteDiffRow r = { DIFF_ROW_DEL, diff_line_h_from_idx0(ls + i), diff_line_h_nil(), diff_hunk_h_from_idx0(hi) };
             out_rows[cnt++] = r;
             i++;
         } else {
-            NoteDiffRow r = { DIFF_ROW_INS, IDX_NONE, rs + j, hi };
+            NoteDiffRow r = { DIFF_ROW_INS, diff_line_h_nil(), diff_line_h_from_idx0(rs + j), diff_hunk_h_from_idx0(hi) };
             out_rows[cnt++] = r;
             j++;
         }

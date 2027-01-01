@@ -332,7 +332,7 @@ static void test_diff_engine_and_agent(void) {
             if (dv->vis[i].kind == DIFF_ROW_FOLD) {
                 saw_fold = 1;
                 i32 prev_cnt = dv->vis_count;
-                note_diff_toggle_fold(dv, dv->vis[i].fold_idx);
+                note_diff_toggle_fold(dv, diff_fold_h_to_idx0(dv->vis[i].fold_h));
                 CHECK(dv->vis_count > prev_cnt);
                 break;
             }

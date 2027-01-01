@@ -88,7 +88,7 @@ static i32 agent_cmd_diff_mode(AgentCtx *c, NoteTab *tab) {
         const NoteDiffView *dv = note_diff_get(c->app);
         c->app->fast_paint.valid = 0;
         sb_fmt(c->out, "OK %s hunk=%d count=%d tab=%d\n", tag,
-               dv ? dv->cur_hunk : IDX_NONE, dv ? dv->hunk_count : 0,
+               dv ? diff_hunk_h_to_idx0(dv->cur_hunk) : IDX_NONE, dv ? dv->hunk_count : 0,
                dv ? c->app->active_tab : IDX_NONE);
         return 1;
     }
@@ -159,7 +159,7 @@ static i32 agent_cmd_diff_mode(AgentCtx *c, NoteTab *tab) {
                (dv && dv->ignore_ws) ? 1 : 0,
                (dv && dv->changes_only) ? 1 : 0,
                dv ? dv->hunk_count : 0,
-               dv ? dv->cur_hunk : IDX_NONE,
+               dv ? diff_hunk_h_to_idx0(dv->cur_hunk) : IDX_NONE,
                dv ? dv->stat_added : 0,
                dv ? dv->stat_removed : 0,
                dv ? dv->stat_modified : 0);
