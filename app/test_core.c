@@ -922,6 +922,7 @@ static void test_updater_core(void) {
 #include "app/test_w26_ux.h"
 #include "app/test_w27_ux.h"
 #include "app/test_w28_audit.h"
+#include "app/test_w29_handles.h"
 
 /* ---- Entrypoint ---- */
 
@@ -960,6 +961,7 @@ static i32 run_all_tests(void) {
     run_w26_ux_tests();
     run_w27_ux_tests();
     run_w28_audit_tests();
+    run_w29_handle_tests();
     os_scratch_release();
     test_log(0, "NoteDesk core tests: %d assertions, %d failed\n", g_tests_run, g_tests_failed);
     return g_tests_failed == 0 ? 0 : 1;
