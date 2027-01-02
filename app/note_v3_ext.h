@@ -9,6 +9,7 @@
 
 enum {
     NOTE_MC_MAX_CURSORS    = 64,
+    NOTE_SYNTH_Q_CAP       = 16,
     NOTE_FOLD_MAX_REGIONS  = 32768,
     NOTE_SPELL_MAX_SUGS    = 5,
     NOTE_SPELL_WORD_CAP    = 64,
@@ -133,6 +134,7 @@ typedef struct {
     u8                 margin_ovr;    /* 0=inherit, 1..NOTE_MARGIN_COUNT */
     u8                 pinned;        /* 1 = pinned tab */
     u8                 encoding;      /* 0=UTF-8, 1=UTF-8 BOM, 2=UTF-16 LE, 3=UTF-16 BE, 4=Win1252 */
+    u8                 log_sev_mask;  /* 0=all, else bitmask of visible log severity buckets */
     void              *unity_view;    /* Lazy Unity Hierarchy / Material visual preview state */
 } NoteTabV3Ext;
 
@@ -232,6 +234,15 @@ typedef struct {
     b32               trim_ws_on_save;
     b32               insert_final_newline;
     b32               split_sync_scroll;
+    /* Wave 38 Gauntlet #3 shared widget rects, modal frame guard & IPC input queue */
+    Rect              last_pop_rect;
+    Rect              last_sidebar_rect;
+    Rect              last_dock_rect;
+    Rect              last_editor_rect;
+    b32               had_modal_popover_frame;
+    OS_Input          synth_q[NOTE_SYNTH_Q_CAP];
+    i32               synth_q_head;
+    i32               synth_q_count;
 } NoteAppV3State;
 
 static inline b32 note_path_is_app_scratch(const NoteApp *app, const char *path) {
