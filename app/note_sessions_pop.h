@@ -255,31 +255,26 @@ static b32 note_sessions_handle_keys(NoteApp *app, const OS_Input *inp, b32 *out
 
     for (isize i = 0; i < inp->key_count; ++i) {
         OS_Key k = inp->keys[i].key;
-        if (k == OS_KEY_ESCAPE) {
-            note_app_close_popover(app, 0);
-            app->focus = FOCUS_EDITOR;
-            if (out_redraw) *out_redraw = 1;
-            return 1;
-        }
         if (k == OS_KEY_TAB) {
             s->filter_focused = !s->filter_focused;
             app->focus = FOCUS_SESSION_NAME;
             if (out_redraw) *out_redraw = 1;
             return 1;
         }
-        if (k == OS_KEY_UP || k == OS_KEY_DOWN) {
-            if (s->filtered_count > 0) {
-                app->pop_kbd_idx = note_pop_step_kbd_idx(app->pop_kbd_idx,
-                                                         (k == OS_KEY_DOWN) ? 1 : -1,
-                                                         s->filtered_count);
+        i32 nav = note_pop_list_nav_key(app, k, s->filtered_count, &s->scroll,
+                                        row_h, view_h, 1, out_redraw);
+        if (nav == POP_NAV_ESCAPE) {
+            note_app_close_popover(app, 0);
+            app->focus = FOCUS_EDITOR;
+            return 1;
+        }
+        if (nav == POP_NAV_MOVED) {
+            if (s->filtered_count > 0 && app->pop_kbd_idx >= 0 && app->pop_kbd_idx < s->filtered_count) {
                 s->inspect_idx = s->filtered[app->pop_kbd_idx];
                 note_sessions_ensure_detail(app, s);
-                note_pop_scroll_to_idx(&s->scroll, app->pop_kbd_idx, s->filtered_count,
-                                       row_h, view_h, app->scroll_smooth);
-                if (out_redraw) *out_redraw = 1;
             }
             consumed = 1;
-        } else if (k == OS_KEY_RETURN) {
+        } else if (nav == POP_NAV_COMMIT) {
             Str nm = str_trim(textbox_str(&s->name_box));
             if (!s->filter_focused && app->focus == FOCUS_SESSION_NAME && nm.len > 0) {
                 note_sessions_do_save_str(app, s, nm, 1);

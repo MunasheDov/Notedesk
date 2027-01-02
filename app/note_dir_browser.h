@@ -13,6 +13,7 @@
 #include "app/note_ui.h"
 #include "app/note_i18n.h"
 #include "app/note_handles.h"
+#include "app/note_path_util.h"
 #include "widgets/w_tree.h"
 
 enum {
@@ -28,7 +29,6 @@ enum {
     NDB_BTN_W_MIN      = 22,
     NDB_PAD_X_MIN      = 6,
     NDB_NODE_PAD       = 2,
-    NDB_WIN_DRIVE_LEN  = 3,
     NDB_KB_BYTES       = 1024,
     NDB_MB_BYTES       = 1024 * 1024,
     NDB_GB_BYTES       = 1024 * 1024 * 1024,
@@ -122,74 +122,21 @@ typedef struct {
 
 /* ---- Path Helpers ---- */
 
-static inline b32 ndb_is_sep(char ch) { return (ch == '/' || ch == '\\') ? 1 : 0; }
-
-static inline char ndb_dir_sep(const char *path) {
-    return (path && cstr_find_char(path, '\\') && !cstr_find_char(path, '/')) ? '\\' : '/';
-}
-
-static isize ndb_trimmed_len(const char *path) {
-    isize n = cstr_len(path);
-    while (n > 1 && ndb_is_sep(path[n - 1])) {
-        if (n == NDB_WIN_DRIVE_LEN && ascii_is_alpha((u8)path[0]) && path[1] == ':') break;
-        n--;
-    }
-    return n;
-}
-
-static isize ndb_last_sep_before(const char *path, isize n) {
-    for (isize i = n - 1; i >= 0; --i) if (ndb_is_sep(path[i])) return i;
-    return IDX_NONE;
-}
-
-static void ndb_normalize_dir(char *path) { if (path) path[ndb_trimmed_len(path)] = 0; }
-
-static b32 ndb_parent_dir(const char *path, char *out, isize out_cap) {
-    if (!path || !path[0] || !out || out_cap <= 1) return 0;
-    isize n = ndb_trimmed_len(path);
-    isize last = ndb_last_sep_before(path, n);
-    if (last < 0) return 0;
-    if (last == 0) {
-        if (n <= 1) return 0;
-        out[0] = path[0];
-        out[1] = 0;
-        return 1;
-    }
-    if (last == 2 && ascii_is_alpha((u8)path[0]) && path[1] == ':') {
-        if (n <= NDB_WIN_DRIVE_LEN) return 0;
-        cstr_copy(out, out_cap, str_make(path, NDB_WIN_DRIVE_LEN));
-        return 1;
-    }
-    cstr_copy(out, out_cap, str_make(path, last));
-    return 1;
-}
-
-static b32 ndb_join_path(const char *dir, const char *name, char *out, isize out_cap) {
-    if (!dir || !dir[0] || !name || !name[0] || !out || out_cap <= 1) return 0;
-    StrBuf sb = sb_from_buf(out, out_cap);
-    sb_cstr(&sb, dir);
-    if (sb.len > 0 && !ndb_is_sep(out[sb.len - 1])) sb_char(&sb, ndb_dir_sep(dir));
-    sb_cstr(&sb, name);
-    return (sb.len > 0 && sb.len < out_cap) ? 1 : 0;
-}
+static void ndb_normalize_dir(char *path) { if (path) path[note_path_trimmed_len(path)] = 0; }
 
 static b32 ndb_path_under_root(const char *path, const char *root) {
     if (!path || !path[0] || !root || !root[0]) return 0;
-    isize rlen = ndb_trimmed_len(root);
+    isize rlen = note_path_trimmed_len(root);
     isize plen = cstr_len(path);
     if (plen < rlen) return 0;
     if (cstr_ncmp(path, root, rlen) != 0) return 0;
     if (plen == rlen) return 1;
-    if (ndb_is_sep(root[rlen - 1])) return 1;
-    return ndb_is_sep(path[rlen]) ? 1 : 0;
+    if (note_path_is_sep(root[rlen - 1])) return 1;
+    return note_path_is_sep(path[rlen]) ? 1 : 0;
 }
 
 static Str ndb_dir_display_name(const NoteApp *app, const char *dir) {
-    if (!dir || !dir[0]) return note_tr(app, STR("Folder"));
-    isize n = ndb_trimmed_len(dir);
-    isize last = ndb_last_sep_before(dir, n);
-    if (last >= 0 && last + 1 < n) return str_make(dir + last + 1, n - last - 1);
-    return str_make(dir, n);
+    return note_path_leaf(dir, note_tr(app, STR("Folder")));
 }
 
 static const char *ndb_active_file_path(const NoteApp *app) {
@@ -203,7 +150,7 @@ static b32 ndb_extract_tab_dir(const NoteApp *app, char *out, isize out_cap) {
     if (!app || !out || out_cap <= 1) return 0;
     out[0] = 0;
     const char *fpath = ndb_active_file_path(app);
-    if (fpath && ndb_parent_dir(fpath, out, out_cap)) {
+    if (fpath && note_path_parent_dir(fpath, out, out_cap)) {
         ndb_normalize_dir(out);
         return 1;
     }
@@ -329,9 +276,9 @@ static b32 ndb_build_node_path(const NoteDirBrowser *db, NdbNodeH node_h, char *
 
     StrBuf sb = sb_from_buf(out, out_cap);
     sb_cstr(&sb, db->root_dir);
-    char sep = ndb_dir_sep(db->root_dir);
+    char sep = note_path_dir_sep(db->root_dir);
     for (i32 i = len - 1; i >= 0; --i) {
-        if (sb.len > 0 && !ndb_is_sep(out[sb.len - 1])) sb_char(&sb, sep);
+        if (sb.len > 0 && !note_path_is_sep(out[sb.len - 1])) sb_char(&sb, sep);
         sb_cstr(&sb, db->nodes[chain[i].v].name);
     }
     return (sb.len > 0 && sb.len < out_cap) ? 1 : 0;
@@ -502,9 +449,9 @@ static b32 ndb_reveal_path(NoteDirBrowser *db, const char *target_path, b32 clea
     if (!db || !target_path || !target_path[0] || !db->root_dir[0]) return 0;
     if (!ndb_path_under_root(target_path, db->root_dir)) return 0;
 
-    isize rlen = ndb_trimmed_len(db->root_dir);
+    isize rlen = note_path_trimmed_len(db->root_dir);
     const char *p = target_path + rlen;
-    while (*p && ndb_is_sep(*p)) p++;
+    while (*p && note_path_is_sep(*p)) p++;
     if (!*p) return 0;
 
     ArenaTemp sc = scratch_begin(0, 0);
@@ -518,16 +465,16 @@ static b32 ndb_reveal_path(NoteDirBrowser *db, const char *target_path, b32 clea
     u16 depth = 0u;
     while (*p && depth < (u16)NDB_MAX_DEPTH) {
         const char *seg_start = p;
-        while (*p && !ndb_is_sep(*p)) p++;
+        while (*p && !note_path_is_sep(*p)) p++;
         isize seg_len = (isize)(p - seg_start);
-        while (*p && ndb_is_sep(*p)) p++;
+        while (*p && note_path_is_sep(*p)) p++;
         b32 has_more = (*p != 0) ? 1 : 0;
         if (seg_len <= 0 || seg_len >= (isize)OS_DIR_NAME_CAP) break;
 
         Str comp = str_make(seg_start, seg_len);
         cstr_copy(comp_c, OS_DIR_NAME_CAP, comp);
         char *next_path = arena_push_raw(sc.arena, char, PATH_CAP);
-        if (!ndb_join_path(cur_path, comp_c, next_path, PATH_CAP)) break;
+        if (!note_path_join(cur_path, comp_c, next_path, PATH_CAP)) break;
         cstr_copy_cstr(cur_path, PATH_CAP, next_path);
 
         NdbNodeH found = ndb_find_child_by_name(db, parent, comp);
@@ -588,7 +535,7 @@ static void ndb_open_node(NoteApp *app, NoteDirBrowser *db, NdbNodeH node_h, b32
             db->focus_kind = NDB_FOCUS_NONE;
             app->focus = FOCUS_EDITOR;
             char *tdir = arena_push_raw(sc.arena, char, PATH_CAP);
-            if (ndb_parent_dir(full_path, tdir, PATH_CAP)) {
+            if (note_path_parent_dir(full_path, tdir, PATH_CAP)) {
                 ndb_normalize_dir(tdir);
                 cstr_copy_cstr(db->last_tab_dir, PATH_CAP, tdir);
             }
@@ -868,7 +815,7 @@ static void note_dir_browser_draw(NoteUi *ui, Rect r) {
 
     ArenaTemp psc = scratch_begin(0, 0);
     char *up_dir = arena_push_raw(psc.arena, char, PATH_CAP);
-    b32 can_up = ndb_parent_dir(db->root_dir, up_dir, PATH_CAP);
+    b32 can_up = note_path_parent_dir(db->root_dir, up_dir, PATH_CAP);
     if (ndb_hdr_icon_btn(&base_ui, &hdr, btn_w, DRAW_ICON_ARROW_UP, can_up, note_tr(app, STR("Parent Folder (..)")))) {
         cstr_copy_cstr(db->root_dir, PATH_CAP, up_dir);
         ndb_reload_root(db);

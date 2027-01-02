@@ -484,13 +484,8 @@ static void note_draw_margin_popover(NoteUi *ui, UiFrame *puf, Rect pop_rect, b3
         Str lbl = note_margin_pop_option_label(app, &app->frame, (NoteMarginMode)i);
         b32 is_cur = (committed == (NoteMarginMode)i) ? 1 : 0;
         b32 is_sel = (app->pop_kbd_idx >= 0) ? (app->pop_kbd_idx == i) : is_cur;
-        UiBtnResult rres = ui_list_row(puf, rr, lbl, STR_EMPTY, f12, is_sel, pop_allow_click);
-        if (is_cur) {
-            Rect ck_r = rect_make(rr.x + rr.w - tpad - chk_sz,
-                                  rr.y + (rr.h - chk_sz) / 2, chk_sz, chk_sz);
-            Color ck_col = (is_sel && !rres.hovered) ? th->accent_fg : th->text;
-            draw_icon_aa(c, ck_r, DRAW_ICON_CHECK, ck_col);
-        }
+        UiBtnResult rres = note_pop_check_row(puf, th, rr, lbl, f12, tpad, chk_sz,
+                                              is_cur, is_sel, pop_allow_click);
         if (rres.hovered) hovered_idx = i;
         if (rres.clicked) chosen = i;
     }

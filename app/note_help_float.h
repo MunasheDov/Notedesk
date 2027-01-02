@@ -336,15 +336,6 @@ b32 note_try_help_float_fast_paint(NoteUi *ui, ChromeAnchors *ca) {
     b32 grip_hot = (hover_edges == (u8)(HFLT_EDGE_R | HFLT_EDGE_B)) ? 1 : 0;
     note_help_float_draw_grip(c, ui->th, pop_rect, z, grip_hot);
 
-    if (ca->hit_tooltip) {
-        app->pop_fast_paint.valid = 0;
-        app->present_rect_count = 0;
-    } else {
-        app->hover_tooltip.hover_hash = 0;
-        app->hover_tooltip.hover_since_sec = 0.0;
-        app->hover_tooltip.visible_now = 0;
-        app->present_rects[0] = (OS_Rect){ pop_rect.x, pop_rect.y, pop_rect.w, pop_rect.h };
-        app->present_rect_count = 1;
-    }
+    note_pop_fast_paint_finish(app, pop_rect, ca->hit_tooltip, 0);
     return 1;
 }

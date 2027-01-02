@@ -311,23 +311,16 @@ b32 note_history_handle_keys(NoteApp *app, const OS_Input *inp, f64 now_sec, b32
     b32 consumed = 0;
 
     for (isize i = 0; i < inp->key_count; ++i) {
-        OS_Key k = inp->keys[i].key;
-        if (k == OS_KEY_ESCAPE) {
+        i32 nav = note_pop_list_nav_key(app, inp->keys[i].key, count, &app->history_scroll,
+                                        row_h, view_h, 1, out_redraw);
+        if (nav == POP_NAV_ESCAPE) {
             note_app_close_popover(app, 0);
             app->focus = FOCUS_EDITOR;
-            if (out_redraw) *out_redraw = 1;
             return 1;
         }
-        if (k == OS_KEY_UP || k == OS_KEY_DOWN) {
-            if (count > 0) {
-                app->pop_kbd_idx = note_pop_step_kbd_idx(app->pop_kbd_idx,
-                                                         (k == OS_KEY_DOWN) ? 1 : -1, count);
-                note_pop_scroll_to_idx(&app->history_scroll, app->pop_kbd_idx, count,
-                                       row_h, view_h, app->scroll_smooth);
-                if (out_redraw) *out_redraw = 1;
-            }
+        if (nav == POP_NAV_MOVED) {
             consumed = 1;
-        } else if (k == OS_KEY_RETURN) {
+        } else if (nav == POP_NAV_COMMIT) {
             if (tab && app->pop_kbd_idx >= 0 && app->pop_kbd_idx < count) {
                 (void)hpop_jump_to_group(app, tab, g_note_hist_cache.items[app->pop_kbd_idx].group_idx);
                 if (out_redraw) *out_redraw = 1;

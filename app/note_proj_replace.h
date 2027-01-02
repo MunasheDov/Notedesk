@@ -10,6 +10,7 @@
  */
 
 #include "app/note_ui.h"
+#include "app/note_path_util.h"
 #include "base/base_regex.h"
 
 extern i32 doc_replace_all_range_ex(NoteDoc *d, Str query, Str replacement, b32 case_sensitive,
@@ -35,6 +36,9 @@ enum {
     NPR_BTN_PAD_DP      = 10,
     NPR_BTN_PAD_MIN     = 6,
     NPR_MIN_BODY_H      = 20,
+    NPR_ELL_BYTES       = 3,
+    NPR_LOC_MAX_DIV     = 3,
+    NPR_HL_PAD_Y        = 2,
 };
 
 typedef struct {
@@ -56,38 +60,10 @@ i32 note_proj_replace_open_tabs(NoteApp *app, Str query, Str replacement,
                                 b32 case_sens, b32 whole_word, b32 use_regex,
                                 f64 now_sec, i32 *out_tabs_changed);
 
-/* ---- Core Path, Word & Buffer Replace Helpers ---- */
-
-static inline b32 npr_is_sep(char ch) {
-    return (ch == '/' || ch == '\\') ? 1 : 0;
-}
+/* ---- Core Word, Snippet, Shared Dock UI & Buffer Replace Helpers ---- */
 
 static inline b32 npr_is_word_byte(u8 ch) {
     return (ascii_is_alnum(ch) || ch == '_' || ch > (u8)NPR_ASCII_DEL) ? 1 : 0;
-}
-
-static b32 npr_path_eq(const char *a, const char *b) {
-    if (!a || !b || !a[0] || !b[0]) return 0;
-    isize ia = 0;
-    isize ib = 0;
-    while (a[ia] && b[ib]) {
-        char ca = npr_is_sep(a[ia]) ? '/' : a[ia];
-        char cb = npr_is_sep(b[ib]) ? '/' : b[ib];
-#ifdef _WIN32
-        ca = (char)ascii_lower((u8)ca);
-        cb = (char)ascii_lower((u8)cb);
-#endif
-        if (ca != cb) return 0;
-        ia++;
-        ib++;
-        if (ca == '/') {
-            while (a[ia] && npr_is_sep(a[ia])) ia++;
-            while (b[ib] && npr_is_sep(b[ib])) ib++;
-        }
-    }
-    while (a[ia] && npr_is_sep(a[ia])) ia++;
-    while (b[ib] && npr_is_sep(b[ib])) ib++;
-    return (!a[ia] && !b[ib]) ? 1 : 0;
 }
 
 static b32 npr_lit_eq(const u8 *a, const u8 *b, isize len, b32 cs) {
@@ -96,6 +72,144 @@ static b32 npr_lit_eq(const u8 *a, const u8 *b, isize len, b32 cs) {
         if (ascii_lower(a[i]) != ascii_lower(b[i])) return 0;
     }
     return 1;
+}
+
+static inline void note_search_build_snippet(Str line, isize rel_lo, isize rel_hi,
+                                             isize win_trig, isize lead_ctx,
+                                             char *out_buf, isize out_cap,
+                                             i32 *out_len, i32 *out_lo, i32 *out_hi) {
+    isize lead = 0;
+    while (lead < line.len && (line.data[lead] == ' ' || line.data[lead] == '\t')) lead++;
+    Str tr = str_slice(line, lead, line.len);
+    isize m_lo = isize_clamp(0, rel_lo - lead, tr.len);
+    isize m_hi = isize_clamp(m_lo, rel_hi - lead, tr.len);
+
+    isize ws = 0;
+    b32 pfx_ell = 0;
+    if (m_lo > win_trig) {
+        ws = isize_max(0, m_lo - lead_ctx);
+        while (ws < m_lo && (tr.data[ws] & UTF8_CONT_MASK) == UTF8_CONT_TAG) ws++;
+        pfx_ell = (ws > 0) ? 1 : 0;
+    }
+    i32 out_n = 0;
+    if (pfx_ell && out_n + (i32)NPR_ELL_BYTES < (i32)out_cap) {
+        Str ell = STR("\xE2\x80\xA6");
+        mem_copy(out_buf, ell.data, (usize)ell.len);
+        out_n = (i32)ell.len;
+    }
+    i32 plo = IDX_NONE;
+    i32 phi = IDX_NONE;
+    for (isize p = ws; p < tr.len && out_n < (i32)out_cap - 1;) {
+        if (plo < 0 && p >= m_lo) plo = out_n;
+        if (phi < 0 && p >= m_hi) phi = out_n;
+        u8 b = tr.data[p];
+        if (b < UTF8_ASCII_LIMIT) {
+            out_buf[out_n++] = (b < (u8)ASCII_SPACE || b == (u8)NPR_ASCII_DEL) ? ' ' : (char)b;
+            p++;
+            continue;
+        }
+        const u8 *up = tr.data + p;
+        (void)utf8_next(&up, tr.data + tr.len);
+        isize clen = (isize)(up - (tr.data + p));
+        if (clen <= 0 || out_n + (i32)clen >= (i32)out_cap) break;
+        mem_copy(out_buf + out_n, tr.data + p, (usize)clen);
+        out_n += (i32)clen;
+        p += clen;
+    }
+    if (plo < 0) plo = out_n;
+    if (phi < 0) phi = out_n;
+    out_buf[out_n] = 0;
+    if (out_len) *out_len = out_n;
+    if (out_lo) *out_lo = i32_clamp(0, plo, out_n);
+    if (out_hi) *out_hi = i32_clamp(i32_clamp(0, plo, out_n), phi, out_n);
+}
+
+static inline void note_search_prefill_from_sel(NoteApp *app, TextBox *box, i64 max_bytes) {
+    NoteTab *tab = note_app_active_tab(app);
+    if (!tab || tab->is_diff || tab->doc.is_binary || !box) return;
+    i64 lo = 0;
+    i64 hi = 0;
+    if (!doc_sel_range(&tab->doc, &lo, &hi) || hi <= lo || hi - lo > max_bytes) return;
+    ArenaTemp scr = scratch_begin(0, 0);
+    u8 *buf = arena_push_raw(scr.arena, u8, (isize)(hi - lo) + 1);
+    if (buf) {
+        i64 n = doc_read_bytes(&tab->doc, lo, buf, hi - lo);
+        b32 single = 1;
+        for (i64 i = 0; i < n; ++i) {
+            if (buf[i] == '\n' || buf[i] == '\r') single = 0;
+        }
+        if (single && n > 0) textbox_set(box, str_make(buf, (isize)n));
+    }
+    scratch_end(scr);
+}
+
+static inline b32 note_search_flag_btn(NoteUi *ui, Rect *io_row, i32 fpx, i32 btn_w, i32 gap_s,
+                                       Str lbl, Str tip, b32 active) {
+    Rect br = rect_cut_left(io_row, btn_w);
+    UiBtnResult res = ui_button(&ui->f, br, lbl, fpx, 1, active, 1, 0);
+    if (res.hovered && tip.len > 0) {
+        ui->app->anchors.hit_tooltip = 1;
+        note_set_hover_tooltip(ui->app, tip, br.x + br.w / 2, br.y + br.h, 1, ui->now_sec);
+    }
+    if (gap_s > 0) (void)rect_cut_left(io_row, gap_s);
+    return res.clicked;
+}
+
+static inline b32 note_search_draw_hit_row(NoteUi *ui, Rect rr, i32 f12,
+                                           OS_FontMetrics fm_reg, OS_FontMetrics fm_mono,
+                                           i32 pad_x, i32 snip_gap, i32 loc_min_w,
+                                           Str loc_raw, Str snip, i32 snip_lo, i32 snip_hi,
+                                           b32 is_sel) {
+    NoteApp *app = ui->app;
+    SwCanvas *c = ui->f.c;
+    const ThemePalette *th = ui->th;
+    UiBtnResult rres = ui_list_row(&ui->f, rr, STR_EMPTY, STR_EMPTY, f12, is_sel, 1);
+    b32 sel_fg = (is_sel && !rres.hovered) ? 1 : 0;
+
+    isize ell_cap = loc_raw.len + UTF8_LEN_4 + 1;
+    char *loc_ell = arena_push_raw(&app->frame, char, ell_cap);
+    Str loc_s = loc_ell
+                    ? ui_ellipsize_text(loc_raw, OS_FONT_BOLD, f12,
+                                        i32_max(loc_min_w, rr.w / NPR_LOC_MAX_DIV), loc_ell, ell_cap)
+                    : loc_raw;
+    i32 loc_w = os_text_width(OS_FONT_BOLD, f12, loc_s);
+    i32 loc_x = rr.x + pad_x;
+    i32 loc_y = rr.y + (rr.h - fm_reg.line_height) / 2;
+
+    canvas_push_clip(c, rr);
+    draw_text(c, OS_FONT_BOLD, f12, loc_x, loc_y, loc_s, sel_fg ? th->accent_fg : th->gutter_cur_fg);
+    i32 sn_x = loc_x + loc_w + snip_gap;
+    i32 sn_avail = (rr.x + rr.w - pad_x) - sn_x;
+    if (sn_avail > pad_x && snip.len > 0) {
+        Rect sn_clip = rect_make(sn_x, rr.y, sn_avail, rr.h);
+        canvas_push_clip(c, sn_clip);
+        if (snip_hi > snip_lo) {
+            i32 hx0 = sn_x + os_text_width(OS_FONT_MONO, f12, str_slice(snip, 0, snip_lo));
+            i32 hx1 = sn_x + os_text_width(OS_FONT_MONO, f12, str_slice(snip, 0, snip_hi));
+            draw_rect_fill(c, rect_make(hx0, rr.y + NPR_HL_PAD_Y,
+                                        i32_max(2, hx1 - hx0),
+                                        i32_max(2, rr.h - NPR_HL_PAD_Y * 2)),
+                           th->find_cur_bg);
+        }
+        draw_text(c, OS_FONT_MONO, f12, sn_x, rr.y + (rr.h - fm_mono.line_height) / 2,
+                  snip, sel_fg ? th->accent_fg : th->text);
+        canvas_pop_clip(c);
+    }
+    canvas_pop_clip(c);
+    return rres.clicked;
+}
+
+static inline void note_search_draw_empty_state(NoteUi *ui, Rect list_r, i32 f12,
+                                                Str msg, b32 is_err) {
+    SwCanvas *c = ui->f.c;
+    const ThemePalette *th = ui->th;
+    OS_FontMetrics fm12 = os_font_metrics(OS_FONT_REGULAR, f12);
+    i32 ew = os_text_width(OS_FONT_REGULAR, f12, msg);
+    i32 ex = list_r.x + i32_max(NPR_GAP_M, (list_r.w - ew) / 2);
+    i32 ey = list_r.y + (list_r.h - fm12.line_height) / 2;
+    canvas_push_clip(c, list_r);
+    draw_text(c, OS_FONT_REGULAR, f12, ex, ey, msg, is_err ? th->danger_fg : th->muted_text);
+    canvas_pop_clip(c);
 }
 
 static b32 npr_word_ok(Str text, isize lo, isize hi) {
@@ -530,7 +644,7 @@ static b32 npr_scan_read_or_snap(const NprOpenSnapList *snaps, const char *path,
     *out_need_free = 0;
     if (snaps) {
         for (i32 i = 0; i < snaps->count; ++i) {
-            if (npr_path_eq(snaps->items[i].path, path)) {
+            if (note_path_eq(snaps->items[i].path, path)) {
                 *out_data = snaps->items[i].bytes;
                 *out_len = snaps->items[i].len;
                 *out_need_free = 0;
@@ -603,7 +717,7 @@ static NoteTab *npr_find_open_tab_by_path(NoteApp *app, const char *path) {
     for (i32 i = 0; i < app->tab_count; ++i) {
         NoteTab *t = &app->tabs[i];
         if (t->is_diff || t->is_virtual_doc || !t->path[0]) continue;
-        if (npr_path_eq(t->path, path)) return t;
+        if (note_path_eq(t->path, path)) return t;
     }
     return 0;
 }

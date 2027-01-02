@@ -161,6 +161,52 @@ static void note_pop_draw_divider(SwCanvas *c, const ThemePalette *th, Rect *inn
                                 i32_max(0, div_r.w - CPOP_DIV_PAD * 2), 1), th->bar_border);
 }
 
+static inline UiBtnResult note_pop_check_row(const UiFrame *puf, const ThemePalette *th, Rect rr,
+                                             Str lbl, i32 f12, i32 tpad, i32 chk_sz,
+                                             b32 is_cur, b32 is_sel, b32 allow_click) {
+    UiBtnResult rres = ui_list_row(puf, rr, lbl, STR_EMPTY, f12, is_sel, allow_click);
+    if (is_cur) {
+        Rect ck_r = rect_make(rr.x + rr.w - tpad - chk_sz,
+                              rr.y + (rr.h - chk_sz) / 2, chk_sz, chk_sz);
+        Color ck_col = (is_sel && !rres.hovered) ? th->accent_fg : th->text;
+        draw_icon_aa(puf->c, ck_r, DRAW_ICON_CHECK, ck_col);
+    }
+    return rres;
+}
+
+static inline b32 note_pop_scroll_key(OS_Key k, ScrollState *sc, f32 step, f32 page,
+                                      f32 max_s, b32 smooth) {
+    if (!sc) return 0;
+    f32 tgt = sc->target_y;
+    switch (k) {
+        case OS_KEY_UP:        tgt -= step; break;
+        case OS_KEY_DOWN:      tgt += step; break;
+        case OS_KEY_PAGE_UP:   tgt -= page; break;
+        case OS_KEY_PAGE_DOWN: tgt += page; break;
+        case OS_KEY_HOME:      tgt = 0.0f;  break;
+        case OS_KEY_END:       tgt = max_s; break;
+        default:               return 0;
+    }
+    smooth_scroll_jump(sc, tgt, max_s, smooth);
+    return 1;
+}
+
+static inline void note_pop_fast_paint_finish(NoteApp *app, Rect pop_rect,
+                                              b32 invalidate, b32 *needs_redraw) {
+    if (!app) return;
+    if (invalidate) {
+        app->pop_fast_paint.valid = 0;
+        app->present_rect_count = 0;
+        if (needs_redraw) *needs_redraw = 1;
+    } else {
+        app->hover_tooltip.hover_hash = 0;
+        app->hover_tooltip.hover_since_sec = 0.0;
+        app->hover_tooltip.visible_now = 0;
+        app->present_rects[0] = (OS_Rect){ pop_rect.x, pop_rect.y, pop_rect.w, pop_rect.h };
+        app->present_rect_count = 1;
+    }
+}
+
 static Rect note_pop_hdr_begin(SwCanvas *c, const ThemePalette *th, Rect pop_rect,
                                f32 z, Rect *out_body) {
     Rect client = rect_pad(pop_rect, 1);

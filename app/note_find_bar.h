@@ -299,7 +299,7 @@ static void chrome_find_step(NoteApp *app, NoteTab *tab, b32 backward) {
     chrome_find_step_ex(app, tab, backward, 0);
 }
 
-static b32 chrome_find_replace_one(NoteApp *app, NoteTab *tab, f64 now_sec) {
+static i32 chrome_find_replace_exec(NoteApp *app, NoteTab *tab, b32 replace_all, f64 now_sec) {
     if (!app || !tab || tab->is_diff || app->find_box.len <= 0) return 0;
     Str fq = textbox_str(&app->find_box);
     Str rq = textbox_str(&app->replace_box);
@@ -314,52 +314,27 @@ static b32 chrome_find_replace_one(NoteApp *app, NoteTab *tab, f64 now_sec) {
     b32 bad = 0;
     char *err_buf = v3 ? v3->find_regex_err_msg : 0;
     isize err_cap = v3 ? (isize)ERR_CAP : 0;
-    b32 ok = app->find_regex
-        ? doc_replace_current_regex_ex(&tab->doc, fq, rq, app->find_case_sensitive,
-                                       app->find_whole_word, pres_case, scope_lo, scope_hi,
-                                       now_sec, &bad, err_buf, err_cap)
-        : doc_replace_current_range_ex(&tab->doc, fq, rq, app->find_case_sensitive,
-                                       app->find_whole_word, pres_case, scope_lo, scope_hi, now_sec);
-    app->find_regex_err = app->find_regex ? bad : 0;
-    if (ok) {
-        if (in_sel && v3) {
-            i64 delta = tab->doc.total_bytes - prev_total;
-            v3->find_sel_hi = i64_clamp(v3->find_sel_lo, v3->find_sel_hi + delta, tab->doc.total_bytes);
-        }
-        note_mc_clear(tab);
-        note_mark_scratch_edited(app, tab, now_sec);
-        chrome_find_step(app, tab, 0);
-        return 1;
+    i32 n = 0;
+    if (replace_all) {
+        n = app->find_regex
+                ? doc_replace_all_regex_ex(&tab->doc, fq, rq, app->find_case_sensitive,
+                                           app->find_whole_word, pres_case, scope_lo, scope_hi,
+                                           now_sec, &bad, err_buf, err_cap)
+                : doc_replace_all_range_ex(&tab->doc, fq, rq, app->find_case_sensitive,
+                                           app->find_whole_word, pres_case, scope_lo, scope_hi, now_sec);
+    } else {
+        b32 ok = app->find_regex
+                     ? doc_replace_current_regex_ex(&tab->doc, fq, rq, app->find_case_sensitive,
+                                                    app->find_whole_word, pres_case, scope_lo, scope_hi,
+                                                    now_sec, &bad, err_buf, err_cap)
+                     : doc_replace_current_range_ex(&tab->doc, fq, rq, app->find_case_sensitive,
+                                                    app->find_whole_word, pres_case, scope_lo, scope_hi, now_sec);
+        n = ok ? 1 : 0;
     }
-    if (bad) chrome_find_set_regex_err_status(app);
-    return bad;
-}
-
-static i32 chrome_find_replace_all(NoteApp *app, NoteTab *tab, f64 now_sec) {
-    if (!app || !tab || tab->is_diff || app->find_box.len <= 0) return 0;
-    Str fq = textbox_str(&app->find_box);
-    Str rq = textbox_str(&app->replace_box);
-    nfb_hist_push(&g_nfb_find_hist, fq);
-    if (rq.len > 0) nfb_hist_push(&g_nfb_repl_hist, rq);
-    NoteAppV3State *v3 = note_app_v3_ensure(app);
-    b32 pres_case = (v3 && v3->find_preserve_case) ? 1 : 0;
-    i64 scope_lo = 0;
-    i64 scope_hi = IDX_NONE;
-    b32 in_sel = chrome_find_get_scope(app, tab, &scope_lo, &scope_hi);
-    i64 prev_total = tab->doc.total_bytes;
-    b32 bad = 0;
-    char *err_buf = v3 ? v3->find_regex_err_msg : 0;
-    isize err_cap = v3 ? (isize)ERR_CAP : 0;
-    i32 n = app->find_regex
-        ? doc_replace_all_regex_ex(&tab->doc, fq, rq, app->find_case_sensitive,
-                                   app->find_whole_word, pres_case, scope_lo, scope_hi,
-                                   now_sec, &bad, err_buf, err_cap)
-        : doc_replace_all_range_ex(&tab->doc, fq, rq, app->find_case_sensitive,
-                                   app->find_whole_word, pres_case, scope_lo, scope_hi, now_sec);
     app->find_regex_err = app->find_regex ? bad : 0;
     if (bad) {
         chrome_find_set_regex_err_status(app);
-        return 0;
+        return replace_all ? 0 : 1;
     }
     if (n > 0) {
         if (in_sel && v3) {
@@ -368,13 +343,24 @@ static i32 chrome_find_replace_all(NoteApp *app, NoteTab *tab, f64 now_sec) {
         }
         note_mc_clear(tab);
         note_mark_scratch_edited(app, tab, now_sec);
-    } else {
+        if (!replace_all) chrome_find_step(app, tab, 0);
+    } else if (replace_all) {
         note_app_refresh_tab_meta(app, tab);
     }
-    Str rs = note_tr_plural(app, I18N_KEY_FIND_REPLACED_ONE, I18N_KEY_FIND_REPLACED_FEW,
-                            I18N_KEY_FIND_REPLACED_MANY, n);
-    note_app_set_status_fmt(app, "%.*s", (i32)rs.len, rs.cdata);
+    if (replace_all) {
+        Str rs = note_tr_plural(app, I18N_KEY_FIND_REPLACED_ONE, I18N_KEY_FIND_REPLACED_FEW,
+                                I18N_KEY_FIND_REPLACED_MANY, n);
+        note_app_set_status_fmt(app, "%.*s", (i32)rs.len, rs.cdata);
+    }
     return n;
+}
+
+static b32 chrome_find_replace_one(NoteApp *app, NoteTab *tab, f64 now_sec) {
+    return (chrome_find_replace_exec(app, tab, 0, now_sec) != 0) ? 1 : 0;
+}
+
+static i32 chrome_find_replace_all(NoteApp *app, NoteTab *tab, f64 now_sec) {
+    return chrome_find_replace_exec(app, tab, 1, now_sec);
 }
 
 /* ---- Find/Replace Keyboard Toggles & History ---- */

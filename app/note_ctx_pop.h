@@ -694,24 +694,6 @@ b32 note_handle_popover_keys(NoteApp *app, const OS_Input *inp, f64 now_sec, b32
         return note_palette_handle_keys(app, inp, now_sec, out_redraw);
     }
 
-    if (app->popover == POP_CONFIRM_CLOSE) {
-        b32 consumed = 0;
-        for (isize i = 0; i < inp->key_count; ++i) {
-            OS_Key k = inp->keys[i].key;
-            if (k == OS_KEY_RETURN || k == OS_KEY_S || k == OS_KEY_D) {
-                note_exec_confirm_close(app, (k != OS_KEY_D) ? 1 : 0);
-                if (out_redraw) *out_redraw = 1;
-                consumed = 1;
-                break;
-            } else if (k == OS_KEY_ESCAPE) {
-                note_confirm_close_cancel(app, out_redraw);
-                consumed = 1;
-                break;
-            }
-        }
-        return consumed;
-    }
-
     if (app->popover == POP_HELP) {
         b32 consumed = 0;
         for (isize i = 0; i < inp->key_count; ++i) {
@@ -721,9 +703,7 @@ b32 note_handle_popover_keys(NoteApp *app, const OS_Input *inp, f64 now_sec, b32
                 if (out_redraw) *out_redraw = 1;
                 return 1;
             }
-            if (app->help_sheet_tab &&
-                (k == OS_KEY_UP || k == OS_KEY_DOWN || k == OS_KEY_PAGE_UP ||
-                 k == OS_KEY_PAGE_DOWN || k == OS_KEY_HOME || k == OS_KEY_END)) {
+            if (app->help_sheet_tab) {
                 f32 z = note_app_effective_scale(app);
                 i32 win_w = (inp->win_w > 0) ? inp->win_w : app->tw.default_win_w;
                 i32 win_h = (inp->win_h > 0) ? inp->win_h : app->tw.default_win_h;
@@ -733,16 +713,10 @@ b32 note_handle_popover_keys(NoteApp *app, const OS_Input *inp, f64 now_sec, b32
                 f32 max_s = (f32)note_sheet_help_max_scroll(hr, z, &vh);
                 f32 step = (f32)ui_sc(z, SHLP_ROW_H_DP, SHLP_ROW_MIN) * SHLP_KEY_STEP_ROWS;
                 f32 page = f32_max(step, (f32)vh - step);
-                f32 tgt = app->sheet_help_scroll.target_y;
-                if (k == OS_KEY_UP)             tgt -= step;
-                else if (k == OS_KEY_DOWN)      tgt += step;
-                else if (k == OS_KEY_PAGE_UP)   tgt -= page;
-                else if (k == OS_KEY_PAGE_DOWN) tgt += page;
-                else if (k == OS_KEY_HOME)      tgt = 0.0f;
-                else                            tgt = max_s;
-                smooth_scroll_jump(&app->sheet_help_scroll, tgt, max_s, app->scroll_smooth);
-                if (out_redraw) *out_redraw = 1;
-                consumed = 1;
+                if (note_pop_scroll_key(k, &app->sheet_help_scroll, step, page, max_s, app->scroll_smooth)) {
+                    if (out_redraw) *out_redraw = 1;
+                    consumed = 1;
+                }
             }
         }
         return consumed;
@@ -771,16 +745,7 @@ b32 note_handle_popover_keys(NoteApp *app, const OS_Input *inp, f64 now_sec, b32
                 if (out_redraw) *out_redraw = 1;
                 return 1;
             }
-            if (k == OS_KEY_UP || k == OS_KEY_DOWN || k == OS_KEY_PAGE_UP ||
-                k == OS_KEY_PAGE_DOWN || k == OS_KEY_HOME || k == OS_KEY_END) {
-                f32 tgt = app->changelog_scroll.target_y;
-                if (k == OS_KEY_UP)             tgt -= step;
-                else if (k == OS_KEY_DOWN)      tgt += step;
-                else if (k == OS_KEY_PAGE_UP)   tgt -= page;
-                else if (k == OS_KEY_PAGE_DOWN) tgt += page;
-                else if (k == OS_KEY_HOME)      tgt = 0.0f;
-                else                            tgt = max_s;
-                smooth_scroll_jump(&app->changelog_scroll, tgt, max_s, app->scroll_smooth);
+            if (note_pop_scroll_key(k, &app->changelog_scroll, step, page, max_s, app->scroll_smooth)) {
                 if (out_redraw) *out_redraw = 1;
                 consumed = 1;
             }

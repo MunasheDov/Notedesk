@@ -2,26 +2,6 @@
 
 /* app/note_confirm_pop.h — Unsaved changes & dirty-reload confirmation modal (included by note_popovers.c). */
 
-static b32 note_lang_filter_match(Str label, Str query) {
-    if (query.len <= 0) return 1;
-    if (query.len > label.len) return 0;
-    for (isize i = 0; i + query.len <= label.len; ++i) {
-        b32 ok = 1;
-        for (isize j = 0; j < query.len; ++j) {
-            u8 a = label.data[i + j];
-            u8 b = query.data[j];
-            if (a >= 'A' && a <= 'Z') a = (u8)(a + ('a' - 'A'));
-            if (b >= 'A' && b <= 'Z') b = (u8)(b + ('a' - 'A'));
-            if (a != b) {
-                ok = 0;
-                break;
-            }
-        }
-        if (ok) return 1;
-    }
-    return 0;
-}
-
 static b32 note_doc_convert_indent(NoteApp *app, NoteTab *tab, b32 to_spaces, f64 now_sec) {
     if (!app || !tab || tab->doc.is_binary) return 0;
     i32 w = note_tab_effective_tab_width(app, tab);
@@ -420,68 +400,48 @@ static void note_draw_confirm_close_popover(NoteUi *ui, UiFrame *puf, Rect pop_r
     UiFrame danger_f = *puf;
     danger_f.style = &danger_st;
 
-    if (mode == POP_CONF_MODE_RELOAD) {
-        Str lbl_rel = STR("Reload [R]");
-        Str lbl_canc = STR("Cancel [Esc]");
-        i32 w_rel = os_text_width(OS_FONT_BOLD, f12, lbl_rel) + bpad * 2;
-        i32 w_canc = os_text_width(OS_FONT_REGULAR, f12, lbl_canc) + bpad * 2;
-        Rect r_canc = rect_cut_right(&btn_row, w_canc);
-        (void)rect_cut_right(&btn_row, gap);
-        Rect r_rel = rect_cut_right(&btn_row, w_rel);
-        if (ui_button(&danger_f, r_rel, lbl_rel, f12, 1, (foc == POP_CONF_RELOAD_OK), 1, 0).clicked) {
-            note_exec_confirm_reload(app);
-            *ui->f.needs_redraw = 1;
-        } else if (ui_button(puf, r_canc, lbl_canc, f12, 1, (foc == POP_CONF_RELOAD_CANC), 0, 0).clicked) {
-            note_confirm_close_cancel(app, ui->f.needs_redraw);
-        }
-    } else if (mode == POP_CONF_MODE_MULTI) {
-        Str lbls[POP_CONF_MULTI_BTNS] = {
-            STR("Save [S]"), STR("Save All"), STR("Discard [D]"), STR("Discard All"), STR("Cancel [Esc]")
-        };
-        i32 tw_sum = gap * (POP_CONF_MULTI_BTNS - 1);
-        i32 tws[POP_CONF_MULTI_BTNS];
-        for (i32 i = 0; i < POP_CONF_MULTI_BTNS; ++i) {
-            tws[i] = os_text_width((i == 0) ? OS_FONT_BOLD : OS_FONT_REGULAR, f12, lbls[i]);
-            tw_sum += tws[i];
-        }
-        i32 max_bpad = i32_max(POP_ROW_PAD_MIN, (btn_row.w - tw_sum) / (POP_CONF_MULTI_BTNS * 2));
-        if (bpad > max_bpad) bpad = max_bpad;
-        Rect rects[POP_CONF_MULTI_BTNS];
-        for (i32 i = POP_CONF_MULTI_BTNS - 1; i >= 0; --i) {
-            rects[i] = rect_cut_right(&btn_row, tws[i] + bpad * 2);
-            if (i > 0) (void)rect_cut_right(&btn_row, gap);
-        }
-        for (i32 i = 0; i < POP_CONF_MULTI_BTNS; ++i) {
-            UiFrame *bf = (i == POP_CONF_MULTI_DISC || i == POP_CONF_MULTI_DISC_ALL) ? &danger_f : puf;
-            if (ui_button(bf, rects[i], lbls[i], f12, 1, (foc == i), (i == 0), 0).clicked) {
-                note_confirm_activate_btn(app, mode, i, ui->f.needs_redraw);
-                break;
-            }
-        }
-    } else {
-        Str lbl_save = STR("Save [S]");
-        Str lbl_disc = STR("Discard [D]");
-        Str lbl_canc = STR("Cancel [Esc]");
-        i32 tw_save = os_text_width(OS_FONT_BOLD, f12, lbl_save);
-        i32 tw_disc = os_text_width(OS_FONT_REGULAR, f12, lbl_disc);
-        i32 tw_canc = os_text_width(OS_FONT_REGULAR, f12, lbl_canc);
-        i32 total_tw = tw_save + tw_disc + tw_canc + gap * 2;
-        i32 max_bpad = i32_max(POP_ROW_PAD_MIN, (btn_row.w - total_tw) / POP_CONF_BTN_SIDES);
-        if (bpad > max_bpad) bpad = max_bpad;
-        Rect r_canc = rect_cut_right(&btn_row, tw_canc + bpad * 2);
-        (void)rect_cut_right(&btn_row, gap);
-        Rect r_disc = rect_cut_right(&btn_row, tw_disc + bpad * 2);
-        (void)rect_cut_right(&btn_row, gap);
-        Rect r_save = rect_cut_right(&btn_row, tw_save + bpad * 2);
+    typedef struct {
+        Str label;
+        b32 bold;
+        b32 danger;
+    } NoteConfirmBtnDef;
 
-        if (ui_button(puf, r_save, lbl_save, f12, 1, (foc == POP_CONF_SINGLE_SAVE), 1, 0).clicked) {
-            note_exec_confirm_close(app, 1);
-            *ui->f.needs_redraw = 1;
-        } else if (ui_button(&danger_f, r_disc, lbl_disc, f12, 1, (foc == POP_CONF_SINGLE_DISC), 0, 0).clicked) {
-            note_exec_confirm_close(app, 0);
-            *ui->f.needs_redraw = 1;
-        } else if (ui_button(puf, r_canc, lbl_canc, f12, 1, (foc == POP_CONF_SINGLE_CANC), 0, 0).clicked) {
-            note_confirm_close_cancel(app, ui->f.needs_redraw);
+    NoteConfirmBtnDef defs[POP_CONF_MULTI_BTNS];
+    i32 btn_n = 0;
+    if (mode == POP_CONF_MODE_RELOAD) {
+        defs[btn_n++] = (NoteConfirmBtnDef){ STR("Reload [R]"), 1, 1 };
+        defs[btn_n++] = (NoteConfirmBtnDef){ STR("Cancel [Esc]"), 0, 0 };
+    } else if (mode == POP_CONF_MODE_MULTI) {
+        defs[btn_n++] = (NoteConfirmBtnDef){ STR("Save [S]"), 1, 0 };
+        defs[btn_n++] = (NoteConfirmBtnDef){ STR("Save All"), 0, 0 };
+        defs[btn_n++] = (NoteConfirmBtnDef){ STR("Discard [D]"), 0, 1 };
+        defs[btn_n++] = (NoteConfirmBtnDef){ STR("Discard All"), 0, 1 };
+        defs[btn_n++] = (NoteConfirmBtnDef){ STR("Cancel [Esc]"), 0, 0 };
+    } else {
+        defs[btn_n++] = (NoteConfirmBtnDef){ STR("Save [S]"), 1, 0 };
+        defs[btn_n++] = (NoteConfirmBtnDef){ STR("Discard [D]"), 0, 1 };
+        defs[btn_n++] = (NoteConfirmBtnDef){ STR("Cancel [Esc]"), 0, 0 };
+    }
+
+    i32 tw_sum = gap * (btn_n - 1);
+    i32 tws[POP_CONF_MULTI_BTNS];
+    for (i32 i = 0; i < btn_n; ++i) {
+        tws[i] = os_text_width(defs[i].bold ? OS_FONT_BOLD : OS_FONT_REGULAR, f12, defs[i].label);
+        tw_sum += tws[i];
+    }
+    i32 max_bpad = i32_max(POP_ROW_PAD_MIN, (btn_row.w - tw_sum) / (btn_n * 2));
+    if (bpad > max_bpad) bpad = max_bpad;
+
+    Rect rects[POP_CONF_MULTI_BTNS];
+    for (i32 i = btn_n - 1; i >= 0; --i) {
+        rects[i] = rect_cut_right(&btn_row, tws[i] + bpad * 2);
+        if (i > 0) (void)rect_cut_right(&btn_row, gap);
+    }
+    for (i32 i = 0; i < btn_n; ++i) {
+        UiFrame *bf = defs[i].danger ? &danger_f : puf;
+        if (ui_button(bf, rects[i], defs[i].label, f12, 1, (foc == i), defs[i].bold, 0).clicked) {
+            note_confirm_activate_btn(app, mode, i, ui->f.needs_redraw);
+            break;
         }
     }
     canvas_pop_clip(c);

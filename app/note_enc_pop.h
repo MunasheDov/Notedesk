@@ -227,14 +227,8 @@ static void note_draw_enc_popover(NoteUi *ui, UiFrame *puf, Rect pop_rect, b32 p
         if (rr.h <= 0) break;
         b32 is_cur = (tab && !tab->doc.is_binary && tab->doc.encoding == (NoteEncoding)i) ? 1 : 0;
         b32 is_sel = (app->pop_kbd_idx >= 0) ? (app->pop_kbd_idx == i) : is_cur;
-        UiBtnResult rres = ui_list_row(puf, rr, note_tr_cstr(app, kEncSaveLabels[i]), STR_EMPTY,
-                                       f12, is_sel, pop_allow_click);
-        if (is_cur) {
-            Rect ck_r = rect_make(rr.x + rr.w - tpad - chk_sz,
-                                  rr.y + (rr.h - chk_sz) / 2, chk_sz, chk_sz);
-            Color ck_col = (is_sel && !rres.hovered) ? th->accent_fg : th->text;
-            draw_icon_aa(c, ck_r, DRAW_ICON_CHECK, ck_col);
-        }
+        UiBtnResult rres = note_pop_check_row(puf, th, rr, note_tr_cstr(app, kEncSaveLabels[i]),
+                                              f12, tpad, chk_sz, is_cur, is_sel, pop_allow_click);
         if (rres.clicked) clicked = i;
     }
 

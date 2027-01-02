@@ -191,20 +191,69 @@ static i32 note_palette_collect(NoteApp *app, Arena *a, Str q, NotePaletteMatch 
     return count;
 }
 
+typedef struct {
+    NotePalMode       mode;
+    i32               count;
+    NotePaletteMatch *cmd_matches;
+    QoSymMatch       *sym_matches;
+    const QoSymCache *sym_cache;
+    QoFileMatch      *file_matches;
+    QoLineRow         line_rows[QO_LINE_ROW_MAX];
+} NotePaletteResults;
+
+static i32 note_palette_collect_mode(NoteApp *app, Arena *a, NotePaletteResults *out) {
+    mem_zero(out, sizeof(*out));
+    Str q = STR_EMPTY;
+    out->mode = qo_detect_mode(app, &q);
+    switch (out->mode) {
+        case PAL_MODE_COMMANDS:
+            out->count = note_palette_collect(app, a, q, &out->cmd_matches);
+            break;
+        case PAL_MODE_SYMBOLS:
+            out->count = qo_collect_symbols(app, q, &out->sym_matches, &out->sym_cache);
+            break;
+        case PAL_MODE_FILES:
+            out->count = qo_collect_files(app, q, &out->file_matches);
+            break;
+        default:
+            out->count = qo_collect_line_rows(app, q, out->line_rows);
+            break;
+    }
+    return out->count;
+}
+
+static void note_palette_commit_item(NoteApp *app, const NotePaletteResults *res,
+                                     i32 pick, f64 now_sec) {
+    if (!app || !res || pick < 0 || pick >= res->count) return;
+    isize cmd_count = 0;
+    const NoteCmdDef *table = note_commands_table(&cmd_count);
+    (void)cmd_count;
+    if (res->mode == PAL_MODE_COMMANDS && res->cmd_matches) {
+        NoteCmdId cid = table[res->cmd_matches[pick].cmd_idx].id;
+        qo_reset_file_mode();
+        note_app_close_popover(app, 0);
+        (void)note_cmd_exec(app, cid, now_sec);
+    } else if (res->mode == PAL_MODE_SYMBOLS && res->sym_matches && res->sym_cache) {
+        i64 target_ln = res->sym_cache->items[res->sym_matches[pick].sym_idx].line + 1;
+        qo_reset_file_mode();
+        note_app_close_popover(app, 0);
+        (void)qo_jump_line_col(app, target_ln, 1);
+    } else if (res->mode == PAL_MODE_FILES && res->file_matches) {
+        qo_commit_file(app, &res->file_matches[pick], now_sec);
+    } else if (res->mode == PAL_MODE_LINE && res->line_rows[pick].can_jump) {
+        i64 tln = res->line_rows[pick].line;
+        i64 tcol = res->line_rows[pick].col;
+        qo_reset_file_mode();
+        note_app_close_popover(app, 0);
+        (void)qo_jump_line_col(app, tln, tcol);
+    }
+}
+
 static i32 note_palette_match_count(const NoteApp *app) {
     if (!app) return PAL_MAX_VIS_ROWS;
     ArenaTemp sc = scratch_begin(0, 0);
-    Str q = STR_EMPTY;
-    NotePalMode mode = qo_detect_mode(app, &q);
-    NoteApp *mapp = (NoteApp *)app;
-    i32 count = 0;
-    if (mode == PAL_MODE_COMMANDS) count = note_palette_collect(mapp, sc.arena, q, 0);
-    else if (mode == PAL_MODE_SYMBOLS) count = qo_collect_symbols(mapp, q, 0, 0);
-    else if (mode == PAL_MODE_FILES) count = qo_collect_files(mapp, q, 0);
-    else {
-        QoLineRow line_rows[QO_LINE_ROW_MAX];
-        count = qo_collect_line_rows(mapp, q, line_rows);
-    }
+    NotePaletteResults res;
+    i32 count = note_palette_collect_mode((NoteApp *)app, sc.arena, &res);
     scratch_end(sc);
     return count;
 }
@@ -257,29 +306,8 @@ static b32 note_palette_handle_keys(NoteApp *app, const OS_Input *inp, f64 now_s
     if (!app || !inp || app->popover != POP_PALETTE || inp->key_count <= 0) return 0;
 
     ArenaTemp scratch = scratch_begin(0, 0);
-    Str q = STR_EMPTY;
-    NotePalMode mode = qo_detect_mode(app, &q);
-
-    NotePaletteMatch *cmd_matches = 0;
-    QoSymMatch *sym_matches = 0;
-    const QoSymCache *sym_cache = 0;
-    QoFileMatch *file_matches = 0;
-    QoLineRow line_rows[QO_LINE_ROW_MAX];
-    i32 count = 0;
-
-    if (mode == PAL_MODE_COMMANDS) {
-        count = note_palette_collect(app, scratch.arena, q, &cmd_matches);
-    } else if (mode == PAL_MODE_SYMBOLS) {
-        count = qo_collect_symbols(app, q, &sym_matches, &sym_cache);
-    } else if (mode == PAL_MODE_FILES) {
-        count = qo_collect_files(app, q, &file_matches);
-    } else {
-        count = qo_collect_line_rows(app, q, line_rows);
-    }
-
-    isize cmd_count = 0;
-    const NoteCmdDef *table = note_commands_table(&cmd_count);
-    (void)cmd_count;
+    NotePaletteResults res;
+    i32 count = note_palette_collect_mode(app, scratch.arena, &res);
 
     f32 z = note_app_effective_scale(app);
     i32 win_h = (inp->win_h > 0) ? inp->win_h : app->tw.default_win_h;
@@ -296,25 +324,7 @@ static b32 note_palette_handle_keys(NoteApp *app, const OS_Input *inp, f64 now_s
         } else if (nav == POP_NAV_COMMIT) {
             if (count > 0) {
                 i32 pick = (app->pop_kbd_idx >= 0 && app->pop_kbd_idx < count) ? app->pop_kbd_idx : 0;
-                if (mode == PAL_MODE_COMMANDS && cmd_matches) {
-                    NoteCmdId cid = table[cmd_matches[pick].cmd_idx].id;
-                    qo_reset_file_mode();
-                    note_app_close_popover(app, 0);
-                    (void)note_cmd_exec(app, cid, now_sec);
-                } else if (mode == PAL_MODE_SYMBOLS && sym_matches && sym_cache) {
-                    i64 target_ln = sym_cache->items[sym_matches[pick].sym_idx].line + 1;
-                    qo_reset_file_mode();
-                    note_app_close_popover(app, 0);
-                    (void)qo_jump_line_col(app, target_ln, 1);
-                } else if (mode == PAL_MODE_FILES && file_matches) {
-                    qo_commit_file(app, &file_matches[pick], now_sec);
-                } else if (mode == PAL_MODE_LINE && line_rows[pick].can_jump) {
-                    i64 tln = line_rows[pick].line;
-                    i64 tcol = line_rows[pick].col;
-                    qo_reset_file_mode();
-                    note_app_close_popover(app, 0);
-                    (void)qo_jump_line_col(app, tln, tcol);
-                }
+                note_palette_commit_item(app, &res, pick, now_sec);
                 if (out_redraw) *out_redraw = 1;
             }
             consumed = 1;
@@ -373,8 +383,7 @@ static void note_draw_palette_popover(NoteUi *ui, UiFrame *puf, Rect pop_rect, b
     i32 sb_w = ui_sc(z, POP_SB_W_DP, POP_SB_MIN_W);
     i32 text_pad = ui_sc(z, UI_MENU_TEXT_PAD, UI_MENU_TEXT_PAD_MIN);
 
-    Str q = STR_EMPTY;
-    NotePalMode mode = qo_detect_mode(app, &q);
+    NotePalMode mode = qo_detect_mode(app, 0);
 
     Rect inner = rect_pad(pop_rect, pad);
     Rect search_r = rect_cut_top(&inner, search_h);
@@ -403,22 +412,8 @@ static void note_draw_palette_popover(NoteUi *ui, UiFrame *puf, Rect pop_rect, b
     draw_rect_fill(c, rect_cut_top(&inner, 1), th->bar_border);
     (void)rect_cut_top(&inner, gap);
 
-    NotePaletteMatch *cmd_matches = 0;
-    QoSymMatch *sym_matches = 0;
-    const QoSymCache *sym_cache = 0;
-    QoFileMatch *file_matches = 0;
-    QoLineRow line_rows[QO_LINE_ROW_MAX];
-    i32 count = 0;
-
-    if (mode == PAL_MODE_COMMANDS) {
-        count = note_palette_collect(app, &app->frame, q, &cmd_matches);
-    } else if (mode == PAL_MODE_SYMBOLS) {
-        count = qo_collect_symbols(app, q, &sym_matches, &sym_cache);
-    } else if (mode == PAL_MODE_FILES) {
-        count = qo_collect_files(app, q, &file_matches);
-    } else {
-        count = qo_collect_line_rows(app, q, line_rows);
-    }
+    NotePaletteResults res;
+    i32 count = note_palette_collect_mode(app, &app->frame, &res);
 
     isize cmd_count = 0;
     const NoteCmdDef *table = note_commands_table(&cmd_count);
@@ -427,7 +422,7 @@ static void note_draw_palette_popover(NoteUi *ui, UiFrame *puf, Rect pop_rect, b
     if (count <= 0) {
         draw_text(c, OS_FONT_REGULAR, f12, inner.x + text_pad,
                   inner.y + (row_h - fm12.line_height) / 2,
-                  note_palette_empty_msg(app, mode), th->muted_text);
+                  note_palette_empty_msg(app, res.mode), th->muted_text);
         return;
     }
 
@@ -459,8 +454,8 @@ static void note_draw_palette_popover(NoteUi *ui, UiFrame *puf, Rect pop_rect, b
         char kb_buf[NOTE_TITLE_CAP];
         NoteCmdId row_cid = CMD_NONE;
 
-        if (mode == PAL_MODE_COMMANDS && cmd_matches) {
-            const NoteCmdDef *cmd = &table[cmd_matches[i].cmd_idx];
+        if (res.mode == PAL_MODE_COMMANDS && res.cmd_matches) {
+            const NoteCmdDef *cmd = &table[res.cmd_matches[i].cmd_idx];
             row_cid = cmd->id;
             Str badge = note_cmd_badge(app, cmd->id);
             Str sc_s = note_cmd_shortcut_label(app, cmd->id, kb_buf, (isize)sizeof(kb_buf));
@@ -476,17 +471,17 @@ static void note_draw_palette_popover(NoteUi *ui, UiFrame *puf, Rect pop_rect, b
             Str tlbl = note_tr_cstr(app, cmd->label);
             raw_lbl = str_fmt(&app->frame, "[%.*s] %.*s",
                               (i32)tcat.len, tcat.cdata, (i32)tlbl.len, tlbl.cdata);
-        } else if (mode == PAL_MODE_SYMBOLS && sym_matches && sym_cache) {
-            const QoSymItem *it = &sym_cache->items[sym_matches[i].sym_idx];
+        } else if (res.mode == PAL_MODE_SYMBOLS && res.sym_matches && res.sym_cache) {
+            const QoSymItem *it = &res.sym_cache->items[res.sym_matches[i].sym_idx];
             raw_lbl = str_fmt(&app->frame, "[%s] %s", it->kind, it->label);
             right_s = str_fmt(&app->frame, "Line %lld", (i64)(it->line + 1));
-        } else if (mode == PAL_MODE_FILES && file_matches) {
-            const QoFileMatch *fm = &file_matches[i];
+        } else if (res.mode == PAL_MODE_FILES && res.file_matches) {
+            const QoFileMatch *fm = &res.file_matches[i];
             raw_lbl = str_from_cstr(fm->display);
             right_s = fm->badge[0] ? str_from_cstr(fm->badge) : STR_EMPTY;
         } else {
-            raw_lbl = str_from_cstr(line_rows[i].left);
-            right_s = str_from_cstr(line_rows[i].right);
+            raw_lbl = str_from_cstr(res.line_rows[i].left);
+            right_s = str_from_cstr(res.line_rows[i].right);
         }
 
         i32 rw = (right_s.len > 0) ? os_text_width(OS_FONT_REGULAR, f12, right_s) : 0;
@@ -507,25 +502,7 @@ static void note_draw_palette_popover(NoteUi *ui, UiFrame *puf, Rect pop_rect, b
         note_kbd_assign_open(app, rclick_cmd, ui->f.inp->mouse_x, ui->f.inp->mouse_y);
         *ui->f.needs_redraw = 1;
     } else if (clicked_idx >= 0 && clicked_idx < count) {
-        if (mode == PAL_MODE_COMMANDS && cmd_matches) {
-            NoteCmdId cid = table[cmd_matches[clicked_idx].cmd_idx].id;
-            qo_reset_file_mode();
-            note_app_close_popover(app, 0);
-            (void)note_cmd_exec(app, cid, ui->now_sec);
-        } else if (mode == PAL_MODE_SYMBOLS && sym_matches && sym_cache) {
-            i64 tln = sym_cache->items[sym_matches[clicked_idx].sym_idx].line + 1;
-            qo_reset_file_mode();
-            note_app_close_popover(app, 0);
-            (void)qo_jump_line_col(app, tln, 1);
-        } else if (mode == PAL_MODE_FILES && file_matches) {
-            qo_commit_file(app, &file_matches[clicked_idx], ui->now_sec);
-        } else if (mode == PAL_MODE_LINE && line_rows[clicked_idx].can_jump) {
-            i64 tln = line_rows[clicked_idx].line;
-            i64 tcol = line_rows[clicked_idx].col;
-            qo_reset_file_mode();
-            note_app_close_popover(app, 0);
-            (void)qo_jump_line_col(app, tln, tcol);
-        }
+        note_palette_commit_item(app, &res, clicked_idx, ui->now_sec);
         *ui->f.needs_redraw = 1;
     }
 }

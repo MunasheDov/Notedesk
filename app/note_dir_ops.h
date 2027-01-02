@@ -77,17 +77,6 @@ static inline void ndb_release_focus(NoteApp *app, NoteDirBrowser *db) {
     }
 }
 
-static Str ndb_trim_entry_name(Str raw) {
-    while (raw.len > 0 && ascii_is_space(raw.data[0])) {
-        raw.data++;
-        raw.len--;
-    }
-    while (raw.len > 0 && ascii_is_space(raw.data[raw.len - 1])) {
-        raw.len--;
-    }
-    return raw;
-}
-
 static b32 ndb_valid_entry_name(Str name) {
     if (name.len <= 0 || name.len >= (isize)OS_DIR_NAME_CAP) return 0;
     if (str_eq(name, STR(".")) || str_eq(name, STR(".."))) return 0;
@@ -131,7 +120,7 @@ static void ndb_target_dir_for_node(const NoteDirBrowser *db, NdbNodeH nh, char 
         if (ndb_build_node_path(db, nh, npath, PATH_CAP)) {
             if (db->nodes[nh.v].is_dir) {
                 cstr_copy_cstr(out, out_cap, npath);
-            } else if (!ndb_parent_dir(npath, out, out_cap)) {
+            } else if (!note_path_parent_dir(npath, out, out_cap)) {
                 cstr_copy_cstr(out, out_cap, db->root_dir);
             }
         }
@@ -143,7 +132,7 @@ static void ndb_target_dir_for_node(const NoteDirBrowser *db, NdbNodeH nh, char 
 
 static void ndb_update_open_tabs_after_rename(NoteApp *app, const char *old_path, const char *new_path) {
     if (!app || !app->tabs || !old_path || !old_path[0] || !new_path || !new_path[0]) return;
-    isize old_len = ndb_trimmed_len(old_path);
+    isize old_len = note_path_trimmed_len(old_path);
     b32 any_changed = 0;
     ArenaTemp sc = scratch_begin(0, 0);
     char *updated = arena_push_raw(sc.arena, char, PATH_CAP);
@@ -177,27 +166,35 @@ static void ndb_update_open_tabs_after_rename(NoteApp *app, const char *old_path
 
 /* ---- Core File & Folder CRUD Operations ---- */
 
-static b32 ndb_op_create_file(NoteApp *app, NoteDirBrowser *db, const char *parent_dir, const char *raw_name) {
-    if (!app || !db || !raw_name) return 0;
-    Str nm = ndb_trim_entry_name(str_from_cstr(raw_name));
+static b32 ndb_prepare_create_path(NoteApp *app, const NoteDirBrowser *db, const char *parent_dir,
+                                   const char *raw_name, const char *invalid_msg,
+                                   char *out_name, char *out_path) {
+    if (!app || !db || !raw_name || !out_name || !out_path) return 0;
+    Str nm = str_trim(str_from_cstr(raw_name));
     if (!ndb_valid_entry_name(nm)) {
-        note_app_set_status(app, "Invalid file name");
+        note_app_set_status(app, invalid_msg);
         return 0;
     }
     const char *dir = (parent_dir && parent_dir[0]) ? parent_dir : db->root_dir;
     if (!dir || !dir[0]) return 0;
+    cstr_copy(out_name, OS_DIR_NAME_CAP, nm);
+    return note_path_join(dir, out_name, out_path, PATH_CAP);
+}
 
+static b32 ndb_op_create_file(NoteApp *app, NoteDirBrowser *db, const char *parent_dir, const char *raw_name) {
     ArenaTemp sc = scratch_begin(0, 0);
     char *name_c = arena_push_raw(sc.arena, char, OS_DIR_NAME_CAP);
     char *full_path = arena_push_raw(sc.arena, char, PATH_CAP);
-    cstr_copy(name_c, OS_DIR_NAME_CAP, nm);
-    b32 ok = ndb_join_path(dir, name_c, full_path, PATH_CAP);
-    if (ok && os_fs_stat(full_path, 0, 0, 0)) {
+    if (!ndb_prepare_create_path(app, db, parent_dir, raw_name, "Invalid file name", name_c, full_path)) {
+        scratch_end(sc);
+        return 0;
+    }
+    if (os_fs_stat(full_path, 0, 0, 0)) {
         note_app_set_status(app, "File already exists");
         scratch_end(sc);
         return 0;
     }
-    if (!ok || !os_fs_write_file_atomic(full_path, (const u8 *)"", 0)) {
+    if (!os_fs_write_file_atomic(full_path, (const u8 *)"", 0)) {
         note_app_set_status(app, "Failed to create file");
         scratch_end(sc);
         return 0;
@@ -213,20 +210,10 @@ static b32 ndb_op_create_file(NoteApp *app, NoteDirBrowser *db, const char *pare
 }
 
 static b32 ndb_op_create_folder(NoteApp *app, NoteDirBrowser *db, const char *parent_dir, const char *raw_name) {
-    if (!app || !db || !raw_name) return 0;
-    Str nm = ndb_trim_entry_name(str_from_cstr(raw_name));
-    if (!ndb_valid_entry_name(nm)) {
-        note_app_set_status(app, "Invalid folder name");
-        return 0;
-    }
-    const char *dir = (parent_dir && parent_dir[0]) ? parent_dir : db->root_dir;
-    if (!dir || !dir[0]) return 0;
-
     ArenaTemp sc = scratch_begin(0, 0);
     char *name_c = arena_push_raw(sc.arena, char, OS_DIR_NAME_CAP);
     char *full_path = arena_push_raw(sc.arena, char, PATH_CAP);
-    cstr_copy(name_c, OS_DIR_NAME_CAP, nm);
-    if (!ndb_join_path(dir, name_c, full_path, PATH_CAP)) {
+    if (!ndb_prepare_create_path(app, db, parent_dir, raw_name, "Invalid folder name", name_c, full_path)) {
         scratch_end(sc);
         return 0;
     }
@@ -241,7 +228,7 @@ static b32 ndb_op_create_folder(NoteApp *app, NoteDirBrowser *db, const char *pa
 
 static b32 ndb_op_rename_path(NoteApp *app, NoteDirBrowser *db, const char *old_path, const char *raw_new_name) {
     if (!app || !db || !old_path || !old_path[0] || !raw_new_name) return 0;
-    Str nm = ndb_trim_entry_name(str_from_cstr(raw_new_name));
+    Str nm = str_trim(str_from_cstr(raw_new_name));
     if (!ndb_valid_entry_name(nm)) {
         note_app_set_status(app, "Invalid name");
         return 0;
@@ -252,7 +239,7 @@ static b32 ndb_op_rename_path(NoteApp *app, NoteDirBrowser *db, const char *old_
     char *pdir = arena_push_raw(sc.arena, char, PATH_CAP);
     char *new_path = arena_push_raw(sc.arena, char, PATH_CAP);
     cstr_copy(name_c, OS_DIR_NAME_CAP, nm);
-    if (!ndb_parent_dir(old_path, pdir, PATH_CAP) || !ndb_join_path(pdir, name_c, new_path, PATH_CAP)) {
+    if (!note_path_parent_dir(old_path, pdir, PATH_CAP) || !note_path_join(pdir, name_c, new_path, PATH_CAP)) {
         note_app_set_status(app, "Rename failed");
         scratch_end(sc);
         return 0;
@@ -325,28 +312,28 @@ static void ndb_begin_create_prompt(NoteApp *app, NoteDirBrowser *db, NdbPromptM
     ndb_claim_focus(app, db, NDB_FOCUS_PROMPT);
 }
 
-static void ndb_begin_rename_prompt(NoteApp *app, NoteDirBrowser *db, NdbNodeH node_h) {
+static void ndb_begin_node_prompt(NoteApp *app, NoteDirBrowser *db, NdbNodeH node_h,
+                                  NdbPromptMode mode, NdbFocusKind focus_kind) {
     if (!app || !db || !BASE_HANDLE_VALID_IN(node_h, db->node_count)) return;
     db->ctx_open = 0;
     if (!ndb_build_node_path(db, node_h, db->prompt_target, PATH_CAP)) return;
     const NoteDirNode *nd = &db->nodes[node_h.v];
-    db->prompt_mode = NDB_PROMPT_RENAME;
+    db->prompt_mode = mode;
     db->prompt_dir[0] = 0;
     cstr_copy_cstr(db->prompt_name, OS_DIR_NAME_CAP, nd->name);
-    textbox_set(&db->prompt_box, str_from_cstr(nd->name));
-    ndb_select_rename_stem(&db->prompt_box, nd->is_dir ? 1 : 0);
-    ndb_claim_focus(app, db, NDB_FOCUS_PROMPT);
+    if (mode == NDB_PROMPT_RENAME) {
+        textbox_set(&db->prompt_box, str_from_cstr(nd->name));
+        ndb_select_rename_stem(&db->prompt_box, nd->is_dir ? 1 : 0);
+    }
+    ndb_claim_focus(app, db, focus_kind);
+}
+
+static void ndb_begin_rename_prompt(NoteApp *app, NoteDirBrowser *db, NdbNodeH node_h) {
+    ndb_begin_node_prompt(app, db, node_h, NDB_PROMPT_RENAME, NDB_FOCUS_PROMPT);
 }
 
 static void ndb_begin_delete_prompt(NoteApp *app, NoteDirBrowser *db, NdbNodeH node_h) {
-    if (!app || !db || !BASE_HANDLE_VALID_IN(node_h, db->node_count)) return;
-    db->ctx_open = 0;
-    if (!ndb_build_node_path(db, node_h, db->prompt_target, PATH_CAP)) return;
-    const NoteDirNode *nd = &db->nodes[node_h.v];
-    db->prompt_mode = NDB_PROMPT_DELETE;
-    db->prompt_dir[0] = 0;
-    cstr_copy_cstr(db->prompt_name, OS_DIR_NAME_CAP, nd->name);
-    ndb_claim_focus(app, db, NDB_FOCUS_TREE);
+    ndb_begin_node_prompt(app, db, node_h, NDB_PROMPT_DELETE, NDB_FOCUS_TREE);
 }
 
 static void ndb_commit_prompt(NoteApp *app, NoteDirBrowser *db) {
@@ -584,6 +571,17 @@ static void ndb_draw_filter_bar(NoteUi *ui, NoteDirBrowser *db, Rect *io_body) {
     }
 }
 
+static void ndb_draw_ellipsized_text(NoteApp *app, SwCanvas *c, Rect r, OS_FontStyle style,
+                                     i32 fpx, Str text, Color col) {
+    if (r.w <= 0 || r.h <= 0 || text.len <= 0) return;
+    char *ebuf = arena_push_raw(&app->frame, char, NOTE_TIP_CAP);
+    Str fit = ui_ellipsize_text(text, style, fpx, i32_max(1, r.w), ebuf, NOTE_TIP_CAP);
+    OS_FontMetrics fm = os_font_metrics(style, fpx);
+    canvas_push_clip(c, r);
+    draw_text(c, style, fpx, r.x, r.y + (r.h - fm.line_height) / 2, fit, col);
+    canvas_pop_clip(c);
+}
+
 static void ndb_draw_prompt_bar(NoteUi *ui, NoteDirBrowser *db, Rect *io_body) {
     if (db->prompt_mode == NDB_PROMPT_NONE) return;
     NoteApp *app = ui->app;
@@ -622,13 +620,8 @@ static void ndb_draw_prompt_bar(NoteUi *ui, NoteDirBrowser *db, Rect *io_body) {
             }
         }
         if (row.w > 2) {
-            Str full = str_fmt(&app->frame, "Delete %s?", db->prompt_name);
-            char *ebuf = arena_push_raw(&app->frame, char, NOTE_TIP_CAP);
-            Str fit = ui_ellipsize_text(full, OS_FONT_BOLD, f11, row.w, ebuf, NOTE_TIP_CAP);
-            OS_FontMetrics fm = os_font_metrics(OS_FONT_BOLD, f11);
-            canvas_push_clip(c, row);
-            draw_text(c, OS_FONT_BOLD, f11, row.x, row.y + (row.h - fm.line_height) / 2, fit, th->danger_fg);
-            canvas_pop_clip(c);
+            ndb_draw_ellipsized_text(app, c, row, OS_FONT_BOLD, f11,
+                                     str_fmt(&app->frame, "Delete %s?", db->prompt_name), th->danger_fg);
         }
         return;
     }
@@ -648,12 +641,7 @@ static void ndb_draw_prompt_bar(NoteUi *ui, NoteDirBrowser *db, Rect *io_body) {
     Str heading = (db->prompt_mode == NDB_PROMPT_NEW_FILE) ? note_tr(app, STR("New file:"))
                 : (db->prompt_mode == NDB_PROMPT_NEW_FOLDER) ? note_tr(app, STR("New folder:"))
                                                              : note_tr(app, STR("Rename:"));
-    char *hbuf = arena_push_raw(&app->frame, char, NOTE_TIP_CAP);
-    Str hfit = ui_ellipsize_text(heading, OS_FONT_BOLD, f11, i32_max(1, lbl_r.w), hbuf, NOTE_TIP_CAP);
-    OS_FontMetrics fm = os_font_metrics(OS_FONT_BOLD, f11);
-    canvas_push_clip(c, lbl_r);
-    draw_text(c, OS_FONT_BOLD, f11, lbl_r.x, lbl_r.y + (lbl_r.h - fm.line_height) / 2, hfit, th->text);
-    canvas_pop_clip(c);
+    ndb_draw_ellipsized_text(app, c, lbl_r, OS_FONT_BOLD, f11, heading, th->text);
 
     Str ok_lbl = note_tr(app, STR("OK"));
     i32 ok_w = os_text_width(OS_FONT_BOLD, f11, ok_lbl) + pad_x * 2;
@@ -697,13 +685,8 @@ static void ndb_draw_truncation_banner(NoteUi *ui, const NoteDirBrowser *db, Rec
     i32 pad_x = ui_sc(z, NDB_BTN_PAD_DP, NDB_BTN_PAD_MIN);
     Rect tr = rect_pad_xy(banner, pad_x, 0);
     if (tr.w > 2) {
-        Str msg = str_fmt(&app->frame, "Showing first %d items", db->node_count);
-        char *ebuf = arena_push_raw(&app->frame, char, NOTE_TIP_CAP);
-        Str fit = ui_ellipsize_text(msg, OS_FONT_REGULAR, f11, tr.w, ebuf, NOTE_TIP_CAP);
-        OS_FontMetrics fm = os_font_metrics(OS_FONT_REGULAR, f11);
-        canvas_push_clip(c, tr);
-        draw_text(c, OS_FONT_REGULAR, f11, tr.x, tr.y + (tr.h - fm.line_height) / 2, fit, th->muted_text);
-        canvas_pop_clip(c);
+        ndb_draw_ellipsized_text(app, c, tr, OS_FONT_REGULAR, f11,
+                                 str_fmt(&app->frame, "Showing first %d items", db->node_count), th->muted_text);
     }
 }
 
@@ -804,7 +787,7 @@ b32 note_dir_browser_reveal_active(NoteApp *app) {
 
     ArenaTemp sc = scratch_begin(0, 0);
     char *tdir = arena_push_raw(sc.arena, char, PATH_CAP);
-    if (ndb_parent_dir(act->path, tdir, PATH_CAP)) ndb_normalize_dir(tdir);
+    if (note_path_parent_dir(act->path, tdir, PATH_CAP)) ndb_normalize_dir(tdir);
     else tdir[0] = 0;
 
     if (!db->loaded || !db->root_dir[0] || !ndb_path_under_root(act->path, db->root_dir)) {

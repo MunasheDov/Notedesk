@@ -398,60 +398,68 @@ static void note_pop_handle_updater_url_input(NoteApp *app, const OS_Input *inp,
     }
 }
 
+static b32 note_pop_focus_valid(const NoteApp *app) {
+    switch (app->focus) {
+        case FOCUS_FONT_SEARCH:      return app->popover == POP_SETTINGS && note_settings_is_font_sub(app->settings_sub_open);
+        case FOCUS_LANG_SEARCH:      return app->popover == POP_LANG || (app->popover == POP_SETTINGS && app->settings_sub_open == SETTINGS_SUB_LANG);
+        case FOCUS_UPDATER_URL:
+        case FOCUS_UPDATER_FALLBACK: return app->popover == POP_UPDATER;
+        case FOCUS_PALETTE:          return app->popover == POP_PALETTE;
+        case FOCUS_KEYBIND_SEARCH:   return app->popover == POP_KEYBINDS;
+        case FOCUS_LINK_LABEL:
+        case FOCUS_LINK_URL:         return app->popover == POP_LINK;
+        case FOCUS_COMMENT:          return app->popover == POP_COMMENT;
+        case FOCUS_SESSION_NAME:     return app->popover == POP_SESSIONS;
+        default:                     return 1;
+    }
+}
+
 void note_handle_popover_text_input(NoteApp *app, const OS_Input *inp, b32 *out_needs_redraw) {
     if (!app || !inp || app->focus == FOCUS_SEARCH_PANEL) return;
-    if (app->focus == FOCUS_FONT_SEARCH &&
-        (app->popover != POP_SETTINGS || !note_settings_is_font_sub(app->settings_sub_open))) app->focus = FOCUS_EDITOR;
-    if (app->focus == FOCUS_LANG_SEARCH && app->popover != POP_LANG &&
-        (app->popover != POP_SETTINGS || app->settings_sub_open != SETTINGS_SUB_LANG)) app->focus = FOCUS_EDITOR;
-    if ((app->focus == FOCUS_UPDATER_URL || app->focus == FOCUS_UPDATER_FALLBACK) &&
-        app->popover != POP_UPDATER) app->focus = FOCUS_EDITOR;
-    if (app->focus == FOCUS_PALETTE && app->popover != POP_PALETTE) app->focus = FOCUS_EDITOR;
-    if (app->focus == FOCUS_KEYBIND_SEARCH && app->popover != POP_KEYBINDS) app->focus = FOCUS_EDITOR;
-    if ((app->focus == FOCUS_LINK_LABEL || app->focus == FOCUS_LINK_URL) &&
-        app->popover != POP_LINK) app->focus = FOCUS_EDITOR;
-    if (app->focus == FOCUS_COMMENT && app->popover != POP_COMMENT) app->focus = FOCUS_EDITOR;
-    if (app->focus == FOCUS_SESSION_NAME && app->popover != POP_SESSIONS) app->focus = FOCUS_EDITOR;
-    if (app->focus == FOCUS_FONT_SEARCH) {
-        note_settings_handle_font_search_input(app, inp, out_needs_redraw);
-    } else if (app->focus == FOCUS_LANG_SEARCH) {
-        if (app->popover == POP_LANG) {
-            NoteAppV3State *v3 = note_app_v3_ensure(app);
-            b32 submit = 0;
-            if (v3 && textbox_handle_input(&v3->lang_filter_box, inp, &app->frame, &submit)) {
-                mem_zero(&app->lang_pop_scroll, sizeof(app->lang_pop_scroll));
-                app->pop_kbd_idx = 0;
-                if (out_needs_redraw) *out_needs_redraw = 1;
+    if (!note_pop_focus_valid(app)) {
+        app->focus = FOCUS_EDITOR;
+        return;
+    }
+    switch (app->focus) {
+        case FOCUS_FONT_SEARCH:
+            note_settings_handle_font_search_input(app, inp, out_needs_redraw);
+            break;
+        case FOCUS_LANG_SEARCH:
+            if (app->popover == POP_LANG) {
+                NoteAppV3State *v3 = note_app_v3_ensure(app);
+                b32 submit = 0;
+                if (v3 && textbox_handle_input(&v3->lang_filter_box, inp, &app->frame, &submit)) {
+                    mem_zero(&app->lang_pop_scroll, sizeof(app->lang_pop_scroll));
+                    app->pop_kbd_idx = 0;
+                    if (out_needs_redraw) *out_needs_redraw = 1;
+                }
+            } else {
+                (void)note_i18n_handle_lang_input(app, inp, app->last_time_sec, out_needs_redraw);
             }
-        } else {
-            (void)note_i18n_handle_lang_input(app, inp, app->last_time_sec, out_needs_redraw);
+            break;
+        case FOCUS_PALETTE:          note_palette_handle_text_input(app, inp, out_needs_redraw); break;
+        case FOCUS_KEYBIND_SEARCH:   note_keybinds_handle_text_input(app, inp, out_needs_redraw); break;
+        case FOCUS_LINK_LABEL:
+        case FOCUS_LINK_URL:
+        case FOCUS_COMMENT: {
+            TextBox *tb = (app->focus == FOCUS_COMMENT)
+                              ? &app->comment_box
+                              : ((app->focus == FOCUS_LINK_URL) ? &app->link_url_box : &app->link_label_box);
+            b32 submit = 0;
+            if (textbox_handle_input(tb, inp, &app->frame, &submit) && out_needs_redraw) *out_needs_redraw = 1;
+            break;
         }
-    } else if (app->focus == FOCUS_PALETTE) {
-        note_palette_handle_text_input(app, inp, out_needs_redraw);
-    } else if (app->focus == FOCUS_KEYBIND_SEARCH) {
-        note_keybinds_handle_text_input(app, inp, out_needs_redraw);
-    } else if (app->focus == FOCUS_LINK_LABEL || app->focus == FOCUS_LINK_URL ||
-               app->focus == FOCUS_COMMENT) {
-        TextBox *tb = (app->focus == FOCUS_COMMENT)
-                          ? &app->comment_box
-                          : ((app->focus == FOCUS_LINK_URL) ? &app->link_url_box : &app->link_label_box);
-        b32 submit = 0;
-        if (textbox_handle_input(tb, inp, &app->frame, &submit) && out_needs_redraw) *out_needs_redraw = 1;
-    } else if (app->focus == FOCUS_UPDATER_URL) {
-        note_pop_handle_updater_url_input(app, inp, &app->updater_url_box,
-                                          app->update_url, (isize)sizeof(app->update_url),
-                                          out_needs_redraw);
-    } else if (app->focus == FOCUS_UPDATER_FALLBACK) {
-        note_pop_handle_updater_url_input(app, inp, &app->updater_fallback_box,
-                                          app->update_fallback_url,
-                                          (isize)sizeof(app->update_fallback_url),
-                                          out_needs_redraw);
-    } else if (app->focus == FOCUS_SESSION_NAME) {
-        note_sessions_handle_text_input(app, inp, out_needs_redraw);
+        case FOCUS_UPDATER_URL:
+            note_pop_handle_updater_url_input(app, inp, &app->updater_url_box, app->update_url, (isize)sizeof(app->update_url), out_needs_redraw);
+            break;
+        case FOCUS_UPDATER_FALLBACK:
+            note_pop_handle_updater_url_input(app, inp, &app->updater_fallback_box, app->update_fallback_url, (isize)sizeof(app->update_fallback_url), out_needs_redraw);
+            break;
+        case FOCUS_SESSION_NAME:     note_sessions_handle_text_input(app, inp, out_needs_redraw); break;
+        default:                     break;
     }
 }
 /* ---- Language Picker Popover ---- */
-static b32 note_lang_filter_match(Str label, Str query);
 static b32 note_doc_convert_indent(NoteApp *app, NoteTab *tab, b32 to_spaces, f64 now_sec);
 
 static void note_exec_lang_action(NoteApp *app, i32 row_idx) {
@@ -503,7 +511,7 @@ static void note_draw_lang_popover(NoteUi *ui, UiFrame *puf, Rect pop_rect, b32 
     i32 total_rows = 0;
     for (i32 i = 0; i <= SYN_LANG_COUNT; ++i) {
         Str lbl = (i == 0) ? note_tr(app, STR("Auto-detect")) : syn_lang_label((SynLang)(i - 1));
-        if (note_lang_filter_match(lbl, query)) {
+        if (query.len <= 0 || str_contains_nocase(lbl, query)) {
             match_idx[total_rows++] = i;
         }
     }
@@ -653,14 +661,8 @@ static void note_draw_indent_popover(NoteUi *ui, UiFrame *puf, Rect pop_rect, b3
                    : (i == IND_OPT_W4)     ? (eff_tw == IND_W_4)
                    : (i == IND_OPT_W8)     ? (eff_tw == IND_W_8) : 0;
         b32 is_sel = (app->pop_kbd_idx >= 0) ? (i == app->pop_kbd_idx) : is_cur;
-        UiBtnResult rres = ui_list_row(puf, rr, note_tr_cstr(app, kIndentLabels[i]), STR_EMPTY,
-                                       f12, is_sel, pop_allow_click);
-        if (is_cur) {
-            Rect ck_r = rect_make(rr.x + rr.w - text_pad - chk_sz,
-                                  rr.y + (rr.h - chk_sz) / 2, chk_sz, chk_sz);
-            Color ck_col = (is_sel && !rres.hovered) ? th->accent_fg : th->text;
-            draw_icon_aa(c, ck_r, DRAW_ICON_CHECK, ck_col);
-        }
+        UiBtnResult rres = note_pop_check_row(puf, th, rr, note_tr_cstr(app, kIndentLabels[i]),
+                                              f12, text_pad, chk_sz, is_cur, is_sel, pop_allow_click);
         if (rres.clicked) {
             note_exec_indent_action(app, i, ui->now_sec);
             *ui->f.needs_redraw = 1;
@@ -683,21 +685,34 @@ b32 note_handle_popover_keys_inner(NoteApp *app, const OS_Input *inp, f64 now_se
 
 b32 note_handle_popover_keys(NoteApp *app, const OS_Input *inp, f64 now_sec, b32 *out_redraw) {
     if (note_kbd_assign_handle_key(app, inp, out_redraw)) return 1;
-    if (app && app->popover == POP_SETTINGS && app->settings_sub_open == SETTINGS_SUB_LANG) {
-        return note_i18n_handle_lang_input(app, inp, now_sec, out_redraw);
+    if (app) {
+        switch (app->popover) {
+            case POP_SETTINGS:
+                if (app->settings_sub_open == SETTINGS_SUB_LANG) {
+                    return note_i18n_handle_lang_input(app, inp, now_sec, out_redraw);
+                }
+                break;
+            case POP_THEME_STUDIO:  return note_theme_studio_handle_keys(app, inp, out_redraw);
+            case POP_MODE:          return note_mode_pop_handle_keys(app, inp, out_redraw);
+            case POP_PLUGINS:       return note_plugins_pop_handle_keys(app, inp, out_redraw);
+            case POP_EXPORT:        return note_export_pop_handle_keys(app, inp, now_sec, out_redraw);
+            case POP_FIRST_RUN:     return note_setup_handle_keys(app, inp, now_sec, out_redraw);
+            case POP_SESSIONS:      return note_sessions_handle_keys(app, inp, out_redraw);
+            case POP_CONFIRM_CLOSE: return note_confirm_pop_handle_keys(app, inp, out_redraw);
+            case POP_MARGIN:        return note_margin_pop_handle_keys(app, inp, now_sec, out_redraw);
+            case POP_ENCODING:      return note_enc_pop_handle_keys(app, inp, out_redraw);
+            case POP_NAV_HIST:      return note_nav_hist_pop_handle_keys(app, inp, out_redraw);
+            case POP_ABOUT:
+                if (note_about_handle_keys(app, inp, out_redraw)) return 1;
+                break;
+            case POP_CHANGELOG:
+            case POP_UPDATER:
+                if (note_updater_handle_keys(app, inp, out_redraw)) return 1;
+                break;
+            default:
+                break;
+        }
     }
-    if (app && app->popover == POP_THEME_STUDIO) return note_theme_studio_handle_keys(app, inp, out_redraw);
-    if (app && app->popover == POP_MODE) return note_mode_pop_handle_keys(app, inp, out_redraw);
-    if (app && app->popover == POP_PLUGINS) return note_plugins_pop_handle_keys(app, inp, out_redraw);
-    if (app && app->popover == POP_EXPORT) return note_export_pop_handle_keys(app, inp, now_sec, out_redraw);
-    if (app && app->popover == POP_FIRST_RUN) return note_setup_handle_keys(app, inp, now_sec, out_redraw);
-    if (app && app->popover == POP_SESSIONS) return note_sessions_handle_keys(app, inp, out_redraw);
-    if (app && app->popover == POP_CONFIRM_CLOSE) return note_confirm_pop_handle_keys(app, inp, out_redraw);
-    if (app && app->popover == POP_MARGIN) return note_margin_pop_handle_keys(app, inp, now_sec, out_redraw);
-    if (app && app->popover == POP_ENCODING) return note_enc_pop_handle_keys(app, inp, out_redraw);
-    if (app && app->popover == POP_NAV_HIST) return note_nav_hist_pop_handle_keys(app, inp, out_redraw);
-    if (note_about_handle_keys(app, inp, out_redraw)) return 1;
-    if (note_updater_handle_keys(app, inp, out_redraw)) return 1;
     return note_handle_popover_keys_inner(app, inp, now_sec, out_redraw);
 }
 /* ---- Top-Level Popover Rect Calculation & Dispatcher ---- */
@@ -794,50 +809,59 @@ static Rect note_calc_popover_rect(const NoteApp *app, const ChromeAnchors *ca,
 }
 
 static b32 note_draw_standalone_popover(NoteUi *ui) {
-    NotePopoverKind p = ui->app->popover;
-    if (p == POP_LINK) note_draw_link_popover(ui);
-    else if (p == POP_COMMENT) note_draw_comment_popover(ui);
-    else if (p == POP_HISTORY) note_draw_history_popover(ui);
-    else if (p == POP_PLUGINS) note_draw_plugins_popover(ui);
-    else if (p == POP_ABOUT) note_draw_about_popover(ui);
-    else if (p == POP_EXPORT) note_draw_export_popover(ui);
-    else if (p == POP_FIRST_RUN) note_draw_first_run_popover(ui);
-    else if (p == POP_SESSIONS) note_draw_sessions_popover(ui);
-    else if (p == POP_NAV_HIST) note_draw_nav_hist_popover(ui);
-    else return 0;
-    return 1;
+    switch (ui->app->popover) {
+        case POP_LINK:      note_draw_link_popover(ui);      return 1;
+        case POP_COMMENT:   note_draw_comment_popover(ui);   return 1;
+        case POP_HISTORY:   note_draw_history_popover(ui);   return 1;
+        case POP_PLUGINS:   note_draw_plugins_popover(ui);   return 1;
+        case POP_ABOUT:     note_draw_about_popover(ui);     return 1;
+        case POP_EXPORT:    note_draw_export_popover(ui);    return 1;
+        case POP_FIRST_RUN: note_draw_first_run_popover(ui); return 1;
+        case POP_SESSIONS:  note_draw_sessions_popover(ui);  return 1;
+        case POP_NAV_HIST:  note_draw_nav_hist_popover(ui);  return 1;
+        default:            return 0;
+    }
 }
 static void note_dispatch_popover_content(NoteUi *ui, ChromeAnchors *ca, UiFrame *puf,
                                           Rect pop_rect, NotePopoverKind dp, b32 allow_click) {
     NoteApp *app = ui->app;
-    if (dp == POP_SETTINGS) note_draw_settings_popover(ui, ca, pop_rect, puf, allow_click);
-    else if (note_is_menu_popover(dp)) note_menu_draw(ui, puf, pop_rect, allow_click);
-    else if (dp == POP_RECENT) note_draw_recent_popover(ui, puf, pop_rect, allow_click);
-    else if (dp == POP_LANG) note_draw_lang_popover(ui, puf, pop_rect, allow_click);
-    else if (dp == POP_EOL) note_draw_eol_popover(ui, puf, pop_rect, allow_click);
-    else if (dp == POP_UPDATER) note_draw_updater_popover(ui, puf, ca, pop_rect);
-    else if (dp == POP_CONFIRM_CLOSE) note_draw_confirm_close_popover(ui, puf, pop_rect);
-    else if (dp == POP_CONTEXT) note_draw_context_popover(ui, puf, pop_rect, allow_click);
-    else if (dp == POP_INDENT) {
-        NoteTab *itab = note_app_active_tab(app);
-        if (itab && !itab->indent_detected && !itab->indent_manual) {
-            itab->tab_use_spaces = app->use_spaces;
-            itab->tab_indent_width = i32_clamp(NOTE_TAB_MIN, app->tab_width, NOTE_TAB_MAX);
+    switch (dp) {
+        case POP_SETTINGS:      note_draw_settings_popover(ui, ca, pop_rect, puf, allow_click); break;
+        case POP_MENU_FILE:
+        case POP_MENU_EDIT:
+        case POP_MENU_VIEW:
+        case POP_TOOLS:
+        case POP_MENU_HELP:     note_menu_draw(ui, puf, pop_rect, allow_click);                 break;
+        case POP_RECENT:        note_draw_recent_popover(ui, puf, pop_rect, allow_click);       break;
+        case POP_LANG:          note_draw_lang_popover(ui, puf, pop_rect, allow_click);         break;
+        case POP_EOL:           note_draw_eol_popover(ui, puf, pop_rect, allow_click);          break;
+        case POP_UPDATER:       note_draw_updater_popover(ui, puf, ca, pop_rect);               break;
+        case POP_CONFIRM_CLOSE: note_draw_confirm_close_popover(ui, puf, pop_rect);             break;
+        case POP_CONTEXT:       note_draw_context_popover(ui, puf, pop_rect, allow_click);      break;
+        case POP_INDENT: {
+            NoteTab *itab = note_app_active_tab(app);
+            if (itab && !itab->indent_detected && !itab->indent_manual) {
+                itab->tab_use_spaces = app->use_spaces;
+                itab->tab_indent_width = i32_clamp(NOTE_TAB_MIN, app->tab_width, NOTE_TAB_MAX);
+            }
+            note_draw_indent_popover(ui, puf, pop_rect, allow_click);
+            if (app->popover == POP_NONE && itab) {
+                itab->indent_detected = itab->indent_manual = 1;
+                itab->tab_indent_width = i32_clamp(NOTE_TAB_MIN, (itab->tab_indent_width > 0) ? itab->tab_indent_width : app->tab_width, NOTE_TAB_MAX);
+                note_app_save_file_pref(app, itab, FPREF_INDENT);
+            }
+            break;
         }
-        note_draw_indent_popover(ui, puf, pop_rect, allow_click);
-        if (app->popover == POP_NONE && itab) {
-            itab->indent_detected = itab->indent_manual = 1;
-            itab->tab_indent_width = i32_clamp(NOTE_TAB_MIN, (itab->tab_indent_width > 0) ? itab->tab_indent_width : app->tab_width, NOTE_TAB_MAX);
-            note_app_save_file_pref(app, itab, FPREF_INDENT);
-        }
-    } else if (dp == POP_CHANGELOG) note_draw_changelog_popover(ui, puf, pop_rect);
-    else if (dp == POP_PALETTE) note_draw_palette_popover(ui, puf, pop_rect, allow_click);
-    else if (dp == POP_KEYBINDS) note_draw_keybinds_popover(ui, puf, ca, pop_rect, allow_click);
-    else if (dp == POP_COMPARE) note_draw_compare_popover(ui, puf, pop_rect, allow_click);
-    else if (dp == POP_THEME_STUDIO) note_draw_theme_studio_popover(ui, puf, pop_rect, allow_click);
-    else if (dp == POP_MODE) note_mode_pop_draw(ui, puf, pop_rect, allow_click);
-    else if (dp == POP_MARGIN) note_draw_margin_popover(ui, puf, pop_rect, allow_click);
-    else if (dp == POP_ENCODING) note_draw_enc_popover(ui, puf, pop_rect, allow_click);
+        case POP_CHANGELOG:     note_draw_changelog_popover(ui, puf, pop_rect);                 break;
+        case POP_PALETTE:       note_draw_palette_popover(ui, puf, pop_rect, allow_click);      break;
+        case POP_KEYBINDS:      note_draw_keybinds_popover(ui, puf, ca, pop_rect, allow_click); break;
+        case POP_COMPARE:       note_draw_compare_popover(ui, puf, pop_rect, allow_click);      break;
+        case POP_THEME_STUDIO:  note_draw_theme_studio_popover(ui, puf, pop_rect, allow_click); break;
+        case POP_MODE:          note_mode_pop_draw(ui, puf, pop_rect, allow_click);             break;
+        case POP_MARGIN:        note_draw_margin_popover(ui, puf, pop_rect, allow_click);       break;
+        case POP_ENCODING:      note_draw_enc_popover(ui, puf, pop_rect, allow_click);          break;
+        default:                break;
+    }
 }
 static void note_draw_popovers_body(NoteUi *ui, ChromeAnchors *ca) {
     NoteApp *app = ui->app;
@@ -935,18 +959,10 @@ b32 note_try_popover_fast_paint(NoteUi *ui, ChromeAnchors *ca) {
     note_dispatch_popover_content(ui, ca, &puf, pop_rect, dp, 1);
     u64 ts_h1 = (dp == POP_THEME_STUDIO && app->theme_studio)
                     ? hash64_bytes(&((const NoteThemeStudio *)app->theme_studio)->live, sizeof(ThemePalette)) : 0;
-    if (ca->hit_tooltip || note_kbd_assign_is_open(app) || app->popover != app->pop_fast_paint.popover ||
-        ts_h0 != ts_h1 || app->theme_id != app->pop_fast_paint.theme_id ||
-        (app->popover == POP_SETTINGS && (app->settings_sub_open != SETTINGS_SUB_NONE || app->settings_show_diag))) {
-        app->pop_fast_paint.valid = 0;
-        app->present_rect_count = 0;
-        if (ui->f.needs_redraw) *ui->f.needs_redraw = 1;
-    } else {
-        app->hover_tooltip.hover_hash = 0;
-        app->hover_tooltip.hover_since_sec = 0.0;
-        app->hover_tooltip.visible_now = 0;
-        app->present_rects[0] = (OS_Rect){ pop_rect.x, pop_rect.y, pop_rect.w, pop_rect.h };
-        app->present_rect_count = 1;
-    }
+    b32 inv = (ca->hit_tooltip || note_kbd_assign_is_open(app) || app->popover != app->pop_fast_paint.popover ||
+               ts_h0 != ts_h1 || app->theme_id != app->pop_fast_paint.theme_id ||
+               (app->popover == POP_SETTINGS && (app->settings_sub_open != SETTINGS_SUB_NONE || app->settings_show_diag)))
+                  ? 1 : 0;
+    note_pop_fast_paint_finish(app, pop_rect, inv, ui->f.needs_redraw);
     return 1;
 }

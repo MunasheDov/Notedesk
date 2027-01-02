@@ -48,13 +48,8 @@ enum {
     NSP_PAGE_MIN_ROWS   = 4,
     NSP_SNIP_GAP_X      = 10,
     NSP_SNIP_GAP_MIN    = 6,
-    NSP_LOC_MAX_DIV     = 3,
     NSP_LOC_MIN_W       = 60,
-    NSP_ASCII_SPACE_LO  = 0x20,
-    NSP_ASCII_DEL       = 0x7F,
-    NSP_ELL_BYTES       = 3,
     NSP_HASH_SHL        = 6,
-    NSP_HL_PAD_Y        = 2,
 };
 
 typedef struct {
@@ -83,10 +78,6 @@ typedef struct {
 
 static NoteSearchCache g_nsp_cache;
 
-static inline b32 nsp_is_word_byte(u8 c) {
-    return (ascii_is_alnum(c) || c == '_' || c > (u8)NSP_ASCII_DEL) ? 1 : 0;
-}
-
 static inline u64 nsp_mix_u64(u64 h, u64 v) {
     h ^= v + NSP_HASH_MIX_A + (h << NSP_HASH_SHL) + (h >> 2);
     return h;
@@ -105,86 +96,18 @@ static u64 nsp_compute_tabs_sig(const NoteApp *app) {
 }
 
 static void nsp_build_snippet(Str line, isize rel_lo, isize rel_hi, NoteSearchHit *hit) {
-    isize lead = 0;
-    while (lead < line.len && (line.data[lead] == ' ' || line.data[lead] == '\t')) lead++;
-    Str trimmed = str_slice(line, lead, line.len);
-    isize m_lo = isize_clamp(0, rel_lo - lead, trimmed.len);
-    isize m_hi = isize_clamp(m_lo, rel_hi - lead, trimmed.len);
-
-    isize win_start = 0;
-    b32 prefix_ell = 0;
-    if (m_lo > NSP_SNIP_WIN_TRIG) {
-        win_start = isize_max(0, m_lo - NSP_SNIP_LEAD_CTX);
-        while (win_start < m_lo && (trimmed.data[win_start] & UTF8_CONT_MASK) == UTF8_CONT_TAG) {
-            win_start++;
-        }
-        prefix_ell = (win_start > 0) ? 1 : 0;
-    }
-
-    i32 out_n = 0;
-    if (prefix_ell && out_n + NSP_ELL_BYTES < NSP_SNIPPET_CAP) {
-        Str ell = STR("\xE2\x80\xA6");
-        mem_copy(hit->snippet + out_n, ell.data, (usize)ell.len);
-        out_n += (i32)ell.len;
-    }
-
-    i32 snip_lo = out_n;
-    i32 snip_hi = out_n;
-    b32 set_lo = 0;
-    b32 set_hi = 0;
-    isize p = win_start;
-    while (p < trimmed.len && out_n < NSP_SNIPPET_CAP - 1) {
-        if (!set_lo && p >= m_lo) {
-            snip_lo = out_n;
-            set_lo = 1;
-        }
-        if (!set_hi && p >= m_hi) {
-            snip_hi = out_n;
-            set_hi = 1;
-        }
-        u8 b = trimmed.data[p];
-        if (b < (u8)NSP_ASCII_SPACE_LO || b == (u8)NSP_ASCII_DEL) {
-            hit->snippet[out_n++] = ' ';
-            p++;
-            continue;
-        }
-        if (b < UTF8_ASCII_LIMIT) {
-            hit->snippet[out_n++] = (char)b;
-            p++;
-            continue;
-        }
-        const u8 *up = trimmed.data + p;
-        const u8 *uend = trimmed.data + trimmed.len;
-        (void)utf8_next(&up, uend);
-        isize clen = (isize)(up - (trimmed.data + p));
-        if (clen <= 0 || out_n + (i32)clen >= NSP_SNIPPET_CAP) break;
-        mem_copy(hit->snippet + out_n, trimmed.data + p, (usize)clen);
-        out_n += (i32)clen;
-        p += clen;
-    }
-    if (!set_lo) snip_lo = out_n;
-    if (!set_hi) snip_hi = out_n;
-    hit->snippet[out_n] = 0;
-    hit->snippet_len = out_n;
-    hit->snip_match_lo = i32_clamp(0, snip_lo, out_n);
-    hit->snip_match_hi = i32_clamp(hit->snip_match_lo, snip_hi, out_n);
-}
-
-static b32 nsp_lit_match_at(const u8 *buf, const u8 *pat, isize len, b32 cs) {
-    if (cs) return mem_eq(buf, pat, (usize)len);
-    for (isize i = 0; i < len; ++i) {
-        if (ascii_lower(buf[i]) != ascii_lower(pat[i])) return 0;
-    }
-    return 1;
+    note_search_build_snippet(line, rel_lo, rel_hi, NSP_SNIP_WIN_TRIG, NSP_SNIP_LEAD_CTX,
+                              hit->snippet, NSP_SNIPPET_CAP, &hit->snippet_len,
+                              &hit->snip_match_lo, &hit->snip_match_hi);
 }
 
 static b32 nsp_whole_word_ok(const NoteDoc *doc, i64 lo, i64 hi, Str match_sample) {
     if (match_sample.len <= 0) return 1;
-    if (nsp_is_word_byte(match_sample.data[0]) && lo > 0) {
-        if (nsp_is_word_byte(doc_byte_at(doc, lo - 1))) return 0;
+    if (npr_is_word_byte(match_sample.data[0]) && lo > 0) {
+        if (npr_is_word_byte(doc_byte_at(doc, lo - 1))) return 0;
     }
-    if (nsp_is_word_byte(match_sample.data[match_sample.len - 1]) && hi < doc->total_bytes) {
-        if (nsp_is_word_byte(doc_byte_at(doc, hi))) return 0;
+    if (npr_is_word_byte(match_sample.data[match_sample.len - 1]) && hi < doc->total_bytes) {
+        if (npr_is_word_byte(doc_byte_at(doc, hi))) return 0;
     }
     return 1;
 }
@@ -227,7 +150,7 @@ static void nsp_scan_tab_literal(NoteSearchCache *cache, const NoteTab *tab, i32
         i64 i = 0;
         while (i <= lim) {
             u8 c0 = cs ? chunk[i] : ascii_lower(chunk[i]);
-            if (c0 == first && nsp_lit_match_at(chunk + i, query.data, query.len, cs)) {
+            if (c0 == first && npr_lit_eq(chunk + i, query.data, query.len, cs)) {
                 i64 m_lo = pos + i;
                 i64 m_hi = m_lo + qlen;
                 if (!ww || nsp_whole_word_ok(&tab->doc, m_lo, m_hi, query)) {
@@ -434,22 +357,7 @@ void note_search_panel_open(NoteApp *app) {
     app->show_search_panel = 1;
     app->show_reveal_codes = 0;
 
-    NoteTab *tab = note_app_active_tab(app);
-    if (tab && !tab->is_diff && !tab->doc.is_binary) {
-        i64 lo = 0;
-        i64 hi = 0;
-        if (doc_sel_range(&tab->doc, &lo, &hi) && hi - lo > 0 && hi - lo <= NSP_SEL_PREFILL_MAX) {
-            u8 buf[NSP_SEL_PREFILL_MAX + 1];
-            i64 n = doc_read_bytes(&tab->doc, lo, buf, hi - lo);
-            b32 single_line = 1;
-            for (i64 i = 0; i < n; ++i) {
-                if (buf[i] == '\n' || buf[i] == '\r') single_line = 0;
-            }
-            if (single_line && n > 0) {
-                textbox_set(&app->search_panel_box, str_make(buf, (isize)n));
-            }
-        }
-    }
+    note_search_prefill_from_sel(app, &app->search_panel_box, NSP_SEL_PREFILL_MAX);
 
     textbox_select_all(&app->search_panel_box);
     npr_tabs_reset_focus();
@@ -556,41 +464,22 @@ static void nsp_draw_header(NoteUi *ui, Rect hdr_r, i32 f12) {
     }
     (void)rect_cut_left(&row, gap_s);
 
-    Rect aa_r = rect_cut_left(&row, nsp_btn_w(z, f12, STR("Aa")));
-    UiBtnResult aa_res = ui_button(&ui->f, aa_r, STR("Aa"), f12, 1, app->find_case_sensitive, 1, 0);
-    if (aa_res.hovered) {
-        app->anchors.hit_tooltip = 1;
-        note_set_hover_tooltip(app, STR("Match Case"), aa_r.x + aa_r.w / 2, aa_r.y + aa_r.h, 1, ui->now_sec);
-    }
-    if (aa_res.clicked) {
+    if (note_search_flag_btn(ui, &row, f12, nsp_btn_w(z, f12, STR("Aa")), gap_s,
+                             STR("Aa"), STR("Match Case"), app->find_case_sensitive)) {
         app->find_case_sensitive = !app->find_case_sensitive;
         app->find_query_hash = 0;
         nsp_reset_scroll(app);
         if (ui->f.needs_redraw) *ui->f.needs_redraw = 1;
     }
-    (void)rect_cut_left(&row, gap_s);
-
-    Rect ww_r = rect_cut_left(&row, nsp_btn_w(z, f12, STR("W")));
-    UiBtnResult ww_res = ui_button(&ui->f, ww_r, STR("W"), f12, 1, app->find_whole_word, 1, 0);
-    if (ww_res.hovered) {
-        app->anchors.hit_tooltip = 1;
-        note_set_hover_tooltip(app, STR("Match Whole Word"), ww_r.x + ww_r.w / 2, ww_r.y + ww_r.h, 1, ui->now_sec);
-    }
-    if (ww_res.clicked) {
+    if (note_search_flag_btn(ui, &row, f12, nsp_btn_w(z, f12, STR("W")), gap_s,
+                             STR("W"), STR("Match Whole Word"), app->find_whole_word)) {
         app->find_whole_word = !app->find_whole_word;
         app->find_query_hash = 0;
         nsp_reset_scroll(app);
         if (ui->f.needs_redraw) *ui->f.needs_redraw = 1;
     }
-    (void)rect_cut_left(&row, gap_s);
-
-    Rect re_r = rect_cut_left(&row, nsp_btn_w(z, f12, STR(".*")));
-    UiBtnResult re_res = ui_button(&ui->f, re_r, STR(".*"), f12, 1, app->find_regex, 1, 0);
-    if (re_res.hovered) {
-        app->anchors.hit_tooltip = 1;
-        note_set_hover_tooltip(app, STR("Regular Expression"), re_r.x + re_r.w / 2, re_r.y + re_r.h, 1, ui->now_sec);
-    }
-    if (re_res.clicked) {
+    if (note_search_flag_btn(ui, &row, f12, nsp_btn_w(z, f12, STR(".*")), 0,
+                             STR(".*"), STR("Regular Expression"), app->find_regex)) {
         app->find_regex = !app->find_regex;
         app->find_query_hash = 0;
         nsp_reset_scroll(app);
@@ -691,14 +580,7 @@ void note_search_panel_draw(NoteUi *ui, Rect dock_r) {
                         : (app->search_panel_box.len > 0
                                ? STR("No matches found in open tabs")
                                : STR("Enter a search query to scan all open tabs"));
-        OS_FontMetrics fm12 = os_font_metrics(OS_FONT_REGULAR, f12);
-        i32 ew = os_text_width(OS_FONT_REGULAR, f12, empty);
-        i32 ex = list_r.x + i32_max(NSP_GAP_M, (list_r.w - ew) / 2);
-        i32 ey = list_r.y + (list_r.h - fm12.line_height) / 2;
-        canvas_push_clip(c, list_r);
-        draw_text(c, OS_FONT_REGULAR, f12, ex, ey, empty,
-                  g_nsp_cache.bad_regex ? th->danger_fg : th->muted_text);
-        canvas_pop_clip(c);
+        note_search_draw_empty_state(ui, list_r, f12, empty, g_nsp_cache.bad_regex);
         note_surface_end(c);
         return;
     }
@@ -711,55 +593,25 @@ void note_search_panel_draw(NoteUi *ui, Rect dock_r) {
     OS_FontMetrics fm_reg = os_font_metrics(OS_FONT_REGULAR, f12);
     OS_FontMetrics fm_mono = os_font_metrics(OS_FONT_MONO, f12);
 
+    char *loc_raw = arena_push_raw(&app->frame, char, NSP_TITLE_BUF_CAP);
     i32 clicked_hit = IDX_NONE;
     canvas_push_clip(c, list_r);
     for (i32 i = first_i; i < last_i; ++i) {
         const NoteSearchHit *h = &g_nsp_cache.hits[i];
         Rect rr = rect_make(list_r.x, list_r.y + i * row_h - scroll_px, list_r.w, row_h);
         b32 is_sel = (i == g_nsp_cache.sel_idx) ? 1 : 0;
-
-        UiBtnResult rres = ui_list_row(&ui->f, rr, STR_EMPTY, STR_EMPTY, f12, is_sel, 1);
-        if (rres.clicked) clicked_hit = i;
-
-        b32 sel_fg = (is_sel && !rres.hovered) ? 1 : 0;
         const char *title = "Tab";
         i32 tidx = note_app_find_tab_by_uid(app, h->tab_uid);
         if (tidx >= 0 && tidx < app->tab_count && app->tabs[tidx].display_title[0]) {
             title = app->tabs[tidx].display_title;
         }
-        char loc_raw[NSP_TITLE_BUF_CAP];
-        cstr_fmt(loc_raw, (isize)sizeof(loc_raw), "[%s : %lld]", title, (i64)(h->line_idx + 1));
-
-        i32 max_loc_w = i32_max(NSP_LOC_MIN_W, rr.w / NSP_LOC_MAX_DIV);
-        char loc_ell[NSP_TITLE_BUF_CAP];
-        Str loc_s = ui_ellipsize_text(str_from_cstr(loc_raw), OS_FONT_BOLD, f12,
-                                      max_loc_w, loc_ell, (isize)sizeof(loc_ell));
-        i32 loc_w = os_text_width(OS_FONT_BOLD, f12, loc_s);
-        i32 loc_x = rr.x + pad_x;
-        i32 loc_y = rr.y + (rr.h - fm_reg.line_height) / 2;
-
-        canvas_push_clip(c, rr);
-        draw_text(c, OS_FONT_BOLD, f12, loc_x, loc_y, loc_s, sel_fg ? th->accent_fg : th->gutter_cur_fg);
-
-        i32 sn_x = loc_x + loc_w + snip_gap;
-        i32 sn_avail = (rr.x + rr.w - pad_x) - sn_x;
-        if (sn_avail > pad_x && h->snippet_len > 0) {
-            Str snip = str_make(h->snippet, (isize)h->snippet_len);
-            i32 sn_y = rr.y + (rr.h - fm_mono.line_height) / 2;
-            Rect sn_clip = rect_make(sn_x, rr.y, sn_avail, rr.h);
-            canvas_push_clip(c, sn_clip);
-            if (h->snip_match_hi > h->snip_match_lo) {
-                i32 hx0 = sn_x + os_text_width(OS_FONT_MONO, f12, str_slice(snip, 0, h->snip_match_lo));
-                i32 hx1 = sn_x + os_text_width(OS_FONT_MONO, f12, str_slice(snip, 0, h->snip_match_hi));
-                draw_rect_fill(c, rect_make(hx0, rr.y + NSP_HL_PAD_Y,
-                                            i32_max(2, hx1 - hx0),
-                                            i32_max(2, rr.h - NSP_HL_PAD_Y * 2)),
-                               th->find_cur_bg);
-            }
-            draw_text(c, OS_FONT_MONO, f12, sn_x, sn_y, snip, sel_fg ? th->accent_fg : th->text);
-            canvas_pop_clip(c);
+        cstr_fmt(loc_raw, NSP_TITLE_BUF_CAP, "[%s : %lld]", title, (i64)(h->line_idx + 1));
+        Str snip = (h->snippet_len > 0) ? str_make(h->snippet, (isize)h->snippet_len) : STR_EMPTY;
+        if (note_search_draw_hit_row(ui, rr, f12, fm_reg, fm_mono, pad_x, snip_gap, NSP_LOC_MIN_W,
+                                     str_from_cstr(loc_raw), snip,
+                                     h->snip_match_lo, h->snip_match_hi, is_sel)) {
+            clicked_hit = i;
         }
-        canvas_pop_clip(c);
     }
     canvas_pop_clip(c);
 
