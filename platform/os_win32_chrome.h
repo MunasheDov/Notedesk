@@ -56,7 +56,7 @@ static void win32_cleanup_old_exe(void) {
     wchar_t *wdir = arena_push(scratch.arena, wchar_t, WIN32_PATH_CAP);
     wchar_t *wdel = arena_push(scratch.arena, wchar_t, WIN32_PATH_CAP);
     WIN32_FIND_DATAW *fd = arena_new(scratch.arena, WIN32_FIND_DATAW);
-    DWORD exe_n = GetModuleFileNameW(0, wexe, WIN32_PATH_CAP);
+    DWORD exe_n = win32_get_module_file_name_w(0, wexe, WIN32_PATH_CAP);
     if (exe_n > 0 && exe_n + WIN32_OLD_SUFFIX_MARGIN + 2 < WIN32_PATH_CAP) {
         wstr_copy(wpat, WIN32_PATH_CAP, wexe);
         wstr_append(wpat, WIN32_PATH_CAP, L"*.old");
@@ -64,15 +64,15 @@ static void win32_cleanup_old_exe(void) {
         wchar_t *slash = wstr_find_last_char(wdir, L'\\');
         if (slash) slash[1] = 0;
         else wdir[0] = 0;
-        HANDLE fh = FindFirstFileW(wpat, fd);
+        HANDLE fh = win32_find_first_file_w(wpat, fd);
         if (fh != INVALID_HANDLE_VALUE) {
             do {
                 if ((fd->dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) == 0 && fd->cFileName[0]) {
                     wstr_copy(wdel, WIN32_PATH_CAP, wdir);
                     wstr_append(wdel, WIN32_PATH_CAP, fd->cFileName);
-                    DeleteFileW(wdel);
+                    win32_delete_file_w(wdel);
                 }
-            } while (FindNextFileW(fh, fd));
+            } while (win32_find_next_file_w(fh, fd));
             FindClose(fh);
         }
     }
@@ -264,10 +264,10 @@ static void win32_adjust_maximized_rect(HWND hwnd, RECT *r) {
     if (r->right <= r->left || r->bottom <= r->top) return;
     if (r->left <= WIN32_ICONIC_COORD_MIN || r->top <= WIN32_ICONIC_COORD_MIN) return;
 
-    HMONITOR mon = MonitorFromRect(r, MONITOR_DEFAULTTONEAREST);
+    HMONITOR mon = win32_monitor_from_rect(r, MONITOR_DEFAULTTONEAREST);
     MONITORINFO mi = {0};
     mi.cbSize = sizeof(mi);
-    if (mon && GetMonitorInfoW(mon, &mi)) {
+    if (mon && win32_get_monitor_info_w(mon, &mi)) {
         if (r->right <= mi.rcMonitor.left || r->left >= mi.rcMonitor.right ||
             r->bottom <= mi.rcMonitor.top || r->top >= mi.rcMonitor.bottom) {
             return;
@@ -285,8 +285,8 @@ static void win32_adjust_maximized_rect(HWND hwnd, RECT *r) {
                 APPBARDATA ea = {0};
                 ea.cbSize = sizeof(ea);
                 ea.uEdge = edge;
-                HWND tb = (HWND)SHAppBarMessage(ABM_GETAUTOHIDEBAR, &ea);
-                if (tb && MonitorFromWindow(tb, MONITOR_DEFAULTTONEAREST) == mon) {
+                HWND tb = (HWND)(uptr)SHAppBarMessage(ABM_GETAUTOHIDEBAR, &ea);
+                if (tb && win32_monitor_from_window(tb, MONITOR_DEFAULTTONEAREST) == mon) {
                     if (edge == ABE_LEFT)        r->left   += WIN32_AUTOHIDE_EDGE_PX;
                     else if (edge == ABE_TOP)    r->top    += WIN32_AUTOHIDE_EDGE_PX;
                     else if (edge == ABE_RIGHT)  r->right  -= WIN32_AUTOHIDE_EDGE_PX;
@@ -380,10 +380,10 @@ static void win32_primary_work_offset(i32 *out_x, i32 *out_y) {
     i32 ox = 0;
     i32 oy = 0;
     POINT orig = { 0, 0 };
-    HMONITOR pmon = MonitorFromPoint(orig, MONITOR_DEFAULTTOPRIMARY);
+    HMONITOR pmon = win32_monitor_from_point(orig, MONITOR_DEFAULTTOPRIMARY);
     MONITORINFO pmi = {0};
     pmi.cbSize = sizeof(pmi);
-    if (pmon && GetMonitorInfoW(pmon, &pmi)) {
+    if (pmon && win32_get_monitor_info_w(pmon, &pmi)) {
         ox = (i32)(pmi.rcWork.left - pmi.rcMonitor.left);
         oy = (i32)(pmi.rcWork.top - pmi.rcMonitor.top);
     }
@@ -393,9 +393,9 @@ static void win32_primary_work_offset(i32 *out_x, i32 *out_y) {
 
 static void win32_prepare_show_placement(i32 init_w, i32 init_h, i32 frame_w, i32 frame_h,
                                          i32 *out_dib_w, i32 *out_dib_h) {
-    STARTUPINFOW si = {0};
+    STARTUPINFOA si = {0};
     si.cb = sizeof(si);
-    GetStartupInfoW(&si);
+    GetStartupInfoA(&si);
     int nshow = (si.dwFlags & STARTF_USESHOWWINDOW) ? (int)si.wShowWindow : SW_SHOWDEFAULT;
     b32 want_max = (g_has_init_placement && g_init_placement.maximized) ? 1 : 0;
     if (g_has_init_placement && g_init_placement.has_pos) {
@@ -431,13 +431,13 @@ static void win32_prepare_show_placement(i32 init_w, i32 init_h, i32 frame_w, i3
                 g_win.pending_wp.rcNormalPosition.right + ox,
                 g_win.pending_wp.rcNormalPosition.bottom + oy,
             };
-            mon = MonitorFromRect(&sr, MONITOR_DEFAULTTONEAREST);
+            mon = win32_monitor_from_rect(&sr, MONITOR_DEFAULTTONEAREST);
         } else {
-            mon = MonitorFromWindow(g_win.hwnd, MONITOR_DEFAULTTOPRIMARY);
+            mon = win32_monitor_from_window(g_win.hwnd, MONITOR_DEFAULTTOPRIMARY);
         }
         MONITORINFO mi = {0};
         mi.cbSize = sizeof(mi);
-        if (mon && GetMonitorInfoW(mon, &mi)) {
+        if (mon && win32_get_monitor_info_w(mon, &mi)) {
             i32 rw = (i32)(mi.rcWork.right - mi.rcWork.left);
             i32 rh = (i32)(mi.rcWork.bottom - mi.rcWork.top);
             if (rw >= WIN32_FB_MIN_DIM && rh >= WIN32_FB_MIN_DIM) {
@@ -471,7 +471,7 @@ void os_window_minimize(void) {
     if (!g_win.hwnd) return;
     if (GetCapture() == g_win.hwnd) ReleaseCapture();
     mem_zero(g_win.btn_down, sizeof(g_win.btn_down));
-    PostMessageW(g_win.hwnd, WM_SYSCOMMAND, SC_MINIMIZE, 0);
+    win32_post_message_w(g_win.hwnd, WM_SYSCOMMAND, SC_MINIMIZE, 0);
 }
 
 void os_window_toggle_maximize(void) {
@@ -482,7 +482,7 @@ void os_window_toggle_maximize(void) {
         return;
     }
     if (GetCapture() == g_win.hwnd) ReleaseCapture();
-    PostMessageW(g_win.hwnd, WM_SYSCOMMAND, IsZoomed(g_win.hwnd) ? SC_RESTORE : SC_MAXIMIZE, 0);
+    win32_post_message_w(g_win.hwnd, WM_SYSCOMMAND, IsZoomed(g_win.hwnd) ? SC_RESTORE : SC_MAXIMIZE, 0);
     g_win.exposed = 1;
 }
 
@@ -525,12 +525,12 @@ b32 os_window_get_placement(OS_WindowPlacement *out) {
             wp.rcNormalPosition.right + ox,
             wp.rcNormalPosition.bottom + oy,
         };
-        HMONITOR cur_mon = MonitorFromWindow(g_win.hwnd, MONITOR_DEFAULTTONEAREST);
-        HMONITOR norm_mon = MonitorFromRect(&sr, MONITOR_DEFAULTTONEAREST);
+        HMONITOR cur_mon = win32_monitor_from_window(g_win.hwnd, MONITOR_DEFAULTTONEAREST);
+        HMONITOR norm_mon = win32_monitor_from_rect(&sr, MONITOR_DEFAULTTONEAREST);
         if (cur_mon && cur_mon != norm_mon) {
             MONITORINFO cmi = {0};
             cmi.cbSize = sizeof(cmi);
-            if (GetMonitorInfoW(cur_mon, &cmi)) {
+            if (win32_get_monitor_info_w(cur_mon, &cmi)) {
                 i32 mw = (i32)(cmi.rcWork.right - cmi.rcWork.left);
                 i32 mh = (i32)(cmi.rcWork.bottom - cmi.rcWork.top);
                 i32 cw = i32_clamp(WIN32_FB_MIN_DIM, out->w, i32_max(WIN32_FB_MIN_DIM, mw - frame_w));
@@ -548,15 +548,15 @@ b32 os_window_get_placement(OS_WindowPlacement *out) {
 /* Raymond Chen's borderless fullscreen toggle (preserves normal/maximized placement & current monitor). */
 static void win32_do_toggle_fullscreen(void) {
     if (!g_win.hwnd) return;
-    DWORD style = (DWORD)GetWindowLongW(g_win.hwnd, GWL_STYLE);
+    DWORD style = (DWORD)win32_get_window_long_w(g_win.hwnd, GWL_STYLE);
     if (!g_win.fullscreen && (style & WS_OVERLAPPEDWINDOW)) {
         MONITORINFO mi = {0};
         mi.cbSize = sizeof(mi);
         g_win.fs_prev_placement.length = sizeof(g_win.fs_prev_placement);
         if (GetWindowPlacement(g_win.hwnd, &g_win.fs_prev_placement) &&
-            GetMonitorInfoW(MonitorFromWindow(g_win.hwnd, MONITOR_DEFAULTTOPRIMARY), &mi)) {
+            win32_get_monitor_info_w(win32_monitor_from_window(g_win.hwnd, MONITOR_DEFAULTTOPRIMARY), &mi)) {
             g_win.fullscreen = 1;
-            SetWindowLongW(g_win.hwnd, GWL_STYLE, (LONG)(style & ~(DWORD)WS_OVERLAPPEDWINDOW));
+            win32_set_window_long_w(g_win.hwnd, GWL_STYLE, (LONG)(style & ~(DWORD)WS_OVERLAPPEDWINDOW));
             SetWindowPos(g_win.hwnd, HWND_TOP,
                          mi.rcMonitor.left, mi.rcMonitor.top,
                          mi.rcMonitor.right - mi.rcMonitor.left,
@@ -565,7 +565,7 @@ static void win32_do_toggle_fullscreen(void) {
         }
     } else if (g_win.fullscreen) {
         g_win.fullscreen = 0;
-        SetWindowLongW(g_win.hwnd, GWL_STYLE, (LONG)(style | (DWORD)WS_OVERLAPPEDWINDOW));
+        win32_set_window_long_w(g_win.hwnd, GWL_STYLE, (LONG)(style | (DWORD)WS_OVERLAPPEDWINDOW));
         SetWindowPlacement(g_win.hwnd, &g_win.fs_prev_placement);
         SetWindowPos(g_win.hwnd, 0, 0, 0, 0, 0,
                      SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER |
@@ -575,16 +575,15 @@ static void win32_do_toggle_fullscreen(void) {
     g_win.exposed = 1;
 }
 
-void os_window_toggle_fullscreen(void) { if (g_win.hwnd) PostMessageW(g_win.hwnd, WIN32_WM_TOGGLE_FS, 0, 0); }
+void os_window_toggle_fullscreen(void) { if (g_win.hwnd) win32_post_message_w(g_win.hwnd, WIN32_WM_TOGGLE_FS, 0, 0); }
 b32 os_window_is_fullscreen(void) { return g_win.fullscreen ? 1 : 0; }
 b32 os_window_is_maximized(void) { return (g_win.hwnd && !g_win.fullscreen && IsZoomed(g_win.hwnd)) ? 1 : 0; }
 
 b32 os_mem_info(OS_MemInfo *out) {
     if (!out) return 0;
     mem_zero(out, sizeof(*out));
-    PROCESS_MEMORY_COUNTERS_EX pmc = {0};
-    pmc.cb = sizeof(pmc);
-    if (GetProcessMemoryInfo(GetCurrentProcess(), (PROCESS_MEMORY_COUNTERS *)&pmc, sizeof(pmc))) {
+    Win32ProcMemCountersEx pmc = {0};
+    if (win32_get_process_memory_info(GetCurrentProcess(), &pmc)) {
         u64 rss = (u64)pmc.WorkingSetSize;
         u64 priv = (u64)pmc.PrivateUsage;
         u64 priv_ws = priv < rss ? priv : rss;
@@ -592,7 +591,7 @@ b32 os_mem_info(OS_MemInfo *out) {
         out->private_bytes = priv_ws;
         out->shared_bytes = rss > priv_ws ? (rss - priv_ws) : 0;
         out->peak_rss_bytes = (u64)pmc.PeakWorkingSetSize;
-        out->has_split = 1;
+        out->has_split = (pmc.PrivateUsage > 0) ? 1 : 0;
         return 1;
     }
     return 0;
@@ -640,7 +639,7 @@ void os_window_present_rects(const OS_Rect *rects, isize count) {
 
 static b32 win32_has_urgent_msg(void) {
     MSG msg = {0};
-    if (!PeekMessageW(&msg, 0, 0, 0, PM_NOREMOVE)) return 0;
+    if (!win32_peek_message_w(&msg, 0, 0, 0, PM_NOREMOVE)) return 0;
     static const UINT kUrgent[] = {
         WM_QUIT, WM_KEYDOWN, WM_SYSKEYDOWN, WM_CHAR,
         WM_LBUTTONDOWN, WM_RBUTTONDOWN, WM_MBUTTONDOWN,
@@ -650,7 +649,7 @@ static b32 win32_has_urgent_msg(void) {
         if (msg.message == kUrgent[i]) return 1;
     }
     for (isize i = 0; i < (isize)countof(kUrgent); ++i) {
-        if (PeekMessageW(&msg, 0, kUrgent[i], kUrgent[i], PM_NOREMOVE)) return 1;
+        if (win32_peek_message_w(&msg, 0, kUrgent[i], kUrgent[i], PM_NOREMOVE)) return 1;
     }
     return 0;
 }
@@ -775,14 +774,14 @@ void os_window_set_extra_wait_fd(i32 fd) { os_window_set_extra_wait_fd_ex(fd, 0)
 f32 os_window_refresh_hz(void) {
     if (g_win.refresh_hz > 1.0f) return g_win.refresh_hz;
     f32 hz = WIN32_REFRESH_DEF_HZ;
-    HMONITOR mon = g_win.hwnd ? MonitorFromWindow(g_win.hwnd, MONITOR_DEFAULTTONEAREST) : 0;
+    HMONITOR mon = g_win.hwnd ? win32_monitor_from_window(g_win.hwnd, MONITOR_DEFAULTTONEAREST) : 0;
     if (mon) {
         MONITORINFOEXW mi = {0};
         mi.cbSize = sizeof(mi);
-        if (GetMonitorInfoW(mon, (MONITORINFO *)&mi)) {
+        if (win32_get_monitor_info_w(mon, (MONITORINFO *)&mi)) {
             DEVMODEW dm = {0};
             dm.dmSize = sizeof(dm);
-            if (EnumDisplaySettingsW(mi.szDevice, ENUM_CURRENT_SETTINGS, &dm) &&
+            if (win32_enum_display_settings_w(mi.szDevice[0] ? mi.szDevice : 0, ENUM_CURRENT_SETTINGS, &dm) &&
                 dm.dmDisplayFrequency >= WIN32_REFRESH_MIN_HZ && dm.dmDisplayFrequency <= WIN32_REFRESH_MAX_HZ) {
                 hz = (f32)dm.dmDisplayFrequency;
             }
@@ -811,21 +810,20 @@ static void win32_dnd_fill_input(OS_Input *inp) {
 
 static void win32_dnd_ingest_hdrop(HDROP hdrop, b32 finish_hdrop) {
     if (!hdrop) return;
-    UINT total = DragQueryFileW(hdrop, WIN32_DND_QUERY_COUNT, 0, 0);
+    UINT total = win32_drag_query_file_w(hdrop, WIN32_DND_QUERY_COUNT, 0, 0);
     for (UINT i = 0; i < total && g_win_dnd.count < WIN32_DND_MAX_PATHS; ++i) {
-        UINT wlen = DragQueryFileW(hdrop, i, 0, 0);
+        UINT wlen = win32_drag_query_file_w(hdrop, i, 0, 0);
         if (wlen == 0 || wlen >= (UINT)WIN32_DND_MAX_WCHARS) continue;
         wchar_t *wbuf = (wchar_t *)os_mem_alloc(((usize)wlen + 1u) * sizeof(wchar_t));
         if (!wbuf) break;
-        UINT got = DragQueryFileW(hdrop, i, wbuf, wlen + 1u);
+        UINT got = win32_drag_query_file_w(hdrop, i, wbuf, wlen + 1u);
         if (got > 0) {
-            int need = WideCharToMultiByte(CP_UTF8, 0, wbuf, (int)got, 0, 0, 0, 0);
+            isize need = win32_wide_to_utf8_len(wbuf, (isize)got);
             if (need > 0) {
                 char *ubuf = (char *)os_mem_alloc((usize)need + 1u);
                 if (ubuf) {
-                    int wrote = WideCharToMultiByte(CP_UTF8, 0, wbuf, (int)got, ubuf, need, 0, 0);
+                    int wrote = win32_wide_to_utf8(wbuf, (int)got, ubuf, (int)(need + 1));
                     if (wrote > 0) {
-                        ubuf[wrote] = 0;
                         g_win_dnd.entries[g_win_dnd.count].utf8 = ubuf;
                         g_win_dnd.entries[g_win_dnd.count].len = (isize)wrote;
                         g_win_dnd.count++;
@@ -909,7 +907,7 @@ void os_set_window_title(const char *title) {
         g_win.title_applied = 1;
         wchar_t wt[WIN32_TITLE_CAP];
         win32_utf8_to_wide(title, cstr_len(title), wt, WIN32_TITLE_CAP);
-        SetWindowTextW(g_win.hwnd, wt);
+        win32_set_window_text_w(g_win.hwnd, wt);
     }
 }
 
@@ -959,10 +957,10 @@ static void win32_shell_open_utf8(const char *s, b32 check_fs, b32 need_dir) {
     win32_utf8_to_wide(s, cstr_len(s), ws, WIN32_PATH_CAP);
     b32 ok = 1;
     if (check_fs) {
-        DWORD attr = GetFileAttributesW(ws);
+        DWORD attr = win32_get_file_attributes_w(ws);
         ok = (attr != INVALID_FILE_ATTRIBUTES && (!need_dir || (attr & FILE_ATTRIBUTE_DIRECTORY) != 0)) ? 1 : 0;
     }
-    if (ok) ShellExecuteW(0, L"open", ws, 0, 0, SW_SHOWNORMAL);
+    if (ok) win32_shell_execute_w(0, L"open", ws, 0, 0, SW_SHOWNORMAL);
     os_mem_free(ws);
 }
 

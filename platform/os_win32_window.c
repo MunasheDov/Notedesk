@@ -8,8 +8,6 @@
 #include "os_win32_internal.h"
 
 #include <objbase.h>
-#include <psapi.h>
-#include <shellapi.h>
 
 /* ---- CRT-Free Runtime Primitives (zero msvcrt.dll) ---- */
 
@@ -19,18 +17,25 @@ enum {
     WIN32_MEM_VEC32 = 32,
     WIN32_MEM_VEC16 = 16,
     WIN32_MEM_WORD8 = 8,
+    WIN32_MEM_WORD4 = 4,
+    WIN32_U64_BITS  = 64,
 };
 
+#ifdef __SSE2__
 static const u64 WIN32_MEM_BYTE_REP = 0x0101010101010101ull;
-
-typedef u8 win_v16u8 __attribute__((vector_size(WIN32_MEM_VEC16), aligned(1), may_alias));
+typedef u8  win_v16u8 __attribute__((vector_size(WIN32_MEM_VEC16), aligned(1), may_alias));
 typedef u64 __attribute__((aligned(1), may_alias)) win_u64u;
+#else
+static const u32 WIN32_MEM_BYTE_REP32 = 0x01010101u;
+typedef u32 __attribute__((aligned(1), may_alias)) win_u32u;
+#endif
 
 static __attribute__((optimize("no-tree-loop-distribute-patterns")))
 void *win32_memcpy_fwd(void *dst, const void *src, usize n) {
     if (n == 0 || dst == src) return dst;
     u8 *d = (u8 *)dst;
     const u8 *s = (const u8 *)src;
+#ifdef __SSE2__
     while (n >= WIN32_MEM_VEC64) {
         win_v16u8 v0 = *(const win_v16u8 *)(s);
         win_v16u8 v1 = *(const win_v16u8 *)(s + WIN32_MEM_VEC16);
@@ -56,6 +61,14 @@ void *win32_memcpy_fwd(void *dst, const void *src, usize n) {
         s += WIN32_MEM_WORD8;
         n -= WIN32_MEM_WORD8;
     }
+#else
+    while (n >= WIN32_MEM_WORD4) {
+        *(win_u32u *)d = *(const win_u32u *)s;
+        d += WIN32_MEM_WORD4;
+        s += WIN32_MEM_WORD4;
+        n -= WIN32_MEM_WORD4;
+    }
+#endif
     while (n > 0) {
         *d++ = *s++;
         n--;
@@ -72,6 +85,7 @@ __attribute__((used, optimize("no-tree-loop-distribute-patterns")))
 void *memset(void *dst, int v, usize n) {
     u8 *d = (u8 *)dst;
     u8 b = (u8)v;
+#ifdef __SSE2__
     if (n >= WIN32_MEM_VEC16) {
         win_v16u8 pat = { b, b, b, b, b, b, b, b, b, b, b, b, b, b, b, b };
         while (n >= WIN32_MEM_VEC64) {
@@ -93,6 +107,14 @@ void *memset(void *dst, int v, usize n) {
         d += WIN32_MEM_WORD8;
         n -= WIN32_MEM_WORD8;
     }
+#else
+    u32 pat32 = (u32)b * WIN32_MEM_BYTE_REP32;
+    while (n >= WIN32_MEM_WORD4) {
+        *(win_u32u *)d = pat32;
+        d += WIN32_MEM_WORD4;
+        n -= WIN32_MEM_WORD4;
+    }
+#endif
     while (n > 0) {
         *d++ = b;
         n--;
@@ -112,6 +134,7 @@ void *memmove(void *dst, const void *src, usize n) {
     }
     d += n;
     s += n;
+#ifdef __SSE2__
     while (n >= WIN32_MEM_VEC64) {
         d -= WIN32_MEM_VEC64;
         s -= WIN32_MEM_VEC64;
@@ -137,6 +160,14 @@ void *memmove(void *dst, const void *src, usize n) {
         n -= WIN32_MEM_WORD8;
         *(win_u64u *)d = *(const win_u64u *)s;
     }
+#else
+    while (n >= WIN32_MEM_WORD4) {
+        d -= WIN32_MEM_WORD4;
+        s -= WIN32_MEM_WORD4;
+        n -= WIN32_MEM_WORD4;
+        *(win_u32u *)d = *(const win_u32u *)s;
+    }
+#endif
     while (n > 0) {
         *--d = *--s;
         n--;
@@ -154,6 +185,81 @@ int memcmp(const void *a, const void *b, usize n) {
     return 0;
 }
 
+#ifdef __i386__
+/* On 32-bit COFF, C symbol __chkstk_ms becomes linker symbol ___chkstk_ms */
+__attribute__((naked, used))
+void __chkstk_ms(void) {
+    __asm__ volatile(
+        "pushl %%ecx\n\t"
+        "pushl %%eax\n\t"
+        "cmpl  $0x1000, %%eax\n\t"
+        "leal  12(%%esp), %%ecx\n\t"
+        "jb    2f\n\t"
+        "1:\n\t"
+        "subl  $0x1000, %%ecx\n\t"
+        "orl   $0, (%%ecx)\n\t"
+        "subl  $0x1000, %%eax\n\t"
+        "cmpl  $0x1000, %%eax\n\t"
+        "ja    1b\n\t"
+        "2:\n\t"
+        "subl  %%eax, %%ecx\n\t"
+        "orl   $0, (%%ecx)\n\t"
+        "popl  %%eax\n\t"
+        "popl  %%ecx\n\t"
+        "ret\n\t"
+        :::
+    );
+}
+
+__attribute__((used))
+u64 __udivmoddi4(u64 n, u64 d, u64 *out_rem) {
+    if (d == 0u) {
+        if (out_rem) *out_rem = 0u;
+        return 0u;
+    }
+    u64 q = 0u;
+    u64 r = 0u;
+    for (i32 i = WIN32_U64_BITS - 1; i >= 0; --i) {
+        r = (r << 1) | ((n >> (u32)i) & 1ull);
+        if (r >= d) {
+            r -= d;
+            q |= (1ull << (u32)i);
+        }
+    }
+    if (out_rem) *out_rem = r;
+    return q;
+}
+
+__attribute__((used))
+u64 __udivdi3(u64 n, u64 d) {
+    return __udivmoddi4(n, d, 0);
+}
+
+__attribute__((used))
+u64 __umoddi3(u64 n, u64 d) {
+    u64 r = 0u;
+    (void)__udivmoddi4(n, d, &r);
+    return r;
+}
+
+__attribute__((used))
+i64 __divdi3(i64 a, i64 b) {
+    b32 neg = ((a < 0) ^ (b < 0)) ? 1 : 0;
+    u64 ua = (a < 0) ? (0ull - (u64)a) : (u64)a;
+    u64 ub = (b < 0) ? (0ull - (u64)b) : (u64)b;
+    u64 q = __udivmoddi4(ua, ub, 0);
+    return neg ? (i64)(0ull - q) : (i64)q;
+}
+
+__attribute__((used))
+i64 __moddi3(i64 a, i64 b) {
+    u64 ua = (a < 0) ? (0ull - (u64)a) : (u64)a;
+    u64 ub = (b < 0) ? (0ull - (u64)b) : (u64)b;
+    u64 r = 0u;
+    (void)__udivmoddi4(ua, ub, &r);
+    return (a < 0) ? (i64)(0ull - r) : (i64)r;
+}
+#else
 __attribute__((naked, used))
 void ___chkstk_ms(void) {
     __asm__ volatile(
@@ -177,6 +283,7 @@ void ___chkstk_ms(void) {
         :::
     );
 }
+#endif
 
 /* ---- Platform Heap Boundary ---- */
 void *os_mem_alloc(usize size) {
@@ -228,46 +335,7 @@ void os_scratch_release(void) {
     }
 }
 
-/* ---- UTF-8 <-> UTF-16 & Recursive Directory Creation ---- */
-int win32_utf8_to_wide(const char *src, isize src_len, wchar_t *dst, int dst_cap) {
-    if (!dst || dst_cap <= 0) return 0;
-    if (!src || src_len <= 0) {
-        dst[0] = 0;
-        return 0;
-    }
-    int n = MultiByteToWideChar(CP_UTF8, 0, src, (int)src_len, dst, dst_cap - 1);
-    if (n < 0) n = 0;
-    dst[n] = 0;
-    return n;
-}
-
-int win32_wide_to_utf8(const wchar_t *src, int src_len, char *dst, int dst_cap) {
-    if (!dst || dst_cap <= 0) return 0;
-    if (!src || src_len == 0) {
-        dst[0] = 0;
-        return 0;
-    }
-    int n = WideCharToMultiByte(CP_UTF8, 0, src, src_len, dst, dst_cap - 1, 0, 0);
-    if (n < 0) n = 0;
-    dst[n] = 0;
-    return n;
-}
-
-void win32_mkdir_p_w(const wchar_t *path) {
-    if (!path || !path[0]) return;
-    wchar_t tmp[WIN32_PATH_CAP];
-    wstr_copy(tmp, WIN32_PATH_CAP, path);
-    for (wchar_t *p = tmp + 1; *p; ++p) {
-        if (*p == L'\\' || *p == L'/') {
-            if (p == tmp + 2 && tmp[1] == L':') continue;
-            wchar_t sv = *p;
-            *p = 0;
-            CreateDirectoryW(tmp, 0);
-            *p = sv;
-        }
-    }
-    CreateDirectoryW(tmp, 0);
-}
+/* ---- Window Constants & Clock ---- */
 
 enum {
     WIN32_SCROLL_LINES_DEF = 3,
@@ -309,62 +377,10 @@ enum {
 #define WIN32_DPI_STEP         10.0f
 #define WIN32_DPI_ROUND_HALF   0.5f
 
-/* ---- Clock, RSS, Scroll Multiplier & Browser Open ---- */
-
-static volatile LONG g_qpc_state = 0;
-static LARGE_INTEGER g_qpc_freq = {0};
-static LARGE_INTEGER g_qpc_start = {0};
-
-static b32 win32_qpc_ensure_init(void) {
-    if (InterlockedCompareExchange(&g_qpc_state, 0, 0) != WIN32_INIT_DONE) {
-        if (InterlockedCompareExchange(&g_qpc_state, WIN32_INIT_BUSY, WIN32_INIT_UNINIT) == WIN32_INIT_UNINIT) {
-            QueryPerformanceFrequency(&g_qpc_freq);
-            QueryPerformanceCounter(&g_qpc_start);
-            InterlockedExchange(&g_qpc_state, WIN32_INIT_DONE);
-        } else {
-            while (InterlockedCompareExchange(&g_qpc_state, 0, 0) != WIN32_INIT_DONE) Sleep(0);
-        }
-    }
-    return g_qpc_freq.QuadPart > 0;
-}
-
-f64 os_now_sec(void) {
-    if (!win32_qpc_ensure_init()) return 0.0;
-    LARGE_INTEGER now = {0};
-    QueryPerformanceCounter(&now);
-    LONGLONG dt = (now.QuadPart >= g_qpc_start.QuadPart) ? (now.QuadPart - g_qpc_start.QuadPart) : 0;
-    return (f64)dt / (f64)g_qpc_freq.QuadPart;
-}
-
-u64 os_now_ns(void) {
-    if (!win32_qpc_ensure_init()) return 0;
-    LARGE_INTEGER now = {0};
-    QueryPerformanceCounter(&now);
-    u64 dt = (now.QuadPart >= g_qpc_start.QuadPart) ? (u64)(now.QuadPart - g_qpc_start.QuadPart) : 0;
-    u64 freq = (u64)g_qpc_freq.QuadPart;
-    return (dt / freq) * WIN32_NS_PER_SEC + ((dt % freq) * WIN32_NS_PER_SEC) / freq;
-}
-
-i64 os_unix_time_sec(void) {
-    FILETIME ft = {0};
-    GetSystemTimeAsFileTime(&ft);
-    u64 ticks = ((u64)ft.dwHighDateTime << 32) | (u64)ft.dwLowDateTime;
-    return (i64)(ticks / WIN32_FILETIME_TICKS_S) - WIN32_FILETIME_EPOCH_S;
-}
-
-f32 os_detect_scroll_multiplier(void) {
-    UINT lines = WIN32_SCROLL_LINES_DEF;
-    if (SystemParametersInfoA(SPI_GETWHEELSCROLLLINES, 0, &lines, 0) &&
-        lines > 0 && lines < WIN32_SCROLL_LINES_MAX) {
-        return f32_clamp(WIN32_SCROLL_MULT_MIN, (f32)lines / (f32)WIN32_SCROLL_LINES_DEF, WIN32_SCROLL_MULT_MAX);
-    }
-    return 1.0f;
-}
-
 /* ---- Window, DIBSection Framebuffer, Input & Multi-Format Clipboard ---- */
 
 typedef struct {
-    SRWLOCK      lock;
+    Win32Lock    lock;
     b32          has_media;
     u8          *png;
     isize        png_len;
@@ -375,7 +391,7 @@ typedef struct {
     OS_MediaMime orig_mime;
 } WinClipPending;
 
-static WinClipPending g_clip = { SRWLOCK_INIT, 0, 0, 0, 0, 0, 0, 0, OS_MIME_NONE };
+static WinClipPending g_clip = { WIN32_LOCK_INIT, 0, 0, 0, 0, 0, 0, 0, OS_MIME_NONE };
 
 typedef struct {
     HWND       hwnd;
@@ -496,7 +512,7 @@ static LRESULT CALLBACK win32_wndproc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
         case WM_NCACTIVATE:
             if (g_win.custom_chrome && !g_win.fullscreen) {
                 if (IsIconic(hwnd)) break;
-                return DefWindowProcW(hwnd, msg, wp, (LPARAM)-1);
+                return win32_def_window_proc_w(hwnd, msg, wp, (LPARAM)-1);
             }
             break;
         case WM_NCHITTEST: {
@@ -639,11 +655,7 @@ static LRESULT CALLBACK win32_wndproc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
             return 0;
         case WM_MOUSEMOVE:
             if (!g_win.tracking_leave) {
-                TRACKMOUSEEVENT tme = {0};
-                tme.cbSize = sizeof(tme);
-                tme.dwFlags = TME_LEAVE;
-                tme.hwndTrack = hwnd;
-                TrackMouseEvent(&tme);
+                win32_track_mouse_leave(hwnd);
                 g_win.tracking_leave = 1;
             }
             g_win.mouse_in_window = 1;
@@ -721,7 +733,7 @@ static LRESULT CALLBACK win32_wndproc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
             win32_mods_on_key(wp, 1);
             u32 mods = win32_mods();
             OS_Key k = win32_translate_vk(wp);
-            b32 is_repeat = ((lp & (1LL << WIN32_KEY_REPEAT_BIT)) != 0) ? 1 : 0;
+            b32 is_repeat = (((u64)(uptr)lp & (1ull << WIN32_KEY_REPEAT_BIT)) != 0u) ? 1 : 0;
             if (inp) {
                 inp->mods = mods;
                 if (k != OS_KEY_NONE && !(k == OS_KEY_F11 && is_repeat) &&
@@ -742,6 +754,11 @@ static LRESULT CALLBACK win32_wndproc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
             u32 mods = win32_mods();
             if (!(mods & (OS_MOD_CTRL | OS_MOD_ALT))) {
                 WCHAR ch = (WCHAR)wp;
+                if (win_is_win9x() && ch > (WCHAR)WIN32_W9X_ASCII_MAX && ch <= (WCHAR)BYTE_MASK) {
+                    char ab = (char)(u8)ch;
+                    WCHAR wc_acp = 0;
+                    if (MultiByteToWideChar(CP_ACP, 0, &ab, 1, &wc_acp, 1) == 1) ch = wc_acp;
+                }
                 if (ch >= WIN32_SURR_HI_MIN && ch <= WIN32_SURR_HI_MAX) {
                     g_win.high_surrogate = ch;
                 } else if (ch >= WIN32_SURR_LO_MIN && ch <= WIN32_SURR_LO_MAX && g_win.high_surrogate) {
@@ -773,21 +790,21 @@ static LRESULT CALLBACK win32_wndproc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
         default:
             break;
     }
-    return DefWindowProcW(hwnd, msg, wp, lp);
+    return win32_def_window_proc_w(hwnd, msg, wp, lp);
 }
 
 b32 os_window_init(i32 w, i32 h, const char *title) {
     win32_cleanup_old_exe();
-    if (SUCCEEDED(CoInitializeEx(0, COINIT_APARTMENTTHREADED))) {
+    if (SUCCEEDED(win32_co_init(COINIT_APARTMENTTHREADED))) {
         g_win.com_init = 1;
     }
     win32_enable_dpi_awareness();
-    g_win.wake_ev = CreateEventW(0, FALSE, FALSE, 0);
-    g_win.fmt_png = RegisterClipboardFormatW(L"PNG");
-    g_win.fmt_gif = RegisterClipboardFormatW(L"GIF");
-    g_win.fmt_jpg = RegisterClipboardFormatW(L"JFIF");
+    g_win.wake_ev = CreateEventA(0, FALSE, FALSE, 0);
+    g_win.fmt_png = win32_register_clipboard_format_w(L"PNG");
+    g_win.fmt_gif = win32_register_clipboard_format_w(L"GIF");
+    g_win.fmt_jpg = win32_register_clipboard_format_w(L"JFIF");
     win32_init_cursors();
-    HINSTANCE hinst = GetModuleHandleW(0);
+    HINSTANCE hinst = GetModuleHandleA(0);
     WNDCLASSEXW wc = {0};
     wc.cbSize = sizeof(wc);
     wc.style = CS_HREDRAW | CS_VREDRAW;
@@ -796,7 +813,7 @@ b32 os_window_init(i32 w, i32 h, const char *title) {
     win32_set_class_icons(&wc, hinst);
     wc.hCursor = g_win.cursors[OS_CURSOR_ARROW];
     wc.lpszClassName = L"OSNativeWindow";
-    RegisterClassExW(&wc);
+    win32_register_class_ex_w(&wc);
     g_win.custom_chrome = g_want_custom_chrome ? 1 : 0;
     i32 init_w = w > WIN32_FB_MIN_DIM ? w : WIN32_INIT_WIN_W;
     i32 init_h = h > WIN32_FB_MIN_DIM ? h : WIN32_INIT_WIN_H;
@@ -808,7 +825,7 @@ b32 os_window_init(i32 w, i32 h, const char *title) {
     wchar_t wtitle[WIN32_TITLE_CAP];
     win32_utf8_to_wide(t0, cstr_len(t0), wtitle, WIN32_TITLE_CAP);
 
-    g_win.hwnd = CreateWindowExW(
+    g_win.hwnd = win32_create_window_ex_w(
         0, wc.lpszClassName, wtitle, WS_OVERLAPPEDWINDOW,
         CW_USEDEFAULT, CW_USEDEFAULT, init_w + frame_w, init_h + frame_h,
         0, 0, hinst, 0);
@@ -838,7 +855,7 @@ b32 os_window_init(i32 w, i32 h, const char *title) {
 void os_window_shutdown(void) {
     win32_drag_preview_shutdown();
     win32_net_shutdown();
-    AcquireSRWLockExclusive(&g_clip.lock);
+    win32_lock_acquire(&g_clip.lock);
     win32_free_clip_triplet(g_clip.png, g_clip.bmp, g_clip.orig);
     g_clip.png = 0;
     g_clip.png_len = 0;
@@ -848,7 +865,7 @@ void os_window_shutdown(void) {
     g_clip.orig_len = 0;
     g_clip.orig_mime = OS_MIME_NONE;
     g_clip.has_media = 0;
-    ReleaseSRWLockExclusive(&g_clip.lock);
+    win32_lock_release(&g_clip.lock);
     if (g_win.hwnd) {
         DestroyWindow(g_win.hwnd);
         g_win.hwnd = 0;
@@ -893,7 +910,7 @@ void os_window_set_extra_wait_handle(void *handle) {
 void os_window_wait_event(i32 timeout_ms) {
     if (timeout_ms == 0) return;
     MSG msg = {0};
-    if (!PeekMessageW(&msg, 0, 0, 0, PM_NOREMOVE)) {
+    if (!win32_peek_message_w(&msg, 0, 0, 0, PM_NOREMOVE)) {
         DWORD wait = (timeout_ms < 0) ? INFINITE : (DWORD)timeout_ms;
         HANDLE handles[WIN32_WAIT_HANDLE_MAX];
         DWORD count = 0;
@@ -922,13 +939,13 @@ void os_window_poll(OS_Input *inp) {
 
     g_win.cur_inp = inp;
     MSG msg = {0};
-    while (PeekMessageW(&msg, 0, 0, 0, PM_REMOVE)) {
+    while (win32_peek_message_w(&msg, 0, 0, 0, PM_REMOVE)) {
         if (msg.message == WM_QUIT) {
             g_win.running = 0;
             break;
         }
         TranslateMessage(&msg);
-        DispatchMessageW(&msg);
+        win32_dispatch_message_w(&msg);
     }
     win32_clipboard_apply_pending();
     g_win.cur_inp = 0;

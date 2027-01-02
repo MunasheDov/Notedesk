@@ -8,6 +8,7 @@
 #include <shellapi.h>
 
 typedef BOOL (WINAPI *WinFileDlgWFn)(LPOPENFILENAMEW);
+typedef BOOL (WINAPI *WinFileDlgAFn)(LPOPENFILENAMEA);
 typedef LPWSTR *(WINAPI *WinCmdLineToArgvWFn)(LPCWSTR, int *);
 
 enum {
@@ -36,12 +37,6 @@ static b32 win32_dialog_file_common(b32 is_save, const char *title, const char *
 
     HMODULE dll = LoadLibraryA("comdlg32.dll");
     if (!dll) return 0;
-    const char *proc = is_save ? "GetSaveFileNameW" : "GetOpenFileNameW";
-    WinFileDlgWFn dlg_fn = (WinFileDlgWFn)(void *)GetProcAddress(dll, proc);
-    if (!dlg_fn) {
-        FreeLibrary(dll);
-        return 0;
-    }
 
     ArenaTemp scratch = scratch_begin(0, 0);
     wchar_t *wfile  = arena_push(scratch.arena, wchar_t, WIN32_PATH_CAP);
@@ -57,30 +52,67 @@ static b32 win32_dialog_file_common(b32 is_save, const char *title, const char *
     const char *t = (title && title[0]) ? title : (is_save ? "Save File" : "Open File");
     win32_utf8_to_wide(t, cstr_len(t), wtitle, WIN32_PATH_CAP);
 
-    static const wchar_t kAllFilter[] = L"All Files (*.*)\0*.*\0Text Files (*.txt;*.md;*.log)\0*.txt;*.md;*.log\0";
-    OPENFILENAMEW ofn;
-    mem_zero(&ofn, sizeof(ofn));
-    ofn.lStructSize     = (DWORD)sizeof(ofn);
-    ofn.hwndOwner       = 0;
-    ofn.lpstrFilter     = kAllFilter;
-    ofn.nFilterIndex    = 1;
-    ofn.lpstrFile       = wfile;
-    ofn.nMaxFile        = WIN32_PATH_CAP;
-    ofn.lpstrInitialDir = wdir[0] ? wdir : 0;
-    ofn.lpstrTitle      = wtitle;
-    ofn.Flags           = is_save
-                              ? (OFN_OVERWRITEPROMPT | OFN_NOCHANGEDIR | OFN_PATHMUSTEXIST | OFN_EXPLORER)
-                              : (OFN_FILEMUSTEXIST | OFN_NOCHANGEDIR | OFN_PATHMUSTEXIST | OFN_EXPLORER);
-
-    if (is_save) {
-        wchar_t *dot = wstr_find_last_char(wfile, L'.');
-        if (dot && dot[1]) ofn.lpstrDefExt = dot + 1;
-    }
-
+    DWORD flags = is_save
+        ? (OFN_OVERWRITEPROMPT | OFN_NOCHANGEDIR | OFN_PATHMUSTEXIST | OFN_EXPLORER)
+        : (OFN_FILEMUSTEXIST | OFN_NOCHANGEDIR | OFN_PATHMUSTEXIST | OFN_EXPLORER);
     b32 ok = 0;
-    if (dlg_fn(&ofn) && wfile[0]) {
-        win32_wide_to_utf8(wfile, -1, out_path, (int)out_cap);
-        ok = out_path[0] != 0;
+
+    if (win_is_win9x()) {
+        const char *proc_a = is_save ? "GetSaveFileNameA" : "GetOpenFileNameA";
+        WinFileDlgAFn dlg_a = (WinFileDlgAFn)(void *)GetProcAddress(dll, proc_a);
+        if (dlg_a) {
+            char *afile = arena_push(scratch.arena, char, WIN32_PATH_CAP);
+            char *adir = arena_push(scratch.arena, char, WIN32_PATH_CAP);
+            char *atitle = arena_push(scratch.arena, char, WIN32_PATH_CAP);
+            win32_w_to_acp(wfile, afile, WIN32_PATH_CAP);
+            win32_w_to_acp(wdir, adir, WIN32_PATH_CAP);
+            win32_w_to_acp(wtitle, atitle, WIN32_PATH_CAP);
+            static const char kAllFilterA[] = "All Files (*.*)\0*.*\0Text Files (*.txt;*.md;*.log)\0*.txt;*.md;*.log\0";
+            OPENFILENAMEA ofna;
+            mem_zero(&ofna, sizeof(ofna));
+            ofna.lStructSize = (DWORD)sizeof(ofna);
+            ofna.lpstrFilter = kAllFilterA;
+            ofna.nFilterIndex = 1;
+            ofna.lpstrFile = afile;
+            ofna.nMaxFile = WIN32_PATH_CAP;
+            ofna.lpstrInitialDir = adir[0] ? adir : 0;
+            ofna.lpstrTitle = atitle;
+            ofna.Flags = flags;
+            if (is_save) {
+                const char *dot = cstr_find_last_char(afile, '.');
+                if (dot && dot[1]) ofna.lpstrDefExt = dot + 1;
+            }
+            if (dlg_a(&ofna) && afile[0]) {
+                win32_acp_to_w(afile, wfile, WIN32_PATH_CAP);
+                win32_wide_to_utf8(wfile, -1, out_path, (int)out_cap);
+                ok = out_path[0] != 0;
+            }
+        }
+    } else {
+        const char *proc = is_save ? "GetSaveFileNameW" : "GetOpenFileNameW";
+        WinFileDlgWFn dlg_fn = (WinFileDlgWFn)(void *)GetProcAddress(dll, proc);
+        if (dlg_fn) {
+            static const wchar_t kAllFilter[] = L"All Files (*.*)\0*.*\0Text Files (*.txt;*.md;*.log)\0*.txt;*.md;*.log\0";
+            OPENFILENAMEW ofn;
+            mem_zero(&ofn, sizeof(ofn));
+            ofn.lStructSize     = (DWORD)sizeof(ofn);
+            ofn.hwndOwner       = 0;
+            ofn.lpstrFilter     = kAllFilter;
+            ofn.nFilterIndex    = 1;
+            ofn.lpstrFile       = wfile;
+            ofn.nMaxFile        = WIN32_PATH_CAP;
+            ofn.lpstrInitialDir = wdir[0] ? wdir : 0;
+            ofn.lpstrTitle      = wtitle;
+            ofn.Flags           = flags;
+            if (is_save) {
+                wchar_t *dot = wstr_find_last_char(wfile, L'.');
+                if (dot && dot[1]) ofn.lpstrDefExt = dot + 1;
+            }
+            if (dlg_fn(&ofn) && wfile[0]) {
+                win32_wide_to_utf8(wfile, -1, out_path, (int)out_cap);
+                ok = out_path[0] != 0;
+            }
+        }
     }
     scratch_end(scratch);
     FreeLibrary(dll);
@@ -111,7 +143,7 @@ b32 os_fs_stat(const char *path, i64 *out_size, i64 *out_mtime, b32 *out_is_dir)
     wchar_t *wpath = arena_push(scratch.arena, wchar_t, WIN32_PATH_CAP);
     win32_utf8_to_wide(path, cstr_len(path), wpath, WIN32_PATH_CAP);
     WIN32_FILE_ATTRIBUTE_DATA fad = {0};
-    b32 ok = GetFileAttributesExW(wpath, GetFileExInfoStandard, &fad) ? 1 : 0;
+    b32 ok = win32_get_file_attributes_ex_w(wpath, &fad);
     scratch_end(scratch);
     if (!ok) return 0;
     b32 is_dir = (fad.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) != 0 ? 1 : 0;
@@ -161,7 +193,7 @@ b32 os_fs_writer_open(OS_FileWriter *w, const char *dst_path) {
         if (win32_utf8_to_wide(w->tmp_path, cstr_len(w->tmp_path), wtmp, WIN32_PATH_CAP) <= 0) {
             break;
         }
-        hf = CreateFileW(wtmp, GENERIC_WRITE, 0, 0, CREATE_NEW, FILE_ATTRIBUTE_NORMAL, 0);
+        hf = win32_create_file_w(wtmp, GENERIC_WRITE, 0, 0, CREATE_NEW, FILE_ATTRIBUTE_NORMAL, 0);
         if (hf != INVALID_HANDLE_VALUE) break;
         if (GetLastError() != ERROR_FILE_EXISTS) break;
     }
@@ -213,13 +245,13 @@ b32 os_fs_writer_commit(OS_FileWriter *w) {
     win32_utf8_to_wide(w->tmp_path, cstr_len(w->tmp_path), wtmp, WIN32_PATH_CAP);
     win32_utf8_to_wide(w->dst_path, cstr_len(w->dst_path), wdst, WIN32_PATH_CAP);
     if (!ok) {
-        DeleteFileW(wtmp);
+        win32_delete_file_w(wtmp);
         scratch_end(scratch);
         return 0;
     }
-    DWORD dattr = GetFileAttributesW(wdst);
+    DWORD dattr = win32_get_file_attributes_w(wdst);
     if (dattr != INVALID_FILE_ATTRIBUTES && (dattr & FILE_ATTRIBUTE_READONLY) != 0) {
-        DeleteFileW(wtmp);
+        win32_delete_file_w(wtmp);
         scratch_end(scratch);
         win32_fs_set_err(OS_FS_READONLY);
         return 0;
@@ -227,7 +259,7 @@ b32 os_fs_writer_commit(OS_FileWriter *w) {
     b32 moved = 0;
     DWORD gle = ERROR_SUCCESS;
     for (i32 tries = 0; tries < WIN32_COMMIT_RETRIES; ++tries) {
-        if (MoveFileExW(wtmp, wdst, MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH)) {
+        if (win32_move_file_ex_w(wtmp, wdst, MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH)) {
             moved = 1;
             break;
         }
@@ -237,7 +269,7 @@ b32 os_fs_writer_commit(OS_FileWriter *w) {
     }
     if (!moved) {
         win32_fs_set_gle(gle);
-        DeleteFileW(wtmp);
+        win32_delete_file_w(wtmp);
     } else {
         win32_fs_set_err(OS_FS_OK);
     }
@@ -252,7 +284,7 @@ void os_fs_writer_abort(OS_FileWriter *w) {
         ArenaTemp scratch = scratch_begin(0, 0);
         wchar_t *wtmp = arena_push(scratch.arena, wchar_t, WIN32_PATH_CAP);
         win32_utf8_to_wide(w->tmp_path, cstr_len(w->tmp_path), wtmp, WIN32_PATH_CAP);
-        DeleteFileW(wtmp);
+        win32_delete_file_w(wtmp);
         scratch_end(scratch);
     }
     mem_zero(w, sizeof(*w));
@@ -280,30 +312,34 @@ b32 os_instance_acquire(const char *lock_path, OS_InstanceLock *out_lock) {
     wchar_t *wpath = arena_push(scratch.arena, wchar_t, WIN32_PATH_CAP);
     win32_utf8_to_wide(lock_path, cstr_len(lock_path), wpath, WIN32_PATH_CAP);
     DWORD share = FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE;
-    HANDLE hf = CreateFileW(wpath, GENERIC_READ | GENERIC_WRITE, share, 0,
-                            OPEN_ALWAYS, FILE_ATTRIBUTE_NORMAL, 0);
+    HANDLE hf = win32_create_file_w(wpath, GENERIC_READ | GENERIC_WRITE, share, 0,
+                                    OPEN_ALWAYS, FILE_ATTRIBUTE_NORMAL, 0);
     if (hf == INVALID_HANDLE_VALUE) {
         win32_mkdir_parent_of_w(wpath);
-        hf = CreateFileW(wpath, GENERIC_READ | GENERIC_WRITE, share, 0,
-                         OPEN_ALWAYS, FILE_ATTRIBUTE_NORMAL, 0);
+        hf = win32_create_file_w(wpath, GENERIC_READ | GENERIC_WRITE, share, 0,
+                                 OPEN_ALWAYS, FILE_ATTRIBUTE_NORMAL, 0);
     }
     scratch_end(scratch);
     if (hf == INVALID_HANDLE_VALUE) return 1;
 
-    OVERLAPPED ov_gate = {0};
-    ov_gate.Offset = 1;
-    b32 got_gate = LockFileEx(hf, LOCKFILE_EXCLUSIVE_LOCK, 0, 1, 0, &ov_gate) ? 1 : 0;
-
-    OVERLAPPED ov_pres = {0};
     b32 is_primary = 1;
-    if (LockFileEx(hf, LOCKFILE_EXCLUSIVE_LOCK | LOCKFILE_FAIL_IMMEDIATELY, 0, 1, 0, &ov_pres)) {
-        (void)UnlockFileEx(hf, 0, 1, 0, &ov_pres);
-        (void)LockFileEx(hf, 0, 0, 1, 0, &ov_pres);
+    if (win32_has_lock_file_ex()) {
+        OVERLAPPED ov_gate = {0};
+        ov_gate.Offset = 1;
+        b32 got_gate = win32_lock_file_ex(hf, LOCKFILE_EXCLUSIVE_LOCK, 1, 0, &ov_gate) ? 1 : 0;
+
+        OVERLAPPED ov_pres = {0};
+        if (win32_lock_file_ex(hf, LOCKFILE_EXCLUSIVE_LOCK | LOCKFILE_FAIL_IMMEDIATELY, 1, 0, &ov_pres)) {
+            (void)win32_unlock_file_ex(hf, 1, 0, &ov_pres);
+            (void)win32_lock_file_ex(hf, 0, 1, 0, &ov_pres);
+        } else {
+            is_primary = 0;
+            (void)win32_lock_file_ex(hf, 0, 1, 0, &ov_pres);
+        }
+        if (got_gate) (void)win32_unlock_file_ex(hf, 1, 0, &ov_gate);
     } else {
-        is_primary = 0;
-        (void)LockFileEx(hf, 0, 0, 1, 0, &ov_pres);
+        is_primary = LockFile(hf, 0, 0, 1, 0) ? 1 : 0;
     }
-    if (got_gate) (void)UnlockFileEx(hf, 0, 1, 0, &ov_gate);
 
     if (out_lock) {
         out_lock->h = (void *)hf;
@@ -330,8 +366,8 @@ enum {
 static b32 win32_move_exe_to_old(const wchar_t *wexe, wchar_t *wold, isize cap) {
     wstr_copy(wold, cap, wexe);
     wstr_append(wold, cap, L".old");
-    DeleteFileW(wold);
-    if (MoveFileExW(wexe, wold, MOVEFILE_REPLACE_EXISTING)) return 1;
+    win32_delete_file_w(wold);
+    if (win32_move_file_ex_w(wexe, wold, MOVEFILE_REPLACE_EXISTING)) return 1;
 
     DWORD pid = GetCurrentProcessId();
     char sfx[WIN32_SELF_OLD_MARGIN];
@@ -342,7 +378,7 @@ static b32 win32_move_exe_to_old(const wchar_t *wexe, wchar_t *wold, isize cap) 
         win32_utf8_to_wide(sfx, slen, wsfx, WIN32_SELF_OLD_MARGIN);
         wstr_copy(wold, cap, wexe);
         wstr_append(wold, cap, wsfx);
-        if (MoveFileExW(wexe, wold, 0)) return 1;
+        if (win32_move_file_ex_w(wexe, wold, 0)) return 1;
     }
     return 0;
 }
@@ -358,7 +394,7 @@ b32 os_self_replace_and_restart(const char *staged_path) {
         return 0;
     }
 
-    DWORD n = GetModuleFileNameW(0, wexe, WIN32_PATH_CAP);
+    DWORD n = win32_get_module_file_name_w(0, wexe, WIN32_PATH_CAP);
     if (n == 0 || (isize)n + WIN32_SELF_OLD_MARGIN >= WIN32_PATH_CAP) {
         scratch_end(scratch);
         return 0;
@@ -371,14 +407,14 @@ b32 os_self_replace_and_restart(const char *staged_path) {
 
     b32 copied = 0;
     for (i32 tries = 0; tries < WIN32_SELF_COPY_TRIES; ++tries) {
-        if (CopyFileW(wstaged, wexe, FALSE)) {
+        if (win32_copy_file_w(wstaged, wexe, FALSE)) {
             copied = 1;
             break;
         }
         Sleep(WIN32_SELF_COPY_WAIT_MS);
     }
     if (!copied) {
-        MoveFileExW(wold, wexe, MOVEFILE_REPLACE_EXISTING);
+        win32_move_file_ex_w(wold, wexe, MOVEFILE_REPLACE_EXISTING);
         scratch_end(scratch);
         return 0;
     }
@@ -388,13 +424,13 @@ b32 os_self_replace_and_restart(const char *staged_path) {
     mem_zero(&si, sizeof(si));
     mem_zero(&pi, sizeof(pi));
     si.cb = sizeof(si);
-    if (CreateProcessW(wexe, 0, 0, 0, FALSE, 0, 0, 0, &si, &pi)) {
-        DeleteFileW(wstaged);
+    if (win32_create_process_w(wexe, 0, 0, 0, FALSE, 0, 0, 0, &si, &pi)) {
+        win32_delete_file_w(wstaged);
         CloseHandle(pi.hThread);
         CloseHandle(pi.hProcess);
         ExitProcess(0);
     }
-    MoveFileExW(wold, wexe, MOVEFILE_REPLACE_EXISTING);
+    win32_move_file_ex_w(wold, wexe, MOVEFILE_REPLACE_EXISTING);
     scratch_end(scratch);
     return 0;
 }
@@ -403,14 +439,54 @@ void os_fast_exit(i32 code) {
     ExitProcess((UINT)code);
 }
 
+static isize win32_parse_cmdline_a(const char *cmd, Arena *a, Str *out_args, isize max_args) {
+    if (!cmd || !cmd[0]) return 0;
+    ArenaTemp scratch = scratch_begin(&a, 1);
+    char *tok = arena_push(scratch.arena, char, WIN32_PATH_CAP);
+    wchar_t *wtok = arena_push(scratch.arena, wchar_t, WIN32_PATH_CAP);
+    char *utf8 = arena_push(scratch.arena, char, WIN32_PATH_CAP);
+    isize count = 0;
+    isize arg_idx = 0;
+    const char *p = cmd;
+    while (*p && count < max_args) {
+        while (*p == ' ' || *p == '\t') ++p;
+        if (!*p) break;
+        isize tn = 0;
+        b32 in_q = 0;
+        while (*p && (in_q || (*p != ' ' && *p != '\t'))) {
+            if (*p == '"') {
+                in_q = !in_q;
+                ++p;
+                continue;
+            }
+            if (tn + 1 < WIN32_PATH_CAP) tok[tn++] = *p;
+            ++p;
+        }
+        tok[tn] = 0;
+        if (arg_idx > 0 && tn > 0) {
+            win32_acp_to_w(tok, wtok, WIN32_PATH_CAP);
+            int u8n = win32_wide_to_utf8(wtok, -1, utf8, WIN32_PATH_CAP);
+            if (u8n > 0 && utf8[0]) {
+                out_args[count++] = str_clone(a, str_from_cstr(utf8));
+            }
+        }
+        arg_idx++;
+    }
+    scratch_end(scratch);
+    return count;
+}
+
 isize os_get_cli_args(Arena *a, Str *out_args, isize max_args) {
     if (!a || !out_args || max_args <= 0) return 0;
+    if (win_is_win9x()) {
+        return win32_parse_cmdline_a(GetCommandLineA(), a, out_args, max_args);
+    }
     HMODULE sh = LoadLibraryA("shell32.dll");
-    if (!sh) return 0;
+    if (!sh) return win32_parse_cmdline_a(GetCommandLineA(), a, out_args, max_args);
     WinCmdLineToArgvWFn parse_fn = (WinCmdLineToArgvWFn)(void *)GetProcAddress(sh, "CommandLineToArgvW");
     if (!parse_fn) {
         FreeLibrary(sh);
-        return 0;
+        return win32_parse_cmdline_a(GetCommandLineA(), a, out_args, max_args);
     }
     int argc = 0;
     LPWSTR *wargv = parse_fn(GetCommandLineW(), &argc);
@@ -489,7 +565,7 @@ b32 os_register_default_apps(const char *app_name, const char *exe_path,
                              const char *const *exts, isize ext_count,
                              b32 add_context_menu,
                              const u8 *icon_png, isize icon_png_len) {
-    if (!app_name || !app_name[0]) return 0;
+    if (!app_name || !app_name[0] || win_is_win9x()) return 0;
     (void)os_register_open_with(app_name, exe_path, exts, ext_count, icon_png, icon_png_len);
 
     HMODULE adv = LoadLibraryA("advapi32.dll");
@@ -625,7 +701,7 @@ b32 os_register_default_apps(const char *app_name, const char *exe_path,
 }
 
 void os_open_default_apps_ui(void) {
-    (void)ShellExecuteW(0, L"open", L"ms-settings:defaultapps", 0, 0, SW_SHOWNORMAL);
+    (void)win32_shell_execute_w(0, L"open", L"ms-settings:defaultapps", 0, 0, SW_SHOWNORMAL);
 }
 
 b32 os_print_document(const char *title, const char *file_path, const char *pdf_path) {
@@ -636,25 +712,20 @@ b32 os_print_document(const char *title, const char *file_path, const char *pdf_
     ArenaTemp scratch = scratch_begin(0, 0);
     wchar_t *wpath = arena_push(scratch.arena, wchar_t, WIN32_PATH_CAP);
     if (win32_utf8_to_wide(target, cstr_len(target), wpath, WIN32_PATH_CAP) <= 0 ||
-        GetFileAttributesW(wpath) == INVALID_FILE_ATTRIBUTES) {
+        win32_get_file_attributes_w(wpath) == INVALID_FILE_ATTRIBUTES) {
         scratch_end(scratch);
         return 0;
     }
-    HINSTANCE res = ShellExecuteW(0, L"print", wpath, 0, 0, SW_HIDE);
+    HINSTANCE res = win32_shell_execute_w(0, L"print", wpath, 0, 0, SW_HIDE);
     if ((isize)(uptr)res <= WIN32_SHELLEXEC_OK_MIN) {
-        res = ShellExecuteW(0, L"open", wpath, 0, 0, SW_SHOWNORMAL);
+        res = win32_shell_execute_w(0, L"open", wpath, 0, 0, SW_SHOWNORMAL);
     }
     scratch_end(scratch);
     return ((isize)(uptr)res > WIN32_SHELLEXEC_OK_MIN) ? 1 : 0;
 }
 
 void os_attach_parent_console(void) {
-    HMODULE k32 = GetModuleHandleA("kernel32.dll");
-    if (!k32) return;
-    WinFsAttachConsoleFn fn = (WinFsAttachConsoleFn)(void *)GetProcAddress(k32, "AttachConsole");
-    if (fn) {
-        (void)fn((DWORD)WIN32_ATTACH_PARENT_PROC);
-    }
+    (void)win32_attach_console((DWORD)WIN32_ATTACH_PARENT_PROC);
 }
 
 #ifndef PROCESS_QUERY_LIMITED_INFORMATION
@@ -669,6 +740,7 @@ b32 os_pid_alive(u32 pid) {
     if (pid == 0u) return 0;
     if (pid == (u32)GetCurrentProcessId()) return 1;
     HANDLE h = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, (DWORD)pid);
+    if (!h) h = OpenProcess(PROCESS_QUERY_INFORMATION, FALSE, (DWORD)pid);
     if (!h) h = OpenProcess(SYNCHRONIZE, FALSE, (DWORD)pid);
     if (!h) return (GetLastError() == ERROR_ACCESS_DENIED) ? 1 : 0;
     DWORD code = 0;
@@ -748,7 +820,7 @@ b32 os_spawn_detached(const char *exe_path, const char *const *argv, isize argc)
     STARTUPINFOW si = {0};
     PROCESS_INFORMATION pi = {0};
     si.cb = (DWORD)sizeof(si);
-    BOOL ok = CreateProcessW(wexe, wcmd, 0, 0, FALSE, (DWORD)WIN32_DETACHED_PROC_FLAG, 0, 0, &si, &pi);
+    BOOL ok = win32_create_process_w(wexe, wcmd, 0, 0, FALSE, (DWORD)WIN32_DETACHED_PROC_FLAG, 0, 0, &si, &pi);
     if (ok) {
         CloseHandle(pi.hThread);
         CloseHandle(pi.hProcess);
@@ -860,7 +932,7 @@ b32 os_fs_abs_path(const char *path, char *out, isize cap) {
     wchar_t *wabs = arena_push(scratch.arena, wchar_t, WIN32_PATH_CAP);
     b32 ok = 0;
     if (win32_utf8_to_wide(path, cstr_len(path), wsrc, WIN32_PATH_CAP) > 0) {
-        DWORD n = GetFullPathNameW(wsrc, WIN32_PATH_CAP, wabs, 0);
+        DWORD n = win32_get_full_path_name_w(wsrc, WIN32_PATH_CAP, wabs, 0);
         if (n > 0 && n < (DWORD)WIN32_PATH_CAP) {
             i32 ulen = (i32)win32_wide_to_utf8(wabs, (int)n, out, (int)cap);
             if (ulen > 0) ok = 1;

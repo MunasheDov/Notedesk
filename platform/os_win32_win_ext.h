@@ -33,35 +33,35 @@ static Win32DragPreview g_win_drag = {0};
 
 static void win32_set_class_icons(WNDCLASSEXW *wc, HINSTANCE hinst) {
     if (!wc) return;
-    HICON big = (HICON)LoadImageW(hinst, MAKEINTRESOURCEW(1), IMAGE_ICON,
-                                  0, 0, LR_DEFAULTSIZE | LR_SHARED);
-    HICON sm  = (HICON)LoadImageW(hinst, MAKEINTRESOURCEW(1), IMAGE_ICON,
-                                  GetSystemMetrics(SM_CXSMICON), GetSystemMetrics(SM_CYSMICON),
-                                  LR_SHARED);
+    HICON big = (HICON)win32_load_image_w(hinst, MAKEINTRESOURCEW(1), IMAGE_ICON,
+                                          0, 0, LR_DEFAULTSIZE | LR_SHARED);
+    HICON sm  = (HICON)win32_load_image_w(hinst, MAKEINTRESOURCEW(1), IMAGE_ICON,
+                                          GetSystemMetrics(SM_CXSMICON), GetSystemMetrics(SM_CYSMICON),
+                                          LR_SHARED);
     wc->hIcon   = big ? big : LoadIconA(0, IDI_APPLICATION);
     wc->hIconSm = sm ? sm : wc->hIcon;
 }
 
 static void win32_apply_window_icons(HWND hwnd) {
     if (!hwnd) return;
-    HINSTANCE hinst = GetModuleHandleW(0);
+    HINSTANCE hinst = GetModuleHandleA(0);
     i32 big_w = win32_system_metric_dpi(hwnd, SM_CXICON);
     i32 big_h = win32_system_metric_dpi(hwnd, SM_CYICON);
     i32 sm_w  = win32_system_metric_dpi(hwnd, SM_CXSMICON);
     i32 sm_h  = win32_system_metric_dpi(hwnd, SM_CYSMICON);
 
-    HICON big = (HICON)LoadImageW(hinst, MAKEINTRESOURCEW(1), IMAGE_ICON,
-                                  (int)big_w, (int)big_h, LR_DEFAULTCOLOR);
+    HICON big = (HICON)win32_load_image_w(hinst, MAKEINTRESOURCEW(1), IMAGE_ICON,
+                                          big_w, big_h, LR_DEFAULTCOLOR);
     if (big) {
-        SendMessageW(hwnd, WM_SETICON, ICON_BIG, (LPARAM)big);
+        win32_send_message_w(hwnd, WM_SETICON, ICON_BIG, (LPARAM)big);
         if (g_win.hicon && g_win.hicon != big) DestroyIcon(g_win.hicon);
         g_win.hicon = big;
     }
 
-    HICON sm = (HICON)LoadImageW(hinst, MAKEINTRESOURCEW(1), IMAGE_ICON,
-                                 (int)sm_w, (int)sm_h, LR_DEFAULTCOLOR);
+    HICON sm = (HICON)win32_load_image_w(hinst, MAKEINTRESOURCEW(1), IMAGE_ICON,
+                                         sm_w, sm_h, LR_DEFAULTCOLOR);
     if (sm) {
-        SendMessageW(hwnd, WM_SETICON, ICON_SMALL, (LPARAM)sm);
+        win32_send_message_w(hwnd, WM_SETICON, ICON_SMALL, (LPARAM)sm);
         if (g_win.hicon_sm && g_win.hicon_sm != sm) DestroyIcon(g_win.hicon_sm);
         g_win.hicon_sm = sm;
     }
@@ -109,7 +109,7 @@ static BOOL CALLBACK win32_zhit_enum_cb(HWND hwnd, LPARAM lp) {
     Win32ZHitCtx *ctx = (Win32ZHitCtx *)lp;
     if (!ctx || hwnd == g_win.hwnd || hwnd == g_win_drag.hwnd) return TRUE;
     if (!IsWindowVisible(hwnd) || IsIconic(hwnd)) return TRUE;
-    LONG_PTR ex = GetWindowLongPtrW(hwnd, GWL_EXSTYLE);
+    LONG_PTR ex = win32_get_window_long_ptr_w(hwnd, GWL_EXSTYLE);
     if ((ex & WS_EX_TRANSPARENT) != 0 && (ex & WS_EX_LAYERED) != 0) return TRUE;
     if (ctx->dwm_get_attr) {
         DWORD cloaked = 0;
@@ -170,26 +170,27 @@ static void win32_drag_preview_shutdown(void) {
 }
 
 b32 os_drag_preview_show(i32 screen_x, i32 screen_y, i32 w, i32 h, const u32 *bgra_pixels) {
+    if (!win32_has_update_layered_window()) return 0;
     if (!bgra_pixels || w <= 0 || h <= 0 ||
         w > WIN32_DRAG_MAX_DIM || h > WIN32_DRAG_MAX_DIM) {
         return 0;
     }
-    HINSTANCE hinst = GetModuleHandleW(0);
+    HINSTANCE hinst = GetModuleHandleA(0);
     static const WCHAR kCls[] = L"NoteDeskDragPreview";
     if (!g_win_drag.cls_reg) {
         WNDCLASSEXW wc = {0};
         wc.cbSize = (UINT)sizeof(wc);
-        wc.lpfnWndProc = DefWindowProcW;
+        wc.lpfnWndProc = win_is_win9x() ? DefWindowProcA : DefWindowProcW;
         wc.hInstance = hinst;
         wc.lpszClassName = kCls;
-        RegisterClassExW(&wc);
+        win32_register_class_ex_w(&wc);
         g_win_drag.cls_reg = 1;
     }
     if (!g_win_drag.hwnd) {
         DWORD ex = WS_EX_LAYERED | WS_EX_TRANSPARENT | WS_EX_TOPMOST |
                    WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE;
-        g_win_drag.hwnd = CreateWindowExW(ex, kCls, L"", WS_POPUP, (int)screen_x, (int)screen_y,
-                                          (int)w, (int)h, 0, 0, hinst, 0);
+        g_win_drag.hwnd = win32_create_window_ex_w(ex, kCls, L"", WS_POPUP, screen_x, screen_y,
+                                                   w, h, 0, 0, hinst, 0);
         if (!g_win_drag.hwnd) return 0;
     }
     if (!g_win_drag.mem_dc) g_win_drag.mem_dc = CreateCompatibleDC(0);
@@ -232,8 +233,8 @@ b32 os_drag_preview_show(i32 screen_x, i32 screen_y, i32 w, i32 h, const u32 *bg
     bf.SourceConstantAlpha = (BYTE)WIN32_ALPHA_MAX;
     bf.AlphaFormat = AC_SRC_ALPHA;
     HDC screen_dc = GetDC(0);
-    UpdateLayeredWindow(g_win_drag.hwnd, screen_dc, &pt_dst, &sz, g_win_drag.mem_dc, &pt_src,
-                        0, &bf, ULW_ALPHA);
+    win32_update_layered_window(g_win_drag.hwnd, screen_dc, &pt_dst, &sz, g_win_drag.mem_dc, &pt_src,
+                                0, &bf, ULW_ALPHA);
     if (screen_dc) ReleaseDC(0, screen_dc);
     if (!g_win_drag.visible) {
         ShowWindow(g_win_drag.hwnd, SW_SHOWNOACTIVATE);
@@ -371,4 +372,57 @@ static OS_Key win32_translate_vk(WPARAM vk) {
             if (vk >= 'A' && vk <= 'Z') return (OS_Key)(OS_KEY_A + (OS_Key)(vk - 'A'));
             return OS_KEY_NONE;
     }
+}
+
+/* ---- High-Resolution Clock & Scroll Multiplier ---- */
+
+static volatile LONG g_qpc_ready = 0;
+static volatile LONG g_qpc_lock  = 0;
+static LARGE_INTEGER g_qpc_freq  = {0};
+static LARGE_INTEGER g_qpc_start = {0};
+
+static b32 win32_qpc_ensure_init(void) {
+    if (!__atomic_load_n(&g_qpc_ready, __ATOMIC_ACQUIRE)) {
+        while (InterlockedExchange(&g_qpc_lock, 1) != 0) Sleep(0);
+        if (!g_qpc_ready) {
+            QueryPerformanceFrequency(&g_qpc_freq);
+            QueryPerformanceCounter(&g_qpc_start);
+            __atomic_store_n(&g_qpc_ready, 1, __ATOMIC_RELEASE);
+        }
+        InterlockedExchange(&g_qpc_lock, 0);
+    }
+    return g_qpc_freq.QuadPart > 0;
+}
+
+f64 os_now_sec(void) {
+    if (!win32_qpc_ensure_init()) return 0.0;
+    LARGE_INTEGER now = {0};
+    QueryPerformanceCounter(&now);
+    LONGLONG dt = (now.QuadPart >= g_qpc_start.QuadPart) ? (now.QuadPart - g_qpc_start.QuadPart) : 0;
+    return (f64)dt / (f64)g_qpc_freq.QuadPart;
+}
+
+u64 os_now_ns(void) {
+    if (!win32_qpc_ensure_init()) return 0;
+    LARGE_INTEGER now = {0};
+    QueryPerformanceCounter(&now);
+    u64 dt = (now.QuadPart >= g_qpc_start.QuadPart) ? (u64)(now.QuadPart - g_qpc_start.QuadPart) : 0;
+    u64 freq = (u64)g_qpc_freq.QuadPart;
+    return (dt / freq) * WIN32_NS_PER_SEC + ((dt % freq) * WIN32_NS_PER_SEC) / freq;
+}
+
+i64 os_unix_time_sec(void) {
+    FILETIME ft = {0};
+    GetSystemTimeAsFileTime(&ft);
+    u64 ticks = ((u64)ft.dwHighDateTime << WIN32_COMPAT_U32_SHIFT) | (u64)ft.dwLowDateTime;
+    return (i64)(ticks / WIN32_FILETIME_TICKS_S) - WIN32_FILETIME_EPOCH_S;
+}
+
+f32 os_detect_scroll_multiplier(void) {
+    UINT lines = WIN32_SCROLL_LINES_DEF;
+    if (SystemParametersInfoA(SPI_GETWHEELSCROLLLINES, 0, &lines, 0) &&
+        lines > 0 && lines < WIN32_SCROLL_LINES_MAX) {
+        return f32_clamp(WIN32_SCROLL_MULT_MIN, (f32)lines / (f32)WIN32_SCROLL_LINES_DEF, WIN32_SCROLL_MULT_MAX);
+    }
+    return 1.0f;
 }

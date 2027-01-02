@@ -91,14 +91,14 @@ static const wchar_t *const kWinFallbackFamilies[WIN_FALLBACK_MAX] = {
 };
 
 static u8 *win_read_file_w(const wchar_t *path, DWORD *out_len) {
-    HANDLE hf = CreateFileW(path, GENERIC_READ, FILE_SHARE_READ, 0, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, 0);
+    HANDLE hf = win32_create_file_w(path, GENERIC_READ, FILE_SHARE_READ, 0, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, 0);
     if (hf == INVALID_HANDLE_VALUE) return 0;
-    LARGE_INTEGER fsz = {0};
-    if (!GetFileSizeEx(hf, &fsz) || fsz.QuadPart <= 0 || fsz.QuadPart > (LONGLONG)MB(WIN_FONT_FILE_MAX_MB)) {
+    i64 fsz = 0;
+    if (!win32_get_file_size(hf, &fsz) || fsz <= 0 || fsz > (i64)MB(WIN_FONT_FILE_MAX_MB)) {
         CloseHandle(hf);
         return 0;
     }
-    DWORD len = (DWORD)fsz.QuadPart;
+    DWORD len = (DWORD)fsz;
     u8 *buf = (u8 *)os_mem_alloc((usize)len);
     if (!buf) {
         CloseHandle(hf);
@@ -147,12 +147,12 @@ static b32 try_add_private_font_bundled(const wchar_t *fname) {
     if (!buf) return 0;
     b32 ok = 0;
     DWORD installed = 0;
-    HANDLE fh = AddFontMemResourceEx(buf, len, 0, &installed);
+    HANDLE fh = win32_add_font_mem_resource(buf, len, &installed);
     if (fh && installed > 0 && g_priv_font_count < WIN_PRIV_FONT_MAX) {
         g_priv_font_handles[g_priv_font_count++] = fh;
         ok = 1;
     } else if (fh) {
-        RemoveFontMemResourceEx(fh);
+        win32_remove_font_mem_resource(fh);
     }
     os_mem_free(buf);
     return ok;
@@ -325,7 +325,7 @@ static b32 win_family_exists_w(const char *u8_name, const wchar_t *wname) {
     lf.lfCharSet = DEFAULT_CHARSET;
     wstr_copy(lf.lfFaceName, LF_FACESIZE, wname);
     b32 found = 0;
-    EnumFontFamiliesExW(dc, &lf, win_family_exists_cb, (LPARAM)&found, 0);
+    win32_enum_font_families_ex_w(dc, &lf, win_family_exists_cb, (LPARAM)&found);
     if (dc != g_font_dc) DeleteDC(dc);
     return found;
 }
@@ -393,7 +393,7 @@ isize os_font_list_families(OS_FontFamily *out_families, isize max_families) {
     if (dc) {
         LOGFONTW lf = {0};
         lf.lfCharSet = DEFAULT_CHARSET;
-        EnumFontFamiliesExW(dc, &lf, win_enum_font_cb, (LPARAM)&ctx, 0);
+        win32_enum_font_families_ex_w(dc, &lf, win_enum_font_cb, (LPARAM)&ctx);
         DeleteDC(dc);
     }
     os_font_family_sort_range(out_families, pinned, ctx.count);
@@ -426,7 +426,7 @@ void os_font_shutdown(void) {
     }
     for (int i = 0; i < g_priv_font_count; ++i) {
         if (g_priv_font_handles[i]) {
-            RemoveFontMemResourceEx(g_priv_font_handles[i]);
+            win32_remove_font_mem_resource(g_priv_font_handles[i]);
             g_priv_font_handles[i] = 0;
         }
     }
@@ -454,7 +454,7 @@ static HFONT create_font_w(const wchar_t *family, i32 px, b32 bold, b32 italic) 
     lf.lfQuality = ANTIALIASED_QUALITY;
     lf.lfPitchAndFamily = DEFAULT_PITCH | FF_DONTCARE;
     wstr_copy(lf.lfFaceName, LF_FACESIZE, family);
-    return CreateFontIndirectW(&lf);
+    return win32_create_font_indirect_w(&lf);
 }
 
 static void win_ensure_embedded_cjk(void) {
@@ -495,11 +495,11 @@ static void win_ensure_embedded_cjk(void) {
         fl = (usize)dec;
     }
     DWORD installed = 0;
-    HANDLE fh = AddFontMemResourceEx((void *)fp, (DWORD)fl, 0, &installed);
+    HANDLE fh = win32_add_font_mem_resource((void *)fp, (DWORD)fl, &installed);
     os_mem_free(raw);
     os_mem_free(disk);
     if (!fh || installed == 0 || g_priv_font_count >= WIN_PRIV_FONT_MAX) {
-        if (fh) RemoveFontMemResourceEx(fh);
+        if (fh) win32_remove_font_mem_resource(fh);
         return;
     }
     g_priv_font_handles[g_priv_font_count++] = fh;
@@ -632,7 +632,7 @@ static WinFontBucket *win_font_get_bucket(OS_FontStyle style, i32 px) {
     if (g_font_dc && b->primary) {
         HGDIOBJ old = SelectObject(g_font_dc, b->primary);
         TEXTMETRICW tm = {0};
-        if (GetTextMetricsW(g_font_dc, &tm)) {
+        if (win32_get_text_metrics_w(g_font_dc, &tm)) {
             i32 asc  = (i32)tm.tmAscent;
             i32 desc = (i32)tm.tmDescent;
             i32 lh   = (i32)(tm.tmHeight + tm.tmExternalLeading);
@@ -648,18 +648,12 @@ static WinFontBucket *win_font_get_bucket(OS_FontStyle style, i32 px) {
     return b;
 }
 
-static b32 font_has_codepoint(HFONT hf, u32 cp, WORD *out_gid) {
+static b32 font_has_codepoint(HFONT hf, u32 cp, WORD *out_gid, b32 *out_is_gid) {
     if (!hf || !g_font_dc || cp > WIN_BMP_CP_MAX) return 0;
     HGDIOBJ old = SelectObject(g_font_dc, hf);
-    WCHAR wc = (WCHAR)cp;
-    WORD gid = WIN_GID_MISSING;
-    b32 ok = (GetGlyphIndicesW(g_font_dc, &wc, 1, &gid, GGI_MARK_NONEXISTING_GLYPHS) == 1 && gid != WIN_GID_MISSING);
+    b32 ok = win32_get_glyph_index_w(g_font_dc, cp, out_gid, out_is_gid);
     SelectObject(g_font_dc, old);
-    if (ok) {
-        *out_gid = gid;
-        return 1;
-    }
-    return 0;
+    return ok;
 }
 
 OS_FontMetrics os_font_metrics(OS_FontStyle style, i32 px) {
@@ -809,7 +803,8 @@ static void win_rasterize_glyph(WinFontBucket *b, u32 cp, i32 phase, OS_GlyphSlo
     if (g_font_dc && b->primary) {
         HFONT chosen = b->primary;
         WORD gid = 0;
-        b32 found = font_has_codepoint(b->primary, cp, &gid);
+        b32 is_gid = 0;
+        b32 found = font_has_codepoint(b->primary, cp, &gid, &is_gid);
         if (!found) {
             b32 bold = win_style_is_bold(b->style);
             b32 italic = win_style_is_italic(b->style);
@@ -818,7 +813,7 @@ static void win_rasterize_glyph(WinFontBucket *b, u32 cp, i32 phase, OS_GlyphSlo
                     b->fb_tried[fi] = 1;
                     b->fallbacks[fi] = create_font_w(kWinFallbackFamilies[fi], b->px, bold, italic);
                 }
-                if (font_has_codepoint(b->fallbacks[fi], cp, &gid)) {
+                if (font_has_codepoint(b->fallbacks[fi], cp, &gid, &is_gid)) {
                     chosen = b->fallbacks[fi];
                     found = 1;
                     break;
@@ -830,14 +825,14 @@ static void win_rasterize_glyph(WinFontBucket *b, u32 cp, i32 phase, OS_GlyphSlo
             if (!b->cjk_fallback && g_embedded_cjk_ok) {
                 b->cjk_fallback = create_font_w(L"Droid Sans Fallback", b->px, 0, 0);
             }
-            if (b->cjk_fallback && font_has_codepoint(b->cjk_fallback, cp, &gid)) {
+            if (b->cjk_fallback && font_has_codepoint(b->cjk_fallback, cp, &gid, &is_gid)) {
                 chosen = b->cjk_fallback;
                 found = 1;
             }
         }
         if (!found) {
             chosen = b->primary;
-            font_has_codepoint(b->primary, '?', &gid);
+            font_has_codepoint(b->primary, '?', &gid, &is_gid);
         }
 
         HGDIOBJ old = SelectObject(g_font_dc, chosen);
@@ -845,8 +840,8 @@ static void win_rasterize_glyph(WinFontBucket *b, u32 cp, i32 phase, OS_GlyphSlo
         mat.eM11.value = 1;
         mat.eM22.value = 1;
         GLYPHMETRICS gm = {0};
-        DWORD sz = GetGlyphOutlineW(g_font_dc, gid, GGO_GRAY8_BITMAP | GGO_GLYPH_INDEX,
-                                    &gm, 0, 0, &mat);
+        UINT ggo_fmt = GGO_GRAY8_BITMAP | (is_gid ? (UINT)GGO_GLYPH_INDEX : 0u);
+        DWORD sz = win32_get_glyph_outline_w(g_font_dc, gid, ggo_fmt, &gm, 0, 0, &mat);
         if (sz != GDI_ERROR) {
             i32 adv = (i32)gm.gmCellIncX;
             if (adv <= 0 && gm.gmBlackBoxX > 0) adv = (i32)gm.gmBlackBoxX + 1;
@@ -860,8 +855,7 @@ static void win_rasterize_glyph(WinFontBucket *b, u32 cp, i32 phase, OS_GlyphSlo
                 u32 need = (u32)(bw * bh);
                 u8 *tmp = (u8 *)os_mem_alloc(sz);
                 if (tmp) {
-                    if (GetGlyphOutlineW(g_font_dc, gid, GGO_GRAY8_BITMAP | GGO_GLYPH_INDEX,
-                                         &gm, sz, tmp, &mat) != GDI_ERROR) {
+                    if (win32_get_glyph_outline_w(g_font_dc, gid, ggo_fmt, &gm, sz, tmp, &mat) != GDI_ERROR) {
                         i32 stride = (bw + WIN_STRIDE_ALIGN) & ~WIN_STRIDE_ALIGN;
                         if ((u64)bh * (u64)stride <= (u64)sz) {
                             u8 *dst = os_font_atlas_alloc_glyph(&b->atlas, need);
@@ -887,10 +881,8 @@ static void win_rasterize_glyph(WinFontBucket *b, u32 cp, i32 phase, OS_GlyphSlo
                 }
             }
         } else {
-            /* Whitespace / empty glyph: query advance via GetCharABCWidthsI */
-            ABC abc = {0};
-            if (GetCharABCWidthsI(g_font_dc, gid, 1, 0, &abc)) {
-                i32 adv = i32_max(1, abc.abcA + (i32)abc.abcB + abc.abcC);
+            i32 adv = 0;
+            if (win32_get_char_advance(g_font_dc, gid, is_gid, &adv)) {
                 s->advance  = (i16)adv;
                 s->adv_26_6 = (i16)(adv << OS_FONT_ADV_SHIFT);
             }
@@ -940,11 +932,11 @@ static void win_ensure_kern_table(WinFontBucket *b) {
 
     if (g_font_dc && b->primary) {
         HGDIOBJ old = SelectObject(g_font_dc, b->primary);
-        DWORD n_pairs = GetKerningPairsW(g_font_dc, 0, 0);
+        DWORD n_pairs = win32_get_kerning_pairs_w(g_font_dc, 0, 0);
         if (n_pairs > 0) {
             KERNINGPAIR *pairs = (KERNINGPAIR *)os_mem_alloc((usize)n_pairs * sizeof(KERNINGPAIR));
             if (pairs) {
-                DWORD got = GetKerningPairsW(g_font_dc, n_pairs, pairs);
+                DWORD got = win32_get_kerning_pairs_w(g_font_dc, n_pairs, pairs);
                 for (DWORD i = 0; i < got; ++i) {
                     u32 c1 = (u32)pairs[i].wFirst;
                     u32 c2 = (u32)pairs[i].wSecond;

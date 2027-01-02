@@ -41,6 +41,8 @@ enum {
     WC_MMAP_COPY_MAX    = 64 * 1024 * 1024,
     WC_READ_CHUNK_MAX   = 4 * 1024 * 1024,
     WC_PAGE_STEP        = 4096,
+    WC_ALIGN32_MASK     = 3,
+    WC_FRAME_PTR_BYTES  = 8,
 };
 
 b32 os_fs_mmap_ro(const char *path, OS_FileMap *out) {
@@ -52,28 +54,28 @@ b32 os_fs_mmap_ro(const char *path, OS_FileMap *out) {
     ArenaTemp scratch = scratch_begin(0, 0);
     wchar_t *wpath = arena_push(scratch.arena, wchar_t, WIN32_PATH_CAP);
     win32_utf8_to_wide(path, cstr_len(path), wpath, WIN32_PATH_CAP);
-    DWORD attr = GetFileAttributesW(wpath);
+    DWORD attr = win32_get_file_attributes_w(wpath);
     if (attr != INVALID_FILE_ATTRIBUTES && (attr & FILE_ATTRIBUTE_DIRECTORY) != 0) {
         scratch_end(scratch);
         win32_fs_set_err(OS_FS_IS_DIR);
         return 0;
     }
-    HANDLE hf = CreateFileW(wpath, GENERIC_READ,
-                            FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
-                            0, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, 0);
+    HANDLE hf = win32_create_file_w(wpath, GENERIC_READ,
+                                    FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+                                    0, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, 0);
     DWORD gle = (hf == INVALID_HANDLE_VALUE) ? GetLastError() : ERROR_SUCCESS;
     scratch_end(scratch);
     if (hf == INVALID_HANDLE_VALUE) {
         win32_fs_set_gle(gle);
         return 0;
     }
-    LARGE_INTEGER fsz = {0};
-    if (!GetFileSizeEx(hf, &fsz) || fsz.QuadPart < 0) {
+    i64 fsz = 0;
+    if (!win32_get_file_size(hf, &fsz) || fsz < 0) {
         win32_fs_set_gle(GetLastError());
         CloseHandle(hf);
         return 0;
     }
-    if (fsz.QuadPart == 0) {
+    if (fsz == 0) {
         CloseHandle(hf);
         out->data = 0;
         out->size = 0;
@@ -81,8 +83,8 @@ b32 os_fs_mmap_ro(const char *path, OS_FileMap *out) {
         win32_fs_set_err(OS_FS_OK);
         return 1;
     }
-    if (fsz.QuadPart <= (LONGLONG)WC_MMAP_COPY_MAX) {
-        isize total = (isize)fsz.QuadPart;
+    if (fsz <= (i64)WC_MMAP_COPY_MAX) {
+        isize total = (isize)fsz;
         u8 *buf = (u8 *)os_mem_alloc((usize)total);
         if (buf) {
             isize off = 0;
@@ -110,7 +112,7 @@ b32 os_fs_mmap_ro(const char *path, OS_FileMap *out) {
             return 0;
         }
     }
-    HANDLE hmap = CreateFileMappingW(hf, 0, PAGE_READONLY, 0, 0, 0);
+    HANDLE hmap = CreateFileMappingA(hf, 0, PAGE_READONLY, 0, 0, 0);
     if (!hmap) {
         win32_fs_set_gle(GetLastError());
         CloseHandle(hf);
@@ -124,7 +126,7 @@ b32 os_fs_mmap_ro(const char *path, OS_FileMap *out) {
         return 0;
     }
     out->data = (const u8 *)view;
-    out->size = (i64)fsz.QuadPart;
+    out->size = fsz;
     out->h1 = (void *)hf;
     out->h2 = (void *)hmap;
     out->mapped = 1;
@@ -209,13 +211,13 @@ b32 os_fs_stat_ex(const char *path, OS_FileInfo *out) {
     wchar_t *wpath = arena_push(sc.arena, wchar_t, WIN32_PATH_CAP);
     win32_utf8_to_wide(path, cstr_len(path), wpath, WIN32_PATH_CAP);
 
-    HANDLE hf = CreateFileW(wpath, 0,
-                            FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
-                            0, OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS, 0);
+    HANDLE hf = win32_create_file_w(wpath, 0,
+                                    FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+                                    0, OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS, 0);
     if (hf == INVALID_HANDLE_VALUE) {
         DWORD gle = GetLastError();
         WIN32_FILE_ATTRIBUTE_DATA fad = {0};
-        b32 ok_attr = GetFileAttributesExW(wpath, GetFileExInfoStandard, &fad) ? 1 : 0;
+        b32 ok_attr = win32_get_file_attributes_ex_w(wpath, &fad);
         scratch_end(sc);
         if (!ok_attr) {
             win32_fs_set_gle(gle);
@@ -271,7 +273,7 @@ static b32 wc_scan_dir_for_id(const char *dir_path, u64 dev_id, u64 file_id,
     wstr_append(wpat, WIN32_PATH_CAP, L"\\*");
 
     WIN32_FIND_DATAW *fd = arena_new(sc.arena, WIN32_FIND_DATAW);
-    HANDLE hfind = FindFirstFileW(wpat, fd);
+    HANDLE hfind = win32_find_first_file_w(wpat, fd);
     b32 found = 0;
     if (hfind != INVALID_HANDLE_VALUE) {
         for (i32 scanned = 0; scanned < WC_SCAN_MAX_ENTRIES; ++scanned) {
@@ -288,7 +290,7 @@ static b32 wc_scan_dir_for_id(const char *dir_path, u64 dev_id, u64 file_id,
                     break;
                 }
             }
-            if (!FindNextFileW(hfind, fd)) break;
+            if (!win32_find_next_file_w(hfind, fd)) break;
         }
         FindClose(hfind);
     }
@@ -331,7 +333,7 @@ void os_reveal_in_file_manager(const char *file_path) {
     wstr_copy(warg, WIN32_PATH_CAP + WC_NAME_CAP, L"/select,\"");
     wstr_append(warg, WIN32_PATH_CAP + WC_NAME_CAP, wpath);
     wstr_append(warg, WIN32_PATH_CAP + WC_NAME_CAP, L"\"");
-    ShellExecuteW(0, L"open", L"explorer.exe", warg, 0, SW_SHOWNORMAL);
+    win32_shell_execute_w(0, L"open", L"explorer.exe", warg, 0, SW_SHOWNORMAL);
     scratch_end(sc);
 }
 
@@ -416,9 +418,8 @@ static void wc_format_frame(WcBuf *b, i32 idx, u64 rip) {
     wc_put_str(b, "  ");
     wc_put_u64_hex(b, rip);
     HMODULE hm = 0;
-    if (GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
-                           (LPCWSTR)(uptr)rip, &hm) && hm) {
-        DWORD n = GetModuleFileNameW(hm, g_wc_mod_w, WIN32_PATH_CAP);
+    if (win32_module_from_addr((const void *)(uptr)rip, &hm) && hm) {
+        DWORD n = win32_get_module_file_name_w(hm, g_wc_mod_w, WIN32_PATH_CAP);
         if (n > 0) {
             win32_wide_to_utf8(g_wc_mod_w, (int)n, g_wc_mod_u8, (int)sizeof(g_wc_mod_u8));
             wc_put_str(b, "  ");
@@ -443,7 +444,11 @@ static LONG WINAPI win32_crash_filter(EXCEPTION_POINTERS *ep) {
     wc_put_str(&b, " Crash Report\r\n========================================\r\n");
     wc_put_str(&b, "Version:   ");
     wc_put_str(&b, g_wc_app_ver);
+#ifdef __i386__
+    wc_put_str(&b, "\r\nPlatform:  Windows x86\r\nPID:       ");
+#else
     wc_put_str(&b, "\r\nPlatform:  Windows x64\r\nPID:       ");
+#endif
     wc_put_u64_dec(&b, (u64)GetCurrentProcessId());
     wc_put_str(&b, "\r\nException: ");
     wc_put_str(&b, wc_exc_name(code));
@@ -460,6 +465,34 @@ static LONG WINAPI win32_crash_filter(EXCEPTION_POINTERS *ep) {
 
     if (ep && ep->ContextRecord) {
         g_wc_ctx = *ep->ContextRecord;
+#ifdef __i386__
+        wc_put_str(&b, "Registers: EIP=");
+        wc_put_u64_hex(&b, (u64)g_wc_ctx.Eip);
+        wc_put_str(&b, "  ESP=");
+        wc_put_u64_hex(&b, (u64)g_wc_ctx.Esp);
+        wc_put_str(&b, "  EBP=");
+        wc_put_u64_hex(&b, (u64)g_wc_ctx.Ebp);
+        wc_put_str(&b, "\r\n\r\nStacktrace:\r\n");
+        u32 eip = (u32)g_wc_ctx.Eip;
+        u32 ebp = (u32)g_wc_ctx.Ebp;
+        for (i32 f = 0; f < WC_MAX_FRAMES && eip != 0u; ++f) {
+            wc_format_frame(&b, f, (u64)eip);
+            if (ebp == 0u || (ebp & (u32)WC_ALIGN32_MASK) != 0u) break;
+            MEMORY_BASIC_INFORMATION mbi;
+            mem_zero(&mbi, sizeof(mbi));
+            if (!VirtualQuery((LPCVOID)(uptr)ebp, &mbi, sizeof(mbi)) || mbi.State != MEM_COMMIT) break;
+            uptr r_end = (uptr)mbi.BaseAddress + (uptr)mbi.RegionSize;
+            if ((uptr)ebp + (uptr)WC_FRAME_PTR_BYTES > r_end) break;
+            DWORD prot = mbi.Protect & (DWORD)BYTE_MASK;
+            if (prot == PAGE_NOACCESS || prot == PAGE_EXECUTE) break;
+            const u32 *frame = (const u32 *)(uptr)ebp;
+            u32 next_ebp = frame[0];
+            u32 next_eip = frame[1];
+            if (next_ebp <= ebp || next_eip == 0u) break;
+            ebp = next_ebp;
+            eip = next_eip;
+        }
+#else
         wc_put_str(&b, "Registers: RIP=");
         wc_put_u64_hex(&b, (u64)g_wc_ctx.Rip);
         wc_put_str(&b, "  RSP=");
@@ -480,6 +513,7 @@ static LONG WINAPI win32_crash_filter(EXCEPTION_POINTERS *ep) {
                 RtlVirtualUnwind(UNW_FLAG_NHANDLER, img_base, g_wc_ctx.Rip, rf, &g_wc_ctx, &hdata, &estab, 0);
             }
         }
+#endif
     }
 
     FILETIME ft = {0};
@@ -497,7 +531,7 @@ static LONG WINAPI win32_crash_filter(EXCEPTION_POINTERS *ep) {
     wc_put_str(&pb, ".txt");
 
     win32_utf8_to_wide(g_wc_report_path, pb.len, g_wc_report_w, WIN32_PATH_CAP);
-    HANDLE hf = CreateFileW(g_wc_report_w, GENERIC_WRITE, 0, 0, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, 0);
+    HANDLE hf = win32_create_file_w(g_wc_report_w, GENERIC_WRITE, 0, 0, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, 0);
     b32 wrote = 0;
     if (hf != INVALID_HANDLE_VALUE) {
         DWORD wr = 0;
@@ -515,7 +549,7 @@ static LONG WINAPI win32_crash_filter(EXCEPTION_POINTERS *ep) {
         STARTUPINFOW si = {0};
         si.cb = (DWORD)sizeof(si);
         PROCESS_INFORMATION pi = {0};
-        if (CreateProcessW(g_wc_exe_w, g_wc_cmd_w, 0, 0, FALSE, 0, 0, 0, &si, &pi)) {
+        if (win32_create_process_w(g_wc_exe_w, g_wc_cmd_w, 0, 0, FALSE, 0, 0, 0, &si, &pi)) {
             CloseHandle(pi.hThread);
             CloseHandle(pi.hProcess);
             ExitProcess(1);
@@ -535,9 +569,9 @@ void os_crash_init(const char *app_name, const char *version, const char *crash_
         cstr_copy_cstr(g_wc_crash_dir, (isize)sizeof(g_wc_crash_dir), crash_dir);
         os_fs_mkdir_p(g_wc_crash_dir);
     }
-    GetModuleFileNameW(0, g_wc_exe_w, WIN32_PATH_CAP);
+    win32_get_module_file_name_w(0, g_wc_exe_w, WIN32_PATH_CAP);
     ULONG guar = WC_STACK_GUARANTEE;
-    SetThreadStackGuarantee(&guar);
+    win32_set_thread_stack_guarantee(&guar);
     SetUnhandledExceptionFilter(win32_crash_filter);
 }
 
@@ -562,20 +596,34 @@ static WcDlgState *g_wc_dlg = 0;
 
 static void wc_copy_utf8_clipboard(HWND hwnd, const char *utf8) {
     if (!utf8 || !utf8[0]) return;
-    int wlen = MultiByteToWideChar(CP_UTF8, 0, utf8, -1, 0, 0);
+    isize ulen = cstr_len(utf8);
+    isize wlen = win32_utf8_to_wide_len(utf8, ulen);
     if (wlen <= 0) return;
-    HGLOBAL hg = GlobalAlloc(GMEM_MOVEABLE, (usize)wlen * sizeof(wchar_t));
+    HGLOBAL hg = GlobalAlloc(GMEM_MOVEABLE, (usize)(wlen + 1) * sizeof(wchar_t));
     if (!hg) return;
     wchar_t *dst = (wchar_t *)GlobalLock(hg);
     if (!dst) {
         GlobalFree(hg);
         return;
     }
-    MultiByteToWideChar(CP_UTF8, 0, utf8, -1, dst, wlen);
+    win32_utf8_to_wide(utf8, ulen, dst, (int)(wlen + 1));
     GlobalUnlock(hg);
     if (OpenClipboard(hwnd)) {
         EmptyClipboard();
         SetClipboardData(CF_UNICODETEXT, hg);
+        if (win_is_win9x()) {
+            HGLOBAL ha = GlobalAlloc(GMEM_MOVEABLE, (usize)(ulen + 1));
+            if (ha) {
+                char *adst = (char *)GlobalLock(ha);
+                if (adst) {
+                    mem_copy(adst, utf8, (usize)(ulen + 1));
+                    GlobalUnlock(ha);
+                    if (!SetClipboardData(CF_TEXT, ha)) GlobalFree(ha);
+                } else {
+                    GlobalFree(ha);
+                }
+            }
+        }
         CloseClipboard();
     } else {
         GlobalFree(hg);
@@ -587,7 +635,7 @@ static LRESULT CALLBACK wc_dlg_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
         WORD id = LOWORD(wp);
         if (id == WC_ID_COPY) {
             wc_copy_utf8_clipboard(hwnd, g_wc_dlg->details);
-            if (g_wc_dlg->btn_copy) SetWindowTextW(g_wc_dlg->btn_copy, L"Copied!");
+            if (g_wc_dlg->btn_copy) win32_set_window_text_w(g_wc_dlg->btn_copy, L"Copied!");
             return 0;
         }
         if (id == WC_ID_OPEN && g_wc_dlg->log_path && g_wc_dlg->log_path[0]) {
@@ -604,7 +652,7 @@ static LRESULT CALLBACK wc_dlg_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
         if (msg == WM_CLOSE) DestroyWindow(hwnd);
         return 0;
     }
-    return DefWindowProcW(hwnd, msg, wp, lp);
+    return win32_def_window_proc_w(hwnd, msg, wp, lp);
 }
 
 void os_show_fatal_dialog(const char *title, const char *summary,
@@ -614,15 +662,15 @@ void os_show_fatal_dialog(const char *title, const char *summary,
     const char *det = (details && details[0]) ? details : "";
     const char *lpath = (log_path && log_path[0]) ? log_path : "";
 
-    HINSTANCE hi = GetModuleHandleW(0);
+    HINSTANCE hi = GetModuleHandleA(0);
     WNDCLASSEXW wc = {0};
     wc.cbSize = (UINT)sizeof(wc);
     wc.lpfnWndProc = wc_dlg_proc;
     wc.hInstance = hi;
-    wc.hCursor = LoadCursorW(0, (LPCWSTR)IDC_ARROW);
+    wc.hCursor = LoadCursorA(0, IDC_ARROW);
     wc.hbrBackground = (HBRUSH)(uptr)(COLOR_BTNFACE + 1);
     wc.lpszClassName = L"BaseFatalCrashDlg";
-    RegisterClassExW(&wc);
+    win32_register_class_ex_w(&wc);
 
     ArenaTemp sc = scratch_begin(0, 0);
     wchar_t *wttl = arena_push(sc.arena, wchar_t, WC_CTX_CAP);
@@ -630,73 +678,74 @@ void os_show_fatal_dialog(const char *title, const char *summary,
     win32_utf8_to_wide(ttl, cstr_len(ttl), wttl, WC_CTX_CAP);
     win32_utf8_to_wide(sum, cstr_len(sum), wsum, WIN32_PATH_CAP);
 
-    int sx = (GetSystemMetrics(SM_CXSCREEN) - WC_DLG_W) / 2;
-    int sy = (GetSystemMetrics(SM_CYSCREEN) - WC_DLG_H) / 2;
-    HWND hwnd = CreateWindowExW(WS_EX_DLGMODALFRAME, wc.lpszClassName, wttl,
-                                WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU | WS_VISIBLE,
-                                sx, sy, WC_DLG_W, WC_DLG_H, 0, 0, hi, 0);
+    i32 sx = ((i32)GetSystemMetrics(SM_CXSCREEN) - WC_DLG_W) / 2;
+    i32 sy = ((i32)GetSystemMetrics(SM_CYSCREEN) - WC_DLG_H) / 2;
+    HWND hwnd = win32_create_window_ex_w(WS_EX_DLGMODALFRAME, wc.lpszClassName, wttl,
+                                         WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU | WS_VISIBLE,
+                                         sx, sy, WC_DLG_W, WC_DLG_H, 0, 0, hi, 0);
     if (!hwnd) {
-        MessageBoxW(0, wsum, wttl, MB_OK | MB_ICONERROR);
+        win32_message_box_w(0, wsum, wttl, MB_OK | MB_ICONERROR);
         scratch_end(sc);
         return;
     }
 
     RECT rc = {0};
     GetClientRect(hwnd, &rc);
-    int cw = rc.right - rc.left;
-    int ch = rc.bottom - rc.top;
+    i32 cw = (i32)(rc.right - rc.left);
+    i32 ch = (i32)(rc.bottom - rc.top);
     HFONT ui_f = (HFONT)GetStockObject(DEFAULT_GUI_FONT);
     HFONT mono_f = (HFONT)GetStockObject(ANSI_FIXED_FONT);
 
-    HWND hsum = CreateWindowExW(0, L"STATIC", wsum, WS_CHILD | WS_VISIBLE,
-                                WC_DLG_PAD, WC_DLG_PAD, cw - WC_DLG_PAD * 2, WC_DLG_SUM_H,
-                                hwnd, 0, hi, 0);
-    SendMessageW(hsum, WM_SETFONT, (WPARAM)ui_f, TRUE);
+    HWND hsum = win32_create_window_ex_w(0, L"STATIC", wsum, WS_CHILD | WS_VISIBLE,
+                                         WC_DLG_PAD, WC_DLG_PAD, cw - WC_DLG_PAD * 2, WC_DLG_SUM_H,
+                                         hwnd, 0, hi, 0);
+    win32_send_message_w(hsum, WM_SETFONT, (WPARAM)ui_f, TRUE);
 
-    int edit_y = WC_DLG_PAD + WC_DLG_SUM_H + WC_DLG_PAD / 2;
-    int edit_h = i32_max(WC_DLG_BTN_H, ch - edit_y - WC_DLG_BTN_H - WC_DLG_PAD * 2);
-    HWND hedit = CreateWindowExW(WS_EX_CLIENTEDGE, L"EDIT", L"",
-                                 WS_CHILD | WS_VISIBLE | WS_VSCROLL | WS_HSCROLL |
-                                 ES_MULTILINE | ES_READONLY | ES_AUTOVSCROLL | ES_AUTOHSCROLL,
-                                 WC_DLG_PAD, edit_y, cw - WC_DLG_PAD * 2, edit_h,
-                                 hwnd, (HMENU)(uptr)WC_ID_EDIT, hi, 0);
-    SendMessageW(hedit, WM_SETFONT, (WPARAM)mono_f, TRUE);
+    i32 edit_y = WC_DLG_PAD + WC_DLG_SUM_H + WC_DLG_PAD / 2;
+    i32 edit_h = i32_max(WC_DLG_BTN_H, ch - edit_y - WC_DLG_BTN_H - WC_DLG_PAD * 2);
+    HWND hedit = win32_create_window_ex_w(WS_EX_CLIENTEDGE, L"EDIT", L"",
+                                          WS_CHILD | WS_VISIBLE | WS_VSCROLL | WS_HSCROLL |
+                                          ES_MULTILINE | ES_READONLY | ES_AUTOVSCROLL | ES_AUTOHSCROLL,
+                                          WC_DLG_PAD, edit_y, cw - WC_DLG_PAD * 2, edit_h,
+                                          hwnd, (HMENU)(uptr)WC_ID_EDIT, hi, 0);
+    win32_send_message_w(hedit, WM_SETFONT, (WPARAM)mono_f, TRUE);
 
-    int wlen = MultiByteToWideChar(CP_UTF8, 0, det, -1, 0, 0);
+    isize dlen = cstr_len(det);
+    isize wlen = win32_utf8_to_wide_len(det, dlen);
     if (wlen > 0) {
-        wchar_t *wdet = (wchar_t *)os_mem_alloc((usize)wlen * sizeof(wchar_t));
+        wchar_t *wdet = (wchar_t *)os_mem_alloc((usize)(wlen + 1) * sizeof(wchar_t));
         if (wdet) {
-            MultiByteToWideChar(CP_UTF8, 0, det, -1, wdet, wlen);
-            SetWindowTextW(hedit, wdet);
+            win32_utf8_to_wide(det, dlen, wdet, (int)(wlen + 1));
+            win32_set_window_text_w(hedit, wdet);
             os_mem_free(wdet);
         }
     }
 
-    int by = ch - WC_DLG_PAD - WC_DLG_BTN_H;
-    HWND hcopy = CreateWindowExW(0, L"BUTTON", L"Copy to Clipboard", WS_CHILD | WS_VISIBLE | BS_PUSHBUTTON,
-                                 WC_DLG_PAD, by, WC_DLG_BTN_COPY_W, WC_DLG_BTN_H,
-                                 hwnd, (HMENU)(uptr)WC_ID_COPY, hi, 0);
-    SendMessageW(hcopy, WM_SETFONT, (WPARAM)ui_f, TRUE);
+    i32 by = ch - WC_DLG_PAD - WC_DLG_BTN_H;
+    HWND hcopy = win32_create_window_ex_w(0, L"BUTTON", L"Copy to Clipboard", WS_CHILD | WS_VISIBLE | BS_PUSHBUTTON,
+                                          WC_DLG_PAD, by, WC_DLG_BTN_COPY_W, WC_DLG_BTN_H,
+                                          hwnd, (HMENU)(uptr)WC_ID_COPY, hi, 0);
+    win32_send_message_w(hcopy, WM_SETFONT, (WPARAM)ui_f, TRUE);
 
     if (lpath[0]) {
-        HWND hopen = CreateWindowExW(0, L"BUTTON", L"Open in File System", WS_CHILD | WS_VISIBLE | BS_PUSHBUTTON,
-                                     WC_DLG_PAD + WC_DLG_BTN_COPY_W + WC_DLG_BTN_GAP, by,
-                                     WC_DLG_BTN_OPEN_W, WC_DLG_BTN_H,
-                                     hwnd, (HMENU)(uptr)WC_ID_OPEN, hi, 0);
-        SendMessageW(hopen, WM_SETFONT, (WPARAM)ui_f, TRUE);
+        HWND hopen = win32_create_window_ex_w(0, L"BUTTON", L"Open in File System", WS_CHILD | WS_VISIBLE | BS_PUSHBUTTON,
+                                              WC_DLG_PAD + WC_DLG_BTN_COPY_W + WC_DLG_BTN_GAP, by,
+                                              WC_DLG_BTN_OPEN_W, WC_DLG_BTN_H,
+                                              hwnd, (HMENU)(uptr)WC_ID_OPEN, hi, 0);
+        win32_send_message_w(hopen, WM_SETFONT, (WPARAM)ui_f, TRUE);
     }
 
-    HWND hcls = CreateWindowExW(0, L"BUTTON", L"Close", WS_CHILD | WS_VISIBLE | BS_DEFPUSHBUTTON,
-                                cw - WC_DLG_PAD - WC_DLG_BTN_CLOSE_W, by, WC_DLG_BTN_CLOSE_W, WC_DLG_BTN_H,
-                                hwnd, (HMENU)(uptr)WC_ID_CLOSE, hi, 0);
-    SendMessageW(hcls, WM_SETFONT, (WPARAM)ui_f, TRUE);
+    HWND hcls = win32_create_window_ex_w(0, L"BUTTON", L"Close", WS_CHILD | WS_VISIBLE | BS_DEFPUSHBUTTON,
+                                         cw - WC_DLG_PAD - WC_DLG_BTN_CLOSE_W, by, WC_DLG_BTN_CLOSE_W, WC_DLG_BTN_H,
+                                         hwnd, (HMENU)(uptr)WC_ID_CLOSE, hi, 0);
+    win32_send_message_w(hcls, WM_SETFONT, (WPARAM)ui_f, TRUE);
 
     WcDlgState st = { det, lpath, hcopy, 0 };
     g_wc_dlg = &st;
     MSG msg;
-    while (!st.done && GetMessageW(&msg, 0, 0, 0) > 0) {
+    while (!st.done && win32_get_message_w(&msg, 0, 0, 0) > 0) {
         TranslateMessage(&msg);
-        DispatchMessageW(&msg);
+        win32_dispatch_message_w(&msg);
     }
     g_wc_dlg = 0;
     scratch_end(sc);

@@ -43,14 +43,18 @@ typedef struct {
 
 static b32 win32_assoc_load(Win32AssocApi *api) {
     mem_zero(api, sizeof(*api));
+    if (win_is_win9x()) return 0;
     api->advapi = LoadLibraryA("advapi32.dll");
     if (!api->advapi) return 0;
     api->create_key   = (Win32RegCreateKeyExWFn)(void *)GetProcAddress(api->advapi, "RegCreateKeyExW");
     api->set_value    = (Win32RegSetValueExWFn)(void *)GetProcAddress(api->advapi, "RegSetValueExW");
     api->delete_tree  = (Win32RegDeleteTreeWFn)(void *)GetProcAddress(api->advapi, "RegDeleteTreeW");
+    if (!api->delete_tree) {
+        api->delete_tree = (Win32RegDeleteTreeWFn)(void *)GetProcAddress(api->advapi, "RegDeleteKeyW");
+    }
     api->delete_value = (Win32RegDeleteValueWFn)(void *)GetProcAddress(api->advapi, "RegDeleteValueW");
     api->close_key    = (Win32RegCloseKeyFn)(void *)GetProcAddress(api->advapi, "RegCloseKey");
-    if (!api->create_key || !api->set_value || !api->delete_tree || !api->close_key) {
+    if (!api->create_key || !api->set_value || !api->close_key) {
         FreeLibrary(api->advapi);
         mem_zero(api, sizeof(*api));
         return 0;
@@ -253,22 +257,24 @@ b32 os_unregister_open_with(const char *app_name, const char *const *exts, isize
     }
     win32_utf8_to_wide(base_c, cstr_len(base_c), wbase, WIN32_ASSOC_NAME_CAP);
 
-    wstr_copy(wkey, WIN32_ASSOC_BUF_CAP, L"Software\\Classes\\Applications\\");
-    wstr_append(wkey, WIN32_ASSOC_BUF_CAP, wbase);
-    (void)api.delete_tree(HKEY_CURRENT_USER, wkey);
+    if (api.delete_tree) {
+        wstr_copy(wkey, WIN32_ASSOC_BUF_CAP, L"Software\\Classes\\Applications\\");
+        wstr_append(wkey, WIN32_ASSOC_BUF_CAP, wbase);
+        (void)api.delete_tree(HKEY_CURRENT_USER, wkey);
 
-    wstr_copy(wkey, WIN32_ASSOC_BUF_CAP, L"Software\\Classes\\*\\OpenWithList\\");
-    wstr_append(wkey, WIN32_ASSOC_BUF_CAP, wbase);
-    (void)api.delete_tree(HKEY_CURRENT_USER, wkey);
+        wstr_copy(wkey, WIN32_ASSOC_BUF_CAP, L"Software\\Classes\\*\\OpenWithList\\");
+        wstr_append(wkey, WIN32_ASSOC_BUF_CAP, wbase);
+        (void)api.delete_tree(HKEY_CURRENT_USER, wkey);
 
-    if (exts && ext_count > 0) {
-        for (isize i = 0; i < ext_count; ++i) {
-            if (!win32_assoc_format_ext_w(exts[i], wext, WIN32_ASSOC_EXT_CAP)) continue;
-            wstr_copy(wkey, WIN32_ASSOC_BUF_CAP, L"Software\\Classes\\");
-            wstr_append(wkey, WIN32_ASSOC_BUF_CAP, wext);
-            wstr_append(wkey, WIN32_ASSOC_BUF_CAP, L"\\OpenWithList\\");
-            wstr_append(wkey, WIN32_ASSOC_BUF_CAP, wbase);
-            (void)api.delete_tree(HKEY_CURRENT_USER, wkey);
+        if (exts && ext_count > 0) {
+            for (isize i = 0; i < ext_count; ++i) {
+                if (!win32_assoc_format_ext_w(exts[i], wext, WIN32_ASSOC_EXT_CAP)) continue;
+                wstr_copy(wkey, WIN32_ASSOC_BUF_CAP, L"Software\\Classes\\");
+                wstr_append(wkey, WIN32_ASSOC_BUF_CAP, wext);
+                wstr_append(wkey, WIN32_ASSOC_BUF_CAP, L"\\OpenWithList\\");
+                wstr_append(wkey, WIN32_ASSOC_BUF_CAP, wbase);
+                (void)api.delete_tree(HKEY_CURRENT_USER, wkey);
+            }
         }
     }
 

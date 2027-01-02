@@ -58,11 +58,9 @@ static void win32_proc_append_arg(wchar_t *dst, isize *io_len, isize cap, const 
     win32_proc_wpush(dst, io_len, cap, L'"');
 }
 static HANDLE win32_proc_create_kill_job(void) {
-    HANDLE job = CreateJobObjectW(0, 0);
+    HANDLE job = win32_create_job_object_w();
     if (!job) return 0;
-    JOBOBJECT_EXTENDED_LIMIT_INFORMATION jeli = {0};
-    jeli.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
-    if (!SetInformationJobObject(job, JobObjectExtendedLimitInformation, &jeli, (DWORD)sizeof(jeli))) {
+    if (!win32_set_job_kill_on_close(job)) {
         CloseHandle(job);
         return 0;
     }
@@ -108,7 +106,7 @@ b32 os_subproc_spawn_ex(const char *exe_path, const char *const *argv,
     (void)SetHandleInformation(out_r, HANDLE_FLAG_INHERIT, 0);
     b32 merge_err = win32_proc_is_shell(exe_path) || (argv && argv[0] && win32_proc_is_shell(argv[0]));
     HANDLE h_nul = merge_err ? INVALID_HANDLE_VALUE
-                             : CreateFileW(L"NUL", GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_WRITE,
+                             : CreateFileA("NUL", GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_WRITE,
                                            &sa, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, 0);
     ArenaTemp scratch = scratch_begin(0, 0);
     wchar_t *wcmd = win32_proc_build_cmd(scratch.arena, exe_path, argv);
@@ -124,7 +122,7 @@ b32 os_subproc_spawn_ex(const char *exe_path, const char *const *argv,
     si.hStdOutput = out_w;
     si.hStdError = (h_nul != INVALID_HANDLE_VALUE) ? h_nul : out_w;
     PROCESS_INFORMATION pi = {0};
-    BOOL ok = CreateProcessW(0, wcmd, 0, 0, TRUE, CREATE_NO_WINDOW | CREATE_SUSPENDED, 0, wcwd, &si, &pi);
+    BOOL ok = win32_create_process_w(0, wcmd, 0, 0, TRUE, CREATE_NO_WINDOW | CREATE_SUSPENDED, 0, wcwd, &si, &pi);
     scratch_end(scratch);
     CloseHandle(in_r);
     CloseHandle(out_w);
@@ -135,7 +133,7 @@ b32 os_subproc_spawn_ex(const char *exe_path, const char *const *argv,
         return 0;
     }
     HANDLE h_job = win32_proc_create_kill_job();
-    if (h_job && !AssignProcessToJobObject(h_job, pi.hProcess)) {
+    if (h_job && !win32_assign_process_to_job(h_job, pi.hProcess)) {
         CloseHandle(h_job);
         h_job = 0;
     }
@@ -144,7 +142,7 @@ b32 os_subproc_spawn_ex(const char *exe_path, const char *const *argv,
     Win32SubprocHandle *sh = (Win32SubprocHandle *)os_mem_calloc(1, sizeof(Win32SubprocHandle));
     if (!sh) {
         if (h_job) {
-            (void)TerminateJobObject(h_job, 1);
+            win32_terminate_job_object(h_job, 1);
             CloseHandle(h_job);
         }
         TerminateProcess(pi.hProcess, 1);
@@ -257,7 +255,7 @@ void os_subproc_kill(OS_Subproc *p) {
     if (p->h_proc) {
         Win32SubprocHandle *sh = (Win32SubprocHandle *)p->h_proc;
         if (sh->h_job) {
-            (void)TerminateJobObject(sh->h_job, 1);
+            win32_terminate_job_object(sh->h_job, 1);
             CloseHandle(sh->h_job);
         }
         if (sh->h_proc) {

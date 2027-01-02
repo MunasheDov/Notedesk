@@ -8,9 +8,9 @@
 void os_clipboard_set(Str text) {
     if (!g_win.hwnd || !OpenClipboard(g_win.hwnd)) return;
     EmptyClipboard();
-    int wlen = 0;
+    isize wlen = 0;
     if (text.data && text.len > 0) {
-        wlen = MultiByteToWideChar(CP_UTF8, 0, (const char *)text.data, (int)text.len, 0, 0);
+        wlen = win32_utf8_to_wide_len((const char *)text.data, text.len);
         if (wlen < 0) wlen = 0;
     }
     HGLOBAL hmem = GlobalAlloc(GMEM_MOVEABLE, (usize)(wlen + 1) * sizeof(wchar_t));
@@ -18,9 +18,27 @@ void os_clipboard_set(Str text) {
         wchar_t *dst = (wchar_t *)GlobalLock(hmem);
         if (dst) {
             if (wlen > 0) {
-                MultiByteToWideChar(CP_UTF8, 0, (const char *)text.data, (int)text.len, dst, wlen);
+                win32_utf8_to_wide((const char *)text.data, text.len, dst, (int)(wlen + 1));
+            } else {
+                dst[0] = 0;
             }
-            dst[wlen] = 0;
+            if (win_is_win9x()) {
+                int alen = WideCharToMultiByte(CP_ACP, 0, dst, (int)(wlen + 1), 0, 0, 0, 0);
+                if (alen > 0) {
+                    HGLOBAL ha = GlobalAlloc(GMEM_MOVEABLE, (usize)alen);
+                    if (ha) {
+                        char *adst = (char *)GlobalLock(ha);
+                        if (adst) {
+                            WideCharToMultiByte(CP_ACP, 0, dst, (int)(wlen + 1), adst, alen, 0, 0);
+                            adst[alen - 1] = 0;
+                            GlobalUnlock(ha);
+                            if (!SetClipboardData(CF_TEXT, ha)) GlobalFree(ha);
+                        } else {
+                            GlobalFree(ha);
+                        }
+                    }
+                }
+            }
             GlobalUnlock(hmem);
             if (!SetClipboardData(CF_UNICODETEXT, hmem)) GlobalFree(hmem);
         } else {
@@ -35,28 +53,60 @@ enum {
 };
 
 Str os_clipboard_get(Arena *scratch) {
-    if (!scratch || !g_win.hwnd || !IsClipboardFormatAvailable(CF_UNICODETEXT)) return STR_EMPTY;
+    if (!scratch || !g_win.hwnd) return STR_EMPTY;
+    b32 has_uni = IsClipboardFormatAvailable(CF_UNICODETEXT) ? 1 : 0;
+    b32 has_ansi = (!has_uni && IsClipboardFormatAvailable(CF_TEXT)) ? 1 : 0;
+    if (!has_uni && !has_ansi) return STR_EMPTY;
     if (!OpenClipboard(g_win.hwnd)) return STR_EMPTY;
     Str out = STR_EMPTY;
-    HANDLE h = GetClipboardData(CF_UNICODETEXT);
-    if (h) {
-        usize max_wchars = (usize)GlobalSize(h) / sizeof(wchar_t);
-        const wchar_t *ws = (const wchar_t *)GlobalLock(h);
-        if (ws) {
-            usize wlen = 0;
-            while (wlen < max_wchars && ws[wlen] != 0) {
-                ++wlen;
-            }
-            if (wlen > 0 && wlen <= (usize)WIN32_CLIP_MAX_WCHARS) {
-                int u8len = WideCharToMultiByte(CP_UTF8, 0, ws, (int)wlen, 0, 0, 0, 0);
-                if (u8len > 0) {
-                    u8 *buf = arena_push_raw(scratch, u8, (isize)u8len + 1);
-                    WideCharToMultiByte(CP_UTF8, 0, ws, (int)wlen, (char *)buf, u8len, 0, 0);
-                    buf[u8len] = 0;
-                    out = str_make(buf, (isize)u8len);
+    if (has_uni) {
+        HANDLE h = GetClipboardData(CF_UNICODETEXT);
+        if (h) {
+            usize max_wchars = (usize)GlobalSize(h) / sizeof(wchar_t);
+            const wchar_t *ws = (const wchar_t *)GlobalLock(h);
+            if (ws) {
+                usize wlen = 0;
+                while (wlen < max_wchars && ws[wlen] != 0) {
+                    ++wlen;
                 }
+                if (wlen > 0 && wlen <= (usize)WIN32_CLIP_MAX_WCHARS) {
+                    isize u8len = win32_wide_to_utf8_len(ws, (isize)wlen);
+                    if (u8len > 0) {
+                        u8 *buf = arena_push_raw(scratch, u8, u8len + 1);
+                        win32_wide_to_utf8(ws, (int)wlen, (char *)buf, (int)(u8len + 1));
+                        out = str_make(buf, u8len);
+                    }
+                }
+                GlobalUnlock(h);
             }
-            GlobalUnlock(h);
+        }
+    } else if (has_ansi) {
+        HANDLE h = GetClipboardData(CF_TEXT);
+        if (h) {
+            usize max_bytes = (usize)GlobalSize(h);
+            const char *as = (const char *)GlobalLock(h);
+            if (as) {
+                usize alen = 0;
+                while (alen < max_bytes && as[alen] != 0) ++alen;
+                if (alen > 0 && alen <= (usize)WIN32_CLIP_MAX_WCHARS) {
+                    int wlen = MultiByteToWideChar(CP_ACP, 0, as, (int)alen, 0, 0);
+                    if (wlen > 0) {
+                        wchar_t *wbuf = (wchar_t *)os_mem_alloc((usize)(wlen + 1) * sizeof(wchar_t));
+                        if (wbuf) {
+                            MultiByteToWideChar(CP_ACP, 0, as, (int)alen, wbuf, wlen);
+                            wbuf[wlen] = 0;
+                            isize u8len = win32_wide_to_utf8_len(wbuf, (isize)wlen);
+                            if (u8len > 0) {
+                                u8 *buf = arena_push_raw(scratch, u8, u8len + 1);
+                                win32_wide_to_utf8(wbuf, wlen, (char *)buf, (int)(u8len + 1));
+                                out = str_make(buf, u8len);
+                            }
+                            os_mem_free(wbuf);
+                        }
+                    }
+                }
+                GlobalUnlock(h);
+            }
         }
     }
     CloseClipboard();
@@ -71,7 +121,7 @@ static void win32_free_clip_triplet(u8 *png, u8 *bmp, u8 *orig) {
 
 void os_clipboard_set_media(u8 *png, isize png_len, u8 *bmp, isize bmp_len,
                             u8 *orig, isize orig_len, OS_MediaMime orig_mime) {
-    AcquireSRWLockExclusive(&g_clip.lock);
+    win32_lock_acquire(&g_clip.lock);
     win32_free_clip_triplet(g_clip.png, g_clip.bmp, g_clip.orig);
     g_clip.png = png;
     g_clip.png_len = png_len;
@@ -81,7 +131,7 @@ void os_clipboard_set_media(u8 *png, isize png_len, u8 *bmp, isize bmp_len,
     g_clip.orig_len = orig_len;
     g_clip.orig_mime = orig_mime;
     g_clip.has_media = ((png && png_len > 0) || (bmp && bmp_len > 0) || (orig && orig_len > 0)) ? 1 : 0;
-    ReleaseSRWLockExclusive(&g_clip.lock);
+    win32_lock_release(&g_clip.lock);
     os_wake_event_loop();
 }
 
@@ -108,7 +158,7 @@ static void win32_clipboard_apply_pending(void) {
     isize orig_len = 0;
     OS_MediaMime orig_mime = OS_MIME_NONE;
 
-    AcquireSRWLockExclusive(&g_clip.lock);
+    win32_lock_acquire(&g_clip.lock);
     if (g_clip.has_media) {
         png = g_clip.png;
         png_len = g_clip.png_len;
@@ -126,7 +176,7 @@ static void win32_clipboard_apply_pending(void) {
         g_clip.orig_mime = OS_MIME_NONE;
         g_clip.has_media = 0;
     }
-    ReleaseSRWLockExclusive(&g_clip.lock);
+    win32_lock_release(&g_clip.lock);
 
     if (!png && !bmp && !orig) return;
     if (g_win.hwnd && OpenClipboard(g_win.hwnd)) {

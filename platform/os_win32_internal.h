@@ -7,9 +7,14 @@
  * Pure C11, zero CRT / zero msvcrt.dll, zero app-domain types.
  */
 
+#ifndef PSAPI_VERSION
+#define PSAPI_VERSION 1
+#endif
+
 #include "base/base_os.h"
 
 #include <windows.h>
+#include <shellapi.h>
 
 enum {
     WIN32_PATH_CAP = 1024,
@@ -71,11 +76,11 @@ static inline void wstr_append_ascii(wchar_t *dst, isize cap, const char *s) {
     if (n < cap) dst[n] = 0;
 }
 
-/* ---- UTF-8 <-> UTF-16 & path helpers (os_win32_window.c) ---- */
+/* ---- Win95/98/ME/2000/XP Compatibility Layers ---- */
 
-int  win32_utf8_to_wide(const char *src, isize src_len, wchar_t *dst, int dst_cap);
-int  win32_wide_to_utf8(const wchar_t *src, int src_len, char *dst, int dst_cap);
-void win32_mkdir_p_w(const wchar_t *path);
+#include "platform/os_win32_sync.h"
+#include "platform/os_win32_w9x.h"
+#include "platform/os_win32_compat.h"
 
 /* ---- Internal shutdown hooks ---- */
 

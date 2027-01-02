@@ -36,7 +36,7 @@ typedef LONG (WINAPI *WinRegCloseKeyFn)(HKEY);
 
 static b32 win_read_edid_from_iface_id(const wchar_t *iface_id, u8 *out_edid, DWORD *out_len,
                                        Arena *scratch) {
-    if (!iface_id || !iface_id[0] || !out_edid || !out_len) return 0;
+    if (win_is_win9x() || !iface_id || !iface_id[0] || !out_edid || !out_len) return 0;
     *out_len = 0;
 
     /* Find "DISPLAY#" inside "\\?\DISPLAY#<HardwareID>#<Instance>#{guid}" */
@@ -118,12 +118,12 @@ static OS_ScreenFontInfo win_detect_screen_info(IDWriteFactory *dw_factory) {
         DWORD fg_pid = 0;
         GetWindowThreadProcessId(fg, &fg_pid);
         if (fg_pid == GetCurrentProcessId()) {
-            hmon = MonitorFromWindow(fg, MONITOR_DEFAULTTOPRIMARY);
+            hmon = win32_monitor_from_window(fg, MONITOR_DEFAULTTOPRIMARY);
         }
     }
     if (!hmon) {
         POINT pt = { 0, 0 };
-        hmon = MonitorFromPoint(pt, MONITOR_DEFAULTTOPRIMARY);
+        hmon = win32_monitor_from_point(pt, MONITOR_DEFAULTTOPRIMARY);
     }
 
     MONITORINFOEXW *mi = arena_push(scratch.arena, MONITORINFOEXW, 1);
@@ -135,10 +135,10 @@ static OS_ScreenFontInfo win_detect_screen_info(IDWriteFactory *dw_factory) {
     u8 *edid_buf = arena_push(scratch.arena, u8, WIN_EDID_BUF_CAP);
     DWORD edid_len = 0;
 
-    if (hmon && GetMonitorInfoW(hmon, (LPMONITORINFO)mi)) {
+    if (hmon && win32_get_monitor_info_w(hmon, (LPMONITORINFO)mi)) {
         DEVMODEW *dm = arena_push(scratch.arena, DEVMODEW, 1);
         dm->dmSize = sizeof(*dm);
-        if (EnumDisplaySettingsW(mi->szDevice, ENUM_CURRENT_SETTINGS, dm)) {
+        if (win32_enum_display_settings_w(mi->szDevice[0] ? mi->szDevice : 0, ENUM_CURRENT_SETTINGS, dm)) {
             pix_w = (i32)dm->dmPelsWidth;
             pix_h = (i32)dm->dmPelsHeight;
             if (dm->dmDisplayOrientation == WIN_DMDO_90_VAL)       rotation_deg = WIN_ROT_90;
@@ -148,12 +148,12 @@ static OS_ScreenFontInfo win_detect_screen_info(IDWriteFactory *dw_factory) {
 
         DISPLAY_DEVICEW *dd = arena_push(scratch.arena, DISPLAY_DEVICEW, 1);
         dd->cb = sizeof(*dd);
-        if (EnumDisplayDevicesW(mi->szDevice, 0, dd, 0)) {
+        if (mi->szDevice[0] && win32_enum_display_devices_w(mi->szDevice, 0, dd, 0)) {
             win32_wide_to_utf8(dd->DeviceString, -1, dev_name, WIN_DEV_NAME_CAP);
         }
         mem_zero(dd, sizeof(*dd));
         dd->cb = sizeof(*dd);
-        if (EnumDisplayDevicesW(mi->szDevice, 0, dd, WIN_EDD_DEV_IFACE_NAME)) {
+        if (mi->szDevice[0] && win32_enum_display_devices_w(mi->szDevice, 0, dd, WIN_EDD_DEV_IFACE_NAME)) {
             (void)win_read_edid_from_iface_id(dd->DeviceID, edid_buf, &edid_len, scratch.arena);
         }
     }
@@ -180,12 +180,12 @@ static OS_ScreenFontInfo win_detect_screen_info(IDWriteFactory *dw_factory) {
         BOOL smoothing = FALSE;
         UINT sm_type = 0;
         UINT sm_orient = WIN_FE_ORIENT_RGB;
-        if (SystemParametersInfoW(WIN_SPI_GET_SMOOTHING, 0, &smoothing, 0)) {
+        if (win32_system_parameters_info_w(WIN_SPI_GET_SMOOTHING, 0, &smoothing, 0)) {
             if (!smoothing) {
                 os_pref = OS_SUBPX_PREF_NONE;
-            } else if (SystemParametersInfoW(WIN_SPI_GET_SMOOTHING_TYPE, 0, &sm_type, 0) &&
+            } else if (win32_system_parameters_info_w(WIN_SPI_GET_SMOOTHING_TYPE, 0, &sm_type, 0) &&
                        sm_type == WIN_FE_SMOOTHING_CLEARTYPE) {
-                if (SystemParametersInfoW(WIN_SPI_GET_SMOOTHING_ORIENT, 0, &sm_orient, 0)) {
+                if (win32_system_parameters_info_w(WIN_SPI_GET_SMOOTHING_ORIENT, 0, &sm_orient, 0)) {
                     os_pref = (sm_orient == WIN_FE_ORIENT_BGR) ? OS_SUBPX_PREF_BGR : OS_SUBPX_PREF_RGB;
                 }
             }

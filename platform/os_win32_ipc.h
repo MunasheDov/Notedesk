@@ -39,7 +39,7 @@ static const f64 WIN32_IPC_CONNECT_DEADLINE_SEC = 5.0;
 typedef BOOL (WINAPI *Win32CancelIoExFn)(HANDLE, LPOVERLAPPED);
 
 typedef struct {
-    SRWLOCK           lock;
+    Win32Lock         lock;
     HANDLE            thread;
     HANDLE            stop_ev;
     HANDLE            reply_ev;
@@ -70,7 +70,7 @@ static HANDLE win32_ensure_std_handle(DWORD std_id) {
     if (h && h != INVALID_HANDLE_VALUE && ft != FILE_TYPE_UNKNOWN) return h;
     if (!g_win_console_tried) {
         g_win_console_tried = 1;
-        (void)AttachConsole(ATTACH_PARENT_PROCESS);
+        (void)win32_attach_console(ATTACH_PARENT_PROCESS);
     }
     h = GetStdHandle(std_id);
     if (!h || h == INVALID_HANDLE_VALUE) return 0;
@@ -118,8 +118,7 @@ b32 os_stdio_write(const u8 *src, isize len) {
                 back++;
             }
         }
-        i32 wlen = (i32)MultiByteToWideChar(CP_UTF8, 0, (const char *)(src + done), (i32)chunk,
-                                            wbuf, (i32)WIN32_STDIO_UTF16_CAP);
+        i32 wlen = (i32)win32_utf8_to_wide((const char *)(src + done), chunk, wbuf, (int)WIN32_STDIO_UTF16_CAP);
         if (wlen <= 0) {
             if (!win32_write_file_all(h, src + done, chunk)) {
                 ok = 0;
@@ -132,7 +131,7 @@ b32 os_stdio_write(const u8 *src, isize len) {
         b32 cons_ok = 1;
         while (wdone < wlen) {
             DWORD wwrote = 0;
-            if (!WriteConsoleW(h, wbuf + wdone, (DWORD)(wlen - wdone), &wwrote, 0) || wwrote == 0) {
+            if (!win32_write_console_w(h, wbuf + wdone, (DWORD)(wlen - wdone), &wwrote) || wwrote == 0) {
                 cons_ok = 0;
                 break;
             }
@@ -167,10 +166,10 @@ static HANDLE win32_ipc_create_pipe(const char *endpoint, b32 first_instance) {
     DWORD open_mode = PIPE_ACCESS_DUPLEX | FILE_FLAG_OVERLAPPED;
     if (first_instance) open_mode |= FILE_FLAG_FIRST_PIPE_INSTANCE;
     DWORD pipe_mode = PIPE_TYPE_BYTE | PIPE_READMODE_BYTE | PIPE_WAIT;
-    return CreateNamedPipeA(endpoint, open_mode, pipe_mode,
-                            (DWORD)WIN32_IPC_MAX_INSTANCES,
-                            (DWORD)WIN32_IPC_BUF_INIT,
-                            (DWORD)WIN32_IPC_BUF_INIT, 0, 0);
+    return win32_create_named_pipe_a(endpoint, open_mode, pipe_mode,
+                                     (DWORD)WIN32_IPC_MAX_INSTANCES,
+                                     (DWORD)WIN32_IPC_BUF_INIT,
+                                     (DWORD)WIN32_IPC_BUF_INIT);
 }
 
 static void win32_ipc_cancel_and_drain(Win32IpcState *st, HANDLE pipe, OVERLAPPED *ov) {
@@ -181,7 +180,7 @@ static void win32_ipc_cancel_and_drain(Win32IpcState *st, HANDLE pipe, OVERLAPPE
         if (!cancelled) err = GetLastError();
     }
     if (!cancelled && err != ERROR_NOT_FOUND) {
-        cancelled = CancelIo(pipe);
+        cancelled = win32_cancel_io(pipe);
         if (!cancelled) err = GetLastError();
     }
     DWORD dummy = 0;
@@ -314,7 +313,7 @@ static b32 win32_ipc_write_reply(Win32IpcState *st, HANDLE pipe, const u8 *data,
 
 static b32 win32_ipc_publish_req(Win32IpcState *st, const u8 *src, isize len) {
     b32 published = 0;
-    AcquireSRWLockExclusive(&st->lock);
+    win32_lock_acquire(&st->lock);
     if (!st->stopping) {
         if (len + 1 > st->req_cap) {
             isize ncap = isize_max(len + 1, (isize)WIN32_IPC_BUF_INIT);
@@ -336,7 +335,7 @@ static b32 win32_ipc_publish_req(Win32IpcState *st, const u8 *src, isize len) {
             published = 1;
         }
     }
-    ReleaseSRWLockExclusive(&st->lock);
+    win32_lock_release(&st->lock);
     return published;
 }
 
@@ -352,7 +351,7 @@ static void win32_ipc_service_client(Win32IpcState *st, HANDLE client_pipe,
         const u8 *tx_ptr = 0;
         isize tx_len = 0;
         b32 do_write = 0;
-        AcquireSRWLockExclusive(&st->lock);
+        win32_lock_acquire(&st->lock);
         if (wr == WAIT_OBJECT_0 + 1 && !st->stopping) {
             tx_ptr = st->tx_buf;
             tx_len = st->tx_len;
@@ -363,7 +362,7 @@ static void win32_ipc_service_client(Win32IpcState *st, HANDLE client_pipe,
         st->has_client = 0;
         ResetEvent(st->reply_ev);
         if (st->wake_ev) ResetEvent(st->wake_ev);
-        ReleaseSRWLockExclusive(&st->lock);
+        win32_lock_release(&st->lock);
 
         if (do_write && tx_ptr && tx_len > 0) {
             b32 wok = win32_ipc_write_reply(st, client_pipe, tx_ptr, tx_len);
@@ -371,16 +370,16 @@ static void win32_ipc_service_client(Win32IpcState *st, HANDLE client_pipe,
                 (void)FlushFileBuffers(client_pipe);
             }
         }
-        AcquireSRWLockExclusive(&st->lock);
+        win32_lock_acquire(&st->lock);
         st->tx_len = 0;
         win32_ipc_buf_shrink(&st->tx_buf, &st->tx_cap);
-        ReleaseSRWLockExclusive(&st->lock);
+        win32_lock_release(&st->lock);
     }
 
-    AcquireSRWLockExclusive(&st->lock);
+    win32_lock_acquire(&st->lock);
     if (st->client_pipe == client_pipe) st->client_pipe = 0;
-    ReleaseSRWLockExclusive(&st->lock);
-    (void)DisconnectNamedPipe(client_pipe);
+    win32_lock_release(&st->lock);
+    (void)win32_disconnect_named_pipe(client_pipe);
     CloseHandle(client_pipe);
     win32_ipc_buf_shrink(rx_buf, rx_cap);
 }
@@ -394,9 +393,9 @@ static DWORD WINAPI win32_ipc_thread_proc(LPVOID arg) {
     if (!rx_buf) return 0;
 
     while (WaitForSingleObject(st->stop_ev, 0) != WAIT_OBJECT_0) {
-        AcquireSRWLockExclusive(&st->lock);
+        win32_lock_acquire(&st->lock);
         HANDLE lpipe = st->listen_pipe;
-        ReleaseSRWLockExclusive(&st->lock);
+        win32_lock_release(&st->lock);
 
         if (!lpipe || lpipe == INVALID_HANDLE_VALUE) {
             lpipe = win32_ipc_create_pipe(st->endpoint, 0);
@@ -406,21 +405,21 @@ static DWORD WINAPI win32_ipc_thread_proc(LPVOID arg) {
                 }
                 continue;
             }
-            AcquireSRWLockExclusive(&st->lock);
+            win32_lock_acquire(&st->lock);
             if (st->stopping) {
-                ReleaseSRWLockExclusive(&st->lock);
+                win32_lock_release(&st->lock);
                 CloseHandle(lpipe);
                 break;
             }
             st->listen_pipe = lpipe;
-            ReleaseSRWLockExclusive(&st->lock);
+            win32_lock_release(&st->lock);
         }
 
         ResetEvent(st->io_ev);
         OVERLAPPED ov;
         mem_zero(&ov, sizeof(ov));
         ov.hEvent = st->io_ev;
-        BOOL conn_ok = ConnectNamedPipe(lpipe, &ov);
+        BOOL conn_ok = win32_connect_named_pipe(lpipe, &ov);
         b32 connected = 0;
         if (conn_ok) {
             connected = 1;
@@ -447,9 +446,9 @@ static DWORD WINAPI win32_ipc_thread_proc(LPVOID arg) {
         }
 
         if (!connected) {
-            AcquireSRWLockExclusive(&st->lock);
+            win32_lock_acquire(&st->lock);
             if (st->listen_pipe == lpipe) st->listen_pipe = 0;
-            ReleaseSRWLockExclusive(&st->lock);
+            win32_lock_release(&st->lock);
             CloseHandle(lpipe);
             if (WaitForSingleObject(st->stop_ev, (DWORD)WIN32_IPC_ERR_SLEEP_MS) == WAIT_OBJECT_0) {
                 break;
@@ -458,31 +457,31 @@ static DWORD WINAPI win32_ipc_thread_proc(LPVOID arg) {
         }
 
         HANDLE next_listen = win32_ipc_create_pipe(st->endpoint, 0);
-        AcquireSRWLockExclusive(&st->lock);
+        win32_lock_acquire(&st->lock);
         if (st->stopping) {
             if (st->listen_pipe == lpipe) st->listen_pipe = 0;
-            ReleaseSRWLockExclusive(&st->lock);
+            win32_lock_release(&st->lock);
             if (next_listen && next_listen != INVALID_HANDLE_VALUE) CloseHandle(next_listen);
-            (void)DisconnectNamedPipe(lpipe);
+            (void)win32_disconnect_named_pipe(lpipe);
             CloseHandle(lpipe);
             break;
         }
         st->client_pipe = lpipe;
         st->listen_pipe = (next_listen && next_listen != INVALID_HANDLE_VALUE) ? next_listen : 0;
-        ReleaseSRWLockExclusive(&st->lock);
+        win32_lock_release(&st->lock);
 
         win32_ipc_service_client(st, lpipe, &rx_buf, &rx_cap);
     }
 
-    AcquireSRWLockExclusive(&st->lock);
+    win32_lock_acquire(&st->lock);
     HANDLE rem_client = st->client_pipe;
     HANDLE rem_listen = st->listen_pipe;
     st->client_pipe = 0;
     st->listen_pipe = 0;
-    ReleaseSRWLockExclusive(&st->lock);
+    win32_lock_release(&st->lock);
 
     if (rem_client && rem_client != INVALID_HANDLE_VALUE) {
-        (void)DisconnectNamedPipe(rem_client);
+        (void)win32_disconnect_named_pipe(rem_client);
         CloseHandle(rem_client);
     }
     if (rem_listen && rem_listen != INVALID_HANDLE_VALUE) {
@@ -506,7 +505,7 @@ b32 os_ipc_listen(OS_IpcServer *srv, const char *endpoint) {
         CloseHandle(p);
         return 0;
     }
-    InitializeSRWLock(&st->lock);
+    win32_lock_init(&st->lock);
     st->stop_ev = CreateEventA(0, TRUE, FALSE, 0);
     st->reply_ev = CreateEventA(0, TRUE, FALSE, 0);
     st->io_ev = CreateEventA(0, TRUE, FALSE, 0);
@@ -550,7 +549,7 @@ void os_ipc_close(OS_IpcServer *srv) {
     if (!srv) return;
     Win32IpcState *st = (Win32IpcState *)srv->impl;
     if (st) {
-        AcquireSRWLockExclusive(&st->lock);
+        win32_lock_acquire(&st->lock);
         st->stopping = 1;
         st->req_ready = 0;
         st->has_client = 0;
@@ -565,7 +564,7 @@ void os_ipc_close(OS_IpcServer *srv) {
                 (void)st->cancel_io_ex(st->client_pipe, 0);
             }
         }
-        ReleaseSRWLockExclusive(&st->lock);
+        win32_lock_release(&st->lock);
 
         b32 joined = 1;
         if (st->thread) {
@@ -576,7 +575,7 @@ void os_ipc_close(OS_IpcServer *srv) {
         }
         if (joined) {
             if (st->client_pipe && st->client_pipe != INVALID_HANDLE_VALUE) {
-                (void)DisconnectNamedPipe(st->client_pipe);
+                (void)win32_disconnect_named_pipe(st->client_pipe);
                 CloseHandle(st->client_pipe);
             }
             if (st->listen_pipe && st->listen_pipe != INVALID_HANDLE_VALUE) {
@@ -588,6 +587,7 @@ void os_ipc_close(OS_IpcServer *srv) {
             if (st->wake_ev) CloseHandle(st->wake_ev);
             os_mem_free(st->req_buf);
             os_mem_free(st->tx_buf);
+            win32_lock_destroy(&st->lock);
             os_mem_free(st);
         }
     }
@@ -602,14 +602,14 @@ b32 os_ipc_poll_req_view(OS_IpcServer *srv, const u8 **out_data, isize *out_len)
     b32 ready = 0;
     const u8 *data = 0;
     isize len = 0;
-    AcquireSRWLockExclusive(&st->lock);
+    win32_lock_acquire(&st->lock);
     if (st->req_ready && st->req_len > 0 && st->req_buf) {
         ready = 1;
         data = st->req_buf;
         len = st->req_len;
     }
     if (st->wake_ev) ResetEvent(st->wake_ev);
-    ReleaseSRWLockExclusive(&st->lock);
+    win32_lock_release(&st->lock);
     if (ready) {
         if (out_data) *out_data = data;
         if (out_len) *out_len = len;
@@ -630,7 +630,7 @@ isize os_ipc_poll_req(OS_IpcServer *srv, u8 *out_buf, isize cap) {
 
 static b32 win32_ipc_submit_reply(Win32IpcState *st, const u8 *data, isize len) {
     b32 ok = 0;
-    AcquireSRWLockExclusive(&st->lock);
+    win32_lock_acquire(&st->lock);
     if (st->has_client) {
         ok = 1;
         st->tx_len = 0;
@@ -654,7 +654,7 @@ static b32 win32_ipc_submit_reply(Win32IpcState *st, const u8 *data, isize len) 
         if (st->wake_ev) ResetEvent(st->wake_ev);
         SetEvent(st->reply_ev);
     }
-    ReleaseSRWLockExclusive(&st->lock);
+    win32_lock_release(&st->lock);
     return ok;
 }
 
@@ -717,7 +717,7 @@ b32 os_ipc_connect_send(const char *endpoint, const u8 *req, isize req_len,
         if (rem_ms < (f64)wait_ms) {
             wait_ms = (rem_ms >= 1.0) ? (DWORD)rem_ms : 1u;
         }
-        if (!WaitNamedPipeA(endpoint, wait_ms)) {
+        if (!win32_wait_named_pipe_a(endpoint, wait_ms)) {
             if (GetLastError() == ERROR_FILE_NOT_FOUND) break;
         }
     }
