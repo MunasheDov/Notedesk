@@ -3,9 +3,6 @@
 /* Linux Isolated Subprocess Pipe Primitive (Pure C11). Included by platform/os_linux_sys.c. */
 
 #include <poll.h>
-#if defined(__linux__) && !defined(_GNU_SOURCE)
-extern int pipe2(int pipefd[2], int flags);
-#endif
 
 enum {
     LINUX_PROC_NS_PER_MS     = 1000000,
@@ -22,8 +19,8 @@ static inline int linux_proc_unpack_fd(void *h) {
     return h ? (int)((uptr)h - (uptr)LINUX_PROC_FD_BIAS) : IDX_NONE;
 }
 static b32 linux_proc_pipe_cloexec(int fds[2]) {
-#if defined(__linux__)
-    if (pipe2(fds, O_CLOEXEC) == 0) return 1;
+#if defined(__linux__) && defined(SYS_pipe2) && !defined(__SANITIZE_ADDRESS__)
+    if (syscall(SYS_pipe2, fds, O_CLOEXEC) == 0) return 1;
 #endif
     if (pipe(fds) != 0) return 0;
     (void)fcntl(fds[0], F_SETFD, FD_CLOEXEC);

@@ -12,7 +12,6 @@
 #include <errno.h>
 #include <fcntl.h>
 #include <limits.h>
-#include <malloc.h>
 #include <pthread.h>
 #include <signal.h>
 #include <stdlib.h>
@@ -67,13 +66,11 @@ __attribute__((constructor))
 static void linux_malloc_tune_low_rss(void) {
     /* Cap per-thread glibc arenas & lock mmap threshold to 128 KB so video/GIF
      * buffers are immediately munmap'd back to the kernel instead of pinning RSS. */
-    mallopt(M_ARENA_MAX, 2);
-    mallopt(M_MMAP_THRESHOLD, LINUX_MMAP_THRESHOLD);
-    mallopt(M_TRIM_THRESHOLD, LINUX_MMAP_THRESHOLD);
+    linux_compat_malloc_tune(LINUX_MMAP_THRESHOLD);
 }
 
 void os_mem_trim(void) {
-    malloc_trim(0);
+    linux_compat_malloc_trim();
 }
 
 void *os_mem_alloc(usize size) {

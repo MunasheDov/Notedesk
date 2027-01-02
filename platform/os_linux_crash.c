@@ -9,7 +9,9 @@
 #include <dirent.h>
 #include <dlfcn.h>
 #include <errno.h>
-#include <execinfo.h>
+#ifdef __GLIBC__
+#  include <execinfo.h>
+#endif
 #include <fcntl.h>
 #include <signal.h>
 #include <stdint.h>
@@ -88,6 +90,8 @@ enum {
     LC_ARGV_CHILD_CAP    = 3,
     LC_HDR_MARK_LEN      = 5,
     LC_SAVED_PFX_LEN     = 23,
+    LC_FP_ALIGN_MASK     = 7,
+    LC_MAX_FRAME_STRIDE  = 1048576,
 };
 
 /* ---- Thread-Local Filesystem Error & Rich Stat ---- */
@@ -283,6 +287,39 @@ static void lc_write_fd_all(int fd, const char *data, isize len) {
     }
 }
 
+static int lc_capture_backtrace(void **out, int max_frames, const void *uctx) {
+#ifdef __GLIBC__
+    (void)uctx;
+    return backtrace(out, max_frames);
+#elif defined(__x86_64__)
+    int count = 0;
+    uptr fp = 0;
+    if (uctx) {
+        const ucontext_t *uc = (const ucontext_t *)uctx;
+        uptr rip = (uptr)uc->uc_mcontext.gregs[REG_RIP];
+        if (rip && count < max_frames) out[count++] = (void *)rip;
+        fp = (uptr)uc->uc_mcontext.gregs[REG_RBP];
+    } else {
+        fp = (uptr)__builtin_frame_address(0);
+    }
+    while (fp && (fp & (uptr)LC_FP_ALIGN_MASK) == 0u && count < max_frames) {
+        void *const *frame = (void *const *)fp;
+        uptr next_fp = (uptr)frame[0];
+        void *ret_pc = frame[1];
+        if (!ret_pc) break;
+        out[count++] = ret_pc;
+        if (next_fp <= fp || next_fp - fp > (uptr)LC_MAX_FRAME_STRIDE) break;
+        fp = next_fp;
+    }
+    return count;
+#else
+    (void)out;
+    (void)max_frames;
+    (void)uctx;
+    return 0;
+#endif
+}
+
 static void lc_signal_handler(int sig, siginfo_t *si, void *uctx) {
     if (g_in_crash) _exit(LC_EXIT_SIG_BASE + sig);
     g_in_crash = 1;
@@ -333,7 +370,7 @@ static void lc_signal_handler(int sig, siginfo_t *si, void *uctx) {
 #endif
 
     lc_put_str(&b, "\nStacktrace:\n");
-    int nframes = backtrace(g_frames, LC_MAX_FRAMES);
+    int nframes = lc_capture_backtrace(g_frames, LC_MAX_FRAMES, uctx);
     for (int i = 0; i < nframes; ++i) {
         lc_put_str(&b, "  #");
         lc_put_u64_dec(&b, (u64)i);

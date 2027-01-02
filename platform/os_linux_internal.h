@@ -5,6 +5,7 @@
  *   os_linux_sys.c, os_linux_font.c, os_linux_x11.c, os_linux_net.c, os_linux_media.c
  */
 
+#include "platform/os_linux_compat.h"
 #include "base/base_os.h"
 
 /* POSIX full-buffer I/O helpers (implemented in platform/os_linux_sys.c) */
