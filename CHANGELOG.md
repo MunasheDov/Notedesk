@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.4.7
+- Made top tabs scrunch down more like Chrome when many tabs are open, hid close buttons on narrow inactive tabs to keep titles readable, added mouse-wheel scrolling when tabs overflow, and reserved an open grab area on the right side of the tab bar so you can always drag the window.
+- Fixed code formatting for C, C++, Rust, JavaScript, Go, Java, C#, Zig, Odin, SQL, CSS, and Markdown (preserving multi-line strings, Rust lifetimes and indented attributes, C++ digit separators, SQL table-qualified columns and leading decimals, CSS URLs, and inline triple-backtick code).
+- Fixed Named Sessions and Crash Recovery so unsaved edits stay marked as modified and UTF-16, Windows-1252, and BOM encodings are preserved on save.
+- Fixed Folder Sidebar operations so deleting folders works on Linux and Windows, renaming open files keeps saving and history in sync, and creating a folder over an existing file reports an error cleanly.
+- Fixed Word Mode and Markdown WYSIWYG formatting on nested styles (such as bold-italic and underlined bold), made Word Mode ruler margins adjust the on-screen page layout, and improved RTF, ODT, MOBI, ODS, EPUB, and CSV/TSV import and export reliability.
+- Fixed 3D preview vertex indexing on multi-object OBJ models, restored selection brackets on single-object models, stopped hovered split previews from stealing typing from the code editor, fixed double-zooming on `+`/`-` in SVG and DOT previews, and fixed PNG export capturing stale frames.
+- Fixed Spell Check underlines not clearing after Ignore or Add to Dictionary, fixed JSON Tree hiding the last character of non-ASCII keys, fixed `Ctrl+Shift+C` and `F3` shortcuts in JSON Tree and Hex View, fixed keyboard scrolling in the Back/Forward history menu, kept bookmarks attached to moved lines, and prevented macros from editing read-only views.
+- Fixed Shift+Click text selection and multi-byte text pasting in input boxes, fixed IME candidate window positioning across all search and dialog inputs, fixed scrolling around folded code and Minimap-wrapped lines, fixed color-picker plane accuracy in Theme Studio, and fixed X11 drag, clipboard, and memory-trimming issues across Linux, Windows, and DOS.
+
 ## 0.4.6
 - Fixed opening files from the command line and "Open With" on Linux, and fixed the crash report window on Windows so it opens when a crash occurs.
 - Fixed update verification and rollback checks so the first update check verifies signatures properly and blocks older unsigned or downgraded manifests.
