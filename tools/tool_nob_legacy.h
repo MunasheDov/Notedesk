@@ -43,7 +43,7 @@ static void sync_obj_stamp(const char *obj_dir, const char *cc, TargetOS os, Bui
                            const char *tag, char *stamp_out, isize cap) {
     char sig[256];
     cstr_fmt(stamp_out, cap, "%s/.flags", obj_dir);
-    cstr_fmt(sig, (isize)sizeof(sig), "cc=%s os=%s cfg=%s tag=%s c11=v5",
+    cstr_fmt(sig, (isize)sizeof(sig), "cc=%s os=%s cfg=%s tag=%s c11=v6",
              cc, os_dir_name(os), cfg_dir_name(cfg), tag ? tag : "std");
     nob_sync_flags_stamp(stamp_out, sig);
 }
@@ -61,6 +61,130 @@ static b32 run_cmd_free(NobCmd *cmd, const char *label) {
     b32 ok = nob_run_sync(cmd, label);
     nob_cmd_free(cmd);
     return ok;
+}
+
+static b32 build_host_tool(const char *cc, const char *src, const char *out_bin,
+                           const char *const *deps, isize n_deps, const char *extra_flag) {
+    if (!nob_needs_rebuild(out_bin, deps, n_deps)) return 1;
+    NobCmd cmd = {0};
+    nob_cmd_push(&cmd, cc);
+    nob_cmd_add(&cmd, "-std=c11", "-O2", "-Wall", "-Wextra", "-I.", src);
+    if (extra_flag && extra_flag[0]) nob_cmd_push(&cmd, extra_flag);
+    nob_cmd_add(&cmd, "-o", out_bin);
+    char label[128];
+    cstr_fmt(label, (isize)sizeof(label), "[CC] %s", out_bin);
+    return run_cmd_free(&cmd, label);
+}
+
+typedef struct {
+    const char *src;
+    const char *bin;
+    const char *flag;
+    const char *in_file;
+    const char *out_file;
+    const char *out_file2;
+} GenTool;
+
+static b32 run_codegen(i32 jobs) {
+    if (!nob_mkdir_p("build/tools") || !nob_mkdir_p("gen")) return 0;
+    const char *cc = pick_cc(HOST_OS);
+    static const GenTool kGens[] = {
+        { "tools/gen_containers.c", "build/tools/gen_containers" HOST_EXE, 0,       "app/containers.def",           "gen/containers.h",     0 },
+        { "tools/gen_tweaks.c",     "build/tools/gen_tweaks" HOST_EXE,     0,       "app/tweaks.def",               "gen/tweaks.h",         0 },
+        { "tools/gen_settings.c",   "build/tools/gen_settings" HOST_EXE,   0,       "app/settings.def",             "gen/settings_meta.h",  0 },
+        { "tools/gen_changelog.c",  "build/tools/gen_changelog" HOST_EXE,  0,       "CHANGELOG.md",                 "gen/changelog_data.h", 0 },
+        { "tools/gen_help.c",       "build/tools/gen_help" HOST_EXE,       0,       "docs/help/index.md",           "gen/help_docs.h",      0 },
+        { "tools/gen_i18n.c",       "build/tools/gen_i18n" HOST_EXE,       0,       "assets/i18n/translations.csv", "gen/i18n_ids.h",       "gen/i18n_blob.h" },
+        { "tools/gen_dict.c",       "build/tools/gen_dict" HOST_EXE,       0,       "assets/dict/en_core.txt",      "gen/spell_dict_blob.h", 0 },
+        { "tools/gen_icon.c",       "build/tools/gen_icon" HOST_EXE,       ICON_LM, 0,                              0,                      0 },
+    };
+    b32 dirty_mask[countof(kGens)] = {0};
+    NobPool pool;
+    nob_pool_init(&pool, jobs);
+    for (isize i = 0; i < countof(kGens); ++i) {
+        if (kGens[i].in_file && kGens[i].out_file) {
+            const char *sdeps[] = { kGens[i].in_file, kGens[i].src };
+            static const char *const kHDeps[] = { "docs/help/modes.md", "docs/help/formats.md", "docs/help/plugins.md", "docs/help/plan9.md", "app/settings.def", "app/note_commands.h", "app/note_sheet_eval.h" };
+            dirty_mask[i] = nob_needs_rebuild(kGens[i].out_file, sdeps, countof(sdeps)) ||
+                            (kGens[i].out_file2 && nob_needs_rebuild(kGens[i].out_file2, sdeps, countof(sdeps))) ||
+                            (cstr_eq(kGens[i].out_file, "gen/help_docs.h") && nob_needs_rebuild(kGens[i].out_file, kHDeps, countof(kHDeps)));
+        } else {
+            const char *ic_sdeps[] = { kGens[i].src };
+            static const char *const kIcOut[] = { "assets/notedesk.ico", "assets/notedesk.png", "gen/icon_data.h" };
+            for (isize k = 0; k < countof(kIcOut); ++k) dirty_mask[i] |= nob_needs_rebuild(kIcOut[k], ic_sdeps, countof(ic_sdeps));
+        }
+        if (!dirty_mask[i]) continue;
+        const char *bdeps[] = { kGens[i].src, "base/nob.h", "base/base.h", "base/base_str.h", "base/base_i18n.h", "base/base_inflate.h" };
+        if (!nob_needs_rebuild(kGens[i].bin, bdeps, countof(bdeps))) continue;
+        NobCmd cmd = {0};
+        nob_cmd_add(&cmd, cc, "-std=c11", "-O2", "-Wall", "-Wextra", "-I.", kGens[i].src);
+        if (kGens[i].flag && kGens[i].flag[0]) nob_cmd_push(&cmd, kGens[i].flag);
+        nob_cmd_add(&cmd, "-o", kGens[i].bin);
+        char lbl[128];
+        cstr_fmt(lbl, (isize)sizeof(lbl), "[CC] %s", kGens[i].bin);
+        nob_pool_submit(&pool, &cmd, lbl);
+        nob_cmd_free(&cmd);
+    }
+    if (!nob_pool_finish(&pool)) return 0;
+    for (isize i = 0; i < countof(kGens); ++i) {
+        if (!dirty_mask[i]) continue;
+        if (kGens[i].in_file && kGens[i].out_file) {
+            char *args[3] = { (char *)kGens[i].in_file, (char *)kGens[i].out_file, (char *)kGens[i].out_file2 };
+            if (!run_bin_args(kGens[i].bin, args, kGens[i].out_file2 ? 3 : 2, 0)) return 0;
+        } else if (!run_bin_args(kGens[i].bin, 0, 0, 0)) return 0;
+    }
+    return 1;
+}
+
+static b32 build_named_tool(const char *src, const char *hdr_dep, const char *out_bin, const char *flag) {
+    const char *deps[] = { src, "base/nob.h", hdr_dep, "base/base.h", "base/base_str.h" };
+    if (!nob_mkdir_p("build/tools")) return 0;
+    return build_host_tool(pick_cc(HOST_OS), src, out_bin, deps, countof(deps), flag);
+}
+
+static b32 build_prof_dump(void) {
+    return build_named_tool("tools/prof_dump.c", "base/base_prof.h", "build/tools/prof_dump" HOST_EXE, 0);
+}
+
+static b32 build_ndpatch(void) {
+    return build_named_tool("tools/ndpatch.c", "base/base_updater.h", "build/tools/ndpatch" HOST_EXE, "-lz");
+}
+
+static b32 tool_in_path(const char *name) {
+    const char *path = pick_env_or("PATH", "");
+    if (!path[0]) return 0;
+    char sep =
+#ifdef _WIN32
+        ';';
+#else
+        ':';
+#endif
+    const char *p = path;
+    while (*p) {
+        const char *q = p;
+        while (*q && *q != sep) q++;
+        isize dlen = (isize)(q - p);
+        if (dlen > 0 && dlen < 384) {
+            char cand[512];
+            cstr_fmt(cand, (isize)sizeof(cand), "%.*s/%s", (i32)dlen, p, name);
+            if (nob_mtime_ns(cand) >= 0) return 1;
+        }
+        p = (*q == sep) ? (q + 1) : q;
+    }
+    return 0;
+}
+
+static const char *pick_retro_tool(const char *env_key, const char *def_name,
+                                   const char *home_rel, char *buf, isize cap) {
+    const char *ev = pick_env_or(env_key, "");
+    if (ev[0]) return ev;
+    if (tool_in_path(def_name)) return def_name;
+    const char *home = pick_env_or("HOME", "");
+    if (home[0] && home_rel && home_rel[0]) {
+        cstr_fmt(buf, cap, "%s/%s", home, home_rel);
+        if (nob_mtime_ns(buf) >= 0) return buf;
+    }
+    return def_name;
 }
 
 static b32 nob_linux_use_glibc_start(TargetOS os, BuildCfg cfg, b32 is_app) {
@@ -102,15 +226,21 @@ static void nob_linux_append_link_libs(NobCmd *cmd, TargetOS os, BuildCfg cfg, b
 }
 
 static b32 build_win32_x86(i32 jobs) {
-    const char *cc = pick_env_or("WIN32_CC", "i686-w64-mingw32-gcc");
-    const char *rc = pick_env_or("WIN32_RC", "i686-w64-mingw32-windres");
+    char cc_buf[512];
+    char rc_buf[512];
+    const char *cc = pick_retro_tool("WIN32_CC", "i686-w64-mingw32-gcc",
+        ".local/opt/notedesk-retro/llvm-mingw/bin/i686-w64-mingw32-gcc", cc_buf, (isize)sizeof(cc_buf));
+    const char *rc = pick_retro_tool("WIN32_RC", "i686-w64-mingw32-windres",
+        ".local/opt/notedesk-retro/llvm-mingw/bin/i686-w64-mingw32-windres", rc_buf, (isize)sizeof(rc_buf));
+    b32 is_clang = str_contains_nocase(str_from_cstr(cc), STR("llvm-mingw")) ||
+                   str_contains_nocase(str_from_cstr(cc), STR("clang"));
     const char *obj_dir = "build/obj/win32-release";
     if (!nob_mkdir_p(obj_dir) || !nob_mkdir_p("bin")) return 0;
 
     char stamp[300];
     cstr_fmt(stamp, (isize)sizeof(stamp), "%s/.flags", obj_dir);
     char sig[256];
-    cstr_fmt(sig, (isize)sizeof(sig), "cc=%s os=win32-x86 cfg=release c11=v5", cc);
+    cstr_fmt(sig, (isize)sizeof(sig), "cc=%s os=win32-x86 cfg=release c11=v7", cc);
     nob_sync_flags_stamp(stamp, sig);
 
     char objs[40][512];
@@ -137,10 +267,11 @@ static b32 build_win32_x86(i32 jobs) {
                         "-Wall", "-Wextra", "-Wno-unused-parameter", "-Wno-unused-function",
                         "-Wno-missing-field-initializers", "-I.",
                         "-DWIN32_LEAN_AND_MEAN", "-D_WIN32_WINNT=0x0601", "-DCOBJMACROS",
-                        "-Os", "-DNDEBUG", "-flto=auto", "-fno-stack-protector",
-                        "-fno-omit-frame-pointer", "-Wstack-usage=4096",
-                        "-ffunction-sections", "-fdata-sections", "-fmerge-all-constants", "-fno-ident",
-                        "-MMD", "-MF", dep, "-c", src, "-o", objs[k]);
+                        "-Os", "-DNDEBUG", is_clang ? "-flto=thin" : "-flto=auto", "-fno-stack-protector",
+                        "-fno-omit-frame-pointer", is_clang ? "-Wframe-larger-than=4096" : "-Wstack-usage=4096",
+                        "-ffunction-sections", "-fdata-sections", "-fmerge-all-constants", "-fno-ident");
+            if (is_clang) nob_cmd_add(&cmd, "-fno-builtin", "-Wno-sign-compare", "-Wno-unterminated-string-initialization");
+            nob_cmd_add(&cmd, "-MMD", "-MF", dep, "-c", src, "-o", objs[k]);
             char lbl[256];
             cstr_fmt(lbl, (isize)sizeof(lbl), "[CC win32-x86] %s", src);
             nob_pool_submit(&pool, &cmd, lbl);
@@ -171,7 +302,7 @@ static b32 build_win32_x86(i32 jobs) {
     NobCmd ld = {0};
     nob_cmd_push(&ld, cc);
     for (isize i = 0; i < n; ++i) nob_cmd_push(&ld, link_objs[i]);
-    nob_cmd_add(&ld, "-o", out_bin, "-Os", "-flto=auto", "-flto-partition=one",
+    nob_cmd_add(&ld, "-o", out_bin, "-Os", is_clang ? "-flto=thin" : "-flto=auto",
                 "-Wl,--gc-sections", "-s", "-nostdlib", "-mwindows",
                 "-Wl,-e,_WinMainCRTStartup", "-Wl,--subsystem,windows:4.0",
                 "-lkernel32", "-luser32", "-lgdi32", "-lshell32", "-lole32");
@@ -182,7 +313,11 @@ static b32 build_win32_x86(i32 jobs) {
 }
 
 static b32 build_dos_common(b32 host_mock, i32 jobs) {
-    const char *cc = host_mock ? pick_cc(HOST_OS) : pick_env_or("DOS_CC", "i586-pc-msdosdjgpp-gcc");
+    char dos_cc_buf[512];
+    const char *cc = host_mock ? pick_cc(HOST_OS)
+                               : pick_retro_tool("DOS_CC", "i586-pc-msdosdjgpp-gcc",
+                                     ".local/opt/notedesk-retro/djgpp/bin/i586-pc-msdosdjgpp-gcc",
+                                     dos_cc_buf, (isize)sizeof(dos_cc_buf));
     const char *obj_dir = host_mock ? "build/obj/dos-mock" : "build/obj/dos-release";
     const char *out_dir = host_mock ? "build/tests/release" : "bin";
     const char *out_bin = host_mock ? "build/tests/release/notedesk_dos_mock" : "bin/notedesk-dos.exe";
@@ -192,7 +327,7 @@ static b32 build_dos_common(b32 host_mock, i32 jobs) {
     char stamp[300];
     cstr_fmt(stamp, (isize)sizeof(stamp), "%s/.flags", obj_dir);
     char sig[256];
-    cstr_fmt(sig, (isize)sizeof(sig), "cc=%s tag=%s c11=v5", cc, tag);
+    cstr_fmt(sig, (isize)sizeof(sig), "cc=%s tag=%s c11=v7", cc, tag);
     nob_sync_flags_stamp(stamp, sig);
 
     char objs[40][512];
@@ -215,13 +350,13 @@ static b32 build_dos_common(b32 host_mock, i32 jobs) {
             link_objs[k] = objs[k];
             if (!nob_needs_rebuild_dep(objs[k], src, dep, stamp)) continue;
             NobCmd cmd = {0};
-            nob_cmd_add(&cmd, cc, "-std=c11", "-Wall", "-Wextra", "-Wno-unused-parameter",
-                        "-Wno-unused-function", "-Wno-missing-field-initializers", "-I.",
+            nob_cmd_add(&cmd, cc, host_mock ? "-std=c11" : "-std=gnu11", "-Wall", "-Wextra",
+                        "-Wno-unused-parameter", "-Wno-unused-function", "-Wno-missing-field-initializers", "-I.",
                         "-Os", "-DNDEBUG", "-ffunction-sections", "-fdata-sections");
             if (host_mock) {
                 nob_cmd_add(&cmd, "-DOS_DOS_HOST_MOCK=1");
             } else {
-                nob_cmd_add(&cmd, "-march=i586", "-mno-sse", "-mno-sse2", "-fno-exceptions");
+                nob_cmd_add(&cmd, "-march=i586", "-mno-sse", "-mno-sse2", "-fno-exceptions", "-Duseconds_t=unsigned");
             }
             nob_cmd_add(&cmd, "-MMD", "-MF", dep, "-c", src, "-o", objs[k]);
             char lbl[256];

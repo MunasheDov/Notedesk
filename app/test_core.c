@@ -1,4 +1,7 @@
 /* Headless core unit tests: Linux Release/ASan+UBSan and CRT-free Win64. */
+#if defined(BASE_UI_VERIFY) && BASE_UI_VERIFY
+#define BASE_UI_VERIFY_IMPLEMENTATION
+#endif
 #include "base/base.h"
 #include "base/base_updater.h"
 #include "app/note_types.h"

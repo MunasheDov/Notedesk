@@ -253,7 +253,7 @@ static void test_w24_crash_recovery(void) {
 static void test_w24_async_find(void) {
     mock_vfs_reset();
 
-    const isize total_sz = 2560 * 1024; /* 2.5 MiB > NAF_LARGE_FILE_BYTES (2 MiB) */
+    const isize total_sz = 2049 * 1024; /* >2 MiB (NAF_LARGE_FILE_BYTES) */
     u8 *big = (u8 *)os_mem_alloc((usize)total_sz);
     CHECK(big != 0);
     if (!big) return;
@@ -263,8 +263,8 @@ static void test_w24_async_find(void) {
 
     /* Plant 7 standalone uppercase, 1 embedded uppercase, and 2 standalone lowercase */
     static const isize kUpOffs[7] = {
-        4, 256 * 1024 + 8, 700 * 1024 + 4, 1400 * 1024 + 12,
-        2050 * 1024 + 4, 2200 * 1024 + 10, 2500 * 1024 + 6,
+        4, 256 * 1024 + 8, 700 * 1024 + 4, 1024 * 1024 + 12,
+        1400 * 1024 + 4, 1800 * 1024 + 10, 2048 * 1024 + 6,
     };
     Str needle_up = STR("WAVE24_FIND");
     Str needle_lo = STR("wave24_find");
@@ -274,12 +274,12 @@ static void test_w24_async_find(void) {
         mem_copy(big + o, needle_up.data, (usize)needle_up.len);
         big[o + needle_up.len] = ' ';
     }
-    isize emb = 1800 * 1024 + 10;
+    isize emb = 1600 * 1024 + 10;
     big[emb - 1] = 'q';
     mem_copy(big + emb, needle_up.data, (usize)needle_up.len);
     big[emb + needle_up.len] = 'q';
 
-    static const isize kLoOffs[2] = { 512 * 1024 + 8, 2400 * 1024 + 8 };
+    static const isize kLoOffs[2] = { 512 * 1024 + 8, 1950 * 1024 + 8 };
     for (isize k = 0; k < countof(kLoOffs); ++k) {
         isize o = kLoOffs[k];
         big[o - 1] = ' ';
@@ -299,40 +299,26 @@ static void test_w24_async_find(void) {
     NoteTab *tab = &app->tabs[tidx];
     CHECK(tab->doc.total_bytes == (i64)total_sz);
 
-    /* Case-sensitive literal: 7 standalone + 1 embedded = 8 */
+    /* Case-sensitive literal (8), whole-word (7), case-insensitive (10) on >2 MiB file */
     note_async_find_request(app, tab, needle_up, 1, 0, 0);
-    CHECK(note_async_find_poll(app) == 1);
-    CHECK(app->find_match_count == 8);
-    CHECK(app->find_count_capped == 0);
-    CHECK(app->find_regex_err == 0);
-    CHECK(note_async_find_is_busy(app) == 0);
-
-    /* Whole-word case-sensitive: 7 standalone only */
+    CHECK(note_async_find_poll(app) == 1 && app->find_match_count == 8);
+    CHECK(app->find_count_capped == 0 && app->find_regex_err == 0 && note_async_find_is_busy(app) == 0);
     note_async_find_request(app, tab, needle_up, 1, 1, 0);
-    CHECK(note_async_find_poll(app) == 1);
-    CHECK(app->find_match_count == 7);
-
-    /* Case-insensitive literal: 8 uppercase + 2 lowercase = 10 */
+    CHECK(note_async_find_poll(app) == 1 && app->find_match_count == 7);
     note_async_find_request(app, tab, needle_up, 0, 0, 0);
-    CHECK(note_async_find_poll(app) == 1);
-    CHECK(app->find_match_count == 10);
+    CHECK(note_async_find_poll(app) == 1 && app->find_match_count == 10);
 
-    /* Regex mode on >2 MB file */
+    /* Regex mode + bad-regex checks on compact buffer (avoids 40k-line ASan regex scan) */
+    static const char kReBuf[] =
+        " WAVE24_FIND \n WAVE24_FIND \n WAVE24_FIND \n WAVE24_FIND \n"
+        " WAVE24_FIND \n WAVE24_FIND \n WAVE24_FIND \nqWAVE24_FINDq\n wave24_find \n";
+    doc_set_text_mem(&tab->doc, STR(kReBuf));
     note_async_find_request(app, tab, STR("WAVE24_[A-Z]+"), 1, 0, 1);
-    CHECK(note_async_find_poll(app) == 1);
-    CHECK(app->find_match_count == 8);
-    CHECK(app->find_regex_err == 0);
-
-    /* Bad regex sets find_regex_err cleanly */
+    CHECK(note_async_find_poll(app) == 1 && app->find_match_count == 8 && app->find_regex_err == 0);
     note_async_find_request(app, tab, STR("[unclosed"), 1, 0, 1);
-    CHECK(note_async_find_poll(app) == 1);
-    CHECK(app->find_regex_err == 1);
-    CHECK(app->find_match_count == 0);
-
-    /* Empty query clears count */
+    CHECK(note_async_find_poll(app) == 1 && app->find_regex_err == 1 && app->find_match_count == 0);
     note_async_find_request(app, tab, STR_EMPTY, 0, 0, 0);
-    CHECK(app->find_match_count == 0);
-    CHECK(app->find_regex_err == 0);
+    CHECK(app->find_match_count == 0 && app->find_regex_err == 0);
 
     w15_app_free(app);
     CHECK(g_mock_open_maps == 0);

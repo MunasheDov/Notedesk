@@ -508,73 +508,41 @@ typedef struct {
 } VuiWorkerResult;
 
 static const VuiScenSpec kAllScenarios[] = {
-    { "dark_editor",                          1280, 720,  1.0f },
-    { "light_editor",                         1280, 720,  1.0f },
-    { "no_gutter_wrap",                       1280, 720,  1.0f },
-    { "find_replace",                         1280, 720,  1.0f },
-    { "goto_line",                            1280, 720,  1.0f },
-    { "settings",                             1280, 720,  1.0f },
-    { "settings_theme",                       1280, 720,  1.0f },
-    { "settings_font",                        1280, 720,  1.0f },
-    { "tools",                                1280, 720,  1.0f },
-    { "recent",                               1280, 720,  1.0f },
-    { "lang",                                 1280, 720,  1.0f },
-    { "eol",                                  1280, 720,  1.0f },
-    { "updater",                              1280, 720,  1.0f },
-    { "confirm_close",                        1280, 720,  1.0f },
-    { "wide_margin_ultrawide",                2560, 1080, 1.0f },
-    { "hidpi_2x",                             2560, 1440, 1.0f },
-    { "distraction_free",                     1280, 720,  1.0f },
-    { "settings_margin_pin",                  1280, 720,  1.0f },
-    { "binary_file",                          1280, 720,  1.0f },
-    { "fitts_scroll_find_caret",              1280, 720,  1.0f },
-    { "polish_popovers_and_hscroll",          1280, 720,  1.0f },
-    { "command_palette_and_drop",             1280, 720,  1.0f },
-    { "markdown_raw_and_wysiwyg",             1280, 720,  1.0f },
-    { "previews_and_click_open",              1280, 720,  1.0f },
-    { "visual_nav_and_scroll_clamp",          1280, 720,  1.0f },
-    { "md_codeblock_images_and_checkbox",     1280, 720,  1.0f },
-    { "drag_text_and_keep_in_view",           1280, 720,  1.0f },
-    { "md_click_hscroll_and_overlays",        1280, 720,  1.0f },
-    { "ime_preedit",                          1280, 720,  1.0f },
-    { "classic_menus_and_autofold",           1280, 720,  1.0f },
-    { "tufte_margin_inlays_ultrawide",        1920, 1080, 1.0f },
-    { "inlays_narrow_inline_and_badge",       900,  700,  1.0f },
-    { "dirty_tab_dot_all_themes",             1280, 720,  1.0f },
-    { "keybindings_modal_normal_and_conflict", 1280, 720, 1.0f },
-    { "csv_table_wysiwyg_and_sort",           1280, 720,  1.0f },
-    { "spreadsheet_parity",                   1280, 720,  1.0f },
-    { "spreadsheet_parity",                   800,  600,  1.0f },
-    { "tsv_wide_hscroll_and_raw_rainbow",     900,  600,  1.0f },
-    { "md_table_and_centered_image",          1280, 720,  1.0f },
-    { "file_links_hover_and_ctrl_click",      1280, 720,  1.0f },
-    { "odin_and_toml_views",                  1280, 720,  1.0f },
-    { "wysiwyg_and_csv_highlights",           1280, 720,  1.0f },
-    { "diff_split_unified_and_compare",       1280, 720,  1.0f },
-    { "dirty_close_recent_and_author_ovl",    1280, 720,  1.0f },
-    { "multisheet_split_and_json",            1280, 720,  1.0f },
-    { "w10_w13_surfaces",                     1280, 720,  1.0f },
+    { "dark_editor", 1280, 720, 1.0f }, { "light_editor", 1280, 720, 1.0f },
+    { "no_gutter_wrap", 1280, 720, 1.0f }, { "find_replace", 1280, 720, 1.0f },
+    { "goto_line", 1280, 720, 1.0f }, { "settings", 1280, 720, 1.0f },
+    { "settings_theme", 1280, 720, 1.0f }, { "settings_font", 1280, 720, 1.0f },
+    { "tools", 1280, 720, 1.0f }, { "recent", 1280, 720, 1.0f },
+    { "lang", 1280, 720, 1.0f }, { "eol", 1280, 720, 1.0f },
+    { "updater", 1280, 720, 1.0f }, { "confirm_close", 1280, 720, 1.0f },
+    { "wide_margin_ultrawide", 2560, 1080, 1.0f }, { "hidpi_2x", 2560, 1440, 1.0f },
+    { "distraction_free", 1280, 720, 1.0f }, { "settings_margin_pin", 1280, 720, 1.0f },
+    { "binary_file", 1280, 720, 1.0f }, { "fitts_scroll_find_caret", 1280, 720, 1.0f },
+    { "polish_popovers_and_hscroll", 1280, 720, 1.0f }, { "command_palette_and_drop", 1280, 720, 1.0f },
+    { "markdown_raw_and_wysiwyg", 1280, 720, 1.0f }, { "previews_and_click_open", 1280, 720, 1.0f },
+    { "visual_nav_and_scroll_clamp", 1280, 720, 1.0f }, { "md_codeblock_images_and_checkbox", 1280, 720, 1.0f },
+    { "drag_text_and_keep_in_view", 1280, 720, 1.0f }, { "md_click_hscroll_and_overlays", 1280, 720, 1.0f },
+    { "ime_preedit", 1280, 720, 1.0f }, { "classic_menus_and_autofold", 1280, 720, 1.0f },
+    { "tufte_margin_inlays_ultrawide", 1920, 1080, 1.0f }, { "inlays_narrow_inline_and_badge", 900, 700, 1.0f },
+    { "dirty_tab_dot_all_themes", 1280, 720, 1.0f }, { "keybindings_modal_normal_and_conflict", 1280, 720, 1.0f },
+    { "csv_table_wysiwyg_and_sort", 1280, 720, 1.0f }, { "spreadsheet_parity", 1280, 720, 1.0f },
+    { "spreadsheet_parity", 800, 600, 1.0f }, { "tsv_wide_hscroll_and_raw_rainbow", 900, 600, 1.0f },
+    { "md_table_and_centered_image", 1280, 720, 1.0f }, { "file_links_hover_and_ctrl_click", 1280, 720, 1.0f },
+    { "odin_and_toml_views", 1280, 720, 1.0f }, { "wysiwyg_and_csv_highlights", 1280, 720, 1.0f },
+    { "diff_split_unified_and_compare", 1280, 720, 1.0f }, { "dirty_close_recent_and_author_ovl", 1280, 720, 1.0f },
+    { "multisheet_split_and_json", 1280, 720, 1.0f }, { "w10_w13_surfaces", 1280, 720, 1.0f },
 };
 
 static const VuiScenSpec kExtraRuns[] = {
-    { "dark_editor",                          800,  600,  1.0f },
-    { "find_replace",                         800,  600,  1.0f },
-    { "settings",                             800,  600,  1.0f },
-    { "updater",                              800,  600,  1.0f },
-    { "confirm_close",                        800,  600,  1.0f },
-    { "command_palette_and_drop",             800,  600,  1.0f },
-    { "markdown_raw_and_wysiwyg",             800,  600,  1.0f },
-    { "diff_split_unified_and_compare",       800,  600,  1.0f },
-    { "dirty_close_recent_and_author_ovl",    800,  600,  1.0f },
-    { "keybindings_modal_normal_and_conflict", 800, 600,  1.0f },
-    { "classic_menus_and_autofold",           540,  600,  1.0f },
-    { "dark_editor",                          1920, 1080, 1.5f },
-    { "light_editor",                         1920, 1080, 1.5f },
-    { "settings",                             1920, 1080, 1.5f },
-    { "updater",                              1920, 1080, 1.5f },
-    { "markdown_raw_and_wysiwyg",             1920, 1080, 1.5f },
-    { "multisheet_split_and_json",            1920, 1080, 1.0f },
-    { "multisheet_split_and_json",            800,  600,  1.0f },
+    { "dark_editor", 800, 600, 1.0f }, { "find_replace", 800, 600, 1.0f },
+    { "settings", 800, 600, 1.0f }, { "updater", 800, 600, 1.0f },
+    { "confirm_close", 800, 600, 1.0f }, { "command_palette_and_drop", 800, 600, 1.0f },
+    { "markdown_raw_and_wysiwyg", 800, 600, 1.0f }, { "diff_split_unified_and_compare", 800, 600, 1.0f },
+    { "dirty_close_recent_and_author_ovl", 800, 600, 1.0f }, { "keybindings_modal_normal_and_conflict", 800, 600, 1.0f },
+    { "classic_menus_and_autofold", 540, 600, 1.0f }, { "dark_editor", 1920, 1080, 1.5f },
+    { "light_editor", 1920, 1080, 1.5f }, { "settings", 1920, 1080, 1.5f },
+    { "updater", 1920, 1080, 1.5f }, { "markdown_raw_and_wysiwyg", 1920, 1080, 1.5f },
+    { "multisheet_split_and_json", 1920, 1080, 1.0f }, { "multisheet_split_and_json", 800, 600, 1.0f },
 };
 
 static b32 vui_matches_filter(const char *name, const char *filter) {
@@ -625,7 +593,24 @@ static void vui_collect_scripts(const char *path, VuiJob *jobs, i32 *cnt, i32 ca
     }
 }
 
-static void vui_run_worker_slice(const VuiJob *jobs, i32 n_jobs, i32 worker_id, i32 n_workers,
+static void vui_exec_job_id(VuiSession *sess, const VuiJob *jobs, i32 jid,
+                            i32 fuzz_steps, u64 fuzz_seed, VuiWorkerResult *out) {
+    if (jid < 0) {
+        i32 hits = 0;
+        i32 fv = vui_run_fuzz(sess, fuzz_steps, fuzz_seed, &hits);
+        out->rc_viols += fv;
+        out->fuzz_ran = 1;
+        out->fuzz_passed = (fv == 0) ? 1 : 0;
+        out->fuzz_hits = hits;
+        out->fuzz_max_od = sess->verify->max_overdraw_seen;
+    } else if (jobs[jid].is_script) {
+        out->rc_viols += vui_run_script(sess, jobs[jid].name);
+    } else {
+        out->rc_viols += vui_run_scenario(sess, jobs[jid].name, jobs[jid].w, jobs[jid].h, jobs[jid].zoom);
+    }
+}
+
+static void vui_run_worker_queue(const VuiJob *jobs, i32 n_jobs, i32 job_fd,
                                  i32 max_overdraw, b32 dump_tree, const char *dump_fail_dir,
                                  i32 fuzz_steps, u64 fuzz_seed, VuiWorkerResult *out) {
     mem_zero(out, sizeof(*out));
@@ -639,31 +624,24 @@ static void vui_run_worker_slice(const VuiJob *jobs, i32 n_jobs, i32 worker_id, 
     note_ui_verify_register_app(sess.verify);
     sess.dump_tree = dump_tree;
     sess.dump_on_fail_dir = dump_fail_dir;
-
-    for (i32 i = worker_id; i < n_jobs; i += n_workers) {
-        if (jobs[i].is_script) {
-            out->rc_viols += vui_run_script(&sess, jobs[i].name);
-        } else {
-            out->rc_viols += vui_run_scenario(&sess, jobs[i].name, jobs[i].w, jobs[i].h, jobs[i].zoom);
+    if (job_fd < 0) {
+        for (i32 i = 0; i < n_jobs; ++i) vui_exec_job_id(&sess, jobs, i, fuzz_steps, fuzz_seed, out);
+        if (fuzz_steps > 0) vui_exec_job_id(&sess, jobs, -1, fuzz_steps, fuzz_seed, out);
+    } else {
+        for (;;) {
+            i32 jid = 0;
+            isize r = read(job_fd, &jid, sizeof(jid));
+            if (r < 0 && errno == EINTR) continue;
+            if (r != (isize)sizeof(jid)) break;
+            if (jid < n_jobs) vui_exec_job_id(&sess, jobs, jid, fuzz_steps, fuzz_seed, out);
         }
     }
-    if (fuzz_steps > 0 && worker_id == 0) {
-        i32 hits = 0;
-        i32 fv = vui_run_fuzz(&sess, fuzz_steps, fuzz_seed, &hits);
-        out->rc_viols += fv;
-        out->fuzz_ran = 1;
-        out->fuzz_passed = (fv == 0) ? 1 : 0;
-        out->fuzz_hits = hits;
-        out->fuzz_max_od = sess.verify->max_overdraw_seen;
-    }
-
     out->scenarios_run = sess.scenarios_run;
     out->failed_scenarios = sess.failed_scenarios;
     out->frames_checked = sess.verify->frames_checked;
     out->total_widgets = sess.verify->total_widgets_seen;
     out->max_overdraw = sess.verify->max_overdraw_seen;
     out->total_violations = sess.verify->total_violations;
-
     if (sess.app) {
         note_app_shutdown(sess.app);
         os_mem_free(sess.app);
@@ -688,19 +666,38 @@ static void vui_merge_result(VuiWorkerResult *dst, const VuiWorkerResult *src) {
     }
 }
 
+static i32 vui_job_tier(const VuiJob *j) {
+    if (j->w * j->h > 1280 * 720) return 0;
+    return (j->is_script || j->w >= 1280) ? 1 : 2;
+}
+
 static void vui_run_pool(const VuiJob *jobs, i32 n_jobs, i32 n_workers, i32 max_overdraw,
                          b32 dump_tree, const char *dump_fail_dir, i32 fuzz_steps, u64 fuzz_seed,
                          VuiWorkerResult *agg) {
     mem_zero(agg, sizeof(*agg));
-    if (n_workers <= 1 || n_jobs <= 1) {
-        vui_run_worker_slice(jobs, n_jobs, 0, 1, max_overdraw, dump_tree, dump_fail_dir,
-                             fuzz_steps, fuzz_seed, agg);
+    i32 total_items = n_jobs + (fuzz_steps > 0 ? 1 : 0);
+    if (n_workers <= 1 || total_items <= 1) {
+        vui_run_worker_queue(jobs, n_jobs, -1, max_overdraw, dump_tree, dump_fail_dir, fuzz_steps, fuzz_seed, agg);
         return;
     }
     enum { MAX_W = 8, LOG_INIT = 4096 };
     if (n_workers > MAX_W) n_workers = MAX_W;
-    if (n_workers > n_jobs) n_workers = n_jobs;
-
+    if (n_workers > total_items) n_workers = total_items;
+    int jp[2];
+    if (pipe(jp) != 0) {
+        vui_run_worker_queue(jobs, n_jobs, -1, max_overdraw, dump_tree, dump_fail_dir, fuzz_steps, fuzz_seed, agg);
+        return;
+    }
+    if (fuzz_steps > 0) {
+        i32 fid = -1;
+        (void)write(jp[1], &fid, sizeof(fid));
+    }
+    for (i32 t = 0; t < 3; ++t) {
+        for (i32 i = 0; i < n_jobs; ++i) {
+            if (vui_job_tier(&jobs[i]) == t) (void)write(jp[1], &i, sizeof(i));
+        }
+    }
+    close(jp[1]);
     pid_t pids[MAX_W];
     i32 log_fds[MAX_W];
     i32 res_fds[MAX_W];
@@ -708,7 +705,6 @@ static void vui_run_pool(const VuiJob *jobs, i32 n_jobs, i32 n_workers, i32 max_
     isize log_lens[MAX_W];
     isize log_caps[MAX_W];
     i32 open_logs = 0;
-
     for (i32 w = 0; w < n_workers; ++w) {
         pids[w] = -1;
         log_fds[w] = -1;
@@ -738,10 +734,9 @@ static void vui_run_pool(const VuiJob *jobs, i32 n_jobs, i32 n_workers, i32 max_
             setenv("XDG_CACHE_HOME", c_cache, 1);
             g_vui_out_fd = lp[1];
             g_vui_err_fd = lp[1];
-
             VuiWorkerResult wr;
-            vui_run_worker_slice(jobs, n_jobs, w, n_workers, max_overdraw, dump_tree, dump_fail_dir,
-                                 fuzz_steps, fuzz_seed, &wr);
+            vui_run_worker_queue(jobs, n_jobs, jp[0], max_overdraw, dump_tree, dump_fail_dir, fuzz_steps, fuzz_seed, &wr);
+            close(jp[0]);
             isize wn = write(rp[1], &wr, sizeof(wr));
             (void)wn;
             close(lp[1]);
@@ -763,6 +758,7 @@ static void vui_run_pool(const VuiJob *jobs, i32 n_jobs, i32 n_workers, i32 max_
         res_fds[w] = rp[0];
         open_logs++;
     }
+    close(jp[0]);
 
     while (open_logs > 0) {
         struct pollfd pfds[MAX_W];
@@ -972,7 +968,7 @@ int main(int argc, char **argv) {
         i64 ncpu = (i64)sysconf(_SC_NPROCESSORS_ONLN);
         n_workers = i32_clamp(1, (ncpu > 0) ? (i32)ncpu : 4, 6);
     }
-    if (dump_tree || (scenario && !cstr_eq(scenario, "all")) || n_jobs <= 1) n_workers = 1;
+    if (dump_tree || (scenario && !cstr_eq(scenario, "all")) || (n_jobs + (run_fuzz > 0 ? 1 : 0)) <= 1) n_workers = 1;
 
     VuiWorkerResult agg = {0};
     if (n_jobs > 0 || run_fuzz > 0) {

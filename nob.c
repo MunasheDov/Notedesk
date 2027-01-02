@@ -80,14 +80,15 @@ static void append_common_cc_flags(NobCmd *cmd, TargetOS os, BuildCfg cfg, b32 i
     if (os == TARGET_LINUX && is_linux_os) nob_cmd_add(cmd, "-I/usr/include/freetype2");
     if (os == TARGET_WIN32) {
         nob_cmd_add(cmd, "-DWIN32_LEAN_AND_MEAN", "-D_WIN32_WINNT=0x0601", "-DCOBJMACROS",
-                    "-fno-stack-protector", "-Wstack-usage=4096");
+                    "-fno-stack-protector");
+        if (cfg != CFG_DEBUG && cfg != CFG_TEST) nob_cmd_add(cmd, "-Wstack-usage=4096");
     }
     if (cfg == CFG_PROFILE) nob_cmd_add(cmd, "-DBASE_PROFILE=1");
     if (cfg == CFG_DEBUG) {
         nob_cmd_add(cmd, "-O0", "-g1");
         if (os == TARGET_LINUX) nob_cmd_add(cmd, "-fsanitize=address,undefined", "-fno-omit-frame-pointer");
     } else if (cfg == CFG_TEST) {
-        nob_cmd_add(cmd, "-O1", "-DNDEBUG");
+        nob_cmd_add(cmd, "-O0", "-DNDEBUG");
     } else {
         nob_cmd_add(cmd, "-Os", "-DNDEBUG", "-flto=auto",
                     "-fno-stack-protector", "-ffunction-sections", "-fdata-sections",
@@ -112,6 +113,10 @@ static void submit_cc_batch(NobPool *pool, const char *cc, TargetOS os, BuildCfg
         nob_cmd_push(&cmd, cc);
         append_common_cc_flags(&cmd, os, cfg, is_linux_os);
         if (extra_def && extra_def[0]) nob_cmd_push(&cmd, extra_def);
+        if (extra_def && cstr_eq(extra_def, "-DBASE_UI_VERIFY=1") &&
+            cstr_eq(srcs[i], "app/note_main.c")) {
+            nob_cmd_push(&cmd, "-DBASE_UI_VERIFY_IMPLEMENTATION");
+        }
         nob_cmd_add(&cmd, "-MMD", "-MF", dep, "-c", srcs[i], "-o", objs[k]);
         char lbl[256];
         cstr_fmt(lbl, (isize)sizeof(lbl), "[CC %s] %s", tag, srcs[i]);
@@ -129,77 +134,61 @@ static void submit_os_srcs(NobPool *pool, const char *cc, TargetOS os, BuildCfg 
                     os_list, os_cnt, objs, link_objs, io_n);
 }
 
-static b32 build_host_tool(const char *cc, const char *src, const char *out_bin,
-                           const char *const *deps, isize n_deps, const char *extra_flag) {
-    if (!nob_needs_rebuild(out_bin, deps, n_deps)) return 1;
-    NobCmd cmd = {0};
-    nob_cmd_push(&cmd, cc);
-    nob_cmd_add(&cmd, "-std=c11", "-O2", "-Wall", "-Wextra", "-I.", src);
-    if (extra_flag && extra_flag[0]) nob_cmd_push(&cmd, extra_flag);
-    nob_cmd_add(&cmd, "-o", out_bin);
-    char label[128];
-    cstr_fmt(label, (isize)sizeof(label), "[CC] %s", out_bin);
-    return run_cmd_free(&cmd, label);
+static b32 clint_is_code_name(const char *nm) {
+    Str s = str_from_cstr(nm);
+    return str_ends_with_nocase(s, STR(".c")) || str_ends_with_nocase(s, STR(".h"));
 }
 
-typedef struct {
-    const char *src;
-    const char *bin;
-    const char *flag;
-    const char *in_file;
-    const char *out_file;
-    const char *out_file2;
-} GenTool;
-
-static b32 run_codegen(i32 jobs) {
-    if (!nob_mkdir_p("build/tools") || !nob_mkdir_p("gen")) return 0;
-    const char *cc = pick_cc(HOST_OS);
-    static const GenTool kGens[] = {
-        { "tools/gen_containers.c", "build/tools/gen_containers" HOST_EXE, 0,       "app/containers.def",           "gen/containers.h",     0 },
-        { "tools/gen_tweaks.c",     "build/tools/gen_tweaks" HOST_EXE,     0,       "app/tweaks.def",               "gen/tweaks.h",         0 },
-        { "tools/gen_settings.c",   "build/tools/gen_settings" HOST_EXE,   0,       "app/settings.def",             "gen/settings_meta.h",  0 },
-        { "tools/gen_changelog.c",  "build/tools/gen_changelog" HOST_EXE,  0,       "CHANGELOG.md",                 "gen/changelog_data.h", 0 },
-        { "tools/gen_help.c",       "build/tools/gen_help" HOST_EXE,       0,       "docs/help/index.md",           "gen/help_docs.h",      0 },
-        { "tools/gen_i18n.c",       "build/tools/gen_i18n" HOST_EXE,       0,       "assets/i18n/translations.csv", "gen/i18n_ids.h",       "gen/i18n_blob.h" },
-        { "tools/gen_dict.c",       "build/tools/gen_dict" HOST_EXE,       0,       "assets/dict/en_core.txt",      "gen/spell_dict_blob.h", 0 },
-        { "tools/gen_icon.c",       "build/tools/gen_icon" HOST_EXE,       ICON_LM, 0,                              0,                      0 },
-    };
-    b32 dirty_mask[countof(kGens)] = {0};
-    NobPool pool;
-    nob_pool_init(&pool, jobs);
-    for (isize i = 0; i < countof(kGens); ++i) {
-        if (kGens[i].in_file && kGens[i].out_file) {
-            const char *sdeps[] = { kGens[i].in_file, kGens[i].src };
-            static const char *const kHDeps[] = { "docs/help/modes.md", "docs/help/formats.md", "docs/help/plugins.md", "docs/help/plan9.md", "app/settings.def", "app/note_commands.h", "app/note_sheet_eval.h" };
-            dirty_mask[i] = nob_needs_rebuild(kGens[i].out_file, sdeps, countof(sdeps)) ||
-                            (kGens[i].out_file2 && nob_needs_rebuild(kGens[i].out_file2, sdeps, countof(sdeps))) ||
-                            (cstr_eq(kGens[i].out_file, "gen/help_docs.h") && nob_needs_rebuild(kGens[i].out_file, kHDeps, countof(kHDeps)));
-        } else {
-            const char *ic_sdeps[] = { kGens[i].src };
-            static const char *const kIcOut[] = { "assets/notedesk.ico", "assets/notedesk.png", "gen/icon_data.h" };
-            for (isize k = 0; k < countof(kIcOut); ++k) dirty_mask[i] |= nob_needs_rebuild(kIcOut[k], ic_sdeps, countof(ic_sdeps));
+static void clint_scan_dir_newer(const char *dir, i64 st_t, char out[][256], i32 cap,
+                                 i32 *n_out, b32 *overflow) {
+    if (*overflow) return;
+#ifdef _WIN32
+    char pat[512];
+    cstr_fmt(pat, (isize)sizeof(pat), "%s\\*", dir);
+    WIN32_FIND_DATAA fd;
+    HANDLE h = FindFirstFileA(pat, &fd);
+    if (h == INVALID_HANDLE_VALUE) {
+        *overflow = 1;
+        return;
+    }
+    do {
+        const char *nm = fd.cFileName;
+        if (nm[0] == '.') continue;
+        char ch[512];
+        cstr_fmt(ch, (isize)sizeof(ch), "%s/%s", dir, nm);
+        if (fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) {
+            clint_scan_dir_newer(ch, st_t, out, cap, n_out, overflow);
+        } else if (clint_is_code_name(nm) && nob_mtime_ns(ch) > st_t) {
+            if (*n_out < cap) cstr_copy_cstr(out[(*n_out)++], 256, ch);
+            else *overflow = 1;
         }
-        if (!dirty_mask[i]) continue;
-        const char *bdeps[] = { kGens[i].src, "base/nob.h", "base/base.h", "base/base_str.h", "base/base_i18n.h", "base/base_inflate.h" };
-        if (!nob_needs_rebuild(kGens[i].bin, bdeps, countof(bdeps))) continue;
-        NobCmd cmd = {0};
-        nob_cmd_add(&cmd, cc, "-std=c11", "-O2", "-Wall", "-Wextra", "-I.", kGens[i].src);
-        if (kGens[i].flag && kGens[i].flag[0]) nob_cmd_push(&cmd, kGens[i].flag);
-        nob_cmd_add(&cmd, "-o", kGens[i].bin);
-        char lbl[128];
-        cstr_fmt(lbl, (isize)sizeof(lbl), "[CC] %s", kGens[i].bin);
-        nob_pool_submit(&pool, &cmd, lbl);
-        nob_cmd_free(&cmd);
+    } while (!(*overflow) && FindNextFileA(h, &fd));
+    FindClose(h);
+#else
+    DIR *d = opendir(dir);
+    if (!d) {
+        *overflow = 1;
+        return;
     }
-    if (!nob_pool_finish(&pool)) return 0;
-    for (isize i = 0; i < countof(kGens); ++i) {
-        if (!dirty_mask[i]) continue;
-        if (kGens[i].in_file && kGens[i].out_file) {
-            char *args[3] = { (char *)kGens[i].in_file, (char *)kGens[i].out_file, (char *)kGens[i].out_file2 };
-            if (!run_bin_args(kGens[i].bin, args, kGens[i].out_file2 ? 3 : 2, 0)) return 0;
-        } else if (!run_bin_args(kGens[i].bin, 0, 0, 0)) return 0;
+    struct dirent *e = 0;
+    while (!(*overflow) && (e = readdir(d)) != 0) {
+        if (e->d_name[0] == '.') continue;
+        char ch[512];
+        cstr_fmt(ch, (isize)sizeof(ch), "%s/%s", dir, e->d_name);
+        struct stat st;
+        if (lstat(ch, &st) != 0 || S_ISLNK(st.st_mode)) continue;
+        if (S_ISDIR(st.st_mode)) {
+            clint_scan_dir_newer(ch, st_t, out, cap, n_out, overflow);
+        } else if (S_ISREG(st.st_mode) && clint_is_code_name(e->d_name)) {
+            i64 mt = (i64)st.st_mtim.tv_sec * 1000000000LL + (i64)st.st_mtim.tv_nsec;
+            if (mt > st_t) {
+                if (*n_out < cap) cstr_copy_cstr(out[(*n_out)++], 256, ch);
+                else *overflow = 1;
+            }
+        }
     }
-    return 1;
+    closedir(d);
+#endif
 }
 
 static b32 run_clint_common(const char *src, const char *out_dir, const char *out_bin,
@@ -231,8 +220,31 @@ static b32 run_clint_common(const char *src, const char *out_dir, const char *ou
         cstr_fmt(lbl, (isize)sizeof(lbl), "[CC] %s", out_bin);
         if (!run_cmd_free(&cmd, lbl)) return 0;
     }
-    char *args[4];
+    static const char kStamp[] = "build/tools/.clint.stamp";
+    char dirty_files[16][256];
+    i32 n_dirty = 0;
+    b32 partial = 0;
+    if (!is_test && !include_rep && !strict_rep) {
+        i64 st_t = nob_mtime_ns(kStamp);
+        i64 ini_t = nob_mtime_ns(".clint.ini");
+        i64 bin_t = nob_mtime_ns(out_bin);
+        if (st_t > 0 && ini_t > 0 && ini_t <= st_t && bin_t > 0 && bin_t <= st_t) {
+            b32 overflow = 0;
+            if (nob_mtime_ns("nob.c") > st_t) cstr_copy_cstr(dirty_files[n_dirty++], 256, "nob.c");
+            static const char *const kRoots[] = { "base", "platform", "app", "tools" };
+            for (isize r = 0; r < countof(kRoots) && !overflow; ++r) {
+                clint_scan_dir_newer(kRoots[r], st_t, dirty_files, 16, &n_dirty, &overflow);
+            }
+            if (!overflow && n_dirty == 0) {
+                nob_print("[LINT] up-to-date\n");
+                return 1;
+            }
+            if (!overflow && n_dirty > 0) partial = 1;
+        }
+    }
+    char *args[24];
     i32 argc_extra = 0;
+    char lbl_buf[96];
     const char *rlbl = is_test
         ? ((cfg == CFG_DEBUG) ? "[TEST] test_clint (asan)" : "[TEST] test_clint")
         : "[LINT] build/tools/clint";
@@ -243,9 +255,17 @@ static b32 run_clint_common(const char *src, const char *out_dir, const char *ou
         rlbl = "[LINT] build/tools/clint --strict-rep --rep-min 100";
     } else if (!is_test && !include_rep) {
         args[argc_extra++] = "--no-rep";
-        rlbl = "[LINT] build/tools/clint --no-rep";
+        if (partial) {
+            for (i32 i = 0; i < n_dirty; ++i) args[argc_extra++] = dirty_files[i];
+            cstr_fmt(lbl_buf, (isize)sizeof(lbl_buf), "[LINT] build/tools/clint --no-rep (%d modified)", n_dirty);
+            rlbl = lbl_buf;
+        } else {
+            rlbl = "[LINT] build/tools/clint --no-rep";
+        }
     }
-    return run_bin_args(out_bin, args, argc_extra, rlbl);
+    b32 ok = run_bin_args(out_bin, args, argc_extra, rlbl);
+    if (ok && !is_test) (void)nob_write_file(kStamp, "ok\n", 3);
+    return ok;
 }
 
 static b32 run_clint(b32 include_rep, b32 strict_rep) {
@@ -283,7 +303,7 @@ static b32 link_binary(const char *cc, TargetOS os, BuildCfg cfg, const char *ou
     if (cfg == CFG_DEBUG) {
         if (os == TARGET_LINUX) nob_cmd_add(&cmd, "-fsanitize=address,undefined");
     } else if (cfg == CFG_RELEASE || cfg == CFG_PROFILE) {
-        nob_cmd_add(&cmd, "-Os", "-flto=auto", "-flto-partition=one", "-Wl,--gc-sections", "-s");
+        nob_cmd_add(&cmd, "-Os", "-flto=auto", "-Wl,--gc-sections", "-s");
         if (os == TARGET_LINUX) nob_cmd_add(&cmd, "-Wl,--build-id=none");
     }
     if (os == TARGET_WIN32) {
@@ -337,12 +357,13 @@ static b32 run_linux_headless_bin(BuildCfg cfg, const char *shared_dir, const ch
     char objs[32][512];
     const char *link_objs[32];
     isize n = 0;
+    const char *shared_def = (cfg == CFG_TEST || cfg == CFG_DEBUG) ? "-DBASE_UI_VERIFY=1" : 0;
     NobPool pool;
     nob_pool_init(&pool, jobs);
-    submit_cc_batch(&pool, cc, TARGET_LINUX, cfg, 0, 0, shared_dir, shared_stamp, stag,
+    submit_cc_batch(&pool, cc, TARGET_LINUX, cfg, 0, shared_def, shared_dir, shared_stamp, stag,
                     kAppCoreLogicSrcs, countof(kAppCoreLogicSrcs), objs, link_objs, &n);
     if (include_ui) {
-        submit_cc_batch(&pool, cc, TARGET_LINUX, cfg, 0, 0, shared_dir, shared_stamp, stag,
+        submit_cc_batch(&pool, cc, TARGET_LINUX, cfg, 0, shared_def, shared_dir, shared_stamp, stag,
                         kAppUiSrcs, countof(kAppUiSrcs), objs, link_objs, &n);
     }
     submit_cc_batch(&pool, cc, TARGET_LINUX, cfg, 1, extra_tag ? "-DOS_HEADLESS_NO_DESKTOP=1" : 0,
@@ -366,8 +387,8 @@ static b32 run_verify_ui_ex(BuildCfg cfg, b32 is_mcts, i32 jobs, char **extra_ar
     return 1;
 #else
     BuildCfg use_cfg = (cfg == CFG_DEBUG) ? CFG_DEBUG : CFG_TEST;
-    static const char *const kVerifyOnly[] = { "app/note_views.c", "app/note_popovers.c", "app/note_vis_3d.c", "app/note_sqlite_ui.c", "app/verify_ui.c" };
-    static const char *const kMctsOnly[] = { "app/note_views.c", "app/note_popovers.c", "app/note_vis_3d.c", "app/note_sqlite_ui.c", "app/test_mcts.c" };
+    static const char *const kVerifyOnly[] = { "app/verify_ui.c" };
+    static const char *const kMctsOnly[] = { "app/test_mcts.c" };
     b32 dbg = (use_cfg == CFG_DEBUG);
     const char *out_bin = is_mcts ? (dbg ? "build/tests/debug/test_mcts" : "build/tests/release/test_mcts")
                                   : (dbg ? "build/tests/debug/ui_verify" : "build/tests/release/ui_verify");
@@ -376,7 +397,7 @@ static b32 run_verify_ui_ex(BuildCfg cfg, b32 is_mcts, i32 jobs, char **extra_ar
     return run_linux_headless_bin(use_cfg,
         dbg ? "build/obj/linux-debug" : "build/obj/linux-test",
         dbg ? "build/obj/linux-verify-debug" : "build/obj/linux-verify",
-        "verify", "-DBASE_UI_VERIFY=1", 0, is_mcts ? kMctsOnly : kVerifyOnly, countof(kVerifyOnly),
+        "verify", "-DBASE_UI_VERIFY=1", 1, is_mcts ? kMctsOnly : kVerifyOnly, countof(kVerifyOnly),
         dbg ? "build/tests/debug" : "build/tests/release", out_bin, lbl, jobs, extra_argv, extra_argc);
 #endif
 }
@@ -419,17 +440,19 @@ static b32 build_target(TargetOS os, BuildCfg cfg, b32 build_app, b32 build_test
     const char *all_objs[40];
     isize n_objs = 0;
 
+    const char *uiv_def = (os == TARGET_LINUX && (cfg == CFG_TEST || cfg == CFG_DEBUG))
+                              ? "-DBASE_UI_VERIFY=1" : 0;
     NobPool pool;
     nob_pool_init(&pool, jobs);
-    submit_cc_batch(&pool, cc, os, cfg, 0, 0, obj_dir, stamp_path, tag,
+    submit_cc_batch(&pool, cc, os, cfg, 0, uiv_def, obj_dir, stamp_path, tag,
                     kAppCoreLogicSrcs, countof(kAppCoreLogicSrcs), obj_bufs, all_objs, &n_objs);
-    submit_cc_batch(&pool, cc, os, cfg, 0, 0, obj_dir, stamp_path, tag,
+    submit_cc_batch(&pool, cc, os, cfg, 0, uiv_def, obj_dir, stamp_path, tag,
                     kAppUiSrcs, countof(kAppUiSrcs), obj_bufs, all_objs, &n_objs);
     isize n_core = n_objs;
 
     isize app_start = n_objs;
     if (build_app) {
-        submit_cc_batch(&pool, cc, os, cfg, 0, 0, obj_dir, stamp_path, tag,
+        submit_cc_batch(&pool, cc, os, cfg, 0, uiv_def, obj_dir, stamp_path, tag,
                         kAppRuntimeSrcs, countof(kAppRuntimeSrcs), obj_bufs, all_objs, &n_objs);
         submit_os_srcs(&pool, cc, os, cfg, obj_dir, stamp_path, tag, obj_bufs, all_objs, &n_objs);
     }
@@ -439,7 +462,7 @@ static b32 build_target(TargetOS os, BuildCfg cfg, b32 build_app, b32 build_test
     if (build_test) {
         static const char *const kTestMain[] = { "app/test_core.c" };
         test_idx = n_objs;
-        submit_cc_batch(&pool, cc, os, cfg, 0, 0, obj_dir, stamp_path, tag,
+        submit_cc_batch(&pool, cc, os, cfg, 0, uiv_def, obj_dir, stamp_path, tag,
                         kTestMain, countof(kTestMain), obj_bufs, all_objs, &n_objs);
     }
     if (!nob_pool_finish(&pool)) return 0;
@@ -770,20 +793,6 @@ static b32 run_kit_check(b32 check_linux, b32 check_win, i32 jobs) {
     return 1;
 }
 
-static b32 build_named_tool(const char *src, const char *hdr_dep, const char *out_bin, const char *flag) {
-    const char *deps[] = { src, "base/nob.h", hdr_dep, "base/base.h", "base/base_str.h" };
-    if (!nob_mkdir_p("build/tools")) return 0;
-    return build_host_tool(pick_cc(HOST_OS), src, out_bin, deps, countof(deps), flag);
-}
-
-static b32 build_prof_dump(void) {
-    return build_named_tool("tools/prof_dump.c", "base/base_prof.h", "build/tools/prof_dump" HOST_EXE, 0);
-}
-
-static b32 build_ndpatch(void) {
-    return build_named_tool("tools/ndpatch.c", "base/base_updater.h", "build/tools/ndpatch" HOST_EXE, "-lz");
-}
-
 static b32 run_test_core_only(BuildCfg cfg) {
     b32 dbg = (cfg == CFG_DEBUG);
     return run_bin_args(dbg ? "./build/tests/debug/test_core" : "./build/tests/release/test_core", 0, 0,
@@ -906,7 +915,8 @@ int main(int argc, char **argv) {
         if (!build_target(TARGET_LINUX, CFG_RELEASE, 1, 0, jobs)) return 1;
         if (!build_target(TARGET_LINUX, CFG_TEST, 0, 1, jobs)) return 1;
         if (!run_test_suite(CFG_TEST, jobs, 0, 0)) return 1;
-        if (!build_target(TARGET_WIN32, CFG_RELEASE, 1, 1, jobs)) return 1;
+        if (!build_target(TARGET_WIN32, CFG_RELEASE, 1, 0, jobs)) return 1;
+        if (!build_target(TARGET_WIN32, CFG_TEST, 0, 1, jobs)) return 1;
         return 0;
     }
 
@@ -943,9 +953,8 @@ int main(int argc, char **argv) {
     if (opt[OPT_BENCH_CHECK] && !run_bench_check(jobs, extra_argv, extra_argc)) return 1;
     if (opt[OPT_RAM_SWEEP] && !run_ram_sweep(jobs, extra_argv, extra_argc)) return 1;
 
-    if (opt[OPT_WIN] || opt[OPT_WIN_TEST]) {
-        if (!build_target(TARGET_WIN32, CFG_RELEASE, opt[OPT_WIN], opt[OPT_WIN_TEST], jobs)) return 1;
-    }
+    if (opt[OPT_WIN] && !build_target(TARGET_WIN32, CFG_RELEASE, 1, 0, jobs)) return 1;
+    if (opt[OPT_WIN_TEST] && !build_target(TARGET_WIN32, CFG_TEST, 0, 1, jobs)) return 1;
     if (opt[OPT_WIN32] && !build_win32_x86(jobs)) return 1;
     if (opt[OPT_DOS] && !build_dos_common(0, jobs)) return 1;
     if (opt[OPT_DOS_CHECK] && !build_dos_common(1, jobs)) return 1;

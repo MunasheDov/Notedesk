@@ -274,13 +274,8 @@ static void note_pop_fast_paint_capture(NoteApp *app, const OS_Input *inp, const
 static b32 note_pop_fast_paint_match(const NoteApp *app, const OS_Input *inp,
                                      const SwCanvas *c, NotePopoverKind expected, Rect pop_rect) {
 #if defined(BASE_UI_VERIFY) && BASE_UI_VERIFY
-    (void)app;
-    (void)inp;
-    (void)c;
-    (void)expected;
-    (void)pop_rect;
-    return 0;
-#else
+    if (c && c->verify) return 0;
+#endif
     const NotePopFastPaint *pfp = &app->pop_fast_paint;
     if (!pfp->valid || !os_window_fb_preserved() || inp->exposed) return 0;
     if (inp->ime_active || inp->ime_changed || inp->drag_hovering) return 0;
@@ -304,7 +299,6 @@ static b32 note_pop_fast_paint_match(const NoteApp *app, const OS_Input *inp,
     if (pop_rect.x != pfp->pop_rect.x || pop_rect.y != pfp->pop_rect.y ||
         pop_rect.w != pfp->pop_rect.w || pop_rect.h != pfp->pop_rect.h) return 0;
     return 1;
-#endif
 }
 
 static b32 note_pop_fast_paint_eligible(const NoteApp *app, const OS_Input *inp,

@@ -136,12 +136,8 @@ static void note_fast_paint_capture(NoteApp *app, const NoteTab *tab, const OS_I
 static b32 note_fast_paint_can_run(const NoteApp *app, const NoteTab *tab,
                                    const OS_Input *inp, const SwCanvas *c) {
 #if defined(BASE_UI_VERIFY) && BASE_UI_VERIFY
-    (void)app;
-    (void)tab;
-    (void)inp;
-    (void)c;
-    return 0;
-#else
+    if (c && c->verify) return 0;
+#endif
     const NoteFastPaint *fp = &app->fast_paint;
     if (!fp->valid || !tab || !os_window_fb_preserved() || inp->exposed) return 0;
     if (inp->ime_active || inp->ime_changed) return 0;
@@ -187,5 +183,4 @@ static b32 note_fast_paint_can_run(const NoteApp *app, const NoteTab *tab,
     if (tab->scroll_px_off != 0.0f || tab->scroll_rem_px != 0.0f || tab->scroll_vel_px != 0.0f) return 0;
     if (!cstr_eq(tab->display_title, fp->display_title)) return 0;
     return 1;
-#endif
 }

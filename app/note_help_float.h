@@ -284,12 +284,10 @@ void note_help_float_draw(NoteUi *ui, ChromeAnchors *ca) {
 }
 
 b32 note_try_help_float_fast_paint(NoteUi *ui, ChromeAnchors *ca) {
-#if defined(BASE_UI_VERIFY) && BASE_UI_VERIFY
-    (void)ui;
-    (void)ca;
-    return 0;
-#else
     if (!ui || !ui->app || !ui->f.c || !ui->f.inp || !ca) return 0;
+#if defined(BASE_UI_VERIFY) && BASE_UI_VERIFY
+    if (ui->f.c->verify) return 0;
+#endif
     NoteApp *app = ui->app;
     const NoteAppV3State *v3 = note_app_v3_get(app);
     if (!v3 || !v3->help_win.open || !app->help_sheet_tab) return 0;
@@ -342,5 +340,4 @@ b32 note_try_help_float_fast_paint(NoteUi *ui, ChromeAnchors *ca) {
         app->present_rect_count = 1;
     }
     return 1;
-#endif
 }
