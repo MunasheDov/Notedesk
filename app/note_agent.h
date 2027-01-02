@@ -547,35 +547,6 @@ static i32 agent_cmd_read(AgentCtx *c, NoteTab *tab) {
         else sb_fmt(c->out, "OK READ bytes=%lld\n", (i64)got);
         return 1;
     }
-    if (agent_is(cmd, "GET_STATE")) {
-        const NoteApp *app = c->app;
-        i64 cur = tab ? tab->doc.cursor : 0;
-        i64 slo = cur;
-        i64 shi = cur;
-        if (tab) (void)doc_sel_range(&tab->doc, &slo, &shi);
-        Str lang = tab ? syn_lang_label(tab->lang) : STR("Plain Text");
-        Str margin = note_margin_mode_label(app->wide_margin);
-        sb_fmt(c->out, "active_tab=%d\ntab=%d\ntab_count=%d", app->active_tab, c->target_tab, app->tab_count);
-        agent_sb_qkv(c->out, "\npath=", tab ? tab->path : "");
-        agent_sb_qkv(c->out, "\ntitle=", tab ? tab->display_title : "");
-        sb_fmt(c->out, "\ndirty=%d\nscratch=%d\ngen=%llu\nlines=%lld\nbytes=%lld\ncursor=%lld\nline=%lld\ncol=%lld\nsel_lo=%lld\nsel_hi=%lld\nlang=%.*s\nmd_wysiwyg=%d\ntheme=%s",
-               (tab && tab->doc.dirty) ? 1 : 0, (tab && tab->is_scratch) ? 1 : 0,
-               (u64)(tab ? tab->doc.edit_gen : 0),
-               (i64)(tab ? doc_total_lines(&tab->doc) : 0), (i64)(tab ? tab->doc.total_bytes : 0),
-               (i64)cur, (i64)(tab ? doc_line_from_offset(&tab->doc, cur) + 1 : 0),
-               (i64)(tab ? doc_col_from_offset(&tab->doc, cur) + 1 : 0), (i64)slo, (i64)shi,
-               (i32)lang.len, lang.cdata, (tab && tab->md_wysiwyg) ? 1 : 0, note_app_theme(app)->id);
-        agent_sb_qkv(c->out, "\neditor_font=", app->editor_font);
-        agent_sb_qkv(c->out, "\ncode_font=", app->code_font);
-        sb_fmt(c->out, "\nfont_size=%d\nword_wrap=%d\nline_numbers=%d\nwhitespace=%d\nwide_margin=%.*s\nrestore_session=%d\nagent_ipc=%d\ndistraction_free=%d\nidle_ms=%lld",
-               app->editor_font_size, app->word_wrap ? 1 : 0, app->show_line_numbers ? 1 : 0,
-               app->show_whitespace ? 1 : 0, (i32)margin.len, margin.cdata,
-               app->restore_session ? 1 : 0, app->agent_ipc_enabled ? 1 : 0,
-               app->distraction_free ? 1 : 0, (i64)agent_idle_ms(app, c->now));
-        agent_sb_qkv(c->out, "\nstatus=", app->status_msg);
-        sb_cstr(c->out, "\nOK GET_STATE\n");
-        return 1;
-    }
     if (agent_is(cmd, "RECENT")) {
         for (i32 i = 0; i < c->app->recent_count; ++i) {
             const NoteRecentItem *it = &c->app->recent[i];

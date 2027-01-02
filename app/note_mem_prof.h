@@ -125,7 +125,7 @@ void note_mem_snapshot(const NoteApp *app, NoteMemSnapshot *out) {
         out->os_rss_bytes = mi.rss_bytes;
         out->os_private_bytes = mi.private_bytes;
         out->os_shared_bytes = mi.shared_bytes;
-        out->os_peak_rss_bytes = mi.peak_rss_bytes;
+        out->os_peak_rss_bytes = (mi.peak_rss_bytes > mi.rss_bytes) ? mi.peak_rss_bytes : mi.rss_bytes;
         out->os_has_split = mi.has_split;
     } else {
         f64 mb = os_rss_mb();
@@ -147,10 +147,12 @@ void note_mem_snapshot(const NoteApp *app, NoteMemSnapshot *out) {
     u64 core = (u64)sizeof(NoteApp);
     core += nmem_arena_bytes(&app->perm);
     core += nmem_arena_bytes(&app->frame);
-    if (app->tabs) core += (u64)NOTE_MAX_TABS * (u64)sizeof(NoteTab);
-    if (app->recent_meta) core += (u64)NOTE_MAX_RECENT * (u64)sizeof(NoteRecentMeta);
-    if (app->file_prefs) core += (u64)NOTE_MAX_FILE_PREFS * (u64)sizeof(NoteFilePref);
-    if (app->overlays) core += (u64)NOTE_MAX_OVERLAYS * (u64)sizeof(NoteOverlay);
+    if (!app->perm.cur) {
+        if (app->tabs) core += (u64)NOTE_MAX_TABS * (u64)sizeof(NoteTab);
+        if (app->recent_meta) core += (u64)NOTE_MAX_RECENT * (u64)sizeof(NoteRecentMeta);
+        if (app->file_prefs) core += (u64)NOTE_MAX_FILE_PREFS * (u64)sizeof(NoteFilePref);
+        if (app->overlays) core += (u64)NOTE_MAX_OVERLAYS * (u64)sizeof(NoteOverlay);
+    }
     if (app->viewstate_cache) core += (u64)sizeof(NoteViewStateCache);
     if (app->dir_browser) core += (u64)sizeof(NoteDirBrowser);
 
@@ -212,6 +214,35 @@ void note_mem_snapshot(const NoteApp *app, NoteMemSnapshot *out) {
                            out->undo_bytes + out->table_bytes + out->views_bytes;
     u64 base_rss = out->os_has_split ? out->os_private_bytes : out->os_rss_bytes;
     out->unaccounted_bytes = (base_rss > out->accounted_bytes) ? (base_rss - out->accounted_bytes) : 0;
+}
+
+void note_mem_trim_caches(NoteApp *app) {
+    if (app) {
+        arena_reset(&app->frame);
+        NoteAppV3State *v3 = (NoteAppV3State *)app->v3_app;
+        if (v3 && v3->spell) {
+            b32 need_spell = 0;
+            if (app->spell_check && app->tabs) {
+                for (i32 i = 0; i < app->tab_count; ++i) {
+                    if (nsp_is_prose_tab(&app->tabs[i]) && app->tabs[i].doc.total_bytes > 0) {
+                        need_spell = 1;
+                        break;
+                    }
+                }
+            }
+            if (!need_spell) note_spell_free(v3);
+        }
+        if (!app->show_dir_browser && app->dir_browser) {
+            note_dir_browser_free(app);
+        }
+        if (!app->no_config && app->cache_dir[0] && app->viewstate_cache) {
+            (void)note_viewstate_save_disk(app);
+            os_mem_free(app->viewstate_cache);
+            app->viewstate_cache = 0;
+        }
+    }
+    os_scratch_release();
+    os_mem_trim();
 }
 
 void note_mem_format_kv(const NoteMemSnapshot *s, StrBuf *out) {

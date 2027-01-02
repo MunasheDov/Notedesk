@@ -19,6 +19,8 @@ enum {
     NOTE_AGENT_CAP_MAX_DIM   = 4096,
 };
 
+void note_mem_trim_caches(NoteApp *app);
+
 static const char *agent_focus_name(NoteFocusKind fk) {
     static const char *const kNames[] = {
         [FOCUS_EDITOR] = "editor", [FOCUS_FIND] = "find", [FOCUS_REPLACE] = "replace",
@@ -27,7 +29,8 @@ static const char *agent_focus_name(NoteFocusKind fk) {
         [FOCUS_KEYBIND_SEARCH] = "keybind_search", [FOCUS_UPDATER_FALLBACK] = "updater_fallback",
         [FOCUS_SEARCH_PANEL] = "search_panel", [FOCUS_LINK_LABEL] = "link_label",
         [FOCUS_LINK_URL] = "link_url", [FOCUS_COMMENT] = "comment",
-        [FOCUS_ADDRESS] = "address",
+        [FOCUS_ADDRESS] = "address", [FOCUS_LANG_SEARCH] = "lang_search",
+        [FOCUS_SESSION_NAME] = "session_name", [FOCUS_CONSOLE] = "console",
     };
     return (fk < (NoteFocusKind)countof(kNames) && kNames[fk]) ? kNames[fk] : "unknown";
 }
@@ -44,8 +47,10 @@ static const char *agent_popover_name(NotePopoverKind pk) {
         [POP_CHANGELOG] = "changelog", [POP_COMPARE] = "compare",
         [POP_LINK] = "link", [POP_COMMENT] = "comment", [POP_HISTORY] = "history",
         [POP_PLUGINS] = "plugins", [POP_THEME_STUDIO] = "theme_studio",
-        [POP_MODE] = "mode", [POP_SESSIONS] = "sessions", [POP_MARGIN] = "margin",
-        [POP_NAV_HIST] = "nav_hist",
+        [POP_MODE] = "mode", [POP_ABOUT] = "about", [POP_EXPORT] = "export",
+        [POP_FIRST_RUN] = "first_run", [POP_SESSIONS] = "sessions",
+        [POP_MARGIN] = "margin", [POP_NAV_HIST] = "nav_hist",
+        [POP_ENCODING] = "encoding",
     };
     return (pk < (NotePopoverKind)countof(kNames) && kNames[pk]) ? kNames[pk] : "unknown";
 }
@@ -96,8 +101,13 @@ static void agent_tree_rect(StrBuf *tb, const char *indent, const char *name, Re
     sb_fmt(tb, "%s%s rect=(%d,%d,%d,%d)\n", indent, name, r.x, r.y, r.w, r.h);
 }
 
+static void agent_tree_rect_opt(StrBuf *tb, const char *indent, const char *name, Rect r) {
+    if (r.w > 0 && r.h > 0) agent_tree_rect(tb, indent, name, r);
+}
+
 static void agent_build_widget_tree(const NoteApp *app, const NoteTab *tab, StrBuf *tb) {
     const ChromeAnchors *ca = &app->anchors;
+    const NoteAppV3State *v3 = note_app_v3_get(app);
     i32 ww = (app->last_win_w > 0) ? app->last_win_w : app->saved_win.w;
     i32 wh = (app->last_win_h > 0) ? app->last_win_h : app->saved_win.h;
 
@@ -107,15 +117,21 @@ static void agent_build_widget_tree(const NoteApp *app, const NoteTab *tab, StrB
            agent_focus_name(app->focus), pop_name,
            app->distraction_free ? 1 : 0);
 
-    sb_fmt(tb, "  TAB_BAR rect=(0,0,%d,%d) count=%d active=%d\n",
-           ww, ca->tabs_h, app->tab_count, app->active_tab);
+    sb_fmt(tb, "  TAB_BAR rect=(0,0,%d,%d) count=%d active=%d tab_list_open=%d\n",
+           ww, ca->tabs_h, app->tab_count, app->active_tab, (v3 && v3->tab_list_open) ? 1 : 0);
+    if (v3) {
+        agent_tree_rect_opt(tb, "    ", "tab_scroll_l", v3->tab_scroll_l_rect);
+        agent_tree_rect_opt(tb, "    ", "tab_scroll_r", v3->tab_scroll_r_rect);
+        agent_tree_rect_opt(tb, "    ", "tab_list_btn", v3->tab_list_btn_rect);
+    }
     for (i32 i = 0; i < app->tab_count; ++i) {
         const NoteTab *t = &app->tabs[i];
+        const NoteTabV3Ext *tv3 = note_tab_v3_get(t);
         Rect tr = ca->tab_rects[i];
         Str lang = syn_lang_label(t->lang);
-        sb_fmt(tb, "    TAB[%d] rect=(%d,%d,%d,%d) active=%d scratch=%d dirty=%d lang=%.*s(%s)",
+        sb_fmt(tb, "    TAB[%d] rect=(%d,%d,%d,%d) active=%d scratch=%d dirty=%d pinned=%d lang=%.*s(%s)",
                i, tr.x, tr.y, tr.w, tr.h, (i == app->active_tab) ? 1 : 0,
-               t->is_scratch ? 1 : 0, t->doc.dirty ? 1 : 0,
+               t->is_scratch ? 1 : 0, t->doc.dirty ? 1 : 0, (tv3 && tv3->pinned) ? 1 : 0,
                (i32)lang.len, lang.cdata, t->lang_manual ? "manual" : "auto");
         agent_sb_qkv(tb, " title=", t->display_title);
         agent_sb_qkv(tb, " path=", t->path);
@@ -134,6 +150,7 @@ static void agent_build_widget_tree(const NoteApp *app, const NoteTab *tab, StrB
     agent_tree_rect(tb, "    ", "nav_fwd_btn", app->nav_fwd_btn);
     agent_tree_rect(tb, "    ", "addr_bar", app->addr_bar_rect);
     agent_tree_rect(tb, "    ", "mode_pill_btn", app->mode_pill_btn);
+    if (v3) agent_tree_rect_opt(tb, "    ", "preview_btn", v3->preview_btn_rect);
 
     if (app->find_open || app->replace_open || app->goto_open || ca->find_h > 0) {
         const char *mode = app->goto_open ? "goto" : (app->replace_open ? "find_replace" : "find");
@@ -155,9 +172,16 @@ static void agent_build_widget_tree(const NoteApp *app, const NoteTab *tab, StrB
            ca->editor_rect.x, ca->editor_rect.y, ca->editor_rect.w, ca->editor_rect.h,
            (i64)(vis_s + 1), (i64)(vis_e + 1),
            (i64)(tab ? tab->top_line : 0), tab ? tab->scroll_x : 0);
+    if (v3) {
+        agent_tree_rect_opt(tb, "  ", "outline", v3->outline_rect);
+        agent_tree_rect_opt(tb, "  ", "console", v3->console_rect);
+    }
 
     i32 sy = i32_max(0, wh - ca->status_h);
     sb_fmt(tb, "  STATUS_BAR rect=(0,%d,%d,%d)\n", sy, ww, ca->status_h);
+    Rect enc_r = (v3 && v3->encoding_btn_rect.w > 0 && v3->encoding_btn_rect.h > 0)
+                     ? v3->encoding_btn_rect : ca->enc_btn;
+    agent_tree_rect_opt(tb, "    ", "encoding_btn", enc_r);
     agent_tree_rect(tb, "    ", "lang_btn", ca->lang_btn);
     agent_tree_rect(tb, "    ", "eol_btn", ca->eol_btn);
     agent_tree_rect(tb, "    ", "indent_btn", ca->indent_btn);
@@ -173,6 +197,45 @@ static void agent_build_widget_tree(const NoteApp *app, const NoteTab *tab, StrB
 
 static i32 agent_cmd_get_ext(AgentCtx *c, NoteTab *tab) {
     Str cmd = c->argv[0];
+    if (agent_is(cmd, "GET_STATE")) {
+        const NoteApp *app = c->app;
+        if (tab) note_tab_sync_view_id(tab);
+        i64 cur = tab ? tab->doc.cursor : 0;
+        i64 slo = cur;
+        i64 shi = cur;
+        if (tab) (void)doc_sel_range(&tab->doc, &slo, &shi);
+        Str lang = tab ? syn_lang_label(tab->lang) : STR("Plain Text");
+        Str margin = note_margin_mode_label(app->wide_margin);
+        const char *view_s = note_view_slug(tab ? (tab->is_diff ? VIEW_DIFF : tab->view_id) : VIEW_RAW);
+        sb_fmt(c->out, "active_tab=%d\ntab=%d\ntab_count=%d", app->active_tab, c->target_tab, app->tab_count);
+        agent_sb_qkv(c->out, "\npath=", tab ? tab->path : "");
+        agent_sb_qkv(c->out, "\ntitle=", tab ? tab->display_title : "");
+        sb_fmt(c->out,
+               "\ndirty=%d\nscratch=%d\ngen=%llu\nlines=%lld\nbytes=%lld\ncursor=%lld\nline=%lld\ncol=%lld"
+               "\nsel_lo=%lld\nsel_hi=%lld\nlang=%.*s\nmd_wysiwyg=%d\nview=%s\nword_mode=%d\noutline=%d"
+               "\nreveal_codes=%d\ncursors=%d\ntheme=%s",
+               (tab && tab->doc.dirty) ? 1 : 0, (tab && tab->is_scratch) ? 1 : 0,
+               (u64)(tab ? tab->doc.edit_gen : 0),
+               (i64)(tab ? doc_total_lines(&tab->doc) : 0), (i64)(tab ? tab->doc.total_bytes : 0),
+               (i64)cur, (i64)(tab ? doc_line_from_offset(&tab->doc, cur) + 1 : 0),
+               (i64)(tab ? doc_col_from_offset(&tab->doc, cur) + 1 : 0), (i64)slo, (i64)shi,
+               (i32)lang.len, lang.cdata, (tab && tab->md_wysiwyg) ? 1 : 0,
+               view_s ? view_s : "raw", (tab && tab->word_mode) ? 1 : 0,
+               app->show_outline ? 1 : 0, app->show_reveal_codes ? 1 : 0,
+               tab ? note_mc_count(tab) : 0, note_app_theme(app)->id);
+        agent_sb_qkv(c->out, "\neditor_font=", app->editor_font);
+        agent_sb_qkv(c->out, "\ncode_font=", app->code_font);
+        sb_fmt(c->out,
+               "\nfont_size=%d\nword_wrap=%d\nline_numbers=%d\nwhitespace=%d\nwide_margin=%.*s"
+               "\nrestore_session=%d\nagent_ipc=%d\ndistraction_free=%d\nidle_ms=%lld",
+               app->editor_font_size, app->word_wrap ? 1 : 0, app->show_line_numbers ? 1 : 0,
+               app->show_whitespace ? 1 : 0, (i32)margin.len, margin.cdata,
+               app->restore_session ? 1 : 0, app->agent_ipc_enabled ? 1 : 0,
+               app->distraction_free ? 1 : 0, (i64)agent_idle_ms(app, c->now));
+        agent_sb_qkv(c->out, "\nstatus=", app->status_msg);
+        sb_cstr(c->out, "\nOK GET_STATE\n");
+        return 1;
+    }
     if (agent_is(cmd, "GET_MEM")) {
         NoteMemSnapshot ms = {0};
         note_mem_snapshot(c->app, &ms);
@@ -185,7 +248,7 @@ static i32 agent_cmd_get_ext(AgentCtx *c, NoteTab *tab) {
         OS_MemInfo before = {0};
         OS_MemInfo after = {0};
         (void)os_mem_info(&before);
-        os_mem_trim();
+        note_mem_trim_caches(c->app);
         (void)os_mem_info(&after);
         sb_fmt(c->out, "OK MEM_TRIM before=%llu after=%llu\n", before.rss_bytes, after.rss_bytes);
         return 1;

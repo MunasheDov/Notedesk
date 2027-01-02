@@ -60,10 +60,27 @@ b32 note_diff_is_active(const NoteApp *app) {
     return (dv && dv->active) ? 1 : 0;
 }
 
+static void diff_sync_status(NoteApp *app, const NoteDiffView *dv) {
+    if (!app || !dv || !dv->active) return;
+    if (dv->left.is_binary || dv->right.is_binary) {
+        note_app_set_status(app, "Binary file detected (line diff unavailable)");
+    } else if (dv->left.truncated || dv->right.truncated) {
+        note_app_set_status_fmt(app, "Diff truncated to 16 MiB (+%d -%d, %d hunks)",
+                                dv->stat_added, dv->stat_removed, dv->hunk_count);
+    } else if (dv->hunk_count == 0) {
+        note_app_set_status(app, "Files are identical");
+    } else {
+        note_app_set_status_fmt(app, "Diff: +%d -%d (%d hunks)",
+                                dv->stat_added, dv->stat_removed, dv->hunk_count);
+    }
+    app->status_until_sec = 0.0;
+}
+
 void note_diff_close(NoteApp *app) {
     if (!app || !app->tabs || app->active_tab < 0 || app->active_tab >= app->tab_count) return;
     if (app->tabs[app->active_tab].is_diff) {
         note_app_close_tab(app, app->active_tab, 1);
+        if (app->status_until_sec <= 0.0) app->status_msg[0] = 0;
     }
     app->fast_paint.valid = 0;
 }
@@ -210,17 +227,7 @@ static b32 diff_commit_view(NoteApp *app, NoteDiffView *cand) {
     app->goto_open = 0;
     app->fast_paint.valid = 0;
     note_app_sync_window_title(app);
-    if (cand->left.is_binary || cand->right.is_binary) {
-        note_app_set_status(app, "Binary file detected (line diff unavailable)");
-    } else if (cand->left.truncated || cand->right.truncated) {
-        note_app_set_status_fmt(app, "Diff truncated to 16 MiB (+%d -%d, %d hunks)",
-                                cand->stat_added, cand->stat_removed, cand->hunk_count);
-    } else if (cand->hunk_count == 0) {
-        note_app_set_status(app, "Files are identical");
-    } else {
-        note_app_set_status_fmt(app, "Diff: +%d -%d (%d hunks)",
-                                cand->stat_added, cand->stat_removed, cand->hunk_count);
-    }
+    diff_sync_status(app, cand);
     return 1;
 }
 
@@ -371,6 +378,7 @@ void note_diff_sync_live(NoteApp *app) {
     }
     if (need) {
         note_diff_compute_buffers(dv);
+        diff_sync_status(app, dv);
         app->fast_paint.valid = 0;
     }
 }
@@ -387,6 +395,7 @@ void note_diff_swap_sides(NoteApp *app) {
         diff_tab_format_title(&app->tabs[app->active_tab], dv);
         note_app_sync_window_title(app);
     }
+    diff_sync_status(app, dv);
     app->fast_paint.valid = 0;
 }
 
@@ -410,6 +419,7 @@ void note_diff_set_opts(NoteApp *app, i32 unified, i32 ignore_ws, i32 changes_on
         dv->scroll_row = i32_clamp(0, dv->scroll_row, i32_max(0, dv->vis_count - 1));
         app->fast_paint.valid = 0;
     }
+    diff_sync_status(app, dv);
 }
 
 static i32 diff_find_hunk_vis(const NoteDiffView *dv, i32 hi) {
@@ -458,6 +468,7 @@ b32 note_diff_step_hunk(NoteApp *app, i32 delta) {
                    : ((cur + delta) % dv->hunk_count);
     if (next < 0) next += dv->hunk_count;
     note_diff_scroll_to_hunk(dv, next, dv->last_vis_rows);
+    diff_sync_status(app, dv);
     app->fast_paint.valid = 0;
     return 1;
 }
@@ -527,6 +538,8 @@ b32 note_diff_apply_hunk(NoteApp *app, i32 hunk_idx, b32 left_to_right, f64 now_
             if (k + 1 < s_cnt || trail_eol) p = diff_copy_chunk(repl, p, eol_b, (isize)eol_n);
         }
     }
+    i32 prev_cur = diff_hunk_h_to_idx0(dv->cur_hunk);
+    i32 prev_cnt = dv->hunk_count;
     tab->doc.sel_anchor = off0;
     tab->doc.cursor = off1;
     tab->doc.has_sel = (off1 > off0) ? 1 : 0;
@@ -536,5 +549,10 @@ b32 note_diff_apply_hunk(NoteApp *app, i32 hunk_idx, b32 left_to_right, f64 now_
     if (tab->is_scratch && tab->scratch_dirty_since <= 0.0) tab->scratch_dirty_since = now_sec;
     note_app_refresh_tab_meta(app, tab);
     note_diff_sync_live(app);
+    if (dv->hunk_count > 0 && prev_cur > hunk_idx && dv->hunk_count < prev_cnt) {
+        i32 shift = prev_cnt - dv->hunk_count;
+        dv->cur_hunk = diff_hunk_h_from_idx0(i32_clamp(0, prev_cur - shift, dv->hunk_count - 1));
+    }
+    diff_sync_status(app, dv);
     return 1;
 }

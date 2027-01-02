@@ -92,6 +92,7 @@ enum {
     LC_SAVED_PFX_LEN     = 23,
     LC_FP_ALIGN_MASK     = 7,
     LC_MAX_FRAME_STRIDE  = 1048576,
+    LC_PROC_STATUS_CAP   = 2048,
 };
 
 /* ---- Thread-Local Filesystem Error & Rich Stat ---- */
@@ -127,6 +128,30 @@ OS_FsErr os_fs_last_error(void) {
 }
 
 u64 linux_peak_rss_bytes(void) {
+    int fd = open("/proc/self/status", O_RDONLY | O_CLOEXEC);
+    if (fd >= 0) {
+        char buf[LC_PROC_STATUS_CAP];
+        isize n = linux_read_all(fd, (u8 *)buf, (isize)sizeof(buf) - 1);
+        close(fd);
+        if (n > 0) {
+            buf[n] = 0;
+            Str key = STR("VmHWM:");
+            Str rem = str_make(buf, n);
+            while (rem.len > 0) {
+                Cut ln = str_cut(rem, '\n');
+                rem = ln.ok ? ln.tail : STR_EMPTY;
+                if (!str_starts_with(ln.head, key)) continue;
+                Str rest = str_trim(str_slice(ln.head, key.len, ln.head.len));
+                isize dlen = 0;
+                while (dlen < rest.len && ascii_is_digit(rest.data[dlen])) dlen++;
+                i64 kb = 0;
+                if (dlen > 0 && str_parse_i64(str_slice(rest, 0, dlen), &kb) && kb > 0) {
+                    return (u64)kb * (u64)KB(1);
+                }
+                break;
+            }
+        }
+    }
     struct rusage ru;
     mem_zero(&ru, sizeof(ru));
     if (getrusage(RUSAGE_SELF, &ru) != 0 || ru.ru_maxrss <= 0) return 0;

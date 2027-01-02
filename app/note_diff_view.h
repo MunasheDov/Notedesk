@@ -17,7 +17,7 @@ enum {
     NDIFF_DIV_MIN_W       = 20,   NDIFF_DIV_DUAL_MIN_W  = 30,   NDIFF_GUTTER_MIN_DIGS = 3,    NDIFF_SIGN_COL_MIN_W  = 16,
     NDIFF_PILL_PAD_MIN    = 5,    NDIFF_PILL_GAP_MIN    = 4,    NDIFF_RULER_MIN_H     = 2,    NDIFF_RULER_SPLIT_W   = 6,
     NDIFF_WHEEL_ROWS      = 3,    NDIFF_KEY_SCROLL_ROWS = 3,    NDIFF_PAGE_MIN_ROWS   = 4,    NDIFF_HSCROLL_MIN     = 24,
-    NDIFF_MAX_VIS_CACHE   = 256,
+    NDIFF_MAX_VIS_CACHE   = 256,  NDIFF_SYN_SPAN_MIN    = 64,
 };
 
 static const f32 NDIFF_HDR_H_DP = 32.0f, NDIFF_CLOSE_W_DP = 32.0f, NDIFF_NAV_W_DP = 28.0f, NDIFF_BTN_PAD_DP = 9.0f;
@@ -426,8 +426,18 @@ static NoteDiffSideSyn note_diff_tokenize_visible(NoteApp *app, const NoteDiffVi
     mem_zero(&out, sizeof(out));
     if (!app->syntax_highlight || !side || side->lang == SYN_LANG_PLAIN || count <= 0) return out;
     i32 n = i32_min(count, NDIFF_MAX_VIS_CACHE);
+    i32 buf_cap = 0;
+    for (i32 i = 0; i < n; ++i) {
+        const NoteDiffVisRow *vr = &dv->vis[first_row + i];
+        if (vr->kind == DIFF_ROW_FOLD || vr->is_hunk_hdr) continue;
+        i32 li = diff_line_h_to_idx0(is_right ? vr->right_line : vr->left_line);
+        if (li < 0 || li >= side->line_count) continue;
+        i32 need = side->line_lens[li] + 1;
+        if (buf_cap + need < NE_SYN_BUF_CAP) buf_cap += need;
+    }
+    if (buf_cap <= 0) return out;
     out.row_syn_off = arena_push_raw(&app->frame, i32, (usize)n);
-    u8 *buf = arena_push_raw(&app->frame, u8, NE_SYN_BUF_CAP);
+    u8 *buf = arena_push_raw(&app->frame, u8, (usize)(buf_cap + 1));
     i32 len = 0;
     for (i32 i = 0; i < n; ++i) {
         out.row_syn_off[i] = IDX_NONE;
@@ -436,7 +446,7 @@ static NoteDiffSideSyn note_diff_tokenize_visible(NoteApp *app, const NoteDiffVi
         i32 li = diff_line_h_to_idx0(is_right ? vr->right_line : vr->left_line);
         if (li < 0 || li >= side->line_count) continue;
         Str ls = note_diff_side_line(side, li);
-        if (len + (i32)ls.len + 1 >= NE_SYN_BUF_CAP) continue;
+        if (len + (i32)ls.len + 1 > buf_cap) continue;
         out.row_syn_off[i] = len;
         if (ls.len > 0) {
             mem_copy(buf + len, ls.data, (usize)ls.len);
@@ -445,8 +455,9 @@ static NoteDiffSideSyn note_diff_tokenize_visible(NoteApp *app, const NoteDiffVi
         buf[len++] = '\n';
     }
     if (len > 0) {
-        out.spans = arena_push_raw(&app->frame, SynSpan, NE_SYN_SPAN_CAP);
-        out.span_count = syn_tokenize(str_make(buf, len), side->lang, out.spans, NE_SYN_SPAN_CAP);
+        i32 scap = i32_clamp(NDIFF_SYN_SPAN_MIN, len, NE_SYN_SPAN_CAP);
+        out.spans = arena_push_raw(&app->frame, SynSpan, (usize)scap);
+        out.span_count = syn_tokenize(str_make(buf, len), side->lang, out.spans, scap);
     }
     return out;
 }
@@ -895,6 +906,16 @@ static void note_diff_draw_body(NoteUi *ui, NoteDiffView *dv, const NoteDiffGeom
 
 /* ---- Main Diff Viewport Entry Point ---- */
 
+static void note_diff_ensure_status(NoteApp *app, const NoteDiffView *dv, f64 now_sec) {
+    if (!app || !dv || !dv->active) return;
+    if (app->status_msg[0] && (app->status_until_sec <= 0.0 || now_sec <= app->status_until_sec)) return;
+    if (dv->left.is_binary || dv->right.is_binary) note_app_set_status(app, "Binary file detected (line diff unavailable)");
+    else if (dv->left.truncated || dv->right.truncated) note_app_set_status_fmt(app, "Diff truncated to 16 MiB (+%d -%d, %d hunks)", dv->stat_added, dv->stat_removed, dv->hunk_count);
+    else if (dv->hunk_count == 0) note_app_set_status(app, "Files are identical");
+    else note_app_set_status_fmt(app, "Diff: +%d -%d (%d hunks)", dv->stat_added, dv->stat_removed, dv->hunk_count);
+    app->status_until_sec = 0.0;
+}
+
 static void note_diff_draw_viewport(NoteUi *ui, Rect er) {
     NoteApp *app = ui->app;
     SwCanvas *c = ui->f.c;
@@ -902,6 +923,7 @@ static void note_diff_draw_viewport(NoteUi *ui, Rect er) {
     note_diff_sync_live(app);
     NoteDiffView *dv = note_diff_get(app);
     if (!dv || !dv->active) return;
+    note_diff_ensure_status(app, dv, ui->now_sec);
 
     if (dv->split_ratio < NDIFF_SPLIT_MIN || dv->split_ratio > NDIFF_SPLIT_MAX) dv->split_ratio = NDIFF_SPLIT_DEF;
     NoteDiffPalette pal = note_diff_palette(ui->th);

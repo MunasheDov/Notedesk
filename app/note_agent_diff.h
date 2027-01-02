@@ -187,7 +187,7 @@ static const AgentCmdSpec kAgentCmds[] = {
     { "WITH_TAB", 0, "files", 1, 0, "WITH_TAB <idx> <cmd> [args...]", "Execute any command on tab <idx> without switching active tab (or pass tab=<idx>)", "WITH_TAB 1 GET_STATE", "command output for tab <idx>" },
     { "RECENT", 0, "files", 1, agent_cmd_read, "RECENT", "List recent files and scratches", "RECENT", "RECENT ... lines + OK RECENT count=<N>" },
     /* read */
-    { "GET_STATE", 0, "read", 1, agent_cmd_read, "GET_STATE", "Inspect active tab, cursor, theme, settings, status", "GET_STATE", "key=val lines + OK GET_STATE" },
+    { "GET_STATE", 0, "read", 1, agent_cmd_get_ext, "GET_STATE", "Inspect active tab, cursor, view, theme, settings, status", "GET_STATE", "key=val lines + OK GET_STATE" },
     { "GET_CURSOR", 0, "read", 1, agent_cmd_get_ext, "GET_CURSOR", "Get cursor byte offset, 1-based line/col, selection", "GET_CURSOR", "cursor/line/col/sel + OK GET_CURSOR" },
     { "GET_LINE", 0, "read", 1, agent_cmd_get_ext, "GET_LINE [line_1based]", "Read single line without line ending", "GET_LINE 1", "DATA_BEGIN..DATA_END + OK GET_LINE line=<L>" },
     { "GET_LINES", 0, "read", 1, agent_cmd_diff_lines, "GET_LINES <start> <end> [numbered=1]", "Read 1-based line range, optionally prefixed with <ln>: ", "GET_LINES 1 20 numbered=1", "DATA_BEGIN..DATA_END + OK GET_LINES start=<S> end=<E> count=<N>" },
@@ -309,7 +309,8 @@ static inline Str note_agent_usage_text(void) {
             "  -h, --help, --usage        Print this CLI and Agent Protocol reference and exit\n"
             "  --ctl[=<endpoint>] [cmd]   Send IPC command(s) to live NoteDesk and exit (no GUI;\n"
             "                             optional --endpoint <path>; @- substitutes raw stdin)\n"
-            "  --agent                    Headless stdin/stdout agent control loop (no GUI)\n"
+            "  --agent                    Headless stdin/stdout agent control loop (no GUI;\n"
+            "                             send END on its own line to flush a batch)\n"
             "  --agent-ipc[=<endpoint>]   Force-enable or override live IPC endpoint (enabled by default;\n"
             "                             toggle in Settings or config.ini agent_ipc = 0|1)\n"
             "  --no-agent-ipc             Disable the live IPC agent server for this session\n"
@@ -317,7 +318,8 @@ static inline Str note_agent_usage_text(void) {
             "  --bench-startup[=<path>]   Measure TTU startup timings and exit\n"
             "  --prof=<path>              Write Spall profiling trace\n\n"
             "AGENT PROTOCOL FRAMING:\n"
-            "  - Commands separated by ';' or '\\n', END-terminated; use 'HELP [topic]' for details.\n"
+            "  - Commands separated by ';' or '\\n'; send END on its own line to flush a batch\n"
+            "    (stdin stays open across batches until QUIT or EOF); use 'HELP [topic]' for details.\n"
             "  - \"...\" escapes \\n/\\r/\\t/\\\"/\\\\; '...' ('' -> ') and r\"...\" disable backslash escaping.\n"
             "  - Raw/binary literal: @<bytes>\\n<exact bytes> (zero escaping, up to 16 MB; --ctl accepts @-).\n"
             "  - Target any tab: prefix 'WITH_TAB <idx> <cmd...>' or pass 'tab=<idx>'.\n"
