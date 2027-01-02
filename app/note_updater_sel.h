@@ -232,7 +232,8 @@ static isize nup_styled_pos_from_x(Str seg, isize seg_in_body, const NupMdSpan *
 
 static void nup_draw_styled_seg(SwCanvas *c, const ThemePalette *th, Str seg, isize seg_in_body,
                                 const NupMdSpan *spans, i32 span_count, OS_FontStyle base_style,
-                                i32 f12, i32 lh, i32 tx, i32 dy, Color base_col) {
+                                i32 f12, i32 lh, i32 tx, i32 dy, Color base_col,
+                                isize sel_rel_lo, isize sel_rel_hi) {
     if (seg.len <= 0) return;
     if (!spans || span_count <= 0) {
         draw_text(c, base_style, f12, tx, dy, seg, base_col);
@@ -257,6 +258,15 @@ static void nup_draw_styled_seg(SwCanvas *c, const ThemePalette *th, Str seg, is
             i32 pw = os_text_width(st, f12, piece);
             if (k == NUP_SPAN_CODE && th) {
                 draw_rect_fill(c, rect_make(x - 1, dy, pw + NUP_CODE_PILL_PAD, lh), th->hover_bg);
+                isize ov0 = (cur > sel_rel_lo) ? cur : sel_rel_lo;
+                isize ov1 = (end < sel_rel_hi) ? end : sel_rel_hi;
+                if (ov1 > ov0) {
+                    i32 sx0 = (ov0 == cur) ? (x - 1) : (x + os_text_width(st, f12, str_slice(seg, cur, ov0)));
+                    i32 sx1 = (ov1 == end)
+                                  ? (x + pw + NUP_CODE_PILL_PAD - 1)
+                                  : (x + os_text_width(st, f12, str_slice(seg, cur, ov1)));
+                    if (sx1 > sx0) draw_rect_fill(c, rect_make(sx0, dy, sx1 - sx0, lh), th->sel_bg);
+                }
             }
             Color col = (k == NUP_SPAN_LINK && th) ? th->accent_bg : base_col;
             (void)draw_text(c, st, f12, x, dy, piece, col);

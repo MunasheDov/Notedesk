@@ -64,6 +64,8 @@ static Rect note_help_float_calc_rect(const NoteApp *app, const NoteHelpFloatWin
 
 static b32 note_help_float_other_modal(const NoteApp *app) {
     if (!app) return 0;
+    const NoteAppV3State *v3 = note_app_v3_get(app);
+    if (v3 && v3->had_modal_popover_frame) return 1;
     return (app->popover != POP_NONE && app->popover != POP_HELP) ? 1 : 0;
 }
 
@@ -170,6 +172,7 @@ void note_help_float_set_open(NoteApp *app, b32 open, b32 sheet_tab) {
         v3->help_win.open = 1;
         v3->help_win.dragging = 0;
         v3->help_win.resize_edges = (u8)HFLT_EDGE_NONE;
+        v3->had_modal_popover_frame = 0;
         app->help_sheet_tab = sheet_tab ? 1 : 0;
         if (app->popover == POP_NONE) app->popover = POP_HELP;
     } else {
@@ -177,6 +180,7 @@ void note_help_float_set_open(NoteApp *app, b32 open, b32 sheet_tab) {
             v3->help_win.open = 0;
             v3->help_win.dragging = 0;
             v3->help_win.resize_edges = (u8)HFLT_EDGE_NONE;
+            if (app->popover == POP_HELP) v3->last_pop_rect = rect_make(0, 0, 0, 0);
         }
         if (app->popover == POP_HELP) app->popover = POP_NONE;
     }
@@ -189,7 +193,14 @@ void note_help_float_draw(NoteUi *ui, ChromeAnchors *ca) {
     NoteApp *app = ui->app;
     NoteAppV3State *v3 = (NoteAppV3State *)app->v3_app;
     if (!v3 || !v3->help_win.open) return;
-    if (note_help_float_other_modal(app)) return;
+    b32 had_modal = v3->had_modal_popover_frame;
+    v3->had_modal_popover_frame = 0;
+    if (had_modal || note_help_float_other_modal(app)) {
+        if (had_modal && (app->popover == POP_NONE || app->popover == POP_HELP) && ui->f.needs_redraw) {
+            *ui->f.needs_redraw = 1;
+        }
+        return;
+    }
 
     NoteHelpFloatWin *hw = &v3->help_win;
     SwCanvas *c = ui->f.c;
@@ -217,6 +228,7 @@ void note_help_float_draw(NoteUi *ui, ChromeAnchors *ca) {
 
     Rect pop_rect = note_help_float_calc_rect(app, hw, c->w, c->h, z);
     if (pop_rect.w <= 0 || pop_rect.h <= 0) return;
+    if (app->popover == POP_HELP) v3->last_pop_rect = pop_rect;
 
     u8 hover_edges = (allow_act && !hw->dragging && hw->resize_edges == (u8)HFLT_EDGE_NONE)
                          ? note_help_float_hit_edges(pop_rect, z, inp->mouse_x, inp->mouse_y)

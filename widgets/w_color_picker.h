@@ -503,17 +503,16 @@ static b32 w_color_swatch_row(UiFrame *f, const UiStyle *st, Rect r, Str label,
         rev_r = rect_center_y(rect_cut_right(&rem, ui_sc(z, WCP_REV_DP, WCP_REV_MIN)), sw_sz);
         (void)rect_cut_right(&rem, gap);
     }
+    Rect hit_r = rem;
     Rect sw_r = rect_center_y(rect_cut_left(&rem, sw_sz), sw_sz);
     (void)rect_cut_left(&rem, gap);
 
-    UI_VERIFY_SCOPE_BEGIN(uf.c, UI_WT_BUTTON, UI_WK_INTERACTIVE, label, sw_r, UI_WF_ENABLED, "base/base_ui.h", __FILE__, __LINE__);
-    b32 hot = uf.allow_input && ui_region_contains(sw_r, uf.inp->mouse_x, uf.inp->mouse_y);
+    UI_VERIFY_SCOPE_BEGIN(uf.c, UI_WT_BUTTON, UI_WK_INTERACTIVE, label, hit_r, UI_WF_ENABLED, "base/base_ui.h", __FILE__, __LINE__);
+    b32 hot = uf.allow_input && ui_region_contains(hit_r, uf.inp->mouse_x, uf.inp->mouse_y);
     if (hot && uf.cursor) *uf.cursor = OS_CURSOR_HAND;
+    if (hot) draw_rect_fill(uf.c, hit_r, us->hover_bg);
     wcp_fill_swatch(uf.c, sw_r, cur);
     draw_rect_outline(uf.c, sw_r, hot ? us->active_border : us->panel_border, 1);
-    b32 clicked = (hot && uf.inp->btn_pressed[OS_MBTN_LEFT]) ? 1 : 0;
-    UI_VERIFY_SCOPE_END(uf.c);
-
     if (rem.w > WCP_PAD_MIN && label.len > 0) {
         char eb[WCP_ELL_CAP];
         Str fit = ui_ellipsize_text(label, OS_FONT_REGULAR, fpx, rem.w, eb, (isize)sizeof(eb));
@@ -522,6 +521,9 @@ static b32 w_color_swatch_row(UiFrame *f, const UiStyle *st, Rect r, Str label,
         draw_text(uf.c, OS_FONT_REGULAR, fpx, rem.x, rem.y + (rem.h - fm.line_height) / 2, fit, us->text);
         canvas_pop_clip(uf.c);
     }
+    b32 clicked = (hot && uf.inp->btn_pressed[OS_MBTN_LEFT]) ? 1 : 0;
+    UI_VERIFY_SCOPE_END(uf.c);
+
     if (mod && rev_r.w > 0 && rev_r.h > 0 && ui_icon_button(&uf, rev_r, DRAW_ICON_REFRESH, 1, 0, 0, 0).clicked && out_reverted) *out_reverted = 1;
     ui_surface_end(uf.c);
     return clicked;
@@ -664,8 +666,15 @@ static void wcp_draw_plane(SwCanvas *c, const WColorPicker *cp, Rect r) {
             }
         }
     }
+    f32 rpad = (f32)(WCP_RING_OUT + WCP_RING_BDR);
+    f32 min_x = (f32)r.x + rpad;
+    f32 max_x = (f32)(r.x + r.w - 1) - rpad;
+    f32 min_y = (f32)r.y + rpad;
+    f32 max_y = (f32)(r.y + r.h - 1) - rpad;
     f32 cx = (f32)r.x + f32_clamp(0.0f, cp->s, 1.0f) * (f32)i32_max(1, r.w - 1);
     f32 cy = (f32)r.y + (1.0f - f32_clamp(0.0f, cp->l, 1.0f)) * (f32)i32_max(1, r.h - 1);
+    if (max_x >= min_x) cx = f32_clamp(min_x, cx, max_x);
+    if (max_y >= min_y) cy = f32_clamp(min_y, cy, max_y);
     canvas_push_clip(c, r);
     draw_circle_aa(c, cx, cy, (f32)WCP_RING_OUT, rgba(0, 0, 0, 0), rgba(0, 0, 0, RGBA_MAX), (f32)WCP_RING_BDR);
     draw_circle_aa(c, cx, cy, (f32)WCP_RING_IN, rgba(0, 0, 0, 0), rgba(RGBA_MAX, RGBA_MAX, RGBA_MAX, RGBA_MAX), 1.0f);
@@ -751,7 +760,8 @@ static b32 w_color_picker_draw(UiFrame *f, const UiStyle *st, WColorPicker *cp,
     for (i32 i = 0; i < WCP_MODE_COUNT; ++i) {
         Rect br = (i + 1 == WCP_MODE_COUNT) ? tabs_r : rect_cut_left(&tabs_r, tw);
         if (i + 1 < WCP_MODE_COUNT) (void)rect_cut_left(&tabs_r, gap);
-        if (ui_button(&uf, br, str_from_cstr(kModes[i]), fpx, 1, cp->mode == (WColorSpace)i, 0, 0).clicked && cp->mode != (WColorSpace)i) {
+        b32 is_cur = (cp->mode == (WColorSpace)i) ? 1 : 0;
+        if (ui_button(&uf, br, str_from_cstr(kModes[i]), fpx, 1, is_cur, is_cur, 0).clicked && !is_cur) {
             cp->mode = (WColorSpace)i;
             wcp_sync_coords(cp);
             if (uf.needs_redraw) *uf.needs_redraw = 1;

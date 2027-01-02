@@ -8,6 +8,7 @@
 #include "app/note_jobs.h"
 #include "app/note_preview.h"
 #include "app/note_modes.h"
+#include "widgets/w_address_bar.h"
 #define NOTE_COMMANDS_IMPL
 #include "app/note_commands.h"
 
@@ -173,6 +174,8 @@ static b32 note_pop_centered_modal_begin(NoteUi *ui, Str surf_name, Str title, i
         *ui->f.needs_redraw = 1;
         return 0;
     }
+    NoteAppV3State *v3_m = note_app_v3_ensure(app);
+    if (v3_m) v3_m->last_pop_rect = pop_rect;
 
     *out_puf = ui->f;
     out_puf->allow_input = allow;
@@ -232,6 +235,12 @@ static i32 note_pop_two_btn_row(const UiFrame *puf, Rect *row, i32 f12, i32 gap,
 #include "app/note_margin_ui.h"
 #include "app/note_enc_pop.h"
 /* ---- Public Popover Lifecycle & Focused Text Input ---- */
+static void note_pop_dismiss_addr_bar(NoteApp *app) {
+    if (!app) return;
+    if (app->addr_bar) w_addr_close_ac((WAddrBar *)app->addr_bar);
+    if (app->focus == FOCUS_ADDRESS) app->focus = FOCUS_EDITOR;
+}
+
 void note_app_close_popover(NoteApp *app, b32 revert_preview) {
     if (!app) return;
     if (revert_preview) note_settings_revert_preview(app, 0);
@@ -270,6 +279,8 @@ void note_app_close_popover(NoteApp *app, b32 revert_preview) {
     }
     if (note_kbd_assign_is_open(app)) note_kbd_assign_close(app);
     note_updater_sel_clear(app);
+    NoteAppV3State *v3_c = (NoteAppV3State *)app->v3_app;
+    if (v3_c) v3_c->last_pop_rect = rect_make(0, 0, 0, 0);
     app->popover = POP_NONE;
 }
 
@@ -277,6 +288,7 @@ void note_app_toggle_popover(NoteApp *app, NotePopoverKind kind) {
     if (!app) return;
     if (kind == POP_HELP) {
         b32 open = !note_help_float_is_open(app);
+        if (open) note_pop_dismiss_addr_bar(app);
         if (open && app->popover != POP_NONE && app->popover != POP_HELP) note_app_close_popover(app, 1);
         note_help_float_set_open(app, open, app->help_sheet_tab);
         return;
@@ -286,6 +298,7 @@ void note_app_toggle_popover(NoteApp *app, NotePopoverKind kind) {
         return;
     }
     note_app_close_popover(app, 1);
+    if (kind != POP_NONE) note_pop_dismiss_addr_bar(app);
     app->popover = kind;
     app->pop_kbd_idx = IDX_NONE;
     app->menu_sel_idx = IDX_NONE;
@@ -312,14 +325,6 @@ void note_app_toggle_popover(NoteApp *app, NotePopoverKind kind) {
         const char *ref = app->update_url[0] ? app->update_url : NOTE_DEFAULT_UPDATE_URL;
         textbox_set(&app->updater_url_box, str_from_cstr(ref));
         textbox_set(&app->updater_fallback_box, str_from_cstr(app->update_fallback_url));
-        if (app->updater.stage != UPD_STAGE_CHECKING &&
-            app->updater.stage != UPD_STAGE_DOWNLOADING &&
-            app->updater.stage != UPD_STAGE_AVAILABLE &&
-            app->updater.stage != UPD_STAGE_READY_RESTART) {
-            app->updater.stage = UPD_STAGE_CHECKING;
-            app->updater.error[0] = 0;
-            note_jobs_start_update_check(app);
-        }
     } else if (kind == POP_CHANGELOG) mem_zero(&app->changelog_scroll, sizeof(app->changelog_scroll));
     else if (kind == POP_KEYBINDS) {
         app->keybind_rec_cmd = 0;
@@ -334,6 +339,7 @@ void note_app_toggle_popover(NoteApp *app, NotePopoverKind kind) {
 void note_app_open_context_menu(NoteApp *app, NoteContextKind kind, i32 x, i32 y, i32 tab_idx) {
     if (!app || kind == CTX_NONE) return;
     note_app_close_popover(app, 1);
+    note_pop_dismiss_addr_bar(app);
     app->popover = POP_CONTEXT;
     app->ctx_kind = kind;
     app->ctx_x = x;
@@ -345,6 +351,7 @@ void note_app_open_context_menu(NoteApp *app, NoteContextKind kind, i32 x, i32 y
 void note_app_open_overlay_menu(NoteApp *app, i32 ovl_idx, i32 x, i32 y) {
     if (!app || !app->overlays || ovl_idx < 0 || ovl_idx >= app->overlay_count) return;
     note_app_close_popover(app, 1);
+    note_pop_dismiss_addr_bar(app);
     app->popover = POP_CONTEXT;
     app->ctx_kind = CTX_OVERLAY;
     app->ctx_ovl_idx = overlay_h_from_idx0(ovl_idx);
@@ -891,17 +898,25 @@ static void note_draw_popovers_body(NoteUi *ui, ChromeAnchors *ca) {
     NotePopoverKind drawn_pop = app->popover;
     note_dispatch_popover_content(ui, ca, &puf, pop_rect, drawn_pop, pop_allow_click);
     note_surface_end(c);
+    NoteAppV3State *v3_p = note_app_v3_ensure(app);
+    if (v3_p) v3_p->last_pop_rect = (app->popover != POP_NONE) ? pop_rect : rect_make(0, 0, 0, 0);
     if (app->popover == drawn_pop) note_pop_fast_paint_capture(app, inp, c, pop_rect, ca->hit_tooltip);
     if (drawn_pop == POP_RECENT && app->popover == POP_RECENT) note_draw_recent_preview_card(ui);
 }
 void note_draw_popovers(NoteUi *ui, ChromeAnchors *ca) {
     if (!ui || !ui->app || !ca) return;
+    NoteAppV3State *v3 = note_app_v3_ensure(ui->app);
+    b32 had_modal = ((ui->app->popover != POP_NONE && ui->app->popover != POP_HELP) ||
+                     note_kbd_assign_is_open(ui->app)) ? 1 : 0;
+    if (v3) v3->had_modal_popover_frame = had_modal;
+    if (ui->app->popover != POP_NONE && ui->app->popover != POP_HELP) note_pop_dismiss_addr_bar(ui->app);
     if (note_kbd_assign_is_open(ui->app)) {
         note_kbd_assign_draw(ui);
         return;
     }
     if (ui->app->popover != POP_NONE) note_draw_popovers_body(ui, ca);
     if (note_kbd_assign_is_open(ui->app)) note_kbd_assign_draw(ui);
+    if (v3 && ui->app->popover == POP_NONE) v3->last_pop_rect = rect_make(0, 0, 0, 0);
 }
 b32 note_try_popover_fast_paint(NoteUi *ui, ChromeAnchors *ca) {
     if (!ui || !ui->app || !ca) return 0;

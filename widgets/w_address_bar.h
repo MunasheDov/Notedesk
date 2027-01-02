@@ -72,6 +72,13 @@ static inline Rect waddr_dropdown_rect(const SwCanvas *c, const WAddrBar *bar, R
     return pop_r;
 }
 
+static inline void w_addr_close_ac(WAddrBar *bar) {
+    if (!bar) return;
+    bar->focused = 0;
+    bar->dropdown_open = 0;
+    bar->sel_idx = IDX_NONE;
+}
+
 static inline void waddr_refresh_suggs(WAddrBar *bar, WAddrSuggestFn suggest_fn, void *suggest_ctx) {
     if (!bar) return;
     bar->sugg_count = 0;
@@ -99,6 +106,10 @@ static b32 w_addr_bar_draw(UiFrame *f, const UiStyle *st, WAddrBar *bar, Rect r,
     if (!bar->focused) {
         Str cur = textbox_str(&bar->box);
         if (!str_eq(cur, display_text)) textbox_set(&bar->box, display_text);
+        bar->dropdown_open = 0;
+        bar->sel_idx = IDX_NONE;
+    }
+    if (!uf.allow_input) {
         bar->dropdown_open = 0;
         bar->sel_idx = IDX_NONE;
     }
@@ -192,6 +203,11 @@ static void w_addr_bar_draw_dropdown(UiFrame *f, const UiStyle *st, WAddrBar *ba
                                      char *out_submitted, isize out_cap, b32 *out_picked) {
     if (out_picked) *out_picked = 0;
     if (!f || !f->c || !bar || !bar->dropdown_open || bar->sugg_count <= 0) return;
+    if (!f->allow_input) {
+        bar->dropdown_open = 0;
+        bar->sel_idx = IDX_NONE;
+        return;
+    }
 
     UiFrame uf = *f;
     if (st) uf.style = st;

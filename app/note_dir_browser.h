@@ -20,6 +20,7 @@ enum {
     NDB_INIT_NODE_CAP  = 128,
     NDB_DIR_SCAN_CAP   = 512,
     NDB_MAX_DEPTH      = 64,
+    NDB_FILTER_DEPTH   = 6,
     NDB_MIN_MAIN_W_MIN = 640,
     NDB_SIDEBAR_W_MIN  = 140,
     NDB_EDITOR_MIN_W   = 280,
@@ -375,11 +376,30 @@ static void ndb_reload_root(NoteDirBrowser *db) {
     }
 }
 
+static void ndb_populate_for_filter(NoteDirBrowser *db) {
+    ArenaTemp sc = scratch_begin(0, 0);
+    char *sub_path = arena_push_raw(sc.arena, char, PATH_CAP);
+    for (i32 i = 1; sub_path && i <= db->node_count && db->node_count < NDB_MAX_NODES; ++i) {
+        NoteDirNode *nd = &db->nodes[i];
+        if (!nd->is_dir || nd->children_loaded || nd->depth >= (u16)NDB_FILTER_DEPTH) continue;
+        if (ndb_is_noise_entry(nd->name, 1)) continue;
+        u16 cdepth = (u16)(nd->depth + 1u);
+        nd->children_loaded = 1u;
+        NdbNodeH nh = ndb_node_h_make((u16)i);
+        if (ndb_build_node_path(db, nh, sub_path, PATH_CAP)) ndb_load_children_dir(db, nh, sub_path, cdepth);
+    }
+    scratch_end(sc);
+}
+
 static void ndb_ensure_vis(NoteDirBrowser *db) {
     if (!db || !db->vis_dirty) return;
     db->vis_dirty = 0;
     db->vis_count = 0;
     if (ndb_node_h_is_nil(db->first_root_child) || db->node_count <= 0) return;
+
+    Str query = textbox_str(&db->filter_box);
+    b32 filtering = (query.len > 0) ? 1 : 0;
+    if (filtering) ndb_populate_for_filter(db);
     if (db->vis_cap < db->node_count) {
         NdbNodeH *nv = (NdbNodeH *)os_mem_realloc(db->vis_rows, (usize)db->node_count * sizeof(NdbNodeH));
         if (!nv) return;
@@ -387,8 +407,6 @@ static void ndb_ensure_vis(NoteDirBrowser *db) {
         db->vis_cap = db->node_count;
     }
 
-    Str query = textbox_str(&db->filter_box);
-    b32 filtering = (query.len > 0) ? 1 : 0;
     ArenaTemp sc = filtering ? scratch_begin(0, 0) : (ArenaTemp){0};
     u8 *keep = 0;
     if (filtering) {
@@ -619,7 +637,7 @@ static b32 ndb_model_row_info(void *ctx, i32 row, Arena *a, WTreeRow *out) {
 
     out->depth = (i32)nd->depth;
     out->has_children = nd->is_dir ? 1 : 0;
-    out->expanded = nd->expanded ? 1 : 0;
+    out->expanded = (nd->expanded || (mc->db->filter_box.len > 0 && ndb_node_h_is_valid(nd->first_child))) ? 1 : 0;
     if (nd->is_dir) {
         out->key = str_fmt(a, "%s/", nd->name);
         out->key_color = nd->is_hidden ? th->muted_text : th->syn[SYN_FUNC];
@@ -738,11 +756,14 @@ void note_dir_browser_sync_root(NoteApp *app) {
 static void note_dir_browser_draw(NoteUi *ui, Rect r);
 
 static b32 note_dir_browser_layout_and_draw(NoteUi *ui, Rect *io_ed_r) {
-    if (!ui || !ui->app || !io_ed_r || !ui->app->show_dir_browser || ui->app->distraction_free) return 0;
+    if (!ui || !ui->app || !io_ed_r) return 0;
+    NoteAppV3State *v3 = (NoteAppV3State *)ui->app->v3_app;
+    if (v3) v3->last_sidebar_rect = rect_make(0, 0, 0, 0);
+    if (!ui->app->show_dir_browser || ui->app->distraction_free) return 0;
     f32 z = (ui->f.scale > 0.0f) ? ui->f.scale : 1.0f;
     i32 min_main = ui_sc(z, NDB_MIN_MAIN_W_DP, NDB_MIN_MAIN_W_MIN);
     if (io_ed_r->w < min_main) return 0;
-    NoteAppV3State *v3 = note_app_v3_ensure(ui->app);
+    v3 = note_app_v3_ensure(ui->app);
     if (!v3) return 0;
     Rect db_r = {0};
     b32 committed = 0;
@@ -752,6 +773,7 @@ static b32 note_dir_browser_layout_and_draw(NoteUi *ui, Rect *io_ed_r) {
                                       NDB_SIDEBAR_W_MIN, NDB_EDITOR_MIN_W, &db_r, &committed)) {
         return 0;
     }
+    v3->last_sidebar_rect = db_r;
     if (committed) note_app_mark_config_dirty(ui->app, 0, ui->now_sec);
     NoteUi side_ui = *ui;
     if (v3->dir_browser_resize.dragging || committed) side_ui.f.allow_input = 0;

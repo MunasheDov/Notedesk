@@ -266,10 +266,21 @@ static i32 note_updater_changelog_layout(Arena *a, SwCanvas *c, const ThemePalet
                         draw_text(c, OS_FONT_BOLD, f12, inner_r.x + 1, dy, STR("•"), th->muted_text);
                     }
                     if (seg.len > 0) {
+                        isize sel_rel_lo = 0;
+                        isize sel_rel_hi = 0;
+                        if (ctx && ctx->has_sel) {
+                            isize ov_lo = (ctx->sel_lo > r_lo) ? ctx->sel_lo : r_lo;
+                            isize ov_hi = (ctx->sel_hi < r_hi) ? ctx->sel_hi : r_hi;
+                            if (ov_hi > ov_lo) {
+                                sel_rel_lo = ov_lo - r_lo;
+                                sel_rel_hi = ov_hi - r_lo;
+                            }
+                        }
                         note_updater_draw_row_sel(c, th, ctx, body_style, f12, fm12.line_height,
                                                   tx, dy, seg, r_lo, r_hi, line_spans, span_n, seg_lo);
                         nup_draw_styled_seg(c, th, seg, seg_lo, line_spans, span_n,
-                                            body_style, f12, fm12.line_height, tx, dy, bcol);
+                                            body_style, f12, fm12.line_height, tx, dy, bcol,
+                                            sel_rel_lo, sel_rel_hi);
                     }
                 }
                 y += line_step;

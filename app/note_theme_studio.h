@@ -263,6 +263,18 @@ void note_theme_studio_free(NoteApp *app) {
     app->theme_studio = 0;
 }
 
+i32 note_theme_studio_sel_token_pub(const NoteApp *app);
+i32 note_theme_studio_sel_token_pub(const NoteApp *app) {
+    if (!app || !app->theme_studio) return IDX_NONE;
+    return ((const NoteThemeStudio *)app->theme_studio)->sel_token;
+}
+
+void note_theme_studio_set_expanded_pub(NoteApp *app, b32 expanded);
+void note_theme_studio_set_expanded_pub(NoteApp *app, b32 expanded) {
+    NoteThemeStudio *ts = note_ts_ensure(app);
+    if (ts) ts->tokens_expanded = expanded ? 1 : 0;
+}
+
 static void note_ts_sync_names(NoteThemeStudio *ts) {
     Str raw = str_trim(textbox_str(&ts->name_box));
     if (raw.len <= 0) raw = STR("Custom Studio");
@@ -746,7 +758,7 @@ static void note_draw_theme_studio_popover(NoteUi *ui, UiFrame *puf, Rect pop_re
             for (i32 i = 0; i < TS_TOKEN_COUNT; ++i) {
                 Rect rr = rect_cut_top(&rrem, sw_h);
                 if (rr.y + rr.h <= left.y || rr.y >= left.y + left.h) continue;
-                if (i == ts->sel_token) draw_rect_fill(c, rr, th->hover_bg);
+                if (i == ts->sel_token) draw_rect_fill(c, rr, th->active_bg);
                 Color cur = note_ts_get_tok(&ts->live, i);
                 Color def = note_ts_get_tok(&ts->derived, i);
                 b32 rev = 0;

@@ -15,6 +15,7 @@ enum {
     PAL_GAP_MIN          = 5,
     PAL_ROW_MIN_H        = 20,
     PAL_TOP_MIN          = 18,
+    PAL_MIN_VIS_ROWS     = 3,
     PAL_MAX_VIS_ROWS     = 11,
     PAL_SCORE_NO_MATCH   = -1,
     PAL_SCORE_CHAR       = 10,
@@ -190,7 +191,26 @@ static i32 note_palette_collect(NoteApp *app, Arena *a, Str q, NotePaletteMatch 
     return count;
 }
 
-static void note_palette_layout(f32 z, i32 win_h, i32 *out_top_y, i32 *out_ph, i32 *out_view_h) {
+static i32 note_palette_match_count(const NoteApp *app) {
+    if (!app) return PAL_MAX_VIS_ROWS;
+    ArenaTemp sc = scratch_begin(0, 0);
+    Str q = STR_EMPTY;
+    NotePalMode mode = qo_detect_mode(app, &q);
+    NoteApp *mapp = (NoteApp *)app;
+    i32 count = 0;
+    if (mode == PAL_MODE_COMMANDS) count = note_palette_collect(mapp, sc.arena, q, 0);
+    else if (mode == PAL_MODE_SYMBOLS) count = qo_collect_symbols(mapp, q, 0, 0);
+    else if (mode == PAL_MODE_FILES) count = qo_collect_files(mapp, q, 0);
+    else {
+        QoLineRow line_rows[QO_LINE_ROW_MAX];
+        count = qo_collect_line_rows(mapp, q, line_rows);
+    }
+    scratch_end(sc);
+    return count;
+}
+
+static void note_palette_layout(f32 z, i32 win_h, i32 match_count,
+                                i32 *out_top_y, i32 *out_ph, i32 *out_view_h) {
     i32 pad = ui_sc(z, PAL_PAD_DP, PAL_PAD_MIN);
     i32 sh = ui_sc(z, PAL_SEARCH_DP, PAL_SEARCH_MIN_H);
     i32 hh = ui_sc(z, PAL_HINT_DP, PAL_HINT_MIN_H);
@@ -199,7 +219,8 @@ static void note_palette_layout(f32 z, i32 win_h, i32 *out_top_y, i32 *out_ph, i
     i32 top_y = ui_sc(z, PAL_TOP_DP, PAL_TOP_MIN);
     i32 max_h = note_pop_fit_dim(z, PAL_MAX_H_DP, PAL_MIN_H, win_h - top_y - POP_EDGE_PAD);
     i32 chrome_h = pad * 2 + sh + hh + gap * 2 + 1;
-    i32 want_h = chrome_h + PAL_MAX_VIS_ROWS * rh;
+    i32 vis_rows = i32_clamp(PAL_MIN_VIS_ROWS, match_count, PAL_MAX_VIS_ROWS);
+    i32 want_h = chrome_h + vis_rows * rh;
     i32 ph = i32_min(want_h, max_h);
     if (out_top_y) *out_top_y = top_y;
     if (out_ph) *out_ph = ph;
@@ -208,11 +229,11 @@ static void note_palette_layout(f32 z, i32 win_h, i32 *out_top_y, i32 *out_ph, i
 
 static Rect note_palette_calc_rect(const NoteApp *app, const ChromeAnchors *ca,
                                    i32 win_w, i32 win_h, f32 z) {
-    (void)app;
     (void)ca;
     i32 top_y = 0;
     i32 ph = 0;
-    note_palette_layout(z, win_h, &top_y, &ph, 0);
+    i32 match_count = note_palette_match_count(app);
+    note_palette_layout(z, win_h, match_count, &top_y, &ph, 0);
     i32 pw = note_pop_fit_dim(z, PAL_W_DP, PAL_MIN_W, win_w - POP_EDGE_PAD);
     return rect_clamp_in(rect_make((win_w - pw) / 2, top_y, pw, ph),
                          rect_make(0, 0, win_w, win_h), POP_CLAMP_MARGIN);
@@ -264,7 +285,7 @@ static b32 note_palette_handle_keys(NoteApp *app, const OS_Input *inp, f64 now_s
     i32 win_h = (inp->win_h > 0) ? inp->win_h : app->tw.default_win_h;
     i32 row_h = ui_sc(z, PAL_ROW_H_DP, PAL_ROW_MIN_H);
     i32 view_h = 0;
-    note_palette_layout(z, win_h, 0, 0, &view_h);
+    note_palette_layout(z, win_h, count, 0, 0, &view_h);
 
     b32 consumed = 0;
     for (isize i = 0; i < inp->key_count; ++i) {
@@ -324,6 +345,16 @@ static Str note_palette_empty_msg(NoteApp *app, NotePalMode mode) {
     return note_tr(app, STR("No matching commands"));
 }
 
+Str note_palette_hint_str(void);
+Str note_palette_hint_str(void) {
+    return STR("> Commands \xC2\xB7 @ Symbols \xC2\xB7 : Line \xC2\xB7 ? Files");
+}
+
+Str note_palette_placeholder_str(void);
+Str note_palette_placeholder_str(void) {
+    return STR("Type to search commands, files, symbols, or :line...");
+}
+
 static void note_draw_palette_popover(NoteUi *ui, UiFrame *puf, Rect pop_rect, b32 pop_allow_click) {
     NoteApp *app = ui->app;
     SwCanvas *c = ui->f.c;
@@ -347,9 +378,10 @@ static void note_draw_palette_popover(NoteUi *ui, UiFrame *puf, Rect pop_rect, b
 
     Rect inner = rect_pad(pop_rect, pad);
     Rect search_r = rect_cut_top(&inner, search_h);
-    Str hint_s = STR("> Commands \xC2\xB7 @ Symbols \xC2\xB7 : Line \xC2\xB7 Files");
+    Str ph_s = note_palette_placeholder_str();
+    Str hint_s = note_palette_hint_str();
     NotePopSearchRes sr = note_pop_draw_search_box(ui, puf, 0, search_r, &app->palette_box,
-                                                   hint_s, FOCUS_PALETTE,
+                                                   ph_s, FOCUS_PALETTE,
                                                    app->focus == FOCUS_PALETTE, 0, 1,
                                                    &app->palette_scroll);
     if (sr.cleared) app->pop_kbd_idx = 0;
