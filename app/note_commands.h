@@ -572,7 +572,9 @@ void note_app_toggle_md_wysiwyg(NoteApp *app) {
     app->fast_paint.valid = 0;
     if (note_tab_can_save_file_pref(tab)) note_app_save_file_pref(app, tab, FPREF_WYSIWYG);
     note_app_mark_config_dirty(app, 0, app->last_time_sec);
-    if (syn_lang_is_table(tab->lang)) {
+    if (tab->lang == SYN_LANG_LOG) {
+        note_app_set_status(app, tab->md_wysiwyg ? "Log Table: On" : "Log Table: Off");
+    } else if (syn_lang_is_table(tab->lang)) {
         note_app_set_status(app, tab->md_wysiwyg ? "Table WYSIWYG: On" : "Table WYSIWYG: Off");
     } else {
         note_app_set_status(app, tab->md_wysiwyg ? "Markdown WYSIWYG: On" : "Markdown WYSIWYG: Off");

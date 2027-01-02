@@ -45,9 +45,199 @@ enum {
 
 static const f32 NMM_MIN_VIEW_DP = 480.0f;
 static const f32 NMM_WIDTH_DP    = 84.0f;
+static const u64 NMM_FNV_BASIS   = 14695981039346656037ull;
+static const u64 NMM_FNV_PRIME   = 1099511628211ull;
 
 static b32 g_minimap_drag   = 0;
 static i32 g_minimap_grab_y = 0;
+
+/* ---- Fold-Aware Visible-Row Mapping Helpers ---- */
+
+static inline const NoteFoldState *nmm_active_fold(const NoteTab *tab) {
+    const NoteTabV3Ext *ext = note_tab_v3_get(tab);
+    if (!ext || !ext->fold.any_collapsed || !ext->fold.regions || ext->fold.count <= 0) return 0;
+    return &ext->fold;
+}
+
+static u64 nmm_fold_hash(const NoteTab *tab) {
+    const NoteFoldState *fold = nmm_active_fold(tab);
+    if (!fold) return 0u;
+    u64 h = NMM_FNV_BASIS;
+    i32 col_cnt = 0;
+    for (i32 i = 0; i < fold->count; ++i) {
+        const NoteFoldRegion *rg = &fold->regions[i];
+        if (!rg->collapsed) continue;
+        col_cnt++;
+        h = (h ^ (u64)rg->start_line) * NMM_FNV_PRIME;
+        h = (h ^ (u64)rg->end_line) * NMM_FNV_PRIME;
+    }
+    h = (h ^ (u64)col_cnt) * NMM_FNV_PRIME;
+    return (h == 0u) ? 1u : h;
+}
+
+static i64 nmm_hidden_before(const NoteFoldState *fold, i64 total_lines, i64 target_line) {
+    if (!fold || target_line <= 0 || total_lines <= 1) return 0;
+    i64 hidden = 0;
+    i64 cur_lo = 0;
+    i64 cur_hi = IDX_NONE;
+    for (i32 i = 0; i < fold->count; ++i) {
+        const NoteFoldRegion *rg = &fold->regions[i];
+        if (!rg->collapsed) continue;
+        i64 lo = rg->start_line + 1;
+        i64 hi = i64_min(rg->end_line, total_lines - 1);
+        if (lo >= target_line) break;
+        if (hi >= target_line) hi = target_line - 1;
+        if (hi < lo) continue;
+        if (cur_hi < cur_lo) {
+            cur_lo = lo;
+            cur_hi = hi;
+        } else if (lo <= cur_hi + 1) {
+            if (hi > cur_hi) cur_hi = hi;
+        } else {
+            hidden += (cur_hi - cur_lo + 1);
+            cur_lo = lo;
+            cur_hi = hi;
+        }
+    }
+    if (cur_hi >= cur_lo) hidden += (cur_hi - cur_lo + 1);
+    return hidden;
+}
+
+static i64 nmm_total_vis_lines(const NoteTab *tab, i64 total_lines) {
+    const NoteFoldState *fold = nmm_active_fold(tab);
+    if (!fold) return i64_max(1, total_lines);
+    return i64_max(1, total_lines - nmm_hidden_before(fold, total_lines, total_lines));
+}
+
+static i64 nmm_doc_to_vis_row(const NoteTab *tab, i64 total_lines, i64 doc_line) {
+    if (total_lines <= 1) return 0;
+    i64 ln = i64_clamp(0, doc_line, total_lines - 1);
+    const NoteFoldState *fold = nmm_active_fold(tab);
+    if (!fold) return ln;
+    return i64_max(0, ln - nmm_hidden_before(fold, total_lines, ln));
+}
+
+static i64 nmm_vis_row_to_doc(const NoteTab *tab, i64 total_lines, i64 vis_row) {
+    if (total_lines <= 1) return 0;
+    i64 max_ln = total_lines - 1;
+    const NoteFoldState *fold = nmm_active_fold(tab);
+    if (!fold) return i64_clamp(0, vis_row, max_ln);
+    i64 doc_ln = i64_max(0, vis_row);
+    i64 cur_lo = 0;
+    i64 cur_hi = IDX_NONE;
+    for (i32 i = 0; i < fold->count; ++i) {
+        const NoteFoldRegion *rg = &fold->regions[i];
+        if (!rg->collapsed) continue;
+        i64 lo = rg->start_line + 1;
+        i64 hi = i64_min(rg->end_line, max_ln);
+        if (hi < lo) continue;
+        if (cur_hi < cur_lo) {
+            cur_lo = lo;
+            cur_hi = hi;
+        } else if (lo <= cur_hi + 1) {
+            if (hi > cur_hi) cur_hi = hi;
+        } else {
+            if (cur_lo <= doc_ln) doc_ln += (cur_hi - cur_lo + 1);
+            else {
+                cur_hi = IDX_NONE;
+                break;
+            }
+            cur_lo = lo;
+            cur_hi = hi;
+        }
+    }
+    if (cur_hi >= cur_lo && cur_lo <= doc_ln) doc_ln += (cur_hi - cur_lo + 1);
+    return i64_clamp(0, doc_ln, max_ln);
+}
+
+static i64 nmm_next_vis_after(const NoteTab *tab, i64 total_lines, i64 prev_li) {
+    i64 next = prev_li + 1;
+    if (next >= total_lines) return total_lines;
+    if (!nmm_active_fold(tab)) return next;
+    i64 vis = note_fold_next_visible_line(tab, next, 1);
+    return (vis <= prev_li) ? total_lines : vis;
+}
+
+typedef struct {
+    i32 inner_y;
+    i32 inner_h;
+    i32 max_slots;
+    i64 total_lines;
+    i64 total_vis;
+    i64 vis_span;
+    i64 top_vis;
+    i64 max_top_vis;
+    b32 fits_all;
+    i32 track_h;
+    i32 slider_h;
+    i32 travel;
+    i32 slider_y;
+    i64 win_start_vis;
+    i32 draw_rows;
+} NoteMinimapMetrics;
+
+static void nmm_calc_metrics(const NoteApp *app, const NoteTab *tab, Rect r, NoteMinimapMetrics *m) {
+    mem_zero(m, sizeof(*m));
+    m->inner_y = r.y + NMM_PAD_Y;
+    m->inner_h = i32_max(1, r.h - NMM_PAD_Y * 2);
+    m->max_slots = i32_max(1, m->inner_h / NMM_PITCH);
+    m->total_lines = i64_max(1, doc_total_lines(&tab->doc));
+    m->total_vis = nmm_total_vis_lines(tab, m->total_lines);
+    i64 vis_start = i64_clamp(0, app->last_vis_start_line, m->total_lines - 1);
+    i64 vis_end = i64_clamp(vis_start, app->last_vis_end_line, m->total_lines - 1);
+    i64 vis_start_r = nmm_doc_to_vis_row(tab, m->total_lines, vis_start);
+    i64 vis_end_r = nmm_doc_to_vis_row(tab, m->total_lines, vis_end);
+    m->vis_span = i64_clamp(1, vis_end_r - vis_start_r + 1, m->total_vis);
+    m->max_top_vis = i64_max(0, m->total_vis - m->vis_span);
+    m->top_vis = i64_clamp(0, nmm_doc_to_vis_row(tab, m->total_lines, tab->top_line), m->max_top_vis);
+    m->fits_all = (m->total_vis <= (i64)m->max_slots) ? 1 : 0;
+    m->track_h = m->fits_all ? i32_min(m->inner_h, (i32)m->total_vis * NMM_PITCH) : m->inner_h;
+    i32 min_sh = i32_min(m->track_h, NMM_SLIDER_MIN_H);
+    i32 raw_sh = (i32)i64_min((i64)m->track_h, m->vis_span * (i64)NMM_PITCH);
+    m->slider_h = i32_clamp(min_sh, raw_sh, i32_max(1, m->track_h));
+    m->travel = i32_max(1, m->track_h - m->slider_h);
+    f64 frac = (m->max_top_vis > 0) ? f64_clamp(0.0, (f64)m->top_vis / (f64)m->max_top_vis, 1.0) : 0.0;
+    i64 max_win = i64_max(0, m->total_vis - (i64)m->max_slots);
+    m->win_start_vis = m->fits_all ? 0 : i64_clamp(0, (i64)(frac * (f64)max_win + 0.5), max_win);
+    m->draw_rows = (i32)i64_min((i64)m->max_slots, i64_max(0, m->total_vis - m->win_start_vis));
+    i32 sy = m->fits_all
+                 ? (m->inner_y + (i32)((m->top_vis - m->win_start_vis) * (i64)NMM_PITCH))
+                 : (m->inner_y + (i32)(frac * (f64)m->travel + 0.5));
+    m->slider_y = i32_clamp(m->inner_y, sy, m->inner_y + i32_max(0, m->track_h - m->slider_h));
+}
+
+static i64 nmm_rel_y_to_doc_top(const NoteTab *tab, const NoteMinimapMetrics *m, i32 rel_y) {
+    if (m->max_top_vis <= 0) return 0;
+    i64 want_vis = 0;
+    if (m->fits_all) {
+        want_vis = i64_clamp(0, (i64)((f64)rel_y / (f64)NMM_PITCH + 0.5), m->max_top_vis);
+    } else {
+        f64 dfrac = f64_clamp(0.0, (f64)rel_y / (f64)m->travel, 1.0);
+        want_vis = i64_clamp(0, (i64)(dfrac * (f64)m->max_top_vis + 0.5), m->max_top_vis);
+    }
+    return nmm_vis_row_to_doc(tab, m->total_lines, want_vis);
+}
+
+void note_minimap_query_metrics_pub(const NoteApp *app, const NoteTab *tab, Rect r,
+                                    i64 *out_total_vis, i64 *out_vis_span,
+                                    i32 *out_slider_h, i32 *out_slider_y, i32 *out_track_h) {
+    if (!app || !tab) return;
+    NoteMinimapMetrics m;
+    nmm_calc_metrics(app, tab, r, &m);
+    if (out_total_vis) *out_total_vis = m.total_vis;
+    if (out_vis_span) *out_vis_span = m.vis_span;
+    if (out_slider_h) *out_slider_h = m.slider_h;
+    if (out_slider_y) *out_slider_y = m.slider_y;
+    if (out_track_h) *out_track_h = m.track_h;
+}
+
+i64 note_minimap_click_doc_line_pub(const NoteApp *app, const NoteTab *tab, Rect r, i32 mouse_y) {
+    if (!app || !tab) return 0;
+    NoteMinimapMetrics m;
+    nmm_calc_metrics(app, tab, r, &m);
+    i32 rel_y = i32_clamp(0, (mouse_y - m.inner_y) - (m.slider_h / 2), i32_max(0, m.track_h - m.slider_h));
+    return nmm_rel_y_to_doc_top(tab, &m, rel_y);
+}
 
 static inline Color nmm_with_alpha(Color col, u8 alpha) {
     return rgba(col.r, col.g, col.b, alpha);
@@ -167,27 +357,8 @@ static void note_minimap_draw(NoteUi *ui, NoteTab *tab, Rect r) {
     draw_rect_fill(c, r, th->bar_bg);
     draw_rect_fill(c, rect_get_left(r, 1), th->bar_border);
 
-    i32 inner_y = r.y + NMM_PAD_Y;
-    i32 inner_h = i32_max(1, r.h - NMM_PAD_Y * 2);
-    i32 max_slots = i32_max(1, inner_h / NMM_PITCH);
-    i64 total_lines = i64_max(1, doc_total_lines(&tab->doc));
-    i64 vis_start = i64_clamp(0, app->last_vis_start_line, total_lines - 1);
-    i64 vis_end = i64_clamp(vis_start, app->last_vis_end_line, total_lines - 1);
-    i64 vis_span = i64_max(1, vis_end - vis_start + 1);
-    i64 max_top = i64_max(0, total_lines - vis_span);
-    b32 fits_all = (total_lines <= (i64)max_slots) ? 1 : 0;
-
-    i32 track_h = fits_all ? i32_min(inner_h, (i32)total_lines * NMM_PITCH) : inner_h;
-    i32 min_sh = i32_min(track_h, NMM_SLIDER_MIN_H);
-    i32 raw_sh = (i32)i64_min((i64)track_h, vis_span * (i64)NMM_PITCH);
-    i32 slider_h = i32_clamp(min_sh, raw_sh, i32_max(1, track_h));
-    i32 travel = i32_max(1, track_h - slider_h);
-
-    f64 scroll_frac = (max_top > 0) ? f64_clamp(0.0, (f64)tab->top_line / (f64)max_top, 1.0) : 0.0;
-    i32 cur_slider_y = fits_all
-                           ? (inner_y + (i32)(vis_start * (i64)NMM_PITCH))
-                           : (inner_y + (i32)(scroll_frac * (f64)travel + 0.5));
-    cur_slider_y = i32_clamp(inner_y, cur_slider_y, inner_y + i32_max(0, track_h - slider_h));
+    NoteMinimapMetrics m;
+    nmm_calc_metrics(app, tab, r, &m);
 
     b32 hot = ui->f.allow_input && ui_region_contains(r, inp->mouse_x, inp->mouse_y);
     if (!ui->f.allow_input || !inp->btn_down[OS_MBTN_LEFT]) {
@@ -197,38 +368,30 @@ static void note_minimap_draw(NoteUi *ui, NoteTab *tab, Rect r) {
         if (ui->f.cursor) *ui->f.cursor = OS_CURSOR_HAND;
         if (inp->btn_pressed[OS_MBTN_LEFT]) {
             g_minimap_drag = 1;
-            b32 on_slider = (inp->mouse_y >= cur_slider_y && inp->mouse_y < cur_slider_y + slider_h) ? 1 : 0;
-            g_minimap_grab_y = on_slider ? (inp->mouse_y - cur_slider_y) : (slider_h / 2);
+            b32 on_slider = (inp->mouse_y >= m.slider_y && inp->mouse_y < m.slider_y + m.slider_h) ? 1 : 0;
+            g_minimap_grab_y = on_slider ? (inp->mouse_y - m.slider_y) : (m.slider_h / 2);
         }
-        if (ui_wheel_has_y(inp) && max_top > 0) {
+        if (ui_wheel_has_y(inp) && m.max_top_vis > 0) {
             i64 step = ui_wheel_step_rows(inp->scroll_y, (f32)NMM_WHEEL_LINES, note_effective_scroll_speed(app));
-            nmm_jump_top_line(ui, tab, i64_clamp(0, tab->top_line + step, max_top));
+            i64 want_vis = i64_clamp(0, m.top_vis + step, m.max_top_vis);
+            nmm_jump_top_line(ui, tab, nmm_vis_row_to_doc(tab, m.total_lines, want_vis));
         }
     }
     if (g_minimap_drag && inp->btn_down[OS_MBTN_LEFT]) {
         if (ui->f.cursor) *ui->f.cursor = OS_CURSOR_HAND;
-        if (max_top > 0) {
-            i32 rel_y = i32_clamp(0, (inp->mouse_y - inner_y) - g_minimap_grab_y, i32_max(0, track_h - slider_h));
-            i64 want_top = 0;
-            if (fits_all) {
-                want_top = i64_clamp(0, (i64)((f64)rel_y / (f64)NMM_PITCH + 0.5), max_top);
-            } else {
-                f64 dfrac = f64_clamp(0.0, (f64)rel_y / (f64)travel, 1.0);
-                want_top = i64_clamp(0, (i64)(dfrac * (f64)max_top + 0.5), max_top);
-            }
-            nmm_jump_top_line(ui, tab, want_top);
+        if (m.max_top_vis > 0) {
+            i32 rel_y = i32_clamp(0, (inp->mouse_y - m.inner_y) - g_minimap_grab_y, i32_max(0, m.track_h - m.slider_h));
+            nmm_jump_top_line(ui, tab, nmm_rel_y_to_doc_top(tab, &m, rel_y));
         }
     }
 
     /* Recompute window and slider position after any drag scrub */
-    scroll_frac = (max_top > 0) ? f64_clamp(0.0, (f64)tab->top_line / (f64)max_top, 1.0) : 0.0;
-    i64 max_win_start = i64_max(0, total_lines - (i64)max_slots);
-    i64 win_start = fits_all ? 0 : i64_clamp(0, (i64)(scroll_frac * (f64)max_win_start + 0.5), max_win_start);
-    i32 draw_rows = (i32)i64_min((i64)max_slots, i64_max(0, total_lines - win_start));
-    i32 slider_y = fits_all
-                       ? (inner_y + (i32)((tab->top_line - win_start) * (i64)NMM_PITCH))
-                       : (inner_y + (i32)(scroll_frac * (f64)travel + 0.5));
-    slider_y = i32_clamp(inner_y, slider_y, inner_y + i32_max(0, track_h - slider_h));
+    nmm_calc_metrics(app, tab, r, &m);
+    i32 inner_y = m.inner_y;
+    i64 win_start = m.win_start_vis;
+    i32 draw_rows = m.draw_rows;
+    i32 slider_h = m.slider_h;
+    i32 slider_y = m.slider_y;
 
     i32 bar_x = r.x + 1 + NMM_PAD_X;
     i32 marker_x = r.x + r.w - NMM_MARKER_W - 1;
@@ -238,6 +401,8 @@ static void note_minimap_draw(NoteUi *ui, NoteTab *tab, Rect r) {
                   (tab->lang != SYN_LANG_PLAIN || tab->custom_lang_id > 0)) ? 1 : 0;
     Str find_q = app->find_open ? textbox_str(&app->find_box) : STR_EMPTY;
     i64 cur_line = doc_line_from_offset(&tab->doc, tab->doc.cursor);
+    i64 cur_vis = nmm_doc_to_vis_row(tab, m.total_lines, cur_line);
+    u64 fold_hash = nmm_fold_hash(tab);
 
     PROF_BEGIN("note_minimap");
     canvas_push_clip(c, r);
@@ -246,7 +411,7 @@ static void note_minimap_draw(NoteUi *ui, NoteTab *tab, Rect r) {
     static struct {
         u32    *pixels;
         i32     w, h, cap;
-        u64     tab_uid, edit_gen, find_hash;
+        u64     tab_uid, edit_gen, find_hash, fold_hash;
         i64     win_start;
         i32     draw_rows, eff_tw, custom_id;
         ThemeId theme_id;
@@ -259,7 +424,8 @@ static void note_minimap_draw(NoteUi *ui, NoteTab *tab, Rect r) {
                   s_mm.edit_gen == tab->doc.edit_gen && s_mm.win_start == win_start &&
                   s_mm.draw_rows == draw_rows && s_mm.theme_id == app->theme_id &&
                   s_mm.do_syn == do_syn && s_mm.lang == tab->lang && s_mm.custom_id == tab->custom_lang_id &&
-                  s_mm.eff_tw == eff_tw && s_mm.find_hash == fhash && s_mm.find_cs == app->find_case_sensitive) ? 1 : 0;
+                  s_mm.eff_tw == eff_tw && s_mm.find_hash == fhash && s_mm.find_cs == app->find_case_sensitive &&
+                  s_mm.fold_hash == fold_hash) ? 1 : 0;
 
     i32 need_px = r.w * r.h;
     if (!mm_hit && need_px > 0) {
@@ -279,8 +445,8 @@ static void note_minimap_draw(NoteUi *ui, NoteTab *tab, Rect r) {
             ArenaTemp sc = scratch_begin(0, 0);
             u8 *lbuf = arena_push_raw(sc.arena, u8, NMM_LINE_SCAN_CAP);
             SynSpan *spans = do_syn ? arena_push_raw(sc.arena, SynSpan, NMM_SPAN_CAP) : 0;
-            for (i32 i = 0; i < draw_rows; ++i) {
-                i64 li = win_start + (i64)i;
+            i64 li = nmm_vis_row_to_doc(tab, m.total_lines, win_start);
+            for (i32 i = 0; i < draw_rows && li < m.total_lines; ++i) {
                 i32 py = (inner_y - r.y) + i * NMM_PITCH;
                 if (py >= r.h) break;
                 i64 lread = doc_read_line(&tab->doc, li, lbuf, NMM_LINE_SCAN_CAP, 0, 0);
@@ -303,6 +469,7 @@ static void note_minimap_draw(NoteUi *ui, NoteTab *tab, Rect r) {
                         }
                     }
                 }
+                li = nmm_next_vis_after(tab, m.total_lines, li);
             }
             scratch_end(sc);
             s_mm.w = r.w;
@@ -318,6 +485,7 @@ static void note_minimap_draw(NoteUi *ui, NoteTab *tab, Rect r) {
             s_mm.eff_tw = eff_tw;
             s_mm.find_hash = fhash;
             s_mm.find_cs = app->find_case_sensitive;
+            s_mm.fold_hash = fold_hash;
             mm_hit = 1;
         }
     }
@@ -338,18 +506,20 @@ static void note_minimap_draw(NoteUi *ui, NoteTab *tab, Rect r) {
         }
     }
     if (tab->bookmarks) {
-        for (i32 i = 0; i < draw_rows; ++i) {
+        i64 bli = nmm_vis_row_to_doc(tab, m.total_lines, win_start);
+        for (i32 i = 0; i < draw_rows && bli < m.total_lines; ++i) {
             i32 py = inner_y + i * NMM_PITCH;
             if (py >= r.y + r.h) break;
-            if (note_bookmarks_has(tab, win_start + (i64)i)) {
+            if (note_bookmarks_has(tab, bli)) {
                 draw_rect_fill(c, rect_make(r.x + 2, py, NMM_MARKER_W - 1, NMM_LINE_H),
                                nmm_with_alpha(th->accent_bg, NMM_BMK_MARKER_A));
             }
+            bli = nmm_next_vis_after(tab, m.total_lines, bli);
         }
     }
 
-    if (cur_line >= win_start && cur_line < win_start + (i64)draw_rows) {
-        i32 py = inner_y + (i32)(cur_line - win_start) * NMM_PITCH;
+    if (cur_vis >= win_start && cur_vis < win_start + (i64)draw_rows) {
+        i32 py = inner_y + (i32)(cur_vis - win_start) * NMM_PITCH;
         if (py < r.y + r.h) {
             draw_rect_fill(c, rect_make(r.x + 1, py, i32_max(1, r.w - 1), NMM_LINE_H),
                            nmm_with_alpha(th->caret, NMM_CUR_LINE_A));
@@ -362,8 +532,12 @@ static void note_minimap_draw(NoteUi *ui, NoteTab *tab, Rect r) {
         for (i32 oi = 0; oi < app->overlay_count; ++oi) {
             const NoteOverlay *ov = &app->overlays[oi];
             if (tab_h_to_idx0(ov->tab) != app->active_tab) continue;
-            if (ov->line < win_start || ov->line >= win_end) continue;
-            i32 py = inner_y + (i32)(ov->line - win_start) * NMM_PITCH;
+            i64 ov_doc = note_fold_line_is_hidden(tab, ov->line)
+                             ? note_fold_next_visible_line(tab, ov->line, -1)
+                             : ov->line;
+            i64 ov_vis = nmm_doc_to_vis_row(tab, m.total_lines, ov_doc);
+            if (ov_vis < win_start || ov_vis >= win_end) continue;
+            i32 py = inner_y + (i32)(ov_vis - win_start) * NMM_PITCH;
             draw_rect_fill(c, rect_make(marker_x, py, NMM_MARKER_W, NMM_LINE_H),
                            nmm_overlay_color(th, ov->kind));
         }

@@ -7,20 +7,10 @@
  */
 
 enum {
-    NTBL_UX_ADD_COL_W_DP    = 28,
-    NTBL_UX_ADD_COL_MIN_W   = 24,
-    NTBL_UX_FILL_SZ_DP      = 7,
-    NTBL_UX_FILL_MIN_SZ     = 6,
-    NTBL_UX_FILL_HIT_PAD    = 4,
-    NTBL_UX_FILL_TINT_ALPHA = 34,
-    NTBL_UX_ADD_HOVER_ALPHA = 22,
-    NTBL_UX_DASH_LEN        = 4,
-    NTBL_UX_DASH_STEP       = 8,
-    NTBL_UX_HSCROLL_EDGE    = 28,
-    NTBL_UX_FILTER_W_DP     = 118,
-    NTBL_UX_FILTER_MIN_W    = 72,
-    NTBL_UX_VIS_INIT_CAP    = 64,
-    NTBL_UX_REF_BUF_CAP     = 32,
+    NTBL_UX_ADD_COL_W_DP = 28, NTBL_UX_ADD_COL_MIN_W = 24, NTBL_UX_FILL_SZ_DP = 7, NTBL_UX_FILL_MIN_SZ = 6,
+    NTBL_UX_FILL_HIT_PAD = 4, NTBL_UX_FILL_TINT_ALPHA = 34, NTBL_UX_ADD_HOVER_ALPHA = 22, NTBL_UX_DASH_LEN = 4,
+    NTBL_UX_DASH_STEP = 8, NTBL_UX_HSCROLL_EDGE = 28, NTBL_UX_FILTER_W_DP = 118, NTBL_UX_FILTER_MIN_W = 72,
+    NTBL_UX_VIS_INIT_CAP = 64, NTBL_UX_REF_BUF_CAP = 32,
 };
 
 static inline b32 note_tbl_can_edit(const NoteTab *tab) {
@@ -604,6 +594,7 @@ static b32 note_tbl_ux_handle_special_key(NoteApp *app, NoteTab *tab, NoteTableS
 b32 note_table_sync_find_cursor(NoteTab *tab, i64 match_off) {
     if (!tab) return 0;
     NoteTableState *ts = note_tab_ensure_table_state(tab);
+    if (ts && note_tbl_is_log(tab)) return note_log_sync_find_cursor(tab, ts, match_off, STR_EMPTY, 0, 0);
     const NoteDoc *doc = note_tbl_doc_const(tab);
     i64 row = 0;
     i32 col = 0;
@@ -615,13 +606,15 @@ b32 note_table_sync_find_cursor(NoteTab *tab, i64 match_off) {
 }
 
 static void note_tbl_ux_sync_find_viewport(NoteApp *app, NoteTab *tab, NoteTableState *ts) {
-    if (!app || !tab || !ts || !app->find_open || note_tbl_is_log(tab)) return;
+    if (!app || !tab || !ts || !app->find_open) return;
     NoteTblUxExt *ux = note_tbl_ux_ext_ensure(ts);
     if (!ux) return;
     if (tab->doc.has_sel && (ux->last_find_cursor != tab->doc.cursor || !ux->last_find_has_sel)) {
-        if (note_table_sync_find_cursor(tab, i64_min(tab->doc.sel_anchor, tab->doc.cursor))) {
-            note_table_ensure_cell_visible(app, tab, ts);
-        }
+        i64 moff = i64_min(tab->doc.sel_anchor, tab->doc.cursor);
+        b32 ok = note_tbl_is_log(tab)
+                     ? note_log_sync_find_cursor(tab, ts, moff, textbox_str(&app->find_box), app->find_case_sensitive, app->find_whole_word)
+                     : note_table_sync_find_cursor(tab, moff);
+        if (ok) note_table_ensure_cell_visible(app, tab, ts);
     }
     ux->last_find_cursor = tab->doc.cursor;
     ux->last_find_has_sel = tab->doc.has_sel;
@@ -693,17 +686,18 @@ b32 note_tbl_ux_try_insert_cell_ref(NoteApp *app, NoteTableState *ts, i64 row, i
 
 /* ---- Row Filter & Freeze Col A Helpers ---- */
 
-static inline b32 note_tbl_ux_filter_active(const NoteTableState *ts) {
+static inline b32 note_tbl_ux_filter_active(const NoteTab *tab, const NoteTableState *ts) {
     NoteTblUxExt *ux = note_tbl_ux_ext_get(ts);
-    return (ux && ux->filter_box.len > 0) ? 1 : 0;
+    return ((ux && ux->filter_box.len > 0) || note_log_get_sev_mask(tab) != 0) ? 1 : 0;
 }
-
-b32 note_table_row_matches_filter(const NoteDoc *doc, i64 row, u8 delim, Str query) {
-    return note_tbl_ops_row_matches_filter(doc, row, delim, query);
-}
-
+b32 note_table_row_matches_filter(const NoteDoc *doc, i64 row, u8 delim, Str query) { return note_tbl_ops_row_matches_filter(doc, row, delim, query); }
 static void note_tbl_ux_refresh_filter(const NoteTab *tab, const NoteTableState *ts, NoteTblUxExt *ux) {
-    if (!tab || !ts || !ux || ux->filter_box.len <= 0) return;
+    if (!tab || !ts || !ux) return;
+    if (note_tbl_is_log(tab)) {
+        note_log_refresh_filter(tab, ts, ux);
+        return;
+    }
+    if (ux->filter_box.len <= 0) return;
     const NoteDoc *doc = note_tbl_doc_const(tab);
     if (!doc) return;
     Str q = textbox_str(&ux->filter_box);
@@ -730,7 +724,6 @@ static void note_tbl_ux_refresh_filter(const NoteTab *tab, const NoteTableState 
     ux->filter_has_header = ts->has_header;
     ux->filter_delim = delim;
 }
-
 void note_table_set_row_filter(NoteTab *tab, Str query) {
     if (!tab) return;
     NoteTableState *ts = note_tab_ensure_table_state(tab);
@@ -742,24 +735,24 @@ void note_table_set_row_filter(NoteTab *tab, Str query) {
     ts->scroll_row = 0;
     ts->scroll_rem_px = 0.0f;
 }
-
 i64 note_table_visible_data_rows(const NoteTab *tab) {
     if (!tab) return 0;
     const NoteDoc *doc = note_tbl_doc_const(tab);
     i64 total = i64_max(1, doc ? doc_total_lines(doc) : 1);
     const NoteTableState *ts = tab->table;
-    NoteTblUxExt *ux = note_tbl_ux_ext_get(ts);
-    if (!ux || ux->filter_box.len <= 0) return (ts ? ts->has_header : 1) ? i64_max(0, total - 1) : total;
+    if (!note_tbl_ux_filter_active(tab, ts)) return (ts ? ts->has_header : 1) ? i64_max(0, total - 1) : total;
+    NoteTblUxExt *ux = note_tbl_ux_ext_ensure(ts);
+    if (!ux) return 0;
     note_tbl_ux_refresh_filter(tab, ts, ux);
     return ux->vis_count;
 }
-
 static i64 note_tbl_ux_vis_to_doc_row(const NoteTab *tab, const NoteTableState *ts, i64 vis_idx, i64 total_rows) {
-    if (vis_idx < 0) return IDX_NONE;
-    NoteTblUxExt *ux = note_tbl_ux_ext_get(ts);
-    if (!ux || ux->filter_box.len <= 0) return (ts->has_header ? 1 : 0) + vis_idx;
-    note_tbl_ux_refresh_filter(tab, ts, ux);
     (void)total_rows;
+    if (vis_idx < 0) return IDX_NONE;
+    if (!note_tbl_ux_filter_active(tab, ts)) return (ts->has_header ? 1 : 0) + vis_idx;
+    NoteTblUxExt *ux = note_tbl_ux_ext_ensure(ts);
+    if (!ux) return IDX_NONE;
+    note_tbl_ux_refresh_filter(tab, ts, ux);
     return (vis_idx < ux->vis_count) ? ux->vis_rows[vis_idx] : IDX_NONE;
 }
 

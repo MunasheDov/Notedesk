@@ -233,6 +233,10 @@ const char *note_tab_mode_pill_label(const NoteTab *tab) {
     if (!tab) return note_doc_mode_label(NOTE_MODE_PLAIN);
     if (!tab->is_diff && tab->view_id == VIEW_JSON_TREE) return "JSON Tree";
     if (!tab->is_diff && (tab->view_id == VIEW_HEX || tab->hex_mode)) return "Hex";
+    if (!tab->is_diff && (tab->lang == SYN_LANG_LOG || nmode_path_is_log(tab->path)) &&
+        (tab->view_id == VIEW_TABLE || tab->md_wysiwyg)) {
+        return "Log Table";
+    }
     return note_doc_mode_label(tab->doc_mode);
 }
 
@@ -286,7 +290,8 @@ void note_doc_mode_set(NoteApp *app, NoteTab *tab, NoteDocMode mode, b32 manual)
 
     if (app) {
         app->fast_paint.valid = 0;
-        Str ms = note_tr_fmt1(app, I18N_KEY_STATUS_MODE, note_tr_cstr(app, kNoteModeMeta[mode].title));
+        b32 is_log_tbl = (mode == NOTE_MODE_SPREADSHEET && (tab->lang == SYN_LANG_LOG || nmode_path_is_log(tab->path))) ? 1 : 0;
+        Str ms = note_tr_fmt1(app, I18N_KEY_STATUS_MODE, is_log_tbl ? STR("Log Table") : note_tr_cstr(app, kNoteModeMeta[mode].title));
         note_app_set_status_fmt(app, "%.*s", (i32)ms.len, ms.cdata);
     }
 }
@@ -403,8 +408,11 @@ static void note_chrome_draw_mode_pill(NoteUi *ui, NoteTab *tab, ChromeAnchors *
     if (res.clicked) chrome_toggle_pop(ui, ca, POP_MODE);
     if (res.hovered) {
         NoteDocMode m = (tab->doc_mode < NOTE_MODE_COUNT) ? tab->doc_mode : NOTE_MODE_PLAIN;
+        b32 is_log_tbl = ((tab->lang == SYN_LANG_LOG || nmode_path_is_log(tab->path)) &&
+                          (tab->view_id == VIEW_TABLE || tab->md_wysiwyg)) ? 1 : 0;
         Str mname = (tab->view_id == VIEW_JSON_TREE) ? STR("JSON Tree")
                   : (tab->view_id == VIEW_HEX)       ? STR("Hex")
+                  : is_log_tbl                       ? STR("Log Table")
                   : note_tr_cstr(app, kNoteModeMeta[m].title);
         Str tip = note_tr_fmt1(app, I18N_KEY_TIP_DOC_MODE, mname);
         chrome_set_tooltip(ui, ca, pill_r, tip, 1);
