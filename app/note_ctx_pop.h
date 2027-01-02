@@ -615,9 +615,81 @@ static b32 note_handle_settings_sub_keys(NoteApp *app, const OS_Input *inp, f64 
     return consumed;
 }
 
+static i32 note_lang_collect_rows(const NoteApp *app, i32 *out_rows, i32 cap) {
+    if (!app || !out_rows || cap <= 0) return 0;
+    const NoteAppV3State *v3 = note_app_v3_get(app);
+    Str query = v3 ? textbox_str(&v3->lang_filter_box) : STR_EMPTY;
+    i32 n = 0;
+    for (i32 i = 0; i <= SYN_LANG_COUNT && n < cap; ++i) {
+        Str lbl = (i == 0) ? note_tr(app, STR("Auto-detect")) : syn_lang_label((SynLang)(i - 1));
+        if (query.len <= 0 || str_contains_nocase(lbl, query)) {
+            out_rows[n++] = i;
+        }
+    }
+    return n;
+}
+
+static void note_exec_lang_action(NoteApp *app, i32 row_idx) {
+    NoteTab *tab = note_app_active_tab(app);
+    if (!app || !tab || row_idx < 0 || row_idx > SYN_LANG_COUNT) return;
+    tab->custom_lang_id = 0;
+    tab->doc_mode_manual = 0;
+    note_tab_free_syn_cache(tab);
+    if (row_idx == 0) {
+        tab->lang_manual = 0;
+        note_app_clear_file_pref_field(app, tab, FPREF_LANG);
+        note_app_refresh_tab_meta(app, tab);
+        if (!syn_lang_has_wysiwyg(tab->lang)) {
+            tab->md_wysiwyg = 0;
+            if (tab->word_mode || tab->view_id == VIEW_MD_HYBRID ||
+                tab->view_id == VIEW_TABLE || tab->view_id == VIEW_HTML_WYSIWYG) {
+                (void)note_tab_set_view(app, tab, VIEW_RAW);
+            } else {
+                note_tab_sync_view_id(tab);
+            }
+        } else {
+            note_tab_sync_view_id(tab);
+        }
+        note_doc_mode_sync(tab);
+        note_app_set_status(app, "Language set to Auto-detect");
+    } else {
+        SynLang li = (SynLang)(row_idx - 1);
+        tab->lang = li;
+        tab->lang_manual = 1;
+        if (!syn_lang_has_wysiwyg(tab->lang)) {
+            tab->md_wysiwyg = 0;
+            if (tab->word_mode || tab->view_id == VIEW_MD_HYBRID ||
+                tab->view_id == VIEW_TABLE || tab->view_id == VIEW_HTML_WYSIWYG) {
+                (void)note_tab_set_view(app, tab, VIEW_RAW);
+            } else {
+                note_tab_sync_view_id(tab);
+            }
+        } else if (app->default_wysiwyg && !tab->doc.is_binary) {
+            NoteViewId vid = (tab->lang == SYN_LANG_MARKDOWN) ? VIEW_MD_HYBRID
+                           : (tab->lang == SYN_LANG_HTML)     ? VIEW_HTML_WYSIWYG
+                                                              : VIEW_TABLE;
+            (void)note_tab_set_view(app, tab, vid);
+        } else {
+            note_tab_sync_view_id(tab);
+        }
+        note_doc_mode_sync(tab);
+        note_tab_detect_indent(app, tab);
+        note_app_save_file_pref(app, tab, FPREF_LANG | FPREF_WYSIWYG);
+        Str lstr = syn_lang_label(li);
+        note_app_set_status_fmt(app, "Language set to %.*s", (i32)lstr.len, lstr.cdata);
+    }
+    tab->max_scroll_valid = 0;
+    app->fast_paint.valid = 0;
+    note_app_mark_config_dirty(app, 0, app->last_time_sec);
+    note_app_close_popover(app, 0);
+}
+
 static i32 note_pop_kbd_count(const NoteApp *app) {
     if (app->popover == POP_EOL) return NOTE_EOL_COUNT;
-    if (app->popover == POP_LANG) return 1 + SYN_LANG_COUNT;
+    if (app->popover == POP_LANG) {
+        i32 rows[1 + SYN_LANG_COUNT];
+        return note_lang_collect_rows(app, rows, 1 + SYN_LANG_COUNT);
+    }
     if (app->popover == POP_TOOLS) return note_cmd_count_flag(CMD_F_TOOLS);
     if (app->popover == POP_RECENT) return app->recent_count;
     if (app->popover == POP_CONTEXT) return note_ctx_item_count(app);
@@ -632,10 +704,12 @@ static void note_pop_kbd_autoscroll(NoteApp *app, const OS_Input *inp, i32 count
 
     if (app->popover == POP_LANG) {
         i32 pad = ui_sc(z, POP_PAD_DP, POP_PAD_MIN);
+        i32 gap = ui_sc(z, POP_LIST_GAP_DP, POP_SEARCH_GAP_MIN);
+        i32 srch_h = ui_sc(z, POP_SEARCH_H_DP, POP_SEARCH_MIN_H);
         i32 max_h = note_pop_fit_dim(z, POP_LANG_H_DP, POP_LANG_MIN_H,
                                      win_h - app->anchors.status_h - POP_EDGE_PAD);
-        i32 want_h = count * row_h + pad * 2;
-        i32 view_h = i32_max(row_h, i32_min(want_h, max_h) - pad * 2);
+        i32 want_h = srch_h + gap + (1 + SYN_LANG_COUNT) * row_h + pad * 2;
+        i32 view_h = i32_max(row_h, i32_min(want_h, max_h) - pad * 2 - srch_h - gap);
         note_pop_scroll_to_idx(&app->lang_pop_scroll, app->pop_kbd_idx, count,
                                row_h, view_h, app->scroll_smooth);
     } else if (app->popover == POP_RECENT) {
@@ -657,8 +731,11 @@ static void note_pop_kbd_commit(NoteApp *app, f64 now_sec) {
     i32 idx = app->pop_kbd_idx;
     if (idx < 0) return;
     if (app->popover == POP_EOL) note_exec_eol_action(app, idx, now_sec);
-    else if (app->popover == POP_LANG) note_exec_lang_action(app, idx);
-    else if (app->popover == POP_TOOLS) {
+    else if (app->popover == POP_LANG) {
+        i32 rows[1 + SYN_LANG_COUNT];
+        i32 n = note_lang_collect_rows(app, rows, 1 + SYN_LANG_COUNT);
+        if (idx >= 0 && idx < n) note_exec_lang_action(app, rows[idx]);
+    } else if (app->popover == POP_TOOLS) {
         const NoteCmdDef *cmd = note_cmd_nth_flag(CMD_F_TOOLS, idx);
         if (cmd) (void)note_cmd_exec(app, cmd->id, now_sec);
     } else if (app->popover == POP_RECENT) note_exec_recent_action(app, idx);
@@ -767,6 +844,10 @@ b32 note_handle_popover_keys(NoteApp *app, const OS_Input *inp, f64 now_sec, b32
             note_pop_kbd_autoscroll(app, inp, count);
             consumed = 1;
         } else if (nav == POP_NAV_COMMIT) {
+            if (app->popover == POP_LANG && app->pop_kbd_idx < 0) {
+                const NoteAppV3State *lv3 = note_app_v3_get(app);
+                if (lv3 && lv3->lang_filter_box.len > 0) app->pop_kbd_idx = 0;
+            }
             if (app->pop_kbd_idx >= 0 && app->pop_kbd_idx < count) {
                 note_pop_kbd_commit(app, now_sec);
                 if (out_redraw) *out_redraw = 1;

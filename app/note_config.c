@@ -937,7 +937,10 @@ void note_app_shutdown(NoteApp *app) {
         app->config_save_state = CFG_SAVE_CLEAN;
     } else if (!app->no_config) {
         note_app_save_viewstate_now(app);
-        if (!app->is_secondary_instance) (void)note_bincache_save_history(app);
+        if (!app->is_secondary_instance) {
+            (void)note_bincache_save_session(app);
+            (void)note_bincache_save_history(app);
+        }
     }
     os_instance_release(&app->instance_lock);
     if (app->img_scale_cache) {

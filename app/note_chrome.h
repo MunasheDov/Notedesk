@@ -14,6 +14,7 @@
 
 extern void doc_begin_frame_budget(i32 max_pieces);
 static i32  note_chrome_menus_min_w(f32 z, i32 f12);
+static i32  note_chrome_menus_min_w_tr(const NoteApp *app, f32 z, i32 f12);
 static Rect note_chrome_menu_mid_rect(const NoteTab *tab, const ChromeAnchors *ca, Rect row, f32 z, i32 f12);
 static void note_chrome_draw_nav_addr(NoteUi *ui, NoteTab *tab, ChromeAnchors *ca, Rect mid, i32 f12);
 static void note_chrome_draw_mode_pill(NoteUi *ui, NoteTab *tab, ChromeAnchors *ca, Rect *row, i32 min_rem_w, i32 f12);
@@ -221,7 +222,15 @@ static void draw_tool_bar(NoteUi *ui, NoteTab *tab, ChromeAnchors *ca) {
     if (use_menus) {
         note_chrome_draw_mode_pill(ui, tab, ca, &row, note_chrome_menus_min_w(z, f12), f12);
         note_menu_draw_bar(ui, tab, ca, row, f12);
-        chrome_draw_nav_addr_fit(ui, tab, ca, note_chrome_menu_mid_rect(tab, ca, row, z, f12), f12);
+        Rect mid = note_chrome_menu_mid_rect(tab, ca, row, z, f12);
+        if (tab && !tab->is_diff && !tab->doc.is_binary &&
+            !syn_lang_has_wysiwyg(tab->lang) && tab->doc_mode == NOTE_MODE_MARKDOWN) {
+            i32 wy_w = chrome_btn_w(z, f12, note_tr(app, STR("WYSIWYG")));
+            i32 mmin = note_chrome_menus_min_w_tr(app, z, f12);
+            i32 rem_w = (mid.x + mid.w) - ca->toolbar_rect.x;
+            if (rem_w >= wy_w + mmin) mid.w = i32_max(0, mid.w - wy_w);
+        }
+        chrome_draw_nav_addr_fit(ui, tab, ca, mid, f12);
         note_surface_end(c);
         return;
     }
@@ -258,7 +267,8 @@ static void draw_tool_bar(NoteUi *ui, NoteTab *tab, ChromeAnchors *ca) {
         note_app_mark_config_dirty(app, 0, ui->now_sec);
         *ui->f.needs_redraw = 1;
     }
-    if (has_text && syn_lang_has_wysiwyg(tab->lang)) {
+    if (has_text && (syn_lang_has_wysiwyg(tab->lang) ||
+                     (tab->doc_mode == NOTE_MODE_MARKDOWN && !tab->doc.is_binary))) {
         b32 is_tbl = syn_lang_is_table(tab->lang), is_html = (tab->lang == SYN_LANG_HTML || tab->codec_id == CODEC_ID_HTML) ? 1 : 0;
         b32 can_wy = !tab->doc.is_binary, wy_on = is_html ? (tab->view_id == VIEW_HTML_WYSIWYG) : tab->md_wysiwyg;
         Str wy_tip = can_wy ? note_cmd_fmt_tip(app, note_tr_c(app, is_tbl ? "Toggle Table Grid" : (is_html ? "Toggle HTML WYSIWYG" : "Toggle Markdown WYSIWYG")), CMD_TOGGLE_MD_WYSIWYG)

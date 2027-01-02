@@ -86,7 +86,12 @@ static void nvd_word_on_enter(NoteApp *app, NoteTab *tab) {
     tab->hex_mode = 0;
     tab->word_mode = 1;
     tab->md_wysiwyg = 1;
-    if (tab->lang == SYN_LANG_PLAIN) tab->lang = SYN_LANG_MARKDOWN;
+    if (tab->lang == SYN_LANG_PLAIN) {
+        tab->lang = SYN_LANG_MARKDOWN;
+        tab->lang_manual = 1;
+        tab->custom_lang_id = 0;
+        note_tab_free_syn_cache(tab);
+    }
     if (tab->word_margin_l_in <= 0.0f) tab->word_margin_l_in = NVD_DEF_WORD_MARGIN_IN;
     if (tab->word_margin_r_in <= 0.0f) tab->word_margin_r_in = NVD_DEF_WORD_MARGIN_IN;
 }

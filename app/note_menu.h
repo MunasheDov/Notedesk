@@ -27,16 +27,18 @@ enum {
     NMENU_MAX_ITEMS = 48,   NMENU_BAR_COUNT = 5,     NMENU_BTN_PAD_MIN = 10, NMENU_STRIPE_H = 2,
     NMENU_DIV_H = 7,        NMENU_DIV_PAD_X = 6,     NMENU_CHK_COL_MIN = 18, NMENU_CHK_SZ_MIN = 8,
     NMENU_KEY_GAP_MIN = 20, NMENU_MIN_W = 190,       NMENU_SC_CAP = 64,      NMENU_UNDER_MIN_W = 2,
-    NMENU_UNDER_PAD_BOT = 2,
+    NMENU_UNDER_PAD_BOT = 2, NMENU_PILL_CHEV_MIN = 8, NMENU_PILL_GAP_MIN = 4,
     NMENU_MOD_MASK = OS_MOD_SHIFT | OS_MOD_CTRL | OS_MOD_ALT,
     NMENU_ACT_NONE = 0,     NMENU_ACT_RECENT = 1,    NMENU_ACT_SETTINGS = 2, NMENU_ACT_EXIT = 3,
 };
 
-static const f32 NMENU_BTN_PAD_DP = 18.0f;
-static const f32 NMENU_CHK_COL_DP = 24.0f;
-static const f32 NMENU_CHK_SZ_DP  = 10.0f;
-static const f32 NMENU_KEY_GAP_DP = 28.0f;
-static const f32 NMENU_W_DP       = 236.0f;
+static const f32 NMENU_BTN_PAD_DP   = 18.0f;
+static const f32 NMENU_CHK_COL_DP   = 24.0f;
+static const f32 NMENU_CHK_SZ_DP    = 10.0f;
+static const f32 NMENU_KEY_GAP_DP   = 28.0f;
+static const f32 NMENU_W_DP         = 236.0f;
+static const f32 NMENU_PILL_CHEV_DP = 10.0f;
+static const f32 NMENU_PILL_GAP_DP  = 4.0f;
 
 typedef struct {
     Str         label;
@@ -213,7 +215,9 @@ static i32 note_menu_build_view(const NoteApp *app, const NoteTab *tab, NoteMenu
     note_menu_push(app, POP_MENU_VIEW, items, &n, "Show Whitespace", CMD_TOGGLE_WHITESPACE, 'S', 1, app->show_whitespace, 1, NMENU_ACT_NONE, 0);
     note_menu_push(app, POP_MENU_VIEW, items, &n, "Minimap", CMD_TOGGLE_MINIMAP, 'M', 1, app->show_minimap, 1, NMENU_ACT_NONE, 0);
     note_menu_push(app, POP_MENU_VIEW, items, &n, "Folder Sidebar", CMD_TOGGLE_DIR_BROWSER, 'R', 1, app->show_dir_browser, 1, NMENU_ACT_NONE, 0);
-    if (is_text && !tab->doc.is_binary && syn_lang_has_wysiwyg(tab->lang) && tab->lang != SYN_LANG_HTML) {
+    if (is_text && !tab->doc.is_binary &&
+        ((syn_lang_has_wysiwyg(tab->lang) && tab->lang != SYN_LANG_HTML) ||
+         tab->doc_mode == NOTE_MODE_MARKDOWN)) {
         b32 is_tbl = syn_lang_is_table(tab->lang);
         note_menu_push(app, POP_MENU_VIEW, items, &n, is_tbl ? "Table Grid" : "Markdown WYSIWYG", CMD_TOGGLE_MD_WYSIWYG, 'Y', 1, tab->md_wysiwyg, 1, NMENU_ACT_NONE, 0);
         if (is_tbl && tab->md_wysiwyg) {
@@ -480,7 +484,16 @@ i32 note_menu_expanded_toolbar_min_w(const NoteApp *app, f32 z, i32 f12, i32 gea
     for (isize i = 0; i < countof(kExpLabels); ++i) {
         total += os_text_width(OS_FONT_BOLD, f12, note_tr_cat(app, str_from_cstr(kExpLabels[i]))) + pad;
     }
-    if (tab && !tab->is_diff && !tab->doc.is_binary && syn_lang_has_wysiwyg(tab->lang)) {
+    if (tab && !tab->is_diff) {
+        Str mlbl = (tab->view_id == VIEW_JSON_TREE)
+                       ? STR("JSON Tree")
+                       : note_tr_cstr(app, note_tab_mode_pill_label(tab));
+        i32 chev_sz = ui_sc(z, NMENU_PILL_CHEV_DP, NMENU_PILL_CHEV_MIN);
+        i32 pgap = ui_sc(z, NMENU_PILL_GAP_DP, NMENU_PILL_GAP_MIN);
+        total += os_text_width(OS_FONT_BOLD, f12, mlbl) + pad + chev_sz + NMENU_PILL_GAP_MIN + pgap;
+    }
+    if (tab && !tab->is_diff && !tab->doc.is_binary &&
+        (syn_lang_has_wysiwyg(tab->lang) || tab->doc_mode == NOTE_MODE_MARKDOWN)) {
         b32 is_tbl = syn_lang_is_table(tab->lang);
         total += os_text_width(OS_FONT_BOLD, f12, note_tr(app, is_tbl ? STR("Table") : STR("WYSIWYG"))) + pad;
         if (is_tbl && tab->md_wysiwyg) total += os_text_width(OS_FONT_BOLD, f12, note_tr(app, STR("Header"))) + pad;
@@ -525,7 +538,8 @@ void note_menu_draw_bar(NoteUi *ui, NoteTab *tab, ChromeAnchors *ca, Rect row, i
         menus_min_w += os_text_width(OS_FONT_BOLD, f12, note_tr_ctx(app, STR("menu"), str_from_cstr(kNoteMenuBarLabels[bi]))) + pad;
     }
 
-    if (tab && !tab->is_diff && !tab->doc.is_binary && syn_lang_has_wysiwyg(tab->lang)) {
+    if (tab && !tab->is_diff && !tab->doc.is_binary &&
+        (syn_lang_has_wysiwyg(tab->lang) || tab->doc_mode == NOTE_MODE_MARKDOWN)) {
         b32 is_tbl = syn_lang_is_table(tab->lang);
         b32 is_html = (tab->lang == SYN_LANG_HTML || tab->codec_id == CODEC_ID_HTML) ? 1 : 0;
         b32 wy_on = is_html ? (tab->view_id == VIEW_HTML_WYSIWYG) : tab->md_wysiwyg;

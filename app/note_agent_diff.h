@@ -265,13 +265,43 @@ static i32 agent_cmd_app(AgentCtx *c, NoteTab *tab) {
         note_app_save_file_pref(app, tab, FPREF_WYSIWYG);
     } else if (agent_is(key, "lang") && tab && agent_parse_lang(val, &lang, &lang_auto)) {
         tab->lang_manual = lang_auto ? 0 : 1;
+        tab->custom_lang_id = 0;
+        tab->doc_mode_manual = 0;
+        note_tab_free_syn_cache(tab);
         if (lang_auto) {
             note_app_clear_file_pref_field(app, tab, FPREF_LANG);
             note_app_refresh_tab_meta(app, tab);
+            if (!syn_lang_has_wysiwyg(tab->lang)) {
+                tab->md_wysiwyg = 0;
+                if (tab->word_mode || tab->view_id == VIEW_MD_HYBRID ||
+                    tab->view_id == VIEW_TABLE || tab->view_id == VIEW_HTML_WYSIWYG) {
+                    (void)note_tab_set_view(app, tab, VIEW_RAW);
+                } else {
+                    note_tab_sync_view_id(tab);
+                }
+            } else {
+                note_tab_sync_view_id(tab);
+            }
         } else {
             tab->lang = lang;
-            note_app_save_file_pref(app, tab, FPREF_LANG);
+            if (!syn_lang_has_wysiwyg(tab->lang)) {
+                tab->md_wysiwyg = 0;
+                if (tab->word_mode || tab->view_id == VIEW_MD_HYBRID ||
+                    tab->view_id == VIEW_TABLE || tab->view_id == VIEW_HTML_WYSIWYG) {
+                    (void)note_tab_set_view(app, tab, VIEW_RAW);
+                } else {
+                    note_tab_sync_view_id(tab);
+                }
+            } else {
+                note_tab_sync_view_id(tab);
+            }
+            note_tab_detect_indent(app, tab);
+            note_app_save_file_pref(app, tab, FPREF_LANG | FPREF_WYSIWYG);
         }
+        note_doc_mode_sync(tab);
+        tab->max_scroll_valid = 0;
+        app->fast_paint.valid = 0;
+        cfg_dirty = 1;
     } else if (agent_is(key, "restore_session") && agent_parse_bool(val, &bv)) note_app_set_restore_session(app, bv);
     else if (agent_is(key, "agent_ipc") && agent_parse_bool(val, &bv)) note_app_set_agent_ipc(app, bv);
     else if (agent_is(key, "zoom") && str_parse_f32(val, &fv)) {

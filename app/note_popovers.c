@@ -462,25 +462,8 @@ void note_handle_popover_text_input(NoteApp *app, const OS_Input *inp, b32 *out_
 /* ---- Language Picker Popover ---- */
 static b32 note_doc_convert_indent(NoteApp *app, NoteTab *tab, b32 to_spaces, f64 now_sec);
 
-static void note_exec_lang_action(NoteApp *app, i32 row_idx) {
-    NoteTab *tab = note_app_active_tab(app);
-    if (!app || !tab || row_idx < 0 || row_idx > SYN_LANG_COUNT) return;
-    if (row_idx == 0) {
-        tab->lang_manual = 0;
-        note_app_clear_file_pref_field(app, tab, FPREF_LANG);
-        note_app_refresh_tab_meta(app, tab);
-        note_app_set_status(app, "Language set to Auto-detect");
-    } else {
-        SynLang li = (SynLang)(row_idx - 1);
-        tab->lang = li;
-        tab->lang_manual = 1;
-        note_app_save_file_pref(app, tab, FPREF_LANG);
-        note_tab_detect_indent(app, tab);
-        Str lstr = syn_lang_label(li);
-        note_app_set_status_fmt(app, "Language set to %.*s", (i32)lstr.len, lstr.cdata);
-    }
-    note_app_close_popover(app, 0);
-}
+static i32  note_lang_collect_rows(const NoteApp *app, i32 *out_rows, i32 cap);
+static void note_exec_lang_action(NoteApp *app, i32 row_idx);
 static void note_draw_lang_popover(NoteUi *ui, UiFrame *puf, Rect pop_rect, b32 pop_allow_click) {
     NoteApp *app = ui->app;
     SwCanvas *c = ui->f.c;
@@ -497,24 +480,16 @@ static void note_draw_lang_popover(NoteUi *ui, UiFrame *puf, Rect pop_rect, b32 
     Rect inner = rect_pad(pop_rect, pad);
     Rect srch_r = rect_cut_top(&inner, srch_h);
     (void)rect_cut_top(&inner, gap);
-    Str query = STR_EMPTY;
     if (v3) {
         if (ui_textbox(puf, srch_r, &v3->lang_filter_box, STR("Filter languages..."),
                        (app->focus == FOCUS_LANG_SEARCH))) {
             app->focus = FOCUS_LANG_SEARCH;
             *ui->f.needs_redraw = 1;
         }
-        query = textbox_str(&v3->lang_filter_box);
     }
 
     i32 match_idx[1 + SYN_LANG_COUNT];
-    i32 total_rows = 0;
-    for (i32 i = 0; i <= SYN_LANG_COUNT; ++i) {
-        Str lbl = (i == 0) ? note_tr(app, STR("Auto-detect")) : syn_lang_label((SynLang)(i - 1));
-        if (query.len <= 0 || str_contains_nocase(lbl, query)) {
-            match_idx[total_rows++] = i;
-        }
-    }
+    i32 total_rows = note_lang_collect_rows(app, match_idx, 1 + SYN_LANG_COUNT);
 
     f32 tot_h = (f32)(total_rows * row_h);
     Rect list_sb = {0};

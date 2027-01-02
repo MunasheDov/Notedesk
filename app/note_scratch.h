@@ -275,7 +275,7 @@ void note_app_refresh_tab_meta(NoteApp *app, NoteTab *t) {
     t->doc.on_edit_ctx = app;
 
     SynLang prev_lang = t->lang;
-    if (!t->lang_manual) {
+    if (!t->lang_manual && !t->word_mode) {
         if (t->doc.is_binary) {
             t->lang = SYN_LANG_PLAIN;
         } else {
@@ -507,7 +507,6 @@ i32 note_app_open_path_ex(NoteApp *app, const char *path, b32 is_scratch, b32 re
             if (app->tabs[i].missing_file) (void)note_tab_heal_missing_file(app, i);
             if (app->active_tab != i) {
                 app->active_tab = i;
-                note_app_apply_file_prefs(app, &app->tabs[i]);
                 if (!app->tabs[i].is_scratch) note_dir_browser_sync_root(app);
                 note_app_mark_config_dirty(app, 0, app->last_time_sec);
             }
@@ -664,9 +663,8 @@ b32 note_app_finish_save_as(NoteApp *app, i32 idx, const char *out_path) {
     cstr_copy_cstr(old_path, PATH_CAP, t->path);
     cstr_copy_cstr(old_undo, PATH_CAP, t->undo_cache_path);
 
-    b32 keep_lang = (was_scratch && t->lang_manual &&
-                     syn_detect_lang_by_path(str_from_cstr(out_path), STR_EMPTY) == SYN_LANG_PLAIN)
-                        ? 1 : 0;
+    b32 keep_lang = (t->lang_manual &&
+                     syn_detect_lang_by_path(str_from_cstr(out_path), STR_EMPTY) == SYN_LANG_PLAIN) ? 1 : 0;
 
     t->is_scratch = 0;
     t->scratch_has_file = 0;
@@ -677,8 +675,8 @@ b32 note_app_finish_save_as(NoteApp *app, i32 idx, const char *out_path) {
     b32 was_pinned = (old_path[0] && note_recent_is_pinned_path(app, old_path)) ? 1 : 0;
     if (was_scratch && old_path[0] && !cstr_eq(old_path, out_path)) {
         note_file_pref_transfer(app, old_path, out_path, keep_lang);
-        if (keep_lang) note_app_save_file_pref(app, t, FPREF_LANG);
     }
+    if (keep_lang) note_app_save_file_pref(app, t, FPREF_LANG);
     if (old_path[0] && !cstr_eq(old_path, out_path)) note_viewstate_transfer(app, old_path, out_path);
     note_viewstate_capture_tab(app, t);
     if (was_scratch && had_scratch_file && old_path[0] && !cstr_eq(old_path, out_path)) {
@@ -778,7 +776,9 @@ void note_app_flush_scratches_and_undo(NoteApp *app, f64 now_sec, b32 force_all)
     for (i32 i = 0; i < app->tab_count; ++i) {
         NoteTab *t = &app->tabs[i];
         if (t->is_diff) continue;
-        if (t->is_scratch && t->doc.dirty && (t->doc.total_bytes > 0 || t->scratch_has_file)) {
+        b32 scr_need = (t->doc.dirty && (t->doc.total_bytes > 0 || t->scratch_has_file)) ||
+                       (force_all && t->path[0] && !t->scratch_has_file && (t->lang_manual || t->doc_mode_manual));
+        if (t->is_scratch && scr_need) {
             if (t->scratch_dirty_since <= 0.0) t->scratch_dirty_since = now_sec;
             if (force_all || (now_sec - t->scratch_dirty_since >= app->tw.scratch_save_sec)) {
                 note_flush_one_scratch(app, t, err);

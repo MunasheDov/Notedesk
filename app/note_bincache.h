@@ -153,7 +153,7 @@ static b32 ndbc_make_session_path(const NoteApp *app, char *out, isize cap) {
 
 static b32 ndbc_tab_is_persistable(const NoteTab *t) {
     if (!t || t->is_diff || !t->path[0]) return 0;
-    return (!t->is_scratch || t->scratch_has_file) ? 1 : 0;
+    return (!t->is_scratch || t->scratch_has_file || t->lang_manual || t->doc_mode_manual) ? 1 : 0;
 }
 
 b32 note_bincache_save_session(const NoteApp *app) {
@@ -281,6 +281,8 @@ i32 note_bincache_open_restored_tab(NoteApp *app, const char *path, b32 is_scrat
     if (lang_manual && lang < (u32)SYN_LANG_COUNT) {
         t->lang = (SynLang)lang;
         t->lang_manual = 1;
+        t->custom_lang_id = 0;
+        note_tab_free_syn_cache(t);
     }
     i64 cur_pos = i64_clamp(0, cursor, t->doc.total_bytes);
     t->doc.cursor = cur_pos;
@@ -294,7 +296,6 @@ i32 note_bincache_open_restored_tab(NoteApp *app, const char *path, b32 is_scrat
     if (!foreign) {
         t->md_wysiwyg = (syn_lang_has_wysiwyg(t->lang) && md_wysiwyg) ? 1 : 0;
         if (restore_modes) t->word_mode = (!t->doc.is_binary && word_mode) ? 1 : 0;
-        note_app_apply_file_prefs(app, t);
     }
     if (restore_modes) t->hex_mode = hex_mode ? 1 : 0;
     note_tab_sync_view_id(t);
@@ -431,7 +432,6 @@ b32 note_bincache_load_session(NoteApp *app) {
         i32 mapped_act = (active_tab >= 0 && (u32)active_tab < tab_count) ? idx_map[active_tab] : IDX_NONE;
         i32 want_act = (mapped_act >= 0) ? mapped_act : active_tab;
         app->active_tab = i32_clamp(0, want_act, app->tab_count - 1);
-        note_app_apply_file_prefs(app, &app->tabs[app->active_tab]);
 
         i32 mapped_split = (split_tab_idx >= 0 && (u32)split_tab_idx < tab_count) ? idx_map[split_tab_idx] : IDX_NONE;
         if (split_active && mapped_split >= 0 && mapped_split < app->tab_count) {

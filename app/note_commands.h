@@ -548,6 +548,14 @@ void note_app_toggle_md_wysiwyg(NoteApp *app) {
     if (!app) return;
     NoteTab *tab = note_app_active_tab(app);
     if (!tab || tab->is_diff) return;
+    b32 promoted_lang = 0;
+    if (tab->doc_mode == NOTE_MODE_MARKDOWN && !tab->doc.is_binary && tab->lang != SYN_LANG_MARKDOWN) {
+        tab->lang = SYN_LANG_MARKDOWN;
+        tab->lang_manual = 1;
+        tab->custom_lang_id = 0;
+        note_tab_free_syn_cache(tab);
+        promoted_lang = 1;
+    }
     if (!syn_lang_has_wysiwyg(tab->lang)) {
         if (note_tab_supports_visual_preview(tab)) (void)note_cmd_exec(app, CMD_TOGGLE_VISUAL_PREVIEW, app->last_time_sec);
         else note_app_set_status(app, "WYSIWYG mode is not available for this file type");
@@ -557,20 +565,23 @@ void note_app_toggle_md_wysiwyg(NoteApp *app) {
         note_html_wysiwyg_toggle(app);
         return;
     }
-    if (syn_lang_is_table(tab->lang) && tab->doc.is_binary) {
-        note_app_set_status(app, "Table Grid unavailable for binary files");
+    if (tab->doc.is_binary) {
+        note_app_set_status(app, syn_lang_is_table(tab->lang) ? "Table Grid unavailable for binary files"
+                                                              : "Markdown WYSIWYG unavailable for binary files");
         return;
     }
-    if (tab->md_wysiwyg && tab->table && tab->table->editing) {
-        tab->table->editing = 0;
-        textbox_clear(&tab->table->edit_box);
-    }
-    NoteViewId prev_v = tab->view_id;
-    tab->md_wysiwyg = !tab->md_wysiwyg;
     note_tab_sync_view_id(tab);
-    if (tab->view_id != prev_v) note_tab_hist_record_view(tab, (u32)prev_v, (u32)tab->view_id);
+    NoteViewId target_wy = syn_lang_is_table(tab->lang) ? VIEW_TABLE : VIEW_MD_HYBRID;
+    NoteViewId next_v = (tab->view_id == target_wy || tab->view_id == VIEW_WORD)
+                            ? VIEW_RAW
+                            : ((tab->view_id == VIEW_RAW && tab->prev_view_id == VIEW_WORD &&
+                                target_wy == VIEW_MD_HYBRID)
+                                   ? VIEW_WORD
+                                   : target_wy);
+    (void)note_tab_set_view(app, tab, next_v);
     app->fast_paint.valid = 0;
-    if (note_tab_can_save_file_pref(tab)) note_app_save_file_pref(app, tab, FPREF_WYSIWYG);
+    u32 pref_mask = promoted_lang ? (u32)(FPREF_LANG | FPREF_WYSIWYG) : (u32)FPREF_WYSIWYG;
+    if (note_tab_can_save_file_pref(tab)) note_app_save_file_pref(app, tab, pref_mask);
     note_app_mark_config_dirty(app, 0, app->last_time_sec);
     if (tab->lang == SYN_LANG_LOG) {
         note_app_set_status(app, tab->md_wysiwyg ? "Log Table: On" : "Log Table: Off");

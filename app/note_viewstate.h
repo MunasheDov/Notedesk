@@ -13,7 +13,8 @@
 
 enum {
     NVS_VERSION_V1         = 1u,
-    NVS_VERSION            = 2u,
+    NVS_VERSION_V2         = 2u,
+    NVS_VERSION            = 3u,
     NVS_HDR_BYTES          = 16,
     NVS_HDR_LEN_OFF        = 8,
     NVS_HDR_CRC_OFF        = 12,
@@ -46,6 +47,7 @@ enum {
     NVS_F_SQL_DDL          = 1u << 19,
     NVS_F_SQL_CONSOLE      = 1u << 20,
     NVS_F_HAS_MC           = 1u << 21,
+    NVS_F_LANG_MANUAL      = 1u << 22,
 };
 
 typedef struct {
@@ -60,6 +62,7 @@ typedef struct {
     u32             flags;
     u8              view_id;
     u8              doc_mode;
+    u8              lang;
     u16             mc_count;
     i64             top_line;
     i32             top_subrow;
@@ -238,6 +241,10 @@ static void nvs_write_entry_core(NdbcWriter *w, const NoteFileViewState *e, b32 
             ndbc_wr_u8(w, e->mc_curs[i].has_sel ? 1u : 0u);
         }
     }
+
+    if ((fl & (u32)NVS_F_LANG_MANUAL) != 0u) {
+        ndbc_wr_u8(w, e->lang);
+    }
 }
 
 static void nvs_write_entry(NdbcWriter *w, const NoteFileViewState *e) {
@@ -333,7 +340,7 @@ static b32 nvs_read_entry_core(NdbcReader *r, NoteFileViewState *e, u32 version,
         e->sql.grid_cur_col = (i32)ndbc_rd_u32(r);
     }
 
-    if (version >= (u32)NVS_VERSION && (fl & (u32)NVS_F_HAS_MC) != 0u) {
+    if (version >= (u32)NVS_VERSION_V2 && (fl & (u32)NVS_F_HAS_MC) != 0u) {
         u16 mc_n = ndbc_rd_u16(r);
         if (r->failed || mc_n > (u16)NVS_MAX_MC) {
             r->failed = 1;
@@ -348,6 +355,14 @@ static b32 nvs_read_entry_core(NdbcReader *r, NoteFileViewState *e, u32 version,
     } else {
         e->flags &= ~(u32)NVS_F_HAS_MC;
         e->mc_count = 0u;
+    }
+
+    if (version >= (u32)NVS_VERSION && (fl & (u32)NVS_F_LANG_MANUAL) != 0u) {
+        u8 lg = ndbc_rd_u8(r);
+        e->lang = (lg < (u8)SYN_LANG_COUNT) ? lg : (u8)SYN_LANG_PLAIN;
+    } else {
+        e->flags &= ~(u32)NVS_F_LANG_MANUAL;
+        e->lang = (u8)SYN_LANG_PLAIN;
     }
 
     return r->failed ? 0 : 1;
@@ -375,7 +390,9 @@ static b32 nvs_read_file_into(const char *fpath, NoteViewStateCache *dst, u64 *o
     u32 version = ndbc_rd_u32(&hr);
     u32 payload_len = ndbc_rd_u32(&hr);
     u32 stored_crc = ndbc_rd_u32(&hr);
-    b32 ver_ok = (version == (u32)NVS_VERSION || version == (u32)NVS_VERSION_V1) ? 1 : 0;
+    b32 ver_ok = (version == (u32)NVS_VERSION ||
+                  version == (u32)NVS_VERSION_V2 ||
+                  version == (u32)NVS_VERSION_V1) ? 1 : 0;
     if (!magic_ok || !ver_ok ||
         (isize)payload_len != len - NVS_HDR_BYTES ||
         base_crc32(data + NVS_HDR_BYTES, (usize)payload_len) != stored_crc) {
@@ -518,6 +535,10 @@ static void nvs_capture_tab_into(const NoteTab *tab, NoteFileViewState *e) {
     u32 fl = (u32)NVS_F_HAS_VIEW_ID;
     e->view_id = (u8)note_tab_derive_view_id(tab);
     e->doc_mode = (u8)tab->doc_mode;
+    if (tab->lang_manual && tab->lang < SYN_LANG_COUNT) {
+        fl |= (u32)NVS_F_LANG_MANUAL;
+        e->lang = (u8)tab->lang;
+    }
     if (tab->doc_mode_manual) fl |= (u32)NVS_F_DOC_MODE_MANUAL;
     if (tab->doc.has_sel) fl |= (u32)NVS_F_HAS_SEL;
     if (tab->md_wysiwyg) fl |= (u32)NVS_F_MD_WYSIWYG;
@@ -664,7 +685,8 @@ static void nvs_apply_view_mode(NoteTab *tab, const NoteFileViewState *e) {
     if (!set_ok) {
         tab->hex_mode = ((fl & (u32)NVS_F_HEX_MODE) != 0u) ? 1 : 0;
         tab->word_mode = (!tab->doc.is_binary && (fl & (u32)NVS_F_WORD_MODE) != 0u) ? 1 : 0;
-        tab->md_wysiwyg = (!tab->doc.is_binary && (fl & (u32)NVS_F_MD_WYSIWYG) != 0u) ? 1 : 0;
+        tab->md_wysiwyg = (!tab->doc.is_binary && syn_lang_has_wysiwyg(tab->lang) &&
+                           (fl & (u32)NVS_F_MD_WYSIWYG) != 0u) ? 1 : 0;
         note_tab_sync_view_id(tab);
     }
 
@@ -691,6 +713,15 @@ static void nvs_apply_view_mode(NoteTab *tab, const NoteFileViewState *e) {
 static void nvs_apply_entry_to_tab(NoteTab *tab, const NoteFileViewState *e) {
     if (!tab || !e) return;
     u32 fl = e->flags;
+
+    /* Restore manual language override BEFORE applying view mode so VIEW_MD_HYBRID / VIEW_TABLE succeed */
+    if (!tab->lang_manual && (fl & (u32)NVS_F_LANG_MANUAL) != 0u &&
+        e->lang < (u8)SYN_LANG_COUNT) {
+        tab->lang = (SynLang)e->lang;
+        tab->lang_manual = 1;
+        tab->custom_lang_id = 0;
+        note_tab_free_syn_cache(tab);
+    }
 
     /* Switch active sheet BEFORE applying view mode, scroll, cursor, or table state */
     if ((fl & (u32)NVS_F_HAS_TABLE) != 0u && tab->sheets &&

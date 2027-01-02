@@ -27,7 +27,6 @@ b32 note_app_switch_tab(NoteApp *app, i32 idx, f64 now_sec) {
         app->replace_open = 0;
         app->goto_open = 0;
     } else {
-        note_app_apply_file_prefs(app, &app->tabs[idx]);
         if (!app->tabs[idx].is_scratch) note_dir_browser_sync_root(app);
     }
     app->fast_paint.valid = 0;

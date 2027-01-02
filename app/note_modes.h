@@ -260,20 +260,30 @@ void note_doc_mode_set(NoteApp *app, NoteTab *tab, NoteDocMode mode, b32 manual)
             if (!syn_lang_is_table(tab->lang) && !tab->sheets && !tab->doc.is_binary) {
                 tab->lang = SYN_LANG_CSV;
                 tab->lang_manual = 1;
+                tab->custom_lang_id = 0;
+                note_tab_free_syn_cache(tab);
             }
             (void)note_tab_set_view(app, tab, VIEW_TABLE);
+            if (app) note_app_save_file_pref(app, tab, FPREF_LANG | FPREF_WYSIWYG);
         } else if (mode == NOTE_MODE_HTML) {
-            if (tab->lang == SYN_LANG_HTML || tab->codec_id == CODEC_ID_HTML) {
+            if (!tab->doc.is_binary) {
+                tab->lang = SYN_LANG_HTML;
+                tab->lang_manual = 1;
+                tab->custom_lang_id = 0;
+                note_tab_free_syn_cache(tab);
                 (void)note_tab_set_view(app, tab, VIEW_HTML_WYSIWYG);
+                if (app) note_app_save_file_pref(app, tab, FPREF_LANG | FPREF_WYSIWYG);
             } else {
                 (void)note_tab_set_view(app, tab, VIEW_RAW);
             }
         } else if (mode == NOTE_MODE_MARKDOWN) {
-            if (tab->lang == SYN_LANG_PLAIN && !tab->doc.is_binary) {
+            if (!tab->doc.is_binary) {
                 tab->lang = SYN_LANG_MARKDOWN;
-            }
-            if (tab->lang == SYN_LANG_MARKDOWN && !tab->doc.is_binary) {
+                tab->lang_manual = 1;
+                tab->custom_lang_id = 0;
+                note_tab_free_syn_cache(tab);
                 (void)note_tab_set_view(app, tab, VIEW_MD_HYBRID);
+                if (app) note_app_save_file_pref(app, tab, FPREF_LANG | FPREF_WYSIWYG);
             } else {
                 (void)note_tab_set_view(app, tab, VIEW_RAW);
             }
@@ -285,11 +295,13 @@ void note_doc_mode_set(NoteApp *app, NoteTab *tab, NoteDocMode mode, b32 manual)
             }
         } else {
             (void)note_tab_set_view(app, tab, VIEW_RAW);
+            tab->prev_view_id = VIEW_RAW;
         }
     }
 
     if (app) {
         app->fast_paint.valid = 0;
+        note_app_mark_config_dirty(app, 0, app->last_time_sec);
         b32 is_log_tbl = (mode == NOTE_MODE_SPREADSHEET && (tab->lang == SYN_LANG_LOG || nmode_path_is_log(tab->path))) ? 1 : 0;
         Str ms = note_tr_fmt1(app, I18N_KEY_STATUS_MODE, is_log_tbl ? STR("Log Table") : note_tr_cstr(app, kNoteModeMeta[mode].title));
         note_app_set_status_fmt(app, "%.*s", (i32)ms.len, ms.cdata);
