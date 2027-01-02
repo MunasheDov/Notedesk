@@ -29,10 +29,11 @@ typedef struct {
     u8   col;
     u8   status;
     u16  pad;
+    u64  raw_hash;
     f64  val;
     char text[NSH_MEMO_STR_CAP];
 } NshMemoSlot;
-BASE_STATIC_ASSERT(sizeof(NshMemoSlot) <= 80, "NshMemoSlot compact");
+BASE_STATIC_ASSERT(sizeof(NshMemoSlot) <= 88, "NshMemoSlot compact");
 
 typedef struct {
     const NoteDoc *doc;
@@ -58,6 +59,16 @@ static NshMemoCache g_nsh_memo;
 static NshHdrCache *g_nsh_hdr_cache = 0;
 
 static const u64 NSH_HASH_KNUTH = 2654435761ULL;
+static const f64 NSH_PCT_SCALE = 0.01;
+
+static inline b32 note_tbl_str_to_sheet_num(Str s, f64 *out_val) {
+    b32 was_pct = 0;
+    f64 v = 0.0;
+    if (!note_tbl_parse_loose_num(s, &v, &was_pct)) return 0;
+    if (was_pct) v *= NSH_PCT_SCALE;
+    if (out_val) *out_val = v;
+    return 1;
+}
 
 static inline u64 nsh_memo_hash(i64 row, i32 col, u64 raw_hash) {
     u64 h = raw_hash ^ ((u64)row * NSH_HASH_KNUTH) ^ ((u64)(u32)col << NSH_HASH_ROW_SH);
@@ -105,7 +116,7 @@ static const NshMemoSlot *nsh_memo_lookup(const NoteDoc *doc, u8 delim, b32 has_
     for (i32 p = 0; p < NSH_MEMO_PROBE_MAX; ++p) {
         const NshMemoSlot *s = &slots[(idx + (u32)p) & (u32)NSH_MEMO_MASK];
         if (s->status == NSH_CV_NONE) return 0;
-        if (s->row == (u32)row && (i32)s->col == col) return s;
+        if (s->row == (u32)row && (i32)s->col == col && s->raw_hash == rh) return s;
     }
     return 0;
 }
@@ -120,7 +131,7 @@ static void nsh_memo_store(const NoteDoc *doc, u8 delim, b32 has_header,
     NshMemoSlot *dst = &slots[idx];
     for (i32 p = 0; p < NSH_MEMO_PROBE_MAX; ++p) {
         NshMemoSlot *s = &slots[(idx + (u32)p) & (u32)NSH_MEMO_MASK];
-        if (s->status == NSH_CV_NONE || (s->row == (u32)row && (i32)s->col == col)) {
+        if (s->status == NSH_CV_NONE || (s->row == (u32)row && (i32)s->col == col && s->raw_hash == rh)) {
             dst = s;
             break;
         }
@@ -129,6 +140,7 @@ static void nsh_memo_store(const NoteDoc *doc, u8 delim, b32 has_header,
     dst->col = (u8)col;
     dst->status = status;
     dst->pad = 0u;
+    dst->raw_hash = rh;
     dst->val = num_val;
     if (status == NSH_CV_STR && str_val.len > 0) {
         cstr_copy(dst->text, NSH_MEMO_STR_CAP, str_val);

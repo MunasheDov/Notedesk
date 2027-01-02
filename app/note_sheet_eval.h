@@ -175,7 +175,7 @@ static void nsh_scan_rect_ex(Arena *arena, const NoteDoc *doc, u8 delim, i64 r0,
             st->non_empty++;
             f64 v = 0.0;
             if (cell.data[0] != '=') {
-                if (note_tbl_str_is_numeric(cell, &v)) nsh_accum_val(st, v);
+                if (note_tbl_str_to_sheet_num(cell, &v)) nsh_accum_val(st, v);
             } else if (arena && cell_depth < NSH_EVAL_MAX_CDEPTH) {
                 b32 cdiv0 = 0, ccirc = 0;
                 if (nsh_eval_formula_f64_v(arena, doc, delim, cell, r, c, has_header, cell_depth + 1,
@@ -401,7 +401,7 @@ static f64 nsh_eval_cond_agg(NshEvalCtx *ctx, b32 is_sum) {
             b32 has_num = 0;
             f64 num_v = 0.0;
             if (cell.len > 0) {
-                if (cell.data[0] != '=') has_num = note_tbl_str_is_numeric(cell, &num_v);
+                if (cell.data[0] != '=') has_num = note_tbl_str_to_sheet_num(cell, &num_v);
                 else if (ctx->cell_depth < NSH_EVAL_MAX_CDEPTH) {
                     b32 cd0 = 0, cc = 0;
                     has_num = nsh_eval_formula_f64_v(ctx->arena, ctx->doc, ctx->delim, cell,
@@ -422,7 +422,7 @@ static f64 nsh_eval_cond_agg(NshEvalCtx *ctx, b32 is_sum) {
                 Str scell = str_trim(str_make(stb + scs[sc].text_off, scs[sc].text_len));
                 f64 sv = 0.0;
                 if (scell.len > 0) {
-                    if (scell.data[0] != '=' && note_tbl_str_is_numeric(scell, &sv)) accum += sv;
+                    if (scell.data[0] != '=' && note_tbl_str_to_sheet_num(scell, &sv)) accum += sv;
                     else if (scell.data[0] == '=' && ctx->cell_depth < NSH_EVAL_MAX_CDEPTH) {
                         b32 cd0 = 0, cc = 0;
                         if (nsh_eval_formula_f64_v(ctx->arena, ctx->doc, ctx->delim, scell,
@@ -967,9 +967,14 @@ Str note_sheet_eval_cell_at_pub(const NoteDoc *doc, u8 delim, Str raw_text, i64 
                                     has_header, 0, &vis, &res_v, &div0, &name_err, &circ);
     Str str_res = STR_EMPTY;
     if (!ok && !div0 && !name_err && !circ) {
-        b32 sd0 = 0, sne = 0;
-        str_res = nsh_eval_string_formula(scratch.arena, doc, delim, raw_text, cur_row, cur_col,
-                                          has_header, out_buf, out_cap, &str_ok, &sd0, &sne);
+        b32 sd0 = 0, sne = 0, scirc = 0;
+        str_ok = nsh_eval_string_formula_ex(scratch.arena, doc, delim, raw_text, cur_row, cur_col,
+                                            has_header, 0, &vis, &str_res, &sd0, &sne, &scirc);
+        if (str_ok) {
+            cstr_copy(out_buf, out_cap, str_res);
+            str_res = str_from_cstr(out_buf);
+        }
+        if (scirc) circ = 1;
         if (sd0) div0 = 1;
         if (sne) name_err = 1;
         if (str_ok && str_res.len < NSH_MEMO_STR_CAP) {

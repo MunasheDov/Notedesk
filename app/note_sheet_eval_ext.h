@@ -150,7 +150,8 @@ static Str nsh_str_eval_expr(NshStrCtx *sc);
 
 static b32 nsh_eval_string_formula_ex(Arena *arena, const NoteDoc *doc, u8 delim, Str raw_text,
                                       i64 cur_row, i32 cur_col, b32 has_header, i32 cell_depth,
-                                      Str *out_str, b32 *out_div0, b32 *out_name_err);
+                                      NshVisitStack *vis, Str *out_str, b32 *out_div0,
+                                      b32 *out_name_err, b32 *out_circ);
 
 static Str nsh_str_fmt_f64(Arena *a, f64 v) {
     char nbuf[NSH_EVAL_BUF_CAP];
@@ -163,9 +164,13 @@ static b32 nsh_str_eval_sub_f64(NshStrCtx *sc, Str sub, b32 propagate_err, f64 *
         return 0;
     }
     Str fexpr = str_fmt(sc->arena, "=%.*s", (i32)sub.len, sub.cdata);
-    b32 d0 = 0, ne = 0;
-    if (!nsh_eval_formula_f64(sc->arena, sc->doc, sc->delim, fexpr, sc->cur_row, sc->cur_col,
-                              sc->has_header, sc->cell_depth, out_v, &d0, &ne)) {
+    b32 d0 = 0, ne = 0, cc = 0;
+    if (!nsh_eval_formula_f64_v(sc->arena, sc->doc, sc->delim, fexpr, IDX_NONE, IDX_NONE,
+                                sc->has_header, sc->cell_depth, sc->vis, out_v, &d0, &ne, &cc)) {
+        if (cc) {
+            sc->circ = 1;
+            sc->err = 1;
+        }
         if (propagate_err) {
             if (d0) sc->div0 = 1;
             if (ne) sc->name_err = 1;
@@ -180,6 +185,11 @@ static Str nsh_str_read_cell(NshStrCtx *sc, i64 rr, i32 rc) {
     if (!sc->doc || rr < 0 || rr >= doc_total_lines(sc->doc) || rc < 0 || rc >= NOTE_TBL_MAX_COLS) {
         return STR_EMPTY;
     }
+    if (nsh_visit_has(sc->vis, rr, rc)) {
+        sc->circ = 1;
+        sc->err = 1;
+        return STR_EMPTY;
+    }
     i64 got = doc_read_line(sc->doc, rr, sc->lbuf, NOTE_LINE_READ_CAP, 0, 0);
     if (got <= 0) return STR_EMPTY;
     i32 nc = note_tbl_parse_row(str_make(sc->lbuf, (isize)got), sc->delim, sc->cells,
@@ -190,10 +200,15 @@ static Str nsh_str_read_cell(NshStrCtx *sc, i64 rr, i32 rc) {
     if (trimmed.len >= 2 && trimmed.data[0] == '=' && sc->cell_depth < NSH_EVAL_MAX_CDEPTH) {
         Str formula = str_clone(sc->arena, trimmed);
         f64 nv = 0.0;
-        b32 d0 = 0, ne = 0;
-        if (nsh_eval_formula_f64(sc->arena, sc->doc, sc->delim, formula, rr, rc,
-                                 sc->has_header, sc->cell_depth + 1, &nv, &d0, &ne)) {
+        b32 d0 = 0, ne = 0, cc = 0;
+        if (nsh_eval_formula_f64_v(sc->arena, sc->doc, sc->delim, formula, rr, rc,
+                                   sc->has_header, sc->cell_depth + 1, sc->vis, &nv, &d0, &ne, &cc)) {
             return nsh_str_fmt_f64(sc->arena, nv);
+        }
+        if (cc) {
+            sc->circ = 1;
+            sc->err = 1;
+            return STR_EMPTY;
         }
         if (d0) {
             sc->div0 = 1;
@@ -206,8 +221,12 @@ static Str nsh_str_read_cell(NshStrCtx *sc, i64 rr, i32 rc) {
         }
         Str ev_s = STR_EMPTY;
         if (nsh_eval_string_formula_ex(sc->arena, sc->doc, sc->delim, formula, rr, rc,
-                                       sc->has_header, sc->cell_depth + 1, &ev_s, &d0, &ne)) {
+                                       sc->has_header, sc->cell_depth + 1, sc->vis, &ev_s, &d0, &ne, &cc)) {
             return ev_s;
+        }
+        if (cc) {
+            sc->circ = 1;
+            sc->err = 1;
         }
         if (d0) sc->div0 = 1;
         if (ne) sc->name_err = 1;
@@ -527,19 +546,32 @@ static f64 nsh_ext_eval_num_fn(NshEvalCtx *ctx, NoteSheetFnKind fn) {
 
 static b32 nsh_eval_string_formula_ex(Arena *arena, const NoteDoc *doc, u8 delim, Str raw_text,
                                       i64 cur_row, i32 cur_col, b32 has_header, i32 cell_depth,
-                                      Str *out_str, b32 *out_div0, b32 *out_name_err) {
+                                      NshVisitStack *vis, Str *out_str, b32 *out_div0,
+                                      b32 *out_name_err, b32 *out_circ) {
     if (out_str) *out_str = STR_EMPTY;
     if (out_div0) *out_div0 = 0;
     if (out_name_err) *out_name_err = 0;
-    if (!arena || !doc || cell_depth > NSH_EVAL_MAX_CDEPTH) return 0;
+    if (out_circ) *out_circ = 0;
+    if (!arena || !doc) return 0;
+    if (cur_row >= 0 && cur_col >= 0 && nsh_visit_has(vis, cur_row, cur_col)) {
+        if (out_circ) *out_circ = 1;
+        return 0;
+    }
+    if (cell_depth > NSH_EVAL_MAX_CDEPTH) return 0;
     Str s = str_trim(raw_text);
     if (s.len < 2 || s.data[0] != '=') return 0;
     Str ex = str_trim(str_slice(s, 1, s.len));
     if (ex.len <= 0) return 0;
+    b32 pushed = 0;
+    if (vis && cur_row >= 0 && cur_col >= 0 && vis->len < NSH_EVAL_VISIT_MAX) {
+        vis->keys[vis->len++] = nsh_visit_key(cur_row, cur_col);
+        pushed = 1;
+    }
     NshStrCtx sc;
     mem_zero(&sc, sizeof(sc));
     sc.doc = doc;
     sc.arena = arena;
+    sc.vis = vis;
     sc.expr = ex;
     sc.delim = delim;
     sc.cur_row = cur_row;
@@ -550,8 +582,10 @@ static b32 nsh_eval_string_formula_ex(Arena *arena, const NoteDoc *doc, u8 delim
     sc.tbuf = arena_push_raw(arena, u8, NOTE_TBL_CELL_TEXT_CAP);
     sc.cells = arena_push_raw(arena, NoteTblCell, NOTE_TBL_MAX_COLS);
     Str res = nsh_str_eval_expr(&sc);
+    if (pushed) vis->len--;
     nsh_skip_ws(sc.expr, &sc.pos);
-    b32 ok = (!sc.err && !sc.div0 && !sc.name_err && sc.pos == sc.expr.len) ? 1 : 0;
+    b32 ok = (!sc.circ && !sc.err && !sc.div0 && !sc.name_err && sc.pos == sc.expr.len) ? 1 : 0;
+    if (out_circ) *out_circ = sc.circ;
     if (out_div0) *out_div0 = sc.div0;
     if (out_name_err) *out_name_err = sc.name_err;
     if (ok && out_str) *out_str = res;
@@ -563,9 +597,11 @@ static Str nsh_eval_string_formula(Arena *arena, const NoteDoc *doc, u8 delim, S
                                    char *out_buf, isize out_cap,
                                    b32 *out_ok, b32 *out_div0, b32 *out_name_err) {
     if (out_ok) *out_ok = 0;
+    NshVisitStack vis;
+    mem_zero(&vis, sizeof(vis));
     Str res = STR_EMPTY;
     if (!nsh_eval_string_formula_ex(arena, doc, delim, raw_text, cur_row, cur_col,
-                                    has_header, 0, &res, out_div0, out_name_err)) {
+                                    has_header, 0, &vis, &res, out_div0, out_name_err, 0)) {
         return STR_EMPTY;
     }
     if (out_ok) *out_ok = 1;

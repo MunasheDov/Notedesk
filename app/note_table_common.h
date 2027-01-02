@@ -309,3 +309,41 @@ static inline i32 note_table_align_text_x(u8 align, OS_FontStyle fst, i32 fpx, S
     return i32_max(cr.x + pad_x,
                    (align == (u8)COL_ALIGN_CENTER) ? (cr.x + (cr.w - tw) / 2) : (cr.x + cr.w - pad_x - tw));
 }
+
+static b32 note_tbl_paste_should_split(const u8 *data, i64 len, u8 delim,
+                                       b32 has_tab, b32 has_comma, i64 paste_rows) {
+    if (has_tab) return 1;
+    if (delim != (u8)',' || !has_comma) return 0;
+    b32 in_q = 0, saw_quoted_sep = 0;
+    i64 row_commas = 0, first_commas = -1, non_empty_rows = 0;
+    b32 consistent = 1;
+    for (i64 i = 0; i <= len; ++i) {
+        u8 ch = (i < len) ? data[i] : (u8)'\n';
+        if (ch == '"') {
+            if (in_q && i + 1 < len && data[i + 1] == '"') {
+                i++;
+            } else {
+                in_q = !in_q;
+                if (!in_q && i + 1 < len && data[i + 1] == ',') saw_quoted_sep = 1;
+            }
+            continue;
+        }
+        if (!in_q && ch == ',') {
+            row_commas++;
+            if (i > 0 && data[i - 1] == '"') saw_quoted_sep = 1;
+            continue;
+        }
+        if (!in_q && (ch == '\n' || ch == '\r')) {
+            if (ch == '\r' && i + 1 < len && data[i + 1] == '\n') i++;
+            if (row_commas > 0 || non_empty_rows > 0) {
+                if (first_commas < 0) first_commas = row_commas;
+                else if (row_commas != first_commas) consistent = 0;
+                non_empty_rows++;
+            }
+            row_commas = 0;
+        }
+    }
+    if (saw_quoted_sep) return 1;
+    if (paste_rows > 1 && first_commas > 0 && consistent) return 1;
+    return 0;
+}

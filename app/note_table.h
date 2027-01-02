@@ -753,6 +753,7 @@ static Str note_tbl_copy_range_ex(Arena *a, const NoteDoc *doc, u8 delim,
 }
 static inline Str note_tbl_copy_range(Arena *a, const NoteDoc *doc, u8 delim, i64 r0, i32 c0, i64 r1, i32 c1) { return note_tbl_copy_range_ex(a, doc, delim, r0, c0, r1, c1, 0); }
 
+static b32 note_tbl_paste_should_split(const u8 *data, i64 len, u8 delim, b32 has_tab, b32 has_comma, i64 paste_rows);
 static b32 note_tbl_paste_range_ex(NoteDoc *doc, u8 delim, i64 start_row, i32 start_col,
                                    Str clip_text, f64 now_sec, b32 *out_too_big) {
     if (out_too_big) *out_too_big = 0;
@@ -771,7 +772,7 @@ static b32 note_tbl_paste_range_ex(NoteDoc *doc, u8 delim, i64 start_row, i32 st
         else if (ch == '\n' || (ch == '\r' && (i + 1 >= clip_len || clip_text.data[i + 1] != '\n'))) paste_rows++;
     }
     if (paste_rows > (i64)NOTE_TBL_SORT_MAX_ROWS) return note_tbl_fail_flag(out_too_big);
-    b32 split_cells = has_tab || (delim == (u8)',' && has_comma);
+    b32 split_cells = note_tbl_paste_should_split(clip_text.data, clip_len, delim, has_tab, has_comma, paste_rows);
     u8 clip_delim = has_tab ? (u8)'\t' : delim;
     i64 total_rows = doc_total_lines(doc), span_s = doc->total_bytes, span_len = 0;
     i64 exist_end = (start_row < total_rows) ? i64_min(start_row + paste_rows - 1, total_rows - 1) : -1;
