@@ -267,63 +267,53 @@ static void nsql_restore_grid_pos(NoteSqliteState *sv, i64 sr, i64 cr, i32 sx, i
     sv->grid.scroll_x = i32_max(0, sx);
     sv->grid.cur_col = sv->grid.sel_col = i32_clamp(0, cc, max_c);
 }
+#define NSQL_HAS_TSV_TYPES 1
+typedef b32 (*NsqlTsvMetaFn)(void *ctx, i32 rc, i64 rr, const Str *mf, i32 nf, i32 *out_mc, i64 *out_mr);
+typedef void (*NsqlTsvFieldFn)(void *ctx, b32 is_col, i64 row_idx, i32 col_idx, Str val, b32 is_null);
+static b32 nsql_parse_tsv_reply(Str reply, void *ctx, NsqlTsvMetaFn on_meta, NsqlTsvFieldFn on_field, i64 *out_rows);
+typedef struct { NoteSqliteState *sv; const SqlBtObject *obj; b32 strip_rid; } NsqlQuerySink;
+static b32 nsql_qs_meta(void *ctx, i32 rc, i64 rr, const Str *mf, i32 nf, i32 *out_mc, i64 *out_mr) {
+    NsqlQuerySink *q = (NsqlQuerySink *)ctx;
+    NoteSqliteState *sv = q->sv;
+    Arena *ra = &sv->row_arena;
+    if (nf >= NSQL_META_REQ_N) {
+        (void)str_parse_i64(mf[NSQL_META_F_CHANGES], &sv->last_changes);
+        (void)str_parse_i64(mf[NSQL_META_F_ELAPSED], &sv->elapsed_ms_x100);
+    }
+    *out_mc = i32_clamp(0, rc, WGRID_MAX_COLS + 1);
+    *out_mr = i64_clamp(0, rr, (i64)NSQL_MAX_ROWS);
+    sv->has_hidden_rowid = (q->strip_rid && *out_mc > 1) ? 1 : 0;
+    i32 nc = sv->res.col_count = i32_clamp(0, *out_mc - (sv->has_hidden_rowid ? 1 : 0), WGRID_MAX_COLS);
+    isize tot = (*out_mr > 0 && nc > 0) ? ((isize)(*out_mr) * (isize)nc) : 0;
+    sv->res.col_names = (nc > 0) ? arena_push(ra, Str, nc) : 0;
+    sv->res.col_pk = (nc > 0) ? arena_push(ra, u8, nc) : 0;
+    sv->res.rowids = (*out_mr > 0 && sv->has_hidden_rowid) ? arena_push(ra, i64, *out_mr) : 0;
+    sv->res.cells = (tot > 0) ? arena_push(ra, Str, tot) : 0;
+    sv->res.cell_null = (tot > 0) ? arena_push(ra, u8, tot) : 0;
+    return 1;
+}
+static void nsql_qs_field(void *ctx, b32 is_c, i64 r_idx, i32 sc, Str val, b32 is_n) {
+    NsqlQuerySink *q = (NsqlQuerySink *)ctx;
+    NoteSqliteState *sv = q->sv;
+    Arena *ra = &sv->row_arena;
+    i32 dc = sc - (sv->has_hidden_rowid ? 1 : 0);
+    if (is_c && dc >= 0 && dc < sv->res.col_count) {
+        sv->res.col_names[dc] = nsql_unescape(ra, val);
+        for (i32 k = 0; q->obj && k < q->obj->col_count; ++k) if (str_eq_cstr(sv->res.col_names[dc], q->obj->col_names[k])) sv->res.col_pk[dc] = q->obj->col_pk[k];
+    } else if (!is_c && sv->has_hidden_rowid && sc == 0 && sv->res.rowids) (void)str_parse_i64(val, &sv->res.rowids[r_idx]);
+    else if (!is_c && dc >= 0 && dc < sv->res.col_count && sv->res.cells) {
+        isize idx = (isize)r_idx * (isize)sv->res.col_count + (isize)dc;
+        sv->res.cell_null[idx] = is_n ? 1u : 0u;
+        sv->res.cells[idx] = is_n ? STR_EMPTY : nsql_unescape(ra, val);
+    }
+}
 static b32 nsql_parse_query_reply(NoteSqliteState *sv, Str reply, b32 strip_rid, const SqlBtObject *obj) {
     if (sv->row_arena_init) arena_reset(&sv->row_arena);
     mem_zero(&sv->res, sizeof(sv->res));
     sv->last_changes = sv->elapsed_ms_x100 = 0;
     sv->has_hidden_rowid = 0;
-    i32 raw_cols = 0;
-    i64 exp_rows = 0, r_idx = 0;
-    b32 got_meta = 0;
-    Arena *ra = &sv->row_arena;
-    for (Str rem = reply; rem.len > 0;) {
-        Cut lc = str_cut(rem, '\n');
-        Str ln = nsql_strip_cr(lc.head);
-        rem = lc.ok ? lc.tail : STR_EMPTY;
-        if (!got_meta && str_starts_with(ln, STR("META\t"))) {
-            Str mf[NSQL_META_FIELDS_N];
-            i64 cc = 0, rc = 0;
-            if (nsql_split_tabs(ln, mf, NSQL_META_FIELDS_N) >= NSQL_META_REQ_N) {
-                (void)str_parse_i64(mf[NSQL_META_F_COLS], &cc);
-                (void)str_parse_i64(mf[NSQL_META_F_ROWS], &rc);
-                (void)str_parse_i64(mf[NSQL_META_F_CHANGES], &sv->last_changes);
-                (void)str_parse_i64(mf[NSQL_META_F_ELAPSED], &sv->elapsed_ms_x100);
-            }
-            raw_cols = i32_clamp(0, (i32)cc, WGRID_MAX_COLS + 1);
-            exp_rows = i64_clamp(0, rc, (i64)NSQL_MAX_ROWS);
-            sv->has_hidden_rowid = (strip_rid && raw_cols > 1) ? 1 : 0;
-            i32 nc = sv->res.col_count = i32_clamp(0, raw_cols - (sv->has_hidden_rowid ? 1 : 0), WGRID_MAX_COLS);
-            isize tot = (exp_rows > 0 && nc > 0) ? ((isize)exp_rows * (isize)nc) : 0;
-            sv->res.col_names = (nc > 0) ? arena_push(ra, Str, nc) : 0;
-            sv->res.col_pk = (nc > 0) ? arena_push(ra, u8, nc) : 0;
-            sv->res.rowids = (exp_rows > 0 && sv->has_hidden_rowid) ? arena_push(ra, i64, exp_rows) : 0;
-            sv->res.cells = (tot > 0) ? arena_push(ra, Str, tot) : 0;
-            sv->res.cell_null = (tot > 0) ? arena_push(ra, u8, tot) : 0;
-            got_meta = 1;
-        } else if (got_meta && (str_starts_with(ln, STR("COLS\t")) || (str_starts_with(ln, STR("ROW\t")) && r_idx < exp_rows))) {
-            b32 is_c = (ln.data[0] == 'C') ? 1 : 0;
-            Str body = str_slice(ln, is_c ? ((isize)sizeof("COLS\t") - 1) : ((isize)sizeof("ROW\t") - 1), ln.len);
-            for (i32 sc = 0; sc < raw_cols; ++sc) {
-                Cut tc = str_cut(body, '\t');
-                body = tc.ok ? tc.tail : STR_EMPTY;
-                i32 dc = sc - (sv->has_hidden_rowid ? 1 : 0);
-                if (is_c && dc >= 0 && dc < sv->res.col_count) {
-                    sv->res.col_names[dc] = nsql_unescape(ra, tc.head);
-                    for (i32 k = 0; obj && k < obj->col_count; ++k) if (str_eq_cstr(sv->res.col_names[dc], obj->col_names[k])) sv->res.col_pk[dc] = obj->col_pk[k];
-                } else if (!is_c && sv->has_hidden_rowid && sc == 0 && sv->res.rowids) (void)str_parse_i64(tc.head, &sv->res.rowids[r_idx]);
-                else if (!is_c && dc >= 0 && dc < sv->res.col_count && sv->res.cells) {
-                    isize idx = (isize)r_idx * (isize)sv->res.col_count + (isize)dc;
-                    b32 is_n = (tc.head.len == 2 && tc.head.data[0] == '\\' && tc.head.data[1] == 'N') ? 1 : 0;
-                    sv->res.cell_null[idx] = is_n ? 1u : 0u;
-                    sv->res.cells[idx] = is_n ? STR_EMPTY : nsql_unescape(ra, tc.head);
-                }
-                if (!tc.ok) break;
-            }
-            if (!is_c) r_idx++;
-        }
-    }
-    sv->res.row_count = r_idx;
-    return got_meta;
+    NsqlQuerySink sink = { sv, obj, strip_rid };
+    return nsql_parse_tsv_reply(reply, &sink, nsql_qs_meta, nsql_qs_field, &sv->res.row_count);
 }
 static b32 nsql_exec_query_plugin(NoteApp *app, NoteSqliteState *sv, Str sql, b32 strip_rid, const SqlBtObject *obj, char *err, isize err_cap) {
     ArenaTemp sc = scratch_begin(0, 0);
@@ -507,6 +497,13 @@ static void nsql_stage_row_op(NoteApp *app, NoteSqliteState *sv, b32 is_del) {
         else note_app_set_status_fmt(app, "Staged INSERT into %s (click Commit)", obj->name);
     }
 }
+static b32 nsql_commit_payload(NoteApp *app, NoteExpBuf *pay, Arena *a, Str *out_reply, char **out_err) {
+    char *err = arena_push(a, char, NSQL_ERR_CAP);
+    if (out_err) *out_err = err;
+    b32 ok = !pay->oom && nsql_plugin_call(app, STR("commit"), str_make(pay->data, pay->len), a, out_reply, err, NSQL_ERR_CAP);
+    note_exp_buf_free(pay);
+    return ok;
+}
 static b32 nsql_commit_pending(NoteApp *app, NoteSqliteState *sv, f64 now_sec) {
     if (!app || !sv || sv->pending_count <= 0 || !sv->live_plugin) return 0;
     ArenaTemp sc = scratch_begin(0, 0);
@@ -517,9 +514,8 @@ static b32 nsql_commit_pending(NoteApp *app, NoteSqliteState *sv, f64 now_sec) {
         nsql_escape_line(&pay, str_from_cstr(sv->pending[i].sql));
     }
     Str reply = STR_EMPTY;
-    char *err = arena_push(sc.arena, char, NSQL_ERR_CAP);
-    b32 ok = !pay.oom && nsql_plugin_call(app, STR("commit"), str_make(pay.data, pay.len), sc.arena, &reply, err, NSQL_ERR_CAP);
-    note_exp_buf_free(&pay);
+    char *err = 0;
+    b32 ok = nsql_commit_payload(app, &pay, sc.arena, &reply, &err);
     if (ok) {
         i64 changes = (i64)sv->pending_count, parsed = 0;
         if (str_starts_with(reply, STR("OK\t")) && str_parse_i64(str_trim(str_cut(str_slice(reply, (isize)sizeof("OK\t") - 1, reply.len), '\n').head), &parsed)) changes = parsed;

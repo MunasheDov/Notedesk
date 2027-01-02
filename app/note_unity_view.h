@@ -200,6 +200,28 @@ static b32 nuv_draw_inline_action(NoteUi *ui, Rect r, Str label, i32 fpx, b32 ac
     return 0;
 }
 
+static b32 nuv_cut_open_guid_btn(NoteUi *ui, NoteTab *tab, Rect *row, Str label,
+                                 i32 fpx, const char *guid) {
+    i32 ow = os_text_width(OS_FONT_BOLD, fpx, label) + NUV_BTN_PAD_X * 2;
+    Rect ob = rect_cut_right(row, ow);
+    if (nuv_draw_inline_action(ui, ob, label, fpx, 1)) {
+        nuv_open_asset_guid(ui, tab, str_from_cstr(guid));
+        return 1;
+    }
+    return 0;
+}
+
+static b32 nuv_row_hover_jump(NoteUi *ui, NoteTab *tab, Rect r, Rect clip_r, i64 line_no) {
+    const OS_Input *inp = ui->f.inp;
+    b32 hov = ui->f.allow_input && ui_region_contains(r, inp->mouse_x, inp->mouse_y) &&
+              ui_region_contains(clip_r, inp->mouse_x, inp->mouse_y);
+    if (hov) {
+        if (ui->f.cursor) *ui->f.cursor = OS_CURSOR_HAND;
+        if (inp->btn_pressed[OS_MBTN_LEFT]) nuv_jump_editor_line(ui, tab, line_no);
+    }
+    return hov;
+}
+
 static void nuv_handle_scroll(NoteUi *ui, Rect r, i32 *io_scroll, i32 content_h) {
     const OS_Input *inp = ui->f.inp;
     i32 max_sc = i32_max(0, content_h - r.h);
@@ -343,11 +365,7 @@ static void nuv_draw_detail_card(NoteUi *ui, NoteTab *tab, NoteUnityView *uv, Re
             }
             if (cp->asset_guid[0]) {
                 (void)rect_cut_right(&rr, gap);
-                i32 ow = os_text_width(OS_FONT_BOLD, f11, STR("Open")) + NUV_BTN_PAD_X * 2;
-                Rect ob = rect_cut_right(&rr, ow);
-                if (nuv_draw_inline_action(ui, ob, STR("Open"), f11, 1)) {
-                    nuv_open_asset_guid(ui, tab, str_from_cstr(cp->asset_guid));
-                }
+                (void)nuv_cut_open_guid_btn(ui, tab, &rr, STR("Open"), f11, cp->asset_guid);
             }
             char cbuf[NUV_NAME_CAP];
             Str clbl = nuv_comp_display_label(ui->app, tab, cp, cbuf, NUV_NAME_CAP);
@@ -511,7 +529,6 @@ static void nuv_draw_material_body(NoteUi *ui, NoteTab *tab, NoteUnityView *uv, 
                                    i32 f11, i32 f12, f32 z) {
     SwCanvas *c = ui->f.c;
     const ThemePalette *th = ui->th;
-    const OS_Input *inp = ui->f.inp;
     const UnityMatData *mat = uv->mat;
     if (!mat) return;
 
@@ -541,11 +558,7 @@ static void nuv_draw_material_body(NoteUi *ui, NoteTab *tab, NoteUnityView *uv, 
                                                 rel, NUM_REL_CAP, 0, 0, 0);
         Rect sr = rect_make(x, y, w, row_h);
         if (found) {
-            i32 ow = os_text_width(OS_FONT_BOLD, f11, STR("Open Shader")) + NUV_BTN_PAD_X * 2;
-            Rect ob = rect_cut_right(&sr, ow);
-            if (nuv_draw_inline_action(ui, ob, STR("Open Shader"), f11, 1)) {
-                nuv_open_asset_guid(ui, tab, str_from_cstr(mat->shader_guid));
-            }
+            (void)nuv_cut_open_guid_btn(ui, tab, &sr, STR("Open Shader"), f11, mat->shader_guid);
             cstr_fmt(buf, NUV_LABEL_CAP, "Shader: %s", rel);
         } else {
             cstr_fmt(buf, NUV_LABEL_CAP, "Shader GUID: %s", mat->shader_guid);
@@ -570,8 +583,7 @@ static void nuv_draw_material_body(NoteUi *ui, NoteTab *tab, NoteUnityView *uv, 
             const UnityMatColor *mc = &mat->colors[i];
             Rect cr = rect_make(x, y, w, card_h);
             if (cr.y + cr.h >= body_r.y && cr.y < body_r.y + body_r.h) {
-                b32 hov = ui->f.allow_input && ui_region_contains(cr, inp->mouse_x, inp->mouse_y) &&
-                          ui_region_contains(body_r, inp->mouse_x, inp->mouse_y);
+                b32 hov = nuv_row_hover_jump(ui, tab, cr, body_r, mc->line_no);
                 draw_rect_fill(c, cr, hov ? th->hover_bg : th->bar_bg);
                 draw_rect_outline(c, cr, th->bar_border, 1);
                 Rect sw = rect_make(cr.x + gap, cr.y + (cr.h - sw_sz) / 2, sw_sz, sw_sz);
@@ -589,10 +601,6 @@ static void nuv_draw_material_body(NoteUi *ui, NoteTab *tab, NoteUnityView *uv, 
                          (f64)mc->rgba[0], (f64)mc->rgba[1], (f64)mc->rgba[2], (f64)mc->rgba[NUV_VEC3_N]);
                 Str l2 = ui_ellipsize_text(str_from_cstr(buf), OS_FONT_MONO, f11, tw, ell, NUV_LABEL_CAP);
                 draw_text(c, OS_FONT_MONO, f11, tx, cr.y + gap + fm12.line_height + NUV_LINE_GAP, l2, th->muted_text);
-                if (hov) {
-                    if (ui->f.cursor) *ui->f.cursor = OS_CURSOR_HAND;
-                    if (inp->btn_pressed[OS_MBTN_LEFT]) nuv_jump_editor_line(ui, tab, mc->line_no);
-                }
             }
             y += card_h + gap;
         }
@@ -607,9 +615,7 @@ static void nuv_draw_material_body(NoteUi *ui, NoteTab *tab, NoteUnityView *uv, 
             const UnityMatFloat *mf = &mat->floats[i];
             Rect rr = rect_make(x, y, w, row_h);
             if (rr.y + rr.h >= body_r.y && rr.y < body_r.y + body_r.h) {
-                b32 hov = ui->f.allow_input && ui_region_contains(rr, inp->mouse_x, inp->mouse_y) &&
-                          ui_region_contains(body_r, inp->mouse_x, inp->mouse_y);
-                if (hov) draw_rect_fill(c, rr, th->hover_bg);
+                if (nuv_row_hover_jump(ui, tab, rr, body_r, mf->line_no)) draw_rect_fill(c, rr, th->hover_bg);
                 cstr_fmt(buf, NUV_LABEL_CAP, "%.3f", (f64)mf->val);
                 i32 vw = os_text_width(OS_FONT_MONO, f11, str_from_cstr(buf)) + gap;
                 i32 mw = i32_min(NUV_METER_W_MAX, w / NUV_METER_DIV);
@@ -626,10 +632,6 @@ static void nuv_draw_material_body(NoteUi *ui, NoteTab *tab, NoteUnityView *uv, 
                 Str nm = ui_ellipsize_text(str_from_cstr(mf->name), OS_FONT_REGULAR, f11,
                                            i32_max(1, rr.w - gap), ell, NUV_LABEL_CAP);
                 draw_text(c, OS_FONT_REGULAR, f11, rr.x, rr.y + (rr.h - fm11.line_height) / 2, nm, th->text);
-                if (hov) {
-                    if (ui->f.cursor) *ui->f.cursor = OS_CURSOR_HAND;
-                    if (inp->btn_pressed[OS_MBTN_LEFT]) nuv_jump_editor_line(ui, tab, mf->line_no);
-                }
             }
             y += row_h + 2;
         }
@@ -651,11 +653,7 @@ static void nuv_draw_material_body(NoteUi *ui, NoteTab *tab, NoteUnityView *uv, 
                 b32 has_meta = (mt->guid[0] && note_unity_meta_lookup_guid(
                     ui->app, tab, str_from_cstr(mt->guid), rel, NUM_REL_CAP, 0, 0, 0)) ? 1 : 0;
                 if (has_meta) {
-                    i32 ow = os_text_width(OS_FONT_BOLD, f11, STR("Open")) + NUV_BTN_PAD_X * 2;
-                    Rect ob = rect_cut_right(&top, ow);
-                    if (nuv_draw_inline_action(ui, ob, STR("Open"), f11, 1)) {
-                        nuv_open_asset_guid(ui, tab, str_from_cstr(mt->guid));
-                    }
+                    (void)nuv_cut_open_guid_btn(ui, tab, &top, STR("Open"), f11, mt->guid);
                 }
                 cstr_fmt(buf, NUV_LABEL_CAP, "%s \xC2\xB7 %s", mt->name,
                          has_meta ? rel : (mt->guid[0] ? mt->guid : "(none)"));
@@ -713,21 +711,12 @@ static void nuv_draw_generic_body(NoteUi *ui, NoteTab *tab, NoteUnityView *uv, R
             b32 hov = ui->f.allow_input && ui_region_contains(rr, inp->mouse_x, inp->mouse_y) &&
                       ui_region_contains(body_r, inp->mouse_x, inp->mouse_y);
             draw_rect_fill(c, rr, hov ? th->hover_bg : th->bar_bg);
-            if (o->asset_guid[0]) {
-                i32 ow = os_text_width(OS_FONT_BOLD, f11, STR("Open")) + NUV_BTN_PAD_X * 2;
-                Rect ob = rect_cut_right(&rr, ow);
-                if (nuv_draw_inline_action(ui, ob, STR("Open"), f11, 1)) {
-                    nuv_open_asset_guid(ui, tab, str_from_cstr(o->asset_guid));
-                }
-            }
+            b32 opened = o->asset_guid[0] ? nuv_cut_open_guid_btn(ui, tab, &rr, STR("Open"), f11, o->asset_guid) : 0;
             cstr_fmt(buf, NUV_LABEL_CAP, "%.*s  &%lld%s%s", (i32)clbl.len, clbl.cdata, o->file_id,
                      o->name[0] ? " \xC2\xB7 " : "", o->name);
             Str s = ui_ellipsize_text(str_from_cstr(buf), OS_FONT_BOLD, f12, i32_max(1, rr.w - gap), ell, NUV_LABEL_CAP);
             draw_text(c, OS_FONT_BOLD, f12, rr.x + gap, rr.y + (rr.h - fm12.line_height) / 2, s, th->text);
-            if (hov) {
-                if (ui->f.cursor) *ui->f.cursor = OS_CURSOR_HAND;
-                if (inp->btn_pressed[OS_MBTN_LEFT]) nuv_jump_editor_line(ui, tab, o->line_no);
-            }
+            if (!opened) (void)nuv_row_hover_jump(ui, tab, rr, body_r, o->line_no);
         }
         y += row_h + 2;
 
@@ -736,16 +725,10 @@ static void nuv_draw_generic_body(NoteUi *ui, NoteTab *tab, NoteUnityView *uv, R
             if (!unity_obj_h_eq(gp->owner_obj, h)) continue;
             Rect pr = rect_make(x + pad, y, i32_max(1, w - pad), row_h - 2);
             if (pr.y + pr.h >= body_r.y && pr.y < body_r.y + body_r.h) {
-                b32 hov = ui->f.allow_input && ui_region_contains(pr, inp->mouse_x, inp->mouse_y) &&
-                          ui_region_contains(body_r, inp->mouse_x, inp->mouse_y);
-                if (hov) draw_rect_fill(c, pr, th->hover_bg);
+                if (nuv_row_hover_jump(ui, tab, pr, body_r, gp->line_no)) draw_rect_fill(c, pr, th->hover_bg);
                 cstr_fmt(buf, NUV_LABEL_CAP, "%s: %s", gp->key, gp->val);
                 Str s = ui_ellipsize_text(str_from_cstr(buf), OS_FONT_MONO, f11, pr.w, ell, NUV_LABEL_CAP);
                 draw_text(c, OS_FONT_MONO, f11, pr.x, pr.y + (pr.h - fm11.line_height) / 2, s, th->muted_text);
-                if (hov) {
-                    if (ui->f.cursor) *ui->f.cursor = OS_CURSOR_HAND;
-                    if (inp->btn_pressed[OS_MBTN_LEFT]) nuv_jump_editor_line(ui, tab, gp->line_no);
-                }
             }
             y += row_h - 2;
         }

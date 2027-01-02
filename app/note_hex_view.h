@@ -17,7 +17,7 @@ enum {
     NHEX_PAD_X = 10, NHEX_PAD_X_MIN = 6, NHEX_MIN_CW = 6, NHEX_HEX_CELL_CHARS = 3,
     NHEX_HEX_DIGS = 2, NHEX_SHIFT_NIB = 4, NHEX_MASK_NIB = 0x0F, NHEX_ASCII_PRINT_LO = 0x20,
     NHEX_ASCII_PRINT_HI = 0x7E, NHEX_ZERO_ALPHA = 115, NHEX_ZEBRA_ALPHA = 10, NHEX_VBAR_MIN_W = 8,
-    NHEX_VBAR_MIN_H = 4, NHEX_VBAR_THUMB_MIN = 24, NHEX_VBAR_INSET = 2, NHEX_WHEEL_ROWS = 3,
+    NHEX_WHEEL_ROWS = 3,
     NHEX_PAGE_MIN_ROWS = 4, NHEX_CENTER_OFFSET = 4, NHEX_KB_UNIT = 1024, NHEX_SEP_PAD = 2,
     NHEX_UX_SLOTS = 4, NHEX_BAR_NONE = 0, NHEX_BAR_FIND = 1, NHEX_BAR_GOTO = 2,
     NHEX_BAR_MIN_H = 24, NHEX_BAR_TB_MIN_W = 110, NHEX_BAR_TB_MAX_W = 260, NHEX_BAR_GAP_MIN = 4,
@@ -359,6 +359,19 @@ static b32 nhex_run_goto(NoteApp *app, NoteTab *tab, NoteHexUxState *ux, const N
     return 1;
 }
 
+static void nhex_toggle_bar(NoteHexUxState *ux, u8 mode, b32 clear_box) {
+    if (ux->bar_mode == mode && ux->bar_focused) {
+        ux->bar_mode = NHEX_BAR_NONE;
+        ux->bar_focused = 0;
+    } else {
+        ux->bar_mode = mode;
+        ux->bar_focused = 1;
+        ux->bar_status[0] = 0;
+        if (clear_box) textbox_clear(&ux->bar_box);
+        else textbox_select_all(&ux->bar_box);
+    }
+}
+
 static void nhex_handle_keys(NoteApp *app, NoteTab *tab, const OS_Input *inp,
                              const NoteHexGeom *g, b32 *out_redraw) {
     if (!app || !tab || !inp || app->focus != FOCUS_EDITOR || inp->ime_active) return;
@@ -371,29 +384,8 @@ static void nhex_handle_keys(NoteApp *app, NoteTab *tab, const OS_Input *inp,
         b32 ctrl = (m & OS_MOD_CTRL) != 0u;
         b32 shift = (m & OS_MOD_SHIFT) != 0u;
         b32 alt = (m & OS_MOD_ALT) != 0u;
-        if (ctrl && !shift && !alt && k == OS_KEY_F && ux) {
-            if (ux->bar_mode == NHEX_BAR_FIND && ux->bar_focused) {
-                ux->bar_mode = NHEX_BAR_NONE;
-                ux->bar_focused = 0;
-            } else {
-                ux->bar_mode = NHEX_BAR_FIND;
-                ux->bar_focused = 1;
-                ux->bar_status[0] = 0;
-                textbox_select_all(&ux->bar_box);
-            }
-            if (out_redraw) *out_redraw = 1;
-            return;
-        }
-        if (ctrl && !shift && !alt && k == OS_KEY_G && ux) {
-            if (ux->bar_mode == NHEX_BAR_GOTO && ux->bar_focused) {
-                ux->bar_mode = NHEX_BAR_NONE;
-                ux->bar_focused = 0;
-            } else {
-                ux->bar_mode = NHEX_BAR_GOTO;
-                ux->bar_focused = 1;
-                ux->bar_status[0] = 0;
-                textbox_clear(&ux->bar_box);
-            }
+        if (ctrl && !shift && !alt && (k == OS_KEY_F || k == OS_KEY_G) && ux) {
+            nhex_toggle_bar(ux, (k == OS_KEY_F) ? (u8)NHEX_BAR_FIND : (u8)NHEX_BAR_GOTO, k == OS_KEY_G);
             if (out_redraw) *out_redraw = 1;
             return;
         }
@@ -537,55 +529,8 @@ static b32 nhex_hit_byte_cell_ex(const NoteHexGeom *g, const NoteTab *tab, i32 m
 }
 
 static void nhex_vbar_update_and_draw(NoteUi *ui, NoteTab *tab, const NoteHexGeom *g, b32 is_draw) {
-    SwCanvas *c = ui->f.c;
-    const OS_Input *inp = ui->f.inp;
-    const ThemePalette *th = ui->th;
-    f32 z = ui->f.scale;
-    Rect sr = g->vbar_r;
-
-    b32 hot = is_draw ? note_vscrollbar_begin(c, inp, ui->f.allow_input, sr)
-                      : (ui->f.allow_input && ui_region_contains(sr, inp->mouse_x, inp->mouse_y));
-    if (is_draw) draw_rect_fill(c, sr, th->scroll_track);
-
-    if (g->max_scroll_row <= 0 || sr.h <= NHEX_VBAR_MIN_H) {
-        tab->hex_dragging_vbar = 0;
-        if (is_draw) note_vscrollbar_end(c);
-        return;
-    }
-
-    i32 thumb_min = i32_min(sr.h, ui_sc(z, (f32)NHEX_VBAR_THUMB_MIN, UI_SCROLL_THUMB_MIN));
-    i32 inset = ui_sc(z, (f32)NHEX_VBAR_INSET, 1);
-    i32 thumb_w = i32_max(2, sr.w - inset * 2);
-    i32 thumb_x = sr.x + (sr.w - thumb_w) / 2;
-    f64 ratio = (f64)g->vis_rows / (f64)i64_max(1, g->total_rows);
-    i32 thumb_h = i32_clamp(thumb_min, (i32)((f64)sr.h * ratio + (f64)NHEX_HALF_ROUND), sr.h);
-    i32 travel = i32_max(1, sr.h - thumb_h);
-    f64 pos_frac = f64_clamp(0.0, (f64)tab->hex_scroll_row / (f64)g->max_scroll_row, 1.0);
-    i32 thumb_y = sr.y + (i32)(pos_frac * (f64)travel + (f64)NHEX_HALF_ROUND);
-
-    if (!is_draw) {
-        if (hot && inp->btn_pressed[OS_MBTN_LEFT]) {
-            tab->hex_dragging_vbar = 1;
-            b32 on_thumb = (inp->mouse_y >= thumb_y && inp->mouse_y < thumb_y + thumb_h);
-            tab->hex_vbar_grab_y = on_thumb ? (inp->mouse_y - thumb_y) : (thumb_h / 2);
-        }
-        if (!inp->btn_down[OS_MBTN_LEFT]) {
-            tab->hex_dragging_vbar = 0;
-        } else if (tab->hex_dragging_vbar) {
-            i32 np = i32_clamp(0, inp->mouse_y - sr.y - tab->hex_vbar_grab_y, travel);
-            f64 frac = (f64)np / (f64)travel;
-            tab->hex_scroll_row = i64_clamp(0, (i64)(frac * (f64)g->max_scroll_row + (f64)NHEX_HALF_ROUND),
-                                            g->max_scroll_row);
-            if (ui->f.needs_redraw) *ui->f.needs_redraw = 1;
-        }
-        return;
-    }
-
-    if ((hot || tab->hex_dragging_vbar) && ui->f.cursor) *ui->f.cursor = OS_CURSOR_HAND;
-    Color tc = tab->hex_dragging_vbar ? th->accent_bg
-                                      : (hot ? th->scroll_thumb_hot : th->scroll_thumb);
-    draw_rect_fill(c, rect_make(thumb_x, thumb_y, thumb_w, thumb_h), tc);
-    note_vscrollbar_end(c);
+    note_vbar_step_i64(&ui->f, ui->th, g->vbar_r, (i64)g->vis_rows, g->total_rows, g->max_scroll_row,
+                       &tab->hex_scroll_row, &tab->hex_dragging_vbar, &tab->hex_vbar_grab_y, is_draw);
 }
 
 static void nhex_draw_header(NoteUi *ui, NoteTab *tab, const NoteHexGeom *g) {

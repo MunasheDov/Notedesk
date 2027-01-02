@@ -134,14 +134,8 @@ static void editor_vbar_step(NoteUi *ui, NoteTab *tab, const EditorVbarCtx *vc, 
         return;
     }
 
-    i32 thumb_min = i32_min(trk.h, ui_sc(z, (f32)NE_VBAR_THUMB_MIN, UI_SCROLL_THUMB_MIN));
-    i32 inset = ui_sc(z, (f32)NE_VBAR_INSET, 1);
-    i32 thumb_w = i32_max(2, trk.w - inset * 2);
-    i32 thumb_x = trk.x + (trk.w - thumb_w) / 2;
     f64 denom_vis = sub_only ? (f64)(vc->vis_rows + vc->max_top_sub) : (f64)(vc->total_lines + 1);
     f64 ratio_vis = (f64)vc->vis_rows / (denom_vis > 0.0 ? denom_vis : 1.0);
-    i32 thumb_h = i32_clamp(thumb_min, (i32)((f64)trk.h * ratio_vis + 0.5), trk.h);
-    i32 travel = i32_max(1, trk.h - thumb_h);
 
     i32 top_nseg = 1;
     i32 cur_sub = 0;
@@ -172,11 +166,11 @@ static void editor_vbar_step(NoteUi *ui, NoteTab *tab, const EditorVbarCtx *vc, 
                   ((vc->max_top_sub > 0) ? ((f64)vc->max_top_sub / (f64)i32_max(1, max_last_nseg)) : 0.0);
         pos_frac = f64_clamp(0.0, ((f64)tab->top_line + line_frac) / (max_pos > 0.0 ? max_pos : 1.0), 1.0);
     }
-    i32 thumb_y = trk.y + (i32)(pos_frac * (f64)travel + 0.5);
+    NoteVbarGeom vg = note_vbar_thumb_geom(trk, z, ratio_vis, pos_frac);
 
     if (!is_draw) {
         f64 drag_frac = 0.0;
-        if (editor_sbar_drag_1d(ui, hot_trk, trk.y, trk.h, thumb_h, &thumb_y,
+        if (editor_sbar_drag_1d(ui, hot_trk, trk.y, trk.h, vg.thumb_r.h, &vg.thumb_r.y,
                                 &tab->dragging_vbar, &tab->vbar_grab_y, inp->mouse_y, &drag_frac)) {
             if (sub_only) {
                 tab->top_line = 0;
@@ -209,8 +203,7 @@ static void editor_vbar_step(NoteUi *ui, NoteTab *tab, const EditorVbarCtx *vc, 
     }
 
     if ((hot_trk || tab->dragging_vbar) && ui->f.cursor) *ui->f.cursor = OS_CURSOR_HAND;
-    draw_rect_fill(c, rect_make(thumb_x, thumb_y, thumb_w, thumb_h),
-                   editor_sbar_thumb_color(ui->th, tab->dragging_vbar, hot_trk));
+    draw_rect_fill(c, vg.thumb_r, editor_sbar_thumb_color(ui->th, tab->dragging_vbar, hot_trk));
     note_vscrollbar_end(c);
 }
 

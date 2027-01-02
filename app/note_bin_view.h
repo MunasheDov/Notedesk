@@ -422,6 +422,18 @@ static void nbv_draw_section_hdr(NoteUi *ui, NoteBinViewState *bv, const NoteBin
     nbv_draw_ell_text(ui->f.c, tr, OS_FONT_BOLD, m->f_sm, title, th->text);
 }
 
+static void nbv_format_list_row(const NoteBinInfo *info, NoteBinTab t, i32 idx, b32 compact,
+                                char *rbuf, isize rcap, Str *out_left, Str *out_right);
+
+static b32 nbv_draw_overview_row(NoteUi *ui, const NoteBinInfo *info, NoteBinTab t,
+                                 i32 idx, Rect rr, i32 fpx) {
+    char rbuf[NBV_RIGHT_BUF_CAP];
+    Str ltxt = STR_EMPTY;
+    Str rtxt = STR_EMPTY;
+    nbv_format_list_row(info, t, idx, 1, rbuf, (isize)sizeof(rbuf), &ltxt, &rtxt);
+    return ui_list_row(&ui->f, rr, ltxt, rtxt, fpx, 0, 1).clicked;
+}
+
 static void nbv_draw_overview_sections(NoteUi *ui, NoteBinViewState *bv, const NoteBinMetrics *m,
                                        i32 cx, i32 cw, i32 *io_y, Rect view_r, i32 sec_prev) {
     NoteApp *app = ui->app;
@@ -441,16 +453,10 @@ static void nbv_draw_overview_sections(NoteUi *ui, NoteBinViewState *bv, const N
         Rect rr = rect_make(cx, *io_y, cw, m->row_h);
         if (nbv_row_vis(rr, view_r)) {
             const NoteBinSection *s = &info->sections[i];
-            char pb[NBV_PERMS_CAP];
-            char szb[NBV_SIZE_BUF_CAP];
-            Str ps = nbv_fmt_perms(s->perms, pb);
-            Str szs = nbv_fmt_size(s->raw_size > 0 ? s->raw_size : s->vsize, szb, (isize)sizeof(szb));
             b32 hi = (s->entropy > NBIN_HIGH_ENTROPY_LIM) ? 1 : 0;
-            Str rtxt = str_fmt(&app->frame, "%.*s  |  %.*s  |  %.2f%s",
-                               (i32)ps.len, ps.cdata, (i32)szs.len, szs.cdata, (f64)s->entropy, hi ? " (!)" : "");
             Rect row_part = rr;
             Rect bar_slot = (rr.w > ebar_w + m->pad * NBV_ENT_BAR_PAD_MUL) ? rect_cut_right(&row_part, ebar_w + m->gap) : rect_make(0, 0, 0, 0);
-            if (ui_list_row(&ui->f, row_part, s->name, rtxt, m->f_sm, 0, 1).clicked) {
+            if (nbv_draw_overview_row(ui, info, NBIN_TAB_SECTIONS, i, row_part, m->f_sm)) {
                 nbv_switch_tab(bv, NBIN_TAB_SECTIONS, STR_EMPTY);
                 bv->sel_row[NBIN_TAB_SECTIONS] = i;
                 *ui->f.needs_redraw = 1;
@@ -552,16 +558,11 @@ static void nbv_draw_overview(NoteUi *ui, NoteBinViewState *bv, const NoteBinMet
         y += m->row_h;
         for (i32 i = 0; i < lib_prev; ++i) {
             Rect rr = rect_make(cx, y, cw, m->row_h);
-            if (nbv_row_vis(rr, view_r)) {
+            if (nbv_row_vis(rr, view_r) && nbv_draw_overview_row(ui, info, NBIN_TAB_LIBS, i, rr, m->f_sm)) {
                 const NoteBinLib *lib = &info->libs[i];
-                Str rtxt = (lib->import_count >= 0)
-                               ? str_fmt(&app->frame, "%d %s", lib->import_count, lib->import_count == 1 ? "import" : "imports")
-                               : STR("Shared library");
-                if (ui_list_row(&ui->f, rr, lib->name, rtxt, m->f_sm, 0, 1).clicked) {
-                    if (lib->import_count >= 0 && info->import_count > 0) nbv_switch_tab(bv, NBIN_TAB_IMPORTS, lib->name);
-                    else nbv_switch_tab(bv, NBIN_TAB_LIBS, STR_EMPTY);
-                    *ui->f.needs_redraw = 1;
-                }
+                if (lib->import_count >= 0 && info->import_count > 0) nbv_switch_tab(bv, NBIN_TAB_IMPORTS, lib->name);
+                else nbv_switch_tab(bv, NBIN_TAB_LIBS, STR_EMPTY);
+                *ui->f.needs_redraw = 1;
             }
             y += m->row_h;
         }
@@ -577,8 +578,7 @@ static void nbv_draw_overview(NoteUi *ui, NoteBinViewState *bv, const NoteBinMet
         y += m->row_h;
         for (i32 i = 0; i < str_prev; ++i) {
             Rect rr = rect_make(cx, y, cw, m->row_h);
-            if (nbv_row_vis(rr, view_r) &&
-                ui_list_row(&ui->f, rr, info->strings[i].text, str_fmt(&app->frame, "0x%06llX", info->strings[i].offset), m->f_sm, 0, 1).clicked) {
+            if (nbv_row_vis(rr, view_r) && nbv_draw_overview_row(ui, info, NBIN_TAB_STRINGS, i, rr, m->f_sm)) {
                 nbv_switch_tab(bv, NBIN_TAB_STRINGS, STR_EMPTY);
                 bv->sel_row[NBIN_TAB_STRINGS] = i;
                 *ui->f.needs_redraw = 1;
@@ -628,7 +628,7 @@ static b32 nbv_row_matches_filter(const NoteBinInfo *info, NoteBinTab t, i32 idx
     return 0;
 }
 
-static void nbv_format_list_row(const NoteBinInfo *info, NoteBinTab t, i32 idx,
+static void nbv_format_list_row(const NoteBinInfo *info, NoteBinTab t, i32 idx, b32 compact,
                                 char *rbuf, isize rcap, Str *out_left, Str *out_right) {
     *out_left = STR_EMPTY;
     *out_right = STR_EMPTY;
@@ -647,10 +647,15 @@ static void nbv_format_list_row(const NoteBinInfo *info, NoteBinTab t, i32 idx,
         char szb[NBV_SIZE_BUF_CAP];
         Str ps = nbv_fmt_perms(s->perms, pb);
         Str szs = nbv_fmt_size(s->raw_size > 0 ? s->raw_size : s->vsize, szb, (isize)sizeof(szb));
+        const char *hi_s = (s->entropy > NBIN_HIGH_ENTROPY_LIM) ? " (!)" : "";
         *out_left = s->name;
-        cstr_fmt(rbuf, rcap, "%.*s  |  VA 0x%08llX  |  %.*s  |  Ent %.2f%s",
-                 (i32)ps.len, ps.cdata, s->vaddr, (i32)szs.len, szs.cdata,
-                 (f64)s->entropy, (s->entropy > NBIN_HIGH_ENTROPY_LIM) ? " (!)" : "");
+        if (compact) {
+            cstr_fmt(rbuf, rcap, "%.*s  |  %.*s  |  %.2f%s",
+                     (i32)ps.len, ps.cdata, (i32)szs.len, szs.cdata, (f64)s->entropy, hi_s);
+        } else {
+            cstr_fmt(rbuf, rcap, "%.*s  |  VA 0x%08llX  |  %.*s  |  Ent %.2f%s",
+                     (i32)ps.len, ps.cdata, s->vaddr, (i32)szs.len, szs.cdata, (f64)s->entropy, hi_s);
+        }
         *out_right = str_from_cstr(rbuf);
     } else if (t == NBIN_TAB_EXPORTS) {
         const NoteBinExport *ex = &info->exports[idx];
@@ -739,7 +744,7 @@ static void nbv_draw_list_tab(NoteUi *ui, NoteBinViewState *bv, const NoteBinMet
             char rb[NBV_RIGHT_BUF_CAP];
             Str ls = STR_EMPTY;
             Str rs = STR_EMPTY;
-            nbv_format_list_row(info, t, bv->sel_row[t], rb, (isize)sizeof(rb), &ls, &rs);
+            nbv_format_list_row(info, t, bv->sel_row[t], 0, rb, (isize)sizeof(rb), &ls, &rs);
             os_clipboard_set((rs.len > 0) ? str_fmt(&app->frame, "%.*s  %.*s", (i32)ls.len, ls.cdata, (i32)rs.len, rs.cdata) : ls);
             note_app_set_status(app, "Copied row");
         }
@@ -788,7 +793,7 @@ static void nbv_draw_list_tab(NoteUi *ui, NoteBinViewState *bv, const NoteBinMet
         char ebuf[NBV_TEXT_BUF_CAP];
         Str lstr = STR_EMPTY;
         Str rstr = STR_EMPTY;
-        nbv_format_list_row(info, t, raw_idx, rbuf, (isize)sizeof(rbuf), &lstr, &rstr);
+        nbv_format_list_row(info, t, raw_idx, 0, rbuf, (isize)sizeof(rbuf), &lstr, &rstr);
 
         i32 rw = (rstr.len > 0) ? (os_text_width(OS_FONT_REGULAR, m->f_sm, rstr) + m->pad) : 0;
         Str lfit = ui_ellipsize_text(lstr, is_sel ? OS_FONT_BOLD : OS_FONT_REGULAR, m->f_sm,

@@ -274,6 +274,25 @@ static UiBtnResult nvp_dropdown_btn(NoteUi *ui, Rect br, Str lbl, i32 fpx, b32 a
     return res;
 }
 
+static inline void nvp_draw_menu_toggle_btn(NoteUi *ui, NoteVisPreview *vp, Rect *rem,
+                                            b32 from_right, i32 fpx, i32 bpad, i32 gap,
+                                            Str lbl, b32 is_open, u8 target_menu, Rect *out_anchor) {
+    i32 w = nvp_dropdown_btn_w(ui->f.scale, fpx, is_open, lbl, bpad);
+    if (rem->w < w) return;
+    Rect br = from_right ? rect_cut_right(rem, w) : rect_cut_left(rem, w);
+    (void)(from_right ? rect_cut_right(rem, gap) : rect_cut_left(rem, gap));
+    if (out_anchor) *out_anchor = br;
+    if (nvp_dropdown_btn(ui, br, lbl, fpx, is_open).clicked) {
+        vp->open_menu = is_open ? (u8)NVP_MENU_NONE : target_menu;
+        vp->has_hover_shade = 0;
+        vp->has_hover_cam = 0;
+        vp->has_hover_svg_bg = 0;
+        vp->has_hover_custom_bg = 0;
+        vp->svg_hex_focused = 0;
+        if (ui->f.needs_redraw) *ui->f.needs_redraw = 1;
+    }
+}
+
 static inline void nvp_draw_svg_subbar(NoteUi *ui, NoteVisPreview *vp, Rect bar_r, b32 dark_theme) {
     NoteApp *app = ui->app;
     SwCanvas *c = ui->f.c;
@@ -374,19 +393,8 @@ static inline void nvp_draw_svg_subbar(NoteUi *ui, NoteVisPreview *vp, Rect bar_
     }
     Str bg_lbl = str_from_cstr(bg_buf);
     b32 bg_open = (vp->open_menu == NVP_MENU_SVG_BG || vp->open_menu == NVP_MENU_SVG_CUSTOM) ? 1 : 0;
-    i32 bg_w = nvp_dropdown_btn_w(z, f11, bg_open, bg_lbl, bpad);
-    if (rem.w >= bg_w) {
-        Rect br = rect_cut_right(&rem, bg_w);
-        (void)rect_cut_right(&rem, gap);
-        vp->svg_bg_btn_r = br;
-        if (nvp_dropdown_btn(ui, br, bg_lbl, f11, bg_open).clicked) {
-            vp->open_menu = bg_open ? (u8)NVP_MENU_NONE : (u8)NVP_MENU_SVG_BG;
-            vp->has_hover_svg_bg = 0;
-            vp->has_hover_custom_bg = 0;
-            vp->svg_hex_focused = 0;
-            if (ui->f.needs_redraw) *ui->f.needs_redraw = 1;
-        }
-    }
+    nvp_draw_menu_toggle_btn(ui, vp, &rem, 1, f11, bpad, gap, bg_lbl, bg_open,
+                             (u8)NVP_MENU_SVG_BG, &vp->svg_bg_btn_r);
 
     i32 sw_sz = i32_min(rem.h - 2, ui_sc(z, NVP_SVG_BADGE_SW_DP, NVP_SVG_BADGE_SW_MIN));
     if (sw_sz >= NVP_SVG_CHECK_SM * 2 && rem.w >= sw_sz) {
@@ -761,19 +769,8 @@ static void nvp_draw_3d_subbar(NoteUi *ui, NoteVisPreview *vp, Rect bar_r) {
     Note3dCamPreset show_cam = vp->has_hover_cam ? vp->hover_cam_preset : vp->cam.cam_preset;
     cstr_fmt(cam_buf, NVP_LBL_CAP, "View: %s", kN3dCamNames[show_cam]);
     Str cam_lbl = str_from_cstr(cam_buf);
-    b32 cam_open = (vp->open_menu == NVP_MENU_CAM) ? 1 : 0;
-    i32 cam_w = nvp_dropdown_btn_w(z, f11, cam_open, cam_lbl, bpad);
-    if (rem.w >= cam_w) {
-        Rect br = rect_cut_left(&rem, cam_w);
-        (void)rect_cut_left(&rem, gap);
-        vp->cam_btn_r = br;
-        if (nvp_dropdown_btn(ui, br, cam_lbl, f11, cam_open).clicked) {
-            vp->open_menu = cam_open ? (u8)NVP_MENU_NONE : (u8)NVP_MENU_CAM;
-            vp->has_hover_shade = 0;
-            vp->has_hover_cam = 0;
-            if (ui->f.needs_redraw) *ui->f.needs_redraw = 1;
-        }
-    }
+    nvp_draw_menu_toggle_btn(ui, vp, &rem, 0, f11, bpad, gap, cam_lbl,
+                             (vp->open_menu == NVP_MENU_CAM) ? 1 : 0, (u8)NVP_MENU_CAM, &vp->cam_btn_r);
 
     Str grid_lbl = STR("Grid");
     i32 grid_w = os_text_width(vp->show_grid ? OS_FONT_BOLD : OS_FONT_REGULAR, f11, grid_lbl) + bpad;

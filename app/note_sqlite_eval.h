@@ -561,30 +561,19 @@ static NsqleVal nsqle_parse_expr(NsqleParser *p) {
     nsqle_p_ws(p);
     if (p->pos >= p->src.len) return left;
     u8 c0 = p->src.data[p->pos], c1 = (p->pos + 1 < p->src.len) ? p->src.data[p->pos + 1] : 0;
-    i32 cmp_op = NSQLE_CMP_NONE;
-    if (c0 == '=' && c1 == '=') {
+    i32 cmp_op = NSQLE_CMP_NONE, adv = 2;
+    if ((c0 == '=' && c1 == '=') || c0 == '=') {
         cmp_op = NSQLE_CMP_EQ;
-        p->pos += 2;
-    } else if (c0 == '=') {
-        cmp_op = NSQLE_CMP_EQ;
-        p->pos++;
-    } else if ((c0 == '!' && c1 == '=') || (c0 == '<' && c1 == '>')) {
-        cmp_op = NSQLE_CMP_NE;
-        p->pos += 2;
-    } else if (c0 == '<' && c1 == '=') {
-        cmp_op = NSQLE_CMP_LE;
-        p->pos += 2;
-    } else if (c0 == '>' && c1 == '=') {
-        cmp_op = NSQLE_CMP_GE;
-        p->pos += 2;
-    } else if (c0 == '<') {
-        cmp_op = NSQLE_CMP_LT;
-        p->pos++;
-    } else if (c0 == '>') {
-        cmp_op = NSQLE_CMP_GT;
-        p->pos++;
+        adv = (c1 == '=') ? 2 : 1;
+    } else if ((c0 == '!' && c1 == '=') || (c0 == '<' && c1 == '>')) cmp_op = NSQLE_CMP_NE;
+    else if (c0 == '<' && c1 == '=') cmp_op = NSQLE_CMP_LE;
+    else if (c0 == '>' && c1 == '=') cmp_op = NSQLE_CMP_GE;
+    else if (c0 == '<' || c0 == '>') {
+        cmp_op = (c0 == '<') ? NSQLE_CMP_LT : NSQLE_CMP_GT;
+        adv = 1;
     }
     if (cmp_op == NSQLE_CMP_NONE) return left;
+    p->pos += adv;
     NsqleVal right = nsqle_parse_add(p);
     if (p->err || left.kind == NSQLE_VAL_NULL || right.kind == NSQLE_VAL_NULL) return nsqle_val_null();
     i32 d = 0;
@@ -710,10 +699,13 @@ static void nsqle_eval_fallback(NoteSqliteState *sv, NoteSqlEval *ev, Str expr, 
 
 /* ---- Live Plugin Evaluation (Isolated Preview Buffer, Never Clobbers sv->res) ---- */
 
-static b32 nsqle_parse_plugin_preview(NoteSqlEval *ev, Str reply, Arena *avoid) {
-    Arena *const conf[1] = { avoid };
-    ArenaTemp sc = scratch_begin(avoid ? conf : 0, avoid ? 1 : 0);
-    i32 raw_cols = 0, r_idx = 0;
+#ifndef NSQL_HAS_TSV_TYPES
+typedef b32 (*NsqlTsvMetaFn)(void *ctx, i32 rc, i64 rr, const Str *mf, i32 nf, i32 *out_mc, i64 *out_mr);
+typedef void (*NsqlTsvFieldFn)(void *ctx, b32 is_col, i64 row_idx, i32 col_idx, Str val, b32 is_null);
+#endif
+static b32 nsql_parse_tsv_reply(Str reply, void *ctx, NsqlTsvMetaFn on_meta, NsqlTsvFieldFn on_field, i64 *out_rows) {
+    i32 max_c = 0;
+    i64 max_r = 0, r_idx = 0;
     b32 got_meta = 0;
     for (Str rem = reply; rem.len > 0;) {
         Cut lc = str_cut(rem, '\n');
@@ -722,38 +714,55 @@ static b32 nsqle_parse_plugin_preview(NoteSqlEval *ev, Str reply, Arena *avoid) 
         if (!got_meta && str_starts_with(ln, STR("META\t"))) {
             Str mf[NSQL_META_FIELDS_N];
             i64 cc = 0, rc = 0;
-            if (nsql_split_tabs(ln, mf, NSQL_META_FIELDS_N) >= NSQL_META_REQ_N) {
+            i32 nf = nsql_split_tabs(ln, mf, NSQL_META_FIELDS_N);
+            if (nf >= NSQL_META_REQ_N) {
                 (void)str_parse_i64(mf[NSQL_META_F_COLS], &cc);
                 (void)str_parse_i64(mf[NSQL_META_F_ROWS], &rc);
             }
-            raw_cols = ev->col_count = i32_clamp(0, (i32)cc, NSQLE_PREV_MAX_COLS);
-            ev->total_rows = i64_max(0, rc);
-            got_meta = 1;
-        } else if (got_meta && str_starts_with(ln, STR("COLS\t"))) {
-            Str body = str_slice(ln, (isize)sizeof("COLS\t") - 1, ln.len);
-            for (i32 c = 0; c < raw_cols; ++c) {
+            got_meta = on_meta(ctx, (i32)i64_max(0, cc), i64_max(0, rc), mf, nf, &max_c, &max_r);
+        } else if (got_meta && (str_starts_with(ln, STR("COLS\t")) || (str_starts_with(ln, STR("ROW\t")) && r_idx < max_r))) {
+            b32 is_c = (ln.data[0] == 'C') ? 1 : 0;
+            Str body = str_slice(ln, is_c ? ((isize)sizeof("COLS\t") - 1) : ((isize)sizeof("ROW\t") - 1), ln.len);
+            for (i32 sc = 0; sc < max_c; ++sc) {
                 Cut tc = str_cut(body, '\t');
                 body = tc.ok ? tc.tail : STR_EMPTY;
-                nsql_unesc_copy(ev->col_names[c], NSQLE_COL_CAP, sc.arena, tc.head);
+                on_field(ctx, is_c, r_idx, sc, tc.head, (!is_c && tc.head.len == 2 && tc.head.data[0] == '\\' && tc.head.data[1] == 'N') ? 1 : 0);
                 if (!tc.ok) break;
             }
-        } else if (got_meta && str_starts_with(ln, STR("ROW\t")) && r_idx < NSQLE_PREV_MAX_ROWS) {
-            Str body = str_slice(ln, (isize)sizeof("ROW\t") - 1, ln.len);
-            for (i32 c = 0; c < raw_cols; ++c) {
-                Cut tc = str_cut(body, '\t');
-                body = tc.ok ? tc.tail : STR_EMPTY;
-                b32 is_n = (tc.head.len == 2 && tc.head.data[0] == '\\' && tc.head.data[1] == 'N') ? 1 : 0;
-                ev->cell_null[r_idx][c] = is_n ? 1u : 0u;
-                if (is_n) ev->cells[r_idx][c][0] = 0;
-                else nsql_unesc_copy(ev->cells[r_idx][c], NSQLE_CELL_CAP, sc.arena, tc.head);
-                if (!tc.ok) break;
-            }
-            r_idx++;
+            if (!is_c) r_idx++;
         }
     }
-    ev->row_count = r_idx;
+    if (out_rows) *out_rows = r_idx;
+    return got_meta;
+}
+typedef struct { NoteSqlEval *ev; Arena *sc; } NsqlePrevSink;
+static b32 nsqle_ps_meta(void *ctx, i32 rc, i64 rr, const Str *mf, i32 nf, i32 *out_mc, i64 *out_mr) {
+    (void)mf;
+    (void)nf;
+    NoteSqlEval *ev = ((NsqlePrevSink *)ctx)->ev;
+    *out_mc = ev->col_count = i32_clamp(0, rc, NSQLE_PREV_MAX_COLS);
+    *out_mr = NSQLE_PREV_MAX_ROWS;
+    ev->total_rows = i64_max(0, rr);
+    return 1;
+}
+static void nsqle_ps_field(void *ctx, b32 is_c, i64 r_idx, i32 c, Str val, b32 is_n) {
+    NsqlePrevSink *p = (NsqlePrevSink *)ctx;
+    if (is_c) nsql_unesc_copy(p->ev->col_names[c], NSQLE_COL_CAP, p->sc, val);
+    else {
+        p->ev->cell_null[r_idx][c] = is_n ? 1u : 0u;
+        if (is_n) p->ev->cells[r_idx][c][0] = 0;
+        else nsql_unesc_copy(p->ev->cells[r_idx][c], NSQLE_CELL_CAP, p->sc, val);
+    }
+}
+static b32 nsqle_parse_plugin_preview(NoteSqlEval *ev, Str reply, Arena *avoid) {
+    Arena *const conf[1] = { avoid };
+    ArenaTemp sc = scratch_begin(avoid ? conf : 0, avoid ? 1 : 0);
+    NsqlePrevSink sink = { ev, sc.arena };
+    i64 nrows = 0;
+    b32 ok = nsql_parse_tsv_reply(reply, &sink, nsqle_ps_meta, nsqle_ps_field, &nrows);
+    ev->row_count = (i32)nrows;
     scratch_end(sc);
-    if (!got_meta) return 0;
+    if (!ok) return 0;
     ev->prev_kind = (ev->col_count == 1 && ev->row_count == 1 && ev->total_rows == 1) ? NSQLE_KIND_SCALAR : NSQLE_KIND_TABLE;
     return 1;
 }
@@ -883,27 +892,23 @@ static void nsql_draw_preview_strip(NoteUi *ui, NoteSqliteState *sv, Rect prev_r
     Rect inner = rect_pad_xy(rect_pad(prev_r, 1), m.pad, 2);
     if (inner.w <= 0 || inner.h <= 0) return;
 
-    if (!ev || ev->prev_kind == NSQLE_KIND_EMPTY) {
-        nsql_draw_ell_text(c, rect_get_top(inner, i32_min(rh, inner.h)), 0, OS_FONT_REGULAR, m.f11,
-                           STR("Live preview: type an expression (1 + 2 * 3) or SELECT query"), th->muted_text);
-        return;
-    }
-    if (ev->prev_kind == NSQLE_KIND_HINT || ev->prev_kind == NSQLE_KIND_ERROR) {
-        nsql_draw_ell_text(c, rect_get_top(inner, i32_min(rh, inner.h)), 0, OS_FONT_REGULAR, m.f11,
-                           str_from_cstr(ev->msg), th->muted_text);
-        return;
-    }
-    if (ev->prev_kind == NSQLE_KIND_SCALAR) {
+    if (!ev || ev->prev_kind != NSQLE_KIND_SCALAR) {
+        Str msg = (!ev || ev->prev_kind == NSQLE_KIND_EMPTY)
+                      ? STR("Live preview: type an expression (1 + 2 * 3) or SELECT query")
+                      : ((ev->prev_kind == NSQLE_KIND_HINT || ev->prev_kind == NSQLE_KIND_ERROR)
+                             ? str_from_cstr(ev->msg)
+                             : ((ev->col_count <= 0 || ev->row_count <= 0) ? STR("(0 rows)") : STR_EMPTY));
+        if (msg.len > 0) {
+            nsql_draw_ell_text(c, rect_get_top(inner, i32_min(rh, inner.h)), 0, OS_FONT_REGULAR, m.f11, msg, th->muted_text);
+            return;
+        }
+    } else {
         Str val_s = ev->cell_null[0][0] ? STR("NULL") : str_from_cstr(ev->cells[0][0]);
         Str line = ev->is_expr ? str_fmt(&ui->app->frame, "= %.*s", (i32)val_s.len, val_s.cdata)
                                : str_fmt(&ui->app->frame, "%s = %.*s", ev->col_names[0][0] ? ev->col_names[0] : "result", (i32)val_s.len, val_s.cdata);
         Rect sr = rect_get_top(inner, i32_min(rh + 2, inner.h));
         draw_rect_fill(c, sr, rgba(th->success_fg.r, th->success_fg.g, th->success_fg.b, NSQLE_PREV_OK_BG_A));
         nsql_draw_ell_text(c, sr, m.pad, OS_FONT_BOLD, m.f12, line, th->success_fg);
-        return;
-    }
-    if (ev->col_count <= 0 || ev->row_count <= 0) {
-        nsql_draw_ell_text(c, rect_get_top(inner, i32_min(rh, inner.h)), 0, OS_FONT_REGULAR, m.f11, STR("(0 rows)"), th->muted_text);
         return;
     }
 

@@ -174,6 +174,72 @@ static inline void note_recent_pin_end(SwCanvas *c) {
     NOTE_REG_END(c);
 }
 
+/* ---- Shared Vertical Scrollbar Geometry & i64 Stepper ---- */
+
+enum {
+    NOTE_VBAR_MIN_H     = 4,
+    NOTE_VBAR_THUMB_MIN = 24,
+    NOTE_VBAR_INSET     = 2,
+};
+
+static const f64 NOTE_VBAR_HALF = 0.5;
+
+typedef struct {
+    Rect thumb_r;
+    i32  travel;
+} NoteVbarGeom;
+
+static inline NoteVbarGeom note_vbar_thumb_geom(Rect trk, f32 scale, f64 vis_ratio, f64 pos_frac) {
+    i32 thumb_min = i32_min(trk.h, ui_sc(scale, (f32)NOTE_VBAR_THUMB_MIN, UI_SCROLL_THUMB_MIN));
+    i32 inset = ui_sc(scale, (f32)NOTE_VBAR_INSET, 1);
+    i32 thumb_w = i32_max(2, trk.w - inset * 2);
+    i32 thumb_x = trk.x + (trk.w - thumb_w) / 2;
+    i32 thumb_h = i32_clamp(thumb_min, (i32)((f64)trk.h * vis_ratio + NOTE_VBAR_HALF), trk.h);
+    i32 travel = i32_max(1, trk.h - thumb_h);
+    i32 thumb_y = trk.y + (i32)(f64_clamp(0.0, pos_frac, 1.0) * (f64)travel + NOTE_VBAR_HALF);
+    return (NoteVbarGeom){ rect_make(thumb_x, thumb_y, thumb_w, thumb_h), travel };
+}
+
+static inline void note_vbar_step_i64_impl(const UiFrame *f, const ThemePalette *th, Rect sr,
+                                           i64 vis_rows, i64 total_rows, i64 max_scroll,
+                                           i64 *io_scroll, b32 *io_drag, i32 *io_grab_y,
+                                           b32 draw_pass UI_SRC_PARAMS) {
+    SwCanvas *c = f->c;
+    const OS_Input *inp = f->inp;
+    b32 hot = draw_pass
+                  ? note_vscrollbar_begin_impl(c, inp, f->allow_input, sr UI_SRC_ARGS)
+                  : (f->allow_input && ui_region_contains(sr, inp->mouse_x, inp->mouse_y));
+    if (draw_pass) draw_rect_fill(c, sr, th->scroll_track);
+    if (!io_scroll || !io_drag || !io_grab_y || max_scroll <= 0 || sr.h <= NOTE_VBAR_MIN_H) {
+        if (io_drag) *io_drag = 0;
+        if (draw_pass) note_vscrollbar_end(c);
+        return;
+    }
+    f64 ratio = (f64)vis_rows / (f64)i64_max(1, total_rows);
+    f64 pos_frac = (f64)(*io_scroll) / (f64)max_scroll;
+    NoteVbarGeom vg = note_vbar_thumb_geom(sr, f->scale, ratio, pos_frac);
+    if (!draw_pass) {
+        if (hot && inp->btn_pressed[OS_MBTN_LEFT]) {
+            *io_drag = 1;
+            b32 on_thumb = (inp->mouse_y >= vg.thumb_r.y && inp->mouse_y < vg.thumb_r.y + vg.thumb_r.h);
+            *io_grab_y = on_thumb ? (inp->mouse_y - vg.thumb_r.y) : (vg.thumb_r.h / 2);
+        }
+        if (!inp->btn_down[OS_MBTN_LEFT]) {
+            *io_drag = 0;
+        } else if (*io_drag) {
+            i32 np = i32_clamp(0, inp->mouse_y - sr.y - *io_grab_y, vg.travel);
+            f64 frac = (f64)np / (f64)vg.travel;
+            *io_scroll = i64_clamp(0, (i64)(frac * (f64)max_scroll + NOTE_VBAR_HALF), max_scroll);
+            if (f->needs_redraw) *f->needs_redraw = 1;
+        }
+        return;
+    }
+    if ((hot || *io_drag) && f->cursor) *f->cursor = OS_CURSOR_HAND;
+    Color tc = *io_drag ? th->accent_bg : (hot ? th->scroll_thumb_hot : th->scroll_thumb);
+    draw_rect_fill(c, vg.thumb_r, tc);
+    note_vscrollbar_end(c);
+}
+
 #if defined(BASE_UI_VERIFY) && BASE_UI_VERIFY
 #define note_surface_begin(c, wt, nm, r, fl) \
     note_surface_begin_impl((c), (wt), (nm), (r), (fl), __FILE__, __LINE__)
@@ -191,6 +257,8 @@ static inline void note_recent_pin_end(SwCanvas *c) {
     note_json_tree_canvas_begin_impl((c), (inp), (al), (r), __FILE__, __LINE__)
 #define note_recent_pin_begin(c, inp, al, r) \
     note_recent_pin_begin_impl((c), (inp), (al), (r), __FILE__, __LINE__)
+#define note_vbar_step_i64(f, th, sr, vr, tr, ms, sc, dr, gy, dp) \
+    note_vbar_step_i64_impl((f), (th), (sr), (vr), (tr), (ms), (sc), (dr), (gy), (dp), __FILE__, __LINE__)
 #else
 #define note_surface_begin          note_surface_begin_impl
 #define note_win_btn_begin          note_win_btn_begin_impl
@@ -200,4 +268,5 @@ static inline void note_recent_pin_end(SwCanvas *c) {
 #define note_vscrollbar_begin       note_vscrollbar_begin_impl
 #define note_json_tree_canvas_begin note_json_tree_canvas_begin_impl
 #define note_recent_pin_begin       note_recent_pin_begin_impl
+#define note_vbar_step_i64          note_vbar_step_i64_impl
 #endif

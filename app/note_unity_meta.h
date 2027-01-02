@@ -405,6 +405,22 @@ static UnityMetaH note_unity_meta_lookup_cache_only(const NoteUnityMetaCache *mc
     return unity_meta_h_nil();
 }
 
+static b32 nuv_pool_grow_sentinel(void **io_buf, i32 *io_cap, i32 count, i32 max_items,
+                                  i32 init_cap, i32 grow_factor, usize elem_sz) {
+    if (count >= max_items) return 0;
+    i32 need = count + 2; /* slot 0 sentinel + 1..count+1 */
+    if (need <= *io_cap) return 1;
+    i32 ncap = (*io_cap > 0) ? (*io_cap * grow_factor) : init_cap;
+    if (ncap < need) ncap = need;
+    if (ncap > max_items + 1) ncap = max_items + 1;
+    void *nb = os_mem_realloc(*io_buf, (usize)ncap * elem_sz);
+    if (!nb) return 0;
+    if (*io_cap == 0) mem_zero(nb, elem_sz);
+    *io_buf = nb;
+    *io_cap = ncap;
+    return 1;
+}
+
 static UnityMetaH note_unity_meta_index_memory_entry(NoteUnityMetaCache *mc, Str guid32, Str rel_path) {
     if (!mc || !rel_path.data || rel_path.len <= 0) return unity_meta_h_nil();
     char norm[NUM_GUID_LEN + 1];
@@ -423,18 +439,12 @@ static UnityMetaH note_unity_meta_index_memory_entry(NoteUnityMetaCache *mc, Str
         return existing;
     }
 
-    if (mc->count >= NUM_MAX_ENTRIES) return unity_meta_h_nil();
-    i32 need = mc->count + 2; /* slot 0 sentinel + 1..count+1 */
-    if (need > mc->cap) {
-        i32 ncap = (mc->cap > 0) ? (mc->cap * NUM_GROW_FACTOR) : NUM_INIT_CAP;
-        if (ncap < need) ncap = need;
-        if (ncap > NUM_MAX_ENTRIES + 1) ncap = NUM_MAX_ENTRIES + 1;
-        UnityMetaEntry *ne = (UnityMetaEntry *)os_mem_realloc(mc->entries, (usize)ncap * sizeof(UnityMetaEntry));
-        if (!ne) return unity_meta_h_nil();
-        if (mc->cap == 0) mem_zero(&ne[0], sizeof(UnityMetaEntry));
-        mc->entries = ne;
-        mc->cap = ncap;
+    void *ebuf = mc->entries;
+    if (!nuv_pool_grow_sentinel(&ebuf, &mc->cap, mc->count, NUM_MAX_ENTRIES,
+                                NUM_INIT_CAP, NUM_GROW_FACTOR, sizeof(UnityMetaEntry))) {
+        return unity_meta_h_nil();
     }
+    mc->entries = (UnityMetaEntry *)ebuf;
 
     i32 slot_v = ++mc->count;
     UnityMetaEntry *dst = &mc->entries[slot_v];

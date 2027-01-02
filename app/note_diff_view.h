@@ -528,21 +528,18 @@ static void note_diff_draw_vbar(NoteUi *ui, NoteDiffView *dv, const NoteDiffGeom
         note_vscrollbar_end(c);
         return;
     }
-    i32 thumb_min = i32_min(trk.h, ui_sc(z, (f32)NE_VBAR_THUMB_MIN, UI_SCROLL_THUMB_MIN));
-    i32 inset = ui_sc(z, (f32)NE_VBAR_INSET, 1);
-    i32 thumb_h = i32_clamp(thumb_min, (i32)((f64)trk.h * ((f64)g->vis_rows / (f64)i32_max(1, dv->vis_count)) + NDIFF_HALF), trk.h);
-    i32 travel = i32_max(1, trk.h - thumb_h);
-    f64 frac = f64_clamp(0.0, ((f64)dv->scroll_row + (f64)dv->scroll_px_off / (f64)g->lh) / (f64)g->max_scroll_row, 1.0);
-    i32 thumb_y = trk.y + (i32)(frac * (f64)travel + NDIFF_HALF);
+    f64 ratio = (f64)g->vis_rows / (f64)i32_max(1, dv->vis_count);
+    f64 frac = ((f64)dv->scroll_row + (f64)dv->scroll_px_off / (f64)g->lh) / (f64)g->max_scroll_row;
+    NoteVbarGeom vg = note_vbar_thumb_geom(trk, z, ratio, frac);
     f64 drag_f = 0.0;
-    if (editor_sbar_drag_1d(ui, hot_trk, trk.y, trk.h, thumb_h, &thumb_y,
+    if (editor_sbar_drag_1d(ui, hot_trk, trk.y, trk.h, vg.thumb_r.h, &vg.thumb_r.y,
                             &dv->dragging_vbar, &dv->vbar_grab_y, inp->mouse_y, &drag_f)) {
         note_diff_scroll_jump(dv, (i32)(drag_f * (f64)g->max_scroll_row + NDIFF_HALF), g->max_scroll_row);
         *ui->f.needs_redraw = 1;
     }
     Color tc = editor_sbar_thumb_color(ui->th, dv->dragging_vbar, hot_trk);
     if (dv->hunk_count > 0 && !dv->dragging_vbar) tc.a = NDIFF_THUMB_OVERLAY_A;
-    draw_rect_fill(c, rect_make(trk.x + inset, thumb_y, i32_max(2, trk.w - inset * 2), thumb_h), tc);
+    draw_rect_fill(c, vg.thumb_r, tc);
     note_vscrollbar_end(c);
 }
 static void note_diff_draw_hbar(NoteUi *ui, NoteDiffView *dv, const NoteDiffGeom *g) {

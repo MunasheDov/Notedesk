@@ -195,18 +195,13 @@ static void note_unity_view_destroy(NoteUnityView *uv) {
 }
 
 static UnityObjH nuv_add_obj(NoteUnityView *uv, i32 class_id, i64 file_id, i64 line_no) {
-    if (!uv || uv->obj_count >= NUV_MAX_OBJS) return unity_obj_h_nil();
-    i32 need = uv->obj_count + 2;
-    if (need > uv->obj_cap) {
-        i32 ncap = (uv->obj_cap > 0) ? (uv->obj_cap * NUV_GROW_FACTOR) : NUV_INIT_OBJ_CAP;
-        if (ncap < need) ncap = need;
-        if (ncap > NUV_MAX_OBJS + 1) ncap = NUV_MAX_OBJS + 1;
-        UnitySceneObj *no = (UnitySceneObj *)os_mem_realloc(uv->objs, (usize)ncap * sizeof(UnitySceneObj));
-        if (!no) return unity_obj_h_nil();
-        if (uv->obj_cap == 0) mem_zero(&no[0], sizeof(UnitySceneObj));
-        uv->objs = no;
-        uv->obj_cap = ncap;
+    if (!uv) return unity_obj_h_nil();
+    void *obuf = uv->objs;
+    if (!nuv_pool_grow_sentinel(&obuf, &uv->obj_cap, uv->obj_count, NUV_MAX_OBJS,
+                                NUV_INIT_OBJ_CAP, NUV_GROW_FACTOR, sizeof(UnitySceneObj))) {
+        return unity_obj_h_nil();
     }
+    uv->objs = (UnitySceneObj *)obuf;
     i32 sv = ++uv->obj_count;
     UnitySceneObj *o = &uv->objs[sv];
     mem_zero(o, sizeof(*o));

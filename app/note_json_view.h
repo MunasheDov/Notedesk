@@ -8,8 +8,8 @@ enum {
     NJT_NODE_PAD = 1, NJT_ERR_CAP = 160, NJT_BADGE_CAP = 48, NJT_VAL_PREVIEW_CAP = 256, NJT_KEY_PREVIEW_CAP = 128,
     NJT_PATH_CAP = 1024, NJT_BAR_MIN_H = 22, NJT_BAR_PAD_MIN = 6, NJT_BAR_GAP_MIN = 3, NJT_BTN_PAD_MIN = 10,
     NJT_FONT_PX_MIN = 8, NJT_FONT_PX_MAX = 72, NJT_LINE_PAD_Y = 4, NJT_PAD_X = 10, NJT_PAD_X_MIN = 6,
-    NJT_INDENT_MIN = 14, NJT_TRI_BOX_MIN = 12, NJT_TRI_RAD_MIN = 3, NJT_VBAR_MIN_W = 8, NJT_VBAR_MIN_H = 4,
-    NJT_VBAR_THUMB_MIN = 24, NJT_VBAR_INSET = 2, NJT_WHEEL_ROWS = 3, NJT_PAGE_MIN_ROWS = 4, NJT_ZEBRA_ALPHA = 10,
+    NJT_INDENT_MIN = 14, NJT_TRI_BOX_MIN = 12, NJT_TRI_RAD_MIN = 3, NJT_VBAR_MIN_W = 8,
+    NJT_WHEEL_ROWS = 3, NJT_PAGE_MIN_ROWS = 4, NJT_ZEBRA_ALPHA = 10,
     NJT_SEL_ALPHA = 44, NJT_SEL_BAR_W = 2, NJT_AUTO_COLLAPSE_N = 128, NJT_AUTO_COLLAPSE_D = 2, NJT_CTRL_CHAR_LIM = 0x20,
     NJT_UNICODE_ESC_LEN = 4, NJT_TRUE_LEN = 4, NJT_FALSE_LEN = 5, NJT_NULL_LEN = 4, NJT_MAX_ITER_MULT = 2,
     NJT_MAX_ITER_EXTRA = 32, NJT_FIND_MIN_W = 100, NJT_FIND_MAX_W = 210, NJT_CTX_ITEM_COUNT = 3, NJT_CTX_MIN_W = 152,
@@ -671,36 +671,11 @@ static void njt_draw_action_bar(NoteUi *ui, NoteTab *tab, NoteJsonTree *jt, cons
     note_surface_end(c);
 }
 static void njt_vbar_step(NoteUi *ui, NoteJsonTree *jt, const NoteJsonGeom *g, b32 draw_pass) {
-    SwCanvas *c = ui->f.c;
-    const OS_Input *inp = ui->f.inp;
-    Rect sr = g->vbar_r;
-    b32 hot = draw_pass ? note_vscrollbar_begin(c, inp, ui->f.allow_input, sr) : (ui->f.allow_input && ui_region_contains(sr, inp->mouse_x, inp->mouse_y));
-    if (draw_pass) draw_rect_fill(c, sr, ui->th->scroll_track);
-    if (!jt || g->max_scroll_row <= 0 || sr.h <= NJT_VBAR_MIN_H) {
-        if (jt) jt->dragging_vbar = 0;
-        if (draw_pass) note_vscrollbar_end(c);
-        return;
-    }
-    i32 tmin = i32_min(sr.h, ui_sc(ui->f.scale, (f32)NJT_VBAR_THUMB_MIN, UI_SCROLL_THUMB_MIN)), ins = ui_sc(ui->f.scale, (f32)NJT_VBAR_INSET, 1);
-    i32 tw = i32_max(2, sr.w - ins * 2), tx = sr.x + (sr.w - tw) / 2;
-    i32 th = i32_clamp(tmin, (i32)((f64)sr.h * ((f64)g->vis_rows / (f64)i32_max(1, jt->vis_count)) + (f64)NJT_HALF_ROUND), sr.h);
-    i32 trv = i32_max(1, sr.h - th), ty = sr.y + (i32)(f64_clamp(0.0, (f64)jt->scroll_row / (f64)g->max_scroll_row, 1.0) * (f64)trv + (f64)NJT_HALF_ROUND);
-    if (!draw_pass) {
-        if (hot && inp->btn_pressed[OS_MBTN_LEFT]) {
-            jt->dragging_vbar = 1;
-            jt->vbar_grab_y = (inp->mouse_y >= ty && inp->mouse_y < ty + th) ? (inp->mouse_y - ty) : (th / 2);
-        }
-        if (!inp->btn_down[OS_MBTN_LEFT]) jt->dragging_vbar = 0;
-        else if (jt->dragging_vbar) {
-            i32 np = i32_clamp(0, inp->mouse_y - sr.y - jt->vbar_grab_y, trv);
-            jt->scroll_row = i32_clamp(0, (i32)(((f64)np / (f64)trv) * (f64)g->max_scroll_row + (f64)NJT_HALF_ROUND), g->max_scroll_row);
-            if (ui->f.needs_redraw) *ui->f.needs_redraw = 1;
-        }
-        return;
-    }
-    if ((hot || jt->dragging_vbar) && ui->f.cursor) *ui->f.cursor = OS_CURSOR_HAND;
-    draw_rect_fill(c, rect_make(tx, ty, tw, th), jt->dragging_vbar ? ui->th->accent_bg : (hot ? ui->th->scroll_thumb_hot : ui->th->scroll_thumb));
-    note_vscrollbar_end(c);
+    i64 scroll = jt ? (i64)jt->scroll_row : 0;
+    note_vbar_step_i64(&ui->f, ui->th, g->vbar_r, (i64)g->vis_rows, jt ? (i64)jt->vis_count : 0,
+                       (i64)g->max_scroll_row, jt ? &scroll : 0, jt ? &jt->dragging_vbar : 0,
+                       jt ? &jt->vbar_grab_y : 0, draw_pass);
+    if (jt) jt->scroll_row = (i32)scroll;
 }
 static void njt_draw_row(NoteUi *ui, const NoteJsonTree *jt, const NoteJsonGeom *g, i32 vrow, i32 ry) {
     SwCanvas *c = ui->f.c;

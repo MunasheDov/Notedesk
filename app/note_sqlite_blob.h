@@ -483,9 +483,8 @@ b32 note_sqlite_save_blob_tab(NoteApp *app, NoteTab *tab) {
 
     ArenaTemp sc = scratch_begin(0, 0);
     Str reply = STR_EMPTY;
-    char *err = arena_push(sc.arena, char, NSQL_ERR_CAP);
-    b32 ok = !pay.oom && nsql_plugin_call(app, STR("commit"), str_make(pay.data, pay.len), sc.arena, &reply, err, NSQL_ERR_CAP);
-    note_exp_buf_free(&pay);
+    char *err = 0;
+    b32 ok = nsql_commit_payload(app, &pay, sc.arena, &reply, &err);
     if (!ok) {
         note_app_set_status_fmt(app, "Failed to save SQLite BLOB: %s", err[0] ? err : "plugin error");
         scratch_end(sc);

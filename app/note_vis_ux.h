@@ -132,94 +132,13 @@ static inline void nvp_ux_draw_focus_ring(SwCanvas *c, const ThemePalette *th,
 Str note_vis_export_png_bytes(Arena *a, const u32 *fb, i32 stride, Rect r) {
     if (!a || !fb || stride <= 0 || r.x < 0 || r.y < 0 || r.w <= 0 || r.h <= 0) return STR_EMPTY;
     if (r.x + r.w > stride) return STR_EMPTY;
-
-    usize row_bytes = 1u + (usize)r.w * (usize)PNG_RGB_CHANNELS;
-    usize raw_len = row_bytes * (usize)r.h;
-    usize n_blocks = (raw_len + (usize)PNG_STORED_BLK_MAX - 1u) / (usize)PNG_STORED_BLK_MAX;
-    if (n_blocks == 0u) n_blocks = 1u;
-    usize zlib_len = (usize)PNG_ZLIB_HDR_BYTES + raw_len + n_blocks * (usize)PNG_STORED_BLK_HDR +
-                     (usize)PNG_ZLIB_ADLER_LEN;
-    usize total_cap = (usize)PNG_SIG_BYTES +
-                      ((usize)PNG_CHUNK_OVERHEAD + (usize)PNG_IHDR_DATA_LEN) +
-                      ((usize)PNG_CHUNK_OVERHEAD + zlib_len) +
-                      (usize)PNG_CHUNK_OVERHEAD;
-
-    u8 *out = arena_push_raw(a, u8, (isize)total_cap);
+    usize cap = png_encode_stored_size(r.w, r.h, 0);
+    if (cap == 0u) return STR_EMPTY;
+    u8 *out = arena_push_raw(a, u8, (isize)cap);
     if (!out) return STR_EMPTY;
-
-    static const u8 kPngSig[PNG_SIG_BYTES] = { 137, 80, 78, 71, 13, 10, 26, 10 };
-    mem_copy(out, kPngSig, PNG_SIG_BYTES);
-    usize off = PNG_SIG_BYTES;
-
-    u8 ihdr[PNG_IHDR_DATA_LEN];
-    mem_zero(ihdr, sizeof(ihdr));
-    png_put_be32(ihdr, (u32)r.w);
-    png_put_be32(ihdr + PNG_IHDR_H_OFF, (u32)r.h);
-    ihdr[PNG_IHDR_DEPTH_OFF] = PNG_BIT_DEPTH_8;
-    ihdr[PNG_IHDR_COLOR_OFF] = PNG_COLOR_TYPE_RGB;
-    ihdr[PNG_IHDR_COMP_OFF] = 0;
-    ihdr[PNG_IHDR_FILT_OFF] = 0;
-    ihdr[PNG_IHDR_INTER_OFF] = 0;
-    off += png_write_chunk(out + off, "IHDR", ihdr, sizeof(ihdr));
-
-    ArenaTemp sc = scratch_begin(&a, 1);
-    u8 *raw = arena_push_raw(sc.arena, u8, (isize)raw_len);
-    u8 *zbuf = arena_push_raw(sc.arena, u8, (isize)zlib_len);
-    if (!raw || !zbuf) {
-        scratch_end(sc);
-        return STR_EMPTY;
-    }
-
-    u32 a1 = 1u;
-    u32 a2 = 0u;
-    u8 *rp = raw;
-    for (i32 y = 0; y < r.h; ++y) {
-        *rp++ = 0u;
-        png_adler_step(&a1, &a2, 0u);
-        const u32 *src = fb + (usize)(r.y + y) * (usize)stride + (usize)r.x;
-        for (i32 x = 0; x < r.w; ++x) {
-            u32 px = src[x];
-            u8 cr = (u8)((px >> PNG_SHIFT_16) & BYTE_MASK);
-            u8 cg = (u8)((px >> PNG_SHIFT_8) & BYTE_MASK);
-            u8 cb = (u8)(px & BYTE_MASK);
-            *rp++ = cr;
-            *rp++ = cg;
-            *rp++ = cb;
-            png_adler_step(&a1, &a2, cr);
-            png_adler_step(&a1, &a2, cg);
-            png_adler_step(&a1, &a2, cb);
-        }
-    }
-
-    usize zoff = 0u;
-    zbuf[zoff++] = (u8)PNG_ZLIB_CMF;
-    zbuf[zoff++] = (u8)PNG_ZLIB_FLG;
-    usize rem = raw_len;
-    usize rpos = 0u;
-    while (rem > 0u) {
-        usize chunk = (rem > (usize)PNG_STORED_BLK_MAX) ? (usize)PNG_STORED_BLK_MAX : rem;
-        u8 bfinal = (chunk == rem) ? 1u : 0u;
-        u16 len16 = (u16)chunk;
-        u16 nlen16 = (u16)(~len16);
-        zbuf[zoff++] = bfinal;
-        zbuf[zoff++] = (u8)(len16 & BYTE_MASK);
-        zbuf[zoff++] = (u8)((len16 >> PNG_SHIFT_8) & BYTE_MASK);
-        zbuf[zoff++] = (u8)(nlen16 & BYTE_MASK);
-        zbuf[zoff++] = (u8)((nlen16 >> PNG_SHIFT_8) & BYTE_MASK);
-        mem_copy(zbuf + zoff, raw + rpos, chunk);
-        zoff += chunk;
-        rpos += chunk;
-        rem -= chunk;
-    }
-    u32 adler = (a2 << PNG_SHIFT_16) | a1;
-    png_put_be32(zbuf + zoff, adler);
-    zoff += PNG_ZLIB_ADLER_LEN;
-
-    off += png_write_chunk(out + off, "IDAT", zbuf, zoff);
-    off += png_write_chunk(out + off, "IEND", 0, 0u);
-    scratch_end(sc);
-
-    return str_make(out, (isize)off);
+    usize len = 0u;
+    if (!png_encode_stored_buf(out, cap, fb, stride, r.x, r.y, r.w, r.h, 0, &len)) return STR_EMPTY;
+    return str_make(out, (isize)len);
 }
 
 static inline void nvp_ux_build_png_path(const NoteTab *tab, char *out, isize cap) {
@@ -276,4 +195,62 @@ static inline void nvp_ux_draw_png_btn(NoteUi *ui, NoteTab *tab, NoteVisKind kin
     Rect br = rect_cut_right(rem, png_w);
     (void)rect_cut_right(rem, gap);
     if (ui_button(&ui->f, br, png_lbl, f11, 1, 0, 0, 0).clicked) nvp_ux_export_png(ui, tab, body_r);
+}
+
+/* ---- Viewstate Snapshot Persistence ---- */
+
+static inline f32 nvp_clamp_f32(f32 v, f32 lo, f32 hi, f32 def) {
+    return (v == v && f32_abs(v) <= N3D_F32_MAX) ? f32_clamp(lo, v, hi) : def;
+}
+
+b32 note_vis_preview_get_snap(const NoteTab *tab, NoteVisViewSnap *out) {
+    if (!tab || !out || !tab->vis_preview) return 0;
+    const NoteVisPreview *vp = (const NoteVisPreview *)tab->vis_preview;
+    *out = (NoteVisViewSnap){
+        .yaw = vp->cam.yaw, .pitch = vp->cam.pitch, .dist = vp->cam.dist,
+        .pan_x = vp->cam.pan_x, .pan_y = vp->cam.pan_y,
+        .target_x = vp->cam.target[0], .target_y = vp->cam.target[1], .target_z = vp->cam.target[2],
+        .selected_obj = n3d_obj_h_to_idx0(vp->selected_obj),
+        .shade_mode = (u8)vp->shade_mode, .prev_solid_mode = (u8)vp->prev_solid_mode,
+        .cam_preset = (u8)vp->cam.cam_preset, .ctrl_preset = (u8)vp->cam.ctrl_preset,
+        .show_grid = vp->show_grid ? 1 : 0, .spin_active = vp->cam.spin_active ? 1 : 0,
+        .preview_focused = vp->preview_focused ? 1 : 0,
+        .svg_zoom = vp->svg_zoom, .svg_pan_x = vp->svg_pan_x, .svg_pan_y = vp->svg_pan_y,
+        .svg_bg_mode = (u8)vp->svg_bg_mode, .svg_custom_bg_rgb = vp->svg_custom_bg_rgb & (u32)N3D_WHITE_RGB,
+        .mtl_scroll_y = i32_max(0, vp->mtl_scroll_y),
+    };
+    return 1;
+}
+
+void note_vis_preview_set_snap(NoteTab *tab, const NoteVisViewSnap *in) {
+    NoteVisPreview *vp = (tab && in) ? nvp_ensure_state(tab) : 0;
+    if (!vp) return;
+    vp->cam.yaw = nvp_clamp_f32(in->yaw, -VIS_COORD_MAX, VIS_COORD_MAX, N3D_DEF_YAW);
+    vp->cam.pitch = nvp_clamp_f32(in->pitch, -N3D_PITCH_LIMIT, N3D_PITCH_LIMIT, N3D_DEF_PITCH);
+    vp->cam.dist = nvp_clamp_f32(in->dist, N3D_DIST_MIN, N3D_DIST_MAX, N3D_DEF_DIST);
+    vp->cam.pan_x = nvp_clamp_f32(in->pan_x, -N3D_PAN_LIMIT, N3D_PAN_LIMIT, 0.0f);
+    vp->cam.pan_y = nvp_clamp_f32(in->pan_y, -N3D_PAN_LIMIT, N3D_PAN_LIMIT, 0.0f);
+    vp->cam.target[0] = nvp_clamp_f32(in->target_x, -N3D_PAN_LIMIT, N3D_PAN_LIMIT, 0.0f);
+    vp->cam.target[1] = nvp_clamp_f32(in->target_y, -N3D_PAN_LIMIT, N3D_PAN_LIMIT, 0.0f);
+    vp->cam.target[2] = nvp_clamp_f32(in->target_z, -N3D_PAN_LIMIT, N3D_PAN_LIMIT, 0.0f);
+    vp->cam.cam_preset = (in->cam_preset < (u8)N3D_CAM_COUNT) ? (Note3dCamPreset)in->cam_preset : N3D_CAM_ISO;
+    vp->cam.ctrl_preset = (in->ctrl_preset < (u8)N3D_CTRL_COUNT) ? (Note3dCtrlPreset)in->ctrl_preset : N3D_CTRL_STANDARD;
+    vp->cam.spin_active = in->spin_active ? 1 : 0;
+    vp->cam.focus_anim = 0;
+    vp->selected_obj = n3d_obj_h_from_idx0(in->selected_obj);
+    vp->shade_mode = (in->shade_mode < (u8)N3D_SHADE_COUNT) ? (Note3dShadingMode)in->shade_mode : N3D_SHADE_LIT;
+    vp->prev_solid_mode = (in->prev_solid_mode < (u8)N3D_SHADE_COUNT && in->prev_solid_mode != (u8)N3D_SHADE_WIRE)
+                              ? (Note3dShadingMode)in->prev_solid_mode : N3D_SHADE_LIT;
+    vp->show_grid = in->show_grid ? 1 : 0;
+    vp->preview_focused = in->preview_focused ? 1 : 0;
+    vp->svg_zoom = nvp_clamp_f32(in->svg_zoom, SVG_ZOOM_MIN, SVG_ZOOM_MAX, 1.0f);
+    vp->svg_pan_x = nvp_clamp_f32(in->svg_pan_x, -VIS_COORD_MAX, VIS_COORD_MAX, 0.0f);
+    vp->svg_pan_y = nvp_clamp_f32(in->svg_pan_y, -VIS_COORD_MAX, VIS_COORD_MAX, 0.0f);
+    vp->svg_bg_mode = (in->svg_bg_mode < (u8)NVP_SVG_BG_COUNT) ? (NoteSvgBgMode)in->svg_bg_mode : SVG_BG_AUTO;
+    vp->svg_custom_bg_rgb = in->svg_custom_bg_rgb & (u32)N3D_WHITE_RGB;
+    vp->mtl_scroll_y = i32_max(0, in->mtl_scroll_y);
+    vp->state_restored = 1;
+    vp->model_path_hash = hash64_str(str_from_cstr(tab->path));
+    vp->cache_valid = 0;
+    nvp_svg_sync_hex_box(vp);
 }
