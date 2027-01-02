@@ -30,7 +30,13 @@ static const u32 WIN32_MEM_BYTE_REP32 = 0x01010101u;
 typedef u32 __attribute__((aligned(1), may_alias)) win_u32u;
 #endif
 
-static __attribute__((optimize("no-tree-loop-distribute-patterns")))
+#if defined(__GNUC__) && !defined(__clang__)
+#define WIN32_NO_LOOP_DIST __attribute__((optimize("no-tree-loop-distribute-patterns")))
+#else
+#define WIN32_NO_LOOP_DIST
+#endif
+
+static WIN32_NO_LOOP_DIST
 void *win32_memcpy_fwd(void *dst, const void *src, usize n) {
     if (n == 0 || dst == src) return dst;
     u8 *d = (u8 *)dst;
@@ -76,12 +82,12 @@ void *win32_memcpy_fwd(void *dst, const void *src, usize n) {
     return dst;
 }
 
-__attribute__((used, optimize("no-tree-loop-distribute-patterns")))
+__attribute__((used)) WIN32_NO_LOOP_DIST
 void *memcpy(void *dst, const void *src, usize n) {
     return win32_memcpy_fwd(dst, src, n);
 }
 
-__attribute__((used, optimize("no-tree-loop-distribute-patterns")))
+__attribute__((used)) WIN32_NO_LOOP_DIST
 void *memset(void *dst, int v, usize n) {
     u8 *d = (u8 *)dst;
     u8 b = (u8)v;
@@ -122,7 +128,7 @@ void *memset(void *dst, int v, usize n) {
     return dst;
 }
 
-__attribute__((used, optimize("no-tree-loop-distribute-patterns")))
+__attribute__((used)) WIN32_NO_LOOP_DIST
 void *memmove(void *dst, const void *src, usize n) {
     if (n == 0 || dst == src) return dst;
     u8 *d = (u8 *)dst;
@@ -175,7 +181,7 @@ void *memmove(void *dst, const void *src, usize n) {
     return dst;
 }
 
-__attribute__((used, optimize("no-tree-loop-distribute-patterns")))
+__attribute__((used)) WIN32_NO_LOOP_DIST
 int memcmp(const void *a, const void *b, usize n) {
     const u8 *x = (const u8 *)a;
     const u8 *y = (const u8 *)b;
@@ -821,13 +827,28 @@ b32 os_window_init(i32 w, i32 h, const char *title) {
     i32 frame_h = 0;
     win32_calc_frame_size(&frame_w, &frame_h);
 
+    i32 win_x = CW_USEDEFAULT;
+    i32 win_y = CW_USEDEFAULT;
+    RECT wa = {0};
+    if ((!g_has_init_placement || !g_init_placement.has_pos) &&
+        SystemParametersInfoA(SPI_GETWORKAREA, 0, &wa, 0)) {
+        i32 wa_w = (i32)(wa.right - wa.left);
+        i32 wa_h = (i32)(wa.bottom - wa.top);
+        if (wa_w > WIN32_FB_MIN_DIM && wa_h > WIN32_FB_MIN_DIM) {
+            if (init_w + frame_w > wa_w) init_w = i32_max(WIN32_FB_MIN_DIM, wa_w - frame_w);
+            if (init_h + frame_h > wa_h) init_h = i32_max(WIN32_FB_MIN_DIM, wa_h - frame_h);
+            win_x = (i32)wa.left + i32_max(0, (wa_w - (init_w + frame_w)) / 2);
+            win_y = (i32)wa.top + i32_max(0, (wa_h - (init_h + frame_h)) / 2);
+        }
+    }
+
     const char *t0 = (title && title[0]) ? title : (g_win.pending_title[0] ? g_win.pending_title : "Window");
     wchar_t wtitle[WIN32_TITLE_CAP];
     win32_utf8_to_wide(t0, cstr_len(t0), wtitle, WIN32_TITLE_CAP);
 
     g_win.hwnd = win32_create_window_ex_w(
         0, wc.lpszClassName, wtitle, WS_OVERLAPPEDWINDOW,
-        CW_USEDEFAULT, CW_USEDEFAULT, init_w + frame_w, init_h + frame_h,
+        win_x, win_y, init_w + frame_w, init_h + frame_h,
         0, 0, hinst, 0);
     if (!g_win.hwnd) return 0;
     win32_init_window_hooks(g_win.hwnd);

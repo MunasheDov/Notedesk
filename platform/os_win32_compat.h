@@ -446,6 +446,44 @@ static inline b32 win32_get_char_advance(HDC dc, UINT glyph_or_cp, b32 is_gid, i
     return 0;
 }
 
+static inline void win32_gdi_fill_ascii_adv(HDC dc, OS_FontPage *pg, i32 px) {
+    if (!dc || !pg) return;
+    INT widths[OS_ASCII_GLYPH_CAP];
+    mem_zero(widths, sizeof(widths));
+    BOOL got_w = GetCharWidth32A(dc, (UINT)ASCII_SPACE,
+                                 (UINT)(ASCII_SPACE + OS_ASCII_GLYPH_CAP - 1), widths);
+    i32 def_adv = i32_max(1, px / 2);
+    for (i32 i = 0; i < OS_ASCII_GLYPH_CAP; ++i) {
+        i32 adv = (got_w && widths[i] > 0) ? (i32)widths[i] : def_adv;
+        pg->ascii_adv[i]      = (i16)adv;
+        pg->ascii_adv_26_6[i] = (i16)(adv << OS_FONT_ADV_SHIFT);
+    }
+}
+
+static inline void win32_gdi_fill_kern_table(HDC dc, OS_FontPage *pg, i32 px) {
+    if (!dc || !pg) return;
+    DWORD n_pairs = win32_get_kerning_pairs_w(dc, 0, 0);
+    if (n_pairs == 0) return;
+    KERNINGPAIR *pairs = (KERNINGPAIR *)os_mem_alloc((usize)n_pairs * sizeof(KERNINGPAIR));
+    if (!pairs) return;
+    DWORD got = win32_get_kerning_pairs_w(dc, n_pairs, pairs);
+    i32 lim = i32_max(1, px / 2);
+    u32 ascii_last = (u32)(ASCII_SPACE + OS_ASCII_GLYPH_CAP - 1);
+    for (DWORD i = 0; i < got; ++i) {
+        u32 c1 = (u32)pairs[i].wFirst;
+        u32 c2 = (u32)pairs[i].wSecond;
+        if (c1 >= ASCII_SPACE && c1 <= ascii_last &&
+            c2 >= ASCII_SPACE && c2 <= ascii_last) {
+            i32 ka = (i32)pairs[i].iKernAmount;
+            if (ka >= -lim && ka <= lim) {
+                pg->ascii_kern_26_6[c1 - ASCII_SPACE][c2 - ASCII_SPACE] =
+                    (i16)(ka << OS_FONT_ADV_SHIFT);
+            }
+        }
+    }
+    os_mem_free(pairs);
+}
+
 /* ---- Named Pipes, CancelIo & File Locking (NT-Only, Graceful Fallback on Win9x) ---- */
 
 static inline HANDLE win32_create_named_pipe_a(LPCSTR name, DWORD open_mode, DWORD pipe_mode,

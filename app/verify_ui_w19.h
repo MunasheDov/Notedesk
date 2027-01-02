@@ -381,10 +381,11 @@ static i32 vui_scen_w19_3d_viewer_modes(VuiSession *s, const char *name) {
         viols += vui_w19_pick_3d_dropdown(s, name, STR("Normals"), STR("Wire + Solid"));
         viols += vui_w19_pick_3d_dropdown(s, name, STR("Wire + Solid"), STR("Lit (Smooth)"));
 
-        /* Controls Preset dropdown: Standard -> Blender -> Maya -> CAD */
+        /* Controls Preset dropdown: Standard -> Blender -> Maya -> CAD -> Standard */
         viols += vui_w19_pick_3d_dropdown(s, name, STR("Standard"), STR("Blender"));
         viols += vui_w19_pick_3d_dropdown(s, name, STR("Blender"), STR("Maya"));
         viols += vui_w19_pick_3d_dropdown(s, name, STR("Maya"), STR("CAD"));
+        viols += vui_w19_pick_3d_dropdown(s, name, STR("CAD"), STR("Standard"));
 
         /* Camera View dropdown: View: Iso -> Front -> Side -> Top -> Iso */
         viols += vui_w19_pick_3d_dropdown(s, name, STR("View: Iso"), STR("Front"));

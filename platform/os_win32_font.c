@@ -269,7 +269,13 @@ static void win_reset_all_atlases(void) {
             WinFontBucket *b = g_font_table[s][i];
             if (!b) continue;
             os_font_atlas_reset(&b->atlas);
-            if (g_face_metrics[s].ready) os_font_atlas_apply_face_metrics(&b->atlas, &g_face_metrics[s], b->px);
+            if (g_face_metrics[s].ready) {
+                os_font_atlas_apply_face_metrics(&b->atlas, &g_face_metrics[s], b->px);
+            } else if (g_font_dc && b->primary) {
+                HGDIOBJ old = SelectObject(g_font_dc, b->primary);
+                win32_gdi_fill_ascii_adv(g_font_dc, &b->atlas.page, b->px);
+                SelectObject(g_font_dc, old);
+            }
         }
     }
 }
@@ -643,6 +649,7 @@ static WinFontBucket *win_font_get_bucket(OS_FontStyle style, i32 px) {
             b->atlas.page.metrics.descent     = desc;
             b->atlas.page.metrics.line_height = lh;
         }
+        win32_gdi_fill_ascii_adv(g_font_dc, &b->atlas.page, px);
         SelectObject(g_font_dc, old);
     }
     return b;
@@ -932,23 +939,7 @@ static void win_ensure_kern_table(WinFontBucket *b) {
 
     if (g_font_dc && b->primary) {
         HGDIOBJ old = SelectObject(g_font_dc, b->primary);
-        DWORD n_pairs = win32_get_kerning_pairs_w(g_font_dc, 0, 0);
-        if (n_pairs > 0) {
-            KERNINGPAIR *pairs = (KERNINGPAIR *)os_mem_alloc((usize)n_pairs * sizeof(KERNINGPAIR));
-            if (pairs) {
-                DWORD got = win32_get_kerning_pairs_w(g_font_dc, n_pairs, pairs);
-                for (DWORD i = 0; i < got; ++i) {
-                    u32 c1 = (u32)pairs[i].wFirst;
-                    u32 c2 = (u32)pairs[i].wSecond;
-                    if (c1 >= ASCII_SPACE && c1 <= OS_FONT_ASCII_LAST &&
-                        c2 >= ASCII_SPACE && c2 <= OS_FONT_ASCII_LAST) {
-                        b->atlas.page.ascii_kern_26_6[c1 - ASCII_SPACE][c2 - ASCII_SPACE] =
-                            (i16)(pairs[i].iKernAmount << OS_FONT_ADV_SHIFT);
-                    }
-                }
-                os_mem_free(pairs);
-            }
-        }
+        win32_gdi_fill_kern_table(g_font_dc, &b->atlas.page, b->px);
         SelectObject(g_font_dc, old);
     }
 }
