@@ -575,11 +575,22 @@ b32 note_named_sess_load(NoteApp *app, Str name) {
                     Str body = (rec->content_ptr && rec->content_len > 0)
                                    ? str_make(rec->content_ptr, rec->content_len)
                                    : STR_EMPTY;
-                    doc_set_text_mem(&t->doc, body);
+                    NoteEncoding orig_enc = t->doc.encoding;
+                    doc_set_text_mem_with_encoding(&t->doc, body, NOTE_ENC_UTF8, 1);
+                    t->doc.encoding = orig_enc;
+                    cstr_copy_cstr(t->doc.orig_path, (isize)sizeof(t->doc.orig_path), t->path);
                     t->doc.eol = (rec->eol < (u8)NOTE_EOL_COUNT) ? (NoteEol)rec->eol : NOTE_EOL_LF;
                     t->doc.has_bom = ((rec->flags & (u32)NDS_TF_HAS_BOM) != 0u) ? 1 : 0;
-                    t->doc.dirty = is_dirty ? 1 : 0;
-                    t->doc.saved_gen = is_dirty ? 0 : t->doc.edit_gen;
+                    if (is_dirty) {
+                        t->doc.clean_bytes = IDX_NONE;
+                        t->doc.has_clean_hash = 0;
+                        t->doc.edit_gen++;
+                        t->doc.dirty = 1;
+                        t->doc.saved_gen = 0;
+                    } else {
+                        t->doc.dirty = 0;
+                        t->doc.saved_gen = t->doc.edit_gen;
+                    }
                     note_app_refresh_tab_meta(app, t);
                 }
                 nds_apply_tab_extras(app, t, rec);
@@ -606,6 +617,9 @@ b32 note_named_sess_load(NoteApp *app, Str name) {
                     doc_set_text_mem(&t->doc, str_make(rec->content_ptr, rec->content_len));
                     t->doc.eol = (rec->eol < (u8)NOTE_EOL_COUNT) ? (NoteEol)rec->eol : NOTE_EOL_LF;
                     t->doc.has_bom = ((rec->flags & (u32)NDS_TF_HAS_BOM) != 0u) ? 1 : 0;
+                    t->doc.clean_bytes = IDX_NONE;
+                    t->doc.has_clean_hash = 0;
+                    t->doc.edit_gen++;
                     t->doc.dirty = 1;
                     t->doc.saved_gen = 0;
                     note_app_refresh_tab_meta(app, t);
@@ -625,8 +639,16 @@ b32 note_named_sess_load(NoteApp *app, Str name) {
                 t->doc.eol = (rec->eol < (u8)NOTE_EOL_COUNT) ? (NoteEol)rec->eol : NOTE_EOL_LF;
                 t->doc.has_bom = ((rec->flags & (u32)NDS_TF_HAS_BOM) != 0u) ? 1 : 0;
                 b32 need_autosave = (is_dirty || (!t->scratch_has_file && t->doc.total_bytes > 0)) ? 1 : 0;
-                t->doc.dirty = need_autosave;
-                t->doc.saved_gen = need_autosave ? 0 : t->doc.edit_gen;
+                if (need_autosave) {
+                    t->doc.clean_bytes = IDX_NONE;
+                    t->doc.has_clean_hash = 0;
+                    t->doc.edit_gen++;
+                    t->doc.dirty = 1;
+                    t->doc.saved_gen = 0;
+                } else {
+                    t->doc.dirty = 0;
+                    t->doc.saved_gen = t->doc.edit_gen;
+                }
                 if (need_autosave && t->scratch_dirty_since == 0.0) t->scratch_dirty_since = app->last_time_sec;
                 note_app_refresh_tab_meta(app, t);
                 nds_apply_tab_extras(app, t, rec);

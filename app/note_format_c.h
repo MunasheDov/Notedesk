@@ -13,6 +13,7 @@ enum {
     FMTC_PUB_KW_LEN  = 6,
     FMTC_PRI_KW_LEN  = 7,
     FMTC_PRO_KW_LEN  = 9,
+    FMTC_RAW_DELIM_CAP = 16,
 };
 
 static b32 fmt_lang_is_clike(SynLang lang) {
@@ -97,18 +98,111 @@ static i32 fmtc_case_extra_indent(u64 case_mask, i32 brace_depth) {
     return extra;
 }
 
-static b32 fmt_format_clike(Str src, b32 use_spaces, i32 indent_w, FmtBuf *out) {
+static b32 fmtc_is_cpp_digit_sep(Str tr, isize i) {
+    if (i <= 0 || i + 1 >= tr.len) return 0;
+    return (fmtc_is_ident_ch(tr.data[i - 1]) && fmtc_is_ident_ch(tr.data[i + 1])) ? 1 : 0;
+}
+
+static b32 fmtc_rust_starts_char_lit(Str tr, isize i) {
+    if (i + 2 >= tr.len) return 0;
+    if (tr.data[i + 1] == '\\') return 1;
+    if (tr.data[i + 2] == '\'') return 1;
+    return 0;
+}
+
+static b32 fmtc_is_raw_delim_ch(u8 c) {
+    return (c != ' ' && c != '\t' && c != '\\' && c != '(' && c != ')') ? 1 : 0;
+}
+
+static void fmtc_scan_bcmt_only(Str tr, b32 *io_bcmt) {
+    for (isize i = 0; i + 1 < tr.len; ++i) {
+        if (*io_bcmt) {
+            if (tr.data[i] == '*' && tr.data[i + 1] == '/') {
+                *io_bcmt = 0;
+                i++;
+            }
+        } else if (tr.data[i] == '/' && tr.data[i + 1] == '*') {
+            *io_bcmt = 1;
+            i++;
+        } else if (tr.data[i] == '/' && tr.data[i + 1] == '/') {
+            break;
+        }
+    }
+}
+
+static b32 fmt_format_clike(Str src, SynLang lang, b32 use_spaces, i32 indent_w, FmtBuf *out) {
     i32 brace_depth = 0;
     i32 paren_depth = 0;
     b32 in_bcmt = 0;
     b32 in_preproc = 0;
+    b32 in_bt = 0;
+    b32 in_tquote = 0;
+    b32 in_cs_verbatim = 0;
+    i32 rust_raw_hashes = -1;
+    b32 in_cpp_raw = 0;
+    u8 cpp_raw_delim[FMTC_RAW_DELIM_CAP];
+    isize cpp_raw_delim_len = 0;
     b32 pending_single = 0;
     u64 switch_mask = 0u;
     u64 case_mask = 0u;
     i32 blank_run = 0;
+    b32 is_c_or_cpp = (lang == SYN_LANG_C || lang == SYN_LANG_CPP) ? 1 : 0;
+    b32 has_bt = (lang == SYN_LANG_JS || lang == SYN_LANG_GO || lang == SYN_LANG_ODIN) ? 1 : 0;
+    b32 has_tquote = (lang == SYN_LANG_JAVA || lang == SYN_LANG_CSHARP) ? 1 : 0;
 
     for (isize pos = 0; pos < src.len && !out->oom;) {
         Str raw = fmt_next_line(src, &pos);
+        b32 in_ml_str = (in_bt || in_tquote || in_cs_verbatim || rust_raw_hashes >= 0 || in_cpp_raw) ? 1 : 0;
+        if (in_ml_str) {
+            fmt_buf_str(out, raw);
+            fmt_buf_ch(out, '\n');
+            blank_run = 0;
+            for (isize i = 0; i < raw.len; ++i) {
+                u8 ch = raw.data[i];
+                if (in_bt) {
+                    if (lang != SYN_LANG_GO && ch == '\\' && i + 1 < raw.len) i++;
+                    else if (ch == '`') {
+                        in_bt = 0;
+                        break;
+                    }
+                } else if (in_tquote) {
+                    if (ch == '\\' && i + 1 < raw.len) i++;
+                    else if (ch == '"' && i + 2 < raw.len && raw.data[i + 1] == '"' && raw.data[i + 2] == '"') {
+                        in_tquote = 0;
+                        i += 2;
+                        break;
+                    }
+                } else if (in_cs_verbatim) {
+                    if (ch == '"') {
+                        if (i + 1 < raw.len && raw.data[i + 1] == '"') i++;
+                        else {
+                            in_cs_verbatim = 0;
+                            break;
+                        }
+                    }
+                } else if (rust_raw_hashes >= 0) {
+                    if (ch == '"') {
+                        i32 h = 0;
+                        while (i + 1 + h < raw.len && raw.data[i + 1 + h] == '#' && h < rust_raw_hashes) h++;
+                        if (h == rust_raw_hashes) {
+                            rust_raw_hashes = -1;
+                            i += h;
+                            break;
+                        }
+                    }
+                } else if (in_cpp_raw) {
+                    if (ch == ')' && i + 1 + cpp_raw_delim_len < raw.len &&
+                        raw.data[i + 1 + cpp_raw_delim_len] == '"' &&
+                        (cpp_raw_delim_len == 0 || mem_eq(raw.data + i + 1, cpp_raw_delim, (usize)cpp_raw_delim_len))) {
+                        in_cpp_raw = 0;
+                        i += 1 + cpp_raw_delim_len;
+                        break;
+                    }
+                }
+            }
+            continue;
+        }
+
         while (raw.len > 0 && (raw.data[raw.len - 1] == ' ' || raw.data[raw.len - 1] == '\t')) raw.len--;
         isize lead = 0;
         while (lead < raw.len && (raw.data[lead] == ' ' || raw.data[lead] == '\t')) lead++;
@@ -127,70 +221,84 @@ static b32 fmt_format_clike(Str src, b32 use_spaces, i32 indent_w, FmtBuf *out) 
         }
         blank_run = 0;
 
+        isize scan_start = 0;
+        b32 started_in_bcmt = in_bcmt;
         if (in_bcmt) {
             i32 c_ind = brace_depth + fmtc_case_extra_indent(case_mask, brace_depth);
             fmt_buf_indent(out, c_ind, use_spaces, indent_w);
             if (tr.data[0] == '*') fmt_buf_ch(out, ' ');
             fmt_buf_str(out, tr);
             fmt_buf_ch(out, '\n');
+            b32 closed = 0;
             for (isize i = 0; i + 1 < tr.len; ++i) {
                 if (tr.data[i] == '*' && tr.data[i + 1] == '/') {
                     in_bcmt = 0;
+                    scan_start = i + 2;
+                    closed = 1;
                     break;
                 }
             }
-            continue;
+            if (!closed) continue;
         }
 
-        if (in_preproc) {
+        if (!started_in_bcmt && in_preproc) {
             fmt_buf_str(out, raw);
             fmt_buf_ch(out, '\n');
+            fmtc_scan_bcmt_only(tr, &in_bcmt);
             in_preproc = (tr.data[tr.len - 1] == '\\') ? 1 : 0;
             continue;
         }
 
-        if (tr.data[0] == '#') {
+        if (!started_in_bcmt && is_c_or_cpp && tr.data[0] == '#') {
             fmt_buf_str(out, tr);
             fmt_buf_ch(out, '\n');
+            fmtc_scan_bcmt_only(tr, &in_bcmt);
             in_preproc = (tr.data[tr.len - 1] == '\\') ? 1 : 0;
             continue;
         }
 
         i32 lead_close_braces = 0;
-        isize scan_start = 0;
-        while (scan_start < tr.len) {
-            u8 ch = tr.data[scan_start];
-            if (ch == '}') {
-                lead_close_braces++;
-                scan_start++;
-            } else if (ch == ' ' || ch == '\t') {
-                scan_start++;
-            } else {
-                break;
+        if (!started_in_bcmt) {
+            while (scan_start < tr.len) {
+                u8 ch = tr.data[scan_start];
+                if (ch == '}') {
+                    lead_close_braces++;
+                    scan_start++;
+                } else if (ch == ' ' || ch == '\t') {
+                    scan_start++;
+                } else {
+                    break;
+                }
             }
+            for (i32 k = 0; k < lead_close_braces; ++k) {
+                case_mask = fmtc_bit_clr(case_mask, brace_depth);
+                switch_mask = fmtc_bit_clr(switch_mask, brace_depth);
+                if (brace_depth > 0) brace_depth--;
+            }
+            if (lead_close_braces > 0) pending_single = 0;
         }
-        for (i32 k = 0; k < lead_close_braces; ++k) {
-            case_mask = fmtc_bit_clr(case_mask, brace_depth);
-            switch_mask = fmtc_bit_clr(switch_mask, brace_depth);
-            if (brace_depth > 0) brace_depth--;
-        }
-        if (lead_close_braces > 0) pending_single = 0;
 
-        b32 is_case = fmtc_is_case_label(tr);
-        b32 is_vis = fmtc_is_vis_label(tr);
+        b32 is_case = started_in_bcmt ? 0 : fmtc_is_case_label(tr);
+        b32 is_vis = started_in_bcmt ? 0 : fmtc_is_vis_label(tr);
         if (is_case) case_mask = fmtc_bit_clr(case_mask, brace_depth);
 
-        i32 line_ind = brace_depth + fmtc_case_extra_indent(case_mask, brace_depth);
-        if (is_vis && line_ind > 0) line_ind--;
-        if (paren_depth > 0) {
-            if (tr.data[0] != ')' && tr.data[0] != ']') line_ind++;
-        } else if (pending_single && tr.data[0] != '{') {
-            line_ind++;
-        }
+        if (!started_in_bcmt) {
+            i32 line_ind = brace_depth + fmtc_case_extra_indent(case_mask, brace_depth);
+            if (is_vis && line_ind > 0) line_ind--;
+            if (paren_depth > 0) {
+                if (tr.data[0] != ')' && tr.data[0] != ']') line_ind++;
+            } else if (pending_single && tr.data[0] != '{') {
+                line_ind++;
+            }
 
-        fmt_buf_indent(out, line_ind, use_spaces, indent_w);
-        fmt_buf_str(out, tr);
-        fmt_buf_ch(out, '\n');
+            fmt_buf_indent(out, line_ind, use_spaces, indent_w);
+            fmt_buf_str(out, tr);
+            fmt_buf_ch(out, '\n');
+
+            if (lang == SYN_LANG_ZIG && tr.len >= 2 && tr.data[0] == '\\' && tr.data[1] == '\\') {
+                continue;
+            }
+        }
 
         b32 in_sq = 0, in_dq = 0;
         i32 line_open_b = 0;
@@ -201,6 +309,46 @@ static b32 fmt_format_clike(Str src, b32 use_spaces, i32 indent_w, FmtBuf *out) 
                 if (ch == '*' && i + 1 < tr.len && tr.data[i + 1] == '/') {
                     in_bcmt = 0;
                     i++;
+                }
+                continue;
+            }
+            if (in_bt) {
+                if (lang != SYN_LANG_GO && ch == '\\' && i + 1 < tr.len) i++;
+                else if (ch == '`') in_bt = 0;
+                continue;
+            }
+            if (in_tquote) {
+                if (ch == '\\' && i + 1 < tr.len) i++;
+                else if (ch == '"' && i + 2 < tr.len && tr.data[i + 1] == '"' && tr.data[i + 2] == '"') {
+                    in_tquote = 0;
+                    i += 2;
+                }
+                continue;
+            }
+            if (in_cs_verbatim) {
+                if (ch == '"') {
+                    if (i + 1 < tr.len && tr.data[i + 1] == '"') i++;
+                    else in_cs_verbatim = 0;
+                }
+                continue;
+            }
+            if (rust_raw_hashes >= 0) {
+                if (ch == '"') {
+                    i32 h = 0;
+                    while (i + 1 + h < tr.len && tr.data[i + 1 + h] == '#' && h < rust_raw_hashes) h++;
+                    if (h == rust_raw_hashes) {
+                        rust_raw_hashes = -1;
+                        i += h;
+                    }
+                }
+                continue;
+            }
+            if (in_cpp_raw) {
+                if (ch == ')' && i + 1 + cpp_raw_delim_len < tr.len &&
+                    tr.data[i + 1 + cpp_raw_delim_len] == '"' &&
+                    (cpp_raw_delim_len == 0 || mem_eq(tr.data + i + 1, cpp_raw_delim, (usize)cpp_raw_delim_len))) {
+                    in_cpp_raw = 0;
+                    i += 1 + cpp_raw_delim_len;
                 }
                 continue;
             }
@@ -220,12 +368,56 @@ static b32 fmt_format_clike(Str src, b32 use_spaces, i32 indent_w, FmtBuf *out) 
                 i++;
                 continue;
             }
+            if (has_bt && ch == '`') {
+                in_bt = 1;
+                last_code = ch;
+                continue;
+            }
+            if (has_tquote && ch == '"' && i + 2 < tr.len && tr.data[i + 1] == '"' && tr.data[i + 2] == '"') {
+                in_tquote = 1;
+                i += 2;
+                last_code = ch;
+                continue;
+            }
+            if (lang == SYN_LANG_CSHARP && ch == '@' && i + 1 < tr.len && tr.data[i + 1] == '"') {
+                in_cs_verbatim = 1;
+                i++;
+                last_code = '"';
+                continue;
+            }
+            if (lang == SYN_LANG_RUST && ch == 'r' && (i == 0 || !fmtc_is_ident_ch(tr.data[i - 1]))) {
+                isize j = i + 1;
+                while (j < tr.len && tr.data[j] == '#') j++;
+                if (j < tr.len && tr.data[j] == '"') {
+                    rust_raw_hashes = (i32)(j - (i + 1));
+                    i = j;
+                    last_code = '"';
+                    continue;
+                }
+            }
+            if (lang == SYN_LANG_CPP && ch == 'R' && i + 1 < tr.len && tr.data[i + 1] == '"' &&
+                (i == 0 || !fmtc_is_ident_ch(tr.data[i - 1]))) {
+                isize j = i + 2;
+                isize dlen = 0;
+                while (j < tr.len && dlen < FMTC_RAW_DELIM_CAP && fmtc_is_raw_delim_ch(tr.data[j])) {
+                    cpp_raw_delim[dlen++] = tr.data[j++];
+                }
+                if (j < tr.len && tr.data[j] == '(') {
+                    cpp_raw_delim_len = dlen;
+                    in_cpp_raw = 1;
+                    i = j;
+                    last_code = '"';
+                    continue;
+                }
+            }
             if (ch == '"') {
                 in_dq = 1;
                 last_code = ch;
                 continue;
             }
             if (ch == '\'') {
+                if (is_c_or_cpp && fmtc_is_cpp_digit_sep(tr, i)) continue;
+                if (lang == SYN_LANG_RUST && !fmtc_rust_starts_char_lit(tr, i)) continue;
                 in_sq = 1;
                 last_code = ch;
                 continue;

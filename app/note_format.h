@@ -413,7 +413,7 @@ static void fmt_finish_open_line(FmtBuf *out, b32 at_start) {
 }
 static b32 fmt_format_css(Str src, b32 use_spaces, i32 indent_w, FmtBuf *out) {
     i32 depth = 0, paren = 0;
-    b32 at_start = 1, need_sp = 0, colon_res = 0;
+    b32 at_start = 1, need_sp = 0, colon_res = 0, seen_decl_colon = 0;
     isize colon_end = 0;
     for (isize pos = 0; pos < src.len && !out->oom;) {
         u8 c = src.data[pos];
@@ -440,6 +440,7 @@ static b32 fmt_format_css(Str src, b32 use_spaces, i32 indent_w, FmtBuf *out) {
             at_start = 1;
             need_sp = 0;
             colon_end = 0;
+            seen_decl_colon = 0;
         } else if (c == '}') {
             fmt_finish_open_line(out, at_start);
             if (depth > 0) depth--;
@@ -448,16 +449,19 @@ static b32 fmt_format_css(Str src, b32 use_spaces, i32 indent_w, FmtBuf *out) {
             at_start = 1;
             need_sp = 0;
             colon_end = 0;
+            seen_decl_colon = 0;
         } else if (c == ';' && paren == 0) {
             fmt_buf_trim_line_sp(out);
             fmt_buf_cstr(out, ";\n");
             at_start = 1;
             need_sp = 0;
-        } else if (c == ':' && paren == 0 && fmt_css_colon_is_decl(src, pos, depth, &colon_end, &colon_res)) {
+            seen_decl_colon = 0;
+        } else if (!seen_decl_colon && c == ':' && paren == 0 && fmt_css_colon_is_decl(src, pos, depth, &colon_end, &colon_res)) {
             fmt_buf_trim_line_sp(out);
             fmt_buf_cstr(out, ": ");
             at_start = 0;
             need_sp = 0;
+            seen_decl_colon = 1;
             pos = fmt_skip_ws(src, pos + 1);
             continue;
         } else {
@@ -520,13 +524,14 @@ static b32 fmt_format_sql(Str src, FmtBuf *out) {
         "DEFAULT", "UNIQUE", "INDEX", "INTO", "LIKE", "BETWEEN", "EXISTS", "ALL", "ANY",
         "BY", "OUTER", "TABLE",
     };
-    b32 at_start = 1, need_sp = 0;
+    b32 at_start = 1, need_sp = 0, prev_was_dot = 0, prev_is_kw = 0;
     i32 paren = 0;
     for (isize pos = 0; pos < src.len && !out->oom;) {
         u8 c = src.data[pos];
         if (fmt_is_ws(c)) {
             pos = fmt_skip_ws(src, pos);
             if (!at_start) need_sp = 1;
+            prev_was_dot = 0;
             continue;
         }
         if (c == '-' && pos + 1 < src.len && src.data[pos + 1] == '-') {
@@ -553,6 +558,15 @@ static b32 fmt_format_sql(Str src, FmtBuf *out) {
         if (ascii_is_alpha(c) || c == '_') {
             Str ws[FMT_SQL_MAX_WORDS] = {0};
             isize p1 = fmt_sql_peek_word(src, pos, &ws[0]);
+            if (prev_was_dot) {
+                fmt_buf_str(out, ws[0]);
+                pos = p1;
+                at_start = 0;
+                need_sp = 0;
+                prev_was_dot = 0;
+                prev_is_kw = 0;
+                continue;
+            }
             isize p2 = fmt_sql_peek_word(src, p1, &ws[1]);
             isize p3 = fmt_sql_peek_word(src, p2, &ws[2]);
             b32 is_cl3 = (ws[2].len > 0 && str_eq_nocase(ws[1], STR("OUTER")) &&
@@ -562,20 +576,29 @@ static b32 fmt_format_sql(Str src, FmtBuf *out) {
             if (is_cl3) {
                 fmt_sql_emit_clause(out, ws, FMT_SQL_MAX_WORDS, paren, &at_start, &need_sp);
                 pos = p3;
+                prev_is_kw = 1;
             } else if (ws[1].len > 0 && fmt_sql_is_clause_2(ws[0], ws[1])) {
                 fmt_sql_emit_clause(out, ws, 2, paren, &at_start, &need_sp);
                 pos = p2;
+                prev_is_kw = 1;
             } else if (fmt_str_in_list(ws[0], kCl1, countof(kCl1))) {
                 fmt_sql_emit_clause(out, ws, 1, paren, &at_start, &need_sp);
                 pos = p1;
+                prev_is_kw = 1;
             } else {
                 if (!at_start && need_sp) fmt_buf_ch(out, ' ');
-                if (fmt_str_in_list(ws[0], kKw, countof(kKw))) fmt_buf_upper_str(out, ws[0]);
-                else fmt_buf_str(out, ws[0]);
+                if (fmt_str_in_list(ws[0], kKw, countof(kKw))) {
+                    fmt_buf_upper_str(out, ws[0]);
+                    prev_is_kw = 1;
+                } else {
+                    fmt_buf_str(out, ws[0]);
+                    prev_is_kw = 0;
+                }
                 pos = p1;
                 at_start = 0;
                 need_sp = 0;
             }
+            prev_was_dot = 0;
             continue;
         }
         if (c == ';') {
@@ -583,22 +606,29 @@ static b32 fmt_format_sql(Str src, FmtBuf *out) {
             fmt_buf_cstr(out, ";\n");
             at_start = 1;
             need_sp = 0;
+            prev_was_dot = 0;
+            prev_is_kw = 0;
         } else if (c == ',') {
             fmt_buf_trim_line_sp(out);
             fmt_buf_ch(out, ',');
             at_start = 0;
             need_sp = 1;
+            prev_was_dot = 0;
+            prev_is_kw = 0;
         } else {
             if (c == ')') {
                 fmt_buf_trim_line_sp(out);
                 if (paren > 0) paren--;
             } else {
-                if (!at_start && need_sp && c != '.') fmt_buf_ch(out, ' ');
+                b32 dot_sp = (c == '.' && prev_is_kw);
+                if (!at_start && need_sp && (c != '.' || dot_sp)) fmt_buf_ch(out, ' ');
                 if (c == '(') paren++;
             }
             fmt_buf_ch(out, c);
             at_start = 0;
             need_sp = 0;
+            prev_was_dot = (c == '.');
+            prev_is_kw = 0;
         }
         pos++;
     }
@@ -748,6 +778,11 @@ static b32 fmt_md_fence_check(Str line, b32 closing, u8 want_ch, i32 want_len, u
     if (closing) {
         while (p < line.len && (line.data[p] == ' ' || line.data[p] == '\t')) p++;
         return (p == line.len) ? 1 : 0;
+    }
+    if (ch == '`') {
+        for (isize q = p; q < line.len; ++q) {
+            if (line.data[q] == '`') return 0;
+        }
     }
     if (out_ch) *out_ch = ch;
     if (out_len) *out_len = run;
@@ -908,7 +943,7 @@ b32 note_format_document(NoteApp *app, NoteTab *tab, f64 now_sec, b32 quiet) {
             if (ok) fmt_buf_str(&lf_out, piped);
             else if (!quiet) note_app_set_status_fmt(app, "External formatter failed%s%s", err[0] ? ": " : "", err[0] ? err : "");
         } else if (fmt_lang_is_clike(tab->lang)) {
-            ok = fmt_format_clike(src, use_spaces, indent_w, &lf_out);
+            ok = fmt_format_clike(src, tab->lang, use_spaces, indent_w, &lf_out);
         } else {
             ok = fmt_format_trim_ws_eol(src, &lf_out);
         }

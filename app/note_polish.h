@@ -174,6 +174,7 @@ static b32 note_app_reload_tab_idx(NoteApp *app, i32 idx, b32 preserve_view) {
     if (ext) {
         ext->disk_deleted = 0;
         ext->recovery_active = 0;
+        ext->disk_stat_init = 0;
     }
     note_app_refresh_tab_meta(app, t);
     note_tab_sync_view_id(t);

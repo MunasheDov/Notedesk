@@ -136,28 +136,45 @@ static void ndb_update_open_tabs_after_rename(NoteApp *app, const char *old_path
     b32 any_changed = 0;
     ArenaTemp sc = scratch_begin(0, 0);
     char *updated = arena_push_raw(sc.arena, char, PATH_CAP);
+    char *prev_path = arena_push_raw(sc.arena, char, PATH_CAP);
+    char *new_cache = arena_push_raw(sc.arena, char, PATH_CAP);
     for (i32 i = 0; i < app->tab_count; ++i) {
         NoteTab *t = &app->tabs[i];
         if (t->is_scratch || t->is_diff || t->is_virtual_doc || !t->path[0]) continue;
+        b32 matched = 0;
         if (cstr_eq(t->path, old_path)) {
+            cstr_copy_cstr(prev_path, PATH_CAP, t->path);
             cstr_copy_cstr(t->path, PATH_CAP, new_path);
             if (!t->lang_manual) t->lang = syn_detect_lang_by_path(str_from_cstr(t->path), STR_EMPTY);
-            t->disk_mtime_sec = os_fs_mtime_sec(t->path);
-            t->missing_file = 0;
-            note_app_refresh_tab_meta(app, t);
-            any_changed = 1;
+            matched = 1;
         } else if (ndb_path_under_root(t->path, old_path)) {
             const char *suffix = t->path + old_len;
             StrBuf sb = sb_from_buf(updated, PATH_CAP);
             sb_cstr(&sb, new_path);
             sb_cstr(&sb, suffix);
             if (sb.len > 0 && sb.len < PATH_CAP) {
+                cstr_copy_cstr(prev_path, PATH_CAP, t->path);
                 cstr_copy_cstr(t->path, PATH_CAP, updated);
-                t->disk_mtime_sec = os_fs_mtime_sec(t->path);
-                t->missing_file = 0;
-                note_app_refresh_tab_meta(app, t);
-                any_changed = 1;
+                matched = 1;
             }
+        }
+        if (matched) {
+            cstr_copy_cstr(t->doc.orig_path, (isize)sizeof(t->doc.orig_path), t->path);
+            if (app->cache_dir[0]) {
+                note_undo_make_cache_path(app->cache_dir, t->path, 0, new_cache, PATH_CAP);
+                if (t->undo_cache_path[0] && new_cache[0] && !cstr_eq(t->undo_cache_path, new_cache) &&
+                    os_fs_stat(t->undo_cache_path, 0, 0, 0)) {
+                    (void)os_fs_rename(t->undo_cache_path, new_cache);
+                }
+                if (new_cache[0]) cstr_copy_cstr(t->undo_cache_path, PATH_CAP, new_cache);
+            }
+            note_viewstate_transfer(app, prev_path, t->path);
+            NoteTabV3Ext *ext = (NoteTabV3Ext *)t->v3_ext;
+            if (ext) ext->disk_stat_init = 0;
+            t->disk_mtime_sec = os_fs_mtime_sec(t->path);
+            t->missing_file = 0;
+            note_app_refresh_tab_meta(app, t);
+            any_changed = 1;
         }
     }
     scratch_end(sc);
@@ -217,6 +234,12 @@ static b32 ndb_op_create_folder(NoteApp *app, NoteDirBrowser *db, const char *pa
         scratch_end(sc);
         return 0;
     }
+    b32 is_dir = 0;
+    if (os_fs_stat(full_path, 0, 0, &is_dir) && !is_dir) {
+        note_app_set_status(app, "File already exists with that name");
+        scratch_end(sc);
+        return 0;
+    }
     os_fs_mkdir_p(full_path);
     ndb_reload_root(db);
     (void)ndb_reveal_path(db, full_path, 0);
@@ -267,9 +290,43 @@ static b32 ndb_op_rename_path(NoteApp *app, NoteDirBrowser *db, const char *old_
     return 1;
 }
 
+enum {
+    NDB_RM_MAX_DEPTH = 32,
+    NDB_RM_LIST_CAP  = 256,
+};
+
+static b32 ndb_remove_recursive(const char *path, i32 depth) {
+    if (!path || !path[0] || depth > NDB_RM_MAX_DEPTH) return 0;
+    if (cstr_eq(path, "/") || cstr_eq(path, "\\")) return 0;
+    b32 is_dir = 0;
+    if (!os_fs_stat(path, 0, 0, &is_dir)) return 0;
+    if (!is_dir) return os_fs_remove(path);
+
+    ArenaTemp sc = scratch_begin(0, 0);
+    OS_DirEntry *ents = arena_push_raw(sc.arena, OS_DirEntry, NDB_RM_LIST_CAP);
+    char *child = arena_push_raw(sc.arena, char, PATH_CAP);
+    isize n = os_fs_list_dir(path, ents, NDB_RM_LIST_CAP);
+    b32 ok = 1;
+    for (isize i = 0; i < n; ++i) {
+        if (cstr_eq(ents[i].name, ".") || cstr_eq(ents[i].name, "..")) continue;
+        if (!note_path_join(path, ents[i].name, child, PATH_CAP)) {
+            ok = 0;
+            break;
+        }
+        if (ents[i].is_dir) {
+            if (!ndb_remove_recursive(child, depth + 1)) ok = 0;
+        } else {
+            if (!os_fs_remove(child)) ok = 0;
+        }
+    }
+    scratch_end(sc);
+    if (!ok) return 0;
+    return os_fs_remove(path);
+}
+
 static b32 ndb_op_delete_path(NoteApp *app, NoteDirBrowser *db, const char *target_path) {
     if (!app || !db || !target_path || !target_path[0]) return 0;
-    if (!os_fs_remove(target_path)) {
+    if (!ndb_remove_recursive(target_path, 0)) {
         note_app_set_status(app, "Delete failed");
         return 0;
     }

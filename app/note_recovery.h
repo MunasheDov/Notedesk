@@ -289,9 +289,11 @@ b32 note_recovery_try_restore(NoteApp *app, NoteTab *tab) {
 
     b32 had_bom = tab->doc.has_bom;
     NoteEol orig_eol = tab->doc.eol;
-    doc_set_text_mem(&tab->doc, str_make(rec_data, (isize)data_len));
+    NoteEncoding orig_enc = tab->doc.encoding;
+    doc_set_text_mem_with_encoding(&tab->doc, str_make(rec_data, (isize)data_len), NOTE_ENC_UTF8, 1);
     cstr_copy_cstr(tab->doc.orig_path, (isize)sizeof(tab->doc.orig_path), tab->path);
-    if (had_bom && !tab->doc.has_bom) tab->doc.has_bom = 1;
+    tab->doc.encoding = orig_enc;
+    tab->doc.has_bom = had_bom;
     if (data_len == 0u) tab->doc.eol = orig_eol;
 
     tab->doc.clean_bytes = IDX_NONE;
