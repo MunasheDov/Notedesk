@@ -151,6 +151,41 @@ static b32 chrome_tool_slot(NoteUi *ui, ChromeAnchors *ca, Rect *row, b32 right,
     chrome_kbd_rclick(ui, r, cid);
     return res.clicked;
 }
+
+static Str chrome_addr_display_text(Arena *a, const NoteTab *tab) {
+    if (!tab) return STR_EMPTY;
+    if (tab->is_diff) return STR("diff://compare");
+    if (tab->is_virtual_doc && tab->virtual_uri[0]) return str_from_cstr(tab->virtual_uri);
+    if (tab->is_scratch) return str_fmt(a, "scratch://%s", tab->display_title[0] ? tab->display_title : "Scratch");
+    return tab->path[0] ? str_from_cstr(tab->path) : STR("scratch://Scratch");
+}
+
+static void chrome_draw_nav_addr_fit(NoteUi *ui, NoteTab *tab, ChromeAnchors *ca, Rect mid, i32 f12) {
+    note_chrome_draw_nav_addr(ui, tab, ca, mid, f12);
+    NoteApp *app = ui->app;
+    Rect r = app->addr_bar_rect;
+    if (app->focus == FOCUS_ADDRESS || r.w <= 0 || r.h <= 0) return;
+    Str disp = chrome_addr_display_text(&app->frame, tab);
+    if (disp.len <= 0) return;
+    f32 z = ui->f.scale;
+    i32 px = ui_font_px(z, UI_TB_FONT_PX);
+    i32 pad_x = ui_sc(z, UI_TB_PAD_X, UI_BTN_PAD_X_MIN);
+    i32 clip_x = ui_sc(z, UI_TB_CLIP_X, UI_CHECK_INS_MIN);
+    i32 inner_w = i32_max(1, r.w - pad_x * 2);
+    if (os_text_width(OS_FONT_REGULAR, px, disp) <= inner_w) return;
+    char *ebuf = arena_push_raw(&app->frame, char, PATH_CAP);
+    Str fit = ui_ellipsize_text(disp, OS_FONT_REGULAR, px, inner_w, ebuf, PATH_CAP);
+    Rect inner_clip = rect_make(r.x + clip_x, r.y + 1, i32_max(0, r.w - clip_x * 2), i32_max(0, r.h - 2));
+    OS_FontMetrics fm = os_font_metrics(OS_FONT_REGULAR, px);
+    SwCanvas *c = ui->f.c;
+    canvas_push_clip(c, inner_clip);
+    draw_rect_fill(c, inner_clip, ui->th->input_bg);
+    if (fit.len > 0) draw_text(c, OS_FONT_REGULAR, px, r.x + pad_x, r.y + (r.h - fm.line_height) / 2, fit, ui->th->text);
+    canvas_pop_clip(c);
+    if (ui->f.allow_input && ui->f.inp && ui_region_contains(r, ui->f.inp->mouse_x, ui->f.inp->mouse_y)) {
+        chrome_set_tooltip(ui, ca, r, disp, 1);
+    }
+}
 static void draw_tool_bar(NoteUi *ui, NoteTab *tab, ChromeAnchors *ca) {
     NoteApp *app = ui->app;
     SwCanvas *c = ui->f.c;
@@ -186,7 +221,7 @@ static void draw_tool_bar(NoteUi *ui, NoteTab *tab, ChromeAnchors *ca) {
     if (use_menus) {
         note_chrome_draw_mode_pill(ui, tab, ca, &row, note_chrome_menus_min_w(z, f12), f12);
         note_menu_draw_bar(ui, tab, ca, row, f12);
-        note_chrome_draw_nav_addr(ui, tab, ca, note_chrome_menu_mid_rect(tab, ca, row, z, f12), f12);
+        chrome_draw_nav_addr_fit(ui, tab, ca, note_chrome_menu_mid_rect(tab, ca, row, z, f12), f12);
         note_surface_end(c);
         return;
     }
@@ -309,7 +344,7 @@ static void draw_tool_bar(NoteUi *ui, NoteTab *tab, ChromeAnchors *ca) {
         }
         *ui->f.needs_redraw = 1;
     }
-    note_chrome_draw_nav_addr(ui, tab, ca, row, f12);
+    chrome_draw_nav_addr_fit(ui, tab, ca, row, f12);
     note_surface_end(c);
 }
 

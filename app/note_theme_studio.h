@@ -515,31 +515,44 @@ static void note_ts_draw_live_preview(SwCanvas *c, const ThemePalette *pal, Rect
     draw_rect_fill(c, r, pal->bg);
 
     Rect rem = rect_pad(r, 1);
-    Rect tab_bar = rect_cut_top(&rem, TS_PREV_TAB_H);
+    OS_FontMetrics fm = os_font_metrics(OS_FONT_REGULAR, f11);
+    OS_FontMetrics fmb = os_font_metrics(OS_FONT_BOLD, f11);
+    i32 tab_h = i32_max(TS_PREV_TAB_H, fmb.line_height + TS_PREV_BTN_PX);
+    Rect tab_bar = rect_cut_top(&rem, tab_h);
     draw_rect_fill(c, tab_bar, pal->tab_bg);
-    Rect t0 = rect_cut_left(&tab_bar, i32_min(tab_bar.w / 2, TS_PREV_TAB_MAXW));
+    Str tab_s = STR("theme.c");
+    i32 tab_w = i32_min(tab_bar.w / 2, i32_max(TS_PREV_TAB_MAXW, os_text_width(OS_FONT_BOLD, f11, tab_s) + TS_PREV_PAD * 2));
+    Rect t0 = rect_cut_left(&tab_bar, tab_w);
     draw_rect_fill(c, t0, pal->bg);
     draw_rect_fill(c, rect_get_top(t0, 2), pal->accent_bg);
-    OS_FontMetrics fm = os_font_metrics(OS_FONT_REGULAR, f11);
-    draw_text(c, OS_FONT_BOLD, f11, t0.x + TS_PREV_PAD, t0.y + (t0.h - fm.line_height) / 2,
-              STR("theme.c"), pal->text);
-    if (tab_bar.w > TS_PREV_BTN_W + TS_PREV_PAD) {
-        Rect ab = rect_pad_xy(rect_cut_right(&tab_bar, TS_PREV_BTN_W), TS_PREV_BTN_PX, 2);
+    draw_text(c, OS_FONT_BOLD, f11, t0.x + TS_PREV_PAD, t0.y + (t0.h - fmb.line_height) / 2,
+              tab_s, pal->text);
+    Str acc_s = STR("Accent");
+    i32 acc_tw = os_text_width(OS_FONT_BOLD, f11, acc_s);
+    i32 acc_bw = i32_max(TS_PREV_BTN_W, acc_tw + TS_PREV_PAD * 2 + TS_PREV_BTN_PX * 2);
+    if (tab_bar.w >= acc_bw + TS_PREV_PAD) {
+        Rect ab = rect_pad_xy(rect_cut_right(&tab_bar, acc_bw), TS_PREV_BTN_PX, 2);
         draw_rect_fill(c, ab, pal->accent_bg);
-        draw_text(c, OS_FONT_BOLD, f11, ab.x + TS_PREV_PAD, ab.y + (ab.h - fm.line_height) / 2,
-                  STR("Accent"), pal->accent_fg);
+        i32 ax = ab.x + i32_max(2, (ab.w - acc_tw) / 2);
+        draw_text(c, OS_FONT_BOLD, f11, ax, ab.y + (ab.h - fmb.line_height) / 2,
+                  acc_s, pal->accent_fg);
     }
     draw_rect_fill(c, rect_cut_top(&rem, 1), pal->bar_border);
 
-    Rect stat = rect_cut_bottom(&rem, TS_PREV_STAT_H);
+    i32 stat_h = i32_max(TS_PREV_STAT_H, fm.line_height + 2);
+    Rect stat = rect_cut_bottom(&rem, stat_h);
     draw_rect_fill(c, rect_cut_bottom(&rem, 1), pal->bar_border);
     draw_rect_fill(c, stat, pal->bar_bg);
     i32 sty = stat.y + (stat.h - fm.line_height) / 2;
-    draw_text(c, OS_FONT_REGULAR, f11, stat.x + TS_PREV_PAD, sty, STR("OK"), pal->success_fg);
-    draw_text(c, OS_FONT_REGULAR, f11, stat.x + TS_PREV_PAD + TS_PREV_STAT_X1, sty, STR("Err"), pal->danger_fg);
-    draw_text(c, OS_FONT_REGULAR, f11, stat.x + TS_PREV_PAD + TS_PREV_STAT_X2, sty, STR("UTF-8 \xC2\xB7 LF"), pal->muted_text);
+    i32 sx = stat.x + TS_PREV_PAD;
+    draw_text(c, OS_FONT_REGULAR, f11, sx, sty, STR("OK"), pal->success_fg);
+    sx += i32_max(TS_PREV_STAT_X1, os_text_width(OS_FONT_REGULAR, f11, STR("OK")) + TS_PREV_PAD * 2);
+    draw_text(c, OS_FONT_REGULAR, f11, sx, sty, STR("Err"), pal->danger_fg);
+    sx += i32_max(TS_PREV_STAT_X2 - TS_PREV_STAT_X1, os_text_width(OS_FONT_REGULAR, f11, STR("Err")) + TS_PREV_PAD * 2);
+    draw_text(c, OS_FONT_REGULAR, f11, sx, sty, STR("UTF-8 \xC2\xB7 LF"), pal->muted_text);
 
-    Rect gut = rect_cut_left(&rem, TS_PREV_GUT_W);
+    i32 gut_w = i32_max(TS_PREV_GUT_W, os_text_width(OS_FONT_MONO, f11, STR("4")) + TS_PREV_PAD * 2);
+    Rect gut = rect_cut_left(&rem, gut_w);
     draw_rect_fill(c, gut, pal->gutter_bg);
     draw_rect_fill(c, rect_cut_left(&rem, 1), pal->gutter_border);
 

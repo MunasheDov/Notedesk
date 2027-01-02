@@ -13,21 +13,22 @@ enum {
     NSQL_ERR_BANNER_MIN_H = 20, NSQL_ERR_BG_A = 34, NSQL_PENDING_BG_A = 40, NSQL_MS_DIV = 100, NSQL_CAND_PATH_COUNT = 5,
     NSQL_CAND_BIN = 2, NSQL_OBJ_GRP_COUNT = 4, NSQL_DDL_LINE_MIN_H = 16, NSQL_DDL_PAD_MIN = 8,
     NSQL_FOCUS_GRID = 0, NSQL_FOCUS_FILTER = 1, NSQL_FOCUS_SQL = 2,
-    NSQL_OP_UPDATE = 0, NSQL_OP_INSERT = 1, NSQL_OP_DELETE = 2,
+    NSQL_OP_UPDATE = 0, NSQL_OP_INSERT = 1, NSQL_OP_DELETE = 2, NSQL_HDR_EXTRA_PAD = 4, NSQL_BTN_PAD_TIGHT = 6,
 };
 static const f32 NSQL_BAR_H_DP = 28.0f, NSQL_SIDE_W_DP = 200.0f, NSQL_SIDE_MIN_DP = 140.0f, NSQL_SIDE_MAX_DP = 480.0f;
 static const f32 NSQL_SIDE_AUTO_W_DP = 560.0f, NSQL_SQL_H_DP = 148.0f, NSQL_SQL_MIN_DP = 100.0f, NSQL_SQL_MAX_DP = 440.0f;
 static const f32 NSQL_ROW_H_DP = 24.0f, NSQL_HDR_H_DP = 26.0f, NSQL_PAD_DP = 6.0f, NSQL_GAP_DP = 4.0f;
-static const f32 NSQL_BTN_PAD_DP = 14.0f, NSQL_FILTER_W_DP = 148.0f, NSQL_ERR_BANNER_H_DP = 22.0f;
+static const f32 NSQL_BTN_PAD_DP = 14.0f, NSQL_FILTER_W_DP = 148.0f, NSQL_ERR_BANNER_H_DP = 22.0f, NSQL_SCALE_EPS = 0.01f;
 typedef struct { u8 op; i64 row_idx, rowid; i32 col_idx; b32 is_null; char *sql, *new_val; } NoteSqlitePending;
 typedef struct {
     char db_path[PATH_CAP], err_msg[NSQL_ERR_CAP], info_msg[NSQL_INFO_CAP];
-    b32 live_plugin, plugin_checked, is_readonly, bt_open, row_arena_init, show_sidebar, show_ddl, show_sql, is_custom_query, has_hidden_rowid, state_restored;
+    b32 live_plugin, plugin_checked, is_readonly, bt_open, row_arena_init, show_sidebar, show_ddl, show_sql, is_custom_query, has_hidden_rowid, state_restored, cols_user_resized;
     u8 *bt_bytes;
     isize bt_len;
     SqlBtDb bt_db;
     SqlBtObject *objs;
-    i32 obj_count, pending_count, pending_cap;
+    i32 obj_count, pending_count, pending_cap, last_grid_w;
+    f32 last_scale;
     SqlObjH sel_obj;
     ScrollState sidebar_scroll;
     NoteSidebarResize side_resize, sql_resize;
@@ -255,7 +256,8 @@ static b32 nsql_load_schema(NoteApp *app, NoteSqliteState *sv) {
 }
 static void nsql_reset_grid_pos(NoteSqliteState *sv) {
     sv->grid.scroll_row = sv->grid.cur_row = sv->grid.sel_row = 0;
-    sv->grid.editing = sv->grid.col_width_count = 0;
+    sv->grid.editing = sv->grid.col_width_count = sv->cols_user_resized = sv->last_grid_w = 0;
+    sv->last_scale = 0.0f;
 }
 static void nsql_restore_grid_pos(NoteSqliteState *sv, i64 sr, i64 cr, i32 sx, i32 cc) {
     i64 max_r = i64_max(0, sv->res.row_count - 1);
@@ -586,21 +588,14 @@ static i64 nsql_gm_rows(void *ctx) { return ((const NoteSqliteGridCtx *)ctx)->sv
 static i32 nsql_gm_cols(void *ctx) { return ((const NoteSqliteGridCtx *)ctx)->sv->res.col_count; }
 static Str nsql_gm_cname(void *ctx, i32 col, Arena *a) {
     (void)a;
-    const SqlBtResult *r = &((const NoteSqliteGridCtx *)ctx)->sv->res;
-    return (r->col_names && col >= 0 && col < r->col_count) ? r->col_names[col] : STR_EMPTY;
+    return (((const NoteSqliteGridCtx *)ctx)->sv->res.col_names && col >= 0 && col < ((const NoteSqliteGridCtx *)ctx)->sv->res.col_count) ? ((const NoteSqliteGridCtx *)ctx)->sv->res.col_names[col] : STR_EMPTY;
 }
-static b32 nsql_gm_pk(void *ctx, i32 col) {
-    const SqlBtResult *r = &((const NoteSqliteGridCtx *)ctx)->sv->res;
-    return (r->col_pk && col >= 0 && col < r->col_count && r->col_pk[col]) ? 1 : 0;
-}
+static b32 nsql_gm_pk(void *ctx, i32 col) { return (((const NoteSqliteGridCtx *)ctx)->sv->res.col_pk && col >= 0 && col < ((const NoteSqliteGridCtx *)ctx)->sv->res.col_count && ((const NoteSqliteGridCtx *)ctx)->sv->res.col_pk[col]) ? 1 : 0; }
 static Str nsql_gm_cell(void *ctx, i64 row, i32 col, Arena *a, b32 *is_n, b32 *is_d) {
     (void)a;
     return nsql_effective_cell(((const NoteSqliteGridCtx *)ctx)->sv, row, col, is_n, is_d);
 }
-static b32 nsql_gm_edit_ok(void *ctx, i64 row, i32 col) {
-    const NoteSqliteState *sv = ((const NoteSqliteGridCtx *)ctx)->sv;
-    return (nsql_can_edit_table(sv) && !nsql_cell_is_blob(sv, row, col)) ? 1 : 0;
-}
+static b32 nsql_gm_edit_ok(void *ctx, i64 row, i32 col) { return (nsql_can_edit_table(((const NoteSqliteGridCtx *)ctx)->sv) && !nsql_cell_is_blob(((const NoteSqliteGridCtx *)ctx)->sv, row, col)) ? 1 : 0; }
 static b32 nsql_gm_commit(void *ctx, i64 row, i32 col, Str val) {
     NoteSqliteGridCtx *gc = (NoteSqliteGridCtx *)ctx;
     b32 ok = nsql_stage_update(gc->sv, row, col, val);
@@ -711,10 +706,7 @@ void note_codec_sqlite_register(void) {
     (void)note_codec_register(&c);
 }
 /* ---- Workbench UI Components (0 verify-ui violations) ---- */
-static NoteSqliteMetrics nsql_metrics(const NoteUi *ui) {
-    f32 z = ui->f.scale;
-    return (NoteSqliteMetrics){ ui_font_px(z, ui->app->tw.font_ui_xs), ui_font_px(z, ui->app->tw.font_ui_sm), ui_sc(z, NSQL_PAD_DP, NSQL_PAD_MIN), ui_sc(z, NSQL_GAP_DP, NSQL_GAP_MIN), ui_sc(z, NSQL_HDR_H_DP, NSQL_HDR_MIN_H) };
-}
+static NoteSqliteMetrics nsql_metrics(const NoteUi *ui) { return (NoteSqliteMetrics){ ui_font_px(ui->f.scale, ui->app->tw.font_ui_xs), ui_font_px(ui->f.scale, ui->app->tw.font_ui_sm), ui_sc(ui->f.scale, NSQL_PAD_DP, NSQL_PAD_MIN), ui_sc(ui->f.scale, NSQL_GAP_DP, NSQL_GAP_MIN), ui_sc(ui->f.scale, NSQL_HDR_H_DP, NSQL_HDR_MIN_H) }; }
 static void nsql_draw_ell_text(SwCanvas *c, Rect r, i32 x_off, OS_FontStyle st, i32 fpx, Str txt, Color col) {
     if (r.w <= x_off || txt.len <= 0) return;
     char eb[NSQL_ERR_CAP];
@@ -730,19 +722,16 @@ static Rect nsql_cut_hdr_row(SwCanvas *c, const ThemePalette *th, Rect *rem, i32
     return rect_pad_xy(rect_make(hdr.x, hdr.y, hdr.w, i32_max(1, hdr.h - 1)), pad, 2);
 }
 static b32 g_nsql_tip_muted = 0;
-static i32 g_nsql_tip_mx = 0;
-static i32 g_nsql_tip_my = 0;
+static i32 g_nsql_tip_mx = 0, g_nsql_tip_my = 0;
 static void nsql_set_tip(NoteApp *app, Str tip, Rect r, f64 now_sec) {
     if (g_nsql_tip_muted) return;
     app->anchors.hit_tooltip = 1;
     note_set_hover_tooltip(app, tip, r.x + r.w / 2, r.y + r.h, 1, now_sec);
 }
-static void nsql_tip_rect(NoteUi *ui, Rect r, Str tip) {
-    if (ui->f.allow_input && ui->f.inp && tip.len > 0 && ui_region_contains(r, ui->f.inp->mouse_x, ui->f.inp->mouse_y)) nsql_set_tip(ui->app, tip, r, ui->now_sec);
-}
+static void nsql_tip_rect(NoteUi *ui, Rect r, Str tip) { if (ui->f.allow_input && ui->f.inp && tip.len > 0 && ui_region_contains(r, ui->f.inp->mouse_x, ui->f.inp->mouse_y)) nsql_set_tip(ui->app, tip, r, ui->now_sec); }
 #define NSQL_HAS_BAR_BTN_TIP 1
-static b32 nsql_bar_btn_ex(NoteUi *ui, Rect *row, i32 gap, i32 fpx, Str lbl, b32 en, b32 act, b32 acc, const char *tip, b32 from_right) {
-    i32 w = os_text_width(OS_FONT_BOLD, fpx, lbl) + ui_sc(ui->f.scale, NSQL_BTN_PAD_DP, NSQL_BTN_PAD_MIN);
+static b32 nsql_bar_btn_ex(NoteUi *ui, Rect *row, i32 gap, i32 fpx, i32 bpad, Str lbl, b32 en, b32 act, b32 acc, const char *tip, b32 from_right) {
+    i32 w = os_text_width(OS_FONT_BOLD, fpx, lbl) + (bpad > 0 ? bpad : ui_sc(ui->f.scale, NSQL_BTN_PAD_DP, NSQL_BTN_PAD_MIN));
     if (row->w < w) return 0;
     Rect r = from_right ? rect_cut_right(row, w) : rect_cut_left(row, w);
     if (row->w >= gap) (void)(from_right ? rect_cut_right(row, gap) : rect_cut_left(row, gap));
@@ -751,46 +740,46 @@ static b32 nsql_bar_btn_ex(NoteUi *ui, Rect *row, i32 gap, i32 fpx, Str lbl, b32
     if (res.clicked) *ui->f.needs_redraw = 1;
     return res.clicked;
 }
-static b32 nsql_bar_btn(NoteUi *ui, Rect *row, i32 gap, i32 fpx, Str lbl, b32 en, b32 act, b32 acc, const char *tip) {
-    return nsql_bar_btn_ex(ui, row, gap, fpx, lbl, en, act, acc, tip, 0);
-}
+static b32 nsql_bar_btn(NoteUi *ui, Rect *row, i32 gap, i32 fpx, Str lbl, b32 en, b32 act, b32 acc, const char *tip) { return nsql_bar_btn_ex(ui, row, gap, fpx, 0, lbl, en, act, acc, tip, 0); }
 static void nsql_draw_focus_tb(NoteUi *ui, NoteSqliteState *sv, Rect r, TextBox *tb, Str ph, u8 fk, Str tip) {
     nsql_tip_rect(ui, r, tip);
     if (ui_textbox(&ui->f, r, tb, ph, sv->sub_focus == fk)) {
         sv->sub_focus = fk;
         ui->app->focus = FOCUS_EDITOR;
-        ui->app->anchors.textbox_clicked = 1;
-        *ui->f.needs_redraw = 1;
+        ui->app->anchors.textbox_clicked = *ui->f.needs_redraw = 1;
     }
 }
 static void nsql_ext_draw_pending_controls(NoteUi *ui, NoteSqliteState *sv, Rect *row, const NoteSqliteMetrics *m);
 static b32  nsql_ext_draw_trunc_pill(NoteUi *ui, const NoteSqliteState *sv, Rect *row, const NoteSqliteMetrics *m);
-static b32 nsql_draw_top_bar(NoteUi *ui, NoteTab *tab, NoteSqliteState *sv, Rect bar_r, b32 wide) {
+static b32 nsql_draw_top_bar(NoteUi *ui, NoteTab *tab, NoteSqliteState *sv, Rect bar_r, b32 wide, b32 can_side) {
     SwCanvas *c = ui->f.c;
     NoteSqliteMetrics m = nsql_metrics(ui);
     note_surface_begin(c, NOTE_WT_FORMAT_BAR, STR("sqlite_bar"), bar_r, UI_WF_NONE);
     Rect rem = bar_r, row = nsql_cut_hdr_row(c, ui->th, &rem, bar_r.h, m.pad);
     /* Right-anchored tools stay at fixed x across table/query/pending state transitions */
-    if (nsql_bar_btn_ex(ui, &row, m.gap, m.f11, STR("Export CSV"), sv->res.col_count > 0, 0, 0, "Export current table or query result to CSV", 1)) nsql_export_csv(ui->app, tab, sv, ui->now_sec);
-    if (nsql_bar_btn_ex(ui, &row, m.gap, m.f11, STR("SQL"), 1, sv->show_sql, 0, "Toggle SQL query & live expression console", 1)) {
+    if (nsql_bar_btn_ex(ui, &row, m.gap, m.f11, 0, wide ? STR("Export CSV") : STR("CSV"), sv->res.col_count > 0, 0, 0, "Export current table or query result to CSV", 1)) nsql_export_csv(ui->app, tab, sv, ui->now_sec);
+    if (nsql_bar_btn_ex(ui, &row, m.gap, m.f11, 0, STR("SQL"), 1, sv->show_sql, 0, "Toggle SQL query & live expression console", 1)) {
         sv->show_sql = !sv->show_sql;
         sv->sub_focus = sv->show_sql ? NSQL_FOCUS_SQL : ((sv->sub_focus == NSQL_FOCUS_SQL) ? NSQL_FOCUS_GRID : sv->sub_focus);
     }
-    if (nsql_bar_btn_ex(ui, &row, m.gap, m.f11, STR("DDL"), sql_obj_h_is_valid(sv->sel_obj), sv->show_ddl, 0, "Toggle CREATE SQL schema definition view", 1)) sv->show_ddl = !sv->show_ddl;
-    if (wide && nsql_bar_btn(ui, &row, m.gap, m.f11, sv->show_sidebar ? STR("Schema") : STR(">>"), 1, sv->show_sidebar, 0, "Toggle schema sidebar")) sv->show_sidebar = !sv->show_sidebar;
+    if (nsql_bar_btn_ex(ui, &row, m.gap, m.f11, 0, STR("DDL"), sql_obj_h_is_valid(sv->sel_obj), sv->show_ddl, 0, "Toggle CREATE SQL schema definition view", 1)) sv->show_ddl = !sv->show_ddl;
+    if (can_side) {
+        b32 fit_full = (!sv->show_sidebar || row.w >= os_text_width(OS_FONT_BOLD, m.f11, STR("Schema")) + ui_sc(ui->f.scale, NSQL_BTN_PAD_DP, NSQL_BTN_PAD_MIN) + NSQL_FILTER_MIN_W + m.gap) ? 1 : 0;
+        if (nsql_bar_btn_ex(ui, &row, m.gap, m.f11, fit_full ? 0 : NSQL_BTN_PAD_TIGHT, sv->show_sidebar ? (fit_full ? STR("Schema") : STR("Sch")) : STR(">>"), 1, sv->show_sidebar, 0, "Toggle schema sidebar", 0)) sv->show_sidebar = !sv->show_sidebar;
+    }
     b32 live_rw = (sv->live_plugin && !sv->is_readonly) ? 1 : 0;
     Str mode_s = live_rw ? STR("[Safe Mode]") : STR("[Read-Only]");
-    i32 mode_w = os_text_width(OS_FONT_BOLD, m.f11, mode_s) + m.pad;
-    if (row.w > mode_w + NSQL_FILTER_MIN_W) {
+    i32 mode_w = os_text_width(OS_FONT_BOLD, m.f11, mode_s) + m.pad, want_fw = i32_clamp(NSQL_FILTER_MIN_W, ui_sc(ui->f.scale, NSQL_FILTER_W_DP, NSQL_FILTER_MIN_W), NSQL_FILTER_MAX_W);
+    if (row.w > mode_w + want_fw + m.gap * 2 + m.pad * NSQL_TBL_MAX_DIV) {
         Rect mr = rect_cut_left(&row, mode_w);
         nsql_draw_ell_text(c, mr, 0, OS_FONT_BOLD, m.f11, mode_s, live_rw ? ui->th->success_fg : ui->th->muted_text);
         nsql_tip_rect(ui, mr, live_rw ? STR("Safe Mode: edits are staged until Commit") : STR("Read-Only mode (B-tree fallback or read-only database)"));
     }
     Str tbl_s = str_from_cstr(sv->is_custom_query ? "Query" : ((sql_obj_h_is_valid(sv->sel_obj) && (i32)sv->sel_obj.v - 1 < sv->obj_count) ? sv->objs[sv->sel_obj.v - 1].name : "No table"));
-    i32 tbl_w = i32_min(os_text_width(OS_FONT_BOLD, m.f12, tbl_s) + m.pad, row.w / NSQL_TBL_MAX_DIV);
+    i32 tbl_w = i32_min(os_text_width(OS_FONT_BOLD, m.f12, tbl_s) + m.pad, row.w / NSQL_TBL_MAX_DIV), fw = i32_min(want_fw, row.w - m.gap);
     if (tbl_w > m.pad * 2) nsql_draw_ell_text(c, rect_cut_left(&row, tbl_w), 0, OS_FONT_BOLD, m.f12, tbl_s, ui->th->text);
-    i32 fw = i32_clamp(NSQL_FILTER_MIN_W, ui_sc(ui->f.scale, NSQL_FILTER_W_DP, NSQL_FILTER_MIN_W), NSQL_FILTER_MAX_W);
-    if (row.w >= fw + m.gap) {
+    fw = i32_min(want_fw, row.w - m.gap);
+    if (fw >= NSQL_FILTER_MIN_W) {
         nsql_draw_focus_tb(ui, sv, rect_cut_left(&row, fw), &sv->filter_box, STR("Filter rows\xE2\x80\xA6"), NSQL_FOCUS_FILTER, STR("Filter rows across all columns"));
         (void)rect_cut_left(&row, m.gap);
     }
@@ -863,37 +852,61 @@ static void nsql_draw_sidebar(NoteUi *ui, NoteSqliteState *sv, Rect side_r) {
 }
 #include "app/note_sqlite_ui_ext.h"
 #include "app/note_sqlite_eval.h"
+static void nsql_fit_cols(NoteSqliteState *sv, const WGridModel *model, Arena *a, Rect grid_r, f32 z) {
+    i32 ncols = sv->res.col_count;
+    if (ncols <= 0 || grid_r.w <= 0) return;
+    if (sv->grid.resize_col >= 0) sv->cols_user_resized = 1;
+    b32 scale_chg = (sv->grid.col_width_count != ncols || f32_abs(z - sv->last_scale) > NSQL_SCALE_EPS) ? 1 : 0;
+    if (!scale_chg && (sv->cols_user_resized || sv->last_grid_w == grid_r.w)) return;
+    i32 fpx = ui_font_px(z, (sv->grid.font_px > 0.0f) ? sv->grid.font_px : WGRID_FONT_DP);
+    w_grid_auto_fit(&sv->grid, model, a, fpx, z);
+    sv->last_scale = z;
+    sv->last_grid_w = grid_r.w;
+    i32 pad_x = ui_sc(z, WGRID_PAD_DP, WGRID_PAD_MIN), sort_w = ui_sc(z, WGRID_SORT_DP, WGRID_SORT_MIN), pkw = os_text_width(OS_FONT_BOLD, fpx, STR("* ")), max_c = ui_sc(z, (f32)WGRID_MAX_COL, WGRID_MAX_COL);
+    i32 total_w = 0, flex_n = 0, digs = 1;
+    for (i32 c = 0; c < ncols; ++c) {
+        b32 is_pk = nsql_gm_pk(model->ctx, c);
+        i32 hw = os_text_width(OS_FONT_BOLD, fpx, sv->res.col_names[c]) + pad_x * 2 + sort_w + (is_pk ? pkw : 0) + NSQL_HDR_EXTRA_PAD;
+        if (sv->grid.col_widths[c] < hw) sv->grid.col_widths[c] = i32_min(hw, max_c);
+        total_w += sv->grid.col_widths[c];
+        if (!is_pk) flex_n++;
+    }
+    for (i64 v = i64_max(1, sv->res.row_count); v >= WGRID_DEC; v /= WGRID_DEC) digs++;
+    i32 gut_w = i32_max(ui_sc(z, (f32)WGRID_GUT_DP, WGRID_GUT_MIN), i32_max(digs, WGRID_GUT_DIG) * i32_max(WGRID_PAD_MIN, os_text_width(OS_FONT_MONO, fpx, STR("0"))) + pad_x * 2);
+    i32 avail_w = i32_max(0, grid_r.w - gut_w - ui_sc(z, WGRID_SB_DP, WGRID_SB_MIN));
+    if (avail_w <= total_w) return;
+    b32 use_non_pk = (flex_n > 0) ? 1 : 0;
+    i32 rem_n = use_non_pk ? flex_n : ncols, extra = avail_w - total_w;
+    for (i32 c = 0; c < ncols && extra > 0 && rem_n > 0; ++c) {
+        if (use_non_pk && nsql_gm_pk(model->ctx, c)) continue;
+        i32 add = i32_min(extra / rem_n + ((extra % rem_n) > 0 ? 1 : 0), i32_max(0, max_c - sv->grid.col_widths[c]));
+        sv->grid.col_widths[c] += add;
+        extra -= add;
+        rem_n--;
+    }
+}
 void note_sqlite_draw_viewport(NoteUi *ui, NoteTab *tab, Rect pane_r) {
     NoteSqliteState *sv = (ui && ui->app && tab && pane_r.w > 0 && pane_r.h > 0) ? nsql_ensure_state(ui->app, tab) : 0;
     if (!sv) return;
     if (g_nsql_tip_muted && ui->f.inp && (ui->f.inp->mouse_x != g_nsql_tip_mx || ui->f.inp->mouse_y != g_nsql_tip_my)) g_nsql_tip_muted = 0;
     f32 z = ui->f.scale;
-    i32 bar_h = ui_sc(z, NSQL_BAR_H_DP, NSQL_BAR_MIN_H);
-    Rect rem = pane_r;
-    b32 wide = (pane_r.w >= ui_sc(z, NSQL_SIDE_AUTO_W_DP, NSQL_SIDE_AUTO_MIN_W)) ? 1 : 0;
-    b32 trunc_shown = (rem.h > bar_h + NSQL_ROW_MIN_H) ? nsql_draw_top_bar(ui, tab, sv, rect_cut_top(&rem, bar_h), wide) : 0;
-    b32 side_commit = 0;
-    if (wide && sv->show_sidebar) {
-        Rect side_r = {0};
-        if (note_sidebar_cut_with_resize(ui, &rem, &sv->side_resize, STR("sqlite_schema_resize"), NSQL_SIDE_W_DP, NSQL_SIDE_MIN_DP, NSQL_SIDE_MAX_DP, NSQL_SIDE_MIN_W, NSQL_SIDE_REM_MIN_W, &side_r, &side_commit)) {
-            NoteUi side_ui = *ui;
-            if (sv->side_resize.dragging || side_commit) side_ui.f.allow_input = 0;
-            nsql_draw_sidebar(&side_ui, sv, side_r);
-        }
+    i32 bar_h = ui_sc(z, NSQL_BAR_H_DP, NSQL_BAR_MIN_H), side_div = ui_sc(z, NOTE_SIDEBAR_DIV_DP, NOTE_SIDEBAR_DIV_MIN);
+    Rect rem = pane_r, side_r = {0}, sql_r = {0};
+    b32 wide = (pane_r.w >= ui_sc(z, NSQL_SIDE_AUTO_W_DP, NSQL_SIDE_AUTO_MIN_W)) ? 1 : 0, can_side = (pane_r.w >= NSQL_SIDE_MIN_W + NSQL_SIDE_REM_MIN_W + side_div) ? 1 : 0;
+    b32 trunc_shown = (rem.h > bar_h + NSQL_ROW_MIN_H) ? nsql_draw_top_bar(ui, tab, sv, rect_cut_top(&rem, bar_h), wide, can_side) : 0, side_commit = 0, sql_commit = 0;
+    if (can_side && sv->show_sidebar && note_sidebar_cut_with_resize(ui, &rem, &sv->side_resize, STR("sqlite_schema_resize"), wide ? NSQL_SIDE_W_DP : NSQL_SIDE_MIN_DP, NSQL_SIDE_MIN_DP, NSQL_SIDE_MAX_DP, NSQL_SIDE_MIN_W, NSQL_SIDE_REM_MIN_W, &side_r, &side_commit)) {
+        NoteUi side_ui = *ui;
+        if (sv->side_resize.dragging || side_commit) side_ui.f.allow_input = 0;
+        nsql_draw_sidebar(&side_ui, sv, side_r);
     }
     NoteUi main_ui = *ui;
     if (sv->side_resize.dragging || side_commit) main_ui.f.allow_input = 0;
-    b32 sql_commit = 0;
-    if (sv->show_sql && rem.h >= NSQL_SQL_MIN_PANE_H) {
-        Rect sql_r = {0};
-        if (note_bottom_dock_cut_with_resize(&main_ui, &rem, &sv->sql_resize, STR("sqlite_sql_resize"), NSQL_SQL_H_DP, NSQL_SQL_MIN_DP, NSQL_SQL_MAX_DP, NSQL_SQL_MIN_H, NSQL_SQL_MIN_H, &sql_r, &sql_commit)) {
-            NoteUi sql_ui = main_ui;
-            if (sv->sql_resize.dragging || sql_commit) sql_ui.f.allow_input = 0;
-            nsql_draw_sql_console_polished(&sql_ui, sv, sql_r);
-        }
+    if (sv->show_sql && rem.h >= NSQL_SQL_MIN_PANE_H && note_bottom_dock_cut_with_resize(&main_ui, &rem, &sv->sql_resize, STR("sqlite_sql_resize"), NSQL_SQL_H_DP, NSQL_SQL_MIN_DP, NSQL_SQL_MAX_DP, NSQL_SQL_MIN_H, NSQL_SQL_MIN_H, &sql_r, &sql_commit)) {
+        NoteUi sql_ui = main_ui;
+        if (sv->sql_resize.dragging || sql_commit) sql_ui.f.allow_input = 0;
+        nsql_draw_sql_console_polished(&sql_ui, sv, sql_r);
     }
-    if (sv->sql_resize.dragging || sql_commit) main_ui.f.allow_input = 0;
-    if (main_ui.f.inp && nsql_ac_blocks_mouse(sv, main_ui.f.inp->mouse_x, main_ui.f.inp->mouse_y)) main_ui.f.allow_input = 0;
+    if (sv->sql_resize.dragging || sql_commit || (main_ui.f.inp && nsql_ac_blocks_mouse(sv, main_ui.f.inp->mouse_x, main_ui.f.inp->mouse_y))) main_ui.f.allow_input = 0;
     if (rem.w > 0 && rem.h > 0) {
         if (sv->show_ddl) nsql_draw_ddl_view(&main_ui, sv, rem);
         else {
@@ -905,6 +918,7 @@ void note_sqlite_draw_viewport(NoteUi *ui, NoteTab *tab, Rect pane_r) {
             NoteSqliteGridCtx gc = { ui->app, sv };
             WGridModel model = nsql_make_grid_model(&gc);
             UiStyle st = note_make_ui_style(ui->th);
+            nsql_fit_cols(sv, &model, &ui->app->frame, rem, z);
             w_grid_draw(&main_ui.f, &st, &model, &sv->grid, rem, &ui->app->frame);
         }
     }
@@ -917,14 +931,12 @@ b32 note_sqlite_handle_input(NoteApp *app, NoteTab *tab, const OS_Input *inp, b3
         g_nsql_tip_muted = 1;
         g_nsql_tip_mx = inp->mouse_x;
         g_nsql_tip_my = inp->mouse_y;
-        app->hover_tooltip.active = app->hover_tooltip.visible_now = 0;
+        app->hover_tooltip.active = app->hover_tooltip.visible_now = app->anchors.hit_tooltip = 0;
         app->hover_tooltip.hover_hash = 0;
         app->hover_tooltip.hover_since_sec = 0.0;
-        app->anchors.hit_tooltip = 0;
     }
     NoteSqliteState *sv = nsql_ensure_state(app, tab);
-    if (!sv) return 1;
-    if (nsql_ext_handle_shortcut(app, sv, inp, out_redraw)) return 1;
+    if (!sv || nsql_ext_handle_shortcut(app, sv, inp, out_redraw)) return 1;
     if (sv->sub_focus == NSQL_FOCUS_SQL) return nsql_ac_handle_sql_input(app, sv, inp, out_redraw);
     for (isize i = 0; !inp->ime_active && i < inp->key_count; ++i) {
         OS_Key k = inp->keys[i].key;
@@ -950,10 +962,8 @@ b32 note_sqlite_handle_input(NoteApp *app, NoteTab *tab, const OS_Input *inp, b3
     (void)w_grid_handle_keys(&model, &sv->grid, inp, &app->frame, out_redraw);
     return 1;
 }
-i32 note_sqlite_pending_count(const NoteTab *tab) {
-    const NoteSqliteState *sv = tab ? (const NoteSqliteState *)tab->sqlite_view : 0;
-    return sv ? sv->pending_count : 0;
-}
+i32 note_sqlite_pending_count(const NoteTab *tab) { return (tab && tab->sqlite_view) ? ((const NoteSqliteState *)tab->sqlite_view)->pending_count : 0; }
+i32 note_sqlite_col_width_pub(const NoteTab *tab, i32 col) { return (tab && tab->sqlite_view && col >= 0 && col < ((const NoteSqliteState *)tab->sqlite_view)->grid.col_width_count) ? ((const NoteSqliteState *)tab->sqlite_view)->grid.col_widths[col] : 0; }
 b32 note_sqlite_view_get_snap(const NoteTab *tab, NoteSqlViewSnap *out) {
     if (!tab || !out) return 0;
     const NoteSqliteState *sv = (const NoteSqliteState *)tab->sqlite_view;

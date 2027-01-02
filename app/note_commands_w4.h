@@ -272,7 +272,8 @@ static b32 note_cmd_exec_w4(NoteApp *app, NoteTab *tab, i32 target_tab, NoteCmdI
             note_split_switch_focus(app);
             return 1;
         case CMD_SPLIT_CLOSE:
-            note_split_close(app);
+            if (app->split_active) note_split_close(app);
+            else note_app_set_status(app, "Split View is not active");
             return 1;
         case CMD_CLEAR_FORMATTING:
             if (!tab || tab->is_diff) return 0;
@@ -365,9 +366,21 @@ static b32 note_cmd_exec_w4(NoteApp *app, NoteTab *tab, i32 target_tab, NoteCmdI
         case CMD_CONFIGURE_TASKS:
             (void)note_tasks_open_config(app);
             return 1;
-        case CMD_TOGGLE_CONSOLE:
-            note_console_toggle(app);
+        case CMD_TOGGLE_CONSOLE: {
+            NoteAppV3State *v3c = app->v3_app ? (NoteAppV3State *)app->v3_app : 0;
+            b32 unrendered_auto = (note_console_is_open(app) && app->focus != FOCUS_CONSOLE &&
+                                   note_console_span_count(app) > 0 &&
+                                   (!v3c || v3c->console_rect.w <= 0)) ? 1 : 0;
+            if (unrendered_auto) {
+                note_console_toggle(app);
+            } else if (note_console_is_open(app)) {
+                note_console_set_open(app, 0, 0);
+                if (v3c) v3c->console_rect = rect_make(0, 0, 0, 0);
+            } else {
+                note_console_set_open(app, 1, 1);
+            }
             return 1;
+        }
         case CMD_FORMAT_DOC: {
             if (!tab || tab->is_diff) return 0;
             u64 before_gen = tab->doc.edit_gen;

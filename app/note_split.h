@@ -28,6 +28,8 @@ enum {
     NSPLIT_PICKER_PAD_X  = 8,
     NSPLIT_VBAR_MIN_W    = 14,
     NSPLIT_FOCUS_BORDER_A = 140,
+    NSPLIT_TINT_NUM      = 28,
+    NSPLIT_TINT_DEN      = 100,
 };
 
 static const f32 NSPLIT_RATIO_DEF   = 0.50f;
@@ -65,6 +67,9 @@ static f32 g_split_sec_vel_px = 0.0f;
 static b32 g_split_picker_open = 0;
 static b32 g_split_sync_armed = 0;
 static i64 g_split_last_primary_top = 0;
+static i64 g_split_last_secondary_top = 0;
+static i32 g_split_last_primary_idx = IDX_NONE;
+static i32 g_split_last_secondary_idx = IDX_NONE;
 
 static void note_split_seed_from_tab(NoteApp *app, const NoteTab *t) {
     if (!app || !t) return;
@@ -129,6 +134,7 @@ static void note_split_swap_same_file_state(NoteApp *app, NoteTab *t) {
 
 void note_split_close(NoteApp *app) {
     if (!app) return;
+    b32 was_active = app->split_active;
     app->split_active = 0;
     app->split_dragging = 0;
     app->split_focus_right = 0;
@@ -137,9 +143,12 @@ void note_split_close(NoteApp *app) {
     g_split_sec_vel_px = 0.0f;
     g_split_picker_open = 0;
     g_split_sync_armed = 0;
+    g_split_last_primary_idx = IDX_NONE;
+    g_split_last_secondary_idx = IDX_NONE;
     app->fast_paint.valid = 0;
     NoteTab *tab = note_app_active_tab(app);
     if (tab) tab->max_scroll_valid = 0;
+    if (was_active) note_app_set_status(app, "Split View closed");
 }
 
 void note_split_set_secondary_tab(NoteApp *app, i32 tab_idx) {
@@ -172,24 +181,44 @@ void note_split_apply_sync_scroll(NoteApp *app) {
         g_split_sync_armed = 0;
         return;
     }
-    const NoteTab *pri = &app->tabs[app->active_tab];
-    if (!g_split_sync_armed) {
-        g_split_last_primary_top = pri->top_line;
+    NoteTab *pri = &app->tabs[app->active_tab];
+    NoteTab *sec = &app->tabs[sec_idx];
+    b32 same_file = (sec_idx == app->active_tab) ? 1 : 0;
+    i64 pri_top = pri->top_line;
+    i64 sec_top = same_file ? app->split_top_line : sec->top_line;
+    if (!g_split_sync_armed || g_split_last_primary_idx != app->active_tab ||
+        g_split_last_secondary_idx != sec_idx) {
+        g_split_last_primary_top = pri_top;
+        g_split_last_secondary_top = sec_top;
+        g_split_last_primary_idx = app->active_tab;
+        g_split_last_secondary_idx = sec_idx;
         g_split_sync_armed = 1;
         return;
     }
-    i64 delta = pri->top_line - g_split_last_primary_top;
-    g_split_last_primary_top = pri->top_line;
-    if (delta == 0) return;
-
-    NoteTab *sec = &app->tabs[sec_idx];
-    i64 max_ln = i64_max(0, doc_total_lines(&sec->doc) - 1);
-    if (sec_idx == app->active_tab) {
-        app->split_top_line = i64_clamp(0, app->split_top_line + delta, max_ln);
-    } else {
-        sec->top_line = i64_clamp(0, sec->top_line + delta, max_ln);
-        sec->max_scroll_valid = 0;
+    i64 pri_delta = pri_top - g_split_last_primary_top;
+    i64 sec_delta = sec_top - g_split_last_secondary_top;
+    if (pri_delta != 0 && sec_delta == 0) {
+        i64 max_sec = i64_max(0, doc_total_lines(&sec->doc) - 1);
+        if (same_file) {
+            app->split_top_line = i64_clamp(0, app->split_top_line + pri_delta, max_sec);
+            sec_top = app->split_top_line;
+        } else {
+            sec->top_line = i64_clamp(0, sec->top_line + pri_delta, max_sec);
+            sec->max_scroll_valid = 0;
+            sec_top = sec->top_line;
+        }
+        app->immediate_redraw = 1;
+        app->fast_paint.valid = 0;
+    } else if (sec_delta != 0 && pri_delta == 0) {
+        i64 max_pri = i64_max(0, doc_total_lines(&pri->doc) - 1);
+        pri->top_line = i64_clamp(0, pri->top_line + sec_delta, max_pri);
+        pri->max_scroll_valid = 0;
+        pri_top = pri->top_line;
+        app->immediate_redraw = 1;
+        app->fast_paint.valid = 0;
     }
+    g_split_last_primary_top = pri_top;
+    g_split_last_secondary_top = sec_top;
 }
 
 void note_split_toggle(NoteApp *app, b32 same_file) {
@@ -217,6 +246,7 @@ void note_split_toggle(NoteApp *app, b32 same_file) {
     note_split_seed_from_tab(app, &app->tabs[target]);
     app->tabs[app->active_tab].max_scroll_valid = 0;
     app->tabs[target].max_scroll_valid = 0;
+    g_split_sync_armed = 0;
     app->fast_paint.valid = 0;
 
     if (target == app->active_tab) {
@@ -248,7 +278,30 @@ void note_split_switch_focus(NoteApp *app) {
     app->focus = FOCUS_EDITOR;
     app->caret_blink_epoch = app->last_time_sec;
     app->caret_visible = 1;
+    g_split_sync_armed = 0;
     app->fast_paint.valid = 0;
+}
+
+static Color note_split_tint_active(Color base, Color acc) {
+    i32 inv = NSPLIT_TINT_DEN - NSPLIT_TINT_NUM;
+    u8 r = (u8)(((i32)base.r * inv + (i32)acc.r * NSPLIT_TINT_NUM) / NSPLIT_TINT_DEN);
+    u8 g = (u8)(((i32)base.g * inv + (i32)acc.g * NSPLIT_TINT_NUM) / NSPLIT_TINT_DEN);
+    u8 b = (u8)(((i32)base.b * inv + (i32)acc.b * NSPLIT_TINT_NUM) / NSPLIT_TINT_DEN);
+    return rgba(r, g, b, RGBA_MAX);
+}
+
+static UiBtnResult note_split_hdr_toggle_btn(NoteUi *ui, Rect r, Str lbl, i32 f11, b32 active) {
+    UiFrame bf = ui->f;
+    UiStyle bst = *ui->f.style;
+    if (active) {
+        bst.active_bg = note_split_tint_active(ui->th->active_bg, ui->th->accent_bg);
+        bf.style = &bst;
+    }
+    UiBtnResult res = ui_button(&bf, r, lbl, f11, 1, active, 0, 1);
+    if (active && r.w > 2) {
+        draw_rect_fill(ui->f.c, rect_get_bottom(r, NSPLIT_ACCENT_H), ui->th->accent_bg);
+    }
+    return res;
 }
 
 static void note_split_draw_pane_hdr(NoteUi *ui, Rect hdr_r, i32 tab_idx, b32 is_focused,
@@ -294,7 +347,7 @@ static void note_split_draw_pane_hdr(NoteUi *ui, Rect hdr_r, i32 tab_idx, b32 is
         i32 mw = os_text_width(OS_FONT_REGULAR, f11, mode_lbl) + bpad * 2;
         if (rem.w >= mw + NSPLIT_MIN_TITLE_W) {
             Rect mr = rect_cut_right(&rem, mw);
-            UiBtnResult mres = ui_button(&ui->f, mr, mode_lbl, f11, 1, is_same, 0, 1);
+            UiBtnResult mres = note_split_hdr_toggle_btn(ui, mr, mode_lbl, f11, is_same);
             if (mres.hovered) {
                 note_set_hover_tooltip(app, mode_tip, mr.x + mr.w / 2, mr.y + mr.h, 1, ui->now_sec);
                 app->anchors.hit_tooltip = 1;
@@ -311,7 +364,7 @@ static void note_split_draw_pane_hdr(NoteUi *ui, Rect hdr_r, i32 tab_idx, b32 is
         i32 sw = os_text_width(OS_FONT_REGULAR, f11, sync_lbl) + bpad * 2;
         if (rem.w >= sw + NSPLIT_MIN_TITLE_W) {
             Rect sr = rect_cut_right(&rem, sw);
-            UiBtnResult sres = ui_button(&ui->f, sr, sync_lbl, f11, 1, sync_on, 0, 1);
+            UiBtnResult sres = note_split_hdr_toggle_btn(ui, sr, sync_lbl, f11, sync_on);
             if (sres.hovered) {
                 note_set_hover_tooltip(app, STR("Sync Vertical Scroll"), sr.x + sr.w / 2, sr.y + sr.h, 1, ui->now_sec);
                 app->anchors.hit_tooltip = 1;
@@ -521,18 +574,10 @@ b32 note_split_render_panes(NoteUi *ui, Rect ed_r, void (*draw_one)(NoteUi *, Re
     div_r = rect_cut_left(&rem, div_w);
     Rect right_r = rem;
 
-    note_surface_begin(c, NOTE_WT_SPLIT_BAR, STR("split_bar"), div_r, UI_WF_ENABLED);
-    b32 hot_div = (over_div || app->split_dragging) ? 1 : 0;
-    if (hot_div && ui->f.cursor) *ui->f.cursor = OS_CURSOR_EW;
-    draw_rect_fill(c, div_r, hot_div ? th->accent_bg : th->tab_bg);
-    if (!hot_div && div_r.w >= 2) {
-        draw_rect_fill(c, rect_make(div_r.x + div_r.w / 2, div_r.y, 1, div_r.h), th->bar_border);
-    }
-    note_surface_end(c);
-
     i32 hdr_h = ui_sc(z, NSPLIT_HDR_H_DP, NSPLIT_HDR_MIN_H);
     b32 closed_split = 0;
     b32 toggled_mode = 0;
+    b32 hdr_drawn = 0;
     Rect sec_hdr_r = rect_make(0, 0, 0, 0);
     if (left_r.h > hdr_h + NSPLIT_MIN_BODY_H && right_r.h > hdr_h + NSPLIT_MIN_BODY_H) {
         Rect l_hdr = rect_cut_top(&left_r, hdr_h);
@@ -541,6 +586,7 @@ b32 note_split_render_panes(NoteUi *ui, Rect ed_r, void (*draw_one)(NoteUi *, Re
         i32 l_tab = app->split_focus_right ? tab_h_to_idx0(app->split_tab) : app->active_tab;
         i32 r_tab = app->split_focus_right ? app->active_tab : tab_h_to_idx0(app->split_tab);
         sec_hdr_r = app->split_focus_right ? l_hdr : r_hdr;
+        hdr_drawn = 1;
 
         note_split_draw_pane_hdr(ui, l_hdr, l_tab, !app->split_focus_right, 0, is_same, 0, 0);
         note_split_draw_pane_hdr(ui, r_hdr, r_tab, app->split_focus_right, 1, is_same,
@@ -548,11 +594,32 @@ b32 note_split_render_panes(NoteUi *ui, Rect ed_r, void (*draw_one)(NoteUi *, Re
     }
 
     if (closed_split) {
+        if (hdr_drawn) {
+            Rect div_top = rect_make(div_r.x, div_r.y, div_r.w, hdr_h);
+            note_surface_begin(c, NOTE_WT_CHROME_BAR, STR("split_hdr_div"), div_top, UI_WF_NONE);
+            draw_rect_fill(c, div_top, th->tab_bg);
+            draw_rect_fill(c, rect_get_bottom(div_top, 1), th->bar_border);
+            note_surface_end(c);
+        }
         note_split_close(app);
+        app->immediate_redraw = 1;
+        app->fast_paint.valid = 0;
         *ui->f.needs_redraw = 1;
-        draw_one(ui, ed_r);
+        Rect below_r = hdr_drawn
+                           ? rect_make(ed_r.x, ed_r.y + hdr_h, ed_r.w, i32_max(1, ed_r.h - hdr_h))
+                           : ed_r;
+        draw_one(ui, below_r);
         return 0;
     }
+
+    note_surface_begin(c, NOTE_WT_SPLIT_BAR, STR("split_bar"), div_r, UI_WF_ENABLED);
+    b32 hot_div = (over_div || app->split_dragging) ? 1 : 0;
+    if (hot_div && ui->f.cursor) *ui->f.cursor = OS_CURSOR_EW;
+    draw_rect_fill(c, div_r, hot_div ? th->accent_bg : th->tab_bg);
+    if (!hot_div && div_r.w >= 2) {
+        draw_rect_fill(c, rect_make(div_r.x + div_r.w / 2, div_r.y, 1, div_r.h), th->bar_border);
+    }
+    note_surface_end(c);
     if (toggled_mode) {
         b32 cur_same = (tab_h_to_idx0(app->split_tab) == app->active_tab) ? 1 : 0;
         note_split_toggle(app, !cur_same);
@@ -580,6 +647,7 @@ b32 note_split_render_panes(NoteUi *ui, Rect ed_r, void (*draw_one)(NoteUi *, Re
     draw_one(&foc_ui, focus_r);
 
     note_split_apply_sync_scroll(app);
+    if (app->immediate_redraw) *ui->f.needs_redraw = 1;
 
     /* Subtle focus contrast borders */
     Color foc_col = rgba(th->accent_bg.r, th->accent_bg.g, th->accent_bg.b, NSPLIT_FOCUS_BORDER_A);
