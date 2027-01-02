@@ -18,7 +18,7 @@ enum {
     WFMT_DIR_CMT_OPEN   = 4,          WFMT_DIR_CMT_CLOSE  = 3,    WFMT_PRE_STATE_CAP = 64,
 };
 
-typedef struct { u64 tab_uid; b32 valid, md_wysiwyg, word_page_layout; SynLang lang; } WordPreModeState;
+typedef struct { u64 tab_uid; b32 valid, md_wysiwyg, word_page_layout, prev_lang_manual, word_forced_md; SynLang lang; } WordPreModeState;
 static WordPreModeState g_word_pre_state[WFMT_PRE_STATE_CAP];
 static i32 g_word_pre_state_next = 0;
 
@@ -827,6 +827,10 @@ void note_word_toggle_mode(NoteApp *app) {
         }
         tab->md_wysiwyg = 1;
         if (tab->lang == SYN_LANG_PLAIN) {
+            if (st) {
+                st->word_forced_md = 1;
+                st->prev_lang_manual = tab->lang_manual;
+            }
             tab->lang = SYN_LANG_MARKDOWN;
             tab->lang_manual = 1;
             tab->custom_lang_id = 0;
@@ -840,8 +844,10 @@ void note_word_toggle_mode(NoteApp *app) {
         if (st) {
             tab->md_wysiwyg = st->md_wysiwyg;
             tab->word_page_layout = st->word_page_layout;
-            if (!tab->lang_manual && tab->lang == SYN_LANG_MARKDOWN && st->lang == SYN_LANG_PLAIN) {
-                tab->lang = SYN_LANG_PLAIN;
+            if (st->word_forced_md && tab->lang == SYN_LANG_MARKDOWN) {
+                tab->lang = st->lang;
+                tab->lang_manual = st->prev_lang_manual;
+                note_doc_mode_sync(tab);
             }
             st->valid = 0;
         } else {

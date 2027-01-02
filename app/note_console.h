@@ -119,8 +119,11 @@ b32 note_console_handle_input(NoteApp *app, const OS_Input *inp, f64 now_sec, b3
             ncon_copy_to_clipboard(ch, 0);
         } else if (ctrl && k == OS_KEY_X) {
             ncon_copy_to_clipboard(ch, 0);
-            if (doc_sel_range(&ch->doc, &slo, &shi) ? doc_backspace(&ch->doc, 0, 0, now_sec) : doc_delete_line(&ch->doc, now_sec)) {
-                ncon_adjust_spans(ch, p0, ch->doc.total_bytes - b0);
+            b32 has_sel = doc_sel_range(&ch->doc, &slo, &shi);
+            i64 adj_pos = p0;
+            if (!has_sel) doc_line_bounds(&ch->doc, doc_line_from_offset(&ch->doc, ch->doc.cursor), &adj_pos, 0, 0);
+            if (has_sel ? doc_backspace(&ch->doc, 0, 0, now_sec) : doc_delete_line(&ch->doc, now_sec)) {
+                ncon_adjust_spans(ch, adj_pos, ch->doc.total_bytes - b0);
                 edited = 1;
             }
         } else if (ctrl && k == OS_KEY_V) {
@@ -176,7 +179,8 @@ b32 note_console_handle_input(NoteApp *app, const OS_Input *inp, f64 now_sec, b3
     }
 
     if (edited || moved) {
-        if (!edited) note_undo_break_coalesce(&ch->doc);
+        if (edited) ncon_save_snap(ch);
+        else note_undo_break_coalesce(&ch->doc);
         ch->scroll_to_cursor = 1;
         app->caret_blink_epoch = now_sec;
         app->caret_visible = 1;
@@ -737,7 +741,8 @@ static void note_console_draw(NoteUi *ui, Rect dock_r) {
     if (hot && (ui_wheel_has_y(inp) || ui_wheel_has_x(inp))) {
         f32 h_axis = ui_wheel_horiz_axis(inp);
         if (!mgr->word_wrap && f32_abs(h_axis) > OS_SCROLL_EPS) {
-            ch->scroll_x = i32_max(0, ch->scroll_x + (i32)(h_axis * (f32)NCON_HSCROLL_STEP));
+            i32 max_sx = i32_max(0, ch->max_line_px - body_r.w);
+            ch->scroll_x = i32_clamp(0, ch->scroll_x + (i32)(h_axis * (f32)NCON_HSCROLL_STEP), max_sx);
         } else if (ui_wheel_has_y(inp)) {
             f32 step_px = inp->scroll_is_smooth ? (inp->scroll_y * (f32)lh) : (inp->scroll_y * (f32)(lh * NCON_WHEEL_ROWS));
             ch->scroll.target_y = ch->scroll.cur_y = f32_clamp(0.0f, ch->scroll.target_y + step_px, max_scroll);

@@ -275,14 +275,17 @@ static void nuv_collect_visible_tree(NoteApp *app, const NoteTab *tab, const Not
         }
     }
 
+    i32 stk_cap = uv->obj_count + 1;
     NuvVisNode *list = arena_push_raw(sc, NuvVisNode, uv->obj_count);
-    NuvVisNode *stk = arena_push_raw(sc, NuvVisNode, NUV_TREE_DFS_CAP);
+    NuvVisNode *stk = arena_push_raw(sc, NuvVisNode, stk_cap);
+    u8 *vis = arena_push(sc, u8, stk_cap);
     i32 n = 0;
 
     for (i32 ri = 0; ri < uv->root_count && n < uv->obj_count; ++ri) {
         UnityObjH rh = uv->roots[ri];
-        if (keep && !keep[rh.v]) continue;
+        if (!unity_obj_h_is_valid(rh) || vis[rh.v] || (keep && !keep[rh.v])) continue;
         i32 sp = 0;
+        vis[rh.v] = 1u;
         stk[sp++] = (NuvVisNode){ rh, 0 };
         while (sp > 0 && n < uv->obj_count) {
             NuvVisNode cur = stk[--sp];
@@ -291,9 +294,11 @@ static void nuv_collect_visible_tree(NoteApp *app, const NoteTab *tab, const Not
             if (o->child_count <= 0 || (!o->expanded && !keep)) continue;
             /* Collect children in reverse onto DFS stack to preserve document order */
             i32 ch_start = sp;
-            for (UnityObjH ch = o->first_child; unity_obj_h_is_valid(ch); ch = uv->objs[ch.v].next_sibling) {
-                if (keep && !keep[ch.v]) continue;
-                if (sp < NUV_TREE_DFS_CAP) {
+            i32 steps = 0;
+            for (UnityObjH ch = o->first_child; unity_obj_h_is_valid(ch) && steps < uv->obj_count; ch = uv->objs[ch.v].next_sibling, ++steps) {
+                if (vis[ch.v] || (keep && !keep[ch.v])) continue;
+                if (sp < stk_cap) {
+                    vis[ch.v] = 1u;
                     stk[sp++] = (NuvVisNode){ ch, cur.depth + 1 };
                 }
             }

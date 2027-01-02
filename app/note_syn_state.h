@@ -172,6 +172,8 @@ enum {
     SYN_SUB_DQ       = 2,
     SYN_SUB_SQ       = 3,
     SYN_SUB_PREPROC  = 4,
+    SYN_SUB_PP_DQ    = 5,
+    SYN_SUB_PP_SQ    = 6,
 };
 
 enum {
@@ -396,7 +398,7 @@ static b32 syn_step_quoted_any(const u8 *d, i32 lim, i32 buf_len, u8 q, b32 allo
         sc->esc = 1u;
         *io_i = i + 1;
     } else if (!is_triple && c == q) {
-        if (is_sub) sc->sub = SYN_SUB_NONE;
+        if (is_sub) sc->sub = (sc->sub >= SYN_SUB_PP_DQ) ? SYN_SUB_PREPROC : SYN_SUB_NONE;
         else sc->st = syn_state_none();
         *io_i = i + 1;
     } else if (is_triple && c == q && i + 2 < buf_len && d[i + 1] == q && d[i + 2] == q) {
@@ -419,8 +421,8 @@ static b32 syn_step_sub_state(const u8 *d, i32 lim, i32 buf_len, b32 sq_esc,
         *io_i = i;
         return (i < lim) ? syn_step_eol(d, buf_len, io_i, sc) : 1;
     }
-    u8 q = (sc->sub == SYN_SUB_DQ) ? '"' : '\'';
-    return syn_step_quoted_any(d, lim, buf_len, q, (sc->sub == SYN_SUB_DQ) ? 1 : sq_esc, 0, 0, 1, io_i, sc);
+    u8 q = (sc->sub == SYN_SUB_DQ || sc->sub == SYN_SUB_PP_DQ) ? '"' : '\'';
+    return syn_step_quoted_any(d, lim, buf_len, q, (q == '"') ? 1 : sq_esc, 0, 0, 1, io_i, sc);
 }
 
 static b32 syn_step_block_cmt(const u8 *d, i32 lim, i32 buf_len, u8 o0, u8 o1,
@@ -501,7 +503,7 @@ static b32 syn_st_step_c_sub(const u8 *d, i32 lim, i32 buf_len, b32 is_c_cpp, i3
                 sc->sub = SYN_SUB_LINE_CMT;
                 *io_i = i + 2;
             } else if (c == '"' || c == '\'') {
-                syn_enter_sub_quote(sc, c);
+                sc->sub = (c == '"') ? SYN_SUB_PP_DQ : SYN_SUB_PP_SQ;
                 *io_i = i + 1;
             } else {
                 sc->esc = 0u;
@@ -521,7 +523,7 @@ static b32 syn_st_step_c_sub(const u8 *d, i32 lim, i32 buf_len, b32 is_c_cpp, i3
         return syn_step_eol(d, buf_len, io_i, sc);
     }
     if (is_c_cpp && sc->esc && (d[i] == '\n' || d[i] == '\r')) {
-        u8 lc = (sc->sub == SYN_SUB_DQ) ? (u8)SYN_LC_DQ : (u8)SYN_LC_SQ;
+        u8 lc = (sc->sub == SYN_SUB_DQ || sc->sub == SYN_SUB_PP_DQ) ? (u8)SYN_LC_DQ : (u8)SYN_LC_SQ;
         sc->st = (NoteSynState){ SYN_ST_LINE_CONT, 1u, lc, 0u };
         return syn_step_eol(d, buf_len, io_i, sc);
     }
@@ -683,7 +685,7 @@ static i32 syn_scan_buf_triple_simd(const u8 *d, i32 lim, i32 buf_len, b32 is_to
                 sc->esc = 0u;
                 i += SYN_ST_TRIPLE_LEN;
             } else {
-                syn_enter_sub_quote(sc, c);
+                sc->sub = (c == '"') ? SYN_SUB_PP_DQ : SYN_SUB_PP_SQ;
                 i++;
             }
         } else i++;

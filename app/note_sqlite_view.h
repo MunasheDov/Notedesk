@@ -437,8 +437,16 @@ static void nsql_append_row_where(const NoteSqliteState *sv, i64 row, NoteExpBuf
         first = 0;
         nsql_sql_quoted(out, sv->res.col_names[c], '"');
         isize idx = (isize)row * (isize)sv->res.col_count + (isize)c;
-        note_exp_buf_cstr(out, (sv->res.cell_null && sv->res.cell_null[idx]) ? " IS NULL" : " = ");
-        if (!(sv->res.cell_null && sv->res.cell_null[idx])) nsql_sql_quoted(out, sv->res.cells[idx], '\'');
+        b32 is_n = (sv->res.cell_null && sv->res.cell_null[idx]) ? 1 : 0;
+        Str val = (!is_n && sv->res.cells) ? sv->res.cells[idx] : STR_EMPTY;
+        for (i32 i = 0; i < sv->pending_count; ++i) {
+            if (sv->pending[i].op == NSQL_OP_UPDATE && sv->pending[i].row_idx == row && sv->pending[i].col_idx == c) {
+                is_n = sv->pending[i].is_null;
+                val = is_n ? STR_EMPTY : str_from_cstr(sv->pending[i].new_val);
+            }
+        }
+        note_exp_buf_cstr(out, is_n ? " IS NULL" : " = ");
+        if (!is_n) nsql_sql_quoted(out, val, '\'');
     }
 }
 static b32 nsql_stage_stmt(NoteSqliteState *sv, u8 op, i64 row, i32 col, b32 is_null, Str new_val, NoteExpBuf *q) {
@@ -501,8 +509,7 @@ static b32 nsql_commit_payload(NoteApp *app, NoteExpBuf *pay, Arena *a, Str *out
     char *err = arena_push(a, char, NSQL_ERR_CAP);
     if (out_err) *out_err = err;
     b32 ok = !pay->oom && nsql_plugin_call(app, STR("commit"), str_make(pay->data, pay->len), a, out_reply, err, NSQL_ERR_CAP);
-    note_exp_buf_free(pay);
-    return ok;
+    return (note_exp_buf_free(pay), ok);
 }
 static b32 nsql_commit_pending(NoteApp *app, NoteSqliteState *sv, f64 now_sec) {
     if (!app || !sv || sv->pending_count <= 0 || !sv->live_plugin) return 0;
@@ -538,7 +545,7 @@ static Str nsql_effective_cell(const NoteSqliteState *sv, i64 row, i32 col, b32 
     *is_null = *is_dirty = 0;
     if (!sv || row < 0 || row >= sv->res.row_count || col < 0 || col >= sv->res.col_count) return STR_EMPTY;
     b32 row_del = 0;
-    for (i32 i = 0; i < sv->pending_count; ++i) {
+    for (i32 i = 0; !sv->is_custom_query && i < sv->pending_count; ++i) {
         if (sv->pending[i].op == NSQL_OP_DELETE && sv->pending[i].row_idx == row) row_del = 1;
         if (sv->pending[i].op == NSQL_OP_UPDATE && sv->pending[i].row_idx == row && sv->pending[i].col_idx == col) {
             *is_null = sv->pending[i].is_null;

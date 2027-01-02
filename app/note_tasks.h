@@ -160,6 +160,26 @@ static b32 ntask_is_ident(u8 c) { return ascii_is_alnum(c) || c == '_'; }
 static b32 ntask_match_var(Str rem, Str name) {
     return (str_starts_with(rem, name) && (rem.len == name.len || !ntask_is_ident(rem.data[name.len]))) ? 1 : 0;
 }
+static void ntask_sb_shell_quote(StrBuf *sb, Str v) {
+#ifdef _WIN32
+    sb_char(sb, '"');
+    for (isize i = 0; i < v.len; ++i) {
+        u8 c = v.data[i];
+        if (c == '\n' || c == '\r') continue;
+        if (c == '"') sb_char(sb, '\\');
+        sb_char(sb, (char)c);
+    }
+    sb_char(sb, '"');
+#else
+    sb_char(sb, '\'');
+    for (isize i = 0; i < v.len; ++i) {
+        u8 c = v.data[i];
+        if (c == '\'') sb_str(sb, STR("'\\''"));
+        else sb_char(sb, (char)c);
+    }
+    sb_char(sb, '\'');
+#endif
+}
 static isize note_tasks_expand_vars(Str tpl, const NoteTaskVars *v, char *out, isize cap) {
     if (!out || cap <= 0) return 0;
     StrBuf sb = sb_from_buf(out, cap);
@@ -179,8 +199,20 @@ static isize note_tasks_expand_vars(Str tpl, const NoteTaskVars *v, char *out, i
         b32 hit = 0;
         for (i32 k = 0; k < NTASK_VAR_COUNT && !hit; ++k) {
             if (!ntask_match_var(rem, kN[k])) continue;
-            sb_str(&sb, kV[k]);
-            i += kN[k].len;
+            b32 is_num = (str_eq(kN[k], STR("$line")) || str_eq(kN[k], STR("$col"))) ? 1 : 0;
+            if (is_num) {
+                sb_str(&sb, kV[k]);
+                i += kN[k].len;
+            } else {
+                b32 wrapped_dq = (i > 0 && tpl.data[i - 1] == '"' &&
+                                  i + kN[k].len < tpl.len && tpl.data[i + kN[k].len] == '"') ? 1 : 0;
+                if (wrapped_dq && sb.len > 0 && out[sb.len - 1] == '"') {
+                    sb.len--;
+                    out[sb.len] = 0;
+                }
+                ntask_sb_shell_quote(&sb, kV[k]);
+                i += kN[k].len + (wrapped_dq ? 1 : 0);
+            }
             hit = 1;
         }
         if (!hit) {

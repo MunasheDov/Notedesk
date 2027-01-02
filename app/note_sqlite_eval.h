@@ -1,11 +1,9 @@
 #pragma once
-
 /*
  * app/note_sqlite_eval.h — SQL Console Syntax-Highlighted Input, Query History,
  * Live Read-Only Expression/Query Evaluator & Compact Preview Strip (Pure C11).
  * Included by app/note_sqlite_view.h. Zero libc/POSIX, Win64 -Wstack-usage=4096 safe.
  */
-
 enum {
     NSQLE_HIST_CAP = 16,      NSQLE_PREV_MAX_ROWS = 4,   NSQLE_PREV_MAX_COLS = 6,   NSQLE_PREV_QUERY_LIM = 8,
     NSQLE_COL_CAP = 48,       NSQLE_CELL_CAP = 96,       NSQLE_ERR_CAP = 160,       NSQLE_SYN_SPAN_CAP = 256,
@@ -21,7 +19,6 @@ enum {
 };
 static const f32 NSQLE_INPUT_H_DP = 28.0f, NSQLE_PREV_ROW_H_DP = 18.0f;
 static const f64 NSQLE_DEBOUNCE_SEC = 0.12, NSQLE_EPS_INT = 1e-9, NSQLE_INT_BOUND = 9.0e15, NSQLE_HALF = 0.5, NSQLE_TEN = 10.0;
-
 typedef struct {
     u8   prev_kind;
     b32  is_expr, eval_pending;
@@ -39,7 +36,6 @@ typedef struct {
     i32  blob_click_col;
     f64  blob_click_t;
 } NoteSqlEval;
-
 static NoteSqlEval *nsql_eval_ensure(NoteSqliteState *sv) {
     if (!sv) return 0;
     if (!sv->eval_state) {
@@ -116,9 +112,7 @@ static b32 nsql_eval_step_history(NoteSqliteState *sv, i32 dir, f64 now_sec) {
     nsql_eval_mark_dirty(sv, now_sec);
     return 1;
 }
-
 /* ---- Read-Only SQL Safety Classifier ---- */
-
 static isize nsqle_skip_ws_comments(Str s, isize pos) {
     while (pos < s.len) {
         while (pos < s.len && ascii_is_space(s.data[pos])) pos++;
@@ -208,8 +202,17 @@ static u8 nsqle_classify_input(Str raw, Str *out_first_tok) {
     for (isize i = 0; i < countof(kMut); ++i) {
         if (str_eq_nocase(tok, str_from_cstr(kMut[i]))) return NSQLE_CLS_MUTATING;
     }
-    if (str_eq_nocase(tok, STR("PRAGMA")) && nsqle_scan_outside_quotes(s, STR_EMPTY, '=', 0)) return NSQLE_CLS_MUTATING;
-    static const char *const kRd[] = { "SELECT", "WITH", "PRAGMA", "EXPLAIN", "VALUES" };
+    if (str_eq_nocase(tok, STR("PRAGMA"))) {
+        if (nsqle_scan_outside_quotes(s, STR_EMPTY, '=', 0)) return NSQLE_CLS_MUTATING;
+        Str pr = str_trim(str_slice(s, p, s.len));
+        isize pe = 0;
+        while (pe < pr.len && (ascii_is_alnum(pr.data[pe]) || pr.data[pe] == '_')) pe++;
+        Str pn = str_slice(pr, 0, pe);
+        static const char *const kRo[] = { "table_info", "table_xinfo", "index_list", "index_info", "foreign_key_list", "database_list", "compile_options", "journal_mode", "user_version", "schema_version", "page_size", "page_count", "encoding", "foreign_keys", "integrity_check" };
+        for (isize i = 0; i < countof(kRo); ++i) if (str_eq_nocase(pn, str_from_cstr(kRo[i]))) return NSQLE_CLS_QUERY;
+        return NSQLE_CLS_MUTATING;
+    }
+    static const char *const kRd[] = { "SELECT", "WITH", "EXPLAIN", "VALUES" };
     for (isize i = 0; i < countof(kRd); ++i) {
         if (str_eq_nocase(tok, str_from_cstr(kRd[i]))) return NSQLE_CLS_QUERY;
     }
@@ -644,18 +647,19 @@ static void nsqle_eval_fallback(NoteSqliteState *sv, NoteSqlEval *ev, Str expr, 
             if (str_starts_with(rest, STR("*"))) {
                 Str after = str_trim(str_slice(rest, 1, rest.len));
                 if (str_starts_with_nocase(after, STR("FROM"))) {
-                    Str tbl = str_trim(str_slice(after, (isize)sizeof("FROM") - 1, after.len));
-                    isize te = 0;
-                    if (tbl.len > 0 && (tbl.data[0] == '"' || tbl.data[0] == '\'')) {
+                    Str tbl = str_trim(str_slice(after, (isize)sizeof("FROM") - 1, after.len)), tail = STR_EMPTY;
+                    isize te = (tbl.len > 0 && (tbl.data[0] == '"' || tbl.data[0] == '\'')) ? 1 : 0;
+                    if (te) {
                         u8 q = tbl.data[0];
-                        te = 1;
                         while (te < tbl.len && tbl.data[te] != q) te++;
+                        tail = (te < tbl.len) ? str_trim(str_slice(tbl, te + 1, tbl.len)) : STR_EMPTY;
                         tbl = str_slice(tbl, 1, te);
                     } else {
                         while (te < tbl.len && (ascii_is_alnum(tbl.data[te]) || tbl.data[te] == '_')) te++;
+                        tail = str_trim(str_slice(tbl, te, tbl.len));
                         tbl = str_slice(tbl, 0, te);
                     }
-                    if (tbl.len > 0) {
+                    if (tbl.len > 0 && tail.len == 0) {
                         nsqle_eval_fallback_select_table(sv, ev, tbl);
                         return;
                     }

@@ -524,6 +524,7 @@ static void nuv_link_hierarchy(NoteUnityView *uv) {
         if (nuv_is_ancestor(uv, child_go, parent_go)) continue;
 
         UnitySceneObj *cg = &uv->objs[child_go.v];
+        if (!unity_obj_h_is_nil(cg->parent_go)) continue;
         UnitySceneObj *pg = &uv->objs[parent_go.v];
         cg->parent_go = parent_go;
         if (unity_obj_h_is_nil(pg->first_child)) {

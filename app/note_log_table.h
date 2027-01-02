@@ -87,17 +87,20 @@ static void log_csv_field(LogCsvBuf *b, Str f, b32 unesc) {
         u8 c = f.data[i];
         if (unesc && c == '\\' && i + 1 < f.len) {
             u8 nx = f.data[i + 1];
-            if (nx == '"' || nx == 'n' || nx == 'r') need_q = 1;
+            if (nx == '"' || nx == ',') need_q = 1;
             i++;
             continue;
         }
-        if (c == ',' || c == '"' || c == '\n' || c == '\r') {
+        if (c == ',' || c == '"') {
             need_q = 1;
             break;
         }
     }
     if (!need_q && !unesc) {
-        log_csv_bytes(b, f.data, f.len);
+        for (isize i = 0; i < f.len && !b->capped && !b->oom; ++i) {
+            u8 c = f.data[i];
+            log_csv_byte(b, (c == '\n' || c == '\r') ? (u8)' ' : c);
+        }
         return;
     }
     if (need_q) log_csv_byte(b, '"');
@@ -109,11 +112,12 @@ static void log_csv_field(LogCsvBuf *b, Str f, b32 unesc) {
                 log_csv_byte(b, '"');
                 if (need_q) log_csv_byte(b, '"');
             } else {
-                u8 out_c = (nx == 'n') ? (u8)'\n' : ((nx == 't') ? (u8)'\t' : nx);
+                u8 out_c = (nx == 'n' || nx == 'r') ? (u8)' ' : ((nx == 't') ? (u8)'\t' : nx);
                 log_csv_byte(b, out_c);
             }
             continue;
         }
+        if (c == '\n' || c == '\r') c = (u8)' ';
         if (c == '"' && need_q) log_csv_byte(b, '"');
         log_csv_byte(b, c);
     }

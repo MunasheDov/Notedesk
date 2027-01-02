@@ -434,18 +434,28 @@ static b32 sqlbt_parse_record_hdr(const u8 *pay, isize pay_len, SqlBtScanCtx *ct
 }
 
 static b32 sqlbt_grow_rows(SqlBtScanCtx *ctx) {
-    if (ctx->row_count < ctx->row_cap) return 1;
-    i64 next_cap = i64_min(ctx->max_rows, ctx->row_cap > 0 ? ctx->row_cap * 2 : SQLBT_INIT_ROW_CAP);
-    i64 *nr = (i64 *)os_mem_realloc(ctx->rowids, (usize)next_cap * sizeof(i64));
-    if (!nr) return 0;
-    ctx->rowids = nr;
+    b32 need_cells = (ctx->col_count > 0 && (!ctx->cells || !ctx->cell_null)) ? 1 : 0;
+    if (ctx->row_count < ctx->row_cap && !need_cells) return 1;
+    i64 next_cap = (ctx->row_count < ctx->row_cap) ? ctx->row_cap
+                 : i64_min(ctx->max_rows, ctx->row_cap > 0 ? ctx->row_cap * 2 : SQLBT_INIT_ROW_CAP);
+    if (ctx->row_count >= ctx->row_cap) {
+        i64 *nr = (i64 *)os_mem_realloc(ctx->rowids, (usize)next_cap * sizeof(i64));
+        if (!nr) return 0;
+        ctx->rowids = nr;
+    }
     if (ctx->col_count > 0) {
+        b32 was_empty = (!ctx->cells || !ctx->cell_null) ? 1 : 0;
         usize cnt = (usize)next_cap * (usize)ctx->col_count;
         Str *nc = (Str *)os_mem_realloc(ctx->cells, cnt * sizeof(Str));
         u8 *nn = nc ? (u8 *)os_mem_realloc(ctx->cell_null, cnt) : 0;
         if (nc) ctx->cells = nc;
         if (!nc || !nn) return 0;
         ctx->cell_null = nn;
+        if (was_empty && ctx->row_count > 0) {
+            usize prior = (usize)ctx->row_count * (usize)ctx->col_count;
+            mem_zero(ctx->cells, prior * sizeof(Str));
+            mem_zero(ctx->cell_null, prior);
+        }
     }
     ctx->row_cap = next_cap;
     return 1;
