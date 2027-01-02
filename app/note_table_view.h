@@ -98,6 +98,8 @@ static void note_tbl_sel_bounds(const NoteTableState *ts, i64 total_rows,
 }
 #include "app/note_sheet_bar.h"
 static void note_log_refresh_filter(const NoteTab *tab, const NoteTableState *ts, NoteTblUxExt *ux);
+static void note_tbl_draw_filter_box(NoteUi *ui, NoteTableState *ts, NoteTblUxExt *ux,
+                                     Rect *io_row, i32 fw, i32 gap, Str clear_tip, b32 clear_edit);
 #include "app/note_sheet_cond.h"
 static void note_tbl_set_cursor(NoteTableState *ts, i64 row, i32 col, b32 extend_sel) {
     ts->cur_row = row;
@@ -581,6 +583,19 @@ static void note_tbl_select_rows_all_cols(NoteApp *app, NoteTab *tab, NoteTableS
     ts->sel_anchor_col = 0;
     ts->cur_col = i32_max(0, ts->col_count - 1);
 }
+static inline b32 note_tbl_col_vis_rect(const NoteTableState *ts, b32 freeze_a, i32 ci, i32 n_draw_cols,
+                                        Rect clip_r, i32 ry, i32 rh,
+                                        i32 *out_col, b32 *out_pinned, Rect *out_r) {
+    i32 col = freeze_a ? ((ci + 1 < n_draw_cols) ? (ci + 1) : 0) : ci;
+    b32 pinned = (freeze_a && col == 0) ? 1 : 0;
+    i32 cx = pinned ? clip_r.x : (clip_r.x - ts->scroll_x + note_tbl_col_x(ts, col));
+    Rect r = rect_make(cx, ry, ts->col_widths[col], rh);
+    if (!pinned && (r.x + r.w <= clip_r.x || r.x >= clip_r.x + clip_r.w)) return 0;
+    *out_col = col;
+    *out_pinned = pinned;
+    *out_r = r;
+    return 1;
+}
 static void note_tbl_open_ctx(NoteUi *ui, NoteTab *tab, NoteTableState *ts, i64 row, i32 col, NoteContextKind kind) {
     if (ts->editing) (void)note_tbl_commit_edit(ui->app, tab, ts, ui->now_sec);
     ts->ctx_row = row;
@@ -639,9 +654,7 @@ static void note_tbl_handle_mouse(NoteUi *ui, NoteTab *tab, NoteTableState *ts,
                 hover_hdr = ed_hdr ? IDX_NONE : hc;
                 if (ui->f.cursor) *ui->f.cursor = ed_hdr ? OS_CURSOR_IBEAM : OS_CURSOR_HAND;
                 if (inp->btn_pressed[OS_MBTN_LEFT]) {
-                    if (inp->ime_active) os_window_ime_commit();
-                    note_app_close_popover(app, 1);
-                    app->focus = FOCUS_EDITOR;
+                    note_tbl_click_focus_prep(app, inp, ts, 0);
                     ts->tab_run_active = 0;
                     ts->editing_in_fx = 0;
                     if (ed_hdr) {
@@ -656,11 +669,7 @@ static void note_tbl_handle_mouse(NoteUi *ui, NoteTab *tab, NoteTableState *ts,
                             ts->ctx_row = 0;
                             (void)note_table_exec_cmd(app, desc ? CMD_TABLE_SORT_DESC : CMD_TABLE_SORT_ASC, ui->now_sec);
                         } else if (ts->has_header && note_table_is_dblclk(ts->last_click_row, ts->last_click_col, ts->last_click_t, 0, hc, ui->now_sec, NE_DBLCLK_SEC)) {
-                            ts->col_selected = table_col_h_nil();
-                            note_tbl_begin_edit(app, tab, ts, 0, hc, STR_EMPTY, 0);
-                            note_table_edit_box_click(app, &ts->edit_box, col_x, mx, g->fpx, dpi, 0, ui->now_sec);
-                            ts->edit_box.dragging = 0;
-                            ts->last_click_row = IDX_NONE;
+                            note_tbl_dblclk_begin_edit(ui, tab, ts, g, 0, hc, col_x, mx, dpi);
                         } else {
                             if ((inp->mods & OS_MOD_SHIFT) == 0) ts->sel_anchor_col = hc;
                             ts->col_selected = table_col_h_from_idx0(ts->cur_col = ts->last_click_col = hc);
@@ -715,10 +724,7 @@ static void note_tbl_handle_mouse(NoteUi *ui, NoteTab *tab, NoteTableState *ts,
             if (inp->btn_pressed[OS_MBTN_LEFT]) note_tbl_ux_click_add_row(ui, tab, ts, (hc >= 0) ? hc : 0, 1);
             else if (inp->btn_pressed[OS_MBTN_RIGHT]) note_tbl_open_ctx(ui, tab, ts, g->total_rows - 1, (hc >= 0) ? hc : ts->cur_col, CTX_TABLE);
         } else if (ok && inp->btn_pressed[OS_MBTN_LEFT]) {
-            if (inp->ime_active) os_window_ime_commit();
-            note_app_close_popover(app, 1);
-            note_tbl_ux_blur_ext(ts);
-            app->focus = FOCUS_EDITOR;
+            note_tbl_click_focus_prep(app, inp, ts, 1);
             if (ts->editing && !(hr == ts->edit_row && hc == ts->edit_col) &&
                 note_tbl_ux_try_insert_cell_ref(app, ts, hr, hc, ui->now_sec)) {
                 *ui->f.needs_redraw = 1;
@@ -733,10 +739,7 @@ static void note_tbl_handle_mouse(NoteUi *ui, NoteTab *tab, NoteTableState *ts,
             } else {
                 if (ts->editing) (void)note_tbl_commit_edit(app, tab, ts, ui->now_sec);
                 if (note_table_is_dblclk(ts->last_click_row, ts->last_click_col, ts->last_click_t, hr, hc, ui->now_sec, NE_DBLCLK_SEC)) {
-                    note_tbl_begin_edit(app, tab, ts, hr, hc, STR_EMPTY, 0);
-                    note_table_edit_box_click(app, &ts->edit_box, cell_x, mx, g->fpx, dpi, 0, ui->now_sec);
-                    ts->edit_box.dragging = 0;
-                    ts->last_click_row = IDX_NONE;
+                    note_tbl_dblclk_begin_edit(ui, tab, ts, g, hr, hc, cell_x, mx, dpi);
                 } else {
                     note_tbl_set_cursor(ts, hr, hc, (inp->mods & OS_MOD_SHIFT) != 0);
                     ts->selecting = 1;
@@ -830,12 +833,10 @@ static void note_table_draw_viewport(NoteUi *ui, NoteTab *tab, Rect ed_r) {
     if (ts->has_header && band_w > 0) md_hl_csv_row_tint(app, c, th, 0, rect_make(g.lay.hdr_r.x, g.lay.hdr_r.y, band_w, g.lay.hdr_r.h), dpi);
     i32 n_draw_cols = i32_min(ts->col_count, NOTE_TBL_MAX_COLS);
     for (i32 ci = 0; ci < n_draw_cols; ++ci) {
-        i32 col = freeze_a ? ((ci + 1 < n_draw_cols) ? (ci + 1) : 0) : ci;
-        i32 col_w = ts->col_widths[col];
-        b32 pinned = (freeze_a && col == 0) ? 1 : 0;
-        i32 hx = pinned ? g.lay.hdr_r.x : (g.lay.hdr_r.x - ts->scroll_x + note_tbl_col_x(ts, col));
-        Rect hr = rect_make(hx, g.lay.hdr_r.y, col_w, g.lay.hdr_r.h);
-        if (!pinned && (hr.x + hr.w <= g.lay.hdr_r.x || hr.x >= g.lay.hdr_r.x + g.lay.hdr_r.w)) continue;
+        i32 col = 0;
+        b32 pinned = 0;
+        Rect hr = {0};
+        if (!note_tbl_col_vis_rect(ts, freeze_a, ci, n_draw_cols, g.lay.hdr_r, g.lay.hdr_r.y, g.lay.hdr_r.h, &col, &pinned, &hr)) continue;
         if (pinned) draw_rect_fill(c, hr, th->bar_bg);
         char alpha_buf[NOTE_TBL_ALPHA_BUF_CAP];
         char hev_buf[NSH_EVAL_BUF_CAP];
@@ -910,12 +911,10 @@ static void note_table_draw_viewport(NoteUi *ui, NoteTab *tab, Rect ed_r) {
         if (odd_row && band_w > 0) draw_rect_fill(c, rect_make(g.lay.body_r.x, ry, band_w, g.row_h), zebra_col);
         if (band_w > 0) md_hl_csv_row_tint(app, c, th, row_idx, rect_make(g.lay.body_r.x, ry, band_w, g.row_h), dpi);
         for (i32 ci = 0; ci < n_draw_cols; ++ci) {
-            i32 col = freeze_a ? ((ci + 1 < n_draw_cols) ? (ci + 1) : 0) : ci;
-            i32 col_w = ts->col_widths[col];
-            b32 pinned = (freeze_a && col == 0) ? 1 : 0;
-            i32 cx = pinned ? g.lay.body_r.x : (g.lay.body_r.x - ts->scroll_x + note_tbl_col_x(ts, col));
-            Rect cr = rect_make(cx, ry, col_w, g.row_h);
-            if (!pinned && (cr.x + cr.w <= g.lay.body_r.x || cr.x >= g.lay.body_r.x + g.lay.body_r.w)) continue;
+            i32 col = 0;
+            b32 pinned = 0;
+            Rect cr = {0};
+            if (!note_tbl_col_vis_rect(ts, freeze_a, ci, n_draw_cols, g.lay.body_r, ry, g.row_h, &col, &pinned, &cr)) continue;
             if (pinned) {
                 draw_rect_fill(c, cr, th->bg);
                 if (odd_row) draw_rect_fill(c, cr, zebra_col);

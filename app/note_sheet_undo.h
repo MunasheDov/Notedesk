@@ -283,50 +283,9 @@ static inline void nsh_undo_snap_restore(NoteSheetStyles *st, const NoteSheetSty
 static inline void note_sheet_styles_permute_rows(NoteSheetStyles *st, isize start_row,
                                                   const isize *old_to_new, isize sort_count) {
     if (!st || !old_to_new || sort_count <= 0 || (st->cell_count == 0 && st->row_count == 0)) return;
-    i64 sr = (i64)start_row;
-    i64 er = sr + (i64)sort_count;
-    if (st->cell_cap > 0 && st->cells) {
-        NoteCellStyleSlot *old = st->cells;
-        i32 ocap = st->cell_cap;
-        st->cells = (NoteCellStyleSlot *)os_mem_calloc((usize)ocap, sizeof(NoteCellStyleSlot));
-        if (!st->cells) {
-            st->cells = old;
-            return;
-        }
-        st->cell_count = 0;
-        u32 mask = (u32)(ocap - 1);
-        for (i32 i = 0; i < ocap; ++i) {
-            if (old[i].state != NSH_SLOT_USED || sheet_style_h_is_nil(old[i].style_h)) continue;
-            i64 nr = (i64)old[i].row;
-            if (nr >= sr && nr < er) nr = sr + (i64)old_to_new[nr - sr];
-            u32 idx = (u32)nsh_hash_rc((i32)nr, (i32)old[i].col) & mask;
-            while (st->cells[idx].state == NSH_SLOT_USED) idx = (idx + 1u) & mask;
-            st->cells[idx] = (NoteCellStyleSlot){ (u32)nr, old[i].style_h, old[i].col, NSH_SLOT_USED };
-            st->cell_count++;
-        }
-        os_mem_free(old);
-    }
-    if (st->row_cap > 0 && st->rows) {
-        NoteRowStyleSlot *old = st->rows;
-        i32 ocap = st->row_cap;
-        st->rows = (NoteRowStyleSlot *)os_mem_calloc((usize)ocap, sizeof(NoteRowStyleSlot));
-        if (!st->rows) {
-            st->rows = old;
-            return;
-        }
-        st->row_count = 0;
-        u32 mask = (u32)(ocap - 1);
-        for (i32 i = 0; i < ocap; ++i) {
-            if (!old[i].used || sheet_style_h_is_nil(old[i].style_h)) continue;
-            i64 nr = (i64)old[i].row;
-            if (nr >= sr && nr < er) nr = sr + (i64)old_to_new[nr - sr];
-            u32 idx = (u32)nsh_hash_rc((i32)nr, 0) & mask;
-            while (st->rows[idx].used) idx = (idx + 1u) & mask;
-            st->rows[idx] = (NoteRowStyleSlot){ (i32)nr, old[i].style_h, 1u, 0u };
-            st->row_count++;
-        }
-        os_mem_free(old);
-    }
+    NshRemapOp op = { NSH_REMAP_PERM_ROWS, (i64)start_row, (i64)sort_count, 0, old_to_new };
+    if (!nsh_styles_remap_cells(st, &op)) return;
+    (void)nsh_styles_remap_rows(st, &op);
 }
 
 static inline void nsh_undo_push_coupled(const NoteTab *tab, NoteSheetStyles *st, u8 kind,
@@ -356,33 +315,34 @@ static inline void nsh_undo_push_coupled(const NoteTab *tab, NoteSheetStyles *st
     u->cur = u->count;
 }
 
+static inline void nsh_undo_finish_coupled(NoteTab *tab, NoteSheetStyles *st, u8 kind,
+                                           b32 include_cols, b32 ok_b, NoteSheetStyleSnap *bef) {
+    NoteSheetStyleSnap aft = {0};
+    if (ok_b && nsh_undo_snap_capture(st, include_cols, &aft)) {
+        nsh_undo_push_coupled(tab, st, kind, bef, &aft);
+    } else {
+        nsh_undo_snap_free(bef);
+        nsh_undo_snap_free(&aft);
+    }
+}
+
 static inline void note_sheet_undo_exec_sort_perm(NoteTab *tab, isize start_row,
                                                   const isize *old_to_new, isize sort_count) {
     NoteSheetStyles *st = note_sheet_styles_active(tab);
     if (!st || !old_to_new || sort_count <= 0 || (st->cell_count == 0 && st->row_count == 0)) return;
-    NoteSheetStyleSnap bef = {0}, aft = {0};
+    NoteSheetStyleSnap bef = {0};
     b32 ok_b = nsh_undo_snap_capture(st, 0, &bef);
     note_sheet_styles_permute_rows(st, start_row, old_to_new, sort_count);
-    if (ok_b && nsh_undo_snap_capture(st, 0, &aft)) {
-        nsh_undo_push_coupled(tab, st, NSH_UNDO_KIND_SORT, &bef, &aft);
-    } else {
-        nsh_undo_snap_free(&bef);
-        nsh_undo_snap_free(&aft);
-    }
+    nsh_undo_finish_coupled(tab, st, NSH_UNDO_KIND_SORT, 0, ok_b, &bef);
 }
 
 static inline void note_sheet_undo_exec_shift_rows(NoteTab *tab, i64 at_row, i64 delta) {
     NoteSheetStyles *st = note_sheet_styles_active(tab);
     if (!st || delta == 0 || (st->cell_count == 0 && st->row_count == 0 && st->cond_count == 0)) return;
-    NoteSheetStyleSnap bef = {0}, aft = {0};
+    NoteSheetStyleSnap bef = {0};
     b32 ok_b = nsh_undo_snap_capture(st, 0, &bef);
     note_sheet_styles_shift_rows(st, at_row, delta);
-    if (ok_b && nsh_undo_snap_capture(st, 0, &aft)) {
-        nsh_undo_push_coupled(tab, st, NSH_UNDO_KIND_SHIFT, &bef, &aft);
-    } else {
-        nsh_undo_snap_free(&bef);
-        nsh_undo_snap_free(&aft);
-    }
+    nsh_undo_finish_coupled(tab, st, NSH_UNDO_KIND_SHIFT, 0, ok_b, &bef);
 }
 
 static inline void note_sheet_undo_exec_shift_cols(NoteTab *tab, i32 at_col, i32 delta) {
@@ -390,43 +350,28 @@ static inline void note_sheet_undo_exec_shift_cols(NoteTab *tab, i32 at_col, i32
     if (!st || delta == 0) return;
     b32 has_cols = nsh_undo_styles_has_cols(st);
     if (st->cell_count == 0 && st->cond_count == 0 && !has_cols) return;
-    NoteSheetStyleSnap bef = {0}, aft = {0};
+    NoteSheetStyleSnap bef = {0};
     b32 ok_b = nsh_undo_snap_capture(st, has_cols, &bef);
     note_sheet_styles_shift_cols(st, at_col, delta);
-    if (ok_b && nsh_undo_snap_capture(st, has_cols, &aft)) {
-        nsh_undo_push_coupled(tab, st, NSH_UNDO_KIND_SHIFT, &bef, &aft);
-    } else {
-        nsh_undo_snap_free(&bef);
-        nsh_undo_snap_free(&aft);
-    }
+    nsh_undo_finish_coupled(tab, st, NSH_UNDO_KIND_SHIFT, has_cols, ok_b, &bef);
 }
 
 static inline void note_sheet_undo_exec_move_rows(NoteTab *tab, i64 r0, i64 r1, i64 dir) {
     NoteSheetStyles *st = note_sheet_styles_active(tab);
     if (!st || dir == 0 || (st->cell_count == 0 && st->row_count == 0)) return;
-    NoteSheetStyleSnap bef = {0}, aft = {0};
+    NoteSheetStyleSnap bef = {0};
     b32 ok_b = nsh_undo_snap_capture(st, 0, &bef);
     note_sheet_styles_move_rows(st, r0, r1, dir);
-    if (ok_b && nsh_undo_snap_capture(st, 0, &aft)) {
-        nsh_undo_push_coupled(tab, st, NSH_UNDO_KIND_SHIFT, &bef, &aft);
-    } else {
-        nsh_undo_snap_free(&bef);
-        nsh_undo_snap_free(&aft);
-    }
+    nsh_undo_finish_coupled(tab, st, NSH_UNDO_KIND_SHIFT, 0, ok_b, &bef);
 }
 
 static inline void note_sheet_undo_exec_dup_rows(NoteTab *tab, i64 r0, i64 r1) {
     NoteSheetStyles *st = note_sheet_styles_active(tab);
     if (!st || r1 < r0 || (st->cell_count == 0 && st->row_count == 0)) return;
-    NoteSheetStyleSnap bef = {0}, aft = {0};
+    NoteSheetStyleSnap bef = {0};
     b32 ok_b = nsh_undo_snap_capture(st, 0, &bef);
     note_sheet_styles_dup_rows(st, r0, r1);
-    if (ok_b && nsh_undo_snap_capture(st, 0, &aft)) {
-        nsh_undo_push_coupled(tab, st, NSH_UNDO_KIND_SHIFT, &bef, &aft);
-    } else {
-        nsh_undo_snap_free(&bef);
-        nsh_undo_snap_free(&aft);
-    }
+    nsh_undo_finish_coupled(tab, st, NSH_UNDO_KIND_SHIFT, 0, ok_b, &bef);
 }
 
 static inline void nsh_undo_prune_stale_redo(NoteTab *tab) {
@@ -495,52 +440,33 @@ b32 note_tab_can_redo(const NoteTab *tab) {
     return note_doc_can_redo(&tab->doc);
 }
 
-b32 note_tab_undo(NoteTab *tab) {
+static inline b32 nsh_tab_step_undo(NoteTab *tab, b32 is_redo) {
     if (!tab) return 0;
-    if (nsh_undo_has_style_undo(tab)) {
+    if (is_redo ? nsh_undo_has_style_redo(tab) : nsh_undo_has_style_undo(tab)) {
         NoteSheetStyles *st = note_sheet_styles_active(tab);
         NoteSheetUndoStack *u = st ? (NoteSheetUndoStack *)st->undo_stack : 0;
-        if (st && u && u->cur > 0) {
-            const NoteSheetUndoEntry *e = &u->entries[u->cur - 1];
+        if (st && u && (is_redo ? (u->cur < u->count) : (u->cur > 0))) {
+            const NoteSheetUndoEntry *e = &u->entries[is_redo ? u->cur : (u->cur - 1)];
             if (nsh_undo_kind_is_coupled(e->kind)) {
-                if (!note_doc_undo(&tab->doc)) return 0;
+                b32 doc_ok = is_redo ? note_doc_redo(&tab->doc) : note_doc_undo(&tab->doc);
+                if (!doc_ok) return 0;
                 if (tab->table) {
                     tab->table->layout_gen = 0;
                     tab->table->sort_col = table_col_h_nil();
                 }
             }
-            u->cur--;
-            nsh_undo_apply_entry(st, e, 0);
+            if (!is_redo) u->cur--;
+            nsh_undo_apply_entry(st, e, is_redo);
+            if (is_redo) u->cur++;
             tab->doc.dirty = 1;
             return 1;
         }
     }
-    b32 ok = note_doc_undo(&tab->doc);
+    b32 ok = is_redo ? note_doc_redo(&tab->doc) : note_doc_undo(&tab->doc);
     if (ok && tab->table) tab->table->layout_gen = 0;
     return ok;
 }
 
-b32 note_tab_redo(NoteTab *tab) {
-    if (!tab) return 0;
-    if (nsh_undo_has_style_redo(tab)) {
-        NoteSheetStyles *st = note_sheet_styles_active(tab);
-        NoteSheetUndoStack *u = st ? (NoteSheetUndoStack *)st->undo_stack : 0;
-        if (st && u && u->cur < u->count) {
-            const NoteSheetUndoEntry *e = &u->entries[u->cur];
-            if (nsh_undo_kind_is_coupled(e->kind)) {
-                if (!note_doc_redo(&tab->doc)) return 0;
-                if (tab->table) {
-                    tab->table->layout_gen = 0;
-                    tab->table->sort_col = table_col_h_nil();
-                }
-            }
-            nsh_undo_apply_entry(st, e, 1);
-            u->cur++;
-            tab->doc.dirty = 1;
-            return 1;
-        }
-    }
-    b32 ok = note_doc_redo(&tab->doc);
-    if (ok && tab->table) tab->table->layout_gen = 0;
-    return ok;
-}
+b32 note_tab_undo(NoteTab *tab) { return nsh_tab_step_undo(tab, 0); }
+
+b32 note_tab_redo(NoteTab *tab) { return nsh_tab_step_undo(tab, 1); }

@@ -70,14 +70,19 @@ const NoteSheetFnSpec *note_sheet_fn_specs(isize *out_count) {
 
 static const NoteSheetFnSpec *nsh_ext_fn_find(Str name);
 
-const NoteSheetFnSpec *note_sheet_fn_find(Str name) {
+static const NoteSheetFnSpec *nsh_fn_find_in(const NoteSheetFnSpec *specs, isize count, Str name) {
     if (name.len <= 0) return 0;
-    for (isize i = 0; i < (isize)countof(kNoteSheetFnSpecs); ++i) {
-        const NoteSheetFnSpec *sp = &kNoteSheetFnSpecs[i];
+    for (isize i = 0; i < count; ++i) {
+        const NoteSheetFnSpec *sp = &specs[i];
         if (str_eq_nocase(name, str_from_cstr(sp->name))) return sp;
         if (sp->alias[0] && str_eq_nocase(name, str_from_cstr(sp->alias))) return sp;
     }
-    return nsh_ext_fn_find(name);
+    return 0;
+}
+
+const NoteSheetFnSpec *note_sheet_fn_find(Str name) {
+    const NoteSheetFnSpec *sp = nsh_fn_find_in(kNoteSheetFnSpecs, (isize)countof(kNoteSheetFnSpecs), name);
+    return sp ? sp : nsh_ext_fn_find(name);
 }
 
 typedef struct {
@@ -643,6 +648,20 @@ static f64 nsh_eval_scalar_cell(NshEvalCtx *ctx, i64 rr, i32 rc) {
     return (st.num_cnt > 0) ? st.sum : 0.0;
 }
 
+static f64 nsh_eval_header_cell(NshEvalCtx *ctx, Str name) {
+    i32 hcol = nsh_find_header_col(ctx->arena, ctx->doc, ctx->delim, name);
+    if (hcol < 0) {
+        ctx->name_err = 1;
+        ctx->err = 1;
+        return 0.0;
+    }
+    if (ctx->cur_row < 0) {
+        ctx->err = 1;
+        return 0.0;
+    }
+    return nsh_eval_scalar_cell(ctx, ctx->cur_row, hcol);
+}
+
 static f64 nsh_eval_primary(NshEvalCtx *ctx) {
     nsh_skip_ws(ctx->expr, &ctx->pos);
     if (ctx->pos >= ctx->expr.len) {
@@ -663,18 +682,9 @@ static f64 nsh_eval_primary(NshEvalCtx *ctx) {
             ctx->err = 1;
             return 0.0;
         }
-        i32 hcol = nsh_find_header_col(ctx->arena, ctx->doc, ctx->delim, hname);
-        if (hcol < 0) {
-            ctx->name_err = 1;
-            ctx->err = 1;
-            return 0.0;
-        }
-        if (ctx->cur_row < 0) {
-            ctx->err = 1;
-            return 0.0;
-        }
-        ctx->pos = bp;
-        return nsh_eval_scalar_cell(ctx, ctx->cur_row, hcol);
+        f64 hv = nsh_eval_header_cell(ctx, hname);
+        if (!ctx->err) ctx->pos = bp;
+        return hv;
     }
     isize p0 = ctx->pos;
     isize p1 = p0;
@@ -728,19 +738,9 @@ static f64 nsh_eval_primary(NshEvalCtx *ctx) {
         }
     }
     if (p1 > p0) {
-        Str ident = str_slice(ctx->expr, p0, p1);
-        i32 hcol = nsh_find_header_col(ctx->arena, ctx->doc, ctx->delim, ident);
-        if (hcol < 0) {
-            ctx->name_err = 1;
-            ctx->err = 1;
-            return 0.0;
-        }
-        if (ctx->cur_row < 0) {
-            ctx->err = 1;
-            return 0.0;
-        }
-        ctx->pos = p1;
-        return nsh_eval_scalar_cell(ctx, ctx->cur_row, hcol);
+        f64 hv = nsh_eval_header_cell(ctx, str_slice(ctx->expr, p0, p1));
+        if (!ctx->err) ctx->pos = p1;
+        return hv;
     }
     isize n0 = ctx->pos;
     isize p = n0;

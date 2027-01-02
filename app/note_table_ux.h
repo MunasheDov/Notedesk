@@ -9,7 +9,7 @@
 enum {
     NTBL_UX_ADD_COL_W_DP = 28, NTBL_UX_ADD_COL_MIN_W = 24, NTBL_UX_FILL_SZ_DP = 7, NTBL_UX_FILL_MIN_SZ = 6,
     NTBL_UX_FILL_HIT_PAD = 4, NTBL_UX_FILL_TINT_ALPHA = 34, NTBL_UX_ADD_HOVER_ALPHA = 22, NTBL_UX_DASH_LEN = 4,
-    NTBL_UX_DASH_STEP = 8, NTBL_UX_HSCROLL_EDGE = 28, NTBL_UX_FILTER_W_DP = 118, NTBL_UX_FILTER_MIN_W = 72,
+    NTBL_UX_DASH_STEP = 8, NTBL_UX_HSCROLL_EDGE = 28,
     NTBL_UX_VIS_INIT_CAP = 64, NTBL_UX_REF_BUF_CAP = 32,
 };
 
@@ -690,6 +690,31 @@ static inline b32 note_tbl_ux_filter_active(const NoteTab *tab, const NoteTableS
     NoteTblUxExt *ux = note_tbl_ux_ext_get(ts);
     return ((ux && ux->filter_box.len > 0) || note_log_get_sev_mask(tab) != 0) ? 1 : 0;
 }
+static inline b32 note_tbl_ux_vis_push(NoteTblUxExt *ux, i64 row) {
+    if (ux->vis_count >= ux->vis_cap) {
+        i64 ncap = (ux->vis_cap > 0) ? (ux->vis_cap * 2) : (i64)NTBL_UX_VIS_INIT_CAP;
+        i64 *nr = (i64 *)os_mem_realloc(ux->vis_rows, (usize)ncap * sizeof(i64));
+        if (!nr) return 0;
+        ux->vis_rows = nr;
+        ux->vis_cap = ncap;
+    }
+    ux->vis_rows[ux->vis_count++] = row;
+    return 1;
+}
+static inline b32 note_tbl_ux_filter_cache_hit(const NoteTblUxExt *ux, const NoteDoc *doc,
+                                               u64 qh, b32 has_header, u8 delim) {
+    return (ux->filter_doc_gen == doc->edit_gen && ux->filter_doc_bytes == doc->total_bytes &&
+            ux->filter_q_hash == qh && ux->filter_has_header == has_header &&
+            ux->filter_delim == delim) ? 1 : 0;
+}
+static inline void note_tbl_ux_filter_cache_store(NoteTblUxExt *ux, const NoteDoc *doc,
+                                                  u64 qh, b32 has_header, u8 delim) {
+    ux->filter_doc_gen = doc->edit_gen;
+    ux->filter_doc_bytes = doc->total_bytes;
+    ux->filter_q_hash = qh;
+    ux->filter_has_header = has_header;
+    ux->filter_delim = delim;
+}
 b32 note_table_row_matches_filter(const NoteDoc *doc, i64 row, u8 delim, Str query) { return note_tbl_ops_row_matches_filter(doc, row, delim, query); }
 static void note_tbl_ux_refresh_filter(const NoteTab *tab, const NoteTableState *ts, NoteTblUxExt *ux) {
     if (!tab || !ts || !ux) return;
@@ -703,26 +728,14 @@ static void note_tbl_ux_refresh_filter(const NoteTab *tab, const NoteTableState 
     Str q = textbox_str(&ux->filter_box);
     u64 qh = hash64_str(q);
     u8 delim = note_tbl_delim(tab->lang);
-    if (ux->filter_doc_gen == doc->edit_gen && ux->filter_doc_bytes == doc->total_bytes &&
-        ux->filter_q_hash == qh && ux->filter_has_header == ts->has_header && ux->filter_delim == delim) return;
+    if (note_tbl_ux_filter_cache_hit(ux, doc, qh, ts->has_header, delim)) return;
     ux->vis_count = 0;
     i64 lim = i64_min(doc_total_lines(doc), (i64)NOTE_TBL_SORT_MAX_ROWS);
     for (i64 r = ts->has_header ? 1 : 0; r < lim; ++r) {
         if (!note_tbl_ops_row_matches_filter(doc, r, delim, q)) continue;
-        if (ux->vis_count >= ux->vis_cap) {
-            i64 ncap = (ux->vis_cap > 0) ? (ux->vis_cap * 2) : (i64)NTBL_UX_VIS_INIT_CAP;
-            i64 *nr = (i64 *)os_mem_realloc(ux->vis_rows, (usize)ncap * sizeof(i64));
-            if (!nr) break;
-            ux->vis_rows = nr;
-            ux->vis_cap = ncap;
-        }
-        ux->vis_rows[ux->vis_count++] = r;
+        if (!note_tbl_ux_vis_push(ux, r)) break;
     }
-    ux->filter_doc_gen = doc->edit_gen;
-    ux->filter_doc_bytes = doc->total_bytes;
-    ux->filter_q_hash = qh;
-    ux->filter_has_header = ts->has_header;
-    ux->filter_delim = delim;
+    note_tbl_ux_filter_cache_store(ux, doc, qh, ts->has_header, delim);
 }
 void note_table_set_row_filter(NoteTab *tab, Str query) {
     if (!tab) return;
@@ -841,151 +854,48 @@ b32 note_table_insert_datetime(NoteApp *app, NoteTab *tab, f64 now_sec) {
     return 1;
 }
 
-static void note_tbl_draw_col_bar(NoteUi *ui, NoteTab *tab, NoteTableState *ts, Rect bar_r) {
+static void note_tbl_click_focus_prep(NoteApp *app, const OS_Input *inp, NoteTableState *ts, b32 blur_ext) {
+    if (inp->ime_active) os_window_ime_commit();
+    note_app_close_popover(app, 1);
+    if (blur_ext) note_tbl_ux_blur_ext(ts);
+    app->focus = FOCUS_EDITOR;
+}
+
+static void note_tbl_dblclk_begin_edit(NoteUi *ui, NoteTab *tab, NoteTableState *ts, const NoteTblGeom *g,
+                                       i64 row, i32 col, i32 cell_x, i32 mx, f32 dpi) {
+    ts->col_selected = table_col_h_nil();
+    note_tbl_begin_edit(ui->app, tab, ts, row, col, STR_EMPTY, 0);
+    note_table_edit_box_click(ui->app, &ts->edit_box, cell_x, mx, g->fpx, dpi, 0, ui->now_sec);
+    ts->edit_box.dragging = 0;
+    ts->last_click_row = IDX_NONE;
+}
+
+static void note_tbl_draw_filter_box(NoteUi *ui, NoteTableState *ts, NoteTblUxExt *ux,
+                                     Rect *io_row, i32 fw, i32 gap, Str clear_tip, b32 clear_edit) {
+    if (!ux || !io_row) return;
     NoteApp *app = ui->app;
-    SwCanvas *c = ui->f.c;
-    const ThemePalette *th = ui->th;
-    f32 z = ui->f.scale;
-    b32 col_explicit = (table_col_h_is_valid(ts->col_selected) && table_col_h_to_idx0(ts->col_selected) < ts->col_count) ? 1 : 0;
-    i32 col = col_explicit ? table_col_h_to_idx0(ts->col_selected) : i32_clamp(0, ts->cur_col, i32_max(0, ts->col_count - 1));
-    if (col < 0 || col >= ts->col_count) return;
-    i32 f11 = ui_font_px(z, app->tw.font_ui_xs);
-    i32 gap = ui_sc(z, (f32)NTBL_BAR_GAP_DP, NTBL_BAR_GAP_MIN);
-    i32 sep_w = ui_sc(z, (f32)NTBL_COL_SEP_W_DP, NTBL_COL_SEP_MIN_W);
-    OS_FontMetrics fm11 = os_font_metrics(OS_FONT_BOLD, f11);
-    note_surface_begin(c, NOTE_WT_FORMAT_BAR, STR("col_action_bar"), bar_r, UI_WF_NONE);
-    draw_rect_fill(c, bar_r, th->bar_bg);
-    draw_rect_fill(c, rect_get_bottom(bar_r, 1), th->bar_border);
-    Rect row = rect_make(bar_r.x + gap, bar_r.y, i32_max(0, bar_r.w - gap * 2), i32_max(1, bar_r.h - 1));
-    if (col_explicit && row.w >= row.h) {
-        Rect cls_r = rect_cut_right(&row, row.h);
-        UiBtnResult cr = ui_icon_button(&ui->f, cls_r, DRAW_ICON_CLOSE, 1, 0, 0, 1);
-        if (cr.clicked) {
-            ts->col_selected = table_col_h_nil();
+    if (ux->filter_box.len > 0 && io_row->w >= io_row->h) {
+        Rect fx_r = rect_cut_right(io_row, io_row->h);
+        UiBtnResult fxres = ui_icon_button(&ui->f, fx_r, DRAW_ICON_CLOSE, 1, 0, 0, 1);
+        if (fxres.hovered) chrome_set_tooltip(ui, &app->anchors, fx_r, clear_tip, 1);
+        if (fxres.clicked) {
+            textbox_clear(&ux->filter_box);
+            ts->scroll_row = 0;
             *ui->f.needs_redraw = 1;
         }
-        if (cr.hovered) chrome_set_tooltip(ui, &app->anchors, cls_r, STR("Clear column selection"), 1);
     }
-    {
-        NoteTblUxExt *ux = note_tbl_ux_ext_ensure(ts);
-        if (ux) {
-            i32 frz_w = os_text_width(OS_FONT_BOLD, f11, STR("Freeze A")) + ui_sc(z, (f32)NSH_BTN_PAD_DP, NSH_BTN_PAD_MIN);
-            if (row.w >= frz_w + gap) {
-                Rect fr = rect_cut_right(&row, frz_w);
-                UiBtnResult fres = ui_button(&ui->f, fr, STR("Freeze A"), f11, 1, ux->freeze_col0, 0, 1);
-                if (ux->freeze_col0 && fr.w > 2) draw_rect_fill(c, rect_get_bottom(fr, NTBL_STRIPE_H), th->accent_bg);
-                if (fres.hovered) chrome_set_tooltip(ui, &app->anchors, fr, STR("Pin Column A while scrolling horizontally"), 1);
-                if (fres.clicked) {
-                    ux->freeze_col0 = !ux->freeze_col0;
-                    *ui->f.needs_redraw = 1;
-                    app->immediate_redraw = 1;
-                }
-                if (row.w >= gap) (void)rect_cut_right(&row, gap);
+    if (io_row->w >= fw + gap) {
+        Rect flt_r = rect_cut_right(io_row, fw);
+        b32 f_foc = (ux->filter_focused && app->focus == FOCUS_EDITOR && app->popover == POP_NONE) ? 1 : 0;
+        if (ui_textbox(&ui->f, flt_r, &ux->filter_box, STR("Filter\xE2\x80\xA6"), f_foc)) {
+            ux->filter_focused = 1;
+            if (clear_edit) {
+                ts->editing = 0;
+                ts->editing_in_fx = 0;
             }
-            if (ux->filter_box.len > 0 && row.w >= row.h) {
-                Rect fx_r = rect_cut_right(&row, row.h);
-                UiBtnResult fxres = ui_icon_button(&ui->f, fx_r, DRAW_ICON_CLOSE, 1, 0, 0, 1);
-                if (fxres.hovered) chrome_set_tooltip(ui, &app->anchors, fx_r, STR("Clear row filter"), 1);
-                if (fxres.clicked) {
-                    textbox_clear(&ux->filter_box);
-                    ts->scroll_row = 0;
-                    *ui->f.needs_redraw = 1;
-                }
-            }
-            i32 fw = ui_sc(z, (f32)NTBL_UX_FILTER_W_DP, NTBL_UX_FILTER_MIN_W);
-            if (row.w >= fw + gap) {
-                Rect flt_r = rect_cut_right(&row, fw);
-                b32 f_foc = (ux->filter_focused && app->focus == FOCUS_EDITOR && app->popover == POP_NONE) ? 1 : 0;
-                if (ui_textbox(&ui->f, flt_r, &ux->filter_box, STR("Filter\xE2\x80\xA6"), f_foc)) {
-                    ux->filter_focused = 1;
-                    ts->editing = 0;
-                    ts->editing_in_fx = 0;
-                    app->focus = FOCUS_EDITOR;
-                    *ui->f.needs_redraw = 1;
-                }
-                if (row.w >= gap) (void)rect_cut_right(&row, gap);
-            }
+            app->focus = FOCUS_EDITOR;
+            *ui->f.needs_redraw = 1;
         }
+        if (io_row->w >= gap) (void)rect_cut_right(io_row, gap);
     }
-    char abuf[NOTE_TBL_ALPHA_BUF_CAP];
-    Str hname = note_tbl_col_alpha_label(col, abuf, (isize)sizeof(abuf));
-    if (ts->has_header) {
-        ArenaTemp st = scratch_begin(0, 0);
-        u8 *lb = arena_push_raw(st.arena, u8, NOTE_LINE_READ_CAP);
-        u8 *tb = arena_push_raw(st.arena, u8, NOTE_TBL_CELL_TEXT_CAP);
-        NoteTblCell *cs = arena_push_raw(st.arena, NoteTblCell, NOTE_TBL_MAX_COLS);
-        const NoteDoc *hdoc = note_tbl_doc_const(tab);
-        i32 nc = hdoc ? note_tbl_read_parse(hdoc, 0, note_tbl_delim(tab->lang), lb, cs, tb) : 0;
-        if (col < nc && cs[col].text_len > 0) hname = str_clone(&app->frame, str_make(tb + cs[col].text_off, cs[col].text_len));
-        scratch_end(st);
-    }
-    Str fit_lbl = note_tbl_common_fit_cell(&app->frame, OS_FONT_BOLD, f11,
-                                           str_fmt(&app->frame, "Col: %.*s", (i32)hname.len, hname.cdata),
-                                           i32_min(ui_sc(z, (f32)NTBL_COL_LBL_MAX_DP, NTBL_MIN_COL_W_DP), row.w));
-    i32 lw = os_text_width(OS_FONT_BOLD, f11, fit_lbl);
-    if (fit_lbl.len > 0 && row.w >= lw + gap) {
-        Rect lr = rect_cut_left(&row, lw + gap);
-        draw_text(c, OS_FONT_BOLD, f11, lr.x, lr.y + (lr.h - fm11.line_height) / 2,
-                  fit_lbl, col_explicit ? th->accent_bg : th->muted_text);
-        nsh_bar_sep(c, th, &row, sep_w);
-    }
-    static const char *const kSortLbls[] = { "Sort \xE2\x86\x91", "Sort \xE2\x86\x93" };
-    static const u32 kSortCmds[] = { CMD_TABLE_SORT_ASC, CMD_TABLE_SORT_DESC };
-    for (i32 si = 0; si < (i32)countof(kSortCmds); ++si) {
-        if (nsh_bar_btn(ui, &row, gap, f11, str_from_cstr(kSortLbls[si]), STR("Sort column"),
-                        table_col_h_to_idx0(ts->sort_col) == col && ts->sort_desc == si)) {
-            ts->ctx_col = table_col_h_from_idx0(col);
-            (void)note_table_exec_cmd(app, kSortCmds[si], ui->now_sec);
-        }
-    }
-    nsh_bar_sep(c, th, &row, sep_w);
-    static const char *const kFmtLbls[] = { "Auto", "Text", "Num", "$", "%", "Date" };
-    for (u32 fi = 0; fi <= COL_FMT_DATE; ++fi) {
-        if (nsh_bar_btn(ui, &row, gap, f11, str_from_cstr(kFmtLbls[fi]),
-                        str_fmt(&app->frame, "Format column as %s", kFmtLbls[fi]),
-                        ts->col_fmt[col] == (u8)fi)) {
-            (void)note_tbl_apply_col_fmt(app, tab, col, (NoteColFmt)fi, ui->now_sec);
-        }
-    }
-    nsh_bar_sep(c, th, &row, sep_w);
-    static const char *const kRuleLbls[] = { "Trim", "Fill \xE2\x86\x93", "Dedupe" };
-    static const u32 kRuleIds[] = { TBL_COL_RULE_TRIM, TBL_COL_RULE_FILL_DOWN, TBL_COL_RULE_DEDUPE_ROW };
-    for (i32 ri = 0; ri < (i32)countof(kRuleIds); ++ri) {
-        if (nsh_bar_btn(ui, &row, gap, f11, str_from_cstr(kRuleLbls[ri]), STR("Apply rule to column"), 0)) {
-            (void)note_tbl_apply_col_rule(app, tab, col, kRuleIds[ri], ui->now_sec);
-        }
-    }
-    nsh_bar_sep(c, th, &row, sep_w);
-    {
-        NoteSheetStyles *cst = note_sheet_styles_active(tab);
-        i32 ccnt = note_sheet_cond_count_for_col(cst, col);
-        Str clbl = (ccnt > 0) ? str_fmt(&app->frame, "Cond (%d)", ccnt) : STR("Cond");
-        i32 cbw = os_text_width(OS_FONT_BOLD, f11, clbl) + ui_sc(z, (f32)NSH_BTN_PAD_DP, NSH_BTN_PAD_MIN);
-        if (row.w >= cbw) {
-            Rect cr = rect_cut_left(&row, cbw);
-            b32 copen = (cst && cst->color_menu == NSH_MENU_COND) ? 1 : 0;
-            b32 cact = (copen || ccnt > 0) ? 1 : 0;
-            UiBtnResult cres = ui_button(&ui->f, cr, clbl, f11, 1, copen, 0, 1);
-            if (cact && cr.w > 2) draw_rect_fill(c, rect_get_bottom(cr, NTBL_STRIPE_H), th->accent_bg);
-            if (cres.hovered) chrome_set_tooltip(ui, &app->anchors, cr, STR("Conditional cell & column coloring"), 1);
-            if (cres.clicked) {
-                if (ts->editing) (void)note_tbl_commit_edit(app, tab, ts, ui->now_sec);
-                cst = note_sheet_styles_ensure(tab);
-                if (cst) {
-                    if (cst->color_menu == NSH_MENU_COND) {
-                        cst->color_menu = NSH_MENU_NONE;
-                    } else {
-                        cst->color_menu = NSH_MENU_COND;
-                        cst->hover_swatch = 0;
-                        note_sheet_cond_sync_open(cst, tab, ts, col);
-                    }
-                    app->focus = FOCUS_EDITOR;
-                }
-                *ui->f.needs_redraw = 1;
-                app->immediate_redraw = 1;
-            }
-            if (cst) cst->cond_btn_r = cr;
-        }
-    }
-    note_surface_end(c);
 }

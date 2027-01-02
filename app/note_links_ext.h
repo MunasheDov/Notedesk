@@ -21,9 +21,7 @@ enum {
 enum {
     NLK_CACHE_SLOTS          = 16,
     NLK_STAT_CACHE_SLOTS     = 32,
-    NLK_APP_CACHE_SLOTS      = 16,
     NLK_APP_NAME_CAP         = 64,
-    NLK_APP_KEY_CAP          = 48,
     NLK_READ_MAX_BYTES       = 256 * 1024,
     NLK_BIN_SAMPLE_BYTES     = 4096,
     NLK_BIN_CTRL_LIMIT       = 0x20,
@@ -286,42 +284,6 @@ static inline b32 nlk_set_span(NoteLinkSpan *out, isize s, isize e, Str target,
         out->is_md_syntax = is_md_syntax;
     }
     return 1;
-}
-
-static b32 nlk_default_app_key(NoteLinkKind kind, Str target, char *out_key, isize cap) {
-    if (!out_key || cap <= 2) return 0;
-    out_key[0] = 0;
-    if (kind == NLK_KIND_WEB) {
-        cstr_copy_cstr(out_key, cap,
-                       str_starts_with_nocase(target, STR("http://")) ? "http://" : "https://");
-        return 1;
-    }
-    if (kind == NLK_KIND_URI) {
-        isize col = nlk_scheme_colon(target);
-        if (col == IDX_NONE || col + NLK_DRIVE_PFX_LEN >= cap) return 0;
-        for (isize i = 0; i < col; ++i) out_key[i] = (char)ascii_lower(target.data[i]);
-        out_key[col] = ':';
-        out_key[col + 1] = 0;
-        return 1;
-    }
-    if (kind == NLK_KIND_FILE && target.len > 0) {
-        isize dot = IDX_NONE;
-        for (isize i = target.len - 1; i >= 0; --i) {
-            u8 ch = target.data[i];
-            if (nlk_is_sep(ch)) break;
-            if (ch == '.') {
-                dot = i;
-                break;
-            }
-        }
-        if (dot < 0 || dot + 1 >= target.len) return 0;
-        Str ext = str_slice(target, dot, target.len);
-        if (ext.len <= 1 || ext.len > NLK_EXT_MAX_LEN || ext.len + 1 >= cap) return 0;
-        for (isize i = 0; i < ext.len; ++i) out_key[i] = (char)ascii_lower(ext.data[i]);
-        out_key[ext.len] = 0;
-        return 1;
-    }
-    return 0;
 }
 
 /* ---- Shared Markdown [label](dest) Parser ---- */
@@ -699,6 +661,17 @@ static Str nlk_extract_heading_text(Str line, b32 *out_is_org) {
     return nlk_extract_latex_heading(line);
 }
 
+static void nlk_slug_push_str(StrBuf *sb, Str s, b32 collapse_dash) {
+    for (isize k = 0; k < s.len; ++k) {
+        u8 ch = s.data[k];
+        if (ch == ' ' || ch == '\t' || ch == '-') {
+            if (!collapse_dash || (sb->len > 0 && sb->buf[sb->len - 1] != '-')) sb_char(sb, '-');
+        } else if (ascii_is_alnum(ch) || ch == '_' || ch >= (u8)UTF8_ASCII_LIMIT) {
+            sb_char(sb, (char)ascii_lower(ch));
+        }
+    }
+}
+
 static Str nlk_slugify_heading(Str text, char *out, isize cap, b32 collapse_dash) {
     StrBuf sb = sb_from_buf(out, cap);
     isize i = 0;
@@ -707,24 +680,13 @@ static Str nlk_slugify_heading(Str text, char *out, isize cap, b32 collapse_dash
             Str lbl = STR_EMPTY;
             isize rp = IDX_NONE;
             if (nlk_parse_md_link_at(text, i, &lbl, 0, &rp)) {
-                for (isize k = 0; k < lbl.len; ++k) {
-                    u8 ch = lbl.data[k];
-                    if (ch == ' ' || ch == '\t' || ch == '-') {
-                        if (!collapse_dash || (sb.len > 0 && sb.buf[sb.len - 1] != '-')) sb_char(&sb, '-');
-                    } else if (ascii_is_alnum(ch) || ch == '_' || ch >= (u8)UTF8_ASCII_LIMIT) {
-                        sb_char(&sb, (char)ascii_lower(ch));
-                    }
-                }
+                nlk_slug_push_str(&sb, lbl, collapse_dash);
                 i = rp + 1;
                 continue;
             }
         }
-        u8 ch = text.data[i++];
-        if (ch == ' ' || ch == '\t' || ch == '-') {
-            if (!collapse_dash || (sb.len > 0 && sb.buf[sb.len - 1] != '-')) sb_char(&sb, '-');
-        } else if (ascii_is_alnum(ch) || ch == '_' || ch >= (u8)UTF8_ASCII_LIMIT) {
-            sb_char(&sb, (char)ascii_lower(ch));
-        }
+        nlk_slug_push_str(&sb, str_slice(text, i, i + 1), collapse_dash);
+        i++;
     }
     while (collapse_dash && sb.len > 0 && sb.buf[sb.len - 1] == '-') {
         sb.len--;

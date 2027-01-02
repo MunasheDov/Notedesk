@@ -10,6 +10,7 @@
  */
 
 #include "app/note_ui.h"
+#include "app/note_table.h"
 #include "app/note_ime.h"
 #include "app/note_sheet_syn.h"
 
@@ -23,8 +24,6 @@ enum {
     NTBL_CMN_CARET_W_MIN    = 2,
     NTBL_CMN_ASCII_CTRL_MAX = 0x20u,
     NTBL_CMN_ASCII_DEL      = 0x7Fu,
-    NTBL_CMN_ALPHA_BASE     = 26,
-    NTBL_CMN_ALPHA_CAP      = 16,
     NTBL_CMN_SBAR_MIN_H     = 4,
     NTBL_CMN_SBAR_THUMB_MIN = 24,
     NTBL_CMN_SBAR_INSET     = 2,
@@ -181,18 +180,7 @@ static Str note_tbl_common_filter_typed_text(Arena *a, const OS_Input *inp) {
 }
 
 static inline Str note_tbl_common_alpha_label(i32 col, char *buf, isize cap) {
-    if (!buf || cap <= 0) return STR_EMPTY;
-    i32 v = (col < 0) ? 0 : col;
-    char rev[NTBL_CMN_ALPHA_CAP];
-    isize n = 0;
-    while (v >= 0 && n < (isize)NTBL_CMN_ALPHA_CAP) {
-        rev[n++] = (char)('A' + (v % NTBL_CMN_ALPHA_BASE));
-        v = (v / NTBL_CMN_ALPHA_BASE) - 1;
-    }
-    isize out_n = isize_min(n, cap - 1);
-    for (isize k = 0; k < out_n; ++k) buf[k] = rev[n - 1 - k];
-    buf[out_n] = 0;
-    return str_make(buf, out_n);
+    return note_tbl_col_alpha_label(col, buf, cap);
 }
 
 static inline b32 note_tbl_common_is_numeric(Str s) {

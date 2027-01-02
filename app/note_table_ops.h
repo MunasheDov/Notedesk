@@ -796,68 +796,41 @@ static NoteTblSortStatus note_tbl_sort_by_col_perm(NoteDoc *doc, u8 delim, i32 c
         note_tbl_free_doc_lines(&dl);
         return NOTE_TBL_SORT_UNCHANGED;
     }
-    NoteTblSortRow *rows = (NoteTblSortRow *)os_mem_alloc((usize)sort_count * NOTE_TBL_GROW_FACTOR * sizeof(NoteTblSortRow));
-    if (!rows) {
-        scratch_end(scratch);
-        note_tbl_free_doc_lines(&dl);
-        return NOTE_TBL_SORT_ERR;
-    }
-    NoteTblSortRow *tmp = rows + sort_count;
     Arena key_arena = arena_create(KB(NOTE_TBL_KEY_ARENA_KB));
-    for (isize i = 0; i < sort_count; ++i) {
-        Str line = dl.lines[start_row + i], key = STR_EMPTY;
-        i32 nc = note_tbl_parse_row(line, delim, cells, NOTE_TBL_MAX_COLS, text_buf, NOTE_TBL_CELL_TEXT_CAP, 0);
-        if (col < nc) {
-            key = cells[col].quoted ? str_clone(&key_arena, str_make(text_buf + cells[col].text_off, cells[col].text_len))
-                                    : str_make(line.data + cells[col].raw_s, (isize)(cells[col].raw_e - cells[col].raw_s));
-        }
-        Str kt = str_trim(key);
-        if (kt.len >= 2 && kt.data[0] == '=') {
-            char ev_buf[NTBL_OPS_NUM_DIG_CAP * 2];
-            Str ev = note_sheet_eval_cell_at_pub(doc, delim, kt, (i64)(start_row + i), col, has_header,
-                                                 ev_buf, (isize)sizeof(ev_buf));
-            if (ev.len > 0) key = str_clone(&key_arena, ev);
-        }
-        f64 nv = 0.0;
-        b32 empty = (str_trim(key).len == 0) ? 1 : 0;
-        b32 is_num = (!empty && note_tbl_str_is_numeric(key, &nv)) ? 1 : 0;
-        rows[i] = (NoteTblSortRow){ line, key, nv, is_num, empty, i };
-    }
-    note_tbl_merge_sort_rows(rows, tmp, sort_count, desc);
-    u8 eol_b[NOTE_TBL_EOL_MAX];
-    i64 eol_len = note_tbl_eol_bytes(doc->eol, eol_b);
-    NoteTblBuf out = note_tbl_buf_init(dl.src_len + (i64)dl.line_count);
-    for (isize i = 0; i < dl.line_count && !out.failed; ++i) {
-        if (i > 0) note_tbl_buf_push(&out, eol_b, eol_len);
-        if (i < start_row || i >= end_row) {
-            note_tbl_buf_push_str(&out, dl.lines[i]);
-        } else {
-            ArenaTemp rt = arena_temp_begin(scratch.arena);
-            isize si = i - start_row;
-            note_tbl_emit_sort_row(scratch.arena, &out, rows[si].line, delim,
-                                   (i64)(start_row + rows[si].orig_idx), (i64)i, cells, text_buf);
-            arena_temp_end(rt);
-        }
-    }
-    if (!out.failed && dl.has_trailing_eol) note_tbl_buf_push(&out, eol_b, eol_len);
+    NoteTblSortRow *rows = note_tbl_sort_build_rows(doc, delim, col, desc, has_header, &dl,
+                                                    start_row, sort_count, 1, &key_arena, cells, text_buf);
     NoteTblSortStatus status = NOTE_TBL_SORT_ERR;
-    if (!out.failed) {
-        if (out.len == dl.src_len && mem_eq(out.data, dl.src, (usize)out.len)) status = NOTE_TBL_SORT_UNCHANGED;
-        else if (note_tbl_replace_span(doc, 0, doc->total_bytes, out.data, out.len, now_sec)) status = NOTE_TBL_SORT_CHANGED;
-    }
-    if (status == NOTE_TBL_SORT_CHANGED && out_old_to_new) {
-        isize *map = (isize *)os_mem_alloc((usize)sort_count * sizeof(isize));
-        if (map) {
-            for (isize i = 0; i < sort_count; ++i) map[rows[i].orig_idx] = i;
-            *out_old_to_new = map;
-            if (out_sort_count) *out_sort_count = sort_count;
-            if (out_start_row) *out_start_row = start_row;
+    if (rows) {
+        u8 eol_b[NOTE_TBL_EOL_MAX];
+        i64 eol_len = note_tbl_eol_bytes(doc->eol, eol_b);
+        NoteTblBuf out = note_tbl_buf_init(dl.src_len + (i64)dl.line_count);
+        for (isize i = 0; i < dl.line_count && !out.failed; ++i) {
+            if (i > 0) note_tbl_buf_push(&out, eol_b, eol_len);
+            if (i < start_row || i >= end_row) {
+                note_tbl_buf_push_str(&out, dl.lines[i]);
+            } else {
+                ArenaTemp rt = arena_temp_begin(scratch.arena);
+                isize si = i - start_row;
+                note_tbl_emit_sort_row(scratch.arena, &out, rows[si].line, delim,
+                                       (i64)(start_row + rows[si].orig_idx), (i64)i, cells, text_buf);
+                arena_temp_end(rt);
+            }
         }
+        status = note_tbl_sort_commit_buf(doc, &dl, &out, eol_b, eol_len, now_sec);
+        if (status == NOTE_TBL_SORT_CHANGED && out_old_to_new) {
+            isize *map = (isize *)os_mem_alloc((usize)sort_count * sizeof(isize));
+            if (map) {
+                for (isize i = 0; i < sort_count; ++i) map[rows[i].orig_idx] = i;
+                *out_old_to_new = map;
+                if (out_sort_count) *out_sort_count = sort_count;
+                if (out_start_row) *out_start_row = start_row;
+            }
+        }
+        note_tbl_buf_free(&out);
+        os_mem_free(rows);
     }
-    note_tbl_buf_free(&out);
     scratch_end(scratch);
     arena_destroy(&key_arena);
-    os_mem_free(rows);
     note_tbl_free_doc_lines(&dl);
     return status;
 }

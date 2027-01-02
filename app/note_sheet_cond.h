@@ -881,29 +881,8 @@ static void note_sheet_draw_col_bar(NoteUi *ui, NoteTab *tab, NoteTableState *ts
             }
             if (row.w >= gap) (void)rect_cut_right(&row, gap);
         }
-        if (ux->filter_box.len > 0 && row.w >= row.h) {
-            Rect fx_r = rect_cut_right(&row, row.h);
-            UiBtnResult fxres = ui_icon_button(&ui->f, fx_r, DRAW_ICON_CLOSE, 1, 0, 0, 1);
-            if (fxres.hovered) chrome_set_tooltip(ui, &app->anchors, fx_r, STR("Clear row filter"), 1);
-            if (fxres.clicked) {
-                textbox_clear(&ux->filter_box);
-                ts->scroll_row = 0;
-                *ui->f.needs_redraw = 1;
-            }
-        }
-        i32 fw = ui_sc(z, (f32)NCOND_FILTER_W_DP, NCOND_FILTER_MIN_W);
-        if (row.w >= fw + gap) {
-            Rect flt_r = rect_cut_right(&row, fw);
-            b32 f_foc = (ux->filter_focused && app->focus == FOCUS_EDITOR && app->popover == POP_NONE) ? 1 : 0;
-            if (ui_textbox(&ui->f, flt_r, &ux->filter_box, STR("Filter\xE2\x80\xA6"), f_foc)) {
-                ux->filter_focused = 1;
-                ts->editing = 0;
-                ts->editing_in_fx = 0;
-                app->focus = FOCUS_EDITOR;
-                *ui->f.needs_redraw = 1;
-            }
-            if (row.w >= gap) (void)rect_cut_right(&row, gap);
-        }
+        note_tbl_draw_filter_box(ui, ts, ux, &row, ui_sc(z, (f32)NCOND_FILTER_W_DP, NCOND_FILTER_MIN_W),
+                                 gap, STR("Clear row filter"), 1);
     }
     char abuf[NOTE_TBL_ALPHA_BUF_CAP];
     Str hname = note_tbl_col_alpha_label(col, abuf, (isize)sizeof(abuf));
