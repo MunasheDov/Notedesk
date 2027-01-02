@@ -537,137 +537,78 @@ static b32 syn_is_py_prefix2(u8 a, u8 b) {
 
 static b32 syn_try_adv_lang_tok(const u8 *d, i32 len, SynLang lang, SynFlags flags, b32 *io_regex_ok,
                                 i32 *io_i, SynSpan *out, i32 *io_n, i32 max_spans, const SynLangSpec *spec) {
+    (void)flags;
     i32 i = *io_i;
     u8 c = d[i];
+    i32 end = IDX_NONE;
+    SynTokKind kind = SYN_STRING;
+    b32 clear_regex = 0;
 
     if ((lang == SYN_LANG_C || lang == SYN_LANG_CPP) && c == '/' && i + 1 < len && d[i + 1] == '/') {
-        i32 e = syn_scan_c_line_cmt_cont(d, len, i + 2);
-        syn_push_span(out, io_n, max_spans, i, e, SYN_COMMENT, len);
-        *io_i = e;
-        return 1;
-    }
-    if (lang == SYN_LANG_LUA && c == '-' && i + 2 < len && d[i + 1] == '-' && d[i + 2] == '[') {
+        end = syn_scan_c_line_cmt_cont(d, len, i + 2);
+        kind = SYN_COMMENT;
+    } else if (lang == SYN_LANG_LUA && c == '-' && i + 2 < len && d[i + 1] == '-' && d[i + 2] == '[') {
         i32 body = 0;
         i32 eqs = 0;
         if (syn_match_lua_long_open(d, len, i + 2, &body, &eqs)) {
-            i32 e = syn_scan_lua_long_end(d, len, body, eqs);
-            syn_push_span(out, io_n, max_spans, i, e, SYN_COMMENT, len);
-            *io_i = e;
-            return 1;
+            end = syn_scan_lua_long_end(d, len, body, eqs);
+            kind = SYN_COMMENT;
         }
-    }
-    if (lang == SYN_LANG_LUA && c == '[') {
+    } else if (lang == SYN_LANG_LUA && c == '[') {
         i32 body = 0;
         i32 eqs = 0;
-        if (syn_match_lua_long_open(d, len, i, &body, &eqs)) {
-            i32 e = syn_scan_lua_long_end(d, len, body, eqs);
-            syn_push_span(out, io_n, max_spans, i, e, SYN_STRING, len);
-            *io_i = e;
-            return 1;
-        }
-    }
-    if (lang == SYN_LANG_ZIG && c == '\\' && i + 1 < len && d[i + 1] == '\\') {
-        i32 e = syn_scan_to_eol(d, len, i + 2);
-        syn_push_span(out, io_n, max_spans, i, e, SYN_STRING, len);
-        *io_i = e;
-        return 1;
-    }
-    if (lang == SYN_LANG_CPP && (c == 'R' || c == 'L' || c == 'u' || c == 'U')) {
+        if (syn_match_lua_long_open(d, len, i, &body, &eqs)) end = syn_scan_lua_long_end(d, len, body, eqs);
+    } else if (lang == SYN_LANG_ZIG && c == '\\' && i + 1 < len && d[i + 1] == '\\') {
+        end = syn_scan_to_eol(d, len, i + 2);
+    } else if (lang == SYN_LANG_CPP && (c == 'R' || c == 'L' || c == 'u' || c == 'U')) {
         i32 body = 0;
         i32 d0 = 0;
         i32 dlen = 0;
         if (syn_match_cpp_raw_open(d, len, i, &body, &d0, &dlen)) {
-            i32 e = syn_scan_cpp_raw_end(d, len, body, d + d0, dlen);
-            syn_push_span(out, io_n, max_spans, i, e, SYN_STRING, len);
-            *io_i = e;
-            return 1;
+            end = syn_scan_cpp_raw_end(d, len, body, d + d0, dlen);
         }
     }
-    if ((lang == SYN_LANG_C || lang == SYN_LANG_CPP) &&
+    if (end < 0 && (lang == SYN_LANG_C || lang == SYN_LANG_CPP) &&
         c == 'u' && i + 2 < len && d[i + 1] == '8' && (d[i + 2] == '"' || d[i + 2] == '\'')) {
-        i32 e = syn_scan_quoted_body(d, len, i + SYN_ST_TRIPLE_LEN, d[i + 2], 0, 1, 0);
-        syn_push_span(out, io_n, max_spans, i, e, SYN_STRING, len);
-        *io_i = e;
-        return 1;
-    }
-    if (lang == SYN_LANG_RUST) {
+        end = syn_scan_quoted_body(d, len, i + SYN_ST_TRIPLE_LEN, d[i + 2], 0, 1, 0);
+    } else if (end < 0 && lang == SYN_LANG_RUST) {
         if (c == 'r' || c == 'b' || c == 'c') {
             i32 body = 0;
             i32 hashes = 0;
             if (syn_match_rust_raw_open(d, len, i, &body, &hashes)) {
-                i32 e = syn_scan_rust_raw_end(d, len, body, hashes);
-                syn_push_span(out, io_n, max_spans, i, e, SYN_STRING, len);
-                *io_i = e;
-                return 1;
-            }
-            if ((c == 'b' || c == 'c') && i + 1 < len && d[i + 1] == '"') {
-                i32 e = syn_scan_quoted_body(d, len, i + 2, '"', 1, 1, 0);
-                syn_push_span(out, io_n, max_spans, i, e, SYN_STRING, len);
-                *io_i = e;
-                return 1;
-            }
-            if (c == 'b' && i + 1 < len && d[i + 1] == '\'') {
+                end = syn_scan_rust_raw_end(d, len, body, hashes);
+            } else if ((c == 'b' || c == 'c') && i + 1 < len && d[i + 1] == '"') {
+                end = syn_scan_quoted_body(d, len, i + 2, '"', 1, 1, 0);
+            } else if (c == 'b' && i + 1 < len && d[i + 1] == '\'') {
                 i32 ce = syn_scan_rust_char_lit(d, len, i + 1);
-                if (ce > i + 1) {
-                    syn_push_span(out, io_n, max_spans, i, ce, SYN_STRING, len);
-                    *io_i = ce;
-                    return 1;
-                }
+                if (ce > i + 1) end = ce;
             }
         } else if (c == '"') {
-            i32 e = syn_scan_quoted_body(d, len, i + 1, '"', 1, 1, 0);
-            syn_push_span(out, io_n, max_spans, i, e, SYN_STRING, len);
-            *io_i = e;
-            return 1;
+            end = syn_scan_quoted_body(d, len, i + 1, '"', 1, 1, 0);
         }
-    }
-    if ((lang == SYN_LANG_PYTHON || lang == SYN_LANG_GDSCRIPT) &&
-        i + 2 < len && syn_is_py_prefix2(c, d[i + 1]) && (d[i + 2] == '"' || d[i + 2] == '\'')) {
+    } else if (end < 0 && (lang == SYN_LANG_PYTHON || lang == SYN_LANG_GDSCRIPT) &&
+               i + 2 < len && syn_is_py_prefix2(c, d[i + 1]) && (d[i + 2] == '"' || d[i + 2] == '\'')) {
         u8 q = d[i + 2];
-        i32 e = (i + SYN_ST_TRIPLE_LEN + 1 < len && d[i + SYN_ST_TRIPLE_LEN] == q &&
-                 d[i + SYN_ST_TRIPLE_LEN + 1] == q)
-                    ? syn_scan_triple_end(d, len, i + SYN_ST_TRIPLE_LEN + 2, q, 1, 0)
-                    : syn_scan_quoted_body(d, len, i + SYN_ST_TRIPLE_LEN, q, 0, 1, 0);
-        syn_push_span(out, io_n, max_spans, i, e, SYN_STRING, len);
-        *io_i = e;
-        return 1;
-    }
-    if (lang == SYN_LANG_CSHARP) {
+        end = (i + SYN_ST_TRIPLE_LEN + 1 < len && d[i + SYN_ST_TRIPLE_LEN] == q &&
+               d[i + SYN_ST_TRIPLE_LEN + 1] == q)
+                  ? syn_scan_triple_end(d, len, i + SYN_ST_TRIPLE_LEN + 2, q, 1, 0)
+                  : syn_scan_quoted_body(d, len, i + SYN_ST_TRIPLE_LEN, q, 0, 1, 0);
+    } else if (end < 0 && lang == SYN_LANG_CSHARP) {
         if ((c == '@' && i + 1 < len && d[i + 1] == '"') ||
             (((c == '@' && i + 1 < len && d[i + 1] == '$') || (c == '$' && i + 1 < len && d[i + 1] == '@')) &&
              i + 2 < len && d[i + 2] == '"')) {
             i32 qpos = (d[i + 1] == '"') ? (i + 1) : (i + 2);
-            i32 e = syn_scan_quoted_body(d, len, qpos + 1, '"', 1, 0, 1);
-            syn_push_span(out, io_n, max_spans, i, e, SYN_STRING, len);
-            *io_i = e;
-            return 1;
+            end = syn_scan_quoted_body(d, len, qpos + 1, '"', 1, 0, 1);
+        } else if (c == '"' && i + 2 < len && d[i + 1] == '"' && d[i + 2] == '"') {
+            end = syn_scan_triple_end(d, len, i + SYN_ST_TRIPLE_LEN, '"', 0, 0);
         }
-        if (c == '"' && i + 2 < len && d[i + 1] == '"' && d[i + 2] == '"') {
-            i32 e = syn_scan_triple_end(d, len, i + SYN_ST_TRIPLE_LEN, '"', 0, 0);
-            syn_push_span(out, io_n, max_spans, i, e, SYN_STRING, len);
-            *io_i = e;
-            return 1;
-        }
-    }
-    if (lang == SYN_LANG_JAVA && c == '"' && i + 2 < len && d[i + 1] == '"' && d[i + 2] == '"') {
-        i32 e = syn_scan_triple_end(d, len, i + SYN_ST_TRIPLE_LEN, '"', 1, 0);
-        syn_push_span(out, io_n, max_spans, i, e, SYN_STRING, len);
-        *io_i = e;
-        return 1;
-    }
-    if (lang == SYN_LANG_SQL && c == '\'') {
-        i32 e = syn_scan_quoted_body(d, len, i + 1, '\'', 1, 0, 1);
-        syn_push_span(out, io_n, max_spans, i, e, SYN_STRING, len);
-        *io_i = e;
-        return 1;
-    }
-    if (lang == SYN_LANG_SHELL && (c == '"' || c == '\'')) {
-        i32 e = syn_scan_quoted_body(d, len, i + 1, c, 1, c == '"', 0);
-        syn_push_span(out, io_n, max_spans, i, e, SYN_STRING, len);
-        *io_i = e;
-        return 1;
-    }
-    if (lang == SYN_LANG_JS) {
+    } else if (end < 0 && lang == SYN_LANG_JAVA && c == '"' && i + 2 < len && d[i + 1] == '"' && d[i + 2] == '"') {
+        end = syn_scan_triple_end(d, len, i + SYN_ST_TRIPLE_LEN, '"', 1, 0);
+    } else if (end < 0 && lang == SYN_LANG_SQL && c == '\'') {
+        end = syn_scan_quoted_body(d, len, i + 1, '\'', 1, 0, 1);
+    } else if (end < 0 && lang == SYN_LANG_SHELL && (c == '"' || c == '\'')) {
+        end = syn_scan_quoted_body(d, len, i + 1, c, 1, c == '"', 0);
+    } else if (end < 0 && lang == SYN_LANG_JS) {
         if (c == '`') {
             *io_i = syn_js_tokenize_tpl(d, len, i, syn_state_none(), 0, out, io_n, max_spans, spec);
             if (io_regex_ok) *io_regex_ok = 0;
@@ -676,14 +617,17 @@ static b32 syn_try_adv_lang_tok(const u8 *d, i32 len, SynLang lang, SynFlags fla
         if (c == '/' && io_regex_ok && *io_regex_ok) {
             i32 re = syn_scan_js_regex_lit(d, len, i);
             if (re > i) {
-                syn_push_span(out, io_n, max_spans, i, re, SYN_STRING, len);
-                *io_i = re;
-                *io_regex_ok = 0;
-                return 1;
+                end = re;
+                clear_regex = 1;
             }
         }
     }
-    (void)flags;
+    if (end >= 0) {
+        syn_push_span(out, io_n, max_spans, i, end, kind, len);
+        *io_i = end;
+        if (clear_regex && io_regex_ok) *io_regex_ok = 0;
+        return 1;
+    }
     return 0;
 }
 
@@ -692,13 +636,11 @@ static b32 syn_try_adv_lang_tok(const u8 *d, i32 len, SynLang lang, SynFlags fla
 #ifdef NOTE_SYN_ADV_STATE
 
 static b32 syn_st_step_raw_str(const u8 *d, i32 lim, i32 buf_len, i32 *io_i, SynScanCursor *sc) {
-    i32 i = *io_i;
     u8 sub = sc->st.sub;
     if (sub == SYN_RAW_RUST) {
-        i = syn_sse2_scan_4(d, i, lim, '"', '"');
-        *io_i = i;
-        if (i >= lim) return 1;
-        if (d[i] == '\n' || d[i] == '\r') return syn_step_eol(d, buf_len, io_i, sc);
+        i32 r = syn_st_scan_to_ch_or_eol(d, lim, buf_len, '"', '"', io_i, sc);
+        if (r >= 0) return (b32)r;
+        i32 i = *io_i;
         i32 hashes = (i32)sc->st.depth;
         if (i + 1 + hashes <= buf_len) {
             b32 ok = 1;
@@ -718,10 +660,9 @@ static b32 syn_st_step_raw_str(const u8 *d, i32 lim, i32 buf_len, i32 *io_i, Syn
         return 0;
     }
     if (sub == SYN_RAW_CPP) {
-        i = syn_sse2_scan_4(d, i, lim, ')', ')');
-        *io_i = i;
-        if (i >= lim) return 1;
-        if (d[i] == '\n' || d[i] == '\r') return syn_step_eol(d, buf_len, io_i, sc);
+        i32 r = syn_st_scan_to_ch_or_eol(d, lim, buf_len, ')', ')', io_i, sc);
+        if (r >= 0) return (b32)r;
+        i32 i = *io_i;
         i32 dlen = (i32)sc->st.depth;
         if (i + 1 + dlen < buf_len && d[i + 1 + dlen] == '"') {
             b32 ok = 1;
@@ -741,10 +682,9 @@ static b32 syn_st_step_raw_str(const u8 *d, i32 lim, i32 buf_len, i32 *io_i, Syn
         return 0;
     }
     if (sub == SYN_RAW_LUA) {
-        i = syn_sse2_scan_4(d, i, lim, ']', ']');
-        *io_i = i;
-        if (i >= lim) return 1;
-        if (d[i] == '\n' || d[i] == '\r') return syn_step_eol(d, buf_len, io_i, sc);
+        i32 r = syn_st_scan_to_ch_or_eol(d, lim, buf_len, ']', ']', io_i, sc);
+        if (r >= 0) return (b32)r;
+        i32 i = *io_i;
         i32 eqs = (i32)sc->st.depth;
         if (syn_match_lua_long_close(d, buf_len, i, eqs)) {
             sc->st = syn_state_none();
@@ -756,10 +696,9 @@ static b32 syn_st_step_raw_str(const u8 *d, i32 lim, i32 buf_len, i32 *io_i, Syn
     }
     if (sub == SYN_RAW_CS_VERBATIM || sub == SYN_RAW_SQL_SQ) {
         u8 q = (sub == SYN_RAW_CS_VERBATIM) ? '"' : '\'';
-        i = syn_sse2_scan_4(d, i, lim, q, q);
-        *io_i = i;
-        if (i >= lim) return 1;
-        if (d[i] == '\n' || d[i] == '\r') return syn_step_eol(d, buf_len, io_i, sc);
+        i32 r = syn_st_scan_to_ch_or_eol(d, lim, buf_len, q, q, io_i, sc);
+        if (r >= 0) return (b32)r;
+        i32 i = *io_i;
         if (i + 1 < buf_len && d[i + 1] == q) {
             *io_i = i + 2;
         } else {
@@ -791,12 +730,7 @@ static b32 syn_st_step_line_cont(const u8 *d, i32 lim, i32 buf_len, i32 *io_i, S
         return syn_step_eol(d, buf_len, io_i, sc);
     }
     u8 q = (sc->st.sub == SYN_LC_DQ) ? '"' : '\'';
-    if (sc->esc) {
-        sc->esc = 0u;
-        if (d[i] == '\n' || d[i] == '\r') return syn_step_eol(d, buf_len, io_i, sc);
-        *io_i = i + 1;
-        return 0;
-    }
+    if (sc->esc) return syn_st_step_esc(d, buf_len, io_i, sc);
     i = syn_sse2_scan_4(d, i, lim, q, '\\');
     *io_i = i;
     if (i >= lim) return 1;
@@ -818,12 +752,7 @@ static b32 syn_st_step_line_cont(const u8 *d, i32 lim, i32 buf_len, i32 *io_i, S
 static b32 syn_st_step_js_bt(const u8 *d, i32 lim, i32 buf_len, i32 *io_i, SynScanCursor *sc) {
     i32 i = *io_i;
     if (sc->st.sub == 0u) {
-        if (sc->esc) {
-            sc->esc = 0u;
-            if (d[i] == '\n' || d[i] == '\r') return syn_step_eol(d, buf_len, io_i, sc);
-            *io_i = i + 1;
-            return 0;
-        }
+        if (sc->esc) return syn_st_step_esc(d, buf_len, io_i, sc);
         i = syn_sse2_scan_eol5(d, i, lim, '`', '\\', '$', '`', '`');
         *io_i = i;
         if (i >= lim) return 1;
@@ -896,11 +825,10 @@ static i32 syn_scan_buf_lua_hs_v2_simd(const u8 *d, i32 lim, i32 buf_len, b32 is
             if (is_hs) {
                 if (syn_step_block_cmt(d, lim, buf_len, '{', '-', '-', '}', 0u, 1, &i, sc)) break;
             } else {
-                i = syn_sse2_scan_4(d, i, lim, ']', ']');
-                if (i >= lim) break;
-                if (d[i] == '\n' || d[i] == '\r') {
-                    if (syn_step_eol(d, buf_len, &i, sc)) break;
-                } else if (syn_match_lua_long_close(d, buf_len, i, (i32)sc->st.depth)) {
+                i32 r = syn_st_scan_to_ch_or_eol(d, lim, buf_len, ']', ']', &i, sc);
+                if (r > 0) break;
+                if (r == 0) continue;
+                if (syn_match_lua_long_close(d, buf_len, i, (i32)sc->st.depth)) {
                     i += (i32)sc->st.depth + 2;
                     sc->st = syn_state_none();
                 } else i++;

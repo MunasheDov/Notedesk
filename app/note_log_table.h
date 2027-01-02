@@ -8,7 +8,7 @@
  * Zero libc, bounded rows/bytes, Win64 small-stack safe.
  */
 
-#include "base/base_str.h"
+#include "app/note_syntax.h"
 
 enum {
     LOG_SEV_BIT_ERR = 1u << 0, LOG_SEV_BIT_WARN = 1u << 1, LOG_SEV_BIT_INFO = 1u << 2,
@@ -35,11 +35,9 @@ static inline u8 note_log_classify_sev(Str level) {
 enum {
     LOG_CSV_MAX_ROWS = 50000, LOG_CSV_MAX_BYTES = 16 * 1024 * 1024, LOG_CSV_INIT_CAP = 4096,
     LOG_CSV_PRI_MAX_DIG = 3, LOG_CSV_SEV_MASK = 7, LOG_CSV_DATE_LEN = 10, LOG_CSV_TIME_LEN = 8,
-    LOG_CSV_TIME_M_OFF = 3, LOG_CSV_TIME_S_OFF = 6, LOG_CSV_DATE_D2_OFF = 5, LOG_CSV_DATE_D3_OFF = 8,
-    LOG_CSV_MON_LEN = 3, LOG_CSV_YEAR_LEN = 4, LOG_CSV_TZ_COLON_LEN = 6, LOG_CSV_TZ_PLAIN_LEN = 5,
-    LOG_CSV_CLF_MIN = 20, LOG_CSV_MIN_KV_PAIRS = 2, LOG_CSV_MAX_KV_SCAN = 64, LOG_CSV_SRC_MAX_LEN = 48,
+    LOG_CSV_MIN_KV_PAIRS = 2, LOG_CSV_MAX_KV_SCAN = 64, LOG_CSV_SRC_MAX_LEN = 48,
     LOG_CSV_HDR_PASSES = 4, LOG_CSV_HTTP_WARN = 400, LOG_CSV_HTTP_ERR = 500, LOG_CSV_HTTP_MAX = 599,
-    LOG_CSV_MAX_FRAC = 16, LOG_CSV_RFC5424_SD_MAX = 8,
+    LOG_CSV_RFC5424_SD_MAX = 8,
 };
 
 static const char *const kLogRfcSev[] = { "EMERG", "ALERT", "CRIT", "ERROR", "WARN", "NOTICE", "INFO", "DEBUG" };
@@ -133,105 +131,7 @@ static void log_csv_emit_row(LogCsvBuf *b, const LogCsvRow *r) {
     log_csv_byte(b, '\n');
 }
 
-/* ---- Timestamp, Level & Token Helpers ---- */
-
-static b32 log_csv_digits(const u8 *d, isize n, isize pos, isize cnt) {
-    if (pos + cnt > n) return 0;
-    for (isize k = 0; k < cnt; ++k) {
-        if (!ascii_is_digit(d[pos + k])) return 0;
-    }
-    return 1;
-}
-
-static b32 log_csv_is_month(const u8 *d, isize n, isize pos) {
-    static const char *const kMon[] = {
-        "jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "oct", "nov", "dec",
-    };
-    if (pos + LOG_CSV_MON_LEN > n) return 0;
-    Str m = str_make(d + pos, LOG_CSV_MON_LEN);
-    for (isize i = 0; i < countof(kMon); ++i) {
-        if (str_eq_nocase(m, str_from_cstr(kMon[i]))) return 1;
-    }
-    return 0;
-}
-
-static isize log_csv_scan_time(const u8 *d, isize n, isize pos) {
-    if (pos + LOG_CSV_TIME_LEN > n) return pos;
-    if (!log_csv_digits(d, n, pos, 2) || d[pos + 2] != ':' ||
-        !log_csv_digits(d, n, pos + LOG_CSV_TIME_M_OFF, 2) ||
-        d[pos + LOG_CSV_DATE_D2_OFF] != ':' ||
-        !log_csv_digits(d, n, pos + LOG_CSV_TIME_S_OFF, 2)) {
-        return pos;
-    }
-    isize p = pos + LOG_CSV_TIME_LEN;
-    if (p + 1 < n && (d[p] == '.' || d[p] == ',') && ascii_is_digit(d[p + 1])) {
-        p++;
-        for (isize s = 0; s < LOG_CSV_MAX_FRAC && p < n && ascii_is_digit(d[p]); ++s) p++;
-    }
-    return p;
-}
-
-static isize log_csv_scan_tz(const u8 *d, isize n, isize pos) {
-    if (pos >= n) return pos;
-    if (d[pos] == 'Z' || d[pos] == 'z') return pos + 1;
-    if (d[pos] == '+' || d[pos] == '-') {
-        if (pos + LOG_CSV_TZ_COLON_LEN <= n && log_csv_digits(d, n, pos + 1, 2) &&
-            d[pos + LOG_CSV_TIME_M_OFF] == ':' && log_csv_digits(d, n, pos + LOG_CSV_YEAR_LEN, 2)) {
-            return pos + LOG_CSV_TZ_COLON_LEN;
-        }
-        if (pos + LOG_CSV_TZ_PLAIN_LEN <= n && log_csv_digits(d, n, pos + 1, LOG_CSV_YEAR_LEN)) {
-            return pos + LOG_CSV_TZ_PLAIN_LEN;
-        }
-    }
-    return pos;
-}
-
-static isize log_csv_scan_iso_ts(const u8 *d, isize n, isize pos) {
-    if (pos + LOG_CSV_DATE_LEN <= n &&
-        log_csv_digits(d, n, pos, LOG_CSV_YEAR_LEN) &&
-        (d[pos + LOG_CSV_YEAR_LEN] == '-' || d[pos + LOG_CSV_YEAR_LEN] == '/') &&
-        log_csv_digits(d, n, pos + LOG_CSV_DATE_D2_OFF, 2) &&
-        d[pos + LOG_CSV_DATE_D3_OFF - 1] == d[pos + LOG_CSV_YEAR_LEN] &&
-        log_csv_digits(d, n, pos + LOG_CSV_DATE_D3_OFF, 2)) {
-        isize p = pos + LOG_CSV_DATE_LEN;
-        if (p + 1 < n && (d[p] == 'T' || d[p] == 't' || d[p] == ' ')) {
-            isize tp = log_csv_scan_time(d, n, p + 1);
-            if (tp > p + 1) p = log_csv_scan_tz(d, n, tp);
-        }
-        return p;
-    }
-    return pos;
-}
-
-static isize log_csv_scan_clf_ts(const u8 *d, isize n, isize pos) {
-    if (pos + LOG_CSV_CLF_MIN > n) return pos;
-    if (!log_csv_digits(d, n, pos, 2) || d[pos + 2] != '/') return pos;
-    if (!log_csv_is_month(d, n, pos + LOG_CSV_MON_LEN)) return pos;
-    isize y0 = pos + LOG_CSV_MON_LEN + LOG_CSV_MON_LEN + 1;
-    if (d[y0 - 1] != '/' || !log_csv_digits(d, n, y0, LOG_CSV_YEAR_LEN) ||
-        d[y0 + LOG_CSV_YEAR_LEN] != ':') {
-        return pos;
-    }
-    isize tp = log_csv_scan_time(d, n, y0 + LOG_CSV_YEAR_LEN + 1);
-    if (tp <= y0 + LOG_CSV_YEAR_LEN + 1) return pos;
-    isize sp = tp;
-    while (sp < n && (d[sp] == ' ' || d[sp] == '\t')) sp++;
-    isize tz = log_csv_scan_tz(d, n, sp);
-    return (tz > sp) ? tz : tp;
-}
-
-static isize log_csv_scan_syslog_ts(const u8 *d, isize n, isize pos) {
-    if (!log_csv_is_month(d, n, pos)) return pos;
-    isize p = pos + LOG_CSV_MON_LEN;
-    if (p >= n || d[p] != ' ') return pos;
-    while (p < n && d[p] == ' ') p++;
-    isize d0 = p;
-    while (p < n && ascii_is_digit(d[p]) && p - d0 < 2) p++;
-    if (p == d0 || p >= n || d[p] != ' ') return pos;
-    while (p < n && d[p] == ' ') p++;
-    isize tp = log_csv_scan_time(d, n, p);
-    return (tp > p) ? tp : pos;
-}
+/* ---- Level & Token Helpers (timestamps use shared syn_scan_* from note_syntax.h) ---- */
 
 static b32 log_csv_is_level(Str w) {
     static const char *const kLv[] = {
@@ -383,7 +283,7 @@ static b32 log_csv_try_clf(Str line, LogCsvRow *out) {
     isize rb = str_find(str_slice(line, lb + 1, n), STR("]"));
     if (rb <= 0) return 0;
     rb += lb + 1;
-    if (log_csv_scan_clf_ts(d, rb, lb + 1) <= lb + 1) return 0;
+    if ((isize)syn_scan_clf_ts(d, (i32)rb, (i32)(lb + 1)) <= lb + 1) return 0;
     isize p = 0, mp = log_csv_skip_ws(d, n, rb + 1);
     Str host = log_csv_next_tok(d, lb, &p), lv = STR("INFO");
     if (mp < n && d[mp] == '"') {
@@ -458,9 +358,9 @@ static b32 log_csv_try_structured(Str line, LogCsvRow *out) {
             if (rb_rel > 0) {
                 isize rb = p + 1 + rb_rel;
                 Str inner = str_trim(str_slice(line, p + 1, rb));
-                if (r.ts.len == 0 && (log_csv_scan_iso_ts(inner.data, inner.len, 0) > 0 ||
-                                      log_csv_scan_clf_ts(inner.data, inner.len, 0) > 0 ||
-                                      log_csv_scan_time(inner.data, inner.len, 0) > 0)) {
+                if (r.ts.len == 0 && (syn_scan_iso_ts(inner.data, (i32)inner.len, 0) > 0 ||
+                                      syn_scan_clf_ts(inner.data, (i32)inner.len, 0) > 0 ||
+                                      syn_scan_time_hms(inner.data, (i32)inner.len, 0) > 0)) {
                     r.ts = inner;
                     p = rb + 1;
                     continue;
@@ -480,11 +380,12 @@ static b32 log_csv_try_structured(Str line, LogCsvRow *out) {
         }
 
         if (r.ts.len == 0) {
-            isize te = log_csv_scan_iso_ts(d, n, p);
+            i32 n32 = (i32)isize_min(n, (isize)I32_MAX);
+            isize te = (isize)syn_scan_iso_ts(d, n32, (i32)p);
             b32 is_sys = 0;
-            if (te <= p) te = log_csv_scan_time(d, n, p);
+            if (te <= p) te = (isize)syn_scan_time_hms(d, n32, (i32)p);
             if (te <= p) {
-                te = log_csv_scan_syslog_ts(d, n, p);
+                te = (isize)syn_scan_syslog_ts(d, n32, (i32)p);
                 is_sys = (te > p);
             }
             if (te > p && (te >= n || d[te] == ' ' || d[te] == '\t' || d[te] == '|' || d[te] == ',')) {

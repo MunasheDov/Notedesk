@@ -160,11 +160,7 @@ static void djvu_parse_page_chunks(DjvuParsed *st, const u8 *data, isize len, i3
 }
 
 static const char *djvu_basename(const char *path) {
-    if (!path || !path[0]) return "DjVu Document";
-    const char *last = path;
-    for (const char *p = path; *p; ++p) {
-        if (*p == '/' || *p == '\\') last = p + 1;
-    }
+    const char *last = note_export_basename(path);
     return last[0] ? last : "DjVu Document";
 }
 
@@ -296,21 +292,16 @@ static b32 codec_djvu_probe(const char *path, Str head_bytes) {
     return mem_eq(ft, "DJVU", DJVU_FOURCC_LEN) || mem_eq(ft, "DJVM", DJVU_FOURCC_LEN);
 }
 
+static b32 codec_djvu_probe_extract(Arena *scratch, const char *path, Str raw,
+                                    isize max_out, Str *out_md, b32 *out_capped) {
+    return djvu_extract_markdown(scratch, path, raw, max_out, out_md, out_capped, 0, 0);
+}
+
 static b32 codec_djvu_probe_meta(const char *path, Str head_bytes, NoteCodecMeta *out_meta) {
     (void)head_bytes;
-    if (!path || !out_meta) return 0;
-    NoteCodecFileView fv = {0};
-    if (!note_codec_read_bounded_preview_file(path, DJVU_MAX_IMPORT_BYTES, DJVU_PREVIEW_READ_CAP, &fv)) {
-        return 0;
-    }
-    ArenaTemp scratch = scratch_begin(0, 0);
-    Str md = STR_EMPTY;
-    b32 capped = 0;
-    b32 ok = djvu_extract_markdown(scratch.arena, path, fv.bytes, DJVU_PREVIEW_OUT_CAP, &md, &capped, 0, 0);
-    if (ok) note_codec_format_preview_from_str(STR("DjVu"), md, out_meta, capped);
-    scratch_end(scratch);
-    note_codec_close_preview_file(&fv);
-    return ok;
+    return note_codec_probe_meta_run(path, DJVU_MAX_IMPORT_BYTES, DJVU_PREVIEW_READ_CAP,
+                                     0, DJVU_PREVIEW_OUT_CAP, STR("DjVu"),
+                                     codec_djvu_probe_extract, out_meta);
 }
 
 static b32 codec_djvu_import(NoteCodecImportCtx *ctx) {
@@ -320,11 +311,5 @@ static b32 codec_djvu_import(NoteCodecImportCtx *ctx) {
                                &md, 0, ctx->err, ctx->err_cap)) {
         return 0;
     }
-    doc_set_text_mem(ctx->doc, md);
-    ctx->out_lang = SYN_LANG_MARKDOWN;
-    ctx->out_view = VIEW_MD_HYBRID;
-    ctx->out_paper_a4 = 0;
-    ctx->out_margin_l_in = 1.0f;
-    ctx->out_margin_r_in = 1.0f;
-    return 1;
+    return note_codec_finish_md_import(ctx, md, VIEW_MD_HYBRID);
 }

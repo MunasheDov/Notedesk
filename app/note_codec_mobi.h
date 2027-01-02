@@ -61,16 +61,6 @@ enum {
     MOBI_TRAIL_VAR_STOP    = 0x80u,
     MOBI_TRAIL_MULTIB_MASK = 0x03u,
     MOBI_TRAIL_MAX_BITS    = 15,
-    MOBI_CP1252_LO         = 0x80u,
-    MOBI_CP1252_HI         = 0x9Fu,
-    MOBI_CP1252_COUNT      = 32,
-};
-
-static const u16 kMobiCp1252[MOBI_CP1252_COUNT] = {
-    0x20ACu, 0xFFFDu, 0x201Au, 0x0192u, 0x201Eu, 0x2026u, 0x2020u, 0x2021u,
-    0x02C6u, 0x2030u, 0x0160u, 0x2039u, 0x0152u, 0xFFFDu, 0x017Du, 0xFFFDu,
-    0xFFFDu, 0x2018u, 0x2019u, 0x201Cu, 0x201Du, 0x2022u, 0x2013u, 0x2014u,
-    0x02DCu, 0x2122u, 0x0161u, 0x203Au, 0x0153u, 0xFFFDu, 0x017Eu, 0x0178u,
 };
 
 static inline u16 mobi_rd16_be(const u8 *p) {
@@ -165,10 +155,10 @@ static Str mobi_cp1252_to_utf8(Arena *a, Str raw, isize max_out_bytes) {
     for (isize i = 0; i < raw.len; ++i) {
         if (max_out_bytes > 0 && ub.len >= max_out_bytes) break;
         u8 b = raw.data[i];
-        if (b < MOBI_CP1252_LO) {
+        if (b < (u8)CODEC_CP1252_LO) {
             if (!xml_buf_append_raw(&ub, str_make(&b, 1))) break;
         } else {
-            u32 cp = (b <= MOBI_CP1252_HI) ? (u32)kMobiCp1252[b - MOBI_CP1252_LO] : (u32)b;
+            u32 cp = note_codec_cp1252_to_cp(b);
             u8 enc[UTF8_LEN_4];
             isize en = utf8_encode(cp, enc);
             if (!xml_buf_append_raw(&ub, str_make(enc, en))) break;
@@ -358,21 +348,17 @@ static b32 codec_mobi_probe(const char *path, Str head_bytes) {
     return mobi_has_palmdb_sig(head_bytes);
 }
 
+static b32 codec_mobi_probe_extract(Arena *scratch, const char *path, Str raw,
+                                    isize max_out, Str *out_md, b32 *out_capped) {
+    (void)path;
+    return mobi_extract_markdown(scratch, raw, max_out, out_md, out_capped, 0, 0);
+}
+
 static b32 codec_mobi_probe_meta(const char *path, Str head_bytes, NoteCodecMeta *out_meta) {
     (void)head_bytes;
-    if (!path || !out_meta) return 0;
-    NoteCodecFileView fv = {0};
-    if (!note_codec_read_bounded_preview_file(path, MOBI_MAX_IMPORT_BYTES, MOBI_PREVIEW_READ_CAP, &fv)) {
-        return 0;
-    }
-    ArenaTemp scratch = scratch_begin(0, 0);
-    Str md = STR_EMPTY;
-    b32 capped = 0;
-    b32 ok = mobi_extract_markdown(scratch.arena, fv.bytes, MOBI_PREVIEW_OUT_CAP, &md, &capped, 0, 0);
-    if (ok) note_codec_format_preview_from_str(STR("MOBI"), md, out_meta, capped);
-    scratch_end(scratch);
-    note_codec_close_preview_file(&fv);
-    return ok;
+    return note_codec_probe_meta_run(path, MOBI_MAX_IMPORT_BYTES, MOBI_PREVIEW_READ_CAP,
+                                     0, MOBI_PREVIEW_OUT_CAP, STR("MOBI"),
+                                     codec_mobi_probe_extract, out_meta);
 }
 
 static b32 codec_mobi_import(NoteCodecImportCtx *ctx) {
@@ -382,11 +368,5 @@ static b32 codec_mobi_import(NoteCodecImportCtx *ctx) {
                                &md, 0, ctx->err, ctx->err_cap)) {
         return 0;
     }
-    doc_set_text_mem(ctx->doc, md);
-    ctx->out_lang = SYN_LANG_MARKDOWN;
-    ctx->out_view = VIEW_MD_HYBRID;
-    ctx->out_paper_a4 = 0;
-    ctx->out_margin_l_in = 1.0f;
-    ctx->out_margin_r_in = 1.0f;
-    return 1;
+    return note_codec_finish_md_import(ctx, md, VIEW_MD_HYBRID);
 }

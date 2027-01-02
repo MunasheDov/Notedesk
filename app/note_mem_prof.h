@@ -12,6 +12,10 @@ enum {
     NMEM_SQLITE_EST_KB = 256,
 };
 
+static inline u64 nmem_arr_bytes(const void *ptr, i64 count, usize elem_size) {
+    return (ptr && count > 0) ? ((u64)count * (u64)elem_size) : 0u;
+}
+
 static u64 nmem_arena_bytes(const Arena *a) {
     if (!a) return 0;
     isize used = arena_used(a);
@@ -24,34 +28,32 @@ static u64 nmem_diff_view_bytes(const NoteDiffView *dv) {
     const NoteDiffSide *sides[2] = { &dv->left, &dv->right };
     for (i32 si = 0; si < 2; ++si) {
         const NoteDiffSide *s = sides[si];
-        if (s->buf && s->len > 0) b += (u64)s->len;
-        if (s->line_offs && s->line_count > 0) b += (u64)(s->line_count + 1) * (u64)sizeof(i32);
-        if (s->line_lens && s->line_count > 0) b += (u64)s->line_count * (u64)sizeof(i32);
-        if (s->line_hashes && s->line_count > 0) b += (u64)s->line_count * (u64)sizeof(u64);
+        b += nmem_arr_bytes(s->buf, s->len, 1);
+        b += nmem_arr_bytes(s->line_offs, (s->line_count > 0) ? (s->line_count + 1) : 0, sizeof(i32));
+        b += nmem_arr_bytes(s->line_lens, s->line_count, sizeof(i32));
+        b += nmem_arr_bytes(s->line_hashes, s->line_count, sizeof(u64));
     }
-    if (dv->rows && dv->row_cap > 0) b += (u64)dv->row_cap * (u64)sizeof(NoteDiffRow);
-    if (dv->hunks && dv->hunk_cap > 0) b += (u64)dv->hunk_cap * (u64)sizeof(NoteDiffHunk);
-    if (dv->vis && dv->vis_cap > 0) b += (u64)dv->vis_cap * (u64)sizeof(NoteDiffVisRow);
-    if (dv->fold_expanded && dv->fold_count > 0) b += (u64)dv->fold_count;
+    b += nmem_arr_bytes(dv->rows, dv->row_cap, sizeof(NoteDiffRow));
+    b += nmem_arr_bytes(dv->hunks, dv->hunk_cap, sizeof(NoteDiffHunk));
+    b += nmem_arr_bytes(dv->vis, dv->vis_cap, sizeof(NoteDiffVisRow));
+    b += nmem_arr_bytes(dv->fold_expanded, dv->fold_count, 1);
     return b;
 }
 
 static u64 nmem_json_bytes(const NoteJsonTree *jt) {
     if (!jt) return 0;
-    u64 b = (u64)sizeof(NoteJsonTree);
-    if (jt->src && jt->src_len > 0) b += (u64)jt->src_len;
-    if (jt->nodes && jt->node_cap > 0) b += (u64)jt->node_cap * (u64)sizeof(NoteJsonNode);
-    if (jt->vis_rows && jt->vis_cap > 0) b += (u64)jt->vis_cap * (u64)sizeof(*jt->vis_rows);
-    return b;
+    return (u64)sizeof(NoteJsonTree) +
+           nmem_arr_bytes(jt->src, jt->src_len, 1) +
+           nmem_arr_bytes(jt->nodes, jt->node_cap, sizeof(NoteJsonNode)) +
+           nmem_arr_bytes(jt->vis_rows, jt->vis_cap, sizeof(*jt->vis_rows));
 }
 
 static u64 nmem_sheet_styles_bytes(const NoteSheetStyles *ss) {
     if (!ss) return 0;
-    u64 b = (u64)sizeof(NoteSheetStyles);
-    if (ss->palette && ss->palette_cap > 0) b += (u64)ss->palette_cap * (u64)sizeof(NoteCellStyle);
-    if (ss->cells && ss->cell_cap > 0) b += (u64)ss->cell_cap * (u64)sizeof(NoteCellStyleSlot);
-    if (ss->rows && ss->row_cap > 0) b += (u64)ss->row_cap * (u64)sizeof(NoteRowStyleSlot);
-    return b;
+    return (u64)sizeof(NoteSheetStyles) +
+           nmem_arr_bytes(ss->palette, ss->palette_cap, sizeof(NoteCellStyle)) +
+           nmem_arr_bytes(ss->cells, ss->cell_cap, sizeof(NoteCellStyleSlot)) +
+           nmem_arr_bytes(ss->rows, ss->row_cap, sizeof(NoteRowStyleSlot));
 }
 
 static u64 nmem_table_bytes(const NoteTab *t) {
@@ -65,9 +67,7 @@ static u64 nmem_table_bytes(const NoteTab *t) {
         const NoteSheetBook *sb = t->sheets;
         b += (u64)sizeof(NoteSheetBook);
         for (i32 si = 0; sb->sheets && si < sb->count && si < NOTE_SHEET_MAX_COUNT; ++si) {
-            if (sb->sheets[si].csv_bytes && sb->sheets[si].csv_len > 0) {
-                b += (u64)sb->sheets[si].csv_len;
-            }
+            b += nmem_arr_bytes(sb->sheets[si].csv_bytes, sb->sheets[si].csv_len, 1);
             if (sb->sheets[si].styles) {
                 b += nmem_sheet_styles_bytes((const NoteSheetStyles *)sb->sheets[si].styles);
             }
@@ -82,11 +82,9 @@ static u64 nmem_doc_bytes(const NoteDoc *d, u64 *io_orig_heap, u64 *io_orig_mmap
         if (d->orig_map.mapped) *io_orig_mmap += (u64)d->orig_map.size;
         else *io_orig_heap += (u64)d->orig_map.size;
     }
-    u64 ed = 0;
-    if (d->add_buf && d->add_cap > 0) ed += (u64)d->add_cap;
-    if (d->pieces && d->piece_cap > 0) ed += (u64)d->piece_cap * (u64)sizeof(NotePiece);
     if (d->undo) *io_undo += note_undo_ram_bytes(d->undo);
-    return ed;
+    return nmem_arr_bytes(d->add_buf, d->add_cap, 1) +
+           nmem_arr_bytes(d->pieces, d->piece_cap, sizeof(NotePiece));
 }
 
 static u64 nmem_console_bytes(const NoteConsoleMgr *mgr, u64 *io_orig_heap,
@@ -98,18 +96,12 @@ static u64 nmem_console_bytes(const NoteConsoleMgr *mgr, u64 *io_orig_heap,
         if (!ch) continue;
         b += (u64)sizeof(NoteConsoleChan);
         b += nmem_doc_bytes(&ch->doc, io_orig_heap, io_orig_mmap, io_undo);
-        if (ch->spans && ch->span_cap > 0) {
-            b += (u64)ch->span_cap * (u64)sizeof(NoteAnsiSpan);
-        }
-        if (ch->styles && ch->style_cap > 0) {
-            b += (u64)ch->style_cap * (u64)sizeof(NoteAnsiStyle);
-        }
-        if (ch->wrap_prefix && ch->wrap_cap > 0) {
-            b += (u64)ch->wrap_cap * (u64)sizeof(i32);
-        }
+        b += nmem_arr_bytes(ch->spans, ch->span_cap, sizeof(NoteAnsiSpan));
+        b += nmem_arr_bytes(ch->styles, ch->style_cap, sizeof(NoteAnsiStyle));
+        b += nmem_arr_bytes(ch->wrap_prefix, ch->wrap_cap, sizeof(i32));
         for (i32 si = 0; si < NCON_SNAP_CAP; ++si) {
-            if (ch->snaps[si].valid && ch->snaps[si].spans && ch->snaps[si].count > 0) {
-                b += (u64)ch->snaps[si].count * (u64)sizeof(NoteAnsiSpan);
+            if (ch->snaps[si].valid) {
+                b += nmem_arr_bytes(ch->snaps[si].spans, ch->snaps[si].count, sizeof(NoteAnsiSpan));
             }
         }
     }
@@ -148,10 +140,10 @@ void note_mem_snapshot(const NoteApp *app, NoteMemSnapshot *out) {
     core += nmem_arena_bytes(&app->perm);
     core += nmem_arena_bytes(&app->frame);
     if (!app->perm.cur) {
-        if (app->tabs) core += (u64)NOTE_MAX_TABS * (u64)sizeof(NoteTab);
-        if (app->recent_meta) core += (u64)NOTE_MAX_RECENT * (u64)sizeof(NoteRecentMeta);
-        if (app->file_prefs) core += (u64)NOTE_MAX_FILE_PREFS * (u64)sizeof(NoteFilePref);
-        if (app->overlays) core += (u64)NOTE_MAX_OVERLAYS * (u64)sizeof(NoteOverlay);
+        core += nmem_arr_bytes(app->tabs, NOTE_MAX_TABS, sizeof(NoteTab));
+        core += nmem_arr_bytes(app->recent_meta, NOTE_MAX_RECENT, sizeof(NoteRecentMeta));
+        core += nmem_arr_bytes(app->file_prefs, NOTE_MAX_FILE_PREFS, sizeof(NoteFilePref));
+        core += nmem_arr_bytes(app->overlays, NOTE_MAX_OVERLAYS, sizeof(NoteOverlay));
     }
     if (app->viewstate_cache) core += (u64)sizeof(NoteViewStateCache);
     if (app->dir_browser) core += (u64)sizeof(NoteDirBrowser);
@@ -163,14 +155,14 @@ void note_mem_snapshot(const NoteApp *app, NoteMemSnapshot *out) {
         if (v3->spell) {
             const NoteSpellState *sp = (const NoteSpellState *)v3->spell;
             core += (u64)sizeof(NoteSpellState);
-            if (sp->slots && sp->slot_cap > 0) core += (u64)sp->slot_cap * (u64)sizeof(u64);
-            if (sp->dict_raw && sp->dict_raw_len > 0) core += (u64)sp->dict_raw_len;
+            core += nmem_arr_bytes(sp->slots, sp->slot_cap, sizeof(u64));
+            core += nmem_arr_bytes(sp->dict_raw, sp->dict_raw_len, 1);
         }
         if (v3->proj_search) {
             const NoteProjSearch *ps = (const NoteProjSearch *)v3->proj_search;
             views += (u64)sizeof(NoteProjSearch);
-            if (ps->hits && ps->hit_cap > 0) views += (u64)ps->hit_cap * (u64)sizeof(NoteProjHit);
-            if (ps->files && ps->file_cap > 0) views += (u64)ps->file_cap * (u64)sizeof(NoteProjFile);
+            views += nmem_arr_bytes(ps->hits, ps->hit_cap, sizeof(NoteProjHit));
+            views += nmem_arr_bytes(ps->files, ps->file_cap, sizeof(NoteProjFile));
         }
         if (v3->console) {
             views += nmem_console_bytes((const NoteConsoleMgr *)v3->console,
@@ -190,10 +182,8 @@ void note_mem_snapshot(const NoteApp *app, NoteMemSnapshot *out) {
         if (t->bookmarks) out->doc_edit_bytes += (u64)sizeof(NoteBookmarkSet);
         if (t->v3_ext) {
             const NoteTabV3Ext *ext = (const NoteTabV3Ext *)t->v3_ext;
-            out->doc_edit_bytes += (u64)sizeof(NoteTabV3Ext);
-            if (ext->fold.regions && ext->fold.cap > 0) {
-                out->doc_edit_bytes += (u64)ext->fold.cap * (u64)sizeof(NoteFoldRegion);
-            }
+            out->doc_edit_bytes += (u64)sizeof(NoteTabV3Ext) +
+                                   nmem_arr_bytes(ext->fold.regions, ext->fold.cap, sizeof(NoteFoldRegion));
         }
         if (t->assets) {
             out->doc_edit_bytes += (u64)sizeof(NoteAssetStore) + (u64)t->assets->total_bytes;
@@ -204,7 +194,7 @@ void note_mem_snapshot(const NoteApp *app, NoteMemSnapshot *out) {
         if (t->sqlite_view) views += (u64)KB(NMEM_SQLITE_EST_KB);
     }
 
-    if (g_nsh_memo.slots) out->table_bytes += (u64)NSH_MEMO_SLOTS * (u64)sizeof(NshMemoSlot);
+    out->table_bytes += nmem_arr_bytes(g_nsh_memo.slots, NSH_MEMO_SLOTS, sizeof(NshMemoSlot));
     if (g_nsh_hdr_cache) out->table_bytes += (u64)sizeof(NshHdrCache);
 
     out->core_bytes = core;

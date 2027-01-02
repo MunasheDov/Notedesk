@@ -88,49 +88,6 @@ static b32 ns_fail(NoteScriptState *st, const char *fmt, ...) {
     return 0;
 }
 
-static const char *ns_focus_name(NoteFocusKind fk) {
-    static const char *const kNames[] = {
-        [FOCUS_EDITOR]           = "editor",
-        [FOCUS_FIND]             = "find",
-        [FOCUS_REPLACE]          = "replace",
-        [FOCUS_GOTO]             = "goto",
-        [FOCUS_FONT_SEARCH]      = "font_search",
-        [FOCUS_UPDATER_URL]      = "updater_url",
-        [FOCUS_PALETTE]          = "palette",
-        [FOCUS_KEYBIND_SEARCH]   = "keybind_search",
-        [FOCUS_UPDATER_FALLBACK] = "updater_fallback",
-    };
-    return (fk < (NoteFocusKind)countof(kNames) && kNames[fk]) ? kNames[fk] : "unknown";
-}
-
-static const char *ns_popover_name(NotePopoverKind pk) {
-    static const char *const kNames[] = {
-        [POP_NONE]          = "none",
-        [POP_SETTINGS]      = "settings",
-        [POP_TOOLS]         = "tools",
-        [POP_RECENT]        = "recent",
-        [POP_LANG]          = "lang",
-        [POP_EOL]           = "eol",
-        [POP_UPDATER]       = "updater",
-        [POP_CONFIRM_CLOSE] = "confirm_close",
-        [POP_CONTEXT]       = "context",
-        [POP_INDENT]        = "indent",
-        [POP_HELP]          = "help",
-        [POP_PALETTE]       = "palette",
-        [POP_KEYBINDS]      = "keybinds",
-        [POP_MENU_FILE]     = "menu_file",
-        [POP_MENU_EDIT]     = "menu_edit",
-        [POP_MENU_VIEW]     = "menu_view",
-        [POP_MENU_HELP]     = "menu_help",
-        [POP_CHANGELOG]     = "changelog",
-        [POP_COMPARE]       = "compare",
-        [POP_SESSIONS]      = "sessions",
-        [POP_MARGIN]        = "margin",
-        [POP_NAV_HIST]      = "nav_hist",
-    };
-    return (pk < (NotePopoverKind)countof(kNames) && kNames[pk]) ? kNames[pk] : "unknown";
-}
-
 static b32 ns_parse_mbtn(Str s, OS_MouseBtn *out) {
     if (agent_is(s, "left")) {
         *out = OS_MBTN_LEFT;
@@ -277,9 +234,9 @@ static b32 ns_eval_state_key(const NoteApp *app, Str key, b32 *out_is_num,
     } else {
         *out_is_num = 0;
         if (agent_is(key, "focus")) {
-            cstr_copy_cstr(str_buf, str_cap, ns_focus_name(app->focus));
+            cstr_copy_cstr(str_buf, str_cap, agent_focus_name(app->focus));
         } else if (agent_is(key, "popover")) {
-            cstr_copy_cstr(str_buf, str_cap, ns_popover_name(app->popover));
+            cstr_copy_cstr(str_buf, str_cap, agent_popover_name(app->popover));
         } else if (agent_is(key, "theme")) {
             cstr_copy_cstr(str_buf, str_cap, note_app_theme(app)->id);
         } else if (agent_is(key, "status")) {

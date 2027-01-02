@@ -44,6 +44,14 @@ typedef struct {
 } NoteMcLineSpan;
 
 typedef struct {
+    ArenaTemp   scratch;
+    NoteMcSlot *slots;
+    i64        *local_pos;
+    i64        *deltas;
+    i32         total;
+} NoteMcWork;
+
+typedef struct {
     u64           tab_uid;
     u64           edit_gen;
     i64           doc_bytes;
@@ -343,6 +351,44 @@ static void note_mc_commit_slots(NoteTab *tab, const NoteMcSlot *slots, i32 tota
     note_mc_normalize(tab);
 }
 
+static void note_mc_work_begin(NoteMcWork *w, NoteTab *tab, b32 need_pos_deltas) {
+    w->scratch = scratch_begin(0, 0);
+    w->slots = arena_push_raw(w->scratch.arena, NoteMcSlot, NOTE_MC_TOTAL_MAX);
+    w->local_pos = need_pos_deltas ? arena_push_raw(w->scratch.arena, i64, NOTE_MC_TOTAL_MAX) : 0;
+    w->deltas = need_pos_deltas ? arena_push_raw(w->scratch.arena, i64, NOTE_MC_TOTAL_MAX) : 0;
+    w->total = note_mc_collect_sorted(tab, w->slots);
+}
+
+static void note_mc_work_end(NoteMcWork *w) {
+    scratch_end(w->scratch);
+}
+
+static b32 note_mc_any_sel(const NoteMcSlot *slots, i32 total) {
+    for (i32 i = 0; i < total; ++i) {
+        if (slots[i].has_sel && note_mc_slot_hi(slots[i]) > note_mc_slot_lo(slots[i])) return 1;
+    }
+    return 0;
+}
+
+static inline void note_mc_load_slot_to_doc(NoteDoc *d, i64 lo, i64 hi) {
+    d->sel_anchor = lo;
+    d->cursor = hi;
+    d->has_sel = (hi > lo) ? 1 : 0;
+}
+
+static inline void note_mc_record_delta(NoteMcWork *w, i32 idx, const NoteDoc *d, i64 before_b) {
+    w->local_pos[idx] = d->cursor;
+    w->deltas[idx] = d->total_bytes - before_b;
+}
+
+static b32 note_mc_push_subcursor(NoteTab *tab, NoteTabV3Ext *ext, NoteSubCursor sc) {
+    if (!ext || ext->mc.count >= NOTE_MC_MAX_CURSORS) return 0;
+    ext->mc.curs[ext->mc.count++] = sc;
+    ext->mc.mc_edit_gen = tab->doc.edit_gen;
+    note_mc_meta_push_added(tab, sc);
+    return 1;
+}
+
 static i32 note_mc_collect_line_spans(const NoteDoc *d, const NoteMcSlot *slots, i32 total,
                                       NoteMcLineSpan *out, i32 cap, b32 merge_adjacent) {
     if (!d || !slots || !out || total <= 0 || cap <= 0) return 0;
@@ -405,6 +451,28 @@ static b32 note_mc_range_occupied(const NoteMcSlot *slots, i32 n, i64 flo, i64 f
     return 0;
 }
 
+static b32 note_mc_find_unoccupied_occ(const NoteDoc *d, Str query, b32 whole_word,
+                                       i64 search_from, const NoteMcSlot *slots, i32 n,
+                                       i64 excl_lo, i64 excl_hi, i32 max_tries,
+                                       i64 *out_lo, i64 *out_hi) {
+    i64 first_seen = IDX_NONE;
+    for (i32 tries = 0; tries < max_tries; ++tries) {
+        i64 flo = 0;
+        i64 fhi = 0;
+        if (!doc_find_next_ex(d, query, search_from, 1, whole_word, 0, &flo, &fhi)) break;
+        if (first_seen >= 0 && flo == first_seen) break;
+        if (first_seen < 0) first_seen = flo;
+        b32 excluded = (excl_lo >= 0 && flo == excl_lo && fhi == excl_hi) ? 1 : 0;
+        if (!excluded && !note_mc_range_occupied(slots, n, flo, fhi)) {
+            *out_lo = flo;
+            *out_hi = fhi;
+            return 1;
+        }
+        search_from = (fhi < d->total_bytes) ? fhi : 0;
+    }
+    return 0;
+}
+
 /* ---- Public Multi-Cursor API (declared in app/note_ui.h) ---- */
 
 void note_mc_clear(NoteTab *tab) {
@@ -462,28 +530,16 @@ b32 note_mc_add_next_occurrence(NoteApp *app, NoteTab *tab) {
     }
     if (search_from >= d->total_bytes) search_from = 0;
 
+    i64 flo = 0;
+    i64 fhi = 0;
     b32 added = 0;
-    i64 first_seen = IDX_NONE;
-    i32 max_tries = n + NOTE_MC_SEARCH_EXTRA;
-    for (i32 tries = 0; tries < max_tries; ++tries) {
-        i64 flo = 0;
-        i64 fhi = 0;
-        if (!doc_find_next_ex(d, query, search_from, 1, whole_word, 0, &flo, &fhi)) break;
-        if (first_seen >= 0 && flo == first_seen) break;
-        if (first_seen < 0) first_seen = flo;
-        if (!note_mc_range_occupied(slots, n, flo, fhi)) {
-            NoteSubCursor sc = { fhi, flo, 1 };
-            ext->mc.curs[ext->mc.count++] = sc;
-            note_mc_meta_push_added(tab, sc);
-            added = 1;
-            break;
-        }
-        search_from = (fhi < d->total_bytes) ? fhi : 0;
+    if (note_mc_find_unoccupied_occ(d, query, whole_word, search_from, slots, n,
+                                    IDX_NONE, IDX_NONE, n + NOTE_MC_SEARCH_EXTRA, &flo, &fhi)) {
+        added = note_mc_push_subcursor(tab, ext, (NoteSubCursor){ fhi, flo, 1 });
     }
 
     scratch_end(scratch);
     if (added) {
-        ext->mc.mc_edit_gen = d->edit_gen;
         g_note_mc_meta.pref_cols_valid = 0;
         note_mc_normalize(tab);
     }
@@ -531,10 +587,7 @@ b32 note_mc_select_all_occurrences(NoteApp *app, NoteTab *tab) {
         if (!doc_find_next_ex(d, query, pos, 1, whole_word, 0, &flo, &fhi)) break;
         if (flo < pos) break;
         if (!(flo < phi && fhi > plo)) {
-            NoteSubCursor sc = { fhi, flo, 1 };
-            ext->mc.curs[ext->mc.count++] = sc;
-            note_mc_meta_push_added(tab, sc);
-            added++;
+            if (note_mc_push_subcursor(tab, ext, (NoteSubCursor){ fhi, flo, 1 })) added++;
         }
         if (fhi <= pos) break;
         pos = fhi;
@@ -542,7 +595,6 @@ b32 note_mc_select_all_occurrences(NoteApp *app, NoteTab *tab) {
 
     scratch_end(scratch);
     if (added > 0) {
-        ext->mc.mc_edit_gen = d->edit_gen;
         note_mc_normalize(tab);
         return 1;
     }
@@ -655,24 +707,11 @@ b32 note_mc_skip_last_occurrence(NoteApp *app, NoteTab *tab) {
 
     i32 n = note_mc_collect(tab, slots, NOTE_MC_TOTAL_MAX);
     i64 search_from = (skip_hi < d->total_bytes) ? skip_hi : 0;
-    i64 first_seen = IDX_NONE;
-    i32 max_tries = n + NOTE_MC_SEARCH_EXTRA + 1;
-    for (i32 tries = 0; tries < max_tries; ++tries) {
-        i64 flo = 0;
-        i64 fhi = 0;
-        if (!doc_find_next_ex(d, query, search_from, 1, whole_word, 0, &flo, &fhi)) break;
-        if (first_seen >= 0 && flo == first_seen) break;
-        if (first_seen < 0) first_seen = flo;
-        if ((flo != skip_lo || fhi != skip_hi) &&
-            !note_mc_range_occupied(slots, n, flo, fhi) &&
-            ext->mc.count < NOTE_MC_MAX_CURSORS) {
-            NoteSubCursor sc = { fhi, flo, 1 };
-            ext->mc.curs[ext->mc.count++] = sc;
-            note_mc_meta_push_added(tab, sc);
-            ext->mc.mc_edit_gen = d->edit_gen;
-            break;
-        }
-        search_from = (fhi < d->total_bytes) ? fhi : 0;
+    i64 flo = 0;
+    i64 fhi = 0;
+    if (note_mc_find_unoccupied_occ(d, query, whole_word, search_from, slots, n,
+                                    skip_lo, skip_hi, n + NOTE_MC_SEARCH_EXTRA + 1, &flo, &fhi)) {
+        (void)note_mc_push_subcursor(tab, ext, (NoteSubCursor){ fhi, flo, 1 });
     }
 
     scratch_end(scratch);
@@ -713,10 +752,7 @@ b32 note_mc_add_vertical(NoteApp *app, NoteTab *tab, i32 dir) {
         if (!ext->mc.curs[i].has_sel && ext->mc.curs[i].cur == target_off) return 0;
     }
 
-    NoteSubCursor sc = { target_off, target_off, 0 };
-    ext->mc.curs[ext->mc.count++] = sc;
-    ext->mc.mc_edit_gen = d->edit_gen;
-    note_mc_meta_push_added(tab, sc);
+    if (!note_mc_push_subcursor(tab, ext, (NoteSubCursor){ target_off, target_off, 0 })) return 0;
     g_note_mc_meta.pref_cols_valid = 0;
     note_mc_normalize(tab);
     return 1;
@@ -762,10 +798,8 @@ void note_mc_set_box_sel(NoteApp *app, NoteTab *tab, i64 ln0, i32 col0, i64 ln1,
         i64 olo = note_mc_offset_at_line_col(d, ln, (i64)col_lo);
         i64 ohi = note_mc_offset_at_line_col(d, ln, (i64)col_hi);
         NoteSubCursor sc = { rev ? olo : ohi, rev ? ohi : olo, (olo != ohi) ? 1 : 0 };
-        ext->mc.curs[ext->mc.count++] = sc;
-        note_mc_meta_push_added(tab, sc);
+        (void)note_mc_push_subcursor(tab, ext, sc);
     }
-    ext->mc.mc_edit_gen = d->edit_gen;
     note_mc_normalize(tab);
 }
 
@@ -808,11 +842,7 @@ static b32 note_mc_toggle_cursor_at(NoteTab *tab, i64 off) {
         return 0;
     }
 
-    if (ext->mc.count >= NOTE_MC_MAX_CURSORS) return 0;
-    NoteSubCursor sc = { off, off, 0 };
-    ext->mc.curs[ext->mc.count++] = sc;
-    ext->mc.mc_edit_gen = d->edit_gen;
-    note_mc_meta_push_added(tab, sc);
+    if (!note_mc_push_subcursor(tab, ext, (NoteSubCursor){ off, off, 0 })) return 0;
     g_note_mc_meta.pref_cols_valid = 0;
     note_mc_normalize(tab);
     return 1;

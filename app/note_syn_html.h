@@ -9,31 +9,13 @@
  * Zero libc/POSIX headers, Power-of-Ten bounded loops, Win64 -Wstack-usage=4096 safe.
  */
 
-enum {
-    SYN_HTML_STYLE_LEN   = 5,
-    SYN_HTML_SCRIPT_LEN  = 6,
-    SYN_HTML_CLOSE_STYLE = 7,
-    SYN_HTML_CLOSE_SCR   = 8,
-    SYN_HTML_TYPE_LEN    = 4,
-    SYN_HTML_JSON_DEPTH  = 2,
-};
+static i32 syn_html_tokenize_embed(const u8 *d, i32 len, i32 start, b32 is_script,
+                                   b32 is_json, NoteSynState init_state,
+                                   SynSpan *out, i32 *io_out_n, i32 max_spans);
 
-static b32 syn_html_match_ci(const u8 *d, i32 len, i32 pos, const char *lit, i32 lit_len) {
-    if (pos < 0 || pos + lit_len > len) return 0;
-    for (i32 k = 0; k < lit_len; ++k) {
-        if (ascii_lower(d[pos + k]) != (u8)lit[k]) return 0;
-    }
-    return 1;
-}
-
-static b32 syn_html_is_close_tag_at(const u8 *d, i32 len, i32 pos, b32 is_script) {
-    i32 need = is_script ? SYN_HTML_CLOSE_SCR : SYN_HTML_CLOSE_STYLE;
-    if (pos + need > len || d[pos] != '<' || d[pos + 1] != '/') return 0;
-    b32 ok = is_script ? syn_html_match_ci(d, len, pos + 2, "script", SYN_HTML_SCRIPT_LEN)
-                       : syn_html_match_ci(d, len, pos + 2, "style", SYN_HTML_STYLE_LEN);
-    if (!ok) return 0;
-    return (pos + need == len || d[pos + need] == '>' || ascii_is_space(d[pos + need])) ? 1 : 0;
-}
+#define NOTE_SYN_XML_TOKENIZER
+#include "app/note_syn_xml.h"
+#undef NOTE_SYN_XML_TOKENIZER
 
 static i32 syn_html_find_close_tag(const u8 *d, i32 len, i32 start, b32 is_script,
                                    b32 is_json, SynStateMode init_mode) {
@@ -74,7 +56,7 @@ static i32 syn_html_find_close_tag(const u8 *d, i32 len, i32 start, b32 is_scrip
                 i++;
             }
         } else {
-            if (c == '<' && syn_html_is_close_tag_at(d, len, i, is_script)) return i;
+            if (c == '<' && syn_xml_is_close_embed(d, len, i, is_script)) return i;
             if (!is_json && c == '/' && i + 1 < len && d[i + 1] == '*') {
                 in_blk_cmt = 1;
                 i += 2;
@@ -115,10 +97,6 @@ static i32 syn_html_tokenize_embed(const u8 *d, i32 len, i32 start, b32 is_scrip
     }
     return end;
 }
-
-#define NOTE_SYN_XML_TOKENIZER
-#include "app/note_syn_xml.h"
-#undef NOTE_SYN_XML_TOKENIZER
 
 static i32 syn_tokenize_html_ex(const u8 *d, i32 len, NoteSynState init_state,
                                 SynSpan *out, i32 max_spans) {

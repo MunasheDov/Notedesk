@@ -144,6 +144,17 @@ typedef struct {
     u8         _pad[SYN_SPAN_PAD];
 } SynSpan;
 
+static inline void syn_push_span(SynSpan *out, i32 *out_n, i32 max_spans,
+                                 i32 s, i32 e, SynTokKind kind, i32 len) {
+    if (!out || !out_n || *out_n >= max_spans || kind == SYN_PLAIN) return;
+    if (s < 0 || e <= s || e > len) return;
+    if (*out_n > 0 && s < out[*out_n - 1].end) return;
+    out[*out_n].start = s;
+    out[*out_n].end = e;
+    out[*out_n].kind = kind;
+    (*out_n)++;
+}
+
 Str      syn_lang_label(SynLang lang);
 SynLang  syn_lang_from_tag(Str tag);
 SynLang  syn_detect_lang(Str src);
@@ -156,3 +167,7 @@ i32      syn_tokenize_markdown(Str src, b32 start_in_fence, SynLang start_fence_
                                SynSpan *out_spans, i32 max_spans);
 SynSpan *syn_tokenize_arena(Arena *a, Str src, SynLang lang, i32 *out_count);
 b32      syn_verify_tables_sorted(void);
+i32      syn_scan_time_hms(const u8 *d, i32 le, i32 pos);
+i32      syn_scan_iso_ts(const u8 *d, i32 le, i32 pos);
+i32      syn_scan_clf_ts(const u8 *d, i32 le, i32 pos);
+i32      syn_scan_syslog_ts(const u8 *d, i32 le, i32 pos);

@@ -45,12 +45,6 @@ static const f64 PDFR_SPACE_TX_MULT   = 0.22;
 static const f64 PDFR_TJ_SPACE_THRESH = -140.0;
 static const f64 PDFR_DEF_FONT_SZ     = 12.0;
 static const u8  kPdfMagic[PDFR_SIG_LEN] = { '%', 'P', 'D', 'F', '-' };
-static const u16 kPdfCp1252[PDFR_CP1252_COUNT] = {
-    0x20ACu, 0xFFFDu, 0x201Au, 0x0192u, 0x201Eu, 0x2026u, 0x2020u, 0x2021u,
-    0x02C6u, 0x2030u, 0x0160u, 0x2039u, 0x0152u, 0xFFFDu, 0x017Du, 0xFFFDu,
-    0xFFFDu, 0x2018u, 0x2019u, 0x201Cu, 0x201Du, 0x2022u, 0x2013u, 0x2014u,
-    0x02DCu, 0x2122u, 0x0161u, 0x203Au, 0x0153u, 0xFFFDu, 0x017Eu, 0x0178u,
-};
 
 typedef struct { i32 num, gen; isize off, body_start, body_end, ext_len; const u8 *ext_data; } PdfRObj;
 typedef struct { i32 obj_num; Str inherited_res; } PdfRPageRef;
@@ -885,8 +879,8 @@ static void pdfr_emit_bytes(PdfRDoc *d, const PdfRFont *font, Str bytes, b32 *ha
         else if (b >= (u8)ASCII_SPACE && b < (u8)ASCII_DEL) {
             pdfr_out_ch(d, b);
             *has_txt = 1;
-        } else if (b >= PDFR_CP1252_LO) {
-            pdfr_out_cp(d, (b <= PDFR_CP1252_HI) ? (u32)kPdfCp1252[b - PDFR_CP1252_LO] : (u32)b);
+        } else if (b >= (u8)CODEC_CP1252_LO) {
+            pdfr_out_cp(d, note_codec_cp1252_to_cp(b));
             *has_txt = 1;
         }
     }

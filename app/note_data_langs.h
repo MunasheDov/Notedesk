@@ -468,14 +468,6 @@ static inline b32 ndl_match_at(const u8 *d, i32 len, i32 pos, const char *tok, i
     return mem_eq(d + pos, tok, (usize)tlen);
 }
 
-static void ndl_push_span(SynSpan *out, i32 *io_n, i32 cap, i32 s, i32 e, SynTokKind kind, i32 len) {
-    if (!out || !io_n || *io_n >= cap || kind == SYN_PLAIN) return;
-    if (s < 0 || e <= s || e > len) return;
-    if (*io_n > 0 && s < out[*io_n - 1].end) return;
-    SynSpan sp = { .start = s, .end = e, .kind = kind };
-    out[(*io_n)++] = sp;
-}
-
 static i32 ndl_scan_number(const u8 *d, i32 len, i32 start) {
     i32 p = start;
     if (d[p] == '0' && p + 1 < len) {
@@ -542,7 +534,7 @@ i32 note_data_lang_tokenize(const NoteApp *app, i32 custom_id, Str line,
                 }
                 p++;
             }
-            ndl_push_span(out_spans, &out_n, cap, i, p, SYN_COMMENT, len);
+            syn_push_span(out_spans, &out_n, cap, i, p, SYN_COMMENT, len);
             i = p;
             at_line_start = 0;
         } else if (pp_len > 0 && ndl_match_at(d, len, i, sp->preproc_prefix, pp_len) &&
@@ -554,13 +546,13 @@ i32 note_data_lang_tokenize(const NoteApp *app, i32 custom_id, Str line,
             } else {
                 while (p < len && ndl_is_ident_char(d[p])) p++;
             }
-            ndl_push_span(out_spans, &out_n, cap, i, p, SYN_PREPROC, len);
+            syn_push_span(out_spans, &out_n, cap, i, p, SYN_PREPROC, len);
             i = p;
             at_line_start = 0;
         } else if (lc_len > 0 && ndl_match_at(d, len, i, sp->line_comment, lc_len)) {
             i32 p = i + lc_len;
             while (p < len && d[p] != '\n') p++;
-            ndl_push_span(out_spans, &out_n, cap, i, p, SYN_COMMENT, len);
+            syn_push_span(out_spans, &out_n, cap, i, p, SYN_COMMENT, len);
             i = p;
             at_line_start = 0;
         } else if (sq_len > 0 && ndl_is_quote(sp->string_quotes, sq_len, c)) {
@@ -576,12 +568,12 @@ i32 note_data_lang_tokenize(const NoteApp *app, i32 custom_id, Str line,
                 }
                 p++;
             }
-            ndl_push_span(out_spans, &out_n, cap, i, p, SYN_STRING, len);
+            syn_push_span(out_spans, &out_n, cap, i, p, SYN_STRING, len);
             i = p;
             at_line_start = 0;
         } else if (ascii_is_digit(c)) {
             i32 p = ndl_scan_number(d, len, i);
-            ndl_push_span(out_spans, &out_n, cap, i, p, SYN_NUMBER, len);
+            syn_push_span(out_spans, &out_n, cap, i, p, SYN_NUMBER, len);
             i = p;
             at_line_start = 0;
         } else if (ndl_is_ident_start(c)) {
@@ -598,10 +590,10 @@ i32 note_data_lang_tokenize(const NoteApp *app, i32 custom_id, Str line,
                 while (p < len && (d[p] == ' ' || d[p] == '\t')) p++;
                 if (p < len && d[p] == '(') kind = SYN_FUNC;
             }
-            ndl_push_span(out_spans, &out_n, cap, w0, i, kind, len);
+            syn_push_span(out_spans, &out_n, cap, w0, i, kind, len);
             at_line_start = 0;
         } else if (ndl_is_punct(c)) {
-            ndl_push_span(out_spans, &out_n, cap, i, i + 1, SYN_PUNCT, len);
+            syn_push_span(out_spans, &out_n, cap, i, i + 1, SYN_PUNCT, len);
             i++;
             at_line_start = 0;
         } else {

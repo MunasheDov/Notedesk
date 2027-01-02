@@ -147,16 +147,6 @@ Str syn_lang_label(SynLang lang) {
     return str_from_cstr(kSynLangSpecs[lang].label);
 }
 
-static void syn_push_span(SynSpan *out, i32 *out_n, i32 max_spans, i32 s, i32 e, SynTokKind kind, i32 len) {
-    if (!out || !out_n || *out_n >= max_spans || kind == SYN_PLAIN) return;
-    if (s < 0 || e <= s || e > len) return;
-    if (*out_n > 0 && s < out[*out_n - 1].end) return;
-    out[*out_n].start = s;
-    out[*out_n].end = e;
-    out[*out_n].kind = kind;
-    (*out_n)++;
-}
-
 /* ---- Bounded Sub-Scanners (Power-of-Ten Rule 2: explicit step caps) ---- */
 
 static i32 syn_scan_to_eol(const u8 *d, i32 len, i32 start) {

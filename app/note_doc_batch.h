@@ -532,6 +532,13 @@ b32 doc_move_lines(NoteDoc *d, i32 dir, f64 now_sec) {
     return ok;
 }
 
+static i64 doc_buf_line_indent(const u8 *src, i64 ls, i64 le) {
+    i64 lim = i64_min(le, ls + (i64)NOTE_LINE_READ_CAP);
+    i64 ind = ls;
+    while (ind < lim && (src[ind] == ' ' || src[ind] == '\t')) ind++;
+    return ind;
+}
+
 b32 doc_toggle_line_comment(NoteDoc *d, Str prefix, f64 now_sec) {
     if (!d || !prefix.data || prefix.len <= 0 || prefix.len > DOC_MAX_AUTO_INDENT) return 0;
     DocBatchSpan b;
@@ -545,9 +552,7 @@ b32 doc_toggle_line_comment(NoteDoc *d, Str prefix, f64 now_sec) {
         i64 le = 0;
         i64 eol_len = 0;
         p = doc_buf_next_line(b.src, b.span, p, &le, &eol_len);
-        i64 ind_lim = i64_min(le, ls + (i64)NOTE_LINE_READ_CAP);
-        i64 ind = ls;
-        while (ind < ind_lim && (b.src[ind] == ' ' || b.src[ind] == '\t')) ind++;
+        i64 ind = doc_buf_line_indent(b.src, ls, le);
         if (ind < le || b.first == b.last) {
             any_ne = 1;
             if (le - ind < (i64)prefix.len || !mem_eq(b.src + ind, prefix.data, (usize)prefix.len)) {
@@ -572,9 +577,7 @@ b32 doc_toggle_line_comment(NoteDoc *d, Str prefix, f64 now_sec) {
         i64 le = 0;
         i64 eol_len = 0;
         p = doc_buf_next_line(b.src, b.span, p, &le, &eol_len);
-        i64 ind_lim = i64_min(le, ls + (i64)NOTE_LINE_READ_CAP);
-        i64 ind = ls;
-        while (ind < ind_lim && (b.src[ind] == ' ' || b.src[ind] == '\t')) ind++;
+        i64 ind = doc_buf_line_indent(b.src, ls, le);
         if (ind > ls) doc_gb_append(&b.out, b.src + ls, ind - ls);
         if (all_cmt) {
             if (le - ind >= (i64)prefix.len && mem_eq(b.src + ind, prefix.data, (usize)prefix.len)) {
@@ -635,62 +638,8 @@ b32 doc_trim_trailing_whitespace(NoteDoc *d, f64 now_sec) {
     return doc_batch_commit(d, &b, changed, b.new_cur, b.new_anc, b.had_sel, now_sec);
 }
 
-static i32 doc_str_cmp_lex(Str a, Str b) {
-    isize m = isize_min(a.len, b.len);
-    for (isize i = 0; i < m; ++i) {
-        if (a.data[i] != b.data[i]) return (i32)a.data[i] - (i32)b.data[i];
-    }
-    return (a.len < b.len) ? -1 : ((a.len > b.len) ? 1 : 0);
-}
-
-static void doc_merge_sort_lines(Str *arr, Str *tmp, isize count, b32 descending) {
-    for (isize w = 1; w < count; w *= 2) {
-        for (isize i = 0; i < count; i += w * 2) {
-            isize mid = isize_min(i + w, count);
-            isize right = isize_min(i + w * 2, count);
-            isize a = i;
-            isize b = mid;
-            isize k = i;
-            while (a < mid && b < right) {
-                i32 c = doc_str_cmp_lex(arr[a], arr[b]);
-                if (descending) c = -c;
-                tmp[k++] = (c <= 0) ? arr[a++] : arr[b++];
-            }
-            while (a < mid) tmp[k++] = arr[a++];
-            while (b < right) tmp[k++] = arr[b++];
-        }
-        mem_copy(arr, tmp, (usize)count * sizeof(Str));
-    }
-}
-
 b32 doc_sort_lines(NoteDoc *d, b32 descending, f64 now_sec) {
-    if (!d || d->total_bytes <= 0) return 0;
-    DocBatchSpan b;
-    if (!doc_batch_begin(d, DOC_SCOPE_MULTISEL_ALL, (i64)DOC_BATCH_MAX_BYTES, 1, &b)) return 0;
-    if (b.span <= 0 || b.last - b.first + 1 <= 1 || b.last - b.first + 1 > DOC_SORT_MAX_LINES) {
-        doc_batch_end(&b);
-        return 0;
-    }
-
-    Str *lines = 0;
-    isize li = 0;
-    if (!doc_split_buf_lines(b.src, b.span, (i64)DOC_SORT_MAX_LINES, &lines, &li) || li <= 1) {
-        os_mem_free(lines);
-        doc_batch_end(&b);
-        return 0;
-    }
-    Str *tmp = (Str *)os_mem_alloc((usize)li * sizeof(Str));
-    if (!tmp) {
-        os_mem_free(lines);
-        doc_batch_end(&b);
-        return 0;
-    }
-
-    doc_merge_sort_lines(lines, tmp, li, descending);
-    doc_gb_append_lines_joined(&b.out, lines, li, d->eol);
-    os_mem_free(lines);
-    os_mem_free(tmp);
-    return doc_batch_commit(d, &b, 1, b.r_start, b.r_start, 0, now_sec);
+    return doc_sort_lines_ex(d, descending, 0, 0, now_sec);
 }
 
 /* ---- Preserve Case & Scoped Single-Pass Find/Replace ---- */

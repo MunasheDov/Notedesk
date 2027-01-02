@@ -221,6 +221,9 @@ b32  doc_find_next(const NoteDoc *d, Str query, i64 from_off, b32 case_sensitive
                    b32 backward, i64 *out_lo, i64 *out_hi);
 b32  doc_find_next_ex(const NoteDoc *d, Str query, i64 from_off, b32 case_sensitive,
                       b32 whole_word, b32 backward, i64 *out_lo, i64 *out_hi);
+b32  doc_find_next_range_ex(const NoteDoc *d, Str query, i64 from_off, b32 case_sensitive,
+                            b32 whole_word, b32 backward, i64 range_lo, i64 range_hi,
+                            i64 *out_lo, i64 *out_hi);
 i32  doc_count_matches(const NoteDoc *d, Str query, b32 case_sensitive, i32 cap);
 i32  doc_count_matches_ex(const NoteDoc *d, Str query, b32 case_sensitive,
                           b32 whole_word, i32 cap);

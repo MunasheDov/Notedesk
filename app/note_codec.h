@@ -16,7 +16,50 @@
  * Zero libc/POSIX headers, Win64 -Wstack-usage=4096 safe.
  */
 
+#include "base/base_zip.h"
+#include "base/base_xml.h"
 #include "app/note_codec_types.h"
+
+/* ---- Shared ZIP & XmlBuf Codec Helpers ---- */
+
+enum {
+    CODEC_ZIP_SIG_LEN = 4,
+};
+
+static inline b32 note_codec_probe_zip(Str head_bytes) {
+    if (!head_bytes.data || head_bytes.len < CODEC_ZIP_SIG_LEN) return 0;
+    u32 sig = zip_rd32(head_bytes.data);
+    return (sig == ZIP_SIG_LOCAL || sig == ZIP_SIG_EOCD) ? 1 : 0;
+}
+
+static inline b32 note_codec_zip_extract(const ZipArchive *za, Str name, Arena *a, isize cap, Str *out) {
+    const ZipEntry *ent = zip_find(za, name);
+    return ent ? zip_extract(za, ent, a, a, cap, out) : 0;
+}
+
+static inline Str note_codec_xml_buf_str(const XmlBuf *b) {
+    return (b && b->data && b->len > 0) ? str_make(b->data, b->len) : STR_EMPTY;
+}
+
+static inline void note_codec_xml_buf_clear(XmlBuf *b) {
+    if (b && b->data) b->data[0] = 0u;
+    if (b) b->len = 0;
+}
+
+static inline b32 note_codec_xml_buf_char(XmlBuf *b, u8 ch) {
+    return xml_buf_append_raw(b, str_make(&ch, 1));
+}
+
+static b32 note_codec_xml_buf_fmt(XmlBuf *b, const char *fmt, ...) BASE_PRINTF(2, 3);
+static b32 note_codec_xml_buf_fmt(XmlBuf *b, const char *fmt, ...) {
+    char tmp[NOTE_EXP_FMT_TMP_CAP];
+    va_list ap;
+    va_start(ap, fmt);
+    StrBuf sb = sb_from_buf(tmp, (isize)sizeof(tmp));
+    sb_vfmt(&sb, fmt, ap);
+    va_end(ap);
+    return xml_buf_append_raw(b, str_make(tmp, sb.len));
+}
 
 /* ---- Embedded Media Asset Store ---- */
 
@@ -306,8 +349,8 @@ static void codec_format_preview_text(Str badge, Str md_text, char *dst, isize c
     if (out_lines) *out_lines = (total_ln > 0) ? total_ln : 1;
 }
 
-static inline void note_codec_format_preview_from_str(Str badge, Str md,
-                                                      NoteCodecMeta *out_meta, b32 approx) {
+void note_codec_format_preview_from_str(Str badge, Str md,
+                                        NoteCodecMeta *out_meta, b32 approx) {
     if (!out_meta) return;
     mem_zero(out_meta, sizeof(*out_meta));
     cstr_copy(out_meta->badge, CODEC_BADGE_CAP, badge);

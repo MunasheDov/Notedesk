@@ -369,20 +369,29 @@ static inline void syn_enter_sub_quote(SynScanCursor *sc, u8 q) {
     sc->esc = 0u;
 }
 
-static b32 syn_step_quoted_any(const u8 *d, i32 lim, i32 buf_len, u8 q, b32 allow_esc,
-                               b32 is_triple, b32 is_toml, b32 is_sub, i32 *io_i, SynScanCursor *sc) {
-    i32 i = *io_i;
-    if (sc->esc) {
-        sc->esc = 0u;
-        if (d[i] == '\n' || d[i] == '\r') return syn_step_eol(d, buf_len, io_i, sc);
-        *io_i = i + 1;
-        return 0;
-    }
-    i = syn_sse2_scan_4(d, i, lim, q, allow_esc ? '\\' : q);
+static inline b32 syn_st_step_esc(const u8 *d, i32 buf_len, i32 *io_i, SynScanCursor *sc) {
+    sc->esc = 0u;
+    if (d[*io_i] == '\n' || d[*io_i] == '\r') return syn_step_eol(d, buf_len, io_i, sc);
+    (*io_i)++;
+    return 0;
+}
+
+static inline i32 syn_st_scan_to_ch_or_eol(const u8 *d, i32 lim, i32 buf_len,
+                                           u8 c0, u8 c1, i32 *io_i, SynScanCursor *sc) {
+    i32 i = syn_sse2_scan_4(d, *io_i, lim, c0, c1);
     *io_i = i;
     if (i >= lim) return 1;
+    if (d[i] == '\n' || d[i] == '\r') return syn_step_eol(d, buf_len, io_i, sc) ? 1 : 0;
+    return -1;
+}
+
+static b32 syn_step_quoted_any(const u8 *d, i32 lim, i32 buf_len, u8 q, b32 allow_esc,
+                               b32 is_triple, b32 is_toml, b32 is_sub, i32 *io_i, SynScanCursor *sc) {
+    if (sc->esc) return syn_st_step_esc(d, buf_len, io_i, sc);
+    i32 r = syn_st_scan_to_ch_or_eol(d, lim, buf_len, q, allow_esc ? '\\' : q, io_i, sc);
+    if (r >= 0) return (b32)r;
+    i32 i = *io_i;
     u8 c = d[i];
-    if (c == '\n' || c == '\r') return syn_step_eol(d, buf_len, io_i, sc);
     if (allow_esc && c == '\\') {
         sc->esc = 1u;
         *io_i = i + 1;
@@ -416,11 +425,10 @@ static b32 syn_step_sub_state(const u8 *d, i32 lim, i32 buf_len, b32 sq_esc,
 
 static b32 syn_step_block_cmt(const u8 *d, i32 lim, i32 buf_len, u8 o0, u8 o1,
                               u8 c0, u8 c1, u8 c2, b32 nested, i32 *io_i, SynScanCursor *sc) {
-    i32 i = syn_sse2_scan_4(d, *io_i, lim, c0, nested ? o0 : c0);
-    *io_i = i;
-    if (i >= lim) return 1;
+    i32 r = syn_st_scan_to_ch_or_eol(d, lim, buf_len, c0, nested ? o0 : c0, io_i, sc);
+    if (r >= 0) return (b32)r;
+    i32 i = *io_i;
     u8 c = d[i];
-    if (c == '\n' || c == '\r') return syn_step_eol(d, buf_len, io_i, sc);
     if (c == c0 && i + 1 < buf_len && d[i + 1] == c1 &&
         (c2 == 0u || (i + 2 < buf_len && d[i + 2] == c2))) {
         *io_i = i + ((c2 != 0u) ? SYN_ST_TRIPLE_LEN : 2);

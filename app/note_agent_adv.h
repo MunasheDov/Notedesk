@@ -89,7 +89,7 @@ static i32 agent_cmd_help(AgentCtx *c, NoteTab *tab) {
         return 1;
     }
     Str topic = c->argv[1];
-    if (agent_cmd_help_plugins(c, topic)) return 1;
+    if (agent_is(topic, "tasks")) topic = STR("plugins");
     isize ncmds = 0;
     const AgentCmdSpec *tbl = agent_cmd_table(&ncmds);
     for (isize ci = 0; ci < countof(kCats); ++ci) {
@@ -202,6 +202,25 @@ static OS_Input *agent_synth_push_slot(NoteApp *app, b32 need_queue, b32 *out_qu
     return slot;
 }
 
+static OS_Input *agent_synth_acquire(NoteApp *app, b32 is_scroll, b32 *out_queued) {
+    b32 need_q = is_scroll
+        ? ((app->has_synth_inp &&
+            (agent_synth_has_btn(&app->synth_inp) ||
+             f32_abs(app->synth_inp.scroll_x) > OS_SCROLL_EPS ||
+             f32_abs(app->synth_inp.scroll_y) > OS_SCROLL_EPS)) ? 1 : 0)
+        : ((app->synth_click_release_pending ||
+            (app->has_synth_inp && agent_synth_is_busy(&app->synth_inp))) ? 1 : 0);
+    b32 queued = 0;
+    OS_Input *dst = agent_synth_push_slot(app, need_q, &queued);
+    if (!dst) return 0;
+    if (!is_scroll) dst->focused = 1;
+    if (!queued) app->has_synth_inp = 1;
+    app->immediate_redraw = 1;
+    app->fast_paint.valid = 0;
+    if (out_queued) *out_queued = queued;
+    return dst;
+}
+
 static void agent_synth_set_mouse(NoteApp *app, i32 x, i32 y) {
     if (!agent_synth_has_btn(&app->synth_inp)) {
         app->synth_inp.mouse_x = x;
@@ -239,15 +258,12 @@ static i32 agent_cmd_input(AgentCtx *c, NoteTab *tab) {
         if (c->argc >= NOTE_AGENT_ARG_FIVE && !agent_parse_mods(c->argv[NOTE_AGENT_ARG_FOUR], &mods)) {
             return agent_err(c->out, "INPUT_CLICK", "invalid modifiers");
         }
-        b32 need_q = (app->synth_click_release_pending ||
-                      (app->has_synth_inp && agent_synth_is_busy(&app->synth_inp))) ? 1 : 0;
         b32 queued = 0;
-        OS_Input *dst = agent_synth_push_slot(app, need_q, &queued);
+        OS_Input *dst = agent_synth_acquire(app, 0, &queued);
         if (!dst) return agent_err(c->out, "INPUT_CLICK", "input queue full");
         dst->mouse_x = (i32)xy[0];
         dst->mouse_y = (i32)xy[1];
         dst->mouse_in_window = 1;
-        dst->focused = 1;
         dst->mods |= mods;
         dst->btn_pressed[btn] = 1;
         dst->btn_down[btn] = 1;
@@ -255,14 +271,11 @@ static i32 agent_cmd_input(AgentCtx *c, NoteTab *tab) {
             app->has_synth_mouse = 1;
             app->synth_mouse_x = (i32)xy[0];
             app->synth_mouse_y = (i32)xy[1];
-            app->has_synth_inp = 1;
             app->synth_click_release_pending = 1;
             app->synth_click_btn = (i32)btn;
             app->synth_click_x = (i32)xy[0];
             app->synth_click_y = (i32)xy[1];
         }
-        app->immediate_redraw = 1;
-        app->fast_paint.valid = 0;
         if (mods != 0) {
             sb_fmt(c->out, "OK INPUT_CLICK x=%d y=%d btn=%s mods=%u\n", (i32)xy[0], (i32)xy[1], kBtnNames[btn], mods);
         } else {
@@ -286,18 +299,10 @@ static i32 agent_cmd_input(AgentCtx *c, NoteTab *tab) {
             !str_parse_f32(c->argv[2], &dy)) {
             return agent_err(c->out, "INPUT_SCROLL", "invalid delta");
         }
-        b32 need_q = (app->has_synth_inp &&
-                      (agent_synth_has_btn(&app->synth_inp) ||
-                       f32_abs(app->synth_inp.scroll_x) > OS_SCROLL_EPS ||
-                       f32_abs(app->synth_inp.scroll_y) > OS_SCROLL_EPS)) ? 1 : 0;
-        b32 queued = 0;
-        OS_Input *dst = agent_synth_push_slot(app, need_q, &queued);
+        OS_Input *dst = agent_synth_acquire(app, 1, 0);
         if (!dst) return agent_err(c->out, "INPUT_SCROLL", "input queue full");
         dst->scroll_x += dx;
         dst->scroll_y += dy;
-        if (!queued) app->has_synth_inp = 1;
-        app->immediate_redraw = 1;
-        app->fast_paint.valid = 0;
         sb_fmt(c->out, "OK INPUT_SCROLL dx=%.2f dy=%.2f\n", (f64)dx, (f64)dy);
         return 1;
     }
@@ -323,10 +328,7 @@ static i32 agent_cmd_input(AgentCtx *c, NoteTab *tab) {
         }
         OS_Key key = agent_parse_key_name(key_tok);
         if (key == OS_KEY_NONE) return agent_err(c->out, "INPUT_KEY", "unknown key");
-        b32 need_q = (app->synth_click_release_pending ||
-                      (app->has_synth_inp && agent_synth_is_busy(&app->synth_inp))) ? 1 : 0;
-        b32 queued = 0;
-        OS_Input *dst = agent_synth_push_slot(app, need_q, &queued);
+        OS_Input *dst = agent_synth_acquire(app, 0, 0);
         if (!dst || dst->key_count >= OS_INPUT_KEY_CAP) {
             return agent_err(c->out, "INPUT_KEY", "key queue full");
         }
@@ -334,20 +336,13 @@ static i32 agent_cmd_input(AgentCtx *c, NoteTab *tab) {
         dst->keys[dst->key_count].mods = mods;
         dst->key_count++;
         dst->mods |= mods;
-        dst->focused = 1;
-        if (!queued) app->has_synth_inp = 1;
-        app->immediate_redraw = 1;
-        app->fast_paint.valid = 0;
         sb_fmt(c->out, "OK INPUT_KEY key=%u mods=%u\n", (u32)key, mods);
         return 1;
     }
     if (agent_is(cmd, "INPUT_TEXT")) {
         if (c->argc < 2) return agent_err(c->out, "INPUT_TEXT", "missing text");
         Str payload = c->argv[1];
-        b32 need_q = (app->synth_click_release_pending ||
-                      (app->has_synth_inp && agent_synth_is_busy(&app->synth_inp))) ? 1 : 0;
-        b32 queued = 0;
-        OS_Input *dst = agent_synth_push_slot(app, need_q, &queued);
+        OS_Input *dst = agent_synth_acquire(app, 0, 0);
         if (!dst) return agent_err(c->out, "INPUT_TEXT", "input queue full");
         isize avail = (isize)OS_INPUT_TEXT_CAP - dst->text_len;
         isize take = isize_clamp(0, payload.len, avail);
@@ -355,10 +350,6 @@ static i32 agent_cmd_input(AgentCtx *c, NoteTab *tab) {
             mem_copy(dst->text_utf8 + dst->text_len, payload.data, (usize)take);
             dst->text_len += take;
         }
-        dst->focused = 1;
-        if (!queued) app->has_synth_inp = 1;
-        app->immediate_redraw = 1;
-        app->fast_paint.valid = 0;
         sb_fmt(c->out, "OK INPUT_TEXT bytes=%lld\n", (i64)take);
         return 1;
     }

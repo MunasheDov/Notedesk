@@ -36,7 +36,6 @@ enum {
 };
 
 static const u8 kEpubZipLocalSig[EPUB_SIG_LEN] = { 'P', 'K', 0x03u, 0x04u };
-static const u8 kEpubZipEmptySig[EPUB_SIG_LEN] = { 'P', 'K', 0x05u, 0x06u };
 
 typedef struct {
     const char *name;
@@ -205,17 +204,6 @@ static Str epub_unescape_text(Arena *a, Str raw) {
     return str_make(dst, out_len);
 }
 
-static Str epub_mime_from_path(Str path) {
-    if (str_ends_with_nocase(path, STR(".png")))  return STR("image/png");
-    if (str_ends_with_nocase(path, STR(".jpg")) || str_ends_with_nocase(path, STR(".jpeg"))) {
-        return STR("image/jpeg");
-    }
-    if (str_ends_with_nocase(path, STR(".gif")))  return STR("image/gif");
-    if (str_ends_with_nocase(path, STR(".webp"))) return STR("image/webp");
-    if (str_ends_with_nocase(path, STR(".svg")))  return STR("image/svg+xml");
-    return STR("application/octet-stream");
-}
-
 static Str epub_sanitize_asset_name(Arena *a, Str zip_path) {
     isize start = (zip_path.len > EPUB_ASSET_SAFE_MAX) ? (zip_path.len - EPUB_ASSET_SAFE_MAX) : 0;
     Str tail = str_slice(zip_path, start, zip_path.len);
@@ -365,7 +353,7 @@ static Str epub_find_mime_by_path(const EpubPackage *pkg, Arena *a, Str opf_dir,
         arena_temp_end(tmp);
         if (eq) return pkg->items[i].media_type;
     }
-    return epub_mime_from_path(target);
+    return note_codec_guess_img_mime(target, STR_EMPTY);
 }
 
 #include "app/note_codec_epub_toc.h"
@@ -920,31 +908,20 @@ static b32 epub_extract_markdown(Arena *scratch, Str raw, NoteAssetStore **asset
 
 static b32 codec_epub_probe(const char *path, Str head_bytes) {
     (void)path;
-    if (head_bytes.len < EPUB_SIG_LEN) return 0;
-    return mem_eq(head_bytes.data, kEpubZipLocalSig, EPUB_SIG_LEN) ||
-           mem_eq(head_bytes.data, kEpubZipEmptySig, EPUB_SIG_LEN);
+    return note_codec_probe_zip(head_bytes);
+}
+
+static b32 codec_epub_probe_extract(Arena *scratch, const char *path, Str raw,
+                                    isize max_out, Str *out_md, b32 *out_capped) {
+    (void)path;
+    return epub_extract_markdown(scratch, raw, 0, max_out, out_md, out_capped, 0, 0);
 }
 
 static b32 codec_epub_probe_meta(const char *path, Str head_bytes, NoteCodecMeta *out_meta) {
     (void)head_bytes;
-    if (!path || !out_meta) return 0;
-
-    NoteCodecFileView fv = {0};
-    if (!note_codec_read_bounded_preview_file(path, EPUB_MAX_IMPORT_BYTES, EPUB_PREVIEW_READ_CAP, &fv)) {
-        return 0;
-    }
-
-    ArenaTemp scratch = scratch_begin(0, 0);
-    Str md = STR_EMPTY;
-    b32 capped = 0;
-    b32 ok = (fv.bytes.len >= ZIP_EOCD_MIN_LEN)
-             ? epub_extract_markdown(scratch.arena, fv.bytes, 0,
-                                     EPUB_PREVIEW_OUT_CAP, &md, &capped, 0, 0)
-             : 0;
-    if (ok) note_codec_format_preview_from_str(STR("EPUB"), md, out_meta, capped);
-    scratch_end(scratch);
-    note_codec_close_preview_file(&fv);
-    return ok;
+    return note_codec_probe_meta_run(path, EPUB_MAX_IMPORT_BYTES, EPUB_PREVIEW_READ_CAP,
+                                     ZIP_EOCD_MIN_LEN, EPUB_PREVIEW_OUT_CAP, STR("EPUB"),
+                                     codec_epub_probe_extract, out_meta);
 }
 
 static b32 codec_epub_import(NoteCodecImportCtx *ctx) {
@@ -954,13 +931,7 @@ static b32 codec_epub_import(NoteCodecImportCtx *ctx) {
                                EPUB_MAX_OUT_BYTES, &md, 0, ctx->err, ctx->err_cap)) {
         return 0;
     }
-    doc_set_text_mem(ctx->doc, md);
-    ctx->out_lang        = SYN_LANG_MARKDOWN;
-    ctx->out_view        = VIEW_MD_HYBRID;
-    ctx->out_paper_a4    = 0;
-    ctx->out_margin_l_in = 1.0f;
-    ctx->out_margin_r_in = 1.0f;
-    return 1;
+    return note_codec_finish_md_import(ctx, md, VIEW_MD_HYBRID);
 }
 
 static b32 epub_write_tab(const NoteCodecExportCtx *ctx);

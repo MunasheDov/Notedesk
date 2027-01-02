@@ -621,43 +621,8 @@ static b32 doc_find_range_ex(const NoteDoc *d, Str query, i64 lo, i64 hi,
 
 b32 doc_find_next_ex(const NoteDoc *d, Str query, i64 from_off, b32 case_sensitive,
                      b32 whole_word, b32 backward, i64 *out_lo, i64 *out_hi) {
-    if (!d || !query.data || query.len <= 0 || (i64)query.len > d->total_bytes) return 0;
-    from_off = i64_clamp(0, from_off, d->total_bytes);
-
-    ArenaTemp scratch = scratch_begin(0, 0);
-    i64 chunk_cap = 0;
-    b32 heap_chunk = 0;
-    u8 *chunk = doc_find_chunk_alloc(scratch.arena, query.len, &chunk_cap, &heap_chunk);
-    if (!chunk) {
-        scratch_end(scratch);
-        return 0;
-    }
-
-    i64 found_pos = 0;
-    b32 found = 0;
-    if (!backward) {
-        found = doc_find_range_ex(d, query, from_off, d->total_bytes,
-                                  case_sensitive, whole_word, 0, chunk, chunk_cap, &found_pos);
-        if (!found && from_off > 0) {
-            i64 wrap_end = i64_min(d->total_bytes, from_off + (i64)query.len - 1);
-            found = doc_find_range_ex(d, query, 0, wrap_end,
-                                      case_sensitive, whole_word, 0, chunk, chunk_cap, &found_pos);
-        }
-    } else {
-        found = doc_find_range_ex(d, query, 0, from_off,
-                                  case_sensitive, whole_word, 1, chunk, chunk_cap, &found_pos);
-        if (!found) {
-            found = doc_find_range_ex(d, query, from_off, d->total_bytes,
-                                      case_sensitive, whole_word, 1, chunk, chunk_cap, &found_pos);
-        }
-    }
-
-    if (heap_chunk) os_mem_free(chunk);
-    scratch_end(scratch);
-    if (!found) return 0;
-    if (out_lo) *out_lo = found_pos;
-    if (out_hi) *out_hi = found_pos + (i64)query.len;
-    return 1;
+    return doc_find_next_range_ex(d, query, from_off, case_sensitive, whole_word,
+                                  backward, 0, IDX_NONE, out_lo, out_hi);
 }
 
 i32 doc_count_matches_ex2(const NoteDoc *d, Str query, b32 case_sensitive,

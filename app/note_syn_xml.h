@@ -39,6 +39,15 @@ static inline b32 syn_xml_match_ci_n(const u8 *d, i32 len, i32 pos, const char *
     return 1;
 }
 
+static inline b32 syn_xml_is_close_embed(const u8 *d, i32 buf_len, i32 pos, b32 is_script) {
+    i32 need = is_script ? SYN_ST_HTML_CLOSE_SC : SYN_ST_HTML_CLOSE_ST;
+    if (pos + need > buf_len || d[pos] != '<' || d[pos + 1] != '/') return 0;
+    b32 ok = is_script ? syn_xml_match_ci_n(d, buf_len, pos + 2, "script", SYN_ST_HTML_SCRIPT_LEN)
+                       : syn_xml_match_ci_n(d, buf_len, pos + 2, "style", SYN_ST_HTML_STYLE_LEN);
+    if (!ok) return 0;
+    return (pos + need == buf_len || d[pos + need] == '>' || ascii_is_space(d[pos + need])) ? 1 : 0;
+}
+
 static inline u8 syn_xml_classify_open_tag(const u8 *d, i32 len, i32 n0, i32 nlen) {
     if (nlen == SYN_ST_HTML_STYLE_LEN && syn_xml_match_ci_n(d, len, n0, "style", SYN_ST_HTML_STYLE_LEN)) {
         return (u8)SYN_XML_SUB_STYLE;
@@ -293,15 +302,6 @@ static i32 syn_tokenize_xml_ex(const u8 *d, i32 len, NoteSynState init_state,
 
 #ifdef NOTE_SYN_XML_STATE
 
-static b32 syn_st_xml_is_close_embed(const u8 *d, i32 buf_len, i32 pos, b32 is_script) {
-    i32 need = is_script ? SYN_ST_HTML_CLOSE_SC : SYN_ST_HTML_CLOSE_ST;
-    if (pos + need > buf_len || d[pos] != '<' || d[pos + 1] != '/') return 0;
-    b32 ok = is_script ? syn_xml_match_ci_n(d, buf_len, pos + 2, "script", SYN_ST_HTML_SCRIPT_LEN)
-                       : syn_xml_match_ci_n(d, buf_len, pos + 2, "style", SYN_ST_HTML_STYLE_LEN);
-    if (!ok) return 0;
-    return (pos + need == buf_len || d[pos + need] == '>' || ascii_is_space(d[pos + need])) ? 1 : 0;
-}
-
 static b32 syn_st_xml_step_tag(const u8 *d, i32 lim, i32 buf_len, i32 *io_i, SynScanCursor *sc) {
     i32 i = *io_i;
     if (sc->st.sub == SYN_XML_SUB_SCRIPT) {
@@ -384,13 +384,11 @@ static b32 syn_st_xml_step_attr(const u8 *d, i32 lim, i32 buf_len, i32 *io_i, Sy
         *io_i = i;
         return 1;
     }
-    i = syn_sse2_scan_4(d, i, lim, q, q);
-    *io_i = i;
-    if (i >= lim) return 1;
-    if (d[i] == '\n' || d[i] == '\r') return syn_step_eol(d, buf_len, io_i, sc);
+    i32 r = syn_st_scan_to_ch_or_eol(d, lim, buf_len, q, q, io_i, sc);
+    if (r >= 0) return (b32)r;
     sc->st.mode = SYN_ST_XML_TAG;
     sc->st.delim = 0u;
-    *io_i = i + 1;
+    (*io_i)++;
     return 0;
 }
 
@@ -419,11 +417,10 @@ static i32 syn_scan_buf_xml_html_simd(const u8 *d, i32 lim, i32 buf_len, SynScan
             continue;
         }
         if (m == SYN_ST_HTML_STYLE_CMT || m == SYN_ST_HTML_SCRIPT_CMT) {
-            i = syn_sse2_scan_4(d, i, lim, '*', '*');
-            if (i >= lim) break;
-            if (d[i] == '\n' || d[i] == '\r') {
-                if (syn_step_eol(d, buf_len, &i, sc)) break;
-            } else if (d[i] == '*' && i + 1 < buf_len && d[i + 1] == '/') {
+            i32 r = syn_st_scan_to_ch_or_eol(d, lim, buf_len, '*', '*', &i, sc);
+            if (r > 0) break;
+            if (r == 0) continue;
+            if (d[i] == '*' && i + 1 < buf_len && d[i + 1] == '/') {
                 sc->st.mode = (m == SYN_ST_HTML_STYLE_CMT) ? SYN_ST_HTML_STYLE : SYN_ST_HTML_SCRIPT;
                 i += 2;
             } else {
@@ -433,17 +430,13 @@ static i32 syn_scan_buf_xml_html_simd(const u8 *d, i32 lim, i32 buf_len, SynScan
         }
         if (m == SYN_ST_HTML_SCRIPT_BT) {
             if (sc->esc) {
-                sc->esc = 0u;
-                if (d[i] == '\n' || d[i] == '\r') {
-                    if (syn_step_eol(d, buf_len, &i, sc)) break;
-                } else i++;
+                if (syn_st_step_esc(d, buf_len, &i, sc)) break;
                 continue;
             }
-            i = syn_sse2_scan_4(d, i, lim, '`', '\\');
-            if (i >= lim) break;
-            if (d[i] == '\n' || d[i] == '\r') {
-                if (syn_step_eol(d, buf_len, &i, sc)) break;
-            } else if (d[i] == '\\') {
+            i32 r = syn_st_scan_to_ch_or_eol(d, lim, buf_len, '`', '\\', &i, sc);
+            if (r > 0) break;
+            if (r == 0) continue;
+            if (d[i] == '\\') {
                 sc->esc = 1u;
                 i++;
             } else if (d[i] == '`') {
@@ -465,7 +458,7 @@ static i32 syn_scan_buf_xml_html_simd(const u8 *d, i32 lim, i32 buf_len, SynScan
             u8 c = d[i];
             if (c == '\n' || c == '\r') {
                 if (syn_step_eol(d, buf_len, &i, sc)) break;
-            } else if (c == '<' && syn_st_xml_is_close_embed(d, buf_len, i, is_script)) {
+            } else if (c == '<' && syn_xml_is_close_embed(d, buf_len, i, is_script)) {
                 i += is_script ? SYN_ST_HTML_CLOSE_SC : SYN_ST_HTML_CLOSE_ST;
                 while (i < buf_len && (d[i] == ' ' || d[i] == '\t')) i++;
                 if (i < buf_len && d[i] == '>') i++;
@@ -487,11 +480,10 @@ static i32 syn_scan_buf_xml_html_simd(const u8 *d, i32 lim, i32 buf_len, SynScan
             continue;
         }
 
-        i = syn_sse2_scan_4(d, i, lim, '<', '<');
-        if (i >= lim) break;
-        if (d[i] == '\n' || d[i] == '\r') {
-            if (syn_step_eol(d, buf_len, &i, sc)) break;
-        } else if (d[i] == '<') {
+        i32 r = syn_st_scan_to_ch_or_eol(d, lim, buf_len, '<', '<', &i, sc);
+        if (r > 0) break;
+        if (r == 0) continue;
+        if (d[i] == '<') {
             if (i + SYN_XML_CDATA_OPEN_LEN <= buf_len &&
                 syn_xml_match_ci_n(d, buf_len, i, "<![cdata[", SYN_XML_CDATA_OPEN_LEN)) {
                 sc->st = (NoteSynState){ SYN_ST_XML_CDATA, 1u, 0u, 0u };
@@ -717,11 +709,10 @@ static i32 syn_scan_buf_shader_simd(const u8 *d, i32 lim, i32 buf_len, SynScanCu
         if (sc->st.mode == SYN_ST_BLOCK_CMT || sc->st.mode == SYN_ST_SHADER_CODE_CMT) {
             b32 in_code = (sc->st.mode == SYN_ST_SHADER_CODE_CMT) ? 1 : 0;
             u8 saved_sub = sc->st.sub;
-            i = syn_sse2_scan_4(d, i, lim, '*', '*');
-            if (i >= lim) break;
-            if (d[i] == '\n' || d[i] == '\r') {
-                if (syn_step_eol(d, buf_len, &i, sc)) break;
-            } else if (d[i] == '*' && i + 1 < buf_len && d[i + 1] == '/') {
+            i32 r = syn_st_scan_to_ch_or_eol(d, lim, buf_len, '*', '*', &i, sc);
+            if (r > 0) break;
+            if (r == 0) continue;
+            if (d[i] == '*' && i + 1 < buf_len && d[i + 1] == '/') {
                 sc->st = in_code ? (NoteSynState){ SYN_ST_SHADER_CODE, 1u, saved_sub, 0u }
                                  : syn_state_none();
                 i += 2;

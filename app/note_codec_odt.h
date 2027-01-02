@@ -83,19 +83,7 @@ typedef struct {
 
 /* ---- Buffer, Unit, MIME & XML Stream Helpers ---- */
 
-static b32 odt_buf_char(XmlBuf *b, u8 ch) { return xml_buf_append_raw(b, str_make(&ch, 1)); }
 static b32 odt_tag_is(const XmlTok *t, Str ns, Str name) { return str_eq(t->name, name) && (ns.len == 0 || str_eq(t->ns, ns)); }
-
-static b32 odt_buf_fmt(XmlBuf *b, const char *fmt, ...) BASE_PRINTF(2, 3);
-static b32 odt_buf_fmt(XmlBuf *b, const char *fmt, ...) {
-    char tmp[ODT_FMT_TMP_CAP];
-    va_list ap;
-    va_start(ap, fmt);
-    StrBuf sb = sb_from_buf(tmp, (isize)sizeof(tmp));
-    sb_vfmt(&sb, fmt, ap);
-    va_end(ap);
-    return xml_buf_append_raw(b, str_make(tmp, sb.len));
-}
 
 static b32 odt_xml_next(OdtXmlStream *xs, XmlTok *out) {
     if (xs->has_peek) {
@@ -127,10 +115,6 @@ static Str odt_attr_get(const OdtAttr *a, i32 n, Str ns, Str name) {
     for (i32 i = 0; i < n; ++i) if (str_eq(a[i].name, name) && (ns.len == 0 || str_eq(a[i].ns, ns))) return a[i].value;
     return STR_EMPTY;
 }
-static b32 odt_zip_get(const ZipArchive *za, Str name, Arena *a, isize cap, Str *out) {
-    const ZipEntry *e = zip_find(za, name);
-    return e && zip_extract(za, e, a, a, cap, out);
-}
 static b32 odt_parse_length_in(Str val, f32 *out_in) {
     static const char *kUnits[ODT_UNIT_COUNT] = { "in", "cm", "mm", "pt", "pc" };
     static const f64   kDivs[ODT_UNIT_COUNT]  = { 1.0, 2.54, 25.4, 72.0, 6.0 };
@@ -158,15 +142,6 @@ static Str odt_basename(Str path) {
     isize last = IDX_NONE;
     for (isize i = 0; i < path.len; ++i) if (path.data[i] == '/' || path.data[i] == '\\') last = i;
     return (last >= 0 && last + 1 < path.len) ? str_slice(path, last + 1, path.len) : path;
-}
-static Str odt_guess_mime(Str name, Str b) {
-    static const char *kExts[ODT_MIME_EXT_COUNT]  = { ".png", ".jpg", ".jpeg", ".gif", ".webp", ".svg", ".bmp" };
-    static const char *kMimes[ODT_MIME_EXT_COUNT] = { "image/png", "image/jpeg", "image/jpeg", "image/gif", "image/webp", "image/svg+xml", "image/bmp" };
-    for (i32 i = 0; i < ODT_MIME_EXT_COUNT; ++i) if (str_ends_with_nocase(name, str_from_cstr(kExts[i]))) return str_from_cstr(kMimes[i]);
-    if (b.len >= ODT_PNG_SIG_LEN && b.data[0] == (u8)ODT_PNG_B0 && b.data[1] == 'P' && b.data[2] == 'N' && b.data[ODT_JPG_SIG_LEN] == 'G') return STR("image/png");
-    if (b.len >= ODT_JPG_SIG_LEN && b.data[0] == (u8)ODT_JPG_B0 && b.data[1] == (u8)ODT_JPG_B1 && b.data[2] == (u8)ODT_JPG_B2) return STR("image/jpeg");
-    if (b.len >= ODT_GIF_SIG_LEN && mem_eq(b.data, "GIF8", (usize)ODT_GIF_SIG_LEN)) return STR("image/gif");
-    return STR("application/octet-stream");
 }
 
 /* ---- Style Table & Page Layout Parsing ---- */
@@ -281,9 +256,9 @@ static void odt_imp_emit(OdtImportState *st, Str s) {
     if (st->tbl.in_cell) {
         for (isize i = 0; i < s.len; ++i) {
             u8 c = s.data[i];
-            if (c == '\n' || c == '\r' || c == '\t') odt_buf_char(&st->cell_buf, ' ');
+            if (c == '\n' || c == '\r' || c == '\t') note_codec_xml_buf_char(&st->cell_buf, ' ');
             else if (c == '|') xml_buf_append_cstr(&st->cell_buf, "\\|");
-            else odt_buf_char(&st->cell_buf, c);
+            else note_codec_xml_buf_char(&st->cell_buf, c);
         }
         return;
     }
@@ -437,7 +412,7 @@ static void odt_imp_on_open(OdtImportState *st, const XmlTok *tok, const OdtAttr
     } else if (st->ann_state != ODT_ANN_NONE) {
         if (odt_tag_is(tok, STR("dc"), STR("creator"))) st->ann_state = ODT_ANN_CREATOR;
         else if (odt_tag_is(tok, STR("text"), STR("p"))) {
-            if (st->ann_has_p && st->ann_text.len > 0) odt_buf_char(&st->ann_text, ' ');
+            if (st->ann_has_p && st->ann_text.len > 0) note_codec_xml_buf_char(&st->ann_text, ' ');
             st->ann_has_p = 1;
             st->ann_state = ODT_ANN_PARA;
         }
@@ -503,9 +478,9 @@ static void odt_imp_on_open(OdtImportState *st, const XmlTok *tok, const OdtAttr
         Str href = xml_unescape(st->scratch, raw);
         if (str_starts_with(href, STR("./"))) href = str_slice(href, 2, href.len);
         Str img = STR_EMPTY;
-        if (odt_zip_get(st->za, href, st->scratch, CODEC_ASSET_MAX_ITEM_BYTES, &img) && img.len > 0) {
+        if (note_codec_zip_extract(st->za, href, st->scratch, CODEC_ASSET_MAX_ITEM_BYTES, &img) && img.len > 0) {
             Str aname = odt_basename(href);
-            if (aname.len > 0 && note_asset_store_add(st->ctx->assets, aname, odt_guess_mime(aname, img), img.data, img.len)) {
+            if (aname.len > 0 && note_asset_store_add(st->ctx->assets, aname, note_codec_guess_img_mime(aname, img), img.data, img.len)) {
                 odt_imp_flush(st, 0);
                 odt_imp_emit(st, STR("![image](asset://"));
                 odt_imp_emit(st, aname);
@@ -585,7 +560,7 @@ static b32 codec_odt_import(NoteCodecImportCtx *ctx) {
         return 0;
     }
     Str content_xml = STR_EMPTY;
-    if (!odt_zip_get(&za, STR("content.xml"), ctx->scratch, ODT_MAX_XML_BYTES, &content_xml)) {
+    if (!note_codec_zip_extract(&za, STR("content.xml"), ctx->scratch, ODT_MAX_XML_BYTES, &content_xml)) {
         if (ctx->err && ctx->err_cap > 0) cstr_copy_cstr(ctx->err, ctx->err_cap, "ODT missing or corrupt content.xml");
         return 0;
     }
@@ -601,7 +576,7 @@ static b32 codec_odt_import(NoteCodecImportCtx *ctx) {
     st->mono_fonts = arena_push(ctx->scratch, Str, ODT_MAX_FONTS);
 
     Str styles_xml = STR_EMPTY;
-    if (odt_zip_get(&za, STR("styles.xml"), ctx->scratch, ODT_MAX_XML_BYTES, &styles_xml)) odt_parse_styles_doc(st, styles_xml, 0);
+    if (note_codec_zip_extract(&za, STR("styles.xml"), ctx->scratch, ODT_MAX_XML_BYTES, &styles_xml)) odt_parse_styles_doc(st, styles_xml, 0);
     odt_parse_styles_doc(st, content_xml, 1);
 
     OdtXmlStream xs = {0};
@@ -657,56 +632,58 @@ static b32 codec_odt_import(NoteCodecImportCtx *ctx) {
 
 static b32 codec_odt_probe(const char *path, Str head_bytes) {
     (void)path;
-    return head_bytes.data && head_bytes.len >= ODT_ZIP_SIG_LEN &&
-           (zip_rd32(head_bytes.data) == ZIP_SIG_LOCAL || zip_rd32(head_bytes.data) == ZIP_SIG_EOCD);
+    return note_codec_probe_zip(head_bytes);
+}
+
+static b32 codec_odt_probe_extract(Arena *scratch, const char *path, Str raw,
+                                   isize max_out, Str *out_md, b32 *out_capped) {
+    (void)path;
+    ZipArchive za;
+    Str xml = STR_EMPTY;
+    if (!zip_open(raw.data, raw.len, scratch, &za) ||
+        !note_codec_zip_extract(&za, STR("content.xml"), scratch, ODT_PREVIEW_MAX_XML, &xml)) {
+        return 0;
+    }
+    XmlBuf prev = {0};
+    OdtXmlStream xs = {0};
+    xml_reader_init(&xs.r, xml.data, xml.len);
+    XmlTok tok;
+    b32 in_text = 0, in_p = 0, in_ann = 0, trunc = 0;
+    i32 lines = 0;
+    while (odt_xml_next(&xs, &tok)) {
+        if (tok.kind == XML_OPEN_TAG || tok.kind == XML_SELF_CLOSE_TAG) {
+            (void)odt_xml_read_attrs(&xs, 0, 0);
+            if (odt_tag_is(&tok, STR("office"), STR("text"))) in_text = 1;
+            else if (in_text && odt_tag_is(&tok, STR("office"), STR("annotation"))) in_ann = 1;
+            else if (in_text && !in_ann && tok.kind == XML_OPEN_TAG &&
+                     (odt_tag_is(&tok, STR("text"), STR("p")) || odt_tag_is(&tok, STR("text"), STR("h")))) in_p = 1;
+        } else if (tok.kind == XML_CLOSE_TAG) {
+            if (odt_tag_is(&tok, STR("office"), STR("annotation"))) in_ann = 0;
+            else if (in_p && (odt_tag_is(&tok, STR("text"), STR("p")) || odt_tag_is(&tok, STR("text"), STR("h")))) {
+                in_p = 0;
+                note_codec_xml_buf_char(&prev, '\n');
+                if (++lines >= ODT_PREVIEW_LINE_LIM || prev.len >= max_out) {
+                    trunc = 1;
+                    break;
+                }
+            }
+        } else if ((tok.kind == XML_TEXT || tok.kind == XML_CDATA) && in_p && !in_ann) {
+            ArenaTemp ut = arena_temp_begin(scratch);
+            xml_buf_append_raw(&prev, xml_unescape(scratch, tok.value));
+            arena_temp_end(ut);
+        }
+    }
+    *out_md = (prev.len > 0) ? str_clone(scratch, note_codec_xml_buf_str(&prev)) : STR_EMPTY;
+    *out_capped = trunc;
+    xml_buf_free(&prev);
+    return 1;
 }
 
 static b32 codec_odt_probe_meta(const char *path, Str head_bytes, NoteCodecMeta *out_meta) {
     (void)head_bytes;
-    if (!path || !out_meta) return 0;
-    NoteCodecFileView fv = {0};
-    if (!note_codec_read_bounded_preview_file(path, ODT_MAX_IMPORT_BYTES, ODT_MAX_IMPORT_BYTES, &fv)) return 0;
-    ArenaTemp scratch = scratch_begin(0, 0);
-    b32 ok = 0;
-    ZipArchive za;
-    Str xml = STR_EMPTY;
-    if (zip_open(fv.bytes.data, fv.bytes.len, scratch.arena, &za) &&
-        odt_zip_get(&za, STR("content.xml"), scratch.arena, ODT_PREVIEW_MAX_XML, &xml)) {
-        XmlBuf prev = {0};
-        OdtXmlStream xs = {0};
-        xml_reader_init(&xs.r, xml.data, xml.len);
-        XmlTok tok;
-        b32 in_text = 0, in_p = 0, in_ann = 0, trunc = 0;
-        i32 lines = 0;
-        while (odt_xml_next(&xs, &tok)) {
-            if (tok.kind == XML_OPEN_TAG || tok.kind == XML_SELF_CLOSE_TAG) {
-                (void)odt_xml_read_attrs(&xs, 0, 0);
-                if (odt_tag_is(&tok, STR("office"), STR("text"))) in_text = 1;
-                else if (in_text && odt_tag_is(&tok, STR("office"), STR("annotation"))) in_ann = 1;
-                else if (in_text && !in_ann && tok.kind == XML_OPEN_TAG && (odt_tag_is(&tok, STR("text"), STR("p")) || odt_tag_is(&tok, STR("text"), STR("h")))) in_p = 1;
-            } else if (tok.kind == XML_CLOSE_TAG) {
-                if (odt_tag_is(&tok, STR("office"), STR("annotation"))) in_ann = 0;
-                else if (in_p && (odt_tag_is(&tok, STR("text"), STR("p")) || odt_tag_is(&tok, STR("text"), STR("h")))) {
-                    in_p = 0;
-                    odt_buf_char(&prev, '\n');
-                    if (++lines >= ODT_PREVIEW_LINE_LIM || prev.len >= ODT_PREVIEW_TEXT_LIM) {
-                        trunc = 1;
-                        break;
-                    }
-                }
-            } else if ((tok.kind == XML_TEXT || tok.kind == XML_CDATA) && in_p && !in_ann) {
-                ArenaTemp ut = arena_temp_begin(scratch.arena);
-                xml_buf_append_raw(&prev, xml_unescape(scratch.arena, tok.value));
-                arena_temp_end(ut);
-            }
-        }
-        note_codec_format_preview_from_str(STR("ODT"), prev.len > 0 ? str_make(prev.data, prev.len) : STR_EMPTY, out_meta, trunc);
-        xml_buf_free(&prev);
-        ok = 1;
-    }
-    scratch_end(scratch);
-    note_codec_close_preview_file(&fv);
-    return ok;
+    return note_codec_probe_meta_run(path, ODT_MAX_IMPORT_BYTES, ODT_MAX_IMPORT_BYTES,
+                                     0, ODT_PREVIEW_TEXT_LIM, STR("ODT"),
+                                     codec_odt_probe_extract, out_meta);
 }
 
 /* ---- ODT Exporter (NoteProseIter -> ODF 1.2 ZIP) ---- */
@@ -722,16 +699,16 @@ static void odt_exp_emit_text(XmlBuf *b, Str s, b32 keep_lead) {
             while (j < s.len && s.data[j] == ' ') j++;
             isize rem = j - i;
             if (!keep_lead || i > 0) {
-                odt_buf_char(b, ' ');
+                note_codec_xml_buf_char(b, ' ');
                 rem--;
             }
             if (rem == 1) xml_buf_append_cstr(b, "<text:s/>");
-            else if (rem > 1) odt_buf_fmt(b, "<text:s text:c=\"%lld\"/>", (i64)rem);
+            else if (rem > 1) note_codec_xml_buf_fmt(b, "<text:s text:c=\"%lld\"/>", (i64)rem);
             i = j;
         } else {
             Str esc = xml_escape_seq(c);
             if (esc.len > 0) xml_buf_append_raw(b, esc);
-            else odt_buf_char(b, c);
+            else note_codec_xml_buf_char(b, c);
             i++;
         }
     }
@@ -751,7 +728,7 @@ static void odt_exp_emit_image(OdtExportState *es, Str src, Str alt) {
             StrBuf sb = sb_from_buf((char *)pbuf, cap);
             sb_fmt(&sb, "Pictures/%.*s", (i32)base.len, base.cdata);
             zpath = str_make(pbuf, sb.len);
-            es->imgs[es->img_count++] = (OdtExportImg){ zpath, a->mime[0] ? str_from_cstr(a->mime) : odt_guess_mime(base, str_make(a->bytes, a->len)), a };
+            es->imgs[es->img_count++] = (OdtExportImg){ zpath, a->mime[0] ? str_from_cstr(a->mime) : note_codec_guess_img_mime(base, str_make(a->bytes, a->len)), a };
         }
     }
     if (zpath.len > 0) {
@@ -779,7 +756,7 @@ static void odt_exp_emit_inline(OdtExportState *es, Str line) {
         }
         if (smask != 0u) {
             es->used_span_mask |= (1ULL << smask);
-            odt_buf_fmt(&es->body, "<text:span text:style-name=\"T%u\">", smask);
+            note_codec_xml_buf_fmt(&es->body, "<text:span text:style-name=\"T%u\">", smask);
         }
         odt_exp_emit_text(&es->body, run.text, 0);
         if (smask != 0u) xml_buf_append_cstr(&es->body, "</text:span>");
@@ -816,7 +793,7 @@ static void odt_exp_close_lists(OdtExportState *es, i32 target) {
 static void odt_exp_tbl_row(OdtExportState *es, Str *cells, i32 nc, i32 ncols, const NoteProseAlign *al, const char *cs) {
     xml_buf_append_cstr(&es->body, "<table:table-row>");
     for (i32 c = 0; c < ncols; ++c) {
-        odt_buf_fmt(&es->body, "<table:table-cell office:value-type=\"string\" table:style-name=\"%s\"><text:p text:style-name=\"%s\">", cs, odt_exp_p_style(al[c]));
+        note_codec_xml_buf_fmt(&es->body, "<table:table-cell office:value-type=\"string\" table:style-name=\"%s\"><text:p text:style-name=\"%s\">", cs, odt_exp_p_style(al[c]));
         if (c < nc) odt_exp_emit_inline(es, cells[c]);
         xml_buf_append_cstr(&es->body, "</text:p></table:table-cell>");
     }
@@ -838,7 +815,7 @@ static void odt_exp_build_body(OdtExportState *es) {
             const char *sfx = (blk.align == PROSE_ALIGN_CENTER) ? "C" : ((blk.align == PROSE_ALIGN_RIGHT) ? "R" : ((blk.align == PROSE_ALIGN_JUSTIFY) ? "J" : 0));
             if (sfx) cstr_fmt(hs, ODT_HSTYLE_CAP, "H%d_%s", lvl, sfx);
             else cstr_fmt(hs, ODT_HSTYLE_CAP, "Heading_20_%d", lvl);
-            odt_buf_fmt(&es->body, "<text:h text:style-name=\"%s\" text:outline-level=\"%d\">", hs, lvl);
+            note_codec_xml_buf_fmt(&es->body, "<text:h text:style-name=\"%s\" text:outline-level=\"%d\">", hs, lvl);
             odt_exp_emit_inline(es, blk.text);
             odt_exp_comments(es, blk.start_line, blk.end_line, 0);
             xml_buf_append_cstr(&es->body, "</text:h>");
@@ -850,7 +827,7 @@ static void odt_exp_build_body(OdtExportState *es) {
                 xml_buf_append_cstr(&es->body, "</text:p>");
             }
         } else if (blk.kind == PROSE_TABLE) {
-            odt_buf_fmt(&es->body, "<table:table table:name=\"Table%d\" table:style-name=\"Tbl1\"><table:table-column table:number-columns-repeated=\"%d\"/><table:table-header-rows>", ++es->table_seq, blk.tbl_cols);
+            note_codec_xml_buf_fmt(&es->body, "<table:table table:name=\"Table%d\" table:style-name=\"Tbl1\"><table:table-column table:number-columns-repeated=\"%d\"/><table:table-header-rows>", ++es->table_seq, blk.tbl_cols);
             odt_exp_tbl_row(es, cells, note_prose_tbl_row(&it, blk.start_line, cells), blk.tbl_cols, blk.tbl_aligns, "TblH");
             xml_buf_append_cstr(&es->body, "</table:table-header-rows>");
             for (i64 r = blk.tbl_body_start; r < blk.end_line; ++r) odt_exp_tbl_row(es, cells, note_prose_tbl_row(&it, r, cells), blk.tbl_cols, blk.tbl_aligns, "TblC");
@@ -870,7 +847,7 @@ static void odt_exp_build_body(OdtExportState *es) {
                 }
             }
             const char *ps = (blk.kind == PROSE_LIST_ITEM) ? "Standard" : ((blk.kind == PROSE_QUOTE) ? "Quotations" : odt_exp_p_style(blk.align));
-            odt_buf_fmt(&es->body, "<text:p text:style-name=\"%s\">", ps);
+            note_codec_xml_buf_fmt(&es->body, "<text:p text:style-name=\"%s\">", ps);
             if (blk.kind == PROSE_LIST_ITEM && blk.is_checkbox) xml_buf_append_cstr(&es->body, blk.checked ? "[x] " : "[ ] ");
             if (blk.kind == PROSE_IMAGE) odt_exp_emit_image(es, blk.img_src, blk.img_alt);
             else odt_exp_emit_inline(es, blk.text);
@@ -903,26 +880,26 @@ static void odt_exp_build_xmls(const OdtExportState *es, XmlBuf *sxml, XmlBuf *c
     xml_buf_append_cstr(sxml, kFonts);
     xml_buf_append_cstr(sxml, "<office:styles><style:style style:name=\"Standard\" style:family=\"paragraph\"><style:paragraph-properties fo:margin-bottom=\"0.08in\"/><style:text-properties style:font-name=\"Liberation Sans\" fo:font-size=\"11pt\"/></style:style>");
     for (i32 i = 0; i < ODT_HEAD_COUNT; ++i) {
-        odt_buf_fmt(sxml, "<style:style style:name=\"Heading_20_%d\" style:family=\"paragraph\" style:parent-style-name=\"Standard\">", i + 1);
-        odt_buf_fmt(sxml, "<style:paragraph-properties fo:margin-top=\"0.16in\" fo:margin-bottom=\"0.08in\"/><style:text-properties fo:font-size=\"%dpt\" fo:font-weight=\"bold\"/></style:style>", kHeadPt[i]);
+        note_codec_xml_buf_fmt(sxml, "<style:style style:name=\"Heading_20_%d\" style:family=\"paragraph\" style:parent-style-name=\"Standard\">", i + 1);
+        note_codec_xml_buf_fmt(sxml, "<style:paragraph-properties fo:margin-top=\"0.16in\" fo:margin-bottom=\"0.08in\"/><style:text-properties fo:font-size=\"%dpt\" fo:font-weight=\"bold\"/></style:style>", kHeadPt[i]);
     }
     xml_buf_append_cstr(sxml, "<style:style style:name=\"Quotations\" style:family=\"paragraph\" style:parent-style-name=\"Standard\"><style:paragraph-properties fo:margin-left=\"0.40in\" fo:border-left=\"2pt solid #888888\" fo:padding-left=\"0.12in\"/><style:text-properties fo:font-style=\"italic\"/></style:style><style:style style:name=\"Preformatted_20_Text\" style:family=\"paragraph\" style:parent-style-name=\"Standard\"><style:paragraph-properties fo:background-color=\"#f4f6f8\" fo:margin-bottom=\"0in\"/><style:text-properties style:font-name=\"Liberation Mono\" fo:font-size=\"9.5pt\"/></style:style><text:list-style style:name=\"L1\"><text:list-level-style-bullet text:level=\"1\" text:bullet-char=\"&#x2022;\"/><text:list-level-style-bullet text:level=\"2\" text:bullet-char=\"&#x25E6;\"/></text:list-style><text:list-style style:name=\"L2\"><text:list-level-style-number text:level=\"1\" style:num-suffix=\".\" style:num-format=\"1\"/><text:list-level-style-number text:level=\"2\" style:num-suffix=\".\" style:num-format=\"1\"/></text:list-style></office:styles>\n<office:automatic-styles><style:page-layout style:name=\"pm1\"><style:page-layout-properties ");
     xml_buf_append_cstr(sxml, es->ctx->paper_a4 ? "fo:page-width=\"21.00cm\" fo:page-height=\"29.70cm\" " : "fo:page-width=\"8.50in\" fo:page-height=\"11.00in\" ");
-    odt_buf_fmt(sxml, "fo:margin-top=\"1.00in\" fo:margin-bottom=\"1.00in\" fo:margin-left=\"%.2fin\" fo:margin-right=\"%.2fin\"/>", (f64)ml, (f64)mr);
+    note_codec_xml_buf_fmt(sxml, "fo:margin-top=\"1.00in\" fo:margin-bottom=\"1.00in\" fo:margin-left=\"%.2fin\" fo:margin-right=\"%.2fin\"/>", (f64)ml, (f64)mr);
     xml_buf_append_cstr(sxml, "</style:page-layout></office:automatic-styles>\n<office:master-styles><style:master-page style:name=\"Standard\" style:page-layout-name=\"pm1\"/></office:master-styles>\n</office:document-styles>\n");
 
     xml_buf_append_cstr(cxml, "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<office:document-content xmlns:office=\"urn:oasis:names:tc:opendocument:xmlns:office:1.0\" xmlns:style=\"urn:oasis:names:tc:opendocument:xmlns:style:1.0\" xmlns:text=\"urn:oasis:names:tc:opendocument:xmlns:text:1.0\" xmlns:table=\"urn:oasis:names:tc:opendocument:xmlns:table:1.0\" xmlns:draw=\"urn:oasis:names:tc:opendocument:xmlns:drawing:1.0\" xmlns:fo=\"urn:oasis:names:tc:opendocument:xmlns:xsl-fo-compatible:1.0\" xmlns:xlink=\"http://www.w3.org/1999/xlink\" xmlns:dc=\"http://purl.org/dc/elements/1.1/\" xmlns:svg=\"urn:oasis:names:tc:opendocument:xmlns:svg-compatible:1.0\" office:version=\"1.2\">\n");
     xml_buf_append_cstr(cxml, kFonts);
     xml_buf_append_cstr(cxml, "<office:automatic-styles><style:style style:name=\"P_PB\" style:family=\"paragraph\" style:parent-style-name=\"Standard\"><style:paragraph-properties fo:break-before=\"page\"/></style:style><style:style style:name=\"P_HR\" style:family=\"paragraph\" style:parent-style-name=\"Standard\"><style:paragraph-properties fo:border-bottom=\"0.75pt solid #888888\"/></style:style><style:style style:name=\"Tbl1\" style:family=\"table\"><style:table-properties table:align=\"margins\"/></style:style><style:style style:name=\"TblH\" style:family=\"table-cell\"><style:table-cell-properties fo:background-color=\"#f0f2f5\" fo:padding=\"0.06in\" fo:border=\"0.5pt solid #cccccc\"/></style:style><style:style style:name=\"TblC\" style:family=\"table-cell\"><style:table-cell-properties fo:padding=\"0.06in\" fo:border=\"0.5pt solid #cccccc\"/></style:style><style:style style:name=\"fr1\" style:family=\"graphic\"/>");
     for (i32 a = 0; a < ODT_ALIGN_VAR_COUNT; ++a) {
-        odt_buf_fmt(cxml, "<style:style style:name=\"P_%s\" style:family=\"paragraph\" style:parent-style-name=\"Standard\"><style:paragraph-properties fo:text-align=\"%s\"/></style:style>", kAlTag[a], kAlVal[a]);
+        note_codec_xml_buf_fmt(cxml, "<style:style style:name=\"P_%s\" style:family=\"paragraph\" style:parent-style-name=\"Standard\"><style:paragraph-properties fo:text-align=\"%s\"/></style:style>", kAlTag[a], kAlVal[a]);
         for (i32 i = 1; i <= ODT_HEAD_COUNT; ++i) {
-            odt_buf_fmt(cxml, "<style:style style:name=\"H%d_%s\" style:family=\"paragraph\" style:parent-style-name=\"Heading_20_%d\"><style:paragraph-properties fo:text-align=\"%s\"/></style:style>", i, kAlTag[a], i, kAlVal[a]);
+            note_codec_xml_buf_fmt(cxml, "<style:style style:name=\"H%d_%s\" style:family=\"paragraph\" style:parent-style-name=\"Heading_20_%d\"><style:paragraph-properties fo:text-align=\"%s\"/></style:style>", i, kAlTag[a], i, kAlVal[a]);
         }
     }
     for (u32 m = 1u; m < (u32)ODT_INLINE_MASK_COUNT; ++m) {
         if ((es->used_span_mask & (1ULL << m)) == 0ULL) continue;
-        odt_buf_fmt(cxml, "<style:style style:name=\"T%u\" style:family=\"text\"><style:text-properties", m);
+        note_codec_xml_buf_fmt(cxml, "<style:style style:name=\"T%u\" style:family=\"text\"><style:text-properties", m);
         if (m & PROSE_ST_BOLD) xml_buf_append_cstr(cxml, " fo:font-weight=\"bold\"");
         if (m & PROSE_ST_ITALIC) xml_buf_append_cstr(cxml, " fo:font-style=\"italic\"");
         if (m & PROSE_ST_UNDER) xml_buf_append_cstr(cxml, " style:text-underline-style=\"solid\"");

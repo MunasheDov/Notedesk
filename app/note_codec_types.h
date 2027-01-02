@@ -264,3 +264,85 @@ static inline void note_export_sanitize_stem(const char *title, char *out, isize
     }
     if (sb.len == 0) cstr_copy_cstr(out, cap, "untitled");
 }
+
+/* ---- Shared Non-ZIP/XML Codec Helpers ---- */
+
+enum {
+    CODEC_CP1252_LO   = 0x80u,
+    CODEC_CP1252_HI   = 0x9Fu,
+    CODEC_CP1252_CNT  = 32,
+    CODEC_IMG_PNG_LEN = 4,
+    CODEC_IMG_JPG_LEN = 3,
+    CODEC_IMG_GIF_LEN = 4,
+    CODEC_IMG_PNG_B0  = 0x89u,
+    CODEC_IMG_JPG_B0  = 0xFFu,
+    CODEC_IMG_JPG_B1  = 0xD8u,
+    CODEC_IMG_JPG_B2  = 0xFFu,
+};
+
+static const u16 kNoteCodecCp1252[CODEC_CP1252_CNT] = {
+    0x20ACu, 0xFFFDu, 0x201Au, 0x0192u, 0x201Eu, 0x2026u, 0x2020u, 0x2021u,
+    0x02C6u, 0x2030u, 0x0160u, 0x2039u, 0x0152u, 0xFFFDu, 0x017Du, 0xFFFDu,
+    0xFFFDu, 0x2018u, 0x2019u, 0x201Cu, 0x201Du, 0x2022u, 0x2013u, 0x2014u,
+    0x02DCu, 0x2122u, 0x0161u, 0x203Au, 0x0153u, 0xFFFDu, 0x017Eu, 0x0178u,
+};
+
+static inline u32 note_codec_cp1252_to_cp(u8 b) {
+    if (b >= (u8)CODEC_CP1252_LO && b <= (u8)CODEC_CP1252_HI) {
+        return (u32)kNoteCodecCp1252[b - (u8)CODEC_CP1252_LO];
+    }
+    return (u32)b;
+}
+
+static inline Str note_codec_guess_img_mime(Str path, Str bytes) {
+    static const char *const kExts[] = { ".png", ".jpg", ".jpeg", ".gif", ".bmp", ".webp", ".svg" };
+    static const char *const kMimes[] = {
+        "image/png", "image/jpeg", "image/jpeg", "image/gif", "image/bmp", "image/webp", "image/svg+xml",
+    };
+    for (isize i = 0; i < countof(kExts); ++i) {
+        if (str_ends_with_nocase(path, str_from_cstr(kExts[i]))) return str_from_cstr(kMimes[i]);
+    }
+    if (bytes.len >= CODEC_IMG_PNG_LEN && bytes.data[0] == (u8)CODEC_IMG_PNG_B0 &&
+        bytes.data[1] == 'P' && bytes.data[2] == 'N' && bytes.data[CODEC_IMG_JPG_LEN] == 'G') {
+        return STR("image/png");
+    }
+    if (bytes.len >= CODEC_IMG_JPG_LEN && bytes.data[0] == (u8)CODEC_IMG_JPG_B0 &&
+        bytes.data[1] == (u8)CODEC_IMG_JPG_B1 && bytes.data[2] == (u8)CODEC_IMG_JPG_B2) {
+        return STR("image/jpeg");
+    }
+    if (bytes.len >= CODEC_IMG_GIF_LEN && mem_eq(bytes.data, "GIF8", (usize)CODEC_IMG_GIF_LEN)) {
+        return STR("image/gif");
+    }
+    return STR("application/octet-stream");
+}
+
+static inline b32 note_codec_finish_md_import(NoteCodecImportCtx *ctx, Str md, NoteViewId view) {
+    doc_set_text_mem(ctx->doc, md);
+    ctx->out_lang        = SYN_LANG_MARKDOWN;
+    ctx->out_view        = view;
+    ctx->out_paper_a4    = 0;
+    ctx->out_margin_l_in = 1.0f;
+    ctx->out_margin_r_in = 1.0f;
+    return 1;
+}
+
+typedef b32 (*NoteCodecExtractPreviewFn)(Arena *scratch, const char *path, Str raw,
+                                         isize max_out, Str *out_md, b32 *out_capped);
+
+void note_codec_format_preview_from_str(Str badge, Str md, NoteCodecMeta *out_meta, b32 approx);
+
+static inline b32 note_codec_probe_meta_run(const char *path, isize max_mmap, isize max_read,
+                                            isize min_bytes, isize max_out, Str badge,
+                                            NoteCodecExtractPreviewFn fn, NoteCodecMeta *out_meta) {
+    if (!path || !out_meta || !fn) return 0;
+    NoteCodecFileView fv = {0};
+    if (!note_codec_read_bounded_preview_file(path, max_mmap, max_read, &fv)) return 0;
+    ArenaTemp scratch = scratch_begin(0, 0);
+    Str md = STR_EMPTY;
+    b32 capped = 0;
+    b32 ok = (fv.bytes.len >= min_bytes) ? fn(scratch.arena, path, fv.bytes, max_out, &md, &capped) : 0;
+    if (ok) note_codec_format_preview_from_str(badge, md, out_meta, capped);
+    scratch_end(scratch);
+    note_codec_close_preview_file(&fv);
+    return ok;
+}

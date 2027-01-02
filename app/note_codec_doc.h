@@ -82,13 +82,6 @@ static const u8 kDocOle2Sig[DOC_SIG_LEN] = {
     0xD0u, 0xCFu, 0x11u, 0xE0u, 0xA1u, 0xB1u, 0x1Au, 0xE1u,
 };
 
-static const u16 kDocCp1252Table[DOC_CP1252_COUNT] = {
-    0x20ACu, 0xFFFDu, 0x201Au, 0x0192u, 0x201Eu, 0x2026u, 0x2020u, 0x2021u,
-    0x02C6u, 0x2030u, 0x0160u, 0x2039u, 0x0152u, 0xFFFDu, 0x017Du, 0xFFFDu,
-    0xFFFDu, 0x2018u, 0x2019u, 0x201Cu, 0x201Du, 0x2022u, 0x2013u, 0x2014u,
-    0x02DCu, 0x2122u, 0x0161u, 0x203Au, 0x0153u, 0xFFFDu, 0x017Eu, 0x0178u,
-};
-
 /* ---- Bounded Heap Output Buffer & Word Text Emitter ---- */
 
 typedef struct {
@@ -159,13 +152,6 @@ static inline void doc_buf_free(DocTextBuf *b) {
     if (!b) return;
     os_mem_free(b->data);
     mem_zero(b, sizeof(*b));
-}
-
-static inline u32 doc_cp1252_to_unicode(u8 b) {
-    if (b >= (u8)DOC_CP1252_LO && b <= (u8)DOC_CP1252_HI) {
-        return (u32)kDocCp1252Table[b - (u8)DOC_CP1252_LO];
-    }
-    return (u32)b;
 }
 
 static inline void doc_emit_codepoint(DocEmitState *st, u32 cp) {
@@ -284,8 +270,7 @@ static inline void doc_emit_codepoint(DocEmitState *st, u32 cp) {
 
 static void doc_decode_cp1252_span(DocEmitState *st, const u8 *src, isize count) {
     for (isize i = 0; i < count && !st->buf.capped && !st->buf.oom; ++i) {
-        u32 cp = doc_cp1252_to_unicode(src[i]);
-        doc_emit_codepoint(st, cp);
+        doc_emit_codepoint(st, note_codec_cp1252_to_cp(src[i]));
     }
 }
 
@@ -475,28 +460,17 @@ static b32 codec_doc_probe(const char *path, Str head_bytes) {
     return head_bytes.len >= DOC_SIG_LEN && mem_eq(head_bytes.data, kDocOle2Sig, DOC_SIG_LEN);
 }
 
+static b32 codec_doc_probe_extract(Arena *scratch, const char *path, Str raw,
+                                   isize max_out, Str *out_md, b32 *out_capped) {
+    (void)path;
+    return doc_extract_markdown(scratch, raw, max_out, out_md, out_capped, 0, 0);
+}
+
 static b32 codec_doc_probe_meta(const char *path, Str head_bytes, NoteCodecMeta *out_meta) {
     (void)head_bytes;
-    if (!path || !out_meta) return 0;
-
-    NoteCodecFileView fv = {0};
-    if (!note_codec_read_bounded_preview_file(path, DOC_MAX_IMPORT_BYTES, DOC_PREVIEW_READ_CAP, &fv)) {
-        return 0;
-    }
-
-    ArenaTemp scratch = scratch_begin(0, 0);
-    Str md = STR_EMPTY;
-    b32 capped = 0;
-    b32 ok = (fv.bytes.len >= OLE2_HDR_SIZE)
-             ? doc_extract_markdown(scratch.arena, fv.bytes,
-                                    DOC_PREVIEW_OUT_CAP, &md, &capped, 0, 0)
-             : 0;
-    if (ok) {
-        note_codec_format_preview_from_str(STR("DOC"), md, out_meta, capped);
-    }
-    scratch_end(scratch);
-    note_codec_close_preview_file(&fv);
-    return ok;
+    return note_codec_probe_meta_run(path, DOC_MAX_IMPORT_BYTES, DOC_PREVIEW_READ_CAP,
+                                     OLE2_HDR_SIZE, DOC_PREVIEW_OUT_CAP, STR("DOC"),
+                                     codec_doc_probe_extract, out_meta);
 }
 
 static b32 codec_doc_import(NoteCodecImportCtx *ctx) {
@@ -506,13 +480,7 @@ static b32 codec_doc_import(NoteCodecImportCtx *ctx) {
                               &md, 0, ctx->err, ctx->err_cap)) {
         return 0;
     }
-    doc_set_text_mem(ctx->doc, md);
-    ctx->out_lang        = SYN_LANG_MARKDOWN;
-    ctx->out_view        = VIEW_WORD;
-    ctx->out_paper_a4    = 0;
-    ctx->out_margin_l_in = 1.0f;
-    ctx->out_margin_r_in = 1.0f;
-    return 1;
+    return note_codec_finish_md_import(ctx, md, VIEW_WORD);
 }
 
 static void note_codec_doc_register(void) {

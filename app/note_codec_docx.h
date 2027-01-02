@@ -83,15 +83,6 @@ typedef struct {
 
 /* ---- Buffer, Lookup & Classification Helpers ---- */
 
-static inline Str docx_xb_str(const XmlBuf *b) { return (b && b->data && b->len > 0) ? str_make(b->data, b->len) : STR_EMPTY; }
-static inline void docx_xb_clear(XmlBuf *b) {
-    if (b && b->data) b->data[0] = 0u;
-    if (b) b->len = 0;
-}
-static inline b32 docx_xb_char(XmlBuf *b, char c) {
-    u8 ch = (u8)c;
-    return xml_buf_append_raw(b, str_make(&ch, 1));
-}
 static void docx_xb_wrap(XmlBuf *b, const char *pre, Str mid, const char *post, b32 esc) {
     if (pre && pre[0]) xml_buf_append_cstr(b, pre);
     if (mid.len > 0) {
@@ -99,20 +90,6 @@ static void docx_xb_wrap(XmlBuf *b, const char *pre, Str mid, const char *post, 
         else xml_buf_append_raw(b, mid);
     }
     if (post && post[0]) xml_buf_append_cstr(b, post);
-}
-static b32 docx_xb_fmt(XmlBuf *b, const char *fmt, ...) BASE_PRINTF(2, 3);
-static b32 docx_xb_fmt(XmlBuf *b, const char *fmt, ...) {
-    char tmp[DOCX_FMT_BUF_CAP];
-    va_list ap;
-    va_start(ap, fmt);
-    StrBuf sb = sb_from_buf(tmp, (isize)sizeof(tmp));
-    sb_vfmt(&sb, fmt, ap);
-    va_end(ap);
-    return xml_buf_append_raw(b, str_make(tmp, sb.len));
-}
-static b32 docx_extract_xml(const ZipArchive *za, Arena *a, Str name, isize cap, Str *out) {
-    const ZipEntry *ent = zip_find(za, name);
-    return ent ? zip_extract(za, ent, a, a, cap, out) : 0;
 }
 static const DocxKV *docx_kv_find(const DocxKV *arr, i32 n, Str key, b32 nocase) {
     for (i32 i = 0; i < n; ++i) if (nocase ? str_eq_nocase(arr[i].key, key) : str_eq(arr[i].key, key)) return &arr[i];
@@ -139,21 +116,12 @@ static i32 docx_heading_lvl_from_name(Str s) {
     if (t.len == DOCX_STEP_2 && (t.data[0] == 'H' || t.data[0] == 'h') && t.data[1] >= '1' && t.data[1] <= '6') return (i32)(t.data[1] - '0');
     return 0;
 }
-static Str docx_mime_from_path(Str p) {
-    if (str_ends_with_nocase(p, STR(".png"))) return STR("image/png");
-    if (str_ends_with_nocase(p, STR(".jpg")) || str_ends_with_nocase(p, STR(".jpeg"))) return STR("image/jpeg");
-    if (str_ends_with_nocase(p, STR(".gif"))) return STR("image/gif");
-    if (str_ends_with_nocase(p, STR(".bmp"))) return STR("image/bmp");
-    if (str_ends_with_nocase(p, STR(".webp"))) return STR("image/webp");
-    if (str_ends_with_nocase(p, STR(".svg"))) return STR("image/svg+xml");
-    return STR("application/octet-stream");
-}
 
 /* ---- Import Sub-Parsers (rels, styles, numbering, comments) ---- */
 
 static void docx_parse_rels(const ZipArchive *za, Arena *a, DocxImpState *st) {
     Str xml = STR_EMPTY;
-    if (!docx_extract_xml(za, a, STR("word/_rels/document.xml.rels"), DOCX_MAX_XML_BYTES, &xml)) return;
+    if (!note_codec_zip_extract(za, STR("word/_rels/document.xml.rels"), a, DOCX_MAX_XML_BYTES, &xml)) return;
     XmlReader r = xml_reader_from_str(xml);
     XmlTok tok;
     b32 in_rel = 0;
@@ -175,7 +143,7 @@ static void docx_parse_rels(const ZipArchive *za, Arena *a, DocxImpState *st) {
 
 static void docx_parse_styles(const ZipArchive *za, Arena *a, DocxImpState *st) {
     Str xml = STR_EMPTY;
-    if (!docx_extract_xml(za, a, STR("word/styles.xml"), DOCX_MAX_XML_BYTES, &xml)) return;
+    if (!note_codec_zip_extract(za, STR("word/styles.xml"), a, DOCX_MAX_XML_BYTES, &xml)) return;
     XmlReader r = xml_reader_from_str(xml);
     XmlTok tok;
     b32 in_st = 0;
@@ -214,7 +182,7 @@ static void docx_parse_styles(const ZipArchive *za, Arena *a, DocxImpState *st) 
 
 static void docx_parse_numbering(const ZipArchive *za, Arena *a, DocxImpState *st) {
     Str xml = STR_EMPTY;
-    if (!docx_extract_xml(za, a, STR("word/numbering.xml"), DOCX_MAX_XML_BYTES, &xml)) return;
+    if (!note_codec_zip_extract(za, STR("word/numbering.xml"), a, DOCX_MAX_XML_BYTES, &xml)) return;
     DocxKV *abs_map = arena_push(a, DocxKV, DOCX_MAX_NUM_ABS);
     i32 abs_n = 0, sub = 0;
     XmlReader r = xml_reader_from_str(xml);
@@ -253,7 +221,7 @@ static void docx_parse_numbering(const ZipArchive *za, Arena *a, DocxImpState *s
 
 static void docx_parse_comments(const ZipArchive *za, Arena *a, DocxImpState *st) {
     Str xml = STR_EMPTY;
-    if (!docx_extract_xml(za, a, STR("word/comments.xml"), DOCX_MAX_XML_BYTES, &xml)) return;
+    if (!note_codec_zip_extract(za, STR("word/comments.xml"), a, DOCX_MAX_XML_BYTES, &xml)) return;
     XmlReader r = xml_reader_from_str(xml);
     XmlTok tok;
     XmlBuf cbuf = {0};
@@ -267,9 +235,9 @@ static void docx_parse_comments(const ZipArchive *za, Arena *a, DocxImpState *st
                 on_cmt = in_cmt;
                 cid = STR_EMPTY;
                 cauth = STR_EMPTY;
-                docx_xb_clear(&cbuf);
+                note_codec_xml_buf_clear(&cbuf);
             } else if (in_cmt && str_eq(tok.name, STR("t"))) in_t = (tok.kind == XML_OPEN_TAG);
-            else if (in_cmt && (str_eq(tok.name, STR("p")) || str_eq(tok.name, STR("br"))) && cbuf.len > 0 && cbuf.data[cbuf.len - 1] != ' ') docx_xb_char(&cbuf, ' ');
+            else if (in_cmt && (str_eq(tok.name, STR("p")) || str_eq(tok.name, STR("br"))) && cbuf.len > 0 && cbuf.data[cbuf.len - 1] != ' ') note_codec_xml_buf_char(&cbuf, ' ');
         } else if (tok.kind == XML_ATTR && on_cmt) {
             if (str_eq(tok.name, STR("id"))) cid = xml_unescape(a, tok.value);
             else if (str_eq(tok.name, STR("author"))) cauth = xml_unescape(a, tok.value);
@@ -277,7 +245,7 @@ static void docx_parse_comments(const ZipArchive *za, Arena *a, DocxImpState *st
             xml_buf_append_raw(&cbuf, (tok.kind == XML_TEXT) ? xml_unescape(a, tok.value) : tok.value);
         } else if (tok.kind == XML_CLOSE_TAG && str_eq(tok.name, STR("t"))) in_t = 0;
         else if (tok.kind == XML_CLOSE_TAG && in_cmt && str_eq(tok.name, STR("comment"))) {
-            Str txt = str_trim(docx_xb_str(&cbuf));
+            Str txt = str_trim(note_codec_xml_buf_str(&cbuf));
             if (cid.len > 0 && txt.len > 0 && st->comment_count < DOCX_MAX_COMMENTS) {
                 DocxComment *cm = &st->comments[st->comment_count++];
                 mem_zero(cm, sizeof(*cm));
@@ -308,7 +276,7 @@ static void docx_close_code_fence(DocxImpState *st) {
     st->in_code_fence = 0;
 }
 static void docx_flush_run(DocxImpState *st) {
-    Str raw = docx_xb_str(&st->rbuf);
+    Str raw = note_codec_xml_buf_str(&st->rbuf);
     if (raw.len <= 0) return;
     XmlBuf *dst = st->in_link ? &st->link_buf : &st->pbuf;
     u32 fl = st->p.is_code ? 0u : st->r_flags;
@@ -323,13 +291,13 @@ static void docx_flush_run(DocxImpState *st) {
         else if (core.len > 0) {
             const char *bi = ((fl & DOCX_RF_BOLD) && (fl & DOCX_RF_ITALIC)) ? "***"
                              : ((fl & DOCX_RF_BOLD) ? "**" : ((fl & DOCX_RF_ITALIC) ? "*" : ""));
-            docx_xb_fmt(dst, "%s%s%s%s", bi, (fl & DOCX_RF_UNDER) ? "<u>" : "", (fl & DOCX_RF_STRIKE) ? "~~" : "", (fl & DOCX_RF_HIGHLIGHT) ? "==" : "");
+            note_codec_xml_buf_fmt(dst, "%s%s%s%s", bi, (fl & DOCX_RF_UNDER) ? "<u>" : "", (fl & DOCX_RF_STRIKE) ? "~~" : "", (fl & DOCX_RF_HIGHLIGHT) ? "==" : "");
             xml_buf_append_raw(dst, core);
-            docx_xb_fmt(dst, "%s%s%s%s", (fl & DOCX_RF_HIGHLIGHT) ? "==" : "", (fl & DOCX_RF_STRIKE) ? "~~" : "", (fl & DOCX_RF_UNDER) ? "</u>" : "", bi);
+            note_codec_xml_buf_fmt(dst, "%s%s%s%s", (fl & DOCX_RF_HIGHLIGHT) ? "==" : "", (fl & DOCX_RF_STRIKE) ? "~~" : "", (fl & DOCX_RF_UNDER) ? "</u>" : "", bi);
         }
         if (rs < raw.len) xml_buf_append_raw(dst, str_slice(raw, rs, raw.len));
     }
-    docx_xb_clear(&st->rbuf);
+    note_codec_xml_buf_clear(&st->rbuf);
 }
 static void docx_import_blip(DocxImpState *st, Str rid) {
     const DocxKV *rel = docx_kv_find(st->rels, st->rel_count, rid, 0);
@@ -341,11 +309,11 @@ static void docx_import_blip(DocxImpState *st, Str rid) {
     else if (!str_starts_with(tgt, STR("word/"))) {
         XmlBuf pb = {0};
         docx_xb_wrap(&pb, "word/", tgt, 0, 0);
-        zpath = str_clone(st->ctx->scratch, docx_xb_str(&pb));
+        zpath = str_clone(st->ctx->scratch, note_codec_xml_buf_str(&pb));
         xml_buf_free(&pb);
     }
     Str img = STR_EMPTY;
-    if (docx_extract_xml(st->za, st->ctx->scratch, zpath, DOCX_MAX_MEDIA_BYTES, &img)) {
+    if (note_codec_zip_extract(st->za, zpath, st->ctx->scratch, DOCX_MAX_MEDIA_BYTES, &img)) {
         isize last = 0;
         for (isize i = 0; i < zpath.len; ++i) {
             if (zpath.data[i] == '/' || zpath.data[i] == '\\') last = i + 1;
@@ -355,7 +323,7 @@ static void docx_import_blip(DocxImpState *st, Str rid) {
         if (base.len > 0) cstr_copy(nbuf, (isize)sizeof(nbuf), base);
         else cstr_fmt(nbuf, (isize)sizeof(nbuf), "image%d.bin", ++st->img_seq);
         Str aname = str_from_cstr(nbuf);
-        if (note_asset_store_add(st->ctx->assets, aname, docx_mime_from_path(aname), img.data, img.len)) {
+        if (note_asset_store_add(st->ctx->assets, aname, note_codec_guess_img_mime(aname, STR_EMPTY), img.data, img.len)) {
             docx_xb_wrap(st->in_link ? &st->link_buf : &st->pbuf, "![image](asset://", aname, ")", 0);
         }
     }
@@ -377,15 +345,15 @@ static void docx_emit_para_comments(DocxImpState *st, i64 line, i32 pfx) {
 }
 
 static void docx_flush_paragraph(DocxImpState *st) {
-    Str ptxt = docx_xb_str(&st->pbuf);
+    Str ptxt = note_codec_xml_buf_str(&st->pbuf);
     if (st->tbl_depth > 0) {
         Str t = str_trim(ptxt);
         if (st->tr_col < PROSE_TBL_MAX_COLS && t.len > 0) {
-            if (st->cell_len[st->tr_col] > 0) docx_xb_char(&st->row_buf, ' ');
+            if (st->cell_len[st->tr_col] > 0) note_codec_xml_buf_char(&st->row_buf, ' ');
             for (isize i = 0; i < t.len; ++i) {
                 u8 c = t.data[i];
                 if (c == '|') xml_buf_append_cstr(&st->row_buf, "\\|");
-                else docx_xb_char(&st->row_buf, (c == '\n' || c == '\r') ? ' ' : (char)c);
+                else note_codec_xml_buf_char(&st->row_buf, (c == '\n' || c == '\r') ? ' ' : (char)c);
             }
             st->cell_len[st->tr_col] = st->row_buf.len - st->cell_off[st->tr_col];
         }
@@ -443,7 +411,7 @@ static void docx_flush_paragraph(DocxImpState *st) {
             docx_md_put(st, STR("<!-- pagebreak -->\n\n"));
         }
     }
-    docx_xb_clear(&st->pbuf);
+    note_codec_xml_buf_clear(&st->pbuf);
 }
 
 static void docx_flush_table_row(DocxImpState *st) {
@@ -556,28 +524,28 @@ static void docx_handle_open_tag(DocxImpState *st, const XmlTok *tok) {
         }
     } else if (str_eq(n, STR("tr")) && is_open && st->tbl_depth == 1) {
         st->tr_col = 0;
-        docx_xb_clear(&st->row_buf);
+        note_codec_xml_buf_clear(&st->row_buf);
     } else if (str_eq(n, STR("tc")) && is_open && st->tbl_depth == 1 && st->tr_col < PROSE_TBL_MAX_COLS) {
         st->cell_off[st->tr_col] = st->row_buf.len;
         st->cell_len[st->tr_col] = 0;
     } else if (str_eq(n, STR("p")) && is_open) {
         if (++st->p_depth == 1) {
             mem_zero(&st->p, sizeof(st->p));
-            docx_xb_clear(&st->pbuf);
+            note_codec_xml_buf_clear(&st->pbuf);
         }
     } else if (str_eq(n, STR("pPr")) && is_open && st->p_depth == 1) st->in_ppr = 1;
     else if (str_eq(n, STR("hyperlink")) && is_open) {
         st->in_link = 1;
         st->link_url = STR_EMPTY;
-        docx_xb_clear(&st->link_buf);
+        note_codec_xml_buf_clear(&st->link_buf);
         st->attr_tag = DOCX_AT_LINK;
     } else if (str_eq(n, STR("r")) && is_open) {
         st->in_r = 1;
         st->r_flags = 0u;
-        docx_xb_clear(&st->rbuf);
+        note_codec_xml_buf_clear(&st->rbuf);
     } else if (str_eq(n, STR("rPr")) && is_open && st->in_r && !st->in_ppr) st->in_rpr = 1;
     else if (str_eq(n, STR("t")) && is_open && st->in_r) st->in_t = 1;
-    else if (str_eq(n, STR("tab")) && st->in_r) docx_xb_char(&st->rbuf, '\t');
+    else if (str_eq(n, STR("tab")) && st->in_r) note_codec_xml_buf_char(&st->rbuf, '\t');
     else if (str_eq(n, STR("br"))) {
         st->br_pending = 1;
         st->attr_tag = DOCX_AT_BR;
@@ -607,12 +575,12 @@ static void docx_handle_close_tag(DocxImpState *st, const XmlTok *tok) {
         st->in_rpr = 0;
         st->in_t = 0;
     } else if (str_eq(n, STR("hyperlink"))) {
-        Str ltxt = docx_xb_str(&st->link_buf);
+        Str ltxt = note_codec_xml_buf_str(&st->link_buf);
         if (ltxt.len > 0 && st->link_url.len > 0) {
             docx_xb_wrap(&st->pbuf, "[", ltxt, "](", 0);
             docx_xb_wrap(&st->pbuf, 0, st->link_url, ")", 0);
         } else if (ltxt.len > 0) xml_buf_append_raw(&st->pbuf, ltxt);
-        docx_xb_clear(&st->link_buf);
+        note_codec_xml_buf_clear(&st->link_buf);
         st->in_link = 0;
         st->link_url = STR_EMPTY;
     } else if (str_eq(n, STR("p"))) {
@@ -634,7 +602,7 @@ static b32 codec_docx_import(NoteCodecImportCtx *ctx) {
         return 0;
     }
     Str doc_xml = STR_EMPTY;
-    if (!docx_extract_xml(&za, ctx->scratch, STR("word/document.xml"), DOCX_MAX_XML_BYTES, &doc_xml)) {
+    if (!note_codec_zip_extract(&za, STR("word/document.xml"), ctx->scratch, DOCX_MAX_XML_BYTES, &doc_xml)) {
         if (ctx->err && ctx->err_cap > 0) cstr_copy_cstr(ctx->err, ctx->err_cap, "DOCX missing word/document.xml");
         return 0;
     }
@@ -655,7 +623,7 @@ static b32 codec_docx_import(NoteCodecImportCtx *ctx) {
     while (xml_next(&r, &tok)) {
         if (tok.kind != XML_ATTR && st->br_pending) {
             if (st->br_pending == DOCX_STEP_2) st->p.has_pagebreak = 1;
-            else if (st->in_r) docx_xb_char(&st->rbuf, ' ');
+            else if (st->in_r) note_codec_xml_buf_char(&st->rbuf, ' ');
             st->br_pending = 0;
         }
         if (tok.kind == XML_OPEN_TAG || tok.kind == XML_SELF_CLOSE_TAG) docx_handle_open_tag(st, &tok);
@@ -670,7 +638,7 @@ static b32 codec_docx_import(NoteCodecImportCtx *ctx) {
     }
     if (st->br_pending == DOCX_STEP_2) st->p.has_pagebreak = 1;
     docx_close_code_fence(st);
-    Str md = docx_xb_str(&st->out);
+    Str md = note_codec_xml_buf_str(&st->out);
     while (md.len > 1 && md.data[md.len - 1] == '\n' && md.data[md.len - DOCX_STEP_2] == '\n') md.len--;
     doc_set_text_mem(ctx->doc, md);
     ctx->out_lang = SYN_LANG_MARKDOWN;
@@ -690,44 +658,45 @@ static b32 codec_docx_import(NoteCodecImportCtx *ctx) {
 
 static b32 codec_docx_probe(const char *path, Str head_bytes) {
     (void)path;
-    if (!head_bytes.data || head_bytes.len < DOCX_MAGIC_LEN) return 0;
-    u32 sig = zip_rd32(head_bytes.data);
-    return sig == ZIP_SIG_LOCAL || sig == ZIP_SIG_EOCD;
+    return note_codec_probe_zip(head_bytes);
+}
+static b32 codec_docx_probe_extract(Arena *scratch, const char *path, Str raw,
+                                    isize max_out, Str *out_md, b32 *out_capped) {
+    (void)path;
+    ZipArchive za;
+    Str xml = STR_EMPTY;
+    if (!zip_open(raw.data, raw.len, scratch, &za) ||
+        !note_codec_zip_extract(&za, STR("word/document.xml"), scratch, DOCX_PREVIEW_MAX_XML, &xml)) {
+        return 0;
+    }
+    XmlReader r = xml_reader_from_str(xml);
+    XmlTok tok;
+    XmlBuf pb = {0};
+    b32 in_t = 0, truncated = 0;
+    while (xml_next(&r, &tok)) {
+        if (pb.len >= max_out) {
+            truncated = 1;
+            break;
+        }
+        if (tok.kind == XML_OPEN_TAG && str_eq(tok.name, STR("t"))) in_t = 1;
+        else if (tok.kind == XML_CLOSE_TAG && str_eq(tok.name, STR("t"))) in_t = 0;
+        else if (tok.kind == XML_CLOSE_TAG && str_eq(tok.name, STR("p")) && pb.len > 0) note_codec_xml_buf_char(&pb, '\n');
+        else if (tok.kind == XML_SELF_CLOSE_TAG && str_eq(tok.name, STR("tab"))) note_codec_xml_buf_char(&pb, ' ');
+        else if (tok.kind == XML_SELF_CLOSE_TAG && str_eq(tok.name, STR("br"))) note_codec_xml_buf_char(&pb, '\n');
+        else if ((tok.kind == XML_TEXT || tok.kind == XML_CDATA) && in_t) {
+            xml_buf_append_raw(&pb, (tok.kind == XML_TEXT) ? xml_unescape(scratch, tok.value) : tok.value);
+        }
+    }
+    *out_md = (pb.len > 0) ? str_clone(scratch, note_codec_xml_buf_str(&pb)) : STR_EMPTY;
+    *out_capped = truncated;
+    xml_buf_free(&pb);
+    return 1;
 }
 static b32 codec_docx_probe_meta(const char *path, Str head_bytes, NoteCodecMeta *out_meta) {
     (void)head_bytes;
-    if (!path || !out_meta) return 0;
-    NoteCodecFileView fv = {0};
-    if (!note_codec_read_bounded_preview_file(path, DOCX_MAX_IMPORT_BYTES, DOCX_MAX_IMPORT_BYTES, &fv)) return 0;
-    b32 ok = 0;
-    ArenaTemp scratch = scratch_begin(0, 0);
-    ZipArchive za;
-    Str xml = STR_EMPTY;
-    if (zip_open(fv.bytes.data, fv.bytes.len, scratch.arena, &za) &&
-        docx_extract_xml(&za, scratch.arena, STR("word/document.xml"), DOCX_PREVIEW_MAX_XML, &xml)) {
-        XmlReader r = xml_reader_from_str(xml);
-        XmlTok tok;
-        XmlBuf pb = {0};
-        b32 in_t = 0, truncated = 0;
-        while (xml_next(&r, &tok)) {
-            if (pb.len >= DOCX_PREVIEW_MAX_MD) {
-                truncated = 1;
-                break;
-            }
-            if (tok.kind == XML_OPEN_TAG && str_eq(tok.name, STR("t"))) in_t = 1;
-            else if (tok.kind == XML_CLOSE_TAG && str_eq(tok.name, STR("t"))) in_t = 0;
-            else if (tok.kind == XML_CLOSE_TAG && str_eq(tok.name, STR("p")) && pb.len > 0) docx_xb_char(&pb, '\n');
-            else if (tok.kind == XML_SELF_CLOSE_TAG && str_eq(tok.name, STR("tab"))) docx_xb_char(&pb, ' ');
-            else if (tok.kind == XML_SELF_CLOSE_TAG && str_eq(tok.name, STR("br"))) docx_xb_char(&pb, '\n');
-            else if ((tok.kind == XML_TEXT || tok.kind == XML_CDATA) && in_t) xml_buf_append_raw(&pb, (tok.kind == XML_TEXT) ? xml_unescape(scratch.arena, tok.value) : tok.value);
-        }
-        note_codec_format_preview_from_str(STR("DOCX"), docx_xb_str(&pb), out_meta, truncated);
-        xml_buf_free(&pb);
-        ok = 1;
-    }
-    scratch_end(scratch);
-    note_codec_close_preview_file(&fv);
-    return ok;
+    return note_codec_probe_meta_run(path, DOCX_MAX_IMPORT_BYTES, DOCX_MAX_IMPORT_BYTES,
+                                     0, DOCX_PREVIEW_MAX_MD, STR("DOCX"),
+                                     codec_docx_probe_extract, out_meta);
 }
 
 /* ---- OOXML Export ---- */
@@ -748,8 +717,8 @@ static void docx_exp_emit_cmt(DocxExpState *exp, i64 line_s, i64 line_e, b32 is_
         if (!exp->cmt_done[i] && cm->line >= line_s && cm->line < line_e) {
             if (is_end) {
                 exp->cmt_done[i] = 1u;
-                docx_xb_fmt(&exp->doc, "<w:commentRangeEnd w:id=\"%d\"/><w:r><w:commentReference w:id=\"%d\"/></w:r>", i, i);
-            } else docx_xb_fmt(&exp->doc, "<w:commentRangeStart w:id=\"%d\"/>", i);
+                note_codec_xml_buf_fmt(&exp->doc, "<w:commentRangeEnd w:id=\"%d\"/><w:r><w:commentReference w:id=\"%d\"/></w:r>", i, i);
+            } else note_codec_xml_buf_fmt(&exp->doc, "<w:commentRangeStart w:id=\"%d\"/>", i);
         }
     }
 }
@@ -771,11 +740,11 @@ static void docx_exp_emit_drawing(DocxExpState *exp, Str src, Str alt) {
     if (rid < 0 && exp->media_count < DOCX_EXP_MAX_MEDIA) {
         XmlBuf b = {0};
         docx_xb_wrap(&b, "media/", aname, 0, 0);
-        rid = docx_exp_add_rel(exp, docx_xb_str(&b), 1);
-        docx_xb_clear(&b);
+        rid = docx_exp_add_rel(exp, note_codec_xml_buf_str(&b), 1);
+        note_codec_xml_buf_clear(&b);
         if (rid >= 0) {
             docx_xb_wrap(&b, "word/media/", aname, 0, 0);
-            exp->media[exp->media_count++] = (DocxExpMedia){ rid, str_clone(exp->ctx->scratch, aname), str_clone(exp->ctx->scratch, docx_xb_str(&b)), a->bytes, a->len };
+            exp->media[exp->media_count++] = (DocxExpMedia){ rid, str_clone(exp->ctx->scratch, aname), str_clone(exp->ctx->scratch, note_codec_xml_buf_str(&b)), a->bytes, a->len };
         }
         xml_buf_free(&b);
     }
@@ -783,11 +752,11 @@ static void docx_exp_emit_drawing(DocxExpState *exp, Str src, Str alt) {
     i32 did = exp->next_docpr++;
     Str nm = (alt.len > 0) ? alt : aname;
     xml_buf_append_cstr(&exp->doc, "<w:r><w:drawing><wp:inline distT=\"0\" distB=\"0\" distL=\"0\" distR=\"0\">");
-    docx_xb_fmt(&exp->doc, "<wp:extent cx=\"%d\" cy=\"%d\"/><wp:docPr id=\"%d\" name=\"", DOCX_EMU_IMG_W, DOCX_EMU_IMG_H, did);
+    note_codec_xml_buf_fmt(&exp->doc, "<wp:extent cx=\"%d\" cy=\"%d\"/><wp:docPr id=\"%d\" name=\"", DOCX_EMU_IMG_W, DOCX_EMU_IMG_H, did);
     docx_xb_wrap(&exp->doc, 0, nm, "\"/><a:graphic><a:graphicData uri=\"http://schemas.openxmlformats.org/drawingml/2006/picture\"><pic:pic><pic:nvPicPr>", 1);
-    docx_xb_fmt(&exp->doc, "<pic:cNvPr id=\"%d\" name=\"", did);
+    note_codec_xml_buf_fmt(&exp->doc, "<pic:cNvPr id=\"%d\" name=\"", did);
     docx_xb_wrap(&exp->doc, 0, nm, "\"/><pic:cNvPicPr/></pic:nvPicPr><pic:blipFill>", 1);
-    docx_xb_fmt(&exp->doc, "<a:blip r:embed=\"rId%d\"/><a:stretch><a:fillRect/></a:stretch></pic:blipFill><pic:spPr><a:xfrm><a:off x=\"0\" y=\"0\"/><a:ext cx=\"%d\" cy=\"%d\"/>", rid, DOCX_EMU_IMG_W, DOCX_EMU_IMG_H);
+    note_codec_xml_buf_fmt(&exp->doc, "<a:blip r:embed=\"rId%d\"/><a:stretch><a:fillRect/></a:stretch></pic:blipFill><pic:spPr><a:xfrm><a:off x=\"0\" y=\"0\"/><a:ext cx=\"%d\" cy=\"%d\"/>", rid, DOCX_EMU_IMG_W, DOCX_EMU_IMG_H);
     xml_buf_append_cstr(&exp->doc, "</a:xfrm><a:prstGeom prst=\"rect\"><a:avLst/></a:prstGeom></pic:spPr></pic:pic></a:graphicData></a:graphic></wp:inline></w:drawing></w:r>");
 }
 static void docx_exp_emit_run(DocxExpState *exp, Str text, u32 fl) {
@@ -816,7 +785,7 @@ static void docx_exp_emit_inline(DocxExpState *exp, Str line) {
             continue;
         }
         i32 rid = ((run.flags & PROSE_ST_LINK) != 0u && run.url.len > 0) ? docx_exp_add_rel(exp, run.url, 0) : IDX_NONE;
-        if (rid >= 0) docx_xb_fmt(&exp->doc, "<w:hyperlink r:id=\"rId%d\">", rid);
+        if (rid >= 0) note_codec_xml_buf_fmt(&exp->doc, "<w:hyperlink r:id=\"rId%d\">", rid);
         docx_exp_emit_run(exp, run.text, run.flags);
         if (rid >= 0) xml_buf_append_cstr(&exp->doc, "</w:hyperlink>");
     }
@@ -863,9 +832,9 @@ static void docx_exp_emit_block(DocxExpState *exp, const NoteProseIter *it, cons
         xml_buf_append_cstr(&exp->doc, "<w:p>");
         if (blk->kind == PROSE_HEADING || blk->kind == PROSE_LIST_ITEM || blk->kind == PROSE_QUOTE || blk->align != PROSE_ALIGN_LEFT) {
             xml_buf_append_cstr(&exp->doc, "<w:pPr>");
-            if (blk->kind == PROSE_HEADING) docx_xb_fmt(&exp->doc, "<w:pStyle w:val=\"Heading%d\"/>", i32_clamp(1, blk->heading_level, DOCX_MAX_HEAD_LVL));
+            if (blk->kind == PROSE_HEADING) note_codec_xml_buf_fmt(&exp->doc, "<w:pStyle w:val=\"Heading%d\"/>", i32_clamp(1, blk->heading_level, DOCX_MAX_HEAD_LVL));
             else if (blk->kind == PROSE_LIST_ITEM) {
-                docx_xb_fmt(&exp->doc, "<w:numPr><w:ilvl w:val=\"%d\"/><w:numId w:val=\"%d\"/></w:numPr>",
+                note_codec_xml_buf_fmt(&exp->doc, "<w:numPr><w:ilvl w:val=\"%d\"/><w:numId w:val=\"%d\"/></w:numPr>",
                             i32_clamp(0, blk->list_indent / DOCX_LIST_INDENT_STEP, DOCX_MAX_LIST_LVL),
                             blk->list_ordered ? DOCX_NUM_ORDERED_ID : DOCX_NUM_BULLET_ID);
             } else if (blk->kind == PROSE_QUOTE) xml_buf_append_cstr(&exp->doc, "<w:pStyle w:val=\"Quote\"/><w:ind w:left=\"720\"/><w:pBdr><w:left w:val=\"single\" w:sz=\"12\" w:space=\"8\" w:color=\"999999\"/></w:pBdr>");
@@ -883,7 +852,7 @@ static void docx_exp_emit_block(DocxExpState *exp, const NoteProseIter *it, cons
     }
 }
 
-static void docx_exp_add_xml(ZipWriter *zw, Str name, const XmlBuf *b) { zip_writer_add(zw, name, docx_xb_str(b), 1); }
+static void docx_exp_add_xml(ZipWriter *zw, Str name, const XmlBuf *b) { zip_writer_add(zw, name, note_codec_xml_buf_str(b), 1); }
 static void docx_exp_build_parts(DocxExpState *exp, ZipWriter *zw, b32 has_cmts) {
     static const char kXmlHdr[] = "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>";
     static const char kRootRels[] = "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?><Relationships xmlns=\"http://schemas.openxmlformats.org/package/2006/relationships\"><Relationship Id=\"rId1\" Type=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument\" Target=\"word/document.xml\"/></Relationships>";
@@ -894,22 +863,22 @@ static void docx_exp_build_parts(DocxExpState *exp, ZipWriter *zw, b32 has_cmts)
     if (has_cmts) xml_buf_append_cstr(&b, "<Override PartName=\"/word/comments.xml\" ContentType=\"application/vnd.openxmlformats-officedocument.wordprocessingml.comments+xml\"/>");
     xml_buf_append_cstr(&b, "</Types>");
     docx_exp_add_xml(zw, STR("[Content_Types].xml"), &b);
-    docx_xb_clear(&b);
+    note_codec_xml_buf_clear(&b);
     xml_buf_append_cstr(&b, kXmlHdr);
     xml_buf_append_cstr(&b, "<w:styles xmlns:w=\"http://schemas.openxmlformats.org/wordprocessingml/2006/main\"><w:style w:type=\"paragraph\" w:default=\"1\" w:styleId=\"Normal\"><w:name w:val=\"Normal\"/></w:style>");
     for (i32 h = 1; h <= DOCX_MAX_HEAD_LVL; ++h) {
-        docx_xb_fmt(&b, "<w:style w:type=\"paragraph\" w:styleId=\"Heading%d\"><w:name w:val=\"heading %d\"/><w:pPr><w:outlineLvl w:val=\"%d\"/></w:pPr><w:rPr><w:b/><w:sz w:val=\"%d\"/></w:rPr></w:style>",
+        note_codec_xml_buf_fmt(&b, "<w:style w:type=\"paragraph\" w:styleId=\"Heading%d\"><w:name w:val=\"heading %d\"/><w:pPr><w:outlineLvl w:val=\"%d\"/></w:pPr><w:rPr><w:b/><w:sz w:val=\"%d\"/></w:rPr></w:style>",
                     h, h, h - 1, i32_max(DOCX_H_SZ_MIN, DOCX_H1_SZ - (h - 1) * DOCX_H_SZ_STEP));
     }
     xml_buf_append_cstr(&b, "<w:style w:type=\"paragraph\" w:styleId=\"Quote\"><w:name w:val=\"Quote\"/><w:pPr><w:ind w:left=\"720\"/><w:pBdr><w:left w:val=\"single\" w:sz=\"12\" w:space=\"8\" w:color=\"999999\"/></w:pBdr></w:pPr></w:style><w:style w:type=\"paragraph\" w:styleId=\"CodeBlock\"><w:name w:val=\"CodeBlock\"/><w:rPr><w:rFonts w:ascii=\"Consolas\" w:hAnsi=\"Consolas\" w:cs=\"Consolas\"/></w:rPr></w:style></w:styles>");
     docx_exp_add_xml(zw, STR("word/styles.xml"), &b);
-    docx_xb_clear(&b);
+    note_codec_xml_buf_clear(&b);
     xml_buf_append_cstr(&b, kXmlHdr);
     xml_buf_append_cstr(&b, "<Relationships xmlns=\"http://schemas.openxmlformats.org/package/2006/relationships\"><Relationship Id=\"rId1\" Type=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships/styles\" Target=\"styles.xml\"/><Relationship Id=\"rId2\" Type=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships/numbering\" Target=\"numbering.xml\"/>");
     if (has_cmts) xml_buf_append_cstr(&b, "<Relationship Id=\"rId3\" Type=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships/comments\" Target=\"comments.xml\"/>");
     for (i32 i = 0; i < exp->rel_count; ++i) {
         const DocxExpRel *rel = &exp->rels[i];
-        docx_xb_fmt(&b, "<Relationship Id=\"rId%d\" Type=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships/%s\" Target=\"", rel->id, rel->is_image ? "image" : "hyperlink");
+        note_codec_xml_buf_fmt(&b, "<Relationship Id=\"rId%d\" Type=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships/%s\" Target=\"", rel->id, rel->is_image ? "image" : "hyperlink");
         docx_xb_wrap(&b, 0, rel->target, rel->is_image ? "\"/>" : "\" TargetMode=\"External\"/>", 1);
     }
     xml_buf_append_cstr(&b, "</Relationships>");
@@ -918,12 +887,12 @@ static void docx_exp_build_parts(DocxExpState *exp, ZipWriter *zw, b32 has_cmts)
     zip_writer_add(zw, STR("word/numbering.xml"), str_from_cstr(kNumberingXml), 1);
     docx_exp_add_xml(zw, STR("word/document.xml"), &exp->doc);
     if (has_cmts) {
-        docx_xb_clear(&b);
+        note_codec_xml_buf_clear(&b);
         xml_buf_append_cstr(&b, kXmlHdr);
         xml_buf_append_cstr(&b, "<w:comments xmlns:w=\"http://schemas.openxmlformats.org/wordprocessingml/2006/main\">");
         for (i32 i = 0; i < exp->ctx->comment_count; ++i) {
             const NoteCodecComment *cm = &exp->ctx->comments[i];
-            docx_xb_fmt(&b, "<w:comment w:id=\"%d\" w:author=\"", i);
+            note_codec_xml_buf_fmt(&b, "<w:comment w:id=\"%d\" w:author=\"", i);
             docx_xb_wrap(&b, 0, cm->author[0] ? str_from_cstr(cm->author) : STR("Author"), "\"><w:p><w:r><w:t xml:space=\"preserve\">", 1);
             docx_xb_wrap(&b, 0, str_from_cstr(cm->text), "</w:t></w:r></w:p></w:comment>", 1);
         }
@@ -964,7 +933,7 @@ static b32 codec_docx_export(const NoteCodecExportCtx *ctx) {
     i32 pg_h = ctx->paper_a4 ? DOCX_A4_H_TWIPS : DOCX_LETTER_H_TWIPS;
     i32 mar_l = (i32)(((ctx->margin_l_in > 0.0f) ? ctx->margin_l_in : 1.0f) * DOCX_TWIPS_PER_INCH_F + DOCX_ROUND_HALF);
     i32 mar_r = (i32)(((ctx->margin_r_in > 0.0f) ? ctx->margin_r_in : 1.0f) * DOCX_TWIPS_PER_INCH_F + DOCX_ROUND_HALF);
-    docx_xb_fmt(&exp->doc, "<w:sectPr><w:pgSz w:w=\"%d\" w:h=\"%d\"/><w:pgMar w:top=\"%d\" w:right=\"%d\" w:bottom=\"%d\" w:left=\"%d\"/></w:sectPr></w:body></w:document>",
+    note_codec_xml_buf_fmt(&exp->doc, "<w:sectPr><w:pgSz w:w=\"%d\" w:h=\"%d\"/><w:pgMar w:top=\"%d\" w:right=\"%d\" w:bottom=\"%d\" w:left=\"%d\"/></w:sectPr></w:body></w:document>",
                 pg_w, pg_h, DOCX_TWIPS_PER_INCH, mar_r, DOCX_TWIPS_PER_INCH, mar_l);
     ZipWriter zw;
     zip_writer_init(&zw);

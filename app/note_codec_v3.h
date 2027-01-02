@@ -99,7 +99,7 @@ static Str epubw_register_asset(EpubWriteCtx *w, Str src) {
 
     Str safe = epub_sanitize_asset_name(w->scratch, norm);
     Str rel = str_fmt(w->scratch, "images/%.*s", (i32)safe.len, safe.cdata);
-    Str mime = a->mime[0] ? str_from_cstr(a->mime) : epub_mime_from_path(safe);
+    Str mime = a->mime[0] ? str_from_cstr(a->mime) : note_codec_guess_img_mime(safe, STR_EMPTY);
     EpubWriteAsset *slot = &w->assets[w->asset_count++];
     slot->orig_name = norm;
     slot->zip_rel = rel;
@@ -853,19 +853,17 @@ static b32 codec_pdf_probe(const char *path, Str head_bytes) {
     return pdfr_find_header(head_bytes) >= 0;
 }
 
+static b32 codec_pdf_probe_extract(Arena *scratch, const char *path, Str raw,
+                                   isize max_out, Str *out_md, b32 *out_capped) {
+    (void)path;
+    return pdf_extract_markdown(scratch, raw, 0, max_out, out_md, out_capped, 0, 0);
+}
+
 static b32 codec_pdf_probe_meta(const char *path, Str head_bytes, NoteCodecMeta *out_meta) {
     (void)head_bytes;
-    if (!path || !out_meta) return 0;
-    NoteCodecFileView fv = {0};
-    if (!note_codec_read_bounded_preview_file(path, PDFR_MAX_IMPORT_BYTES, PDFR_PREVIEW_READ_CAP, &fv)) return 0;
-    ArenaTemp scratch = scratch_begin(0, 0);
-    Str md = STR_EMPTY;
-    b32 capped = 0;
-    b32 ok = pdf_extract_markdown(scratch.arena, fv.bytes, 0, PDFR_PREVIEW_OUT_CAP, &md, &capped, 0, 0);
-    if (ok) note_codec_format_preview_from_str(STR("PDF"), md, out_meta, capped);
-    scratch_end(scratch);
-    note_codec_close_preview_file(&fv);
-    return ok;
+    return note_codec_probe_meta_run(path, PDFR_MAX_IMPORT_BYTES, PDFR_PREVIEW_READ_CAP,
+                                     0, PDFR_PREVIEW_OUT_CAP, STR("PDF"),
+                                     codec_pdf_probe_extract, out_meta);
 }
 
 static b32 codec_pdf_import(NoteCodecImportCtx *ctx) {
@@ -873,77 +871,46 @@ static b32 codec_pdf_import(NoteCodecImportCtx *ctx) {
     Str md = STR_EMPTY;
     if (!pdf_extract_markdown(ctx->scratch, ctx->raw_bytes, ctx->assets,
                               PDFR_MAX_OUT_BYTES, &md, 0, ctx->err, ctx->err_cap)) return 0;
-    doc_set_text_mem(ctx->doc, md);
-    ctx->out_lang = SYN_LANG_MARKDOWN;
-    ctx->out_view = VIEW_MD_HYBRID;
-    ctx->out_paper_a4 = 0;
-    ctx->out_margin_l_in = 1.0f;
-    ctx->out_margin_r_in = 1.0f;
-    return 1;
+    return note_codec_finish_md_import(ctx, md, VIEW_MD_HYBRID);
 }
 
 void note_codecs_v3_register(void) {
-    NoteFormatCodec pdf;
-    mem_zero(&pdf, sizeof(pdf));
-    pdf.id = CODEC_ID_PDF;
-    pdf.name = "PDF Document";
-    pdf.short_name = "PDF";
-    pdf.default_ext = ".pdf";
-    pdf.exts = ".pdf";
-    pdf.magic = kPdfMagic;
-    pdf.magic_len = PDFR_SIG_LEN;
-    pdf.flags = CODEC_F_READ | CODEC_F_EXPORT | CODEC_F_OPEN_WITH;
-    pdf.default_view = VIEW_MD_HYBRID;
-    pdf.max_import_bytes = PDFR_MAX_IMPORT_BYTES;
-    pdf.probe = codec_pdf_probe;
-    pdf.probe_meta = codec_pdf_probe_meta;
-    pdf.import_doc = codec_pdf_import;
-    pdf.export_doc = codec_pdf_export;
-    (void)note_codec_register(&pdf);
-
-    NoteFormatCodec mobi;
-    mem_zero(&mobi, sizeof(mobi));
-    mobi.id = CODEC_ID_MOBI;
-    mobi.name = "MOBI E-Book";
-    mobi.short_name = "MOBI";
-    mobi.default_ext = ".mobi";
-    mobi.exts = ".mobi|.prc|.azw";
-    mobi.flags = CODEC_F_READ | CODEC_F_CONTAINER | CODEC_F_OPEN_WITH;
-    mobi.default_view = VIEW_MD_HYBRID;
-    mobi.max_import_bytes = MOBI_MAX_IMPORT_BYTES;
-    mobi.probe = codec_mobi_probe;
-    mobi.probe_meta = codec_mobi_probe_meta;
-    mobi.import_doc = codec_mobi_import;
-    (void)note_codec_register(&mobi);
-
-    NoteFormatCodec djvu;
-    mem_zero(&djvu, sizeof(djvu));
-    djvu.id = CODEC_ID_DJVU;
-    djvu.name = "DjVu Document";
-    djvu.short_name = "DjVu";
-    djvu.default_ext = ".djvu";
-    djvu.exts = ".djvu|.djv";
-    djvu.magic = kDjvuMagic;
-    djvu.magic_len = DJVU_SIG_LEN;
-    djvu.flags = CODEC_F_READ | CODEC_F_CONTAINER | CODEC_F_OPEN_WITH;
-    djvu.default_view = VIEW_MD_HYBRID;
-    djvu.max_import_bytes = DJVU_MAX_IMPORT_BYTES;
-    djvu.probe = codec_djvu_probe;
-    djvu.probe_meta = codec_djvu_probe_meta;
-    djvu.import_doc = codec_djvu_import;
-    (void)note_codec_register(&djvu);
-
-    NoteFormatCodec bin;
-    mem_zero(&bin, sizeof(bin));
-    bin.id = CODEC_ID_BIN;
-    bin.name = "Binary Executable / Library";
-    bin.short_name = "Binary";
-    bin.default_ext = ".bin";
-    bin.exts = ".dll|.exe|.so|.sys|.o|.bin";
-    bin.flags = CODEC_F_READ | CODEC_F_STREAM_MMAP | CODEC_F_OPEN_WITH;
-    bin.default_view = VIEW_BIN_INFO;
-    bin.max_import_bytes = 0;
-    bin.probe = codec_bin_probe;
-    bin.probe_meta = codec_bin_probe_meta;
-    (void)note_codec_register(&bin);
+    static const NoteFormatCodec kV3Codecs[] = {
+        {
+            .id = CODEC_ID_PDF, .name = "PDF Document", .short_name = "PDF",
+            .default_ext = ".pdf", .exts = ".pdf",
+            .magic = kPdfMagic, .magic_len = PDFR_SIG_LEN,
+            .flags = CODEC_F_READ | CODEC_F_EXPORT | CODEC_F_OPEN_WITH,
+            .default_view = VIEW_MD_HYBRID, .max_import_bytes = PDFR_MAX_IMPORT_BYTES,
+            .probe = codec_pdf_probe, .probe_meta = codec_pdf_probe_meta,
+            .import_doc = codec_pdf_import, .export_doc = codec_pdf_export,
+        },
+        {
+            .id = CODEC_ID_MOBI, .name = "MOBI E-Book", .short_name = "MOBI",
+            .default_ext = ".mobi", .exts = ".mobi|.prc|.azw",
+            .flags = CODEC_F_READ | CODEC_F_CONTAINER | CODEC_F_OPEN_WITH,
+            .default_view = VIEW_MD_HYBRID, .max_import_bytes = MOBI_MAX_IMPORT_BYTES,
+            .probe = codec_mobi_probe, .probe_meta = codec_mobi_probe_meta,
+            .import_doc = codec_mobi_import,
+        },
+        {
+            .id = CODEC_ID_DJVU, .name = "DjVu Document", .short_name = "DjVu",
+            .default_ext = ".djvu", .exts = ".djvu|.djv",
+            .magic = kDjvuMagic, .magic_len = DJVU_SIG_LEN,
+            .flags = CODEC_F_READ | CODEC_F_CONTAINER | CODEC_F_OPEN_WITH,
+            .default_view = VIEW_MD_HYBRID, .max_import_bytes = DJVU_MAX_IMPORT_BYTES,
+            .probe = codec_djvu_probe, .probe_meta = codec_djvu_probe_meta,
+            .import_doc = codec_djvu_import,
+        },
+        {
+            .id = CODEC_ID_BIN, .name = "Binary Executable / Library", .short_name = "Binary",
+            .default_ext = ".bin", .exts = ".dll|.exe|.so|.sys|.o|.bin",
+            .flags = CODEC_F_READ | CODEC_F_STREAM_MMAP | CODEC_F_OPEN_WITH,
+            .default_view = VIEW_BIN_INFO, .max_import_bytes = 0,
+            .probe = codec_bin_probe, .probe_meta = codec_bin_probe_meta,
+        },
+    };
+    for (isize i = 0; i < countof(kV3Codecs); ++i) {
+        (void)note_codec_register(&kV3Codecs[i]);
+    }
 }
