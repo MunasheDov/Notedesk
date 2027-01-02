@@ -10,6 +10,7 @@
 #include "base/base_xml.h"
 #include "app/note_ui.h"
 #include "app/note_plan9.h"
+#include "app/note_console_ansi.h"
 
 enum {
     NTASK_MAX_RULES = 48,     NTASK_EXT_CAP = 32,          NTASK_CMD_CAP = 512,        NTASK_FMT_CAP = 256,
@@ -32,8 +33,6 @@ typedef struct {
     i32          rule_count, last_exit_code, last_elapsed_ms;
     NoteIniWatch watch;
     b32          has_output;
-    u8          *last_output;
-    isize        last_output_len;
 } NoteTaskMgr;
 typedef struct { Str filepath, file, filedir, filestem, fileext, sel; i64 line, col; } NoteTaskVars;
 typedef struct { Str file, msg; i64 line, col; NoteOverlayKind kind; } NoteTaskDiag;
@@ -45,7 +44,6 @@ enum { NTASK_TOK_NONE = 0, NTASK_TOK_FILE = 1, NTASK_TOK_LINE = 2, NTASK_TOK_COL
 void note_tasks_free(NoteApp *app) {
     if (!app || !app->task_mgr) return;
     NoteTaskMgr *mgr = (NoteTaskMgr *)app->task_mgr;
-    os_mem_free(mgr->last_output);
     os_mem_free(mgr);
     app->task_mgr = 0;
 }
@@ -355,7 +353,16 @@ static i32 ntask_token_col_end(const NoteDoc *doc, i64 line_0, i32 col_start) {
     if (got > 0 && ntask_is_ident(buf[0])) while ((i64)span < got && ntask_is_ident(buf[span])) span++;
     return col_start + span;
 }
-i32 note_tasks_parse_errors_to_overlays(NoteApp *app, Str output, Str base_dir, Str fmt_tpl) {
+static void ntask_clear_tab_task_overlays(NoteApp *app, i32 tab_idx) {
+    if (!app || !app->overlays || app->overlay_count <= 0 || tab_idx < 0) return;
+    for (i32 i = app->overlay_count - 1; i >= 0; --i) {
+        if (tab_h_to_idx0(app->overlays[i].tab) == tab_idx &&
+            str_eq(str_from_cstr(app->overlays[i].author), STR("task"))) {
+            (void)note_overlays_remove(app, i);
+        }
+    }
+}
+static i32 ntask_parse_errors_for_tab(NoteApp *app, i32 src_tab_idx, Str output, Str base_dir, Str fmt_tpl) {
     if (!app) return 0;
     if (!app->overlays && app->perm.cur) {
         app->overlays = arena_push(&app->perm, NoteOverlay, NOTE_MAX_OVERLAYS);
@@ -363,7 +370,12 @@ i32 note_tasks_parse_errors_to_overlays(NoteApp *app, Str output, Str base_dir, 
         app->overlay_cur = overlay_h_nil();
     }
     if (!app->overlays) return 0;
-    (void)note_overlays_remove_by_author(app, STR("task"));
+    b32 cleared[NOTE_MAX_TABS];
+    mem_zero(cleared, sizeof(cleared));
+    if (src_tab_idx >= 0 && src_tab_idx < app->tab_count && src_tab_idx < NOTE_MAX_TABS) {
+        ntask_clear_tab_task_overlays(app, src_tab_idx);
+        cleared[src_tab_idx] = 1;
+    }
     i32 inserted = 0;
     for (Str rem = output; rem.len > 0 && app->overlay_count < NOTE_MAX_OVERLAYS;) {
         Cut lc = str_cut(rem, '\n');
@@ -384,6 +396,10 @@ i32 note_tasks_parse_errors_to_overlays(NoteApp *app, Str output, Str base_dir, 
         i32 mtabs[NOTE_MAX_TABS], mt_n = ntask_match_tabs(app, d.file, base_dir, mtabs, NOTE_MAX_TABS);
         for (i32 mi = 0; mi < mt_n && app->overlay_count < NOTE_MAX_OVERLAYS; ++mi) {
             i32 ti = mtabs[mi];
+            if (ti >= 0 && ti < NOTE_MAX_TABS && !cleared[ti]) {
+                ntask_clear_tab_task_overlays(app, ti);
+                cleared[ti] = 1;
+            }
             const NoteTab *tab = &app->tabs[ti];
             i64 tot = doc_total_lines(&tab->doc), ln0 = i64_clamp(0, d.line - 1, (tot > 0) ? (tot - 1) : 0);
             i32 c0 = (d.col > 0) ? (i32)i64_max(0, d.col - 1) : 0;
@@ -409,6 +425,9 @@ i32 note_tasks_parse_errors_to_overlays(NoteApp *app, Str output, Str base_dir, 
     }
     if (inserted > 0) app->fast_paint.valid = 0;
     return inserted;
+}
+i32 note_tasks_parse_errors_to_overlays(NoteApp *app, Str output, Str base_dir, Str fmt_tpl) {
+    return ntask_parse_errors_for_tab(app, app ? app->active_tab : IDX_NONE, output, base_dir, fmt_tpl);
 }
 
 /* ---- Subprocess Execution & External Shell Pipe ---- */
@@ -497,11 +516,17 @@ b32 note_tasks_external_pipe(NoteApp *app, Str shell_cmd, Str in_data,
 
 /* ---- Virtual output://task Buffer & Task Execution ---- */
 
-static b32 ntask_write_output_tab(NoteApp *app, Str text, b32 switch_to) {
+static void ntask_format_output_uri(u64 tab_uid, char *out, isize cap) {
+    cstr_fmt(out, cap, "output://task/%llu", tab_uid);
+}
+static b32 ntask_write_output_tab(NoteApp *app, u64 src_uid, Str src_label, Str text, b32 switch_to) {
     if (!app || !app->tabs) return 0;
+    char uri_buf[NOTE_TITLE_CAP];
+    ntask_format_output_uri(src_uid, uri_buf, (isize)sizeof(uri_buf));
+    Str uri_s = str_from_cstr(uri_buf);
     i32 ti = IDX_NONE;
     for (i32 i = 0; i < app->tab_count && ti == IDX_NONE; ++i) {
-        if (app->tabs[i].is_virtual_doc && str_eq_nocase(str_from_cstr(app->tabs[i].virtual_uri), STR("output://task"))) ti = i;
+        if (app->tabs[i].is_virtual_doc && str_eq_nocase(str_from_cstr(app->tabs[i].virtual_uri), uri_s)) ti = i;
     }
     ti = (ti < 0) ? note_app_new_scratch_tab(app, switch_to) : ti;
     if (ti < 0 || ti >= app->tab_count) return 0;
@@ -521,8 +546,12 @@ static b32 ntask_write_output_tab(NoteApp *app, Str text, b32 switch_to) {
     tab->md_wysiwyg = tab->word_mode = tab->hex_mode = tab->doc.dirty = tab->doc.has_sel = 0;
     tab->scratch_dirty_since = 0.0;
     tab->path[0] = 0;
-    cstr_copy_cstr(tab->virtual_uri, (isize)sizeof(tab->virtual_uri), "output://task");
-    cstr_copy_cstr(tab->display_title, (isize)sizeof(tab->display_title), "Task Output");
+    cstr_copy(tab->virtual_uri, (isize)sizeof(tab->virtual_uri), uri_s);
+    if (src_label.len > 0) {
+        cstr_fmt(tab->display_title, (isize)sizeof(tab->display_title), "Output: %.*s", (i32)src_label.len, src_label.cdata);
+    } else {
+        cstr_copy_cstr(tab->display_title, (isize)sizeof(tab->display_title), "Task Output");
+    }
     tab->lang = SYN_LANG_PLAIN;
     tab->doc_mode = NOTE_MODE_PLAIN;
     tab->doc.cursor = tab->doc.sel_anchor = tab->top_line = 0;
@@ -545,11 +574,17 @@ static void ntask_feedback(NoteApp *app, i32 tab_idx, const char *status, const 
 }
 b32 note_tasks_open_output(NoteApp *app) {
     if (!app) return 0;
-    NoteTaskMgr *mgr = (NoteTaskMgr *)app->task_mgr;
-    Str body = (mgr && mgr->has_output && mgr->last_output) ? str_make(mgr->last_output, mgr->last_output_len)
-                                                            : STR("No task output yet. Press Ctrl+F5 or Shift+F5 to run the file task.\n"
-                                                                  "To configure tasks, open Tools > Configure File Tasks...\n");
-    b32 ok = ntask_write_output_tab(app, body, 1);
+    ArenaTemp sc = scratch_begin(0, 0);
+    const NoteConsoleChan *ch = ncon_active_chan(app);
+    u64 uid = ch ? ch->tab_uid : 0u;
+    Str lbl = ch ? ncon_chan_label(app, ch) : STR_EMPTY;
+    Str body = note_console_get_text(app, sc.arena);
+    if (body.len <= 0) {
+        body = STR("No task output yet. Press Ctrl+F5 or Shift+F5 to run the file task.\n"
+                   "To configure tasks, open Tools > Configure File Tasks...\n");
+    }
+    b32 ok = ntask_write_output_tab(app, uid, lbl, body, 1);
+    scratch_end(sc);
     if (ok && app->popover != POP_NONE) note_app_close_popover(app, 0);
     return ok;
 }
@@ -635,14 +670,29 @@ b32 note_tasks_open_config(NoteApp *app) {
     }
     return ok;
 }
+static void ntask_refresh_live_output_tab(NoteApp *app, Arena *a, u64 src_uid, Str src_label) {
+    if (!app || !app->tabs) return;
+    char uri_buf[NOTE_TITLE_CAP];
+    ntask_format_output_uri(src_uid, uri_buf, (isize)sizeof(uri_buf));
+    Str uri_s = str_from_cstr(uri_buf);
+    for (i32 ti = 0; ti < app->tab_count; ++ti) {
+        if (app->tabs[ti].is_virtual_doc && str_eq_nocase(str_from_cstr(app->tabs[ti].virtual_uri), uri_s)) {
+            Str txt = note_console_get_text_for_uid(app, src_uid, a);
+            (void)ntask_write_output_tab(app, src_uid, src_label, txt, 0);
+            break;
+        }
+    }
+}
 static b32 ntask_run_internal(NoteApp *app, NoteTab *tab, Str cmd_tpl, Str err_fmt, i32 timeout_ms, f64 now_sec) {
     NoteTaskMgr *mgr = (app && tab && !tab->is_diff && cmd_tpl.len > 0) ? ntask_ensure_mgr(app) : 0;
     if (!mgr) return 0;
+    i32 tab_idx = note_app_find_tab_by_uid(app, tab->tab_uid);
+    if (tab_idx < 0) tab_idx = app->active_tab;
     if (tab->is_scratch && tab->path[0] && (tab->doc.dirty || !tab->scratch_has_file)) {
         note_app_flush_scratches_and_undo(app, now_sec, 1);
     } else if (!tab->is_scratch && !tab->is_virtual_doc && tab->path[0] && tab->doc.dirty &&
                os_fs_stat(tab->path, 0, 0, 0)) {
-        (void)note_app_save_tab(app, app->active_tab, 0);
+        (void)note_app_save_tab(app, tab_idx, 0);
     }
     ArenaTemp sc = scratch_begin(0, 0);
     NoteTaskVars v = { .filepath = tab->path[0] ? str_from_cstr(tab->path) : str_from_cstr(tab->display_title) };
@@ -677,36 +727,17 @@ static b32 ntask_run_internal(NoteApp *app, NoteTab *tab, Str cmd_tpl, Str err_f
     }
     Str raw_s = str_make(raw.data, raw.len);
     Str clean_s = (raw.len > 0) ? note_console_strip_ansi(sc.arena, raw_s) : STR_EMPTY;
-    char ex_s[NTASK_NUM_CAP], *hdr = arena_push_raw(sc.arena, char, NTASK_HDR_CAP);
-    (void)(timed_out ? cstr_copy_cstr(ex_s, NTASK_NUM_CAP, "timeout") : cstr_fmt(ex_s, NTASK_NUM_CAP, "%d", exit_code));
-    isize hdr_len = cstr_fmt(hdr, NTASK_HDR_CAP, "$ %s\n[cwd: %s]  [exit: %s]  [elapsed: %d ms]\n"
-                             "------------------------------------------------------------\n", exp, cwd_c ? cwd_c : ".", ex_s, ms);
-    Str empty_note = (clean_s.len <= 0) ? STR("(no output)\n") : STR_EMPTY;
-    isize body_len = (clean_s.len > 0) ? clean_s.len : empty_note.len;
-    u8 *full = (u8 *)os_mem_alloc((usize)(hdr_len + body_len + 1));
-    if (full) {
-        mem_copy(full, hdr, (usize)hdr_len);
-        if (clean_s.len > 0 && clean_s.data) mem_copy(full + hdr_len, clean_s.data, (usize)clean_s.len);
-        else if (empty_note.len > 0) mem_copy(full + hdr_len, empty_note.data, (usize)empty_note.len);
-        full[hdr_len + body_len] = 0;
-        os_mem_free(mgr->last_output);
-        mgr->last_output = full;
-        mgr->last_output_len = hdr_len + body_len;
-        mgr->last_exit_code = exit_code;
-        mgr->last_elapsed_ms = ms;
-        mgr->has_output = 1;
-    }
-    i32 diag_n = note_tasks_parse_errors_to_overlays(app, clean_s, v.filedir, err_fmt);
+    mgr->last_exit_code = exit_code;
+    mgr->last_elapsed_ms = ms;
+    mgr->has_output = 1;
+    i32 diag_n = ntask_parse_errors_for_tab(app, tab_idx, clean_s, v.filedir, err_fmt);
     i32 first_diag = (diag_n > 0) ? i32_max(0, app->overlay_count - diag_n) : IDX_NONE;
     b32 auto_open_con = (raw.len > 0 || exit_code != 0 || timed_out) ? 1 : 0;
-    note_console_record_run(app, str_from_cstr(exp), cwd_c ? str_from_cstr(cwd_c) : STR("."),
-                            raw_s, exit_code, timed_out, ms, diag_n, auto_open_con, now_sec);
-    for (i32 ti = 0; app->tabs && mgr->last_output && ti < app->tab_count; ++ti) {
-        if (app->tabs[ti].is_virtual_doc && str_eq_nocase(str_from_cstr(app->tabs[ti].virtual_uri), STR("output://task"))) {
-            (void)ntask_write_output_tab(app, str_make(mgr->last_output, mgr->last_output_len), 0);
-            break;
-        }
-    }
+    Str tab_lbl = ncon_tab_display_label(tab);
+    note_console_record_run_for_tab(app, tab->tab_uid, tab_lbl, str_from_cstr(exp),
+                                    cwd_c ? str_from_cstr(cwd_c) : STR("."),
+                                    raw_s, exit_code, timed_out, ms, diag_n, auto_open_con, now_sec);
+    ntask_refresh_live_output_tab(app, sc.arena, tab->tab_uid, tab_lbl);
     char *toast_b = arena_push_raw(sc.arena, char, NOTE_TITLE_CAP);
     if (diag_n > 0 && first_diag >= 0) {
         (void)note_overlays_goto(app, first_diag);
@@ -732,6 +763,38 @@ static b32 ntask_run_internal(NoteApp *app, NoteTab *tab, Str cmd_tpl, Str err_f
     scratch_end(sc);
     return 1;
 }
+static b32 ntask_rerun_detached(NoteApp *app, const NoteConsoleChan *chan, f64 now_sec) {
+    if (!app || !chan || !chan->last_cmd[0]) return 0;
+    NoteTaskMgr *mgr = ntask_ensure_mgr(app);
+    if (!mgr) return 0;
+    ArenaTemp sc = scratch_begin(0, 0);
+    const char *cwd_c = (chan->last_cwd[0] && !cstr_eq(chan->last_cwd, ".")) ? chan->last_cwd : 0;
+    XmlBuf raw = {0};
+    i32 exit_code = IDX_NONE, ms = 0;
+    b32 timed_out = 0;
+    if (!ntask_exec_subproc(chan->last_cmd, cwd_c, STR_EMPTY, NTASK_DEF_TIMEOUT_MS, &raw, &exit_code, &timed_out, &ms)) {
+        scratch_end(sc);
+        xml_buf_free(&raw);
+        ntask_feedback(app, app->active_tab, "Task: failed to spawn shell", "Task: failed to spawn shell",
+                       NOTE_TOAST_ERR, NTASK_TOAST_ERR_SEC, now_sec);
+        return 0;
+    }
+    Str raw_s = str_make(raw.data, raw.len);
+    Str clean_s = (raw.len > 0) ? note_console_strip_ansi(sc.arena, raw_s) : STR_EMPTY;
+    mgr->last_exit_code = exit_code;
+    mgr->last_elapsed_ms = ms;
+    mgr->has_output = 1;
+    i32 diag_n = ntask_parse_errors_for_tab(app, IDX_NONE, clean_s, cwd_c ? str_from_cstr(cwd_c) : STR("."), STR_EMPTY);
+    u64 uid = chan->tab_uid;
+    Str lbl = chan->tab_label[0] ? str_from_cstr(chan->tab_label) : STR("Console");
+    note_console_record_run_for_tab(app, uid, lbl, str_from_cstr(chan->last_cmd),
+                                    cwd_c ? str_from_cstr(cwd_c) : STR("."),
+                                    raw_s, exit_code, timed_out, ms, diag_n, 1, now_sec);
+    ntask_refresh_live_output_tab(app, sc.arena, uid, lbl);
+    xml_buf_free(&raw);
+    scratch_end(sc);
+    return 1;
+}
 static NoteTab *ntask_runnable_tab(NoteApp *app, f64 now_sec) {
     NoteTab *tab = app ? note_app_active_tab(app) : 0;
     if (!tab || tab->is_diff || tab->is_virtual_doc) {
@@ -742,13 +805,9 @@ static NoteTab *ntask_runnable_tab(NoteApp *app, f64 now_sec) {
     }
     return tab;
 }
-b32 note_tasks_run_cmd(NoteApp *app, Str cmd_tpl, Str err_fmt, f64 now_sec) {
-    NoteTab *tab = ntask_runnable_tab(app, now_sec);
-    return tab ? ntask_run_internal(app, tab, cmd_tpl, err_fmt, NTASK_DEF_TIMEOUT_MS, now_sec) : 0;
-}
-b32 note_tasks_run_active(NoteApp *app, f64 now_sec) {
-    NoteTab *tab = ntask_runnable_tab(app, now_sec);
-    NoteTaskMgr *mgr = tab ? ntask_ensure_mgr(app) : 0;
+static b32 ntask_run_for_tab(NoteApp *app, NoteTab *tab, f64 now_sec) {
+    if (!app || !tab || tab->is_diff || tab->is_virtual_doc) return 0;
+    NoteTaskMgr *mgr = ntask_ensure_mgr(app);
     if (!mgr) return 0;
     ntask_poll_reload(app, mgr);
     Str ext = STR_EMPTY;
@@ -776,4 +835,12 @@ b32 note_tasks_run_active(NoteApp *app, f64 now_sec) {
     }
     scratch_end(sc);
     return ok;
+}
+b32 note_tasks_run_cmd(NoteApp *app, Str cmd_tpl, Str err_fmt, f64 now_sec) {
+    NoteTab *tab = ntask_runnable_tab(app, now_sec);
+    return tab ? ntask_run_internal(app, tab, cmd_tpl, err_fmt, NTASK_DEF_TIMEOUT_MS, now_sec) : 0;
+}
+b32 note_tasks_run_active(NoteApp *app, f64 now_sec) {
+    NoteTab *tab = ntask_runnable_tab(app, now_sec);
+    return tab ? ntask_run_for_tab(app, tab, now_sec) : 0;
 }

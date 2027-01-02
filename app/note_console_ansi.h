@@ -1,10 +1,11 @@
 #pragma once
 
 /*
- * app/note_console_ansi.h — Output Console State, ANSI CSI/SGR/OSC Parser,
- * Theme-Adaptive 16/256/24-bit Palette & Undo-Safe Span Snapshots (Pure C11).
+ * app/note_console_ansi.h — Output Console ANSI CSI/SGR/OSC Parser,
+ * Theme-Adaptive 16/256/24-bit Palette, Undo-Safe Span Snapshots & Run Recording (Pure C11).
  *
- * Included by app/note_console.h. Zero libc/POSIX, Win64 -Wstack-usage=4096 safe.
+ * Included by app/note_tasks.h and app/note_console.h.
+ * Zero libc/POSIX, Win64 -Wstack-usage=4096 safe.
  */
 
 #include "app/note_ui.h"
@@ -126,50 +127,10 @@ typedef struct {
     b32           valid;
     i32           undo_depth;
     i64           total_bytes;
+    u64           seq;
     NoteAnsiSpan *spans;
     i32           count;
 } NoteConsoleSnap;
-
-typedef struct {
-    b32             open;
-    b32             append_mode;
-    b32             word_wrap;
-    b32             has_run;
-    b32             last_timed_out;
-    i32             last_exit_code;
-    i32             last_elapsed_ms;
-    i32             last_diag_count;
-    char            last_cmd[NCON_CMD_CAP];
-    char            last_cwd[PATH_CAP];
-    NoteDoc         doc;
-    NoteAnsiSpan   *spans;
-    i32             span_count;
-    i32             span_cap;
-    NoteAnsiStyle  *styles;
-    i32             style_count;
-    i32             style_cap;
-    NoteConsoleSnap snaps[NCON_SNAP_CAP];
-    i32             snap_next;
-    ScrollState     scroll;
-    i32             scroll_x;
-    b32             selecting;
-    i32             click_count;
-    f64             last_click_sec;
-    i32             last_click_x;
-    i32             last_click_y;
-    i32             last_view_h;
-    i32             last_wrap_w;
-    b32             scroll_to_cursor;
-    b32             scroll_to_end;
-    i32            *wrap_prefix;
-    i32             wrap_lines;
-    i32             wrap_cap;
-    i32             wrap_total;
-    u64             wrap_gen;
-    i32             wrap_fpx;
-    i32             wrap_w;
-    b32             wrap_on;
-} NoteConsoleState;
 
 typedef struct {
     u8  fg_mode;
@@ -188,141 +149,46 @@ typedef struct {
     b32 is_last_subrow;
 } NoteConVisRow;
 
-/* ---- Lifecycle & State Access ---- */
-
-static NoteConsoleState *ncon_get(const NoteApp *app) {
-    const NoteAppV3State *v3 = note_app_v3_get(app);
-    return v3 ? (NoteConsoleState *)v3->console : 0;
-}
-
-static NoteConsoleState *ncon_ensure(NoteApp *app) {
-    NoteAppV3State *v3 = note_app_v3_ensure(app);
-    if (!v3) return 0;
-    if (!v3->console) {
-        NoteConsoleState *con = (NoteConsoleState *)os_mem_calloc(1, sizeof(NoteConsoleState));
-        if (!con) return 0;
-        doc_init(&con->doc);
-        con->word_wrap = 1;
-        v3->console = con;
-    }
-    return (NoteConsoleState *)v3->console;
-}
-
-void note_console_free(NoteApp *app) {
-    NoteAppV3State *v3 = app ? (NoteAppV3State *)app->v3_app : 0;
-    if (!v3 || !v3->console) return;
-    NoteConsoleState *con = (NoteConsoleState *)v3->console;
-    doc_free(&con->doc);
-    os_mem_free(con->spans);
-    os_mem_free(con->styles);
-    os_mem_free(con->wrap_prefix);
-    for (i32 i = 0; i < NCON_SNAP_CAP; ++i) {
-        os_mem_free(con->snaps[i].spans);
-    }
-    os_mem_free(con);
-    v3->console = 0;
-}
-
-void note_console_on_tab_closed(NoteApp *app, u64 tab_uid) {
-    (void)app;
-    (void)tab_uid;
-}
-
-void note_console_on_tab_switched(NoteApp *app, u64 tab_uid) {
-    (void)app;
-    (void)tab_uid;
-}
-
-b32 note_console_is_open(const NoteApp *app) {
-    const NoteConsoleState *con = ncon_get(app);
-    return (con && con->open) ? 1 : 0;
-}
-
-void note_console_set_open(NoteApp *app, b32 open, b32 focus_console) {
-    if (!app) return;
-    NoteConsoleState *con = open ? ncon_ensure(app) : ncon_get(app);
-    if (!con) return;
-    con->open = open ? 1 : 0;
-    if (open) {
-        if (focus_console) {
-            app->focus = FOCUS_CONSOLE;
-            app->caret_blink_epoch = app->last_time_sec;
-            app->caret_visible = 1;
-        }
-    } else if (app->focus == FOCUS_CONSOLE) {
-        app->focus = FOCUS_EDITOR;
-    }
-    app->fast_paint.valid = 0;
-    app->immediate_redraw = 1;
-}
-
-void note_console_toggle(NoteApp *app) {
-    if (!app) return;
-    NoteConsoleState *con = ncon_ensure(app);
-    if (!con) return;
-    if (!con->open) {
-        note_console_set_open(app, 1, 1);
-    } else if (app->focus != FOCUS_CONSOLE) {
-        app->focus = FOCUS_CONSOLE;
-        app->caret_blink_epoch = app->last_time_sec;
-        app->caret_visible = 1;
-        app->fast_paint.valid = 0;
-        app->immediate_redraw = 1;
-    } else {
-        note_console_set_open(app, 0, 0);
-    }
-}
-
-void note_console_set_append(NoteApp *app, b32 append_mode) {
-    NoteConsoleState *con = ncon_ensure(app);
-    if (!con) return;
-    con->append_mode = append_mode ? 1 : 0;
-    app->fast_paint.valid = 0;
-}
-
-b32 note_console_is_append(const NoteApp *app) {
-    const NoteConsoleState *con = ncon_get(app);
-    return (con && con->append_mode) ? 1 : 0;
-}
+#include "app/note_console_chan.h"
 
 /* ---- ANSI Span Storage, Snapshots & Edit Synchronization ---- */
 
-static const NoteAnsiStyle *ncon_ansi_style_get(const NoteConsoleState *con, AnsiStyleH h) {
+static const NoteAnsiStyle *ncon_ansi_style_get(const NoteConsoleChan *ch, AnsiStyleH h) {
     static const NoteAnsiStyle kPlain = { 0u, 0u, 0u, 0u, 0u, 0u };
     u16 idx = ansi_style_h_raw(h);
-    if (!con || !con->styles || idx == 0u || (i32)idx > con->style_count) return &kPlain;
-    return &con->styles[idx];
+    if (!ch || !ch->styles || idx == 0u || (i32)idx > ch->style_count) return &kPlain;
+    return &ch->styles[idx];
 }
 
-static AnsiStyleH ncon_ansi_intern_style(NoteConsoleState *con, u32 fg, u32 bg, u8 flags) {
-    if (!con || (fg == 0u && bg == 0u && flags == 0u)) return ansi_style_h_nil();
-    for (i32 i = 1; i <= con->style_count; ++i) {
-        if (con->styles[i].fg == fg && con->styles[i].bg == bg && con->styles[i].flags == flags) {
+static AnsiStyleH ncon_ansi_intern_style(NoteConsoleChan *ch, u32 fg, u32 bg, u8 flags) {
+    if (!ch || (fg == 0u && bg == 0u && flags == 0u)) return ansi_style_h_nil();
+    for (i32 i = 1; i <= ch->style_count; ++i) {
+        if (ch->styles[i].fg == fg && ch->styles[i].bg == bg && ch->styles[i].flags == flags) {
             return ansi_style_h_make((u16)i);
         }
     }
-    if (con->style_count >= NCON_MAX_STYLES) return ansi_style_h_nil();
-    if (con->style_count + 1 >= con->style_cap) {
-        i32 ncap = (con->style_cap > 0) ? (con->style_cap * 2) : NCON_STYLE_INIT_CAP;
+    if (ch->style_count >= NCON_MAX_STYLES) return ansi_style_h_nil();
+    if (ch->style_count + 1 >= ch->style_cap) {
+        i32 ncap = (ch->style_cap > 0) ? (ch->style_cap * 2) : NCON_STYLE_INIT_CAP;
         if (ncap > NCON_MAX_STYLES + 1) ncap = NCON_MAX_STYLES + 1;
         NoteAnsiStyle *nb = (NoteAnsiStyle *)os_mem_calloc((usize)ncap, sizeof(NoteAnsiStyle));
         if (!nb) return ansi_style_h_nil();
-        if (con->styles && con->style_count > 0) {
-            mem_copy(nb, con->styles, (usize)(con->style_count + 1) * sizeof(NoteAnsiStyle));
+        if (ch->styles && ch->style_count > 0) {
+            mem_copy(nb, ch->styles, (usize)(ch->style_count + 1) * sizeof(NoteAnsiStyle));
         }
-        os_mem_free(con->styles);
-        con->styles = nb;
-        con->style_cap = ncap;
+        os_mem_free(ch->styles);
+        ch->styles = nb;
+        ch->style_cap = ncap;
     }
-    i32 idx = ++con->style_count;
-    con->styles[idx].fg = fg;
-    con->styles[idx].bg = bg;
-    con->styles[idx].flags = flags;
+    i32 idx = ++ch->style_count;
+    ch->styles[idx].fg = fg;
+    ch->styles[idx].bg = bg;
+    ch->styles[idx].flags = flags;
     return ansi_style_h_make((u16)idx);
 }
 
-static void ncon_push_span(NoteConsoleState *con, i64 lo, i64 hi, const NoteAnsiCursor *ac) {
-    if (!con || !ac || hi <= lo || con->span_count >= NCON_MAX_SPANS) return;
+static void ncon_push_span(NoteConsoleChan *ch, i64 lo, i64 hi, const NoteAnsiCursor *ac) {
+    if (!ch || !ac || hi <= lo || ch->span_count >= NCON_MAX_SPANS) return;
     u8 flags = ac->attrs;
     if (ac->fg_mode == NCON_CM_IDX16) flags |= (u8)NCON_AF_FG_IDX;
     else if (ac->fg_mode == NCON_CM_RGB) flags |= (u8)NCON_AF_FG_RGB;
@@ -330,32 +196,32 @@ static void ncon_push_span(NoteConsoleState *con, i64 lo, i64 hi, const NoteAnsi
     else if (ac->bg_mode == NCON_CM_RGB) flags |= (u8)NCON_AF_BG_RGB;
     if (flags == 0u) return;
 
-    AnsiStyleH sh = ncon_ansi_intern_style(con, ac->fg_val, ac->bg_val, flags);
+    AnsiStyleH sh = ncon_ansi_intern_style(ch, ac->fg_val, ac->bg_val, flags);
     if (ansi_style_h_is_nil(sh)) return;
 
-    if (con->span_count > 0) {
-        NoteAnsiSpan *prev = &con->spans[con->span_count - 1];
+    if (ch->span_count > 0) {
+        NoteAnsiSpan *prev = &ch->spans[ch->span_count - 1];
         i64 prev_hi = prev->lo + (i64)prev->len;
         if (prev_hi == lo && ansi_style_h_eq(prev->style_h, sh) && (hi - prev->lo) <= (i64)NCON_SPAN_LEN_MAX) {
             prev->len = (u32)(hi - prev->lo);
             return;
         }
     }
-    while (lo < hi && con->span_count < NCON_MAX_SPANS) {
-        if (con->span_count >= con->span_cap) {
-            i32 ncap = (con->span_cap > 0) ? (con->span_cap * 2) : NCON_SNAP_INIT_CAP;
+    while (lo < hi && ch->span_count < NCON_MAX_SPANS) {
+        if (ch->span_count >= ch->span_cap) {
+            i32 ncap = (ch->span_cap > 0) ? (ch->span_cap * 2) : NCON_SNAP_INIT_CAP;
             if (ncap > NCON_MAX_SPANS) ncap = NCON_MAX_SPANS;
             NoteAnsiSpan *nb = (NoteAnsiSpan *)os_mem_alloc((usize)ncap * sizeof(NoteAnsiSpan));
             if (!nb) return;
-            if (con->spans && con->span_count > 0) {
-                mem_copy(nb, con->spans, (usize)con->span_count * sizeof(NoteAnsiSpan));
+            if (ch->spans && ch->span_count > 0) {
+                mem_copy(nb, ch->spans, (usize)ch->span_count * sizeof(NoteAnsiSpan));
             }
-            os_mem_free(con->spans);
-            con->spans = nb;
-            con->span_cap = ncap;
+            os_mem_free(ch->spans);
+            ch->spans = nb;
+            ch->span_cap = ncap;
         }
         u32 clen = (u32)i64_min(hi - lo, (i64)NCON_SPAN_LEN_MAX);
-        NoteAnsiSpan *sp = &con->spans[con->span_count++];
+        NoteAnsiSpan *sp = &ch->spans[ch->span_count++];
         sp->lo = lo;
         sp->len = clen;
         sp->style_h = sh;
@@ -364,66 +230,75 @@ static void ncon_push_span(NoteConsoleState *con, i64 lo, i64 hi, const NoteAnsi
     }
 }
 
-static void ncon_save_snap(NoteConsoleState *con) {
-    if (!con) return;
-    i32 depth = note_doc_undo_depth(&con->doc);
+static void ncon_save_snap(NoteConsoleChan *ch) {
+    if (!ch) return;
+    i32 depth = note_doc_undo_depth(&ch->doc);
     i32 slot = IDX_NONE;
     for (i32 i = 0; i < NCON_SNAP_CAP; ++i) {
-        if (con->snaps[i].valid && con->snaps[i].undo_depth == depth) {
+        if (ch->snaps[i].valid && ch->snaps[i].undo_depth == depth) {
             slot = i;
             break;
         }
     }
     if (slot < 0) {
-        slot = con->snap_next % NCON_SNAP_CAP;
-        con->snap_next++;
+        for (i32 i = 0; i < NCON_SNAP_CAP; ++i) {
+            if (!ch->snaps[i].valid) {
+                slot = i;
+                break;
+            }
+        }
     }
-    NoteConsoleSnap *sn = &con->snaps[slot];
+    if (slot < 0) {
+        slot = ch->snap_next % NCON_SNAP_CAP;
+        ch->snap_next++;
+    }
+    NoteConsoleSnap *sn = &ch->snaps[slot];
     os_mem_free(sn->spans);
     sn->spans = 0;
     sn->count = 0;
     sn->valid = 1;
     sn->undo_depth = depth;
-    sn->total_bytes = con->doc.total_bytes;
-    if (con->span_count > 0 && con->spans) {
-        sn->spans = (NoteAnsiSpan *)os_mem_alloc((usize)con->span_count * sizeof(NoteAnsiSpan));
+    sn->total_bytes = ch->doc.total_bytes;
+    sn->seq = ++ch->snap_seq;
+    if (ch->span_count > 0 && ch->spans) {
+        sn->spans = (NoteAnsiSpan *)os_mem_alloc((usize)ch->span_count * sizeof(NoteAnsiSpan));
         if (sn->spans) {
-            mem_copy(sn->spans, con->spans, (usize)con->span_count * sizeof(NoteAnsiSpan));
-            sn->count = con->span_count;
+            mem_copy(sn->spans, ch->spans, (usize)ch->span_count * sizeof(NoteAnsiSpan));
+            sn->count = ch->span_count;
         }
     }
 }
 
-static b32 ncon_restore_snap(NoteConsoleState *con) {
-    if (!con) return 0;
-    i32 depth = note_doc_undo_depth(&con->doc);
+static b32 ncon_restore_snap(NoteConsoleChan *ch) {
+    if (!ch) return 0;
+    i32 depth = note_doc_undo_depth(&ch->doc);
     for (i32 i = 0; i < NCON_SNAP_CAP; ++i) {
-        const NoteConsoleSnap *sn = &con->snaps[i];
-        if (!sn->valid || sn->undo_depth != depth || sn->total_bytes != con->doc.total_bytes) continue;
+        const NoteConsoleSnap *sn = &ch->snaps[i];
+        if (!sn->valid || sn->undo_depth != depth || sn->total_bytes != ch->doc.total_bytes) continue;
         if (sn->count <= 0) {
-            con->span_count = 0;
+            ch->span_count = 0;
             return 1;
         }
-        if (sn->count > con->span_cap) {
+        if (sn->count > ch->span_cap) {
             NoteAnsiSpan *nb = (NoteAnsiSpan *)os_mem_alloc((usize)sn->count * sizeof(NoteAnsiSpan));
             if (!nb) return 0;
-            os_mem_free(con->spans);
-            con->spans = nb;
-            con->span_cap = sn->count;
+            os_mem_free(ch->spans);
+            ch->spans = nb;
+            ch->span_cap = sn->count;
         }
-        if (sn->spans) mem_copy(con->spans, sn->spans, (usize)sn->count * sizeof(NoteAnsiSpan));
-        con->span_count = sn->count;
+        if (sn->spans) mem_copy(ch->spans, sn->spans, (usize)sn->count * sizeof(NoteAnsiSpan));
+        ch->span_count = sn->count;
         return 1;
     }
     return 0;
 }
 
-static void ncon_adjust_spans(NoteConsoleState *con, i64 edit_pos, i64 delta) {
-    if (!con || !con->spans || con->span_count <= 0 || delta == 0) return;
+static void ncon_adjust_spans(NoteConsoleChan *ch, i64 edit_pos, i64 delta) {
+    if (!ch || !ch->spans || ch->span_count <= 0 || delta == 0) return;
     i32 out = 0;
     i64 del_hi = (delta < 0) ? (edit_pos - delta) : edit_pos;
-    for (i32 i = 0; i < con->span_count; ++i) {
-        NoteAnsiSpan sp = con->spans[i];
+    for (i32 i = 0; i < ch->span_count; ++i) {
+        NoteAnsiSpan sp = ch->spans[i];
         i64 sp_lo = sp.lo;
         i64 sp_hi = sp.lo + (i64)sp.len;
         if (delta > 0) {
@@ -444,10 +319,10 @@ static void ncon_adjust_spans(NoteConsoleState *con, i64 edit_pos, i64 delta) {
         if (sp_hi > sp_lo) {
             sp.lo = sp_lo;
             sp.len = (u32)i64_min(sp_hi - sp_lo, (i64)NCON_SPAN_LEN_MAX);
-            con->spans[out++] = sp;
+            ch->spans[out++] = sp;
         }
     }
-    con->span_count = out;
+    ch->span_count = out;
 }
 
 /* ---- ANSI CSI / SGR / OSC Parser & Palette ---- */
@@ -535,7 +410,7 @@ static void ncon_apply_sgr(NoteAnsiCursor *ac, const i32 *params, i32 pcount) {
     }
 }
 
-static Str ncon_parse_ansi_stream(Arena *a, Str raw, i64 base_doc_off, NoteConsoleState *opt_con) {
+static Str ncon_parse_ansi_stream(Arena *a, Str raw, i64 base_doc_off, NoteConsoleChan *opt_ch) {
     if (!a || raw.len <= 0) return STR_EMPTY;
     u8 *dst = arena_push_raw(a, u8, raw.len + 1);
     isize out_n = 0;
@@ -553,9 +428,9 @@ static Str ncon_parse_ansi_stream(Arena *a, Str raw, i64 base_doc_off, NoteConso
                        raw.data[p] <= (u8)NCON_CSI_PARAM_HI) p++;
                 if (p < raw.len && raw.data[p] >= (u8)NCON_CSI_FINAL_LO &&
                     raw.data[p] <= (u8)NCON_CSI_FINAL_HI) {
-                    if (raw.data[p] == 'm' && opt_con) {
+                    if (raw.data[p] == 'm' && opt_ch) {
                         i64 cur_off = base_doc_off + (i64)out_n;
-                        ncon_push_span(opt_con, run_start, cur_off, &ac);
+                        ncon_push_span(opt_ch, run_start, cur_off, &ac);
                         i32 params[NCON_MAX_SGR_PARAMS];
                         i32 pc = 0;
                         isize s = i + 2;
@@ -611,9 +486,130 @@ static Str ncon_parse_ansi_stream(Arena *a, Str raw, i64 base_doc_off, NoteConso
         dst[out_n++] = ch;
         i++;
     }
-    if (opt_con) ncon_push_span(opt_con, run_start, base_doc_off + (i64)out_n, &ac);
+    if (opt_ch) ncon_push_span(opt_ch, run_start, base_doc_off + (i64)out_n, &ac);
     dst[out_n] = 0;
     return str_make(dst, out_n);
+}
+
+/* ---- Task Run Recording & Undoable Clear (Per-Channel) ---- */
+
+b32 note_console_clear(NoteApp *app, f64 now_sec) {
+    NoteConsoleMgr *mgr = ncon_mgr_get(app);
+    NoteConsoleChan *ch = mgr ? ncon_chan_at(mgr, mgr->active_chan) : 0;
+    if (!ch || ch->doc.total_bytes <= 0) return 0;
+    ncon_save_snap(ch);
+    b32 ok = doc_replace_range(&ch->doc, 0, ch->doc.total_bytes, STR_EMPTY, 0, 0, 0, now_sec);
+    if (ok) {
+        ch->span_count = 0;
+        ncon_save_snap(ch);
+        ch->scroll.cur_y = 0.0f;
+        ch->scroll.target_y = 0.0f;
+        ch->scroll_x = 0;
+        ncon_reset_find_matches(mgr);
+        app->fast_paint.valid = 0;
+        app->immediate_redraw = 1;
+    }
+    return ok;
+}
+
+static void note_console_record_run_for_tab(NoteApp *app, u64 tab_uid, Str tab_label,
+                                            Str cmd, Str cwd, Str raw_out,
+                                            i32 exit_code, b32 timed_out, i32 elapsed_ms,
+                                            i32 diag_count, b32 auto_open, f64 now_sec) {
+    if (!app) return;
+    NoteConsoleMgr *mgr = ncon_mgr_ensure(app);
+    if (!mgr) return;
+    ConsoleChanH ch_h = console_chan_h_nil();
+    NoteConsoleChan *ch = ncon_ensure_chan_for_tab(app, tab_uid, tab_label, &ch_h);
+    if (!ch || console_chan_h_is_nil(ch_h)) return;
+
+    if (!mgr->pinned || console_chan_h_is_nil(mgr->active_chan) ||
+        console_chan_h_eq(mgr->active_chan, ch_h)) {
+        ncon_select_chan(mgr, ch_h);
+    }
+
+    ch->has_run = 1;
+    ch->last_exit_code = exit_code;
+    ch->last_timed_out = timed_out ? 1 : 0;
+    ch->last_elapsed_ms = elapsed_ms;
+    ch->last_diag_count = diag_count;
+    cstr_copy(ch->last_cmd, NCON_CMD_CAP, cmd);
+    cstr_copy(ch->last_cwd, PATH_CAP, cwd);
+
+    ArenaTemp sc = scratch_begin(0, 0);
+    b32 do_append = (mgr->append_mode && ch->doc.total_bytes > 0) ? 1 : 0;
+    char *hdr_b = arena_push_raw(sc.arena, char, NCON_HDR_CAP);
+    char ex_s[NCON_NUM_CAP];
+    if (timed_out) cstr_copy_cstr(ex_s, NCON_NUM_CAP, "timeout");
+    else cstr_fmt(ex_s, NCON_NUM_CAP, "%d", exit_code);
+    isize hlen = 0;
+    if (do_append) {
+        hlen = cstr_fmt(hdr_b, NCON_HDR_CAP,
+                        "\n\xE2\x94\x80\xE2\x94\x80\xE2\x94\x80 $ %.*s [exit: %s, %d ms] \xE2\x94\x80\xE2\x94\x80\xE2\x94\x80\n",
+                        (i32)cmd.len, cmd.cdata ? cmd.cdata : "", ex_s, elapsed_ms);
+    } else {
+        hlen = cstr_fmt(hdr_b, NCON_HDR_CAP,
+                        "$ %.*s\n[cwd: %.*s]  [exit: %s]  [elapsed: %d ms]\n",
+                        (i32)cmd.len, cmd.cdata ? cmd.cdata : "",
+                        (i32)(cwd.len > 0 ? cwd.len : 1), cwd.len > 0 ? cwd.cdata : ".",
+                        ex_s, elapsed_ms);
+    }
+
+    ncon_save_snap(ch);
+    i64 base_off = do_append ? ch->doc.total_bytes : 0;
+    if (!do_append) ch->span_count = 0;
+
+    /* Style the command header line subtly as dim ANSI */
+    NoteAnsiCursor dim_ac;
+    mem_zero(&dim_ac, sizeof(dim_ac));
+    dim_ac.attrs = (u8)NCON_AF_DIM;
+    ncon_push_span(ch, base_off, base_off + (i64)hlen, &dim_ac);
+
+    Str body_in = (raw_out.len > 0) ? raw_out : STR("(no output)\n");
+    Str clean_body = ncon_parse_ansi_stream(sc.arena, body_in, base_off + (i64)hlen, ch);
+    isize comb_len = hlen + clean_body.len;
+    u8 *comb = arena_push_raw(sc.arena, u8, comb_len + 1);
+    mem_copy(comb, hdr_b, (usize)hlen);
+    if (clean_body.len > 0) mem_copy(comb + hlen, clean_body.data, (usize)clean_body.len);
+    comb[comb_len] = 0;
+    Str repl = str_make(comb, comb_len);
+
+    i64 end_pos = base_off + (i64)comb_len;
+    if (do_append) {
+        (void)doc_replace_range(&ch->doc, ch->doc.total_bytes, ch->doc.total_bytes,
+                                repl, end_pos, end_pos, 0, now_sec);
+    } else {
+        (void)doc_replace_range(&ch->doc, 0, ch->doc.total_bytes,
+                                repl, end_pos, end_pos, 0, now_sec);
+    }
+    ncon_save_snap(ch);
+    if (!console_chan_h_eq(mgr->active_chan, ch_h)) {
+        ncon_trim_snaps(ch, NCON_INACTIVE_SNAP_CAP);
+    }
+
+    if (auto_open) {
+        mgr->open = 1;
+        /* Never steal focus from the editor on auto-open */
+        if (app->focus == FOCUS_SEARCH_PANEL) app->focus = FOCUS_EDITOR;
+        app->show_search_panel = 0;
+    }
+    ch->scroll_to_end = 1;
+    ch->scroll_x = 0;
+    mgr->find_hash = 0u;
+    app->fast_paint.valid = 0;
+    app->immediate_redraw = 1;
+    scratch_end(sc);
+}
+
+void note_console_record_run(NoteApp *app, Str cmd, Str cwd, Str raw_out,
+                             i32 exit_code, b32 timed_out, i32 elapsed_ms,
+                             i32 diag_count, b32 auto_open, f64 now_sec) {
+    const NoteTab *tab = app ? note_app_active_tab(app) : 0;
+    u64 uid = tab ? tab->tab_uid : 0u;
+    Str lbl = ncon_tab_display_label(tab);
+    note_console_record_run_for_tab(app, uid, lbl, cmd, cwd, raw_out,
+                                    exit_code, timed_out, elapsed_ms,
+                                    diag_count, auto_open, now_sec);
 }
 
 Str note_console_strip_ansi(Arena *a, Str raw) {
@@ -621,18 +617,12 @@ Str note_console_strip_ansi(Arena *a, Str raw) {
 }
 
 Str note_console_get_text(const NoteApp *app, Arena *a) {
-    const NoteConsoleState *con = ncon_get(app);
-    if (!con || !a || con->doc.total_bytes <= 0) return STR_EMPTY;
-    i64 len = con->doc.total_bytes;
-    u8 *buf = arena_push_raw(a, u8, (isize)len + 1);
-    i64 got = doc_read_bytes(&con->doc, 0, buf, len);
-    buf[got] = 0;
-    return str_make(buf, (isize)got);
+    return ncon_chan_read_text(ncon_active_chan(app), a);
 }
 
 i32 note_console_span_count(const NoteApp *app) {
-    const NoteConsoleState *con = ncon_get(app);
-    return con ? con->span_count : 0;
+    const NoteConsoleChan *ch = ncon_active_chan(app);
+    return ch ? ch->span_count : 0;
 }
 
 static Color ncon_rgb_color(u32 rgb) {

@@ -89,6 +89,33 @@ static u64 nmem_doc_bytes(const NoteDoc *d, u64 *io_orig_heap, u64 *io_orig_mmap
     return ed;
 }
 
+static u64 nmem_console_bytes(const NoteConsoleMgr *mgr, u64 *io_orig_heap,
+                              u64 *io_orig_mmap, u64 *io_undo) {
+    if (!mgr) return 0;
+    u64 b = (u64)sizeof(NoteConsoleMgr);
+    for (i32 ci = 1; ci <= NCON_MAX_CHANS; ++ci) {
+        const NoteConsoleChan *ch = mgr->chans[ci];
+        if (!ch) continue;
+        b += (u64)sizeof(NoteConsoleChan);
+        b += nmem_doc_bytes(&ch->doc, io_orig_heap, io_orig_mmap, io_undo);
+        if (ch->spans && ch->span_cap > 0) {
+            b += (u64)ch->span_cap * (u64)sizeof(NoteAnsiSpan);
+        }
+        if (ch->styles && ch->style_cap > 0) {
+            b += (u64)ch->style_cap * (u64)sizeof(NoteAnsiStyle);
+        }
+        if (ch->wrap_prefix && ch->wrap_cap > 0) {
+            b += (u64)ch->wrap_cap * (u64)sizeof(i32);
+        }
+        for (i32 si = 0; si < NCON_SNAP_CAP; ++si) {
+            if (ch->snaps[si].valid && ch->snaps[si].spans && ch->snaps[si].count > 0) {
+                b += (u64)ch->snaps[si].count * (u64)sizeof(NoteAnsiSpan);
+            }
+        }
+    }
+    return b;
+}
+
 void note_mem_snapshot(const NoteApp *app, NoteMemSnapshot *out) {
     if (!out) return;
     mem_zero(out, sizeof(*out));
@@ -144,18 +171,12 @@ void note_mem_snapshot(const NoteApp *app, NoteMemSnapshot *out) {
             if (ps->files && ps->file_cap > 0) views += (u64)ps->file_cap * (u64)sizeof(NoteProjFile);
         }
         if (v3->console) {
-            const NoteConsoleState *cs = (const NoteConsoleState *)v3->console;
-            views += (u64)sizeof(NoteConsoleState);
-            views += nmem_doc_bytes(&cs->doc, &out->doc_orig_heap_bytes,
-                                    &out->doc_orig_mmap_bytes, &out->undo_bytes);
-            if (cs->spans && cs->span_cap > 0) {
-                views += (u64)cs->span_cap * (u64)sizeof(NoteAnsiSpan);
-            }
-            if (cs->styles && cs->style_cap > 0) {
-                views += (u64)cs->style_cap * (u64)sizeof(NoteAnsiStyle);
-            }
+            views += nmem_console_bytes((const NoteConsoleMgr *)v3->console,
+                                        &out->doc_orig_heap_bytes,
+                                        &out->doc_orig_mmap_bytes, &out->undo_bytes);
         }
     }
+    views += note_unity_ram_bytes(app);
     out->tab_count = app->tab_count;
     for (i32 i = 0; app->tabs && i < app->tab_count; ++i) {
         const NoteTab *t = &app->tabs[i];
