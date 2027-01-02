@@ -416,6 +416,7 @@ b32  note_kbd_assign_handle_key(NoteApp *app, const OS_Input *inp, b32 *out_redr
 void note_kbd_assign_draw(NoteUi *ui);
 void note_kbd_assign_free(NoteApp *app);
 void note_theme_studio_free(NoteApp *app);
+void note_ts_sanitize_slug(Str in, char *out, isize cap);
 b32  note_bincache_save_session(const NoteApp *app);
 b32  note_bincache_load_session(NoteApp *app);
 

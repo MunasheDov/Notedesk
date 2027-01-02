@@ -480,7 +480,11 @@ static void test_smart_wrap_selection(void) {
     test_tbl_step_input(app, fb_px, fb_w, fb_h, OS_KEY_NONE, 0, STR(")"), 230.5);
     CHECK(doc_equals(&t->doc, "[{`)`}]"));
 
-    /* Anti-irritation guards: no selection never auto-closes, pure WS / single-char ' / multiline quotes replace */
+    /* Anti-irritation guards: with auto_close_pairs OFF no selection never auto-closes, pure WS / single-char ' / multiline quotes replace */
+    {
+        NoteAppV3State *v3 = note_app_v3_ensure(app);
+        if (v3) v3->auto_close_pairs = 0;
+    }
     doc_set_text_mem(&t->doc, STR("foo"));
     doc_move_cursor(&t->doc, 3, 0);
     test_tbl_step_input(app, fb_px, fb_w, fb_h, OS_KEY_NONE, 0, STR("("), 230.6);

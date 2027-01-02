@@ -332,7 +332,7 @@ static void note_ts_activate_saved_slug(NoteApp *app, const char *slug, f64 now_
     }
 }
 
-static void note_ts_sanitize_slug(Str in, char *out, isize cap) {
+void note_ts_sanitize_slug(Str in, char *out, isize cap) {
     if (!out || cap <= 0) return;
     isize w = 0;
     for (isize i = 0; i < in.len && w + 1 < cap; ++i) {

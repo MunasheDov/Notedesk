@@ -34,6 +34,12 @@
 #include "app/test_w38_log_minimap.h"
 #include "app/test_w38_ui_popovers.h"
 #include "app/test_w38_search_ipc.h"
+#include "app/test_w39_plat_codecs.h"
+#include "app/test_w39_core.h"
+#include "app/test_w39_rich.h"
+#include "app/test_w39_sheets.h"
+#include "app/test_w39_tabs_split.h"
+#include "app/test_w39_pop_ipc.h"
 
 static void run_wave_ext_tests(void) {
     run_w29_handle_tests();
@@ -68,4 +74,10 @@ static void run_wave_ext_tests(void) {
     run_w38_log_minimap_tests();
     run_w38_ui_popovers_tests();
     run_w38_search_ipc_tests();
+    run_w39_plat_codecs_tests();
+    run_w39_core_tests();
+    run_w39_rich_tests();
+    run_w39_sheets_tests();
+    run_w39_tabs_split_tests();
+    run_w39_pop_ipc_tests();
 }
