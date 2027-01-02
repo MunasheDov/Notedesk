@@ -119,6 +119,11 @@ static void note_ctx_exec_tab_extra(NoteApp *app, i32 kind, f64 now_sec) {
         if (!ext) return;
         if (ext->pinned) {
             ext->pinned = 0;
+            i32 pin_end = 0;
+            for (i32 i = 0; i < app->tab_count; ++i) {
+                if (note_ctx_tab_is_pinned(&app->tabs[i])) pin_end++;
+            }
+            if (tab_idx < pin_end) note_app_reorder_tab(app, tab_idx, pin_end);
             note_app_set_status(app, "Tab unpinned");
         } else {
             ext->pinned = 1;
@@ -132,8 +137,16 @@ static void note_ctx_exec_tab_extra(NoteApp *app, i32 kind, f64 now_sec) {
         }
     } else if (kind == CPOP_TAB_X_CLOSE_R && tab_idx >= 0 && tab_idx < app->tab_count) {
         for (i32 i = app->tab_count - 1; i > tab_idx; --i) {
-            if (!note_ctx_tab_is_pinned(&app->tabs[i])) {
+            NoteTab *t = &app->tabs[i];
+            if (!note_ctx_tab_is_pinned(t) && (t->is_scratch || t->is_diff || t->is_virtual_doc || !t->doc.dirty)) {
                 note_app_close_tab(app, i, 1);
+            }
+        }
+        for (i32 i = app->tab_count - 1; i > tab_idx; --i) {
+            NoteTab *t = &app->tabs[i];
+            if (!note_ctx_tab_is_pinned(t) && t->doc.dirty) {
+                note_app_close_tab(app, i, 0);
+                break;
             }
         }
     } else if (kind == CPOP_TAB_X_CLOSE_SAVE) {
@@ -162,9 +175,8 @@ static void note_ctx_exec_tab_extra(NoteApp *app, i32 kind, f64 now_sec) {
             os_reveal_in_file_manager(t->path);
         }
     } else if (kind == CPOP_TAB_X_SPLIT_R && tab_idx >= 0 && tab_idx < app->tab_count) {
-        app->split_active = 1;
-        app->split_tab = tab_h_from_idx0(tab_idx);
-        app->fast_paint.valid = 0;
+        note_split_set_secondary_tab(app, tab_idx);
+        app->split_focus_right = 0;
     }
 }
 

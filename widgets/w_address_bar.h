@@ -212,6 +212,7 @@ static void w_addr_bar_draw_dropdown(UiFrame *f, const UiStyle *st, WAddrBar *ba
     UiFrame uf = *f;
     if (st) uf.style = st;
     const UiStyle *use_st = uf.style;
+    if (!use_st) return;
     f32 z = (uf.scale > 0.0f) ? uf.scale : 1.0f;
     i32 pad = ui_sc(z, WADDR_PAD_DP, WADDR_PAD_MIN);
     i32 row_h = ui_sc(z, WADDR_ROW_H_DP, WADDR_ROW_MIN_H);

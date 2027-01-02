@@ -74,8 +74,16 @@ static const f32 NTDU_MAX_RESTORE_X  = 0.35f;
 
 /* ---- Lifecycle & Smooth Slide Animation ---- */
 
+static i32 g_drag_prev_active = IDX_NONE;
+
+static b32 ntdu_tab_is_pinned(const NoteTab *tab) {
+    if (!tab || !tab->v3_ext) return 0;
+    return ((const NoteTabV3Ext *)tab->v3_ext)->pinned ? 1 : 0;
+}
+
 static inline void note_tab_drag_begin(NoteApp *app, i32 ti, i32 mx, i32 my, i32 tab_x) {
     if (!app) return;
+    g_drag_prev_active = app->active_tab;
     app->dragging_tab = tab_h_from_idx0(ti);
     app->drag_tab_start_x = mx;
     app->tab_drag_state = TAB_DRAG_PRESSED;
@@ -392,15 +400,13 @@ static inline void note_tab_drag_update_and_draw(NoteUi *ui, ChromeAnchors *ca, 
         app->dragging_tab = tab_h_nil();
         app->drag_tab_target = tab_h_nil();
         if (dropped_split) {
-            app->split_active = 1;
-            app->split_tab = tab_h_from_idx0(from);
-            app->split_focus_right = 1;
-            if (app->split_ratio <= NTDU_SPLIT_RATIO_EPS || app->split_ratio >= 1.0f - NTDU_SPLIT_RATIO_EPS) {
-                app->split_ratio = NTDU_HALF_F32;
+            i32 prev = g_drag_prev_active;
+            g_drag_prev_active = IDX_NONE;
+            if (prev >= 0 && prev < app->tab_count && prev != from) {
+                app->active_tab = prev;
             }
-            app->tabs[app->active_tab].max_scroll_valid = 0;
-            app->tabs[from].max_scroll_valid = 0;
-            app->fast_paint.valid = 0;
+            note_split_set_secondary_tab(app, from);
+            app->split_focus_right = 1;
             *ui->f.needs_redraw = 1;
         } else if (was_active && !app->tabs[from].is_diff && (was_detached || was_win_move)) {
             note_tab_drag_complete_detached(app, v3, from, was_win_move ? 1 : 0);
@@ -549,6 +555,7 @@ static inline void note_tab_drag_update_and_draw(NoteUi *ui, ChromeAnchors *ca, 
         i32 cx = gx + src_r.w / 2;
 
         if (from > 0 && ca->tab_rects[from - 1].w > 0 &&
+            ntdu_tab_is_pinned(&app->tabs[from]) == ntdu_tab_is_pinned(&app->tabs[from - 1]) &&
             cx < ca->tab_rects[from - 1].x + ca->tab_rects[from - 1].w / 2) {
             note_app_reorder_tab(app, from, from - 1);
             if (v3) v3->tab_anim_off_x[from] -= (f32)src_r.w;
@@ -558,6 +565,7 @@ static inline void note_tab_drag_update_and_draw(NoteUi *ui, ChromeAnchors *ca, 
             from = from - 1;
             app->animating = 1;
         } else if (from + 1 < app->tab_count && ca->tab_rects[from + 1].w > 0 &&
+                   ntdu_tab_is_pinned(&app->tabs[from]) == ntdu_tab_is_pinned(&app->tabs[from + 1]) &&
                    cx > ca->tab_rects[from + 1].x + ca->tab_rects[from + 1].w / 2) {
             note_app_reorder_tab(app, from, from + 1);
             if (v3) v3->tab_anim_off_x[from] += (f32)src_r.w;

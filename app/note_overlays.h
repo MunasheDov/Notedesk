@@ -885,3 +885,64 @@ static void ovl_draw_hover_card(NoteUi *ui, Rect bounds, const OvlHoverTip *tip,
     canvas_pop_clip(c);
     canvas_pop_clip(c);
 }
+
+static void note_tab_h_on_close(TabH *h, i32 closed_idx) {
+    if (!h || !tab_h_is_valid(*h)) return;
+    i32 ti = tab_h_to_idx0(*h);
+    if (ti == closed_idx) *h = tab_h_nil();
+    else if (ti > closed_idx) *h = tab_h_from_idx0(ti - 1);
+}
+
+static void note_tab_h_on_reorder(TabH *h, i32 from_idx, i32 to_idx) {
+    if (!h || !tab_h_is_valid(*h)) return;
+    i32 ti = tab_h_to_idx0(*h);
+    if (ti == from_idx) *h = tab_h_from_idx0(to_idx);
+    else if (from_idx < ti && ti <= to_idx) *h = tab_h_from_idx0(ti - 1);
+    else if (to_idx <= ti && ti < from_idx) *h = tab_h_from_idx0(ti + 1);
+}
+
+void note_overlays_clear_tab(NoteApp *app, i32 tab_idx) {
+    if (!app || !app->overlays || app->overlay_count <= 0) return;
+    i32 dst = 0;
+    for (i32 i = 0; i < app->overlay_count; ++i) {
+        if (tab_h_is_valid(app->overlays[i].tab) && tab_h_to_idx0(app->overlays[i].tab) == tab_idx) {
+            continue;
+        }
+        if (dst != i) app->overlays[dst] = app->overlays[i];
+        dst++;
+    }
+    app->overlay_count = dst;
+}
+
+void note_overlays_on_tab_closed(NoteApp *app, i32 closed_idx) {
+    if (!app) return;
+    note_tab_h_on_close(&app->ctx_tab, closed_idx);
+    note_tab_h_on_close(&app->tab_hover, closed_idx);
+    note_tab_h_on_close(&app->autoscroll.tab, closed_idx);
+    note_tab_h_on_close(&app->save_toast.tab, closed_idx);
+    if (!app->overlays || app->overlay_count <= 0) return;
+    i32 dst = 0;
+    for (i32 i = 0; i < app->overlay_count; ++i) {
+        TabH h = app->overlays[i].tab;
+        if (tab_h_is_valid(h)) {
+            i32 ti = tab_h_to_idx0(h);
+            if (ti == closed_idx) continue;
+            if (ti > closed_idx) app->overlays[i].tab = tab_h_from_idx0(ti - 1);
+        }
+        if (dst != i) app->overlays[dst] = app->overlays[i];
+        dst++;
+    }
+    app->overlay_count = dst;
+}
+
+void note_overlays_on_tab_reordered(NoteApp *app, i32 from_idx, i32 to_idx) {
+    if (!app || from_idx == to_idx) return;
+    note_tab_h_on_reorder(&app->ctx_tab, from_idx, to_idx);
+    note_tab_h_on_reorder(&app->tab_hover, from_idx, to_idx);
+    note_tab_h_on_reorder(&app->autoscroll.tab, from_idx, to_idx);
+    note_tab_h_on_reorder(&app->save_toast.tab, from_idx, to_idx);
+    if (!app->overlays || app->overlay_count <= 0) return;
+    for (i32 i = 0; i < app->overlay_count; ++i) {
+        note_tab_h_on_reorder(&app->overlays[i].tab, from_idx, to_idx);
+    }
+}

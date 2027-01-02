@@ -407,6 +407,11 @@ static void note_split_draw_pane_hdr(NoteUi *ui, Rect hdr_r, i32 tab_idx, b32 is
     note_surface_end(c);
 }
 
+static struct {
+    b32 dragging_vbar;
+    i32 vbar_grab_y;
+} g_split_sec_vbar = {0};
+
 static void note_split_draw_secondary(NoteUi *ui, Rect sec_r, void (*draw_one)(NoteUi *, Rect)) {
     NoteApp *app = ui->app;
     i32 saved_active = app->active_tab;
@@ -414,6 +419,7 @@ static void note_split_draw_secondary(NoteUi *ui, Rect sec_r, void (*draw_one)(N
     NoteTab *cur_tab = &app->tabs[saved_active];
     NoteSplitSavedPane saved;
     mem_zero(&saved, sizeof(saved));
+    i32 saved_vbar_grab_y = 0;
 
     if (same_file) {
         saved.top_line = cur_tab->top_line;
@@ -430,6 +436,7 @@ static void note_split_draw_secondary(NoteUi *ui, Rect sec_r, void (*draw_one)(N
         saved.dragging_hbar = cur_tab->dragging_hbar;
         saved.selecting_text = cur_tab->selecting_text;
         saved.drag_text_state = cur_tab->drag_text_state;
+        saved_vbar_grab_y = cur_tab->vbar_grab_y;
 
         cur_tab->top_line = app->split_top_line;
         cur_tab->top_subrow = app->split_top_sub;
@@ -440,7 +447,12 @@ static void note_split_draw_secondary(NoteUi *ui, Rect sec_r, void (*draw_one)(N
         cur_tab->doc.cursor = app->split_cursor;
         cur_tab->doc.sel_anchor = app->split_sel_anchor;
         cur_tab->doc.has_sel = app->split_has_sel;
-        cur_tab->dragging_vbar = 0;
+        if (!ui->f.inp->btn_down[OS_MBTN_LEFT]) {
+            g_split_sec_vbar.dragging_vbar = 0;
+            g_split_sec_vbar.vbar_grab_y = 0;
+        }
+        cur_tab->dragging_vbar = g_split_sec_vbar.dragging_vbar;
+        cur_tab->vbar_grab_y = g_split_sec_vbar.vbar_grab_y;
         cur_tab->dragging_hbar = 0;
         cur_tab->selecting_text = 0;
         cur_tab->drag_text_state = DRAG_TEXT_IDLE;
@@ -499,7 +511,10 @@ static void note_split_draw_secondary(NoteUi *ui, Rect sec_r, void (*draw_one)(N
         cur_tab->doc.sel_anchor = saved.sel_anchor;
         cur_tab->doc.has_sel = saved.has_sel;
         cur_tab->max_scroll_valid = 0;
+        g_split_sec_vbar.dragging_vbar = cur_tab->dragging_vbar;
+        g_split_sec_vbar.vbar_grab_y = cur_tab->vbar_grab_y;
         cur_tab->dragging_vbar = saved.dragging_vbar;
+        cur_tab->vbar_grab_y = saved_vbar_grab_y;
         cur_tab->dragging_hbar = saved.dragging_hbar;
         cur_tab->selecting_text = saved.selecting_text;
         cur_tab->drag_text_state = saved.drag_text_state;
@@ -512,6 +527,8 @@ b32 note_split_render_panes(NoteUi *ui, Rect ed_r, void (*draw_one)(NoteUi *, Re
     if (!ui || !ui->app || !draw_one) return 0;
     NoteApp *app = ui->app;
     if (!app->split_active || !app->tabs || app->tab_count <= 0 || ed_r.w < NSPLIT_MIN_TOTAL_W) {
+        g_split_sec_vbar.dragging_vbar = 0;
+        g_split_sec_vbar.vbar_grab_y = 0;
         draw_one(ui, ed_r);
         return 0;
     }

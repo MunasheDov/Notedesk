@@ -1,9 +1,9 @@
 #pragma once
 
-/*
- * app/note_scratch.h — Tabs, Scratch File System, Recent Files & Lifecycle Helpers (Pure C11).
- * Included exclusively by app/note_config.c to keep every translation unit concise and modular.
- */
+/* app/note_scratch.h — Tabs, Scratch File System, Recent Files & Lifecycle Helpers. */
+void note_overlays_clear_tab(NoteApp *app, i32 tab_idx);
+void note_overlays_on_tab_closed(NoteApp *app, i32 closed_idx);
+void note_overlays_on_tab_reordered(NoteApp *app, i32 from_idx, i32 to_idx);
 
 enum {
     NOTE_SCRATCH_ENTROPY_N      = 4,
@@ -569,6 +569,7 @@ i32 note_app_open_path_ex(NoteApp *app, const char *path, b32 is_scratch, b32 re
     if (reuse_active) {
         if (!cur_empty_scratch) note_viewstate_capture_tab(app, t);
         if (cur_empty_scratch && t->undo_cache_path[0]) (void)os_fs_remove(t->undo_cache_path);
+        note_overlays_clear_tab(app, idx);
         note_recovery_clear_tab(app, t);
         note_tab_free_resources(t);
     }
@@ -912,6 +913,7 @@ void note_app_close_tab(NoteApp *app, i32 idx, b32 force_discard) {
     i32 tail = app->tab_count - idx - 1;
     if (tail > 0) mem_move(&app->tabs[idx], &app->tabs[idx + 1], (usize)tail * sizeof(NoteTab));
     app->tab_count--;
+    note_overlays_on_tab_closed(app, idx);
 
     if (tab_h_to_idx0(app->confirm_close_tab) == idx) app->confirm_close_tab = tab_h_nil();
     else if (tab_h_to_idx0(app->confirm_close_tab) > idx) app->confirm_close_tab = tab_h_from_idx0(tab_h_to_idx0(app->confirm_close_tab) - 1);
@@ -950,6 +952,7 @@ void note_app_reorder_tab(NoteApp *app, i32 from_idx, i32 to_idx) {
                  (usize)(from_idx - to_idx) * sizeof(NoteTab));
     }
     app->tabs[to_idx] = *moved;
+    note_overlays_on_tab_reordered(app, from_idx, to_idx);
 
     if (app->active_tab == from_idx) {
         app->active_tab = to_idx;
