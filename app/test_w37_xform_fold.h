@@ -15,8 +15,8 @@ extern Rect note_v3_fold_pill_clamp_pub(Rect pr, Rect bounds, f32 dpi);
 
 enum {
     W37_BUF_CAP         = 256,
-    W37_WIN_W           = 960,
-    W37_WIN_H           = 600,
+    W37X_WIN_W           = 960,
+    W37X_WIN_H           = 600,
     W37_LARGE_FN_COUNT  = 26000,
     W37_LARGE_CHK_LINE  = 75000,
     W37_OLD_FOLD_CAP    = 4096,
@@ -43,7 +43,7 @@ enum {
     W37_CASE_KEBAB      = 2,
 };
 
-static const f64 W37_T0  = 10.0;
+static const f64 W37X_T0  = 10.0;
 static const f64 W37_T1  = 11.0;
 static const f32 W37_DPI = 1.0f;
 
@@ -60,35 +60,35 @@ static void test_w37_numeric_sort(void) {
     /* Signed negatives and decimals */
     NoteDoc d;
     doc_init(&d);
-    CHECK(doc_insert_text(&d, STR("42\n-5\n3.5\n100\n-50\n3.14\n0\n2\n9\n15"), W37_T0, 0));
+    CHECK(doc_insert_text(&d, STR("42\n-5\n3.5\n100\n-50\n3.14\n0\n2\n9\n15"), W37X_T0, 0));
     CHECK(doc_sort_lines_ex(&d, 0, 0, 1, W37_T1));
     w37_check_doc_eq(&d, STR("-50\n-5\n0\n2\n3.14\n3.5\n9\n15\n42\n100"));
     doc_free(&d);
 
     /* Leading whitespace, plus sign, leading-dot and trailing-dot decimals */
     doc_init(&d);
-    CHECK(doc_insert_text(&d, STR("  3.\n+10\n.5\n-0.25\n  -10"), W37_T0, 0));
+    CHECK(doc_insert_text(&d, STR("  3.\n+10\n.5\n-0.25\n  -10"), W37X_T0, 0));
     CHECK(doc_sort_lines_ex(&d, 0, 0, 1, W37_T1));
     w37_check_doc_eq(&d, STR("  -10\n-0.25\n.5\n  3.\n+10"));
     doc_free(&d);
 
     /* Descending numeric sort */
     doc_init(&d);
-    CHECK(doc_insert_text(&d, STR("3.14\n-5\n3.5\n-50"), W37_T0, 0));
+    CHECK(doc_insert_text(&d, STR("3.14\n-5\n3.5\n-50"), W37X_T0, 0));
     CHECK(doc_sort_lines_ex(&d, 1, 0, 1, W37_T1));
     w37_check_doc_eq(&d, STR("3.5\n3.14\n-5\n-50"));
     doc_free(&d);
 
     /* Equal-number case-insensitive tie-break */
     doc_init(&d);
-    CHECK(doc_insert_text(&d, STR("5 banana\n5 Apple\n-1 zebra\n-1 ant"), W37_T0, 0));
+    CHECK(doc_insert_text(&d, STR("5 banana\n5 Apple\n-1 zebra\n-1 ant"), W37X_T0, 0));
     CHECK(doc_sort_lines_ex(&d, 0, 0, 1, W37_T1));
     w37_check_doc_eq(&d, STR("-1 ant\n-1 zebra\n5 Apple\n5 banana"));
     doc_free(&d);
 
     /* Non-numeric natural fallback preserved */
     doc_init(&d);
-    CHECK(doc_insert_text(&d, STR("item10\nitem2\nItem1"), W37_T0, 0));
+    CHECK(doc_insert_text(&d, STR("item10\nitem2\nItem1"), W37X_T0, 0));
     CHECK(doc_sort_lines_ex(&d, 0, 1, 1, W37_T1));
     w37_check_doc_eq(&d, STR("Item1\nitem2\nitem10"));
     doc_free(&d);
@@ -97,7 +97,7 @@ static void test_w37_numeric_sort(void) {
 static void w37_check_ident_case(Str in_s, i32 mode, Str exp_s, b32 exp_changed) {
     NoteDoc d;
     doc_init(&d);
-    CHECK(doc_insert_text(&d, in_s, W37_T0, 0));
+    CHECK(doc_insert_text(&d, in_s, W37X_T0, 0));
     doc_move_cursor(&d, 1, 0);
     CHECK(doc_transform_ident_case(&d, mode, W37_T1) == exp_changed);
     w37_check_doc_eq(&d, exp_s);
@@ -125,7 +125,7 @@ static void test_w37_sheet_text_ref(void) {
         "Name,Val,Ref,Chain,Math,Empty\n"
         "hello,10,=A2,=C2,=A2+1,\n"
         "\"unclosed quote,2,3\",25,=A3,world,=SUM(A2:B3),\n";
-    CHECK(doc_insert_text(&d, str_make((const u8 *)kCsv, (isize)sizeof(kCsv) - 1), W37_T0, 0));
+    CHECK(doc_insert_text(&d, str_make((const u8 *)kCsv, (isize)sizeof(kCsv) - 1), W37X_T0, 0));
 
     char buf[W37_BUF_CAP];
     CHECK(str_eq(note_sheet_eval_cell_at_pub(&d, ',', STR("=A2"), W37_SHEET_ROW_1, W37_SHEET_COL_REF,
@@ -167,7 +167,7 @@ static void test_w37_sheet_text_ref(void) {
 
     /* Circular reference still produces #CIRC! */
     doc_init(&d);
-    CHECK(doc_insert_text(&d, STR("=B1,=A1\n"), W37_T0, 0));
+    CHECK(doc_insert_text(&d, STR("=B1,=A1\n"), W37X_T0, 0));
     CHECK(str_eq(note_sheet_eval_cell_at_pub(&d, ',', STR("=B1"), 0, 0, 0, buf, (isize)sizeof(buf)),
                  STR("#CIRC!")));
     doc_free(&d);
@@ -197,7 +197,7 @@ static void test_w37_large_file_fold(void) {
         for (i32 i = 0; i < W37_LARGE_FN_COUNT; ++i) {
             sb_fmt(&sb, "void f%d(void) {\n  return;\n}\n", i);
         }
-        CHECK(doc_insert_text(&tab->doc, str_make((const u8 *)sb.buf, sb.len), W37_T0, 0));
+        CHECK(doc_insert_text(&tab->doc, str_make((const u8 *)sb.buf, sb.len), W37X_T0, 0));
         os_mem_free(src);
 
         note_fold_all(app, tab, 1);
@@ -250,7 +250,7 @@ static void test_w37_fold_pill_clip(void) {
     app->word_wrap = 0;
 
     W24Frame fr;
-    CHECK(w24_frame_init(&fr, W37_WIN_W, W37_WIN_H, W37_T0));
+    CHECK(w24_frame_init(&fr, W37X_WIN_W, W37X_WIN_H, W37X_T0));
     if (fr.px) {
         NoteTab *tab = note_app_active_tab(app);
         CHECK(tab != 0);
@@ -262,7 +262,7 @@ static void test_w37_fold_pill_clip(void) {
                 "    return alpha + beta + gamma;\n"
                 "}\n";
             CHECK(doc_insert_text(&tab->doc, str_make((const u8 *)kLongFn, (isize)sizeof(kLongFn) - 1),
-                                  W37_T0, 0));
+                                  W37X_T0, 0));
             note_fold_all(app, tab, 1);
             CHECK(note_fold_line_is_hidden(tab, 1) == 1);
             w24_step(app, &fr, 0);

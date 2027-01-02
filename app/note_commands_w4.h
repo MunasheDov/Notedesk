@@ -532,6 +532,9 @@ static b32 note_cmd_exec_w4(NoteApp *app, NoteTab *tab, i32 target_tab, NoteCmdI
             if (!tab || tab->is_diff) return 0;
             if (doc_transform_ident_case(&tab->doc, (i32)(id - CMD_CASE_CAMEL), now_sec)) {
                 note_cmd_mark_tab_edited(app, tab, now_sec);
+                note_app_set_status(app, id == CMD_CASE_CAMEL ? "Converted to camelCase"
+                                       : (id == CMD_CASE_SNAKE ? "Converted to snake_case"
+                                                               : "Converted to kebab-case"));
             }
             return 1;
         case CMD_SORT_LINES_NOCASE:
@@ -539,6 +542,8 @@ static b32 note_cmd_exec_w4(NoteApp *app, NoteTab *tab, i32 target_tab, NoteCmdI
             if (!tab || tab->is_diff) return 0;
             if (doc_sort_lines_ex(&tab->doc, 0, id == CMD_SORT_LINES_NOCASE, id == CMD_SORT_LINES_NUMERIC, now_sec)) {
                 note_cmd_mark_tab_edited(app, tab, now_sec);
+                note_app_set_status(app, id == CMD_SORT_LINES_NUMERIC ? "Sorted lines numerically"
+                                                                      : "Sorted lines (case-insensitive)");
             }
             return 1;
         case CMD_INSERT_LINE_BELOW:

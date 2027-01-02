@@ -29,8 +29,10 @@ static void mcts_printf(const char *fmt, ...) {
 
 static f64 mcts_sqrt(f64 x) {
     if (x <= 0.0) return 0.0;
-    f64 g = (x >= 1.0) ? x : 1.0;
-    for (i32 i = 0; i < 12; ++i) g = 0.5 * (g + x / g);
+    f64 g = x;
+    while (g > 1e6) g *= 1e-3;
+    if (g < 1.0) g = 1.0;
+    for (i32 i = 0; i < 36; ++i) g = 0.5 * (g + x / g);
     return g;
 }
 
@@ -58,6 +60,9 @@ typedef struct {
     f64       sum_step_ms;
     i32       step_frames;
     char      slowest_label[48];
+    f32      *frame_ms_buf;
+    i32      *frame_ms_cnt;
+    i32       frame_ms_cap;
     i32       total_violations;
 } MctsSession;
 
@@ -143,6 +148,9 @@ static i32 mcts_step_frame_dt(MctsSession *s, const char *label, f64 dt_sec) {
     f64 dt_ms = (os_now_sec() - t0) * 1000.0;
     s->sum_step_ms += dt_ms;
     s->step_frames++;
+    if (s->frame_ms_buf && s->frame_ms_cnt && *s->frame_ms_cnt < s->frame_ms_cap) {
+        s->frame_ms_buf[(*s->frame_ms_cnt)++] = (f32)dt_ms;
+    }
     if (dt_ms > s->max_step_ms) {
         s->max_step_ms = dt_ms;
         cstr_copy_cstr(s->slowest_label, (isize)sizeof(s->slowest_label), label ? label : "mcts");
@@ -254,27 +262,31 @@ static i32 mcts_verify_invariants(MctsSession *s, const char *ctx) {
 }
 
 #include "app/test_mcts_stress.h"
+#include "app/test_mcts_oracles.h"
 
 /* ---- MCTS Coverage-Guided Stateful UI Fuzzer ---- */
 
 enum {
-    MCTS_MAX_STATES     = 4096,
-    MCTS_MAX_EDGES      = 16384,
-    MCTS_MAX_NODES      = 1024,
-    MCTS_MAX_TREE_EDGES = 16384,
-    MCTS_MAX_DEPTH      = 16,
-    MCTS_MAX_ACTIONS    = 96,
-    MCTS_MAX_WIDGET_IDS = 2048,
-    MCTS_SEED_COUNT     = 12,
+    MCTS_MAX_STATES     = 8192,
+    MCTS_MAX_EDGES      = 32768,
+    MCTS_MAX_NODES      = 2048,
+    MCTS_MAX_TREE_EDGES = 32768,
+    MCTS_MAX_DEPTH      = 20,
+    MCTS_MAX_ACTIONS    = 112,
+    MCTS_MAX_WIDGET_IDS = 4096,
+    MCTS_SEED_COUNT     = 16,
 };
 
 typedef u8 MctsActKind;
 enum {
-    MACT_WIDGET_CLICK = 0,
-    MACT_COMMAND      = 1,
-    MACT_EDITOR_INPUT = 2,
-    MACT_SCROLL       = 3,
-    MACT_VIEWPORT     = 4,
+    MACT_WIDGET_CLICK    = 0,
+    MACT_COMMAND         = 1,
+    MACT_EDITOR_INPUT    = 2,
+    MACT_SCROLL          = 3,
+    MACT_VIEWPORT        = 4,
+    MACT_WIDGET_RCLICK   = 5,
+    MACT_WIDGET_DBLCLICK = 6,
+    MACT_CHORD           = 7,
 };
 
 typedef struct {
@@ -330,38 +342,8 @@ typedef struct {
     i32          max_depth_seen;
     u64          rng;
     char         sqlite_seed_path[PATH_CAP];
+    MctsOracleStats oracles;
 } MctsEngine;
-
-static void mcts_hash_u64(u64 *h, u64 v) {
-    for (i32 i = 0; i < 8; ++i) {
-        *h ^= (v >> (u32)(i * 8)) & 0xFFull;
-        *h *= FNV1A_64_PRIME;
-    }
-}
-
-static u64 mcts_canonical_state_hash(const NoteApp *app) {
-    const NoteTab *tab = (app && app->tabs && app->active_tab >= 0 && app->active_tab < app->tab_count)
-                             ? &app->tabs[app->active_tab]
-                             : 0;
-    u64 h = FNV1A_64_OFFSET;
-    mcts_hash_u64(&h, (u64)app->popover);
-    mcts_hash_u64(&h, (u64)app->focus);
-    mcts_hash_u64(&h, tab ? (u64)tab->view_id : 0xFFull);
-    mcts_hash_u64(&h, tab ? (u64)tab->doc_mode : 0xFFull);
-    mcts_hash_u64(&h, (u64)app->tab_count);
-    mcts_hash_u64(&h, (u64)(app->split_active ? 1 : 0));
-    mcts_hash_u64(&h, (u64)(app->show_minimap ? 1 : 0));
-    mcts_hash_u64(&h, (u64)(app->show_dir_browser ? 1 : 0));
-    mcts_hash_u64(&h, (u64)(app->show_outline ? 1 : 0));
-    mcts_hash_u64(&h, (u64)(app->find_open ? 1 : 0));
-    mcts_hash_u64(&h, (u64)(app->replace_open ? 1 : 0));
-    mcts_hash_u64(&h, (u64)(app->goto_open ? 1 : 0));
-    mcts_hash_u64(&h, (u64)((tab && tab->doc.is_binary) ? 1 : 0));
-    mcts_hash_u64(&h, (u64)((tab && tab->doc.has_sel) ? 1 : 0));
-    mcts_hash_u64(&h, (u64)((tab && tab->doc.dirty) ? 1 : 0));
-    mcts_hash_u64(&h, (u64)(app->settings_show_diag ? 1 : 0));
-    return h ? h : 1ull;
-}
 
 static b32 mcts_set_insert(MctsHashSlot *tbl, i32 cap, i32 *cnt, u64 key) {
     u32 mask = (u32)(cap - 1);
@@ -475,6 +457,17 @@ static f32 mcts_command_prior(NoteCmdId id) {
         case CMD_UNFOLD_ALL:
         case CMD_TOGGLE_SPELL_CHECK:
         case CMD_SPREADSHEET_HELP:
+        case CMD_WORD_BLOCKQUOTE:
+        case CMD_SPREADSHEET_COND:
+        case CMD_TABLE_SORT_DESC:
+        case CMD_TABLE_SORT_ASC:
+        case CMD_TOGGLE_BOOKMARK:
+        case CMD_NEXT_BOOKMARK:
+        case CMD_SPLIT_SAME_FILE:
+        case CMD_REFLOW_PARAGRAPH:
+        case CMD_DEDUPE_LINES:
+        case CMD_CASE_CAMEL:
+        case CMD_CASE_SNAKE:
         case CMD_TOGGLE_WORD_WRAP:
         case CMD_TOGGLE_LINE_NUMBERS:
         case CMD_TOGGLE_WHITESPACE:
@@ -533,6 +526,17 @@ static i32 mcts_enumerate_actions(MctsEngine *e, const MctsSession *s, MctsActio
             .x = nd->clipped_rect.x + nd->clipped_rect.w / 2,
             .y = nd->clipped_rect.y + nd->clipped_rect.h / 2,
         };
+        if (n < cap - 32 && (nd->type_id == NOTE_WT_TAB || nd->type_id == UI_WT_BUTTON) &&
+            (mcts_rng_next(&e->rng) & 3u) == 0u) {
+            out[n++] = (MctsAction){
+                .kind = MACT_WIDGET_RCLICK,
+                .wtype = nd->type_id,
+                .action_key = ak ^ 0x52434C4Bull,
+                .prior = 2.15f,
+                .x = nd->clipped_rect.x + nd->clipped_rect.w / 2,
+                .y = nd->clipped_rect.y + nd->clipped_rect.h / 2,
+            };
+        }
     }
 
     /* 2. Top-level commands from kNoteCommands[] with realistic user priors */
@@ -573,6 +577,25 @@ static i32 mcts_enumerate_actions(MctsEngine *e, const MctsSession *s, MctsActio
             .sub_op = kInputs[i].op,
             .action_key = hash64_u64(0xE0000000ull | ((u64)kInputs[i].kind << 8u) | (u64)kInputs[i].op),
             .prior = kInputs[i].pri,
+        };
+    }
+    /* 4. Multi-step ComboDroid chords & editor double-click */
+    for (u8 co = 0; co < (u8)MCTS_CHORD_COUNT && n < cap - 1; ++co) {
+        if ((mcts_rng_next(&e->rng) & 1u) != 0u) continue;
+        out[n++] = (MctsAction){
+            .kind = MACT_CHORD,
+            .sub_op = co,
+            .action_key = hash64_u64(0xF0000000ull | (u64)co),
+            .prior = 2.25f,
+        };
+    }
+    if (n < cap) {
+        out[n++] = (MctsAction){
+            .kind = MACT_WIDGET_DBLCLICK,
+            .action_key = hash64_u64(0xF1000001ull),
+            .prior = 1.95f,
+            .x = s->w / 2,
+            .y = s->h / 2,
         };
     }
 
@@ -638,7 +661,7 @@ static i32 mcts_select_action_puct(MctsEngine *e, i32 node_idx, const MctsAction
             }
         }
         f64 denom = 1.0 + (f64)n_sa;
-        f64 jitter = (f64)(mcts_rng_next(&e->rng) & 0x3FFu) * 1e-6;
+        f64 jitter = (f64)(mcts_rng_next(&e->rng) & 0x3FFu) * 0.00025;
         f64 score = (q_sa / denom) + c_puct * (f64)acts[ai].prior * (sqrt_n / denom) + jitter;
         if (score > best_score) {
             best_score = score;
@@ -688,6 +711,15 @@ static i32 mcts_apply_action(MctsEngine *e, MctsSession *s, const MctsAction *ac
         s->inp.mouse_y = s->h / 2;
         s->inp.scroll_y = (act->sub_op == 0) ? 4.0f : -4.0f;
         viols += mcts_step_frame(s, "mcts_scroll");
+    } else if (act->kind == MACT_WIDGET_RCLICK) {
+        e->oracles.rclicks++;
+        viols += mcts_rclick_xy(s, act->x, act->y, "mcts_rclick");
+    } else if (act->kind == MACT_WIDGET_DBLCLICK) {
+        e->oracles.dblclicks++;
+        viols += mcts_dblclick_xy(s, act->x, act->y, "mcts_dblclick");
+    } else if (act->kind == MACT_CHORD) {
+        e->oracles.chords++;
+        viols += mcts_apply_chord(s, act->sub_op);
     } else if (act->kind == MACT_VIEWPORT) {
         static const i32 kW[3] = { 960, 1280, 1600 };
         static const i32 kH[3] = { 640, 720, 900 };
@@ -696,111 +728,6 @@ static i32 mcts_apply_action(MctsEngine *e, MctsSession *s, const MctsAction *ac
         viols += mcts_step_frame(s, "mcts_resize");
     }
     return viols;
-}
-
-static void mcts_load_seed_doc(MctsEngine *e, MctsSession *s, i32 seed_idx) {
-    mcts_reset_app(s, 1280, 720);
-    NoteTab *t = note_app_active_tab(s->app);
-    t->is_scratch = 0;
-
-    if (seed_idx == 0) {
-        cstr_copy_cstr(t->path, PATH_CAP, "/tmp/seed_notes.md");
-        cstr_copy_cstr(t->display_title, NOTE_TITLE_CAP, "seed_notes.md");
-        doc_set_text_mem(&t->doc, STR(
-            "# NoteDesk MCTS\n\n- [ ] Task one\n- [x] Task two\n\n"
-            "| Key | Val |\n| --- | --- |\n| A | 1 |\n\n```c\nint x = 1;\n```\n"));
-        t->lang = SYN_LANG_MARKDOWN;
-        (void)note_tab_set_view(s->app, t, VIEW_MD_HYBRID);
-    } else if (seed_idx == 1) {
-        cstr_copy_cstr(t->path, PATH_CAP, "/tmp/seed_code.c");
-        cstr_copy_cstr(t->display_title, NOTE_TITLE_CAP, "seed_code.c");
-        doc_set_text_mem(&t->doc, STR(
-            "#include <stdint.h>\nint add(int a, int b) {\n    return a + b;\n}\n"));
-        t->lang = SYN_LANG_C;
-    } else if (seed_idx == 2) {
-        cstr_copy_cstr(t->path, PATH_CAP, "/tmp/seed_data.csv");
-        cstr_copy_cstr(t->display_title, NOTE_TITLE_CAP, "seed_data.csv");
-        doc_set_text_mem(&t->doc, STR("id,item,price\n1,Alpha,10.5\n2,Beta,22.0\n3,Gamma,7.25\n"));
-        t->lang = SYN_LANG_CSV;
-        (void)note_tab_set_view(s->app, t, VIEW_TABLE);
-    } else if (seed_idx == 3) {
-        cstr_copy_cstr(t->path, PATH_CAP, "/tmp/seed_app.log");
-        cstr_copy_cstr(t->display_title, NOTE_TITLE_CAP, "seed_app.log");
-        doc_set_text_mem(&t->doc, STR(
-            "2026-04-01T10:00:00Z INFO boot ready=true\n"
-            "2026-04-01T10:00:01Z WARN cache miss key=abc\n"
-            "2026-04-01T10:00:02Z ERROR io timeout ms=500\n"));
-        t->lang = SYN_LANG_LOG;
-    } else if (seed_idx == 4) {
-        cstr_copy_cstr(t->path, PATH_CAP, "/tmp/seed_icon.svg");
-        cstr_copy_cstr(t->display_title, NOTE_TITLE_CAP, "seed_icon.svg");
-        doc_set_text_mem(&t->doc, STR(
-            "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 120 120\">"
-            "<rect x=\"10\" y=\"10\" width=\"100\" height=\"100\" fill=\"#3366cc\"/>"
-            "<circle cx=\"60\" cy=\"60\" r=\"32\" fill=\"#ffcc33\"/></svg>\n"));
-        t->lang = SYN_LANG_XML;
-        (void)note_tab_set_view(s->app, t, VIEW_VISUAL_PREVIEW);
-    } else if (seed_idx == 5) {
-        cstr_copy_cstr(t->path, PATH_CAP, "/tmp/seed_flow.dot");
-        cstr_copy_cstr(t->display_title, NOTE_TITLE_CAP, "seed_flow.dot");
-        doc_set_text_mem(&t->doc, STR("digraph G { A -> B -> C; B -> D; }\n"));
-        t->lang = SYN_LANG_DOT;
-        (void)note_tab_set_view(s->app, t, VIEW_VISUAL_PREVIEW);
-    } else if (seed_idx == 6) {
-        cstr_copy_cstr(t->path, PATH_CAP, "/tmp/seed_tri.obj");
-        cstr_copy_cstr(t->display_title, NOTE_TITLE_CAP, "seed_tri.obj");
-        doc_set_text_mem(&t->doc, STR(
-            "v 0 1 0\nv -1 -1 1\nv 1 -1 1\nv 0 -1 -1\n"
-            "f 1 2 3\nf 1 3 4\nf 1 4 2\nf 2 4 3\n"));
-        t->lang = SYN_LANG_OBJ;
-        (void)note_tab_set_view(s->app, t, VIEW_VISUAL_PREVIEW);
-    } else if (seed_idx == 7) {
-        u8 *pe = (u8 *)os_mem_alloc(1536u);
-        isize plen = pe ? mcts_build_pe32p_fixture(pe, 1536) : 0;
-        cstr_copy_cstr(t->path, PATH_CAP, "/tmp/seed_app.exe");
-        cstr_copy_cstr(t->display_title, NOTE_TITLE_CAP, "seed_app.exe");
-        if (pe && plen > 0) doc_set_text_mem(&t->doc, str_make(pe, plen));
-        os_mem_free(pe);
-        t->doc.is_binary = 1;
-        (void)note_tab_set_view(s->app, t, VIEW_BIN_INFO);
-    } else if (seed_idx == 8) {
-        if (e->sqlite_seed_path[0]) (void)note_app_open_path(s->app, e->sqlite_seed_path, 0);
-    } else if (seed_idx == 9) {
-        cstr_copy_cstr(t->path, PATH_CAP, "/tmp/seed_scene.unity");
-        cstr_copy_cstr(t->display_title, NOTE_TITLE_CAP, "seed_scene.unity");
-        doc_set_text_mem(&t->doc, STR(
-            "%YAML 1.1\n%TAG !u! tag:unity3d.com,2011:\n"
-            "--- !u!1 &100\nGameObject:\n  m_Name: Player\n  m_IsActive: 1\n"
-            "--- !u!4 &101\nTransform:\n  m_GameObject: {fileID: 100}\n  m_Father: {fileID: 0}\n"));
-        t->lang = SYN_LANG_UNITY_YAML;
-        (void)note_tab_set_view(s->app, t, VIEW_VISUAL_PREVIEW);
-    } else if (seed_idx == 10) {
-        cstr_copy_cstr(t->path, PATH_CAP, "/tmp/seed_doc.html");
-        cstr_copy_cstr(t->display_title, NOTE_TITLE_CAP, "seed_doc.html");
-        doc_set_text_mem(&t->doc, STR(
-            "<h1>Demo</h1><p>Example <code>scanf()</code>:</p>"
-            "<div class=\"sourceCode\"><table class=\"sourceCode c numberLines\"><tbody>"
-            "<tr><td class=\"lineNumbers\"><pre>1\n2\n</pre></td>"
-            "<td class=\"sourceCode\"><pre><code class=\"sourceCode c\">int a = 1;\nreturn a;</code></pre></td></tr>"
-            "</tbody></table></div>\n"));
-        t->lang = SYN_LANG_HTML;
-        (void)note_tab_set_view(s->app, t, VIEW_HTML_WYSIWYG);
-    } else {
-        cstr_copy_cstr(t->path, PATH_CAP, "/tmp/seed_calc.csv");
-        cstr_copy_cstr(t->display_title, NOTE_TITLE_CAP, "seed_calc.csv");
-        doc_set_text_mem(&t->doc, STR(
-            "Item,Qty,Price,Total\nWidget,4,12.50,=B2*C2\nGadget,2,35.00,=B3*C3\nSum,=SUM(B2:B3),=AVERAGE(C2:C3),=SUM(D2:D3)\n"));
-        t->lang = SYN_LANG_CSV;
-        (void)note_tab_set_view(s->app, t, VIEW_TABLE);
-    }
-
-    i32 comp = note_app_new_scratch_tab(s->app, 0);
-    if (comp >= 0) {
-        doc_set_text_mem(&s->app->tabs[comp].doc, STR("Companion tab text\nline two\n"));
-        s->app->tabs[comp].doc.dirty = 0;
-    }
-    note_app_record_recent(s->app, "/tmp/seed_notes.md", "seed_notes.md", 0);
-    note_app_record_recent(s->app, "/tmp/seed_code.c", "seed_code.c", 0);
 }
 
 static i32 mcts_run_fuzzer(MctsSession *s, u64 seed, i32 total_steps, MctsEngine *e) {
@@ -817,12 +744,16 @@ static i32 mcts_run_fuzzer(MctsSession *s, u64 seed, i32 total_steps, MctsEngine
     MctsAction *acts = (MctsAction *)os_mem_alloc((usize)MCTS_MAX_ACTIONS * sizeof(MctsAction));
     if (!acts) return 1;
 
+    s->frame_ms_buf = e->oracles.frame_ms;
+    s->frame_ms_cnt = &e->oracles.frame_count;
+    s->frame_ms_cap = MCTS_LAT_HIST_CAP;
     i32 step = 0;
     i32 rollout = 0;
     i32 viols = 0;
     while (step < total_steps && viols == 0) {
-        mcts_load_seed_doc(e, s, rollout % MCTS_SEED_COUNT);
+        mcts_load_seed_doc(e->sqlite_seed_path, s, rollout % MCTS_SEED_COUNT);
         rollout++;
+        e->oracles.trace_len = 0;
         viols += mcts_step_frame(s, "mcts_seed");
         viols += mcts_verify_invariants(s, "mcts_seed");
         if (viols > 0) break;
@@ -833,7 +764,7 @@ static i32 mcts_run_fuzzer(MctsSession *s, u64 seed, i32 total_steps, MctsEngine
         i32 plen = 0;
 
         for (i32 depth = 0; depth < MCTS_MAX_DEPTH && step < total_steps && viols == 0; ++depth) {
-            u64 sh = mcts_canonical_state_hash(s->app);
+            u64 sh = mcts_tiered_state_hash(s);
             (void)mcts_set_insert(e->states, MCTS_MAX_STATES, &e->unique_states, sh);
             i32 n_acts = mcts_enumerate_actions(e, s, acts, MCTS_MAX_ACTIONS);
             if (n_acts <= 0) break;
@@ -843,12 +774,22 @@ static i32 mcts_run_fuzzer(MctsSession *s, u64 seed, i32 total_steps, MctsEngine
             i32 ai = mcts_select_action_puct(e, nid, acts, n_acts, &edge_idx);
             if (ai < 0) break;
 
+            if (e->oracles.trace_len < MCTS_TRACE_CAP) {
+                e->oracles.trace[e->oracles.trace_len++] = (MctsTraceEntry){
+                    .kind = acts[ai].kind, .sub_op = acts[ai].sub_op,
+                    .x = acts[ai].x, .y = acts[ai].y, .cmd_id = acts[ai].cmd_id,
+                };
+            }
             b32 new_wtype = 0;
             viols += mcts_apply_action(e, s, &acts[ai], &new_wtype);
             viols += mcts_verify_invariants(s, "mcts_step");
+            viols += mcts_oracle_tab_geom(s, &e->oracles);
+            if ((step % MCTS_UNDO_STRIDE) == 0 && viols == 0) {
+                viols += mcts_oracle_undo_roundtrip(s, &e->oracles);
+            }
             step++;
 
-            u64 next_sh = mcts_canonical_state_hash(s->app);
+            u64 next_sh = mcts_tiered_state_hash(s);
             b32 new_state = mcts_set_insert(e->states, MCTS_MAX_STATES, &e->unique_states, next_sh);
             b32 new_edge = mcts_edge_insert(e, sh, acts[ai].action_key);
             f32 rew = 0.0f;
@@ -868,6 +809,8 @@ static i32 mcts_run_fuzzer(MctsSession *s, u64 seed, i32 total_steps, MctsEngine
                 break;
             }
         }
+        if (viols > 0) mcts_oracle_dump_trace(&e->oracles, seed, rollout);
+        mcts_oracle_sample_ram(&e->oracles);
 
         /* Backpropagate discounted cumulative return along the explored MCTS path */
         f32 ret = 0.0f;
@@ -956,16 +899,33 @@ int main(int argc, char **argv) {
         (void)os_mem_info(&m1);
         f64 avg_ms = (sess.step_frames > 0) ? (sess.sum_step_ms / (f64)sess.step_frames) : 0.0;
         const f64 mib = 1048576.0;
+        f64 p50 = 0.0;
+        f64 p95 = 0.0;
+        f64 p99 = 0.0;
+        f64 rss_slope = 0.0;
+        f64 rss_r2 = 0.0;
+        f64 priv_slope = 0.0;
+        f64 priv_r2 = 0.0;
+        mcts_oracle_percentiles(&eng->oracles, &p50, &p95, &p99);
+        mcts_oracle_ram_ols(eng->oracles.ram_rss_kb, eng->oracles.ram_count, &rss_slope, &rss_r2);
+        mcts_oracle_ram_ols(eng->oracles.ram_priv_kb, eng->oracles.ram_count, &priv_slope, &priv_r2);
         mcts_printf("MCTS_SUMMARY: seed=%llu steps=%d unique_states=%d unique_edges=%d "
-                    "widgets_hit=%d max_depth=%d elapsed_ms=%.1f avg_frame_ms=%.2f "
-                    "max_frame_ms=%.2f(%s) rss_mb=%.2f->%.2f peak_rss_mb=%.2f priv_mb=%.2f->%.2f "
-                    "violations=%d status=%s\n",
+                    "widgets_hit=%d max_depth=%d elapsed_ms=%.1f frame_ms(avg=%.2f p50=%.2f p95=%.2f p99=%.2f max=%.2f[%s]) "
+                    "rss_mb=%.2f->%.2f peak=%.2f priv=%.2f->%.2f ram_slope(rss=%.1fKB/r R2=%.2f priv=%.1fKB/r R2=%.2f) "
+                    "oracles(undo=%d/%d geom=%d/%d rclk=%d dbl=%d chords=%d) violations=%d status=%s\n",
                     seed, steps, eng->unique_states, eng->unique_edges,
-                    eng->unique_widgets, eng->max_depth_seen, elapsed_ms, avg_ms,
+                    eng->unique_widgets, eng->max_depth_seen, elapsed_ms, avg_ms, p50, p95, p99,
                     sess.max_step_ms, sess.slowest_label[0] ? sess.slowest_label : "none",
                     (f64)m0.rss_bytes / mib, (f64)m1.rss_bytes / mib, (f64)m1.peak_rss_bytes / mib,
                     (f64)m0.private_bytes / mib, (f64)m1.private_bytes / mib,
+                    rss_slope, rss_r2, priv_slope, priv_r2,
+                    eng->oracles.undo_checks, eng->oracles.undo_fails,
+                    eng->oracles.geom_checks, eng->oracles.geom_fails,
+                    eng->oracles.rclicks, eng->oracles.dblclicks, eng->oracles.chords,
                     mcts_viols, (mcts_viols == 0) ? "PASS" : "FAIL");
+        sess.frame_ms_buf = 0;
+        sess.frame_ms_cnt = 0;
+        sess.frame_ms_cap = 0;
         os_mem_free(eng);
     }
 

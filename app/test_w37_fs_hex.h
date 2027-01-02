@@ -11,8 +11,8 @@ extern const char *note_tab_mode_pill_label(const NoteTab *tab);
 extern void        note_hex_handle_keys_pub(NoteApp *app, NoteTab *tab, const OS_Input *inp, b32 *out_redraw);
 
 enum {
-    W37_WIN_W       = 960,
-    W37_WIN_H       = 640,
+    W37F_WIN_W       = 960,
+    W37F_WIN_H       = 640,
     W37_HEX_BYTES   = 16384,
     W37_SCROLL_ROW  = 120,
     W37_SEL_COL     = 5,
@@ -23,7 +23,7 @@ enum {
     W37_RO_NSEC     = 250000,
 };
 
-static const f64 W37_T0 = 20.0;
+static const f64 W37F_T0 = 20.0;
 
 static void test_w37_corrupt_epub_fallback(void) {
     mock_vfs_reset();
@@ -176,7 +176,7 @@ static void test_w37_hex_mode_pill_status_and_pagedown(void) {
     CHECK(cstr_eq(note_tab_mode_pill_label(tab), "Binary"));
 
     W24Frame fr;
-    CHECK(w24_frame_init(&fr, W37_WIN_W, W37_WIN_H, W37_T0));
+    CHECK(w24_frame_init(&fr, W37F_WIN_W, W37F_WIN_H, W37F_T0));
     if (fr.px) {
         w24_step(app, &fr, 0);
         CHECK(app->anchors.enc_btn.w > 0);

@@ -26,6 +26,10 @@
 #include "app/test_w36_sheet.h"
 #include "app/test_w36_ipc_ram.h"
 #include "app/test_w36_views.h"
+#include "app/test_w37_split_zoom.h"
+#include "app/test_w37_xform_fold.h"
+#include "app/test_w37_fs_hex.h"
+#include "app/test_w37_ipc.h"
 
 static void run_wave_ext_tests(void) {
     run_w29_handle_tests();
@@ -52,4 +56,8 @@ static void run_wave_ext_tests(void) {
     run_w36_sheet_tests();
     run_w36_ipc_ram_tests();
     run_w36_views_tests();
+    run_w37_split_zoom_tests();
+    run_w37_xform_fold_tests();
+    run_w37_fs_hex_tests();
+    run_w37_ipc_tests();
 }
