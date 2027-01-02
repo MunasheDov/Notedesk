@@ -1,5 +1,17 @@
 # Changelog
 
+## 0.4.4
+- Fixed Graphviz `.dot` preview so graphs render cleanly again instead of showing a blank canvas, and made zoomed-in SVG curves smoother with a clearer dark-mode background swatch.
+- Fixed Word Mode so center and right alignment also apply to headings, hidden alignment markers no longer inflate the word count, ruler indent handles no longer cover tick labels, and long Reveal Codes lines end with an ellipsis instead of clipping mid-character.
+- Improved Word (`.docx`) and OpenDocument (`.odt`) round-trip fidelity so numbered lists keep their numbering and blockquotes stay intact.
+- Fixed the Minimap when code blocks are folded so the viewport slider matches the visible lines and clicking jumps to the right place.
+- Upgraded Log Table View with working `Ctrl+F` jumping, severity filter pills and color-coded levels, a row filter box, better `Source` column detection, a wider `Message` column with a full-line detail strip, stacktrace-safe sorting, and clearer `Log Table` labels.
+- Fixed the Folder Sidebar filter so searching finds files inside collapsed folders, and scoped Find in Folder to the current file's folder when the sidebar is closed while freeing search memory when closed.
+- Fixed Theme Studio so clicking a token's name selects it, the color picker ring stays inside the picker edges, and active color-space tabs stand out more clearly.
+- Cleaned up Command Palette hints (`? Files`) and compact modal sizing, fixed Changelog selection highlighting over inline code, and stopped the Update box from checking the network until you click `Check Now`.
+- Fixed stray popup overlaps (address-bar suggestions and floating Help) and prevented background shortcuts like `Ctrl+S` from firing behind open modal dialogs.
+- Fixed a rare memory safety bug during cache trimming and prevented the Linux crash handler from hanging if an abort happens inside the allocator.
+
 ## 0.4.3
 - Fixed a brief toolbar overlap when closing Split View while viewing a SQLite database, and made Split View `Sync` scrolling work in both directions.
 - Improved high-zoom (`150%`) layouts across Split View SQLite tables, Theme Studio previews, and the address bar.
