@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.4.1
+- Added experimental support for 32-bit Windows (Windows 95, 98, XP, and ReactOS), 32-bit MS-DOS, and older Linux systems.
+- Fixed internal links inside EPUB books so clicking links and table-of-contents entries jumps to the right place instead of showing a missing file error.
+- Jumping to a section from the Outline panel now records your position in Back/Forward history.
+- Toggling WYSIWYG mode no longer adds extra entries to Back/Forward history.
+- Fixed `Home`, `End`, and keyboard navigation in WYSIWYG and HTML preview modes.
+- Fixed HTML preview formatting for numbered code blocks.
+- Fixed clipped toolbar and status bar text and oversized default windows on older Windows and ReactOS desktops.
+
 ## 0.4.0
 - **Typed Handle & Zero-Is-Empty Architecture Refactor**: Introduced `base/base_handle.h` (`BASE_DEFINE_HANDLE`) and 29 compact distinct `u8`/`u16`/`u32` handle types across JSON Tree, Project Search, Output Console, Spreadsheets, 3D/SVG/DOT/Directory views, Diff, Folding, Undo, Navigation History, Overlays, and Unity inspectors with slot 0 reserved as the empty sentinel—cutting per-node RAM overhead (e.g., JSON nodes `52→36 B`, Project Search file refs `1216→192 B`, 3D tris `16→8 B`, ANSI styles `32→16 B`).
 - **Syntax Highlighting Overhaul (Multi-Line SVG/XML/HTML & Cross-Language Parity)**: Upgraded `NoteSynState` to a 4-byte state machine with full multi-line tracking for XML/SVG/HTML tags, multi-line attributes (`allow_esc = 0`), `<![CDATA[...]]>`, `<?...?>`, embedded SVG `<style>`/`<script>`, and HTML/XML entities—fixing scrolled SVG tag highlighting breakage and chunk-boundary line drift. Added early-exit checkpoint convergence, 4-slot split-view state caching, fold-boundary state re-querying, fast-paint multi-line guards, multi-line Markdown fenced code blocks, and cross-language fixes (JS/TS context-aware regex literals & nested template `${...}`, Go/Odin raw backticks, Rust `r#"..."#`, C++ `R"d(...)d"`, Java/C# `"""` & `@"..."`, Python 2-char prefixes, Lua `[=[...]=]`, SQL `''`/multiline, C/C++ `\` line continuations, JSON multi-line keys, and strict numeric hex suffix boundaries).
