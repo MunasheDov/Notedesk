@@ -283,7 +283,10 @@ static inline const NoteTabV3Ext *note_tab_v3_get(const NoteTab *tab) {
 
 static inline NoteAppV3State *note_app_v3_ensure(NoteApp *app) {
     if (!app) return 0;
-    if (!app->v3_app) app->v3_app = os_mem_calloc(1, sizeof(NoteAppV3State));
+    if (!app->v3_app) {
+        app->v3_app = os_mem_calloc(1, sizeof(NoteAppV3State));
+        if (app->v3_app) ((NoteAppV3State *)app->v3_app)->auto_close_pairs = 1;
+    }
     return (NoteAppV3State *)app->v3_app;
 }
 

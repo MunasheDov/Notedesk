@@ -335,8 +335,20 @@ static i32 agent_ckpt_do_restore_app(AgentCtx *c, const NoteCkptEntry *e) {
             agent_ckpt_replace_doc_if_diff(&t->doc, ts->data, ts->len, c->now);
         } else {
             note_tab_free_diff_snaps(t);
+            note_tab_free_diff_view(t);
             note_tab_free_table_state(t);
             note_tab_free_syn_cache(t);
+            note_tab_free_md_tbl_edit(t);
+            note_tab_free_md_caches(t);
+            note_tab_free_json_tree(t);
+            note_tab_free_sqlite(t);
+            note_tab_free_bin_view(t);
+            note_tab_free_vis_preview(t);
+            t->is_diff = 0;
+            t->is_virtual_doc = 0;
+            t->hex_mode = 0;
+            t->word_mode = 0;
+            t->view_id = 0;
             doc_set_text_mem(&t->doc, str_make(ts->data, ts->len));
             t->doc.on_edit = note_overlays_doc_edit_cb;
             t->doc.on_swap = note_overlays_doc_swap_cb;
@@ -368,6 +380,8 @@ static i32 agent_ckpt_do_restore_app(AgentCtx *c, const NoteCkptEntry *e) {
         t->doc.saved_gen = ts->dirty ? 0 : t->doc.edit_gen;
         note_app_refresh_tab_meta(app, t);
         t->lang = ts->lang;
+        note_doc_mode_sync(t);
+        note_tab_sync_view_id(t);
         cstr_copy_cstr(t->display_title, (isize)sizeof(t->display_title), ts->display_title);
     }
     app->active_tab = i32_clamp(0, e->active_tab, i32_max(0, app->tab_count - 1));

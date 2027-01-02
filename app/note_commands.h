@@ -535,7 +535,9 @@ Str note_cmd_shortcut_label(const NoteApp *app, NoteCmdId id, char *buf, isize c
 
 void note_app_open_palette(NoteApp *app) {
     if (!app) return;
+    extern void note_qo_reset_file_mode(void);
     note_app_close_popover(app, 1);
+    note_qo_reset_file_mode();
     app->popover = POP_PALETTE;
     app->focus = FOCUS_PALETTE;
     textbox_clear(&app->palette_box);

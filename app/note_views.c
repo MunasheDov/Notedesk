@@ -302,7 +302,7 @@ static b32 note_handle_global_shortcuts(NoteApp *app, NoteTab *tab, const OS_Inp
             consumed = 1;
             continue;
         }
-        if (k == OS_KEY_ESCAPE && app->popover != POP_NONE) {
+        if (k == OS_KEY_ESCAPE && app->popover != POP_NONE && app->popover != POP_THEME_STUDIO) {
             if (app->popover == POP_HELP) {
                 note_help_float_set_open(app, 0, app->help_sheet_tab);
             } else {

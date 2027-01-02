@@ -276,6 +276,16 @@ void note_app_close_popover(NoteApp *app, b32 revert_preview) {
         app->confirm_quit_after = 0;
         app->confirm_replace_path[0] = 0;
         app->confirm_replace_scratch = 0;
+        if (app->v3_app) {
+            NoteAppV3State *v3_cc = (NoteAppV3State *)app->v3_app;
+            v3_cc->confirm_reload_mode = 0;
+            v3_cc->confirm_close_others_mode = 0;
+            v3_cc->confirm_close_others_keep_uid = 0;
+            v3_cc->confirm_focus_btn = 0;
+        }
+    }
+    if (app->popover == POP_PALETTE) {
+        qo_reset_file_mode();
     }
     if (note_kbd_assign_is_open(app)) note_kbd_assign_close(app);
     note_updater_sel_clear(app);

@@ -67,9 +67,21 @@ static b32 note_cmd_exec_w5_tbl_col(NoteApp *app, NoteTab *tab, NoteCmdId id, f6
     return 1;
 }
 
+extern b32 doc_find_next_regex_ex(const NoteDoc *d, Str pattern, i64 from_off, b32 case_sensitive,
+                                  b32 whole_word, b32 backward, i64 range_lo, i64 range_hi,
+                                  i64 *out_lo, i64 *out_hi, b32 *out_bad_regex,
+                                  char *err_out, isize err_cap);
+
 static b32 note_cmd_exec_find_step_ex(NoteApp *app, NoteTab *tab, b32 backward, b32 is_repeat) {
     if (!tab || tab->is_diff || app->find_box.len <= 0) return 0;
     Str query = textbox_str(&app->find_box);
+    NoteAppV3State *v3 = note_app_v3_ensure(app);
+    i64 r_lo = 0;
+    i64 r_hi = IDX_NONE;
+    if (v3 && v3->find_in_sel && v3->find_sel_hi > v3->find_sel_lo) {
+        r_lo = i64_clamp(0, v3->find_sel_lo, tab->doc.total_bytes);
+        r_hi = i64_clamp(r_lo, v3->find_sel_hi, tab->doc.total_bytes);
+    }
     i64 s_lo = tab->doc.cursor;
     i64 s_hi = tab->doc.cursor;
     (void)doc_sel_range(&tab->doc, &s_lo, &s_hi);
@@ -77,9 +89,16 @@ static b32 note_cmd_exec_find_step_ex(NoteApp *app, NoteTab *tab, b32 backward, 
     i64 m_lo = 0;
     i64 m_hi = 0;
     b32 regex_err = 0;
+    char *err_buf = v3 ? v3->find_regex_err_msg : 0;
+    isize err_cap = v3 ? (isize)sizeof(v3->find_regex_err_msg) : 0;
+    if (err_buf) err_buf[0] = 0;
     b32 hit = app->find_regex
-        ? doc_find_next_regex(&tab->doc, query, origin, app->find_case_sensitive, backward, &m_lo, &m_hi, &regex_err)
-        : doc_find_next_ex(&tab->doc, query, origin, app->find_case_sensitive, app->find_whole_word, backward, &m_lo, &m_hi);
+        ? doc_find_next_regex_ex(&tab->doc, query, origin, app->find_case_sensitive,
+                                 app->find_whole_word, backward, r_lo, r_hi,
+                                 &m_lo, &m_hi, &regex_err, err_buf, err_cap)
+        : doc_find_next_range_ex(&tab->doc, query, origin, app->find_case_sensitive,
+                                 app->find_whole_word, backward, r_lo, r_hi,
+                                 &m_lo, &m_hi);
     app->find_regex_err = app->find_regex ? regex_err : 0;
     if (!hit) {
         app->find_wrap_locked = 0;

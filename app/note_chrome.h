@@ -241,24 +241,13 @@ static void draw_tool_bar(NoteUi *ui, NoteTab *tab, ChromeAnchors *ca) {
     Str sp_lbl = note_tr(app, STR("Space"));
     if (row.w >= chrome_btn_w(z, f12, sp_lbl) + sep_w) {
         chrome_draw_group_sep(c, th, rect_cut_right(&row, sep_w));
-        if (chrome_tool_slot(ui, ca, &row, 1, f12, sp_lbl, note_tr(app, STR("Toggle Whitespace")), 1, app->show_whitespace, 0, CMD_TOGGLE_WHITESPACE)) {
-            app->show_whitespace = !app->show_whitespace;
-            if (has_text && tab->path[0]) note_app_save_file_pref(app, tab, FPREF_WHITESPACE);
-            note_app_mark_config_dirty(app, 0, ui->now_sec);
+        if (chrome_tool_slot(ui, ca, &row, 1, f12, sp_lbl, note_tr(app, STR("Toggle Whitespace")), 1, note_tab_effective_show_ws(app, tab), 0, CMD_TOGGLE_WHITESPACE)) {
+            (void)note_cmd_exec(app, CMD_TOGGLE_WHITESPACE, ui->now_sec);
             *ui->f.needs_redraw = 1;
         }
     }
-    if (chrome_tool_slot(ui, ca, &row, 1, f12, note_tr(app, STR("Wrap")), note_cmd_fmt_tip(app, note_tr_c(app, "Toggle Word Wrap"), CMD_TOGGLE_WORD_WRAP), 1, app->word_wrap, 0, CMD_TOGGLE_WORD_WRAP)) {
-        app->word_wrap = !app->word_wrap;
-        if (has_text) {
-            tab->top_subrow = 0;
-            tab->scroll_px_off = 0.0f;
-            tab->scroll_rem_px = 0.0f;
-            tab->scroll_vel_px = 0.0f;
-            tab->scroll_x = 0;
-            if (tab->path[0]) note_app_save_file_pref(app, tab, FPREF_WRAP);
-        }
-        note_app_mark_config_dirty(app, 0, ui->now_sec);
+    if (chrome_tool_slot(ui, ca, &row, 1, f12, note_tr(app, STR("Wrap")), note_cmd_fmt_tip(app, note_tr_c(app, "Toggle Word Wrap"), CMD_TOGGLE_WORD_WRAP), 1, note_tab_effective_word_wrap(app, tab), 0, CMD_TOGGLE_WORD_WRAP)) {
+        (void)note_cmd_exec(app, CMD_TOGGLE_WORD_WRAP, ui->now_sec);
         *ui->f.needs_redraw = 1;
     }
     if (chrome_tool_slot(ui, ca, &row, 1, f12, note_tr(app, STR("Lines")), note_tr(app, STR("Toggle Line Numbers")), 1, note_tab_wants_line_numbers(app, tab), 0, CMD_TOGGLE_LINE_NUMBERS)) {

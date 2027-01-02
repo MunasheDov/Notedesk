@@ -594,17 +594,18 @@ static b32 note_handle_settings_sub_keys(NoteApp *app, const OS_Input *inp, f64 
 
     const SettingsSubSpec *sp = note_settings_sub_spec(app->settings_sub_open);
     if (!sp) return 0;
+    i32 cnt = note_settings_sub_count(app, sp);
 
     b32 consumed = 0;
     for (isize i = 0; i < inp->key_count; ++i) {
-        i32 nav = note_pop_list_nav_key(app, inp->keys[i].key, sp->count, 0, 0, 0, 0, out_redraw);
+        i32 nav = note_pop_list_nav_key(app, inp->keys[i].key, cnt, 0, 0, 0, 0, out_redraw);
         if (nav == POP_NAV_MOVED) {
             if (app->pop_kbd_idx >= 0 && app->preview_kind == sp->pv) {
                 note_settings_sub_apply(app, sp->sub, app->pop_kbd_idx, 0, 0);
             }
             consumed = 1;
         } else if (nav == POP_NAV_COMMIT) {
-            if (app->pop_kbd_idx >= 0 && app->pop_kbd_idx < sp->count) {
+            if (app->pop_kbd_idx >= 0 && app->pop_kbd_idx < cnt) {
                 note_settings_sub_apply(app, sp->sub, app->pop_kbd_idx, 1, 0);
                 note_settings_sub_close(app);
                 if (out_redraw) *out_redraw = 1;

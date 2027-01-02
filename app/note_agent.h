@@ -492,11 +492,7 @@ static i32 agent_cmd_files(AgentCtx *c, NoteTab *tab) {
             return agent_err(c->out, tag, "invalid tab index");
         }
         if (cl) note_app_close_tab(c->app, (i32)idx, 1);
-        else {
-            c->app->active_tab = (i32)idx;
-            note_app_apply_file_prefs(c->app, &c->app->tabs[c->app->active_tab]);
-            note_app_sync_window_title(c->app);
-        }
+        else note_app_switch_tab(c->app, (i32)idx, c->now);
         agent_mark_dirty(c->app);
         sb_fmt(c->out, cl ? "OK CLOSE tab=%d\n" : (put_t ? "OK PUT_TAB tab=%d\n" : "OK TAB %d\n"), (i32)idx);
         return 1;

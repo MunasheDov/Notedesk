@@ -210,9 +210,9 @@ static i32 note_menu_build_view(const NoteApp *app, const NoteTab *tab, NoteMenu
     note_menu_push(app, POP_MENU_VIEW, items, &n, "Address Bar", CMD_FOCUS_ADDRESS, 'D', 0, 0, 1, NMENU_ACT_NONE, 0);
     note_menu_push(app, POP_MENU_VIEW, items, &n, "Document Mode\xE2\x80\xA6", CMD_OPEN_MODE_PICKER, 'K', 0, 0, is_text, NMENU_ACT_NONE, 0);
     note_menu_push_sep(items, &n);
-    note_menu_push(app, POP_MENU_VIEW, items, &n, "Word Wrap", CMD_TOGGLE_WORD_WRAP, 'W', 1, app->word_wrap, 1, NMENU_ACT_NONE, 0);
+    note_menu_push(app, POP_MENU_VIEW, items, &n, "Word Wrap", CMD_TOGGLE_WORD_WRAP, 'W', 1, note_tab_effective_word_wrap(app, tab), 1, NMENU_ACT_NONE, 0);
     note_menu_push(app, POP_MENU_VIEW, items, &n, "Line Numbers", CMD_TOGGLE_LINE_NUMBERS, 'L', 1, note_tab_wants_line_numbers(app, tab), 1, NMENU_ACT_NONE, 0);
-    note_menu_push(app, POP_MENU_VIEW, items, &n, "Show Whitespace", CMD_TOGGLE_WHITESPACE, 'S', 1, app->show_whitespace, 1, NMENU_ACT_NONE, 0);
+    note_menu_push(app, POP_MENU_VIEW, items, &n, "Show Whitespace", CMD_TOGGLE_WHITESPACE, 'S', 1, note_tab_effective_show_ws(app, tab), 1, NMENU_ACT_NONE, 0);
     note_menu_push(app, POP_MENU_VIEW, items, &n, "Minimap", CMD_TOGGLE_MINIMAP, 'M', 1, app->show_minimap, 1, NMENU_ACT_NONE, 0);
     note_menu_push(app, POP_MENU_VIEW, items, &n, "Folder Sidebar", CMD_TOGGLE_DIR_BROWSER, 'R', 1, app->show_dir_browser, 1, NMENU_ACT_NONE, 0);
     if (is_text && !tab->doc.is_binary &&

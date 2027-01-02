@@ -593,9 +593,13 @@ static void note_draw_settings_editor_section(NoteUi *ui, ChromeAnchors *ca, UiF
         if (!ed_chks[ci].fpref) continue;
         NoteTab *tab = note_app_active_tab(app);
         note_app_clear_file_pref_field(app, tab, ed_chks[ci].fpref);
+        NoteTabV3Ext *ext = note_tab_v3_ensure(tab);
         if (ed_chks[ci].fpref == FPREF_WRAP && tab) {
-            tab->top_subrow = tab->scroll_x = 0;
+            if (ext) ext->wrap_ovr = NOTE_TAB_OVR_INHERIT;
+            tab->top_subrow = tab->scroll_x = tab->max_scroll_valid = 0;
             tab->scroll_px_off = tab->scroll_rem_px = tab->scroll_vel_px = 0.0f;
+        } else if (ed_chks[ci].fpref == FPREF_WHITESPACE && ext) {
+            ext->ws_ovr = NOTE_TAB_OVR_INHERIT;
         }
     }
     b32 next_b = 0;

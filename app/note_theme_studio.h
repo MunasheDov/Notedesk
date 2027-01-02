@@ -332,18 +332,34 @@ static void note_ts_activate_saved_slug(NoteApp *app, const char *slug, f64 now_
     }
 }
 
+static void note_ts_sanitize_slug(Str in, char *out, isize cap) {
+    if (!out || cap <= 0) return;
+    isize w = 0;
+    for (isize i = 0; i < in.len && w + 1 < cap; ++i) {
+        u8 ch = in.data[i];
+        if (ch >= 'A' && ch <= 'Z') ch = (u8)(ch + ('a' - 'A'));
+        if ((ch >= 'a' && ch <= 'z') || (ch >= '0' && ch <= '9') || ch == '_' || ch == '-') {
+            out[w++] = (char)ch;
+        }
+    }
+    out[w] = 0;
+    if (w == 0) cstr_copy_cstr(out, cap, "imported_theme");
+}
+
 static b32 note_ts_write_config_theme(NoteApp *app, const char *slug, const u8 *bytes, isize len,
                                       f64 now_sec, const ThemePalette **io_th) {
     if (!app->config_dir[0] || !bytes || len <= 0) return 0;
+    char safe_slug[TS_NAME_CAP];
+    note_ts_sanitize_slug(slug ? str_from_cstr(slug) : STR_EMPTY, safe_slug, (isize)sizeof(safe_slug));
     ArenaTemp sc = scratch_begin(0, 0);
     char *dir = arena_push(sc.arena, char, PATH_CAP);
     char *fpath = arena_push(sc.arena, char, PATH_CAP);
     cstr_fmt(dir, PATH_CAP, "%s/themes", app->config_dir);
     os_fs_mkdir_p(dir);
-    cstr_fmt(fpath, PATH_CAP, "%s/%s.ini", dir, slug);
+    cstr_fmt(fpath, PATH_CAP, "%s/%s.ini", dir, safe_slug);
     b32 ok = os_fs_write_file_atomic(fpath, bytes, len);
     scratch_end(sc);
-    if (ok) note_ts_activate_saved_slug(app, slug, now_sec, io_th);
+    if (ok) note_ts_activate_saved_slug(app, safe_slug, now_sec, io_th);
     return ok;
 }
 
@@ -418,7 +434,8 @@ static void note_ts_import_ini(NoteApp *app, NoteThemeStudio *ts, f64 now_sec,
     }
     textbox_set(&ts->name_box, lbl_s.len > 0 ? lbl_s : (id_s.len > 0 ? id_s : STR("Imported Theme")));
     note_ts_sync_names(ts);
-    if (id_s.len > 0) cstr_copy(ts->slug_buf, (isize)sizeof(ts->slug_buf), id_s);
+    if (id_s.len > 0) note_ts_sanitize_slug(id_s, ts->slug_buf, (isize)sizeof(ts->slug_buf));
+    else note_ts_sanitize_slug(str_from_cstr(ts->slug_buf), ts->slug_buf, (isize)sizeof(ts->slug_buf));
     (void)note_ts_write_config_theme(app, ts->slug_buf, data, len, now_sec, io_th);
     note_ts_derive_palette(ts);
     const ThemePalette *act = note_app_theme(app);

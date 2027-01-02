@@ -128,6 +128,10 @@ static void qo_reset_file_mode(void) {
     g_qo_file_mode_app = 0;
 }
 
+void note_qo_reset_file_mode(void) {
+    qo_reset_file_mode();
+}
+
 static NotePalMode qo_detect_mode(const NoteApp *app, Str *out_query) {
     Str raw = app ? str_trim(textbox_str(&app->palette_box)) : STR_EMPTY;
     NotePalMode mode = PAL_MODE_COMMANDS;
