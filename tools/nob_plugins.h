@@ -8,7 +8,10 @@
 static const f64 NOB_PLUGINS_BYTES_PER_KB = 1024.0;
 
 static b32 build_win_ctl_shims(const char *cc) {
-    const char *deps[] = { "tools/notedesk_ctl_win.c", "base/base.h", "base/base_str.h" };
+    const char *deps[] = {
+        "tools/notedesk_ctl_win.c", "platform/os_win32_pipe_io.h", "base/base_ipc_ctl.h",
+        "base/base.h", "base/base_str.h",
+    };
     if (nob_needs_rebuild("bin/notedesk.com", deps, countof(deps))) {
         NobCmd cmd = {0};
         nob_cmd_push(&cmd, cc);

@@ -14,6 +14,7 @@
 
 #include <windows.h>
 #include <shellapi.h>
+#include "platform/os_win32_pipe_io.h"
 
 /* ---- CRT-Free Intrinsics (zero msvcrt.dll) ---- */
 
@@ -82,13 +83,9 @@ enum {
     CTL_RESP_PAD       = 65536,
     CTL_CONNECT_MS     = 5000,
     CTL_RETRY_MS       = 200,
-    CTL_UTF8_CHUNK     = 4096,
     CTL_UTF16_CAP      = 4096,
     CTL_PATH_WCAP      = 4096,
     CTL_ERR_CAP        = 1280,
-    CTL_UTF8_CP_MAX    = 4,
-    CTL_UTF8_CONT_MASK = 0xC0u,
-    CTL_UTF8_CONT_VAL  = 0x80u,
     CTL_PREFIX_CTL_LEN = 6,
     CTL_PREFIX_EP_LEN  = 11,
 };
@@ -119,69 +116,23 @@ static isize ctl_wlen(const wchar_t *s) {
     return n;
 }
 
-static b32 ctl_write_file_all(HANDLE h, const u8 *src, isize len) {
-    isize done = 0;
-    while (done < len) {
-        DWORD wrote = 0;
-        if (!WriteFile(h, src + done, (DWORD)(len - done), &wrote, 0) || wrote == 0) return 0;
-        done += (isize)wrote;
-    }
-    return 1;
+static i32 ctl_u8_to_w(const char *src, isize src_len, wchar_t *dst, i32 dst_cap) {
+    return (i32)MultiByteToWideChar(CP_UTF8, 0, src, (int)src_len, dst, (int)dst_cap);
+}
+
+static BOOL ctl_write_con(HANDLE h, const wchar_t *buf, DWORD len, DWORD *written) {
+    return WriteConsoleW(h, buf, len, written, 0);
 }
 
 static b32 ctl_write_stdout(const u8 *src, isize len) {
     if (!src || len <= 0) return 1;
     HANDLE h = GetStdHandle(STD_OUTPUT_HANDLE);
     if (!h || h == INVALID_HANDLE_VALUE) return 0;
-    if (GetFileType(h) != FILE_TYPE_CHAR) return ctl_write_file_all(h, src, len);
+    if (GetFileType(h) != FILE_TYPE_CHAR) return win32_pipe_write_file_all(h, src, len);
 
     wchar_t *wbuf = (wchar_t *)os_mem_alloc((usize)CTL_UTF16_CAP * sizeof(wchar_t));
-    if (!wbuf) return ctl_write_file_all(h, src, len);
-    b32 ok = 1;
-    isize done = 0;
-    while (done < len) {
-        isize chunk = isize_min(len - done, (isize)CTL_UTF8_CHUNK);
-        if (done + chunk < len) {
-            isize back = 0;
-            while (chunk > 1 && back < (isize)CTL_UTF8_CP_MAX &&
-                   (src[done + chunk] & CTL_UTF8_CONT_MASK) == CTL_UTF8_CONT_VAL) {
-                chunk--;
-                back++;
-            }
-        }
-        i32 wlen = (i32)MultiByteToWideChar(CP_UTF8, 0, (const char *)(src + done), (i32)chunk,
-                                            wbuf, (i32)CTL_UTF16_CAP);
-        if (wlen <= 0) {
-            if (!ctl_write_file_all(h, src + done, chunk)) {
-                ok = 0;
-                break;
-            }
-            done += chunk;
-            continue;
-        }
-        i32 wdone = 0;
-        b32 cons_ok = 1;
-        while (wdone < wlen) {
-            DWORD ww = 0;
-            if (!WriteConsoleW(h, wbuf + wdone, (DWORD)(wlen - wdone), &ww, 0) || ww == 0) {
-                cons_ok = 0;
-                break;
-            }
-            wdone += (i32)ww;
-        }
-        if (!cons_ok) {
-            if (wdone == 0) {
-                if (!ctl_write_file_all(h, src + done, chunk)) {
-                    ok = 0;
-                    break;
-                }
-            } else {
-                ok = 0;
-                break;
-            }
-        }
-        done += chunk;
-    }
+    if (!wbuf) return win32_pipe_write_file_all(h, src, len);
+    b32 ok = win32_pipe_write_utf8_console(h, src, len, wbuf, (i32)CTL_UTF16_CAP, ctl_u8_to_w, ctl_write_con);
     os_mem_free(wbuf);
     return ok;
 }
@@ -217,55 +168,16 @@ static b32 ctl_pipe_exchange(const char *ep, const u8 *req, isize req_len,
     }
     if (!h || h == INVALID_HANDLE_VALUE) return 0;
 
-    if (!ctl_write_file_all(h, req, req_len)) {
+    if (!win32_pipe_write_file_all(h, req, req_len)) {
         CloseHandle(h);
         return 0;
     }
 
     isize max_resp = (isize)OS_IPC_LIT_MAX + (isize)CTL_RESP_PAD;
-    isize cap = IPC_CTL_CHUNK;
-    isize len = 0;
-    u8 *buf = (u8 *)os_mem_alloc((usize)cap + 1u);
-    if (!buf) {
-        CloseHandle(h);
-        return 0;
-    }
-    b32 ok = 1;
-    for (;;) {
-        if (len >= cap) {
-            if (cap >= max_resp) {
-                ok = 0;
-                break;
-            }
-            isize ncap = isize_min(cap * (isize)IPC_CTL_GROW, max_resp);
-            u8 *nb = (u8 *)os_mem_realloc(buf, (usize)ncap + 1u);
-            if (!nb) {
-                ok = 0;
-                break;
-            }
-            buf = nb;
-            cap = ncap;
-        }
-        DWORD got = 0;
-        if (ReadFile(h, buf + len, (DWORD)isize_min(cap - len, (isize)IPC_CTL_CHUNK), &got, 0)) {
-            if (got == 0) break;
-            len += (isize)got;
-            continue;
-        }
-        DWORD err = GetLastError();
-        if (err == ERROR_BROKEN_PIPE || err == ERROR_PIPE_NOT_CONNECTED) break;
-        ok = 0;
-        break;
-    }
+    b32 ok = win32_pipe_read_all(h, (isize)IPC_CTL_CHUNK, max_resp, (isize)IPC_CTL_CHUNK,
+                                 out_resp, out_resp_len);
     CloseHandle(h);
-    if (!ok) {
-        os_mem_free(buf);
-        return 0;
-    }
-    buf[len] = 0;
-    *out_resp = buf;
-    *out_resp_len = len;
-    return 1;
+    return ok;
 }
 
 static i32 ctl_run_ipc(const char *ep, const char *const *args, isize argc) {

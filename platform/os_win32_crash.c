@@ -201,6 +201,18 @@ OS_FsErr os_fs_last_error(void) {
     return (s != TLS_OUT_OF_INDEXES) ? (OS_FsErr)(uptr)TlsGetValue(s) : OS_FS_OK;
 }
 
+static void wc_fill_stat_common(OS_FileInfo *out, DWORD attrs, DWORD sz_hi, DWORD sz_lo, FILETIME mtime) {
+    out->is_dir = (attrs & FILE_ATTRIBUTE_DIRECTORY) ? 1 : 0;
+    out->is_symlink = (attrs & FILE_ATTRIBUTE_REPARSE_POINT) ? 1 : 0;
+    out->is_readonly = (attrs & FILE_ATTRIBUTE_READONLY) ? 1 : 0;
+    out->is_regular = !out->is_dir;
+    u64 fsz = ((u64)sz_hi << WC_U32_SHIFT) | (u64)sz_lo;
+    out->size = out->is_dir ? 0 : (i64)fsz;
+    u64 ticks = ((u64)mtime.dwHighDateTime << WC_U32_SHIFT) | (u64)mtime.dwLowDateTime;
+    out->mtime_sec = (i64)(ticks / WIN32_FILETIME_TICKS_S) - WIN32_FILETIME_EPOCH_S;
+    out->mtime_nsec = (i32)((ticks % WIN32_FILETIME_TICKS_S) * (u64)WC_FT_NS_SCALE);
+}
+
 b32 os_fs_stat_ex(const char *path, OS_FileInfo *out) {
     if (out) mem_zero(out, sizeof(*out));
     if (!path || !path[0] || !out) {
@@ -223,15 +235,7 @@ b32 os_fs_stat_ex(const char *path, OS_FileInfo *out) {
             win32_fs_set_gle(gle);
             return 0;
         }
-        out->is_dir = (fad.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) ? 1 : 0;
-        out->is_symlink = (fad.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT) ? 1 : 0;
-        out->is_readonly = (fad.dwFileAttributes & FILE_ATTRIBUTE_READONLY) ? 1 : 0;
-        out->is_regular = !out->is_dir;
-        u64 fsz = ((u64)fad.nFileSizeHigh << WC_U32_SHIFT) | (u64)fad.nFileSizeLow;
-        out->size = out->is_dir ? 0 : (i64)fsz;
-        u64 ticks = ((u64)fad.ftLastWriteTime.dwHighDateTime << WC_U32_SHIFT) | (u64)fad.ftLastWriteTime.dwLowDateTime;
-        out->mtime_sec = (i64)(ticks / WIN32_FILETIME_TICKS_S) - WIN32_FILETIME_EPOCH_S;
-        out->mtime_nsec = (i32)((ticks % WIN32_FILETIME_TICKS_S) * (u64)WC_FT_NS_SCALE);
+        wc_fill_stat_common(out, fad.dwFileAttributes, fad.nFileSizeHigh, fad.nFileSizeLow, fad.ftLastWriteTime);
         win32_fs_set_err(OS_FS_OK);
         return 1;
     }
@@ -245,15 +249,7 @@ b32 os_fs_stat_ex(const char *path, OS_FileInfo *out) {
         win32_fs_set_gle(gle);
         return 0;
     }
-    out->is_dir = (fi.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) ? 1 : 0;
-    out->is_symlink = (fi.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT) ? 1 : 0;
-    out->is_readonly = (fi.dwFileAttributes & FILE_ATTRIBUTE_READONLY) ? 1 : 0;
-    out->is_regular = !out->is_dir;
-    u64 fsz = ((u64)fi.nFileSizeHigh << WC_U32_SHIFT) | (u64)fi.nFileSizeLow;
-    out->size = out->is_dir ? 0 : (i64)fsz;
-    u64 ticks = ((u64)fi.ftLastWriteTime.dwHighDateTime << WC_U32_SHIFT) | (u64)fi.ftLastWriteTime.dwLowDateTime;
-    out->mtime_sec = (i64)(ticks / WIN32_FILETIME_TICKS_S) - WIN32_FILETIME_EPOCH_S;
-    out->mtime_nsec = (i32)((ticks % WIN32_FILETIME_TICKS_S) * (u64)WC_FT_NS_SCALE);
+    wc_fill_stat_common(out, fi.dwFileAttributes, fi.nFileSizeHigh, fi.nFileSizeLow, fi.ftLastWriteTime);
     out->dev_id = (u64)fi.dwVolumeSerialNumber;
     out->file_id = ((u64)fi.nFileIndexHigh << WC_U32_SHIFT) | (u64)fi.nFileIndexLow;
     win32_fs_set_err(OS_FS_OK);
@@ -368,16 +364,8 @@ static void wc_put_str(WcBuf *b, const char *s) {
 }
 
 static void wc_put_u64_dec(WcBuf *b, u64 v) {
-    char tmp[WC_DEC_CAP];
-    isize n = 0;
-    if (v == 0) {
-        tmp[n++] = '0';
-    } else {
-        while (v > 0 && n < WC_DEC_CAP) {
-            tmp[n++] = (char)('0' + (v % (u64)WC_DEC_BASE));
-            v /= (u64)WC_DEC_BASE;
-        }
-    }
+    char tmp[STR_DIGITS_BUF_CAP];
+    i32 n = base_u64_rev_digits(v, (u32)WC_DEC_BASE, 0, tmp);
     while (n > 0 && b->len + 1 < b->cap) {
         b->buf[b->len++] = tmp[--n];
     }

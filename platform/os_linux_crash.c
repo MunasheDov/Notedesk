@@ -260,16 +260,8 @@ static void lc_put_str(LcBuf *b, const char *s) {
 }
 
 static void lc_put_u64_dec(LcBuf *b, u64 v) {
-    char tmp[LC_DEC_CAP];
-    isize n = 0;
-    if (v == 0) {
-        tmp[n++] = '0';
-    } else {
-        while (v > 0 && n < LC_DEC_CAP) {
-            tmp[n++] = (char)('0' + (v % (u64)LC_DEC_BASE));
-            v /= (u64)LC_DEC_BASE;
-        }
-    }
+    char tmp[STR_DIGITS_BUF_CAP];
+    i32 n = base_u64_rev_digits(v, (u32)LC_DEC_BASE, 0, tmp);
     while (n > 0 && b->len + 1 < b->cap) {
         b->buf[b->len++] = tmp[--n];
     }

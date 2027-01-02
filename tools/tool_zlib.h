@@ -2,7 +2,7 @@
 
 /*
  * tools/tool_zlib.h — Shared Zero-Dep RFC 1950 Zlib Encoder (LZ77 + Dynamic Huffman)
- * for NoteDesk build-time codegens (gen_icon, gen_changelog, gen_help).
+ * for NoteDesk build-time codegens (gen_dict, gen_i18n, gen_icon, gen_changelog, gen_help).
  */
 
 #include "base/base_inflate.h"
@@ -40,7 +40,8 @@ typedef struct {
 } TzHeapItem;
 
 static inline void tz_bits_write(TzBits *bw, u32 val, i32 nbits) {
-    bw->bitbuf |= ((u64)val) << (u32)bw->bitcnt;
+    if (nbits <= 0) return;
+    bw->bitbuf |= ((u64)val & ((1ull << (u32)nbits) - 1ull)) << (u32)bw->bitcnt;
     bw->bitcnt += nbits;
     while (bw->bitcnt >= 8) {
         if (bw->pos < bw->cap) bw->buf[bw->pos++] = (u8)(bw->bitbuf & 0xFFu);
@@ -378,7 +379,9 @@ static void tz_write_dyn_block(TzBits *bw, const TzTok *toks, isize nt, b32 is_f
     tz_bits_write(bw, lc[INF_EOB_SYM], (i32)ll[INF_EOB_SYM]);
 }
 
-static u8 *tool_zlib_encode_and_verify(const u8 *raw, isize raw_len, isize *out_zlen) {
+static inline u8 *tool_zlib_encode_and_verify_ex(const u8 *raw, isize raw_len, isize block_toks,
+                                                 isize *out_zlen) {
+    isize btoks = (block_toks > 0) ? block_toks : (isize)TZ_BLOCK_TOKS;
     TzTok *toks = (TzTok *)os_mem_alloc((usize)isize_max(1, raw_len) * sizeof(TzTok));
     isize nt = tz_lz77_scan(raw, raw_len, toks);
     isize dcap = raw_len + raw_len / 4 + 8192;
@@ -389,8 +392,8 @@ static u8 *tool_zlib_encode_and_verify(const u8 *raw, isize raw_len, isize *out_
     if (nt <= 0) {
         tz_write_dyn_block(&bw, toks, 0, 1);
     } else {
-        for (isize off = 0; off < nt; off += TZ_BLOCK_TOKS) {
-            isize chunk = isize_min((isize)TZ_BLOCK_TOKS, nt - off);
+        for (isize off = 0; off < nt; off += btoks) {
+            isize chunk = isize_min(btoks, nt - off);
             tz_write_dyn_block(&bw, toks + off, chunk, (off + chunk >= nt) ? 1 : 0);
         }
     }
@@ -418,8 +421,17 @@ static u8 *tool_zlib_encode_and_verify(const u8 *raw, isize raw_len, isize *out_
     return zbuf;
 }
 
-static void tool_emit_u8_array(StrBuf *sb, const char *name, const u8 *data, isize len) {
-    sb_fmt(sb, "static const u8 %s[%lld] = {\n", name, (i64)isize_max(1, len));
+static inline u8 *tool_zlib_encode_and_verify(const u8 *raw, isize raw_len, isize *out_zlen) {
+    return tool_zlib_encode_and_verify_ex(raw, raw_len, TZ_BLOCK_TOKS, out_zlen);
+}
+
+static inline void tool_emit_u8_array_sz(StrBuf *sb, const char *name, const char *size_expr,
+                                         const u8 *data, isize len) {
+    if (size_expr && size_expr[0]) {
+        sb_fmt(sb, "static const u8 %s[%s] = {\n", name, size_expr);
+    } else {
+        sb_fmt(sb, "static const u8 %s[%lld] = {\n", name, (i64)isize_max(1, len));
+    }
     for (isize i = 0; i < len; ++i) {
         if ((i & 15) == 0) sb_cstr(sb, "    ");
         sb_fmt(sb, "0x%02Xu,", (u32)data[i]);
@@ -427,4 +439,8 @@ static void tool_emit_u8_array(StrBuf *sb, const char *name, const u8 *data, isi
     }
     if (len == 0) sb_cstr(sb, "    0x00u\n");
     sb_cstr(sb, "};\n\n");
+}
+
+static inline void tool_emit_u8_array(StrBuf *sb, const char *name, const u8 *data, isize len) {
+    tool_emit_u8_array_sz(sb, name, 0, data, len);
 }

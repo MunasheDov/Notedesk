@@ -114,7 +114,7 @@ static b32 run_codegen(i32 jobs) {
             for (isize k = 0; k < countof(kIcOut); ++k) dirty_mask[i] |= nob_needs_rebuild(kIcOut[k], ic_sdeps, countof(ic_sdeps));
         }
         if (!dirty_mask[i]) continue;
-        const char *bdeps[] = { kGens[i].src, "base/nob.h", "base/base.h", "base/base_str.h", "base/base_i18n.h", "base/base_inflate.h" };
+        const char *bdeps[] = { kGens[i].src, "tools/tool_zlib.h", "base/nob.h", "base/base.h", "base/base_str.h", "base/base_i18n.h", "base/base_inflate.h" };
         if (!nob_needs_rebuild(kGens[i].bin, bdeps, countof(bdeps))) continue;
         NobCmd cmd = {0};
         nob_cmd_add(&cmd, cc, "-std=c11", "-O2", "-Wall", "-Wextra", "-I.", kGens[i].src);
@@ -225,6 +225,84 @@ static void nob_linux_append_link_libs(NobCmd *cmd, TargetOS os, BuildCfg cfg, b
     }
 }
 
+typedef struct {
+    const char        *cc;
+    const char        *tag;
+    const char        *obj_dir;
+    const char        *out_dir;
+    const char        *out_bin;
+    const char        *stamp_sig;
+    const char *const *os_srcs;
+    isize              os_src_cnt;
+    const char *const *cc_flags;
+    isize              cc_flag_cnt;
+    const char *const *ld_flags;
+    isize              ld_flag_cnt;
+    const char        *extra_obj;
+} LegacyBuildSpec;
+
+static b32 build_legacy_compile_and_link(const LegacyBuildSpec *sp, i32 jobs) {
+    if (!nob_mkdir_p(sp->obj_dir) || !nob_mkdir_p(sp->out_dir)) return 0;
+
+    char stamp[300];
+    cstr_fmt(stamp, (isize)sizeof(stamp), "%s/.flags", sp->obj_dir);
+    nob_sync_flags_stamp(stamp, sp->stamp_sig);
+
+    char objs[40][512];
+    const char *link_objs[44];
+    isize n = 0;
+
+    const char *const *batches[4] = { kAppCoreLogicSrcs, kAppUiSrcs, kAppRuntimeSrcs, sp->os_srcs };
+    const isize counts[4] = {
+        countof(kAppCoreLogicSrcs), countof(kAppUiSrcs), countof(kAppRuntimeSrcs), sp->os_src_cnt,
+    };
+
+    NobPool pool;
+    nob_pool_init(&pool, jobs);
+    for (isize b = 0; b < 4; ++b) {
+        for (isize i = 0; i < counts[b]; ++i) {
+            const char *src = batches[b][i];
+            isize k = n++;
+            char dep[512];
+            obj_paths(sp->obj_dir, src, objs[k], 512, dep, (isize)sizeof(dep));
+            link_objs[k] = objs[k];
+            if (!nob_needs_rebuild_dep(objs[k], src, dep, stamp)) continue;
+            NobCmd cmd = {0};
+            nob_cmd_push(&cmd, sp->cc);
+            for (isize f = 0; f < sp->cc_flag_cnt; ++f) nob_cmd_push(&cmd, sp->cc_flags[f]);
+            nob_cmd_add(&cmd, "-MMD", "-MF", dep, "-c", src, "-o", objs[k]);
+            char lbl[256];
+            cstr_fmt(lbl, (isize)sizeof(lbl), "[CC %s] %s", sp->tag, src);
+            nob_pool_submit(&pool, &cmd, lbl);
+            nob_cmd_free(&cmd);
+        }
+    }
+    if (!nob_pool_finish(&pool)) return 0;
+
+    if (sp->extra_obj && sp->extra_obj[0]) link_objs[n++] = sp->extra_obj;
+
+    const char *deps[48];
+    isize nd = 0;
+    for (isize i = 0; i < n && nd < 46; ++i) deps[nd++] = link_objs[i];
+    deps[nd++] = stamp;
+    if (!nob_needs_rebuild(sp->out_bin, deps, nd)) {
+        nob_print("[UP-TO-DATE] %s\n", sp->out_bin);
+        return 1;
+    }
+
+    NobCmd ld = {0};
+    nob_cmd_push(&ld, sp->cc);
+    for (isize i = 0; i < n; ++i) nob_cmd_push(&ld, link_objs[i]);
+    nob_cmd_add(&ld, "-o", sp->out_bin);
+    for (isize f = 0; f < sp->ld_flag_cnt; ++f) nob_cmd_push(&ld, sp->ld_flags[f]);
+    char ld_lbl[128];
+    cstr_fmt(ld_lbl, (isize)sizeof(ld_lbl), "[LD] %s", sp->out_bin);
+    if (!run_cmd_free(&ld, ld_lbl)) return 0;
+    i64 sz = nob_file_size(sp->out_bin);
+    if (sz > 0) nob_print("[OK] %s (%.1f KB)\n", sp->out_bin, (f64)sz / 1024.0);
+    return 1;
+}
+
 static b32 build_win32_x86(i32 jobs) {
     char cc_buf[512];
     char rc_buf[512];
@@ -235,50 +313,7 @@ static b32 build_win32_x86(i32 jobs) {
     b32 is_clang = str_contains_nocase(str_from_cstr(cc), STR("llvm-mingw")) ||
                    str_contains_nocase(str_from_cstr(cc), STR("clang"));
     const char *obj_dir = "build/obj/win32-release";
-    if (!nob_mkdir_p(obj_dir) || !nob_mkdir_p("bin")) return 0;
-
-    char stamp[300];
-    cstr_fmt(stamp, (isize)sizeof(stamp), "%s/.flags", obj_dir);
-    char sig[256];
-    cstr_fmt(sig, (isize)sizeof(sig), "cc=%s os=win32-x86 cfg=release c11=v7", cc);
-    nob_sync_flags_stamp(stamp, sig);
-
-    char objs[40][512];
-    const char *link_objs[44];
-    isize n = 0;
-
-    static const char *const *kBatches[] = { kAppCoreLogicSrcs, kAppUiSrcs, kAppRuntimeSrcs, kWinOsSrcs };
-    static const isize kCounts[] = {
-        countof(kAppCoreLogicSrcs), countof(kAppUiSrcs), countof(kAppRuntimeSrcs), countof(kWinOsSrcs)
-    };
-
-    NobPool pool;
-    nob_pool_init(&pool, jobs);
-    for (isize b = 0; b < countof(kBatches); ++b) {
-        for (isize i = 0; i < kCounts[b]; ++i) {
-            const char *src = kBatches[b][i];
-            isize k = n++;
-            char dep[512];
-            obj_paths(obj_dir, src, objs[k], 512, dep, (isize)sizeof(dep));
-            link_objs[k] = objs[k];
-            if (!nob_needs_rebuild_dep(objs[k], src, dep, stamp)) continue;
-            NobCmd cmd = {0};
-            nob_cmd_add(&cmd, cc, "-std=c11", "-march=i486", "-mno-sse", "-mno-sse2",
-                        "-Wall", "-Wextra", "-Wno-unused-parameter", "-Wno-unused-function",
-                        "-Wno-missing-field-initializers", "-I.",
-                        "-DWIN32_LEAN_AND_MEAN", "-D_WIN32_WINNT=0x0601", "-DCOBJMACROS",
-                        "-Os", "-DNDEBUG", is_clang ? "-flto=thin" : "-flto=auto", "-fno-stack-protector",
-                        "-fno-omit-frame-pointer", is_clang ? "-Wframe-larger-than=4096" : "-Wstack-usage=4096",
-                        "-ffunction-sections", "-fdata-sections", "-fmerge-all-constants", "-fno-ident");
-            if (is_clang) nob_cmd_add(&cmd, "-fno-builtin", "-Wno-sign-compare", "-Wno-unterminated-string-initialization");
-            nob_cmd_add(&cmd, "-MMD", "-MF", dep, "-c", src, "-o", objs[k]);
-            char lbl[256];
-            cstr_fmt(lbl, (isize)sizeof(lbl), "[CC win32-x86] %s", src);
-            nob_pool_submit(&pool, &cmd, lbl);
-            nob_cmd_free(&cmd);
-        }
-    }
-    if (!nob_pool_finish(&pool)) return 0;
+    if (!nob_mkdir_p(obj_dir)) return 0;
 
     char res_obj[512];
     cstr_fmt(res_obj, (isize)sizeof(res_obj), "%s/notedesk_res.o", obj_dir);
@@ -288,28 +323,38 @@ static b32 build_win32_x86(i32 jobs) {
         nob_cmd_add(&rcmd, rc, "-I.", "-Iassets", "-O", "coff", "-i", "assets/notedesk.rc", "-o", res_obj);
         if (!run_cmd_free(&rcmd, "[RC win32-x86] assets/notedesk.rc")) return 0;
     }
-    link_objs[n++] = res_obj;
 
-    const char *out_bin = "bin/notedesk32.exe";
-    const char *deps[48];
-    isize nd = 0;
-    for (isize i = 0; i < n && nd < 46; ++i) deps[nd++] = link_objs[i];
-    deps[nd++] = stamp;
-    if (!nob_needs_rebuild(out_bin, deps, nd)) {
-        nob_print("[UP-TO-DATE] %s\n", out_bin);
-        return 1;
+    char sig[256];
+    cstr_fmt(sig, (isize)sizeof(sig), "cc=%s os=win32-x86 cfg=release c11=v7", cc);
+    const char *cc_flags[32];
+    isize ncf = 0;
+    static const char *const kBaseCc[] = {
+        "-std=c11", "-march=i486", "-mno-sse", "-mno-sse2",
+        "-Wall", "-Wextra", "-Wno-unused-parameter", "-Wno-unused-function",
+        "-Wno-missing-field-initializers", "-I.",
+        "-DWIN32_LEAN_AND_MEAN", "-D_WIN32_WINNT=0x0601", "-DCOBJMACROS",
+        "-Os", "-DNDEBUG", "-fno-stack-protector", "-fno-omit-frame-pointer",
+        "-ffunction-sections", "-fdata-sections", "-fmerge-all-constants", "-fno-ident",
+    };
+    for (isize i = 0; i < countof(kBaseCc); ++i) cc_flags[ncf++] = kBaseCc[i];
+    cc_flags[ncf++] = is_clang ? "-flto=thin" : "-flto=auto";
+    cc_flags[ncf++] = is_clang ? "-Wframe-larger-than=4096" : "-Wstack-usage=4096";
+    if (is_clang) {
+        cc_flags[ncf++] = "-fno-builtin";
+        cc_flags[ncf++] = "-Wno-sign-compare";
+        cc_flags[ncf++] = "-Wno-unterminated-string-initialization";
     }
-    NobCmd ld = {0};
-    nob_cmd_push(&ld, cc);
-    for (isize i = 0; i < n; ++i) nob_cmd_push(&ld, link_objs[i]);
-    nob_cmd_add(&ld, "-o", out_bin, "-Os", is_clang ? "-flto=thin" : "-flto=auto",
-                "-Wl,--gc-sections", "-s", "-nostdlib", "-mwindows",
-                "-Wl,-e,_WinMainCRTStartup", "-Wl,--subsystem,windows:4.0",
-                "-lkernel32", "-luser32", "-lgdi32", "-lshell32", "-lole32");
-    if (!run_cmd_free(&ld, "[LD] bin/notedesk32.exe")) return 0;
-    i64 sz = nob_file_size(out_bin);
-    if (sz > 0) nob_print("[OK] %s (%.1f KB)\n", out_bin, (f64)sz / 1024.0);
-    return 1;
+    const char *ld_flags[] = {
+        "-Os", is_clang ? "-flto=thin" : "-flto=auto",
+        "-Wl,--gc-sections", "-s", "-nostdlib", "-mwindows",
+        "-Wl,-e,_WinMainCRTStartup", "-Wl,--subsystem,windows:4.0",
+        "-lkernel32", "-luser32", "-lgdi32", "-lshell32", "-lole32",
+    };
+    LegacyBuildSpec sp = {
+        cc, "win32-x86", obj_dir, "bin", "bin/notedesk32.exe", sig,
+        kWinOsSrcs, countof(kWinOsSrcs), cc_flags, ncf, ld_flags, countof(ld_flags), res_obj,
+    };
+    return build_legacy_compile_and_link(&sp, jobs);
 }
 
 static b32 build_dos_common(b32 host_mock, i32 jobs) {
@@ -318,72 +363,35 @@ static b32 build_dos_common(b32 host_mock, i32 jobs) {
                                : pick_retro_tool("DOS_CC", "i586-pc-msdosdjgpp-gcc",
                                      ".local/opt/notedesk-retro/djgpp/bin/i586-pc-msdosdjgpp-gcc",
                                      dos_cc_buf, (isize)sizeof(dos_cc_buf));
-    const char *obj_dir = host_mock ? "build/obj/dos-mock" : "build/obj/dos-release";
-    const char *out_dir = host_mock ? "build/tests/release" : "bin";
-    const char *out_bin = host_mock ? "build/tests/release/notedesk_dos_mock" : "bin/notedesk-dos.exe";
     const char *tag = host_mock ? "dos-mock" : "dos-dpmi";
-    if (!nob_mkdir_p(obj_dir) || !nob_mkdir_p(out_dir)) return 0;
-
-    char stamp[300];
-    cstr_fmt(stamp, (isize)sizeof(stamp), "%s/.flags", obj_dir);
     char sig[256];
     cstr_fmt(sig, (isize)sizeof(sig), "cc=%s tag=%s c11=v7", cc, tag);
-    nob_sync_flags_stamp(stamp, sig);
 
-    char objs[40][512];
-    const char *link_objs[40];
-    isize n = 0;
-
-    static const char *const *kBatches[] = { kAppCoreLogicSrcs, kAppUiSrcs, kAppRuntimeSrcs, kDosOsSrcs };
-    static const isize kCounts[] = {
-        countof(kAppCoreLogicSrcs), countof(kAppUiSrcs), countof(kAppRuntimeSrcs), countof(kDosOsSrcs)
+    const char *cc_flags[20];
+    isize ncf = 0;
+    cc_flags[ncf++] = host_mock ? "-std=c11" : "-std=gnu11";
+    static const char *const kDosBaseCc[] = {
+        "-Wall", "-Wextra", "-Wno-unused-parameter", "-Wno-unused-function",
+        "-Wno-missing-field-initializers", "-I.", "-Os", "-DNDEBUG",
+        "-ffunction-sections", "-fdata-sections",
     };
-
-    NobPool pool;
-    nob_pool_init(&pool, jobs);
-    for (isize b = 0; b < countof(kBatches); ++b) {
-        for (isize i = 0; i < kCounts[b]; ++i) {
-            const char *src = kBatches[b][i];
-            isize k = n++;
-            char dep[512];
-            obj_paths(obj_dir, src, objs[k], 512, dep, (isize)sizeof(dep));
-            link_objs[k] = objs[k];
-            if (!nob_needs_rebuild_dep(objs[k], src, dep, stamp)) continue;
-            NobCmd cmd = {0};
-            nob_cmd_add(&cmd, cc, host_mock ? "-std=c11" : "-std=gnu11", "-Wall", "-Wextra",
-                        "-Wno-unused-parameter", "-Wno-unused-function", "-Wno-missing-field-initializers", "-I.",
-                        "-Os", "-DNDEBUG", "-ffunction-sections", "-fdata-sections");
-            if (host_mock) {
-                nob_cmd_add(&cmd, "-DOS_DOS_HOST_MOCK=1");
-            } else {
-                nob_cmd_add(&cmd, "-march=i586", "-mno-sse", "-mno-sse2", "-fno-exceptions", "-Duseconds_t=unsigned");
-            }
-            nob_cmd_add(&cmd, "-MMD", "-MF", dep, "-c", src, "-o", objs[k]);
-            char lbl[256];
-            cstr_fmt(lbl, (isize)sizeof(lbl), "[CC %s] %s", tag, src);
-            nob_pool_submit(&pool, &cmd, lbl);
-            nob_cmd_free(&cmd);
-        }
+    for (isize i = 0; i < countof(kDosBaseCc); ++i) cc_flags[ncf++] = kDosBaseCc[i];
+    if (host_mock) {
+        cc_flags[ncf++] = "-DOS_DOS_HOST_MOCK=1";
+    } else {
+        cc_flags[ncf++] = "-march=i586";
+        cc_flags[ncf++] = "-mno-sse";
+        cc_flags[ncf++] = "-mno-sse2";
+        cc_flags[ncf++] = "-fno-exceptions";
+        cc_flags[ncf++] = "-Duseconds_t=unsigned";
     }
-    if (!nob_pool_finish(&pool)) return 0;
-
-    const char *deps[44];
-    isize nd = 0;
-    for (isize i = 0; i < n && nd < 42; ++i) deps[nd++] = link_objs[i];
-    deps[nd++] = stamp;
-    if (!nob_needs_rebuild(out_bin, deps, nd)) {
-        nob_print("[UP-TO-DATE] %s\n", out_bin);
-        return 1;
-    }
-    NobCmd ld = {0};
-    nob_cmd_push(&ld, cc);
-    for (isize i = 0; i < n; ++i) nob_cmd_push(&ld, link_objs[i]);
-    nob_cmd_add(&ld, "-o", out_bin, "-Wl,--gc-sections", "-s", "-lm");
-    if (host_mock) nob_cmd_push(&ld, "-ldl");
-    char ld_lbl[128];
-    cstr_fmt(ld_lbl, (isize)sizeof(ld_lbl), "[LD] %s", out_bin);
-    if (!run_cmd_free(&ld, ld_lbl)) return 0;
-    i64 sz = nob_file_size(out_bin);
-    if (sz > 0) nob_print("[OK] %s (%.1f KB)\n", out_bin, (f64)sz / 1024.0);
-    return 1;
+    const char *ld_flags[4] = { "-Wl,--gc-sections", "-s", "-lm", "-ldl" };
+    LegacyBuildSpec sp = {
+        cc, tag,
+        host_mock ? "build/obj/dos-mock" : "build/obj/dos-release",
+        host_mock ? "build/tests/release" : "bin",
+        host_mock ? "build/tests/release/notedesk_dos_mock" : "bin/notedesk-dos.exe",
+        sig, kDosOsSrcs, countof(kDosOsSrcs), cc_flags, ncf, ld_flags, host_mock ? 4 : 3, 0,
+    };
+    return build_legacy_compile_and_link(&sp, jobs);
 }

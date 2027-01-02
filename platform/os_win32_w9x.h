@@ -72,23 +72,29 @@ static inline int win32_utf8_to_wide(const char *src, isize src_len, wchar_t *ds
     return out;
 }
 
+static inline u32 win32_utf16_next(const wchar_t *src, isize len, isize *io_i) {
+    isize i = *io_i;
+    u32 cp = (u32)(u16)src[i++];
+    if (cp >= (u32)WIN32_W9X_SURR_HI_MIN && cp <= (u32)WIN32_W9X_SURR_HI_MAX && i < len) {
+        u32 lo = (u32)(u16)src[i];
+        if (lo >= (u32)WIN32_W9X_SURR_LO_MIN && lo <= (u32)WIN32_W9X_SURR_LO_MAX) {
+            cp = (u32)WIN32_W9X_SURR_BASE +
+                 (((cp - (u32)WIN32_W9X_SURR_HI_MIN) << WIN32_W9X_SURR_SHIFT) |
+                  (lo - (u32)WIN32_W9X_SURR_LO_MIN));
+            i++;
+        }
+    }
+    *io_i = i;
+    return cp;
+}
+
 static inline isize win32_wide_to_utf8_len(const wchar_t *src, isize src_len) {
     if (!src) return 0;
     isize len = (src_len < 0) ? wstr_len(src) : src_len;
     isize n = 0;
     u8 tmp[UTF8_LEN_4];
-    for (isize i = 0; i < len; ++i) {
-        u32 cp = (u32)(u16)src[i];
-        if (cp >= (u32)WIN32_W9X_SURR_HI_MIN && cp <= (u32)WIN32_W9X_SURR_HI_MAX && i + 1 < len) {
-            u32 lo = (u32)(u16)src[i + 1];
-            if (lo >= (u32)WIN32_W9X_SURR_LO_MIN && lo <= (u32)WIN32_W9X_SURR_LO_MAX) {
-                cp = (u32)WIN32_W9X_SURR_BASE +
-                     (((cp - (u32)WIN32_W9X_SURR_HI_MIN) << WIN32_W9X_SURR_SHIFT) |
-                      (lo - (u32)WIN32_W9X_SURR_LO_MIN));
-                i++;
-            }
-        }
-        n += utf8_encode(cp, tmp);
+    for (isize i = 0; i < len;) {
+        n += utf8_encode(win32_utf16_next(src, len, &i), tmp);
     }
     return n;
 }
@@ -103,18 +109,8 @@ static inline int win32_wide_to_utf8(const wchar_t *src, int src_len, char *dst,
     int out = 0;
     int lim = dst_cap - 1;
     u8 enc[UTF8_LEN_4];
-    for (isize i = 0; i < len; ++i) {
-        u32 cp = (u32)(u16)src[i];
-        if (cp >= (u32)WIN32_W9X_SURR_HI_MIN && cp <= (u32)WIN32_W9X_SURR_HI_MAX && i + 1 < len) {
-            u32 lo = (u32)(u16)src[i + 1];
-            if (lo >= (u32)WIN32_W9X_SURR_LO_MIN && lo <= (u32)WIN32_W9X_SURR_LO_MAX) {
-                cp = (u32)WIN32_W9X_SURR_BASE +
-                     (((cp - (u32)WIN32_W9X_SURR_HI_MIN) << WIN32_W9X_SURR_SHIFT) |
-                      (lo - (u32)WIN32_W9X_SURR_LO_MIN));
-                i++;
-            }
-        }
-        isize en = utf8_encode(cp, enc);
+    for (isize i = 0; i < len;) {
+        isize en = utf8_encode(win32_utf16_next(src, len, &i), enc);
         if (out + (int)en > lim) break;
         for (isize k = 0; k < en; ++k) dst[out++] = (char)enc[k];
     }
@@ -178,13 +174,29 @@ static inline int win32_acp_to_w_n(const char *src, int src_len, wchar_t *dst, i
     return n;
 }
 
+static inline char *win32_w9x_push_acp(Arena *a, LPCWSTR s, i32 cap, b32 nonempty_only) {
+    if (!s || (nonempty_only && !s[0])) return 0;
+    char *dst = arena_push(a, char, (isize)cap);
+    win32_w_to_acp(s, dst, (int)cap);
+    return dst;
+}
+
+static inline const char *win32_w9x_push_res_acp(Arena *a, LPCWSTR s, i32 cap) {
+    if (!s) return 0;
+    if (IS_INTRESOURCE(s)) return (const char *)s;
+    return win32_w9x_push_acp(a, s, cap, 0);
+}
+
+static inline DWORD win32_w9x_out_acp(DWORD n, DWORD cap, const char *src, LPWSTR dst, DWORD dst_cap) {
+    return (n > 0 && n < cap) ? (DWORD)win32_acp_to_w(src, dst, (int)dst_cap) : 0;
+}
+
 /* ---- User32 Window & Message Wrappers ---- */
 
 static inline ATOM win32_register_class_ex_w(const WNDCLASSEXW *wc) {
     if (!wc) return 0;
     if (!win_is_win9x()) return RegisterClassExW(wc);
-    char cls_a[WIN32_W9X_CLS_CAP];
-    char menu_a[WIN32_W9X_CLS_CAP];
+    ArenaTemp sc = scratch_begin(0, 0);
     WNDCLASSEXA wca;
     mem_zero(&wca, sizeof(wca));
     wca.cbSize = (UINT)sizeof(wca);
@@ -197,23 +209,11 @@ static inline ATOM win32_register_class_ex_w(const WNDCLASSEXW *wc) {
     wca.hCursor = wc->hCursor;
     wca.hbrBackground = wc->hbrBackground;
     wca.hIconSm = wc->hIconSm;
-    if (wc->lpszMenuName) {
-        if (IS_INTRESOURCE(wc->lpszMenuName)) {
-            wca.lpszMenuName = (LPCSTR)wc->lpszMenuName;
-        } else {
-            win32_w_to_acp(wc->lpszMenuName, menu_a, WIN32_W9X_CLS_CAP);
-            wca.lpszMenuName = menu_a;
-        }
-    }
-    if (wc->lpszClassName) {
-        if (IS_INTRESOURCE(wc->lpszClassName)) {
-            wca.lpszClassName = (LPCSTR)wc->lpszClassName;
-        } else {
-            win32_w_to_acp(wc->lpszClassName, cls_a, WIN32_W9X_CLS_CAP);
-            wca.lpszClassName = cls_a;
-        }
-    }
-    return RegisterClassExA(&wca);
+    wca.lpszMenuName = win32_w9x_push_res_acp(sc.arena, wc->lpszMenuName, WIN32_W9X_CLS_CAP);
+    wca.lpszClassName = win32_w9x_push_res_acp(sc.arena, wc->lpszClassName, WIN32_W9X_CLS_CAP);
+    ATOM atom = RegisterClassExA(&wca);
+    scratch_end(sc);
+    return atom;
 }
 
 static inline HWND win32_create_window_ex_w(DWORD ex, LPCWSTR cls, LPCWSTR title, DWORD style,
@@ -224,22 +224,8 @@ static inline HWND win32_create_window_ex_w(DWORD ex, LPCWSTR cls, LPCWSTR title
                                parent, menu, hinst, param);
     }
     ArenaTemp sc = scratch_begin(0, 0);
-    char *cls_a = 0;
-    const char *cls_ptr = 0;
-    if (cls) {
-        if (IS_INTRESOURCE(cls)) {
-            cls_ptr = (const char *)cls;
-        } else {
-            cls_a = arena_push(sc.arena, char, WIN32_W9X_CLS_CAP);
-            win32_w_to_acp(cls, cls_a, WIN32_W9X_CLS_CAP);
-            cls_ptr = cls_a;
-        }
-    }
-    char *title_a = 0;
-    if (title) {
-        title_a = arena_push(sc.arena, char, WIN32_W9X_ACP_CAP);
-        win32_w_to_acp(title, title_a, WIN32_W9X_ACP_CAP);
-    }
+    const char *cls_ptr = win32_w9x_push_res_acp(sc.arena, cls, WIN32_W9X_CLS_CAP);
+    const char *title_a = win32_w9x_push_acp(sc.arena, title, WIN32_W9X_ACP_CAP, 0);
     HWND res = CreateWindowExA(ex, cls_ptr, title_a, style, (int)x, (int)y, (int)w, (int)h,
                                parent, menu, hinst, param);
     scratch_end(sc);
@@ -303,10 +289,8 @@ static inline LONG_PTR win32_get_window_long_ptr_w(HWND hwnd, i32 idx) {
 static inline i32 win32_message_box_w(HWND hwnd, LPCWSTR text, LPCWSTR cap, UINT type) {
     if (!win_is_win9x()) return (i32)MessageBoxW(hwnd, text, cap, type);
     ArenaTemp sc = scratch_begin(0, 0);
-    char *ta = arena_push(sc.arena, char, WIN32_W9X_ACP_CAP);
-    char *ca = arena_push(sc.arena, char, WIN32_W9X_CLS_CAP);
-    win32_w_to_acp(text, ta, WIN32_W9X_ACP_CAP);
-    win32_w_to_acp(cap, ca, WIN32_W9X_CLS_CAP);
+    char *ta = win32_w9x_push_acp(sc.arena, text, WIN32_W9X_ACP_CAP, 0);
+    char *ca = win32_w9x_push_acp(sc.arena, cap, WIN32_W9X_CLS_CAP, 0);
     i32 r = (i32)MessageBoxA(hwnd, ta, ca, type);
     scratch_end(sc);
     return r;
@@ -314,22 +298,16 @@ static inline i32 win32_message_box_w(HWND hwnd, LPCWSTR text, LPCWSTR cap, UINT
 
 static inline HANDLE win32_load_image_w(HINSTANCE hi, LPCWSTR name, UINT type, i32 cx, i32 cy, UINT flags) {
     if (!win_is_win9x()) return LoadImageW(hi, name, type, (int)cx, (int)cy, flags);
-    if (!name || IS_INTRESOURCE(name)) return LoadImageA(hi, (LPCSTR)name, type, (int)cx, (int)cy, flags);
     ArenaTemp sc = scratch_begin(0, 0);
-    char *na = arena_push(sc.arena, char, WIN32_W9X_ACP_CAP);
-    win32_w_to_acp(name, na, WIN32_W9X_ACP_CAP);
-    HANDLE h = LoadImageA(hi, na, type, (int)cx, (int)cy, flags);
+    HANDLE h = LoadImageA(hi, win32_w9x_push_res_acp(sc.arena, name, WIN32_W9X_ACP_CAP), type, (int)cx, (int)cy, flags);
     scratch_end(sc);
     return h;
 }
 
 static inline HCURSOR win32_load_cursor_w(HINSTANCE hi, LPCWSTR name) {
     if (!win_is_win9x()) return LoadCursorW(hi, name);
-    if (!name || IS_INTRESOURCE(name)) return LoadCursorA(hi, (LPCSTR)name);
     ArenaTemp sc = scratch_begin(0, 0);
-    char *na = arena_push(sc.arena, char, WIN32_W9X_CLS_CAP);
-    win32_w_to_acp(name, na, WIN32_W9X_CLS_CAP);
-    HCURSOR hc = LoadCursorA(hi, na);
+    HCURSOR hc = LoadCursorA(hi, win32_w9x_push_res_acp(sc.arena, name, WIN32_W9X_CLS_CAP));
     scratch_end(sc);
     return hc;
 }
@@ -376,10 +354,9 @@ static inline HANDLE win32_create_file_w(LPCWSTR path, DWORD access, DWORD share
                                          DWORD flags, HANDLE tmpl) {
     if (!win_is_win9x()) return CreateFileW(path, access, share, sa, disp, flags, tmpl);
     ArenaTemp sc = scratch_begin(0, 0);
-    char *pa = arena_push(sc.arena, char, WIN32_W9X_ACP_CAP);
-    win32_w_to_acp(path, pa, WIN32_W9X_ACP_CAP);
     DWORD a_flags = flags & ~(DWORD)FILE_FLAG_BACKUP_SEMANTICS;
-    HANDLE h = CreateFileA(pa, access, share, sa, disp, a_flags, tmpl);
+    HANDLE h = CreateFileA(win32_w9x_push_acp(sc.arena, path, WIN32_W9X_ACP_CAP, 0),
+                           access, share, sa, disp, a_flags, tmpl);
     scratch_end(sc);
     return h;
 }
@@ -401,10 +378,8 @@ static inline void win32_find_data_a_to_w(const WIN32_FIND_DATAA *src, WIN32_FIN
 static inline HANDLE win32_find_first_file_w(LPCWSTR pat, WIN32_FIND_DATAW *fd) {
     if (!win_is_win9x()) return FindFirstFileW(pat, fd);
     ArenaTemp sc = scratch_begin(0, 0);
-    char *pa = arena_push(sc.arena, char, WIN32_W9X_ACP_CAP);
     WIN32_FIND_DATAA *fda = arena_new(sc.arena, WIN32_FIND_DATAA);
-    win32_w_to_acp(pat, pa, WIN32_W9X_ACP_CAP);
-    HANDLE h = FindFirstFileA(pa, fda);
+    HANDLE h = FindFirstFileA(win32_w9x_push_acp(sc.arena, pat, WIN32_W9X_ACP_CAP, 0), fda);
     if (h != INVALID_HANDLE_VALUE && fd) {
         win32_find_data_a_to_w(fda, fd);
     }
@@ -427,9 +402,7 @@ static inline BOOL win32_find_next_file_w(HANDLE h, WIN32_FIND_DATAW *fd) {
 static inline BOOL win32_delete_file_w(LPCWSTR path) {
     if (!win_is_win9x()) return DeleteFileW(path);
     ArenaTemp sc = scratch_begin(0, 0);
-    char *pa = arena_push(sc.arena, char, WIN32_W9X_ACP_CAP);
-    win32_w_to_acp(path, pa, WIN32_W9X_ACP_CAP);
-    BOOL ok = DeleteFileA(pa);
+    BOOL ok = DeleteFileA(win32_w9x_push_acp(sc.arena, path, WIN32_W9X_ACP_CAP, 0));
     scratch_end(sc);
     return ok;
 }
@@ -437,9 +410,7 @@ static inline BOOL win32_delete_file_w(LPCWSTR path) {
 static inline BOOL win32_create_directory_w(LPCWSTR path, LPSECURITY_ATTRIBUTES sa) {
     if (!win_is_win9x()) return CreateDirectoryW(path, sa);
     ArenaTemp sc = scratch_begin(0, 0);
-    char *pa = arena_push(sc.arena, char, WIN32_W9X_ACP_CAP);
-    win32_w_to_acp(path, pa, WIN32_W9X_ACP_CAP);
-    BOOL ok = CreateDirectoryA(pa, sa);
+    BOOL ok = CreateDirectoryA(win32_w9x_push_acp(sc.arena, path, WIN32_W9X_ACP_CAP, 0), sa);
     scratch_end(sc);
     return ok;
 }
@@ -465,10 +436,8 @@ static inline void win32_mkdir_p_w(const wchar_t *path) {
 static inline BOOL win32_copy_file_w(LPCWSTR src, LPCWSTR dst, BOOL fail_if_exists) {
     if (!win_is_win9x()) return CopyFileW(src, dst, fail_if_exists);
     ArenaTemp sc = scratch_begin(0, 0);
-    char *sa = arena_push(sc.arena, char, WIN32_W9X_ACP_CAP);
-    char *da = arena_push(sc.arena, char, WIN32_W9X_ACP_CAP);
-    win32_w_to_acp(src, sa, WIN32_W9X_ACP_CAP);
-    win32_w_to_acp(dst, da, WIN32_W9X_ACP_CAP);
+    char *sa = win32_w9x_push_acp(sc.arena, src, WIN32_W9X_ACP_CAP, 0);
+    char *da = win32_w9x_push_acp(sc.arena, dst, WIN32_W9X_ACP_CAP, 0);
     BOOL ok = CopyFileA(sa, da, fail_if_exists);
     scratch_end(sc);
     return ok;
@@ -477,9 +446,7 @@ static inline BOOL win32_copy_file_w(LPCWSTR src, LPCWSTR dst, BOOL fail_if_exis
 static inline DWORD win32_get_file_attributes_w(LPCWSTR path) {
     if (!win_is_win9x()) return GetFileAttributesW(path);
     ArenaTemp sc = scratch_begin(0, 0);
-    char *pa = arena_push(sc.arena, char, WIN32_W9X_ACP_CAP);
-    win32_w_to_acp(path, pa, WIN32_W9X_ACP_CAP);
-    DWORD attr = GetFileAttributesA(pa);
+    DWORD attr = GetFileAttributesA(win32_w9x_push_acp(sc.arena, path, WIN32_W9X_ACP_CAP, 0));
     scratch_end(sc);
     return attr;
 }
@@ -488,14 +455,10 @@ static inline DWORD win32_get_full_path_name_w(LPCWSTR src, DWORD cap, LPWSTR ds
     if (!win_is_win9x()) return GetFullPathNameW(src, cap, dst, file_part);
     if (file_part) *file_part = 0;
     ArenaTemp sc = scratch_begin(0, 0);
-    char *sa = arena_push(sc.arena, char, WIN32_W9X_ACP_CAP);
+    char *sa = win32_w9x_push_acp(sc.arena, src, WIN32_W9X_ACP_CAP, 0);
     char *da = arena_push(sc.arena, char, WIN32_W9X_ACP_CAP);
-    win32_w_to_acp(src, sa, WIN32_W9X_ACP_CAP);
     DWORD n = GetFullPathNameA(sa, (DWORD)WIN32_W9X_ACP_CAP, da, 0);
-    DWORD out_n = 0;
-    if (n > 0 && n < (DWORD)WIN32_W9X_ACP_CAP) {
-        out_n = (DWORD)win32_acp_to_w(da, dst, (int)cap);
-    }
+    DWORD out_n = win32_w9x_out_acp(n, (DWORD)WIN32_W9X_ACP_CAP, da, dst, cap);
     scratch_end(sc);
     return out_n;
 }
@@ -505,10 +468,7 @@ static inline DWORD win32_get_current_directory_w(DWORD cap, LPWSTR dst) {
     ArenaTemp sc = scratch_begin(0, 0);
     char *da = arena_push(sc.arena, char, WIN32_W9X_ACP_CAP);
     DWORD n = GetCurrentDirectoryA((DWORD)WIN32_W9X_ACP_CAP, da);
-    DWORD out_n = 0;
-    if (n > 0 && n < (DWORD)WIN32_W9X_ACP_CAP) {
-        out_n = (DWORD)win32_acp_to_w(da, dst, (int)cap);
-    }
+    DWORD out_n = win32_w9x_out_acp(n, (DWORD)WIN32_W9X_ACP_CAP, da, dst, cap);
     scratch_end(sc);
     return out_n;
 }
@@ -518,10 +478,7 @@ static inline DWORD win32_get_temp_path_w(DWORD cap, LPWSTR dst) {
     ArenaTemp sc = scratch_begin(0, 0);
     char *da = arena_push(sc.arena, char, WIN32_W9X_ACP_CAP);
     DWORD n = GetTempPathA((DWORD)WIN32_W9X_ACP_CAP, da);
-    DWORD out_n = 0;
-    if (n > 0 && n < (DWORD)WIN32_W9X_ACP_CAP) {
-        out_n = (DWORD)win32_acp_to_w(da, dst, (int)cap);
-    }
+    DWORD out_n = win32_w9x_out_acp(n, (DWORD)WIN32_W9X_ACP_CAP, da, dst, cap);
     scratch_end(sc);
     return out_n;
 }
@@ -538,14 +495,10 @@ static inline DWORD win32_get_module_file_name_w(HMODULE hm, LPWSTR dst, DWORD c
 static inline DWORD win32_get_environment_variable_w(LPCWSTR name, LPWSTR dst, DWORD cap) {
     if (!win_is_win9x()) return GetEnvironmentVariableW(name, dst, cap);
     ArenaTemp sc = scratch_begin(0, 0);
-    char *na = arena_push(sc.arena, char, WIN32_W9X_CLS_CAP);
+    char *na = win32_w9x_push_acp(sc.arena, name, WIN32_W9X_CLS_CAP, 0);
     char *va = arena_push(sc.arena, char, WIN32_W9X_ACP_CAP);
-    win32_w_to_acp(name, na, WIN32_W9X_CLS_CAP);
     DWORD n = GetEnvironmentVariableA(na, va, (DWORD)WIN32_W9X_ACP_CAP);
-    DWORD out_n = 0;
-    if (n > 0 && n < (DWORD)WIN32_W9X_ACP_CAP) {
-        out_n = (DWORD)win32_acp_to_w(va, dst, (int)cap);
-    }
+    DWORD out_n = win32_w9x_out_acp(n, (DWORD)WIN32_W9X_ACP_CAP, va, dst, cap);
     scratch_end(sc);
     return out_n;
 }
@@ -553,9 +506,7 @@ static inline DWORD win32_get_environment_variable_w(LPCWSTR name, LPWSTR dst, D
 static inline HMODULE win32_load_library_w(LPCWSTR name) {
     if (!win_is_win9x()) return LoadLibraryW(name);
     ArenaTemp sc = scratch_begin(0, 0);
-    char *na = arena_push(sc.arena, char, WIN32_W9X_ACP_CAP);
-    win32_w_to_acp(name, na, WIN32_W9X_ACP_CAP);
-    HMODULE hm = LoadLibraryA(na);
+    HMODULE hm = LoadLibraryA(win32_w9x_push_acp(sc.arena, name, WIN32_W9X_ACP_CAP, 0));
     scratch_end(sc);
     return hm;
 }
@@ -568,21 +519,9 @@ static inline BOOL win32_create_process_w(LPCWSTR app, LPWSTR cmd, LPSECURITY_AT
         return CreateProcessW(app, cmd, pa, ta, inh, flags, env, cwd, si, pi);
     }
     ArenaTemp sc = scratch_begin(0, 0);
-    char *app_a = 0;
-    char *cmd_a = 0;
-    char *cwd_a = 0;
-    if (app && app[0]) {
-        app_a = arena_push(sc.arena, char, WIN32_W9X_ACP_CAP);
-        win32_w_to_acp(app, app_a, WIN32_W9X_ACP_CAP);
-    }
-    if (cmd && cmd[0]) {
-        cmd_a = arena_push(sc.arena, char, WIN32_W9X_CMD_ACP_CAP);
-        win32_w_to_acp(cmd, cmd_a, WIN32_W9X_CMD_ACP_CAP);
-    }
-    if (cwd && cwd[0]) {
-        cwd_a = arena_push(sc.arena, char, WIN32_W9X_ACP_CAP);
-        win32_w_to_acp(cwd, cwd_a, WIN32_W9X_ACP_CAP);
-    }
+    char *app_a = win32_w9x_push_acp(sc.arena, app, WIN32_W9X_ACP_CAP, 1);
+    char *cmd_a = win32_w9x_push_acp(sc.arena, cmd, WIN32_W9X_CMD_ACP_CAP, 1);
+    char *cwd_a = win32_w9x_push_acp(sc.arena, cwd, WIN32_W9X_ACP_CAP, 1);
     STARTUPINFOA sia;
     mem_zero(&sia, sizeof(sia));
     sia.cb = (DWORD)sizeof(sia);
@@ -617,26 +556,10 @@ static inline HINSTANCE win32_shell_execute_w(HWND hwnd, LPCWSTR op, LPCWSTR fil
                                               LPCWSTR params, LPCWSTR dir, i32 show) {
     if (!win_is_win9x()) return ShellExecuteW(hwnd, op, file, params, dir, (int)show);
     ArenaTemp sc = scratch_begin(0, 0);
-    char *op_a = 0;
-    char *file_a = 0;
-    char *par_a = 0;
-    char *dir_a = 0;
-    if (op) {
-        op_a = arena_push(sc.arena, char, WIN32_W9X_CLS_CAP);
-        win32_w_to_acp(op, op_a, WIN32_W9X_CLS_CAP);
-    }
-    if (file) {
-        file_a = arena_push(sc.arena, char, WIN32_W9X_ACP_CAP);
-        win32_w_to_acp(file, file_a, WIN32_W9X_ACP_CAP);
-    }
-    if (params) {
-        par_a = arena_push(sc.arena, char, WIN32_W9X_ACP_CAP);
-        win32_w_to_acp(params, par_a, WIN32_W9X_ACP_CAP);
-    }
-    if (dir) {
-        dir_a = arena_push(sc.arena, char, WIN32_W9X_ACP_CAP);
-        win32_w_to_acp(dir, dir_a, WIN32_W9X_ACP_CAP);
-    }
+    char *op_a = win32_w9x_push_acp(sc.arena, op, WIN32_W9X_CLS_CAP, 0);
+    char *file_a = win32_w9x_push_acp(sc.arena, file, WIN32_W9X_ACP_CAP, 0);
+    char *par_a = win32_w9x_push_acp(sc.arena, params, WIN32_W9X_ACP_CAP, 0);
+    char *dir_a = win32_w9x_push_acp(sc.arena, dir, WIN32_W9X_ACP_CAP, 0);
     HINSTANCE res = ShellExecuteA(hwnd, op_a, file_a, par_a, dir_a, (int)show);
     scratch_end(sc);
     return res;

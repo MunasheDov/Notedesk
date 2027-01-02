@@ -586,6 +586,79 @@ static inline Str ui_ellipsize_text(Str text, OS_FontStyle style, i32 fpx, i32 m
     return str_make(buf, out_len);
 }
 
+static inline void textbox_apply_click(TextBox *tb, isize hit_pos, i32 mx, i32 my,
+                                       f64 now_t, b32 allow_multi, b32 shift) {
+    if (!tb) return;
+    b32 same_spot = (i32_abs(mx - tb->last_click_x) <= UI_TB_DBLCLK_DIST &&
+                     i32_abs(my - tb->last_click_y) <= UI_TB_DBLCLK_DIST) ? 1 : 0;
+    if (allow_multi && !shift && tb->click_count > 0 && same_spot &&
+        (now_t - tb->last_click_t) >= 0.0 && (now_t - tb->last_click_t) <= UI_TB_DBLCLK_SEC) {
+        tb->click_count = (tb->click_count >= UI_TB_CLICK_ALL) ? 1 : (tb->click_count + 1);
+    } else {
+        tb->click_count = 1;
+    }
+    tb->last_click_t = now_t;
+    tb->last_click_x = mx;
+    tb->last_click_y = my;
+
+    if (shift) {
+        textbox_move_cursor(tb, hit_pos, 1);
+        tb->anchor_lo = tb->sel_anchor;
+        tb->anchor_hi = tb->sel_anchor;
+    } else if (tb->click_count == UI_TB_CLICK_WORD) {
+        isize w0 = 0;
+        isize w1 = 0;
+        str_expand_word_at(textbox_str(tb), hit_pos, &w0, &w1);
+        tb->anchor_lo = w0;
+        tb->anchor_hi = w1;
+        tb->sel_anchor = w0;
+        tb->cursor = w1;
+        tb->has_sel = (w1 > w0);
+    } else if (tb->click_count >= UI_TB_CLICK_ALL) {
+        tb->anchor_lo = 0;
+        tb->anchor_hi = tb->len;
+        textbox_select_all(tb);
+    } else {
+        tb->anchor_lo = hit_pos;
+        tb->anchor_hi = hit_pos;
+        tb->cursor = hit_pos;
+        tb->sel_anchor = hit_pos;
+        tb->has_sel = 0;
+    }
+    tb->dragging = 1;
+}
+
+static inline b32 textbox_apply_drag(TextBox *tb, isize drag_pos) {
+    if (!tb || !tb->dragging) return 0;
+    isize new_anc = tb->sel_anchor;
+    isize new_cur = drag_pos;
+    if (tb->click_count == UI_TB_CLICK_WORD) {
+        isize w0 = 0;
+        isize w1 = 0;
+        str_expand_word_at(textbox_str(tb), drag_pos, &w0, &w1);
+        if (w0 < tb->anchor_lo) {
+            new_anc = tb->anchor_hi;
+            new_cur = w0;
+        } else if (w1 > tb->anchor_hi) {
+            new_anc = tb->anchor_lo;
+            new_cur = w1;
+        } else {
+            new_anc = tb->anchor_lo;
+            new_cur = tb->anchor_hi;
+        }
+    } else if (tb->click_count >= UI_TB_CLICK_ALL) {
+        new_anc = 0;
+        new_cur = tb->len;
+    }
+    if (new_cur != tb->cursor || new_anc != tb->sel_anchor) {
+        tb->sel_anchor = new_anc;
+        tb->cursor = new_cur;
+        tb->has_sel = (tb->cursor != tb->sel_anchor);
+        return 1;
+    }
+    return 0;
+}
+
 static inline b32 ui_textbox_impl(const UiFrame *ui, Rect r, TextBox *tb, Str placeholder, b32 focused UI_SRC_PARAMS) {
     UI_KIT_BEGIN(ui->c, UI_WT_TEXTBOX, UI_WK_INTERACTIVE, placeholder, r, UI_WF_ENABLED | UI_WF_ALLOW_TEXT_CLIP | (focused ? UI_WF_FOCUSED : 0));
     const UiStyle *st = ui->style;
@@ -605,70 +678,14 @@ static inline b32 ui_textbox_impl(const UiFrame *ui, Rect r, TextBox *tb, Str pl
             if (ui->inp->ime_active) os_window_ime_commit();
             clicked = 1;
             isize hit_pos = textbox_pos_from_x(tb, px, ui->inp->mouse_x - (r.x + pad_x) + tb->scroll_x);
-            f64 now_t = os_now_sec();
-            b32 same_spot = (i32_abs(ui->inp->mouse_x - tb->last_click_x) <= UI_TB_DBLCLK_DIST &&
-                             i32_abs(ui->inp->mouse_y - tb->last_click_y) <= UI_TB_DBLCLK_DIST);
-            if (focused && tb->click_count > 0 && same_spot &&
-                (now_t - tb->last_click_t) >= 0.0 && (now_t - tb->last_click_t) <= UI_TB_DBLCLK_SEC) {
-                tb->click_count = (tb->click_count >= UI_TB_CLICK_ALL) ? 1 : (tb->click_count + 1);
-            } else {
-                tb->click_count = 1;
-            }
-            tb->last_click_t = now_t;
-            tb->last_click_x = ui->inp->mouse_x;
-            tb->last_click_y = ui->inp->mouse_y;
-
-            if (tb->click_count == UI_TB_CLICK_WORD) {
-                isize w0 = 0, w1 = 0;
-                str_expand_word_at(textbox_str(tb), hit_pos, &w0, &w1);
-                tb->anchor_lo = w0;
-                tb->anchor_hi = w1;
-                tb->sel_anchor = w0;
-                tb->cursor = w1;
-                tb->has_sel = (w1 > w0);
-            } else if (tb->click_count >= UI_TB_CLICK_ALL) {
-                tb->anchor_lo = 0;
-                tb->anchor_hi = tb->len;
-                textbox_select_all(tb);
-            } else {
-                tb->anchor_lo = hit_pos;
-                tb->anchor_hi = hit_pos;
-                tb->cursor = hit_pos;
-                tb->sel_anchor = hit_pos;
-                tb->has_sel = 0;
-            }
-            tb->dragging = 1;
+            textbox_apply_click(tb, hit_pos, ui->inp->mouse_x, ui->inp->mouse_y, os_now_sec(), focused, 0);
         }
     }
     if ((!focused && !clicked) || !ui->inp->btn_down[OS_MBTN_LEFT]) {
         tb->dragging = 0;
     } else if (tb->dragging) {
         isize drag_pos = textbox_pos_from_x(tb, px, ui->inp->mouse_x - (r.x + pad_x) + tb->scroll_x);
-        isize new_anc = tb->sel_anchor;
-        isize new_cur = drag_pos;
-        if (tb->click_count == UI_TB_CLICK_WORD) {
-            isize w0 = 0, w1 = 0;
-            str_expand_word_at(textbox_str(tb), drag_pos, &w0, &w1);
-            if (w0 < tb->anchor_lo) {
-                new_anc = tb->anchor_hi;
-                new_cur = w0;
-            } else if (w1 > tb->anchor_hi) {
-                new_anc = tb->anchor_lo;
-                new_cur = w1;
-            } else {
-                new_anc = tb->anchor_lo;
-                new_cur = tb->anchor_hi;
-            }
-        } else if (tb->click_count >= UI_TB_CLICK_ALL) {
-            new_anc = 0;
-            new_cur = tb->len;
-        }
-        if (new_cur != tb->cursor || new_anc != tb->sel_anchor) {
-            tb->sel_anchor = new_anc;
-            tb->cursor = new_cur;
-            tb->has_sel = (tb->cursor != tb->sel_anchor);
-            if (ui->needs_redraw) *ui->needs_redraw = 1;
-        }
+        if (textbox_apply_drag(tb, drag_pos) && ui->needs_redraw) *ui->needs_redraw = 1;
     }
 
     i32 caret_rel = os_text_width(OS_FONT_REGULAR, px, str_make(tb->buf, tb->cursor));

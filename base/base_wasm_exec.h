@@ -21,18 +21,12 @@ enum {
     WASM_SELECT_ARITY  = 3u,
 };
 
+static const u64 WASM_U32_MASK        = 0xFFFFFFFFull;
 static const u64 WASM_MSB_64          = 0x8000000000000000ull;
 static const u64 WASM_F64_SIGN_BIT    = 0x8000000000000000ull;
 static const u64 WASM_F64_QNAN        = 0x7FF8000000000000ull;
 static const u64 WASM_F64_POS_INF     = 0x7FF0000000000000ull;
 static const u64 WASM_F64_HALF_BIAS   = 0x1FF8000000000000ull;
-
-static const f32 WASM_F32_I32_MIN     = -2147483648.0f;
-static const f32 WASM_F32_I32_MAX     = 2147483648.0f;
-static const f32 WASM_F32_U32_MAX     = 4294967296.0f;
-static const f32 WASM_F32_I64_MIN     = -9223372036854775808.0f;
-static const f32 WASM_F32_I64_MAX     = 9223372036854775808.0f;
-static const f32 WASM_F32_U64_MAX     = 18446744073709551616.0f;
 
 static const f64 WASM_F64_HALF        = 0.5;
 static const f64 WASM_F64_INT_LIM     = 4503599627370496.0;
@@ -101,36 +95,20 @@ static inline u64 wasm_popcnt64(u64 x) {
     return n;
 }
 
-static inline i32 wasm_shr_s32(i32 a, u32 b) {
-    u32 s = b & WASM_MASK_32;
-    u32 ua = (u32)a;
-    return (a < 0 && s > 0u) ? (i32)((ua >> s) | (~0u << (WASM_BITS_32 - s))) : (i32)(ua >> s);
+static inline u64 wasm_shr_s(i64 a, u64 b, u32 bits) {
+    u64 s = b & (u64)(bits - 1u);
+    u64 mask = (bits == WASM_BITS_64) ? ~0ull : WASM_U32_MASK;
+    u64 ua = (u64)a & mask;
+    return (a < 0 && s > 0u) ? (((ua >> s) | (~0ull << (bits - s))) & mask) : (ua >> s);
 }
 
-static inline i64 wasm_shr_s64(i64 a, u64 b) {
-    u64 s = b & WASM_MASK_64;
-    u64 ua = (u64)a;
-    return (a < 0 && s > 0u) ? (i64)((ua >> s) | (~0ull << (WASM_BITS_64 - s))) : (i64)(ua >> s);
-}
-
-static inline u32 wasm_rotl32(u32 a, u32 b) {
-    u32 s = b & WASM_MASK_32;
-    return (s == 0u) ? a : ((a << s) | (a >> (WASM_BITS_32 - s)));
-}
-
-static inline u32 wasm_rotr32(u32 a, u32 b) {
-    u32 s = b & WASM_MASK_32;
-    return (s == 0u) ? a : ((a >> s) | (a << (WASM_BITS_32 - s)));
-}
-
-static inline u64 wasm_rotl64(u64 a, u64 b) {
-    u64 s = b & WASM_MASK_64;
-    return (s == 0u) ? a : ((a << s) | (a >> (WASM_BITS_64 - s)));
-}
-
-static inline u64 wasm_rotr64(u64 a, u64 b) {
-    u64 s = b & WASM_MASK_64;
-    return (s == 0u) ? a : ((a >> s) | (a << (WASM_BITS_64 - s)));
+static inline u64 wasm_rot(u64 a, u64 b, u32 bits, b32 is_right) {
+    u64 s = b & (u64)(bits - 1u);
+    u64 mask = (bits == WASM_BITS_64) ? ~0ull : WASM_U32_MASK;
+    a &= mask;
+    if (s == 0u) return a;
+    u64 r = is_right ? ((a >> s) | (a << (bits - s))) : ((a << s) | (a >> (bits - s)));
+    return r & mask;
 }
 
 static inline f32 wasm_f32_copysign(f32 a, f32 b) {
@@ -247,20 +225,20 @@ static inline WasmErr wasm_exec_load(const WasmVm *vm, u8 op, u32 base, u32 offs
     const u8 *src = vm->mem + (usize)ea;
     out->ul = 0u;
     switch (op) {
-    case WASM_OP_I32_LOAD:     out->u  = wasm_ld_u32(src); return WASM_OK;
-    case WASM_OP_I64_LOAD:     mem_copy(&out->ul, src, sizeof(u64)); return WASM_OK;
-    case WASM_OP_F32_LOAD:     mem_copy(&out->f, src, sizeof(f32)); return WASM_OK;
-    case WASM_OP_F64_LOAD:     mem_copy(&out->d, src, sizeof(f64)); return WASM_OK;
+    case WASM_OP_I32_LOAD:
+    case WASM_OP_F32_LOAD:
+    case WASM_OP_I64_LOAD32_U: out->u  = wasm_ld_u32(src); return WASM_OK;
+    case WASM_OP_I64_LOAD:
+    case WASM_OP_F64_LOAD:     mem_copy(&out->ul, src, sizeof(u64)); return WASM_OK;
     case WASM_OP_I32_LOAD8_S:  out->i  = (i32)(i8)src[0]; return WASM_OK;
-    case WASM_OP_I32_LOAD8_U:  out->u  = (u32)src[0]; return WASM_OK;
-    case WASM_OP_I32_LOAD16_S: out->i  = (i32)(i16)wasm_ld_u16(src); return WASM_OK;
-    case WASM_OP_I32_LOAD16_U: out->u  = (u32)wasm_ld_u16(src); return WASM_OK;
-    case WASM_OP_I64_LOAD8_S:  out->l  = (i64)(i8)src[0]; return WASM_OK;
+    case WASM_OP_I32_LOAD8_U:
     case WASM_OP_I64_LOAD8_U:  out->ul = (u64)src[0]; return WASM_OK;
-    case WASM_OP_I64_LOAD16_S: out->l  = (i64)(i16)wasm_ld_u16(src); return WASM_OK;
+    case WASM_OP_I32_LOAD16_S: out->i  = (i32)(i16)wasm_ld_u16(src); return WASM_OK;
+    case WASM_OP_I32_LOAD16_U:
     case WASM_OP_I64_LOAD16_U: out->ul = (u64)wasm_ld_u16(src); return WASM_OK;
+    case WASM_OP_I64_LOAD8_S:  out->l  = (i64)(i8)src[0]; return WASM_OK;
+    case WASM_OP_I64_LOAD16_S: out->l  = (i64)(i16)wasm_ld_u16(src); return WASM_OK;
     case WASM_OP_I64_LOAD32_S: out->l  = (i64)(i32)wasm_ld_u32(src); return WASM_OK;
-    case WASM_OP_I64_LOAD32_U: out->ul = (u64)wasm_ld_u32(src); return WASM_OK;
     default: return WASM_ERR_TRAP;
     }
 }
@@ -309,44 +287,42 @@ static inline i32 wasm_mem_grow(WasmVm *vm, const WasmState *st, u32 delta) {
 
 /* ---- Pure Numeric Dispatch Helpers (0 UBSan Issues) ---- */
 
+static inline b32 wasm_cmp_int(u8 rel, i64 sa, i64 sb, u64 ua, u64 ub) {
+    switch (rel) {
+    case WASM_OP_I32_EQ   - WASM_OP_I32_EQ: return ua == ub;
+    case WASM_OP_I32_NE   - WASM_OP_I32_EQ: return ua != ub;
+    case WASM_OP_I32_LT_S - WASM_OP_I32_EQ: return sa < sb;
+    case WASM_OP_I32_LT_U - WASM_OP_I32_EQ: return ua < ub;
+    case WASM_OP_I32_GT_S - WASM_OP_I32_EQ: return sa > sb;
+    case WASM_OP_I32_GT_U - WASM_OP_I32_EQ: return ua > ub;
+    case WASM_OP_I32_LE_S - WASM_OP_I32_EQ: return sa <= sb;
+    case WASM_OP_I32_LE_U - WASM_OP_I32_EQ: return ua <= ub;
+    case WASM_OP_I32_GE_S - WASM_OP_I32_EQ: return sa >= sb;
+    default:                                return ua >= ub;
+    }
+}
+
+static inline b32 wasm_cmp_f64(u8 rel, f64 a, f64 b) {
+    switch (rel) {
+    case WASM_OP_F64_EQ - WASM_OP_F64_EQ: return a == b;
+    case WASM_OP_F64_NE - WASM_OP_F64_EQ: return a != b;
+    case WASM_OP_F64_LT - WASM_OP_F64_EQ: return a < b;
+    case WASM_OP_F64_GT - WASM_OP_F64_EQ: return a > b;
+    case WASM_OP_F64_LE - WASM_OP_F64_EQ: return a <= b;
+    default:                              return a >= b;
+    }
+}
+
 static inline WasmVal wasm_exec_cmp(u8 op, WasmVal a, WasmVal b) {
     b32 r = 0;
-    if (op >= WASM_OP_I32_EQ && op <= WASM_OP_I32_GE_U) {
-        if (op == WASM_OP_I32_EQ) r = (a.u == b.u);
-        else if (op == WASM_OP_I32_NE) r = (a.u != b.u);
-        else if (op == WASM_OP_I32_LT_S) r = (a.i < b.i);
-        else if (op == WASM_OP_I32_LT_U) r = (a.u < b.u);
-        else if (op == WASM_OP_I32_GT_S) r = (a.i > b.i);
-        else if (op == WASM_OP_I32_GT_U) r = (a.u > b.u);
-        else if (op == WASM_OP_I32_LE_S) r = (a.i <= b.i);
-        else if (op == WASM_OP_I32_LE_U) r = (a.u <= b.u);
-        else if (op == WASM_OP_I32_GE_S) r = (a.i >= b.i);
-        else r = (a.u >= b.u);
-    } else if (op >= WASM_OP_I64_EQ && op <= WASM_OP_I64_GE_U) {
-        if (op == WASM_OP_I64_EQ) r = (a.ul == b.ul);
-        else if (op == WASM_OP_I64_NE) r = (a.ul != b.ul);
-        else if (op == WASM_OP_I64_LT_S) r = (a.l < b.l);
-        else if (op == WASM_OP_I64_LT_U) r = (a.ul < b.ul);
-        else if (op == WASM_OP_I64_GT_S) r = (a.l > b.l);
-        else if (op == WASM_OP_I64_GT_U) r = (a.ul > b.ul);
-        else if (op == WASM_OP_I64_LE_S) r = (a.l <= b.l);
-        else if (op == WASM_OP_I64_LE_U) r = (a.ul <= b.ul);
-        else if (op == WASM_OP_I64_GE_S) r = (a.l >= b.l);
-        else r = (a.ul >= b.ul);
-    } else if (op >= WASM_OP_F32_EQ && op <= WASM_OP_F32_GE) {
-        if (op == WASM_OP_F32_EQ) r = (a.f == b.f);
-        else if (op == WASM_OP_F32_NE) r = (a.f != b.f);
-        else if (op == WASM_OP_F32_LT) r = (a.f < b.f);
-        else if (op == WASM_OP_F32_GT) r = (a.f > b.f);
-        else if (op == WASM_OP_F32_LE) r = (a.f <= b.f);
-        else r = (a.f >= b.f);
+    if (op <= WASM_OP_I32_GE_U) {
+        r = wasm_cmp_int((u8)(op - WASM_OP_I32_EQ), (i64)a.i, (i64)b.i, (u64)a.u, (u64)b.u);
+    } else if (op <= WASM_OP_I64_GE_U) {
+        r = wasm_cmp_int((u8)(op - WASM_OP_I64_EQ), a.l, b.l, a.ul, b.ul);
+    } else if (op <= WASM_OP_F32_GE) {
+        r = wasm_cmp_f64((u8)(op - WASM_OP_F32_EQ), (f64)a.f, (f64)b.f);
     } else {
-        if (op == WASM_OP_F64_EQ) r = (a.d == b.d);
-        else if (op == WASM_OP_F64_NE) r = (a.d != b.d);
-        else if (op == WASM_OP_F64_LT) r = (a.d < b.d);
-        else if (op == WASM_OP_F64_GT) r = (a.d > b.d);
-        else if (op == WASM_OP_F64_LE) r = (a.d <= b.d);
-        else r = (a.d >= b.d);
+        r = wasm_cmp_f64((u8)(op - WASM_OP_F64_EQ), a.d, b.d);
     }
     WasmVal out;
     out.ul = 0u;
@@ -354,65 +330,59 @@ static inline WasmVal wasm_exec_cmp(u8 op, WasmVal a, WasmVal b) {
     return out;
 }
 
+static inline WasmErr wasm_exec_int_bin(u8 rel, b32 is64, WasmVal a, WasmVal b, WasmVal *out) {
+    u32 bits = is64 ? WASM_BITS_64 : WASM_BITS_32;
+    u64 mask = is64 ? ~0ull : WASM_U32_MASK;
+    u64 ua = is64 ? a.ul : (u64)a.u;
+    u64 ub = is64 ? b.ul : (u64)b.u;
+    i64 sa = is64 ? a.l : (i64)a.i;
+    i64 sb = is64 ? b.l : (i64)b.i;
+    i64 smin = is64 ? I64_MIN : (i64)I32_MIN;
+    u64 res = 0u;
+    switch (rel) {
+    case WASM_OP_I32_ADD   - WASM_OP_I32_ADD: res = ua + ub; break;
+    case WASM_OP_I32_SUB   - WASM_OP_I32_ADD: res = ua - ub; break;
+    case WASM_OP_I32_MUL   - WASM_OP_I32_ADD: res = ua * ub; break;
+    case WASM_OP_I32_DIV_S - WASM_OP_I32_ADD:
+        if (sb == 0) return WASM_ERR_DIV_ZERO;
+        if (sa == smin && sb == -1) return WASM_ERR_INT_OVERFLOW;
+        res = (u64)(sa / sb);
+        break;
+    case WASM_OP_I32_DIV_U - WASM_OP_I32_ADD:
+        if (ub == 0u) return WASM_ERR_DIV_ZERO;
+        res = ua / ub;
+        break;
+    case WASM_OP_I32_REM_S - WASM_OP_I32_ADD:
+        if (sb == 0) return WASM_ERR_DIV_ZERO;
+        res = (sa == smin && sb == -1) ? 0u : (u64)(sa % sb);
+        break;
+    case WASM_OP_I32_REM_U - WASM_OP_I32_ADD:
+        if (ub == 0u) return WASM_ERR_DIV_ZERO;
+        res = ua % ub;
+        break;
+    case WASM_OP_I32_AND   - WASM_OP_I32_ADD: res = ua & ub; break;
+    case WASM_OP_I32_OR    - WASM_OP_I32_ADD: res = ua | ub; break;
+    case WASM_OP_I32_XOR   - WASM_OP_I32_ADD: res = ua ^ ub; break;
+    case WASM_OP_I32_SHL   - WASM_OP_I32_ADD: res = ua << (ub & (u64)(bits - 1u)); break;
+    case WASM_OP_I32_SHR_S - WASM_OP_I32_ADD: res = wasm_shr_s(sa, ub, bits); break;
+    case WASM_OP_I32_SHR_U - WASM_OP_I32_ADD: res = ua >> (ub & (u64)(bits - 1u)); break;
+    case WASM_OP_I32_ROTL  - WASM_OP_I32_ADD: res = wasm_rot(ua, ub, bits, 0); break;
+    case WASM_OP_I32_ROTR  - WASM_OP_I32_ADD: res = wasm_rot(ua, ub, bits, 1); break;
+    default: return WASM_ERR_TRAP;
+    }
+    out->ul = res & mask;
+    return WASM_OK;
+}
+
 static inline WasmErr wasm_exec_bin(u8 op, WasmVal a, WasmVal b, WasmVal *out) {
     out->ul = 0u;
+    if (op >= WASM_OP_I32_ADD && op <= WASM_OP_I32_ROTR) {
+        return wasm_exec_int_bin((u8)(op - WASM_OP_I32_ADD), 0, a, b, out);
+    }
+    if (op >= WASM_OP_I64_ADD && op <= WASM_OP_I64_ROTR) {
+        return wasm_exec_int_bin((u8)(op - WASM_OP_I64_ADD), 1, a, b, out);
+    }
     switch (op) {
-    case WASM_OP_I32_ADD:   out->u = a.u + b.u; return WASM_OK;
-    case WASM_OP_I32_SUB:   out->u = a.u - b.u; return WASM_OK;
-    case WASM_OP_I32_MUL:   out->u = a.u * b.u; return WASM_OK;
-    case WASM_OP_I32_DIV_S:
-        if (b.i == 0) return WASM_ERR_DIV_ZERO;
-        if (a.i == I32_MIN && b.i == -1) return WASM_ERR_INT_OVERFLOW;
-        out->i = a.i / b.i;
-        return WASM_OK;
-    case WASM_OP_I32_DIV_U:
-        if (b.u == 0u) return WASM_ERR_DIV_ZERO;
-        out->u = a.u / b.u;
-        return WASM_OK;
-    case WASM_OP_I32_REM_S:
-        if (b.i == 0) return WASM_ERR_DIV_ZERO;
-        out->i = (a.i == I32_MIN && b.i == -1) ? 0 : (a.i % b.i);
-        return WASM_OK;
-    case WASM_OP_I32_REM_U:
-        if (b.u == 0u) return WASM_ERR_DIV_ZERO;
-        out->u = a.u % b.u;
-        return WASM_OK;
-    case WASM_OP_I32_AND:   out->u = a.u & b.u; return WASM_OK;
-    case WASM_OP_I32_OR:    out->u = a.u | b.u; return WASM_OK;
-    case WASM_OP_I32_XOR:   out->u = a.u ^ b.u; return WASM_OK;
-    case WASM_OP_I32_SHL:   out->u = a.u << (b.u & WASM_MASK_32); return WASM_OK;
-    case WASM_OP_I32_SHR_S: out->i = wasm_shr_s32(a.i, b.u); return WASM_OK;
-    case WASM_OP_I32_SHR_U: out->u = a.u >> (b.u & WASM_MASK_32); return WASM_OK;
-    case WASM_OP_I32_ROTL:  out->u = wasm_rotl32(a.u, b.u); return WASM_OK;
-    case WASM_OP_I32_ROTR:  out->u = wasm_rotr32(a.u, b.u); return WASM_OK;
-    case WASM_OP_I64_ADD:   out->ul = a.ul + b.ul; return WASM_OK;
-    case WASM_OP_I64_SUB:   out->ul = a.ul - b.ul; return WASM_OK;
-    case WASM_OP_I64_MUL:   out->ul = a.ul * b.ul; return WASM_OK;
-    case WASM_OP_I64_DIV_S:
-        if (b.l == 0) return WASM_ERR_DIV_ZERO;
-        if (a.l == I64_MIN && b.l == -1) return WASM_ERR_INT_OVERFLOW;
-        out->l = a.l / b.l;
-        return WASM_OK;
-    case WASM_OP_I64_DIV_U:
-        if (b.ul == 0u) return WASM_ERR_DIV_ZERO;
-        out->ul = a.ul / b.ul;
-        return WASM_OK;
-    case WASM_OP_I64_REM_S:
-        if (b.l == 0) return WASM_ERR_DIV_ZERO;
-        out->l = (a.l == I64_MIN && b.l == -1) ? 0 : (a.l % b.l);
-        return WASM_OK;
-    case WASM_OP_I64_REM_U:
-        if (b.ul == 0u) return WASM_ERR_DIV_ZERO;
-        out->ul = a.ul % b.ul;
-        return WASM_OK;
-    case WASM_OP_I64_AND:      out->ul = a.ul & b.ul; return WASM_OK;
-    case WASM_OP_I64_OR:       out->ul = a.ul | b.ul; return WASM_OK;
-    case WASM_OP_I64_XOR:      out->ul = a.ul ^ b.ul; return WASM_OK;
-    case WASM_OP_I64_SHL:      out->ul = a.ul << (b.ul & WASM_MASK_64); return WASM_OK;
-    case WASM_OP_I64_SHR_S:    out->l  = wasm_shr_s64(a.l, b.ul); return WASM_OK;
-    case WASM_OP_I64_SHR_U:    out->ul = a.ul >> (b.ul & WASM_MASK_64); return WASM_OK;
-    case WASM_OP_I64_ROTL:     out->ul = wasm_rotl64(a.ul, b.ul); return WASM_OK;
-    case WASM_OP_I64_ROTR:     out->ul = wasm_rotr64(a.ul, b.ul); return WASM_OK;
     case WASM_OP_F32_ADD:      out->f  = a.f + b.f; return WASM_OK;
     case WASM_OP_F32_SUB:      out->f  = a.f - b.f; return WASM_OK;
     case WASM_OP_F32_MUL:      out->f  = a.f * b.f; return WASM_OK;
@@ -463,37 +433,33 @@ static inline WasmErr wasm_exec_unary(u8 op, WasmVal a, WasmVal *out) {
     case WASM_OP_I64_EXTEND_I32_S: out->l  = (i64)a.i; return WASM_OK;
     case WASM_OP_I64_EXTEND_I32_U: out->ul = (u64)a.u; return WASM_OK;
     case WASM_OP_I32_TRUNC_F32_S:
-        if (a.f != a.f || a.f < WASM_F32_I32_MIN || a.f >= WASM_F32_I32_MAX) return WASM_ERR_INT_OVERFLOW;
-        out->i = (i32)a.f;
+    case WASM_OP_I32_TRUNC_F64_S: {
+        f64 v = (op == WASM_OP_I32_TRUNC_F32_S) ? (f64)a.f : a.d;
+        if (v != v || v <= WASM_F64_I32_MIN_EX || v >= WASM_F64_I32_MAX) return WASM_ERR_INT_OVERFLOW;
+        out->i = (i32)v;
         return WASM_OK;
+    }
     case WASM_OP_I32_TRUNC_F32_U:
-        if (a.f != a.f || a.f <= -1.0f || a.f >= WASM_F32_U32_MAX) return WASM_ERR_INT_OVERFLOW;
-        out->u = (u32)a.f;
+    case WASM_OP_I32_TRUNC_F64_U: {
+        f64 v = (op == WASM_OP_I32_TRUNC_F32_U) ? (f64)a.f : a.d;
+        if (v != v || v <= -1.0 || v >= WASM_F64_U32_MAX) return WASM_ERR_INT_OVERFLOW;
+        out->u = (u32)v;
         return WASM_OK;
-    case WASM_OP_I32_TRUNC_F64_S:
-        if (a.d != a.d || a.d <= WASM_F64_I32_MIN_EX || a.d >= WASM_F64_I32_MAX) return WASM_ERR_INT_OVERFLOW;
-        out->i = (i32)a.d;
-        return WASM_OK;
-    case WASM_OP_I32_TRUNC_F64_U:
-        if (a.d != a.d || a.d <= -1.0 || a.d >= WASM_F64_U32_MAX) return WASM_ERR_INT_OVERFLOW;
-        out->u = (u32)a.d;
-        return WASM_OK;
+    }
     case WASM_OP_I64_TRUNC_F32_S:
-        if (a.f != a.f || a.f < WASM_F32_I64_MIN || a.f >= WASM_F32_I64_MAX) return WASM_ERR_INT_OVERFLOW;
-        out->l = (i64)a.f;
+    case WASM_OP_I64_TRUNC_F64_S: {
+        f64 v = (op == WASM_OP_I64_TRUNC_F32_S) ? (f64)a.f : a.d;
+        if (v != v || v < WASM_F64_I64_MIN || v >= WASM_F64_I64_MAX) return WASM_ERR_INT_OVERFLOW;
+        out->l = (i64)v;
         return WASM_OK;
+    }
     case WASM_OP_I64_TRUNC_F32_U:
-        if (a.f != a.f || a.f <= -1.0f || a.f >= WASM_F32_U64_MAX) return WASM_ERR_INT_OVERFLOW;
-        out->ul = (u64)a.f;
+    case WASM_OP_I64_TRUNC_F64_U: {
+        f64 v = (op == WASM_OP_I64_TRUNC_F32_U) ? (f64)a.f : a.d;
+        if (v != v || v <= -1.0 || v >= WASM_F64_U64_MAX) return WASM_ERR_INT_OVERFLOW;
+        out->ul = (u64)v;
         return WASM_OK;
-    case WASM_OP_I64_TRUNC_F64_S:
-        if (a.d != a.d || a.d < WASM_F64_I64_MIN || a.d >= WASM_F64_I64_MAX) return WASM_ERR_INT_OVERFLOW;
-        out->l = (i64)a.d;
-        return WASM_OK;
-    case WASM_OP_I64_TRUNC_F64_U:
-        if (a.d != a.d || a.d <= -1.0 || a.d >= WASM_F64_U64_MAX) return WASM_ERR_INT_OVERFLOW;
-        out->ul = (u64)a.d;
-        return WASM_OK;
+    }
     case WASM_OP_F32_CVT_I32_S:   out->f  = (f32)a.i; return WASM_OK;
     case WASM_OP_F32_CVT_I32_U:   out->f  = (f32)a.u; return WASM_OK;
     case WASM_OP_F32_CVT_I64_S:   out->f  = (f32)a.l; return WASM_OK;

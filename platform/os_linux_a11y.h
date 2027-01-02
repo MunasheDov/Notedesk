@@ -238,28 +238,28 @@ static b32 linux_dbus_load(void) {
 }
 
 static u32 linux_a11y_role_to_atspi(BaseAxRole role, b32 is_root) {
+    static const u32 kRoleMap[] = {
+        [AX_ROLE_WINDOW]    = ATSPI_ROLE_FRAME,
+        [AX_ROLE_MENUBAR]   = ATSPI_ROLE_MENU_BAR,
+        [AX_ROLE_MENU]      = ATSPI_ROLE_MENU,
+        [AX_ROLE_MENUITEM]  = ATSPI_ROLE_MENU_ITEM,
+        [AX_ROLE_TABLIST]   = ATSPI_ROLE_PAGE_TAB_LIST,
+        [AX_ROLE_TAB]       = ATSPI_ROLE_PAGE_TAB,
+        [AX_ROLE_BUTTON]    = ATSPI_ROLE_PUSH_BUTTON,
+        [AX_ROLE_CHECKBOX]  = ATSPI_ROLE_CHECKBOX,
+        [AX_ROLE_SLIDER]    = ATSPI_ROLE_SLIDER,
+        [AX_ROLE_COMBO]     = ATSPI_ROLE_COMBO_BOX,
+        [AX_ROLE_TEXTFIELD] = ATSPI_ROLE_TEXT,
+        [AX_ROLE_DOCUMENT]  = ATSPI_ROLE_DOCUMENT_TEXT,
+        [AX_ROLE_LISTITEM]  = ATSPI_ROLE_LIST_ITEM,
+        [AX_ROLE_TREEITEM]  = ATSPI_ROLE_TREE_ITEM,
+        [AX_ROLE_DIALOG]    = ATSPI_ROLE_DIALOG,
+        [AX_ROLE_STATUSBAR] = ATSPI_ROLE_STATUS_BAR,
+        [AX_ROLE_TEXT]      = ATSPI_ROLE_LABEL,
+        [AX_ROLE_IMAGE]     = ATSPI_ROLE_ICON,
+    };
     if (is_root) return ATSPI_ROLE_APPLICATION;
-    switch (role) {
-        case AX_ROLE_WINDOW:    return ATSPI_ROLE_FRAME;
-        case AX_ROLE_MENUBAR:   return ATSPI_ROLE_MENU_BAR;
-        case AX_ROLE_MENU:      return ATSPI_ROLE_MENU;
-        case AX_ROLE_MENUITEM:  return ATSPI_ROLE_MENU_ITEM;
-        case AX_ROLE_TABLIST:   return ATSPI_ROLE_PAGE_TAB_LIST;
-        case AX_ROLE_TAB:       return ATSPI_ROLE_PAGE_TAB;
-        case AX_ROLE_BUTTON:    return ATSPI_ROLE_PUSH_BUTTON;
-        case AX_ROLE_CHECKBOX:  return ATSPI_ROLE_CHECKBOX;
-        case AX_ROLE_SLIDER:    return ATSPI_ROLE_SLIDER;
-        case AX_ROLE_COMBO:     return ATSPI_ROLE_COMBO_BOX;
-        case AX_ROLE_TEXTFIELD: return ATSPI_ROLE_TEXT;
-        case AX_ROLE_DOCUMENT:  return ATSPI_ROLE_DOCUMENT_TEXT;
-        case AX_ROLE_LISTITEM:  return ATSPI_ROLE_LIST_ITEM;
-        case AX_ROLE_TREEITEM:  return ATSPI_ROLE_TREE_ITEM;
-        case AX_ROLE_DIALOG:    return ATSPI_ROLE_DIALOG;
-        case AX_ROLE_STATUSBAR: return ATSPI_ROLE_STATUS_BAR;
-        case AX_ROLE_TEXT:      return ATSPI_ROLE_LABEL;
-        case AX_ROLE_IMAGE:     return ATSPI_ROLE_ICON;
-        default:                return ATSPI_ROLE_INVALID;
-    }
+    return ((usize)role < countof(kRoleMap)) ? kRoleMap[role] : ATSPI_ROLE_INVALID;
 }
 
 static void linux_a11y_node_path(u32 id, b32 is_root, char *out, isize cap) {
@@ -270,6 +270,39 @@ static void linux_a11y_node_path(u32 id, b32 is_root, char *out, isize cap) {
     }
 }
 
+static void linux_dbus_append_var_basic(LinuxDBusIter *it, const char *sig, i32 type, const void *val) {
+    LinuxDBusIter var = {0};
+    g_ldbus.iter_open_cont(it, LDBUS_TYPE_VARIANT, sig, &var);
+    g_ldbus.iter_append_basic(&var, type, val);
+    g_ldbus.iter_close_cont(it, &var);
+}
+
+static b32 linux_dbus_read_arg(LinuxDBusIter *it, b32 advance, i32 type, void *out) {
+    if (advance && !g_ldbus.iter_next(it)) return 0;
+    if (g_ldbus.iter_get_type(it) != type) return 0;
+    g_ldbus.iter_get_basic(it, out);
+    return 1;
+}
+
+static LinuxDBusMsg *linux_dbus_call_sync(LinuxDBusConn *conn, const char *dest, const char *path,
+                                          const char *iface, const char *method,
+                                          const char *arg0, const char *arg1) {
+    LinuxDBusMsg *call = g_ldbus.msg_new_call(dest, path, iface, method);
+    if (!call) return 0;
+    if (arg0 || arg1) {
+        LinuxDBusIter it = {0};
+        g_ldbus.iter_init_append(call, &it);
+        if (arg0) g_ldbus.iter_append_basic(&it, LDBUS_TYPE_STRING, &arg0);
+        if (arg1) g_ldbus.iter_append_basic(&it, LDBUS_TYPE_STRING, &arg1);
+    }
+    LinuxDBusError err = {0};
+    g_ldbus.error_init(&err);
+    LinuxDBusMsg *rep = g_ldbus.conn_send_reply(conn, call, LDBUS_PROBE_TIMEOUT_MS, &err);
+    g_ldbus.msg_unref(call);
+    g_ldbus.error_free(&err);
+    return rep;
+}
+
 static void linux_a11y_append_ref(LinuxDBusIter *it, const char *bus_name, const char *path) {
     LinuxDBusIter st = {0};
     const char *bn = bus_name ? bus_name : "";
@@ -278,6 +311,17 @@ static void linux_a11y_append_ref(LinuxDBusIter *it, const char *bus_name, const
     g_ldbus.iter_append_basic(&st, LDBUS_TYPE_STRING, &bn);
     g_ldbus.iter_append_basic(&st, LDBUS_TYPE_OBJECT_PATH, &pt);
     g_ldbus.iter_close_cont(it, &st);
+}
+
+static void linux_a11y_append_node_ref(LinuxDBusIter *it, const BaseAxBuf *b, i32 idx) {
+    if (b && idx >= 0 && idx < b->count) {
+        const char *uniq = g_ldbus.bus_unique_name(g_lin_a11y.a11y_conn);
+        char npath[LDBUS_PATH_CAP];
+        linux_a11y_node_path(b->nodes[idx].id, idx == 0, npath, (isize)sizeof(npath));
+        linux_a11y_append_ref(it, uniq, npath);
+    } else {
+        linux_a11y_append_ref(it, "", "/org/a11y/atspi/null");
+    }
 }
 
 static i32 linux_a11y_parse_path_idx(const BaseAxBuf *b, const char *path) {
@@ -333,63 +377,43 @@ static Str linux_a11y_node_text(const BaseAxBuf *b, i32 idx) {
 static void linux_a11y_reply_prop_get(LinuxDBusMsg *reply, const BaseAxBuf *b, i32 idx,
                                       const char *iface, const char *prop) {
     LinuxDBusIter it = {0};
-    LinuxDBusIter var = {0};
     g_ldbus.iter_init_append(reply, &it);
     const BaseAxNode *n = (b && idx >= 0 && idx < b->count) ? &b->nodes[idx] : 0;
-    const char *uniq = g_ldbus.bus_unique_name(g_lin_a11y.a11y_conn);
 
     if (cstr_eq(iface, "org.a11y.atspi.Application")) {
         if (cstr_eq(prop, "ToolkitName")) {
             const char *s = "BaseUI";
-            g_ldbus.iter_open_cont(&it, LDBUS_TYPE_VARIANT, "s", &var);
-            g_ldbus.iter_append_basic(&var, LDBUS_TYPE_STRING, &s);
-            g_ldbus.iter_close_cont(&it, &var);
+            linux_dbus_append_var_basic(&it, "s", LDBUS_TYPE_STRING, &s);
             return;
         }
         if (cstr_eq(prop, "Version") || cstr_eq(prop, "AtspiVersion")) {
             const char *s = cstr_eq(prop, "Version") ? "1.0" : "2.1";
-            g_ldbus.iter_open_cont(&it, LDBUS_TYPE_VARIANT, "s", &var);
-            g_ldbus.iter_append_basic(&var, LDBUS_TYPE_STRING, &s);
-            g_ldbus.iter_close_cont(&it, &var);
+            linux_dbus_append_var_basic(&it, "s", LDBUS_TYPE_STRING, &s);
             return;
         }
         if (cstr_eq(prop, "Id")) {
             i32 pid_val = (i32)getpid();
-            g_ldbus.iter_open_cont(&it, LDBUS_TYPE_VARIANT, "i", &var);
-            g_ldbus.iter_append_basic(&var, LDBUS_TYPE_INT32, &pid_val);
-            g_ldbus.iter_close_cont(&it, &var);
+            linux_dbus_append_var_basic(&it, "i", LDBUS_TYPE_INT32, &pid_val);
             return;
         }
     }
 
     if (cstr_eq(iface, "org.a11y.atspi.Text")) {
         Str txt = linux_a11y_node_text(b, idx);
-        i32 val = (cstr_eq(prop, "CaretOffset") && b && b->has_doc)
-                      ? (i32)b->doc.col_num
-                      : (i32)txt.len;
-        g_ldbus.iter_open_cont(&it, LDBUS_TYPE_VARIANT, "i", &var);
-        g_ldbus.iter_append_basic(&var, LDBUS_TYPE_INT32, &val);
-        g_ldbus.iter_close_cont(&it, &var);
+        i32 val = (cstr_eq(prop, "CaretOffset") && b && b->has_doc) ? (i32)b->doc.col_num : (i32)txt.len;
+        linux_dbus_append_var_basic(&it, "i", LDBUS_TYPE_INT32, &val);
         return;
     }
 
     if (cstr_eq(prop, "ChildCount")) {
         i32 cnt = linux_a11y_child_count(b, idx);
-        g_ldbus.iter_open_cont(&it, LDBUS_TYPE_VARIANT, "i", &var);
-        g_ldbus.iter_append_basic(&var, LDBUS_TYPE_INT32, &cnt);
-        g_ldbus.iter_close_cont(&it, &var);
+        linux_dbus_append_var_basic(&it, "i", LDBUS_TYPE_INT32, &cnt);
         return;
     }
     if (cstr_eq(prop, "Parent")) {
-        char ppath[LDBUS_PATH_CAP];
-        const char *pbus = "";
-        cstr_copy_cstr(ppath, (isize)sizeof(ppath), "/org/a11y/atspi/null");
-        if (n && n->parent >= 0 && n->parent < b->count) {
-            pbus = uniq ? uniq : "";
-            linux_a11y_node_path(b->nodes[n->parent].id, n->parent == 0, ppath, (isize)sizeof(ppath));
-        }
+        LinuxDBusIter var = {0};
         g_ldbus.iter_open_cont(&it, LDBUS_TYPE_VARIANT, "(so)", &var);
-        linux_a11y_append_ref(&var, pbus, ppath);
+        linux_a11y_append_node_ref(&var, b, n ? n->parent : IDX_NONE);
         g_ldbus.iter_close_cont(&it, &var);
         return;
     }
@@ -403,9 +427,7 @@ static void linux_a11y_reply_prop_get(LinuxDBusMsg *reply, const BaseAxBuf *b, i
         cstr_copy(sbuf, (isize)sizeof(sbuf), n->help);
     }
     const char *sp = sbuf;
-    g_ldbus.iter_open_cont(&it, LDBUS_TYPE_VARIANT, "s", &var);
-    g_ldbus.iter_append_basic(&var, LDBUS_TYPE_STRING, &sp);
-    g_ldbus.iter_close_cont(&it, &var);
+    linux_dbus_append_var_basic(&it, "s", LDBUS_TYPE_STRING, &sp);
 }
 
 static void linux_a11y_reply_accessible(LinuxDBusMsg *msg, LinuxDBusMsg *reply,
@@ -418,17 +440,8 @@ static void linux_a11y_reply_accessible(LinuxDBusMsg *msg, LinuxDBusMsg *reply,
     if (cstr_eq(member, "GetChildAtIndex")) {
         i32 ci = 0;
         LinuxDBusIter r = {0};
-        if (g_ldbus.iter_init(msg, &r) && g_ldbus.iter_get_type(&r) == LDBUS_TYPE_INT32) {
-            g_ldbus.iter_get_basic(&r, &ci);
-        }
-        i32 ch = linux_a11y_nth_child(b, idx, ci);
-        char cpath[LDBUS_PATH_CAP];
-        if (ch >= 0) {
-            linux_a11y_node_path(b->nodes[ch].id, ch == 0, cpath, (isize)sizeof(cpath));
-            linux_a11y_append_ref(&it, uniq, cpath);
-        } else {
-            linux_a11y_append_ref(&it, "", "/org/a11y/atspi/null");
-        }
+        if (g_ldbus.iter_init(msg, &r)) (void)linux_dbus_read_arg(&r, 0, LDBUS_TYPE_INT32, &ci);
+        linux_a11y_append_node_ref(&it, b, linux_a11y_nth_child(b, idx, ci));
     } else if (cstr_eq(member, "GetIndexInParent")) {
         i32 pos = linux_a11y_index_in_parent(b, idx);
         g_ldbus.iter_append_basic(&it, LDBUS_TYPE_INT32, &pos);
@@ -442,16 +455,23 @@ static void linux_a11y_reply_accessible(LinuxDBusMsg *msg, LinuxDBusMsg *reply,
         const char *rp = rbuf;
         g_ldbus.iter_append_basic(&it, LDBUS_TYPE_STRING, &rp);
     } else if (cstr_eq(member, "GetState")) {
+        static const struct { u32 ax_bit; i32 atspi_bit; } kStateBits[] = {
+            { AX_ST_FOCUSED,  ATSPI_ST_FOCUSED  },
+            { AX_ST_CHECKED,  ATSPI_ST_CHECKED  },
+            { AX_ST_EXPANDED, ATSPI_ST_EXPANDED },
+            { AX_ST_SELECTED, ATSPI_ST_SELECTED },
+            { AX_ST_MODAL,    ATSPI_ST_MODAL    },
+        };
         u32 w0 = (1u << ATSPI_ST_VISIBLE) | (1u << ATSPI_ST_SHOWING);
         u32 w1 = 0u;
         u32 st = n ? n->state : 0u;
-        if ((st & AX_ST_DISABLED) == 0u) w0 |= (1u << ATSPI_ST_ENABLED) | (1u << ATSPI_ST_SENSITIVE) | (1u << ATSPI_ST_FOCUSABLE);
-        if ((st & AX_ST_FOCUSED) != 0u)  w0 |= (1u << ATSPI_ST_FOCUSED);
-        if ((st & AX_ST_CHECKED) != 0u)  w0 |= (1u << ATSPI_ST_CHECKED);
-        if ((st & AX_ST_EXPANDED) != 0u) w0 |= (1u << ATSPI_ST_EXPANDED);
-        if ((st & AX_ST_SELECTED) != 0u) w0 |= (1u << ATSPI_ST_SELECTED);
-        if ((st & AX_ST_MODAL) != 0u)    w0 |= (1u << ATSPI_ST_MODAL);
-        if (idx == 0)                    w0 |= (1u << ATSPI_ST_ACTIVE);
+        if ((st & AX_ST_DISABLED) == 0u) {
+            w0 |= (1u << ATSPI_ST_ENABLED) | (1u << ATSPI_ST_SENSITIVE) | (1u << ATSPI_ST_FOCUSABLE);
+        }
+        for (isize i = 0; i < (isize)countof(kStateBits); ++i) {
+            if ((st & kStateBits[i].ax_bit) != 0u) w0 |= (1u << (u32)kStateBits[i].atspi_bit);
+        }
+        if (idx == 0) w0 |= (1u << ATSPI_ST_ACTIVE);
         if (n && (n->role == AX_ROLE_DOCUMENT || n->role == AX_ROLE_TEXTFIELD) && (st & AX_ST_READONLY) == 0u) {
             w0 |= (1u << ATSPI_ST_EDITABLE);
         }
@@ -491,9 +511,7 @@ static void linux_a11y_reply_component(LinuxDBusMsg *msg, LinuxDBusMsg *reply,
     if (cstr_eq(member, "GetExtents")) {
         u32 coord = ATSPI_COORD_SCREEN;
         LinuxDBusIter r = {0};
-        if (g_ldbus.iter_init(msg, &r) && g_ldbus.iter_get_type(&r) == LDBUS_TYPE_UINT32) {
-            g_ldbus.iter_get_basic(&r, &coord);
-        }
+        if (g_ldbus.iter_init(msg, &r)) (void)linux_dbus_read_arg(&r, 0, LDBUS_TYPE_UINT32, &coord);
         i32 rx = rc.x + ((coord == ATSPI_COORD_SCREEN) ? g_lin_a11y.win_x : 0);
         i32 ry = rc.y + ((coord == ATSPI_COORD_SCREEN) ? g_lin_a11y.win_y : 0);
         LinuxDBusIter st = {0};
@@ -509,9 +527,9 @@ static void linux_a11y_reply_component(LinuxDBusMsg *msg, LinuxDBusMsg *reply,
         u32 coord = ATSPI_COORD_SCREEN;
         LinuxDBusIter r = {0};
         if (g_ldbus.iter_init(msg, &r)) {
-            if (g_ldbus.iter_get_type(&r) == LDBUS_TYPE_INT32) g_ldbus.iter_get_basic(&r, &px);
-            if (g_ldbus.iter_next(&r) && g_ldbus.iter_get_type(&r) == LDBUS_TYPE_INT32) g_ldbus.iter_get_basic(&r, &py);
-            if (g_ldbus.iter_next(&r) && g_ldbus.iter_get_type(&r) == LDBUS_TYPE_UINT32) g_ldbus.iter_get_basic(&r, &coord);
+            (void)linux_dbus_read_arg(&r, 0, LDBUS_TYPE_INT32, &px);
+            (void)linux_dbus_read_arg(&r, 1, LDBUS_TYPE_INT32, &py);
+            (void)linux_dbus_read_arg(&r, 1, LDBUS_TYPE_UINT32, &coord);
         }
         if (coord == ATSPI_COORD_SCREEN) {
             px -= g_lin_a11y.win_x;
@@ -521,15 +539,7 @@ static void linux_a11y_reply_component(LinuxDBusMsg *msg, LinuxDBusMsg *reply,
             LinuxDBusBool ok = ui_region_contains(rc, px, py) ? 1u : 0u;
             g_ldbus.iter_append_basic(&it, LDBUS_TYPE_BOOLEAN, &ok);
         } else {
-            i32 hit = base_ax_hit_test(g_lin_a11y.published_tree, px, py);
-            const char *uniq = g_ldbus.bus_unique_name(g_lin_a11y.a11y_conn);
-            if (hit >= 0 && b && hit < b->count) {
-                char hpath[LDBUS_PATH_CAP];
-                linux_a11y_node_path(b->nodes[hit].id, hit == 0, hpath, (isize)sizeof(hpath));
-                linux_a11y_append_ref(&it, uniq, hpath);
-            } else {
-                linux_a11y_append_ref(&it, "", "/org/a11y/atspi/null");
-            }
+            linux_a11y_append_node_ref(&it, b, base_ax_hit_test(g_lin_a11y.published_tree, px, py));
         }
     } else if (cstr_eq(member, "GrabFocus")) {
         LinuxDBusBool ok = 0u;
@@ -548,8 +558,8 @@ static void linux_a11y_reply_text(LinuxDBusMsg *msg, LinuxDBusMsg *reply,
         i32 s1 = IDX_NONE;
         LinuxDBusIter r = {0};
         if (g_ldbus.iter_init(msg, &r)) {
-            if (g_ldbus.iter_get_type(&r) == LDBUS_TYPE_INT32) g_ldbus.iter_get_basic(&r, &s0);
-            if (g_ldbus.iter_next(&r) && g_ldbus.iter_get_type(&r) == LDBUS_TYPE_INT32) g_ldbus.iter_get_basic(&r, &s1);
+            (void)linux_dbus_read_arg(&r, 0, LDBUS_TYPE_INT32, &s0);
+            (void)linux_dbus_read_arg(&r, 1, LDBUS_TYPE_INT32, &s1);
         }
         isize a = (s0 < 0) ? 0 : (isize)s0;
         isize e = (s1 < 0 || (isize)s1 > txt.len) ? txt.len : (isize)s1;
@@ -604,10 +614,8 @@ static i32 linux_a11y_handle_msg(LinuxDBusConn *conn, LinuxDBusMsg *msg, void *u
         const char *pn = "";
         LinuxDBusIter r = {0};
         if (g_ldbus.iter_init(msg, &r)) {
-            if (g_ldbus.iter_get_type(&r) == LDBUS_TYPE_STRING) g_ldbus.iter_get_basic(&r, &pi);
-            if (g_ldbus.iter_next(&r) && g_ldbus.iter_get_type(&r) == LDBUS_TYPE_STRING) {
-                g_ldbus.iter_get_basic(&r, &pn);
-            }
+            (void)linux_dbus_read_arg(&r, 0, LDBUS_TYPE_STRING, &pi);
+            (void)linux_dbus_read_arg(&r, 1, LDBUS_TYPE_STRING, &pn);
         }
         linux_a11y_reply_prop_get(reply, b, idx, pi, pn);
     } else if (cstr_eq(iface, "org.freedesktop.DBus.Properties") && cstr_eq(member, "GetAll")) {
@@ -638,7 +646,6 @@ static void linux_a11y_emit_signal(const char *path, const char *sig_name, const
     LinuxDBusMsg *sig = g_ldbus.msg_new_signal(path, "org.a11y.atspi.Event.Object", sig_name);
     if (!sig) return;
     LinuxDBusIter it = {0};
-    LinuxDBusIter var = {0};
     LinuxDBusIter dict = {0};
     const char *det = detail ? detail : "";
     g_ldbus.iter_init_append(sig, &it);
@@ -646,14 +653,10 @@ static void linux_a11y_emit_signal(const char *path, const char *sig_name, const
     g_ldbus.iter_append_basic(&it, LDBUS_TYPE_INT32, &detail1);
     g_ldbus.iter_append_basic(&it, LDBUS_TYPE_INT32, &detail2);
     if (text_val) {
-        g_ldbus.iter_open_cont(&it, LDBUS_TYPE_VARIANT, "s", &var);
-        g_ldbus.iter_append_basic(&var, LDBUS_TYPE_STRING, &text_val);
-        g_ldbus.iter_close_cont(&it, &var);
+        linux_dbus_append_var_basic(&it, "s", LDBUS_TYPE_STRING, &text_val);
     } else {
         i32 zero = 0;
-        g_ldbus.iter_open_cont(&it, LDBUS_TYPE_VARIANT, "i", &var);
-        g_ldbus.iter_append_basic(&var, LDBUS_TYPE_INT32, &zero);
-        g_ldbus.iter_close_cont(&it, &var);
+        linux_dbus_append_var_basic(&it, "i", LDBUS_TYPE_INT32, &zero);
     }
     g_ldbus.iter_open_cont(&it, LDBUS_TYPE_ARRAY, "{sv}", &dict);
     g_ldbus.iter_close_cont(&it, &dict);
@@ -662,21 +665,9 @@ static void linux_a11y_emit_signal(const char *path, const char *sig_name, const
 }
 
 static b32 linux_a11y_query_screen_reader(LinuxDBusConn *sess) {
-    LinuxDBusMsg *call = g_ldbus.msg_new_call("org.a11y.Bus", "/org/a11y/bus",
-                                              "org.freedesktop.DBus.Properties", "Get");
-    if (!call) return 0;
-    const char *iface = "org.a11y.Status";
-    const char *prop = "ScreenReaderEnabled";
-    LinuxDBusIter it = {0};
-    g_ldbus.iter_init_append(call, &it);
-    g_ldbus.iter_append_basic(&it, LDBUS_TYPE_STRING, &iface);
-    g_ldbus.iter_append_basic(&it, LDBUS_TYPE_STRING, &prop);
-
-    LinuxDBusError err = {0};
-    g_ldbus.error_init(&err);
-    LinuxDBusMsg *rep = g_ldbus.conn_send_reply(sess, call, LDBUS_PROBE_TIMEOUT_MS, &err);
-    g_ldbus.msg_unref(call);
-    g_ldbus.error_free(&err);
+    LinuxDBusMsg *rep = linux_dbus_call_sync(sess, "org.a11y.Bus", "/org/a11y/bus",
+                                             "org.freedesktop.DBus.Properties", "Get",
+                                             "org.a11y.Status", "ScreenReaderEnabled");
     if (!rep) return 0;
 
     LinuxDBusBool enabled = 0u;
@@ -684,9 +675,7 @@ static b32 linux_a11y_query_screen_reader(LinuxDBusConn *sess) {
     if (g_ldbus.iter_init(rep, &r) && g_ldbus.iter_get_type(&r) == LDBUS_TYPE_VARIANT) {
         LinuxDBusIter sub = {0};
         g_ldbus.iter_recurse(&r, &sub);
-        if (g_ldbus.iter_get_type(&sub) == LDBUS_TYPE_BOOLEAN) {
-            g_ldbus.iter_get_basic(&sub, &enabled);
-        }
+        (void)linux_dbus_read_arg(&sub, 0, LDBUS_TYPE_BOOLEAN, &enabled);
     }
     g_ldbus.msg_unref(rep);
     return enabled ? 1 : 0;
@@ -698,25 +687,17 @@ static b32 linux_a11y_query_bus_addr(LinuxDBusConn *sess, char *out_addr, isize 
         cstr_copy_cstr(out_addr, cap, env_addr);
         return 1;
     }
-    LinuxDBusMsg *call = g_ldbus.msg_new_call("org.a11y.Bus", "/org/a11y/bus",
-                                              "org.a11y.Bus", "GetAddress");
-    if (!call) return 0;
-    LinuxDBusError err = {0};
-    g_ldbus.error_init(&err);
-    LinuxDBusMsg *rep = g_ldbus.conn_send_reply(sess, call, LDBUS_PROBE_TIMEOUT_MS, &err);
-    g_ldbus.msg_unref(call);
-    g_ldbus.error_free(&err);
+    LinuxDBusMsg *rep = linux_dbus_call_sync(sess, "org.a11y.Bus", "/org/a11y/bus",
+                                             "org.a11y.Bus", "GetAddress", 0, 0);
     if (!rep) return 0;
 
     b32 ok = 0;
     LinuxDBusIter r = {0};
-    if (g_ldbus.iter_init(rep, &r) && g_ldbus.iter_get_type(&r) == LDBUS_TYPE_STRING) {
-        const char *addr = 0;
-        g_ldbus.iter_get_basic(&r, &addr);
-        if (addr && addr[0]) {
-            cstr_copy_cstr(out_addr, cap, addr);
-            ok = 1;
-        }
+    const char *addr = 0;
+    if (g_ldbus.iter_init(rep, &r) && linux_dbus_read_arg(&r, 0, LDBUS_TYPE_STRING, &addr) &&
+        addr && addr[0]) {
+        cstr_copy_cstr(out_addr, cap, addr);
+        ok = 1;
     }
     g_ldbus.msg_unref(rep);
     return ok;
@@ -817,18 +798,17 @@ void os_a11y_publish(const void *ax_tree) {
         if (ev->kind == AX_EV_FOCUS) {
             linux_a11y_emit_signal(npath, "StateChanged", "focused", 1, 0, 0);
         } else if (ev->kind == AX_EV_STATE) {
+            static const struct { u32 bit; const char *name; } kStateEv[] = {
+                { AX_ST_CHECKED,  "checked"  },
+                { AX_ST_EXPANDED, "expanded" },
+                { AX_ST_SELECTED, "selected" },
+            };
             u32 chg = ev->old_state ^ ev->new_state;
-            if (chg & AX_ST_CHECKED) {
-                linux_a11y_emit_signal(npath, "StateChanged", "checked",
-                                       (ev->new_state & AX_ST_CHECKED) ? 1 : 0, 0, 0);
-            }
-            if (chg & AX_ST_EXPANDED) {
-                linux_a11y_emit_signal(npath, "StateChanged", "expanded",
-                                       (ev->new_state & AX_ST_EXPANDED) ? 1 : 0, 0, 0);
-            }
-            if (chg & AX_ST_SELECTED) {
-                linux_a11y_emit_signal(npath, "StateChanged", "selected",
-                                       (ev->new_state & AX_ST_SELECTED) ? 1 : 0, 0, 0);
+            for (isize k = 0; k < (isize)countof(kStateEv); ++k) {
+                if (chg & kStateEv[k].bit) {
+                    linux_a11y_emit_signal(npath, "StateChanged", kStateEv[k].name,
+                                           (ev->new_state & kStateEv[k].bit) ? 1 : 0, 0, 0);
+                }
             }
         } else if (ev->kind == AX_EV_DOC_CARET && b->has_doc) {
             linux_a11y_emit_signal(npath, "TextCaretMoved", "", (i32)b->doc.col_num, 0, 0);

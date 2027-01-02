@@ -317,6 +317,11 @@ static inline b32 xml_next(XmlReader *r, XmlTok *out) {
 
 /* ---- Entity Unescaping & Escaping ---- */
 
+typedef struct {
+    const char *name;
+    u32         cp;
+} XmlEntity;
+
 static inline b32 xml_decode_entity(Str ent, u32 *out_cp) {
     if (ent.len <= 0) return 0;
     if (str_eq(ent, STR("amp"))) {
@@ -362,18 +367,28 @@ static inline b32 xml_decode_entity(Str ent, u32 *out_cp) {
     return 1;
 }
 
-static inline Str xml_unescape(Arena *a, Str raw) {
-    if (!a || raw.len <= 0 || !raw.data) return STR_EMPTY;
-    b32 has_amp = 0;
-    for (isize i = 0; i < raw.len; ++i) {
-        if (raw.data[i] == '&') {
-            has_amp = 1;
-            break;
+static inline b32 xml_decode_entity_ex(Str ent, const XmlEntity *extra, isize extra_n, u32 *out_cp) {
+    if (xml_decode_entity(ent, out_cp)) return 1;
+    if (extra && extra_n > 0) {
+        for (isize k = 0; k < extra_n; ++k) {
+            if (extra[k].name && str_eq(ent, str_from_cstr(extra[k].name))) {
+                *out_cp = extra[k].cp;
+                return 1;
+            }
         }
     }
-    if (!has_amp) return raw;
+    return 0;
+}
 
-    u8 *dst = arena_push_raw(a, u8, raw.len + 1);
+static inline Str xml_unescape_ex(Arena *a, Str raw, const XmlEntity *extra, isize extra_n) {
+    if (!a || !raw.data || raw.len <= 0) return STR_EMPTY;
+    isize amp_cnt = 0;
+    for (isize i = 0; i < raw.len; ++i) {
+        if (raw.data[i] == '&') amp_cnt++;
+    }
+    if (amp_cnt == 0) return raw;
+
+    u8 *dst = arena_push_raw(a, u8, raw.len + amp_cnt + 1);
     isize out_len = 0;
     for (isize i = 0; i < raw.len; ++i) {
         if (raw.data[i] == '&') {
@@ -387,7 +402,7 @@ static inline Str xml_unescape(Arena *a, Str raw) {
             }
             if (semi > i + 1) {
                 u32 cp = 0u;
-                if (xml_decode_entity(str_make(raw.data + i + 1, semi - i - 1), &cp)) {
+                if (xml_decode_entity_ex(str_make(raw.data + i + 1, semi - i - 1), extra, extra_n, &cp)) {
                     u8 enc[UTF8_LEN_4];
                     isize elen = utf8_encode(cp, enc);
                     mem_copy(dst + out_len, enc, (usize)elen);
@@ -401,6 +416,10 @@ static inline Str xml_unescape(Arena *a, Str raw) {
     }
     dst[out_len] = 0u;
     return str_make(dst, out_len);
+}
+
+static inline Str xml_unescape(Arena *a, Str raw) {
+    return xml_unescape_ex(a, raw, 0, 0);
 }
 
 static inline Str xml_escape_seq(u8 c) {

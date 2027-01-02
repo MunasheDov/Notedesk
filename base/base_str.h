@@ -455,41 +455,70 @@ static inline void sb_cstr(StrBuf *sb, const char *c) {
     sb_str(sb, str_from_cstr(c));
 }
 
+static inline i32 base_u64_rev_digits(u64 v, u32 base, b32 upper, char *out) {
+    const char *alpha = upper ? "0123456789ABCDEF" : "0123456789abcdef";
+    i32 n = 0;
+    if (v == 0u) {
+        out[n++] = '0';
+        return n;
+    }
+    while (v > 0u && n < STR_DIGITS_MAX_LEN) {
+        out[n++] = alpha[v % (u64)base];
+        v /= (u64)base;
+    }
+    return n;
+}
+
 static inline void sb_u64_pad(StrBuf *sb, u64 v, i32 min_digits, char pad_char) {
     char tmp[STR_DIGITS_BUF_CAP];
-    i32 n = 0;
-    if (v == 0) {
-        tmp[n++] = '0';
-    } else {
-        while (v > 0 && n < STR_DIGITS_MAX_LEN) {
-            tmp[n++] = (char)('0' + (v % (u64)STR_DEC_BASE));
-            v /= (u64)STR_DEC_BASE;
-        }
-    }
+    i32 n = base_u64_rev_digits(v, (u32)STR_DEC_BASE, 0, tmp);
     while (n < min_digits && n < STR_DIGITS_MAX_LEN) tmp[n++] = pad_char;
     while (n > 0) sb_char(sb, tmp[--n]);
 }
 
-static inline isize sb_fmt_emit_digits(StrBuf *sb, const char *digits, i32 nd,
-                                       i32 pad, b32 flag_left, b32 flag_zero) {
-    isize n = 0;
+static inline i32 sb_fmt_parse_dec(const char **pp, i32 max_v) {
+    const char *p = *pp;
+    i32 v = 0;
+    while (*p >= '0' && *p <= '9') {
+        if (v < max_v) {
+            v = v * STR_DEC_BASE + (*p - '0');
+            if (v > max_v) v = max_v;
+        }
+        p++;
+    }
+    *pp = p;
+    return v;
+}
+
+static inline isize sb_fmt_emit_padded(StrBuf *sb, const char *pfx, isize pfx_len,
+                                       const char *body, isize body_len, b32 body_rev,
+                                       i32 width, b32 flag_left, b32 flag_zero) {
+    isize content = pfx_len + body_len;
+    i32 pad = ((isize)width > content) ? (i32)((isize)width - content) : 0;
+    if (!flag_left && !flag_zero) {
+        for (i32 i = 0; i < pad; ++i) {
+            if (sb) sb_char(sb, ' ');
+        }
+    }
+    if (sb && pfx_len > 0) sb_str(sb, str_make(pfx, pfx_len));
     if (!flag_left && flag_zero) {
         for (i32 i = 0; i < pad; ++i) {
             if (sb) sb_char(sb, '0');
-            n++;
         }
     }
-    for (i32 i = nd - 1; i >= 0; --i) {
-        if (sb) sb_char(sb, digits[i]);
-        n++;
+    if (sb && body_len > 0) {
+        if (body_rev) {
+            for (isize i = body_len - 1; i >= 0; --i) sb_char(sb, body[i]);
+        } else {
+            sb_str(sb, str_make(body, body_len));
+        }
     }
     if (flag_left) {
         for (i32 i = 0; i < pad; ++i) {
             if (sb) sb_char(sb, ' ');
-            n++;
         }
     }
-    return n;
+    return content + (isize)pad;
 }
 
 static inline isize sb_vfmt(StrBuf *sb, const char *fmt, va_list ap) BASE_PRINTF(2, 0);
@@ -538,13 +567,7 @@ static inline isize sb_vfmt(StrBuf *sb, const char *fmt, va_list ap) {
             if (width > STR_FMT_WIDTH_MAX) width = STR_FMT_WIDTH_MAX;
             p++;
         } else {
-            while (*p >= '0' && *p <= '9') {
-                if (width < STR_FMT_WIDTH_MAX) {
-                    width = width * STR_DEC_BASE + (*p - '0');
-                    if (width > STR_FMT_WIDTH_MAX) width = STR_FMT_WIDTH_MAX;
-                }
-                p++;
-            }
+            width = sb_fmt_parse_dec(&p, STR_FMT_WIDTH_MAX);
         }
         i32 prec = IDX_NONE;
         if (*p == '.') {
@@ -555,14 +578,7 @@ static inline isize sb_vfmt(StrBuf *sb, const char *fmt, va_list ap) {
                 else if (prec > STR_FMT_WIDTH_MAX) prec = STR_FMT_WIDTH_MAX;
                 p++;
             } else {
-                prec = 0;
-                while (*p >= '0' && *p <= '9') {
-                    if (prec < STR_FMT_WIDTH_MAX) {
-                        prec = prec * STR_DEC_BASE + (*p - '0');
-                        if (prec > STR_FMT_WIDTH_MAX) prec = STR_FMT_WIDTH_MAX;
-                    }
-                    p++;
-                }
+                prec = sb_fmt_parse_dec(&p, STR_FMT_WIDTH_MAX);
             }
         }
         i32 len_mod = STR_LENMOD_INT;
@@ -590,38 +606,10 @@ static inline isize sb_vfmt(StrBuf *sb, const char *fmt, va_list ap) {
             } else {
                 slen = cstr_len(s);
             }
-            i32 pad = ((isize)width > slen) ? (i32)((isize)width - slen) : 0;
-            if (!flag_left) {
-                for (i32 i = 0; i < pad; ++i) {
-                    if (sb) sb_char(sb, ' ');
-                    total++;
-                }
-            }
-            if (sb && slen > 0) sb_str(sb, str_make(s, slen));
-            total += slen;
-            if (flag_left) {
-                for (i32 i = 0; i < pad; ++i) {
-                    if (sb) sb_char(sb, ' ');
-                    total++;
-                }
-            }
+            total += sb_fmt_emit_padded(sb, 0, 0, s, slen, 0, width, flag_left, 0);
         } else if (spec == 'c') {
             char ch = (char)va_arg(ap, i32);
-            i32 pad = width > 1 ? width - 1 : 0;
-            if (!flag_left) {
-                for (i32 i = 0; i < pad; ++i) {
-                    if (sb) sb_char(sb, ' ');
-                    total++;
-                }
-            }
-            if (sb) sb_char(sb, ch);
-            total++;
-            if (flag_left) {
-                for (i32 i = 0; i < pad; ++i) {
-                    if (sb) sb_char(sb, ' ');
-                    total++;
-                }
-            }
+            total += sb_fmt_emit_padded(sb, 0, 0, &ch, 1, 0, width, flag_left, 0);
         } else if (spec == 'd' || spec == 'i') {
             i64 val = 0;
             if (len_mod == STR_LENMOD_LL) val = va_arg(ap, i64);
@@ -638,27 +626,8 @@ static inline isize sb_vfmt(StrBuf *sb, const char *fmt, va_list ap) {
                 mag = (u64)val;
             }
             char digits[STR_DIGITS_BUF_CAP];
-            i32 nd = 0;
-            if (mag == 0) {
-                digits[nd++] = '0';
-            } else {
-                while (mag > 0 && nd < STR_DIGITS_MAX_LEN) {
-                    digits[nd++] = (char)('0' + (mag % (u64)STR_DEC_BASE));
-                    mag /= (u64)STR_DEC_BASE;
-                }
-            }
-            i32 pad = width > (nd + (sign ? 1 : 0)) ? width - (nd + (sign ? 1 : 0)) : 0;
-            if (!flag_left && !flag_zero) {
-                for (i32 i = 0; i < pad; ++i) {
-                    if (sb) sb_char(sb, ' ');
-                    total++;
-                }
-            }
-            if (sign) {
-                if (sb) sb_char(sb, sign);
-                total++;
-            }
-            total += sb_fmt_emit_digits(sb, digits, nd, pad, flag_left, flag_zero);
+            i32 nd = base_u64_rev_digits(mag, (u32)STR_DEC_BASE, 0, digits);
+            total += sb_fmt_emit_padded(sb, &sign, sign ? 1 : 0, digits, (isize)nd, 1, width, flag_left, flag_zero);
         } else if (spec == 'u' || spec == 'x' || spec == 'X' || spec == 'p') {
             u64 val = 0;
             b32 is_ptr = (spec == 'p');
@@ -667,51 +636,31 @@ static inline isize sb_vfmt(StrBuf *sb, const char *fmt, va_list ap) {
             else if (len_mod == STR_LENMOD_SIZE) val = (u64)va_arg(ap, usize);
             else if (len_mod == STR_LENMOD_LONG) val = (u64)va_arg(ap, unsigned long);
             else val = (u64)va_arg(ap, u32);
-            u64 base = (spec == 'u') ? (u64)STR_DEC_BASE : (u64)STR_HEX_BASE;
-            const char *alpha = (spec == 'X') ? "0123456789ABCDEF" : "0123456789abcdef";
+            u32 base = (spec == 'u') ? (u32)STR_DEC_BASE : (u32)STR_HEX_BASE;
             char digits[STR_DIGITS_BUF_CAP];
-            i32 nd = 0;
-            if (val == 0) {
-                digits[nd++] = '0';
-            } else {
-                while (val > 0 && nd < STR_DIGITS_MAX_LEN) {
-                    digits[nd++] = alpha[val % base];
-                    val /= base;
-                }
-            }
-            i32 prefix_len = is_ptr ? 2 : 0;
-            i32 pad = width > (nd + prefix_len) ? width - (nd + prefix_len) : 0;
-            if (!flag_left && !flag_zero) {
-                for (i32 i = 0; i < pad; ++i) {
-                    if (sb) sb_char(sb, ' ');
-                    total++;
-                }
-            }
-            if (is_ptr) {
-                if (sb) {
-                    sb_char(sb, '0');
-                    sb_char(sb, 'x');
-                }
-                total += 2;
-            }
-            total += sb_fmt_emit_digits(sb, digits, nd, pad, flag_left, flag_zero);
+            i32 nd = base_u64_rev_digits(val, base, spec == 'X', digits);
+            total += sb_fmt_emit_padded(sb, "0x", is_ptr ? 2 : 0, digits, (isize)nd, 1, width, flag_left, flag_zero);
         } else if (spec == 'f' || spec == 'g') {
             f64 val = va_arg(ap, f64);
             i32 dec = prec >= 0 ? prec : (spec == 'g' ? STR_FMT_PREC_G : STR_FMT_PREC_F);
             if (dec > STR_FMT_PREC_MAX) dec = STR_FMT_PREC_MAX;
             char fbuf[STR_FLOAT_BUF_CAP];
             StrBuf fb = sb_from_buf(fbuf, (isize)sizeof(fbuf));
+            char sign = 0;
+            b32 fzero = flag_zero;
             if (val != val) {
                 sb_cstr(&fb, "nan");
+                fzero = 0;
             } else {
                 b32 neg = val < 0.0;
                 if (neg) val = -val;
                 if (val > STR_FMT_INF_MAX) {
-                    if (neg) sb_char(&fb, '-');
+                    if (neg) sign = '-';
                     sb_cstr(&fb, "inf");
+                    fzero = 0;
                 } else {
-                    if (neg) sb_char(&fb, '-');
-                    else if (flag_plus) sb_char(&fb, '+');
+                    if (neg) sign = '-';
+                    else if (flag_plus) sign = '+';
                     u64 mult = 1;
                     for (i32 i = 0; i < dec; ++i) mult *= (u64)STR_DEC_BASE;
                     u64 whole = (u64)val;
@@ -733,22 +682,8 @@ static inline isize sb_vfmt(StrBuf *sb, const char *fmt, va_list ap) {
                     }
                 }
             }
-            i32 pad = ((isize)width > fb.len) ? (i32)((isize)width - fb.len) : 0;
-            char pchar = (!flag_left && flag_zero) ? '0' : ' ';
-            if (!flag_left) {
-                for (i32 i = 0; i < pad; ++i) {
-                    if (sb) sb_char(sb, pchar);
-                    total++;
-                }
-            }
-            if (sb && fb.len > 0) sb_str(sb, str_make(fb.buf, fb.len));
-            total += fb.len;
-            if (flag_left) {
-                for (i32 i = 0; i < pad; ++i) {
-                    if (sb) sb_char(sb, ' ');
-                    total++;
-                }
-            }
+            total += sb_fmt_emit_padded(sb, &sign, sign ? 1 : 0, (const char *)fb.buf, fb.len, 0,
+                                        width, flag_left, fzero);
         } else {
             if (sb) {
                 sb_char(sb, '%');

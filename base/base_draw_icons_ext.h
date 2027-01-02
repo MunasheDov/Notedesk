@@ -53,12 +53,6 @@ static const DrawIconPrim kIcnAlignCenter[] = {
     { DICN_P_SEG, -0.66f,  0.18f,  0.66f,  0.18f, 0.85f, 0.0f },
     { DICN_P_SEG, -0.36f,  0.52f,  0.36f,  0.52f, 0.85f, 0.0f },
 };
-static const DrawIconPrim kIcnAlignRight[] = {
-    { DICN_P_SEG, -0.66f, -0.52f,  0.66f, -0.52f, 0.85f, 0.0f },
-    { DICN_P_SEG, -0.22f, -0.18f,  0.66f, -0.18f, 0.85f, 0.0f },
-    { DICN_P_SEG, -0.66f,  0.18f,  0.66f,  0.18f, 0.85f, 0.0f },
-    { DICN_P_SEG, -0.46f,  0.52f,  0.66f,  0.52f, 0.85f, 0.0f },
-};
 static const DrawIconPrim kIcnAlignJustify[] = {
     { DICN_P_SEG, -0.66f, -0.52f,  0.66f, -0.52f, 0.85f, 0.0f },
     { DICN_P_SEG, -0.66f, -0.18f,  0.66f, -0.18f, 0.85f, 0.0f },
@@ -201,37 +195,39 @@ static const DrawIconPrim kIcnMargins[] = {
 };
 
 static inline DrawIconSpec draw_icon_ext_spec(DrawIconId icon) {
-    DrawIconSpec s = { 0, 0, 0 };
-    switch (icon) {
-        case DRAW_ICON_ALIGN_LEFT:    s.prims = kIcnAlignLeft;    s.count = (i32)countof(kIcnAlignLeft);    break;
-        case DRAW_ICON_ALIGN_CENTER:  s.prims = kIcnAlignCenter;  s.count = (i32)countof(kIcnAlignCenter);  break;
-        case DRAW_ICON_ALIGN_RIGHT:   s.prims = kIcnAlignRight;   s.count = (i32)countof(kIcnAlignRight);   break;
-        case DRAW_ICON_ALIGN_JUSTIFY: s.prims = kIcnAlignJustify; s.count = (i32)countof(kIcnAlignJustify); break;
-        case DRAW_ICON_LIST_BULLET:   s.prims = kIcnListBullet;   s.count = (i32)countof(kIcnListBullet);   break;
-        case DRAW_ICON_LIST_NUMBER:   s.prims = kIcnListNumber;   s.count = (i32)countof(kIcnListNumber);   break;
-        case DRAW_ICON_LIST_CHECK:    s.prims = kIcnListCheck;    s.count = (i32)countof(kIcnListCheck);    break;
-        case DRAW_ICON_QUOTE:         s.prims = kIcnQuote;        s.count = (i32)countof(kIcnQuote);        break;
-        case DRAW_ICON_HIGHLIGHT:     s.prims = kIcnHighlight;    s.count = (i32)countof(kIcnHighlight);    break;
-        case DRAW_ICON_CLEAR_FMT:     s.prims = kIcnClearFmt;     s.count = (i32)countof(kIcnClearFmt);     break;
-        case DRAW_ICON_PAINT_FMT:     s.prims = kIcnPaintFmt;     s.count = (i32)countof(kIcnPaintFmt);     break;
-        case DRAW_ICON_LINK:          s.prims = kIcnLink;         s.count = (i32)countof(kIcnLink);         break;
-        case DRAW_ICON_IMAGE:         s.prims = kIcnImage;        s.count = (i32)countof(kIcnImage);        break;
-        case DRAW_ICON_TABLE:         s.prims = kIcnTable;        s.count = (i32)countof(kIcnTable);        break;
-        case DRAW_ICON_OUTLINE:       s.prims = kIcnOutline;      s.count = (i32)countof(kIcnOutline);      break;
-        case DRAW_ICON_CODE:          s.prims = kIcnCode;         s.count = (i32)countof(kIcnCode);         break;
-        case DRAW_ICON_UNDO:          s.prims = kIcnUndo;         s.count = (i32)countof(kIcnUndo);         break;
-        case DRAW_ICON_REDO:          s.prims = kIcnUndo;         s.count = (i32)countof(kIcnUndo); s.mirror_x = 1; break;
-        case DRAW_ICON_SEARCH:        s.prims = kIcnSearch;       s.count = (i32)countof(kIcnSearch);       break;
-        case DRAW_ICON_SAVE:          s.prims = kIcnSave;         s.count = (i32)countof(kIcnSave);         break;
-        case DRAW_ICON_FILE_NEW:      s.prims = kIcnFileNew;      s.count = (i32)countof(kIcnFileNew);      break;
-        case DRAW_ICON_FOLDER_OPEN:   s.prims = kIcnFolderOpen;   s.count = (i32)countof(kIcnFolderOpen);   break;
-        case DRAW_ICON_WRAP:          s.prims = kIcnWrap;         s.count = (i32)countof(kIcnWrap);         break;
-        case DRAW_ICON_STRIKE:        s.prims = kIcnStrike;       s.count = (i32)countof(kIcnStrike);       break;
-        case DRAW_ICON_UNDERLINE:     s.prims = kIcnUnderline;    s.count = (i32)countof(kIcnUnderline);    break;
-        case DRAW_ICON_MARGINS:       s.prims = kIcnMargins;      s.count = (i32)countof(kIcnMargins);      break;
-        default: break;
-    }
-    return s;
+    static const DrawIconSpec kDrawIconExtSpecs[] = {
+        [DRAW_ICON_ALIGN_LEFT    - DRAW_ICON_ALIGN_LEFT] = { kIcnAlignLeft,    (i32)countof(kIcnAlignLeft),    0 },
+        [DRAW_ICON_ALIGN_CENTER  - DRAW_ICON_ALIGN_LEFT] = { kIcnAlignCenter,  (i32)countof(kIcnAlignCenter),  0 },
+        [DRAW_ICON_ALIGN_RIGHT   - DRAW_ICON_ALIGN_LEFT] = { kIcnAlignLeft,    (i32)countof(kIcnAlignLeft),    1 },
+        [DRAW_ICON_ALIGN_JUSTIFY - DRAW_ICON_ALIGN_LEFT] = { kIcnAlignJustify, (i32)countof(kIcnAlignJustify), 0 },
+        [DRAW_ICON_LIST_BULLET   - DRAW_ICON_ALIGN_LEFT] = { kIcnListBullet,   (i32)countof(kIcnListBullet),   0 },
+        [DRAW_ICON_LIST_NUMBER   - DRAW_ICON_ALIGN_LEFT] = { kIcnListNumber,   (i32)countof(kIcnListNumber),   0 },
+        [DRAW_ICON_LIST_CHECK    - DRAW_ICON_ALIGN_LEFT] = { kIcnListCheck,    (i32)countof(kIcnListCheck),    0 },
+        [DRAW_ICON_QUOTE         - DRAW_ICON_ALIGN_LEFT] = { kIcnQuote,        (i32)countof(kIcnQuote),        0 },
+        [DRAW_ICON_HIGHLIGHT     - DRAW_ICON_ALIGN_LEFT] = { kIcnHighlight,    (i32)countof(kIcnHighlight),    0 },
+        [DRAW_ICON_CLEAR_FMT     - DRAW_ICON_ALIGN_LEFT] = { kIcnClearFmt,     (i32)countof(kIcnClearFmt),     0 },
+        [DRAW_ICON_PAINT_FMT     - DRAW_ICON_ALIGN_LEFT] = { kIcnPaintFmt,     (i32)countof(kIcnPaintFmt),     0 },
+        [DRAW_ICON_LINK          - DRAW_ICON_ALIGN_LEFT] = { kIcnLink,         (i32)countof(kIcnLink),         0 },
+        [DRAW_ICON_IMAGE         - DRAW_ICON_ALIGN_LEFT] = { kIcnImage,        (i32)countof(kIcnImage),        0 },
+        [DRAW_ICON_TABLE         - DRAW_ICON_ALIGN_LEFT] = { kIcnTable,        (i32)countof(kIcnTable),        0 },
+        [DRAW_ICON_OUTLINE       - DRAW_ICON_ALIGN_LEFT] = { kIcnOutline,      (i32)countof(kIcnOutline),      0 },
+        [DRAW_ICON_CODE          - DRAW_ICON_ALIGN_LEFT] = { kIcnCode,         (i32)countof(kIcnCode),         0 },
+        [DRAW_ICON_UNDO          - DRAW_ICON_ALIGN_LEFT] = { kIcnUndo,         (i32)countof(kIcnUndo),         0 },
+        [DRAW_ICON_REDO          - DRAW_ICON_ALIGN_LEFT] = { kIcnUndo,         (i32)countof(kIcnUndo),         1 },
+        [DRAW_ICON_SEARCH        - DRAW_ICON_ALIGN_LEFT] = { kIcnSearch,       (i32)countof(kIcnSearch),       0 },
+        [DRAW_ICON_SAVE          - DRAW_ICON_ALIGN_LEFT] = { kIcnSave,         (i32)countof(kIcnSave),         0 },
+        [DRAW_ICON_FILE_NEW      - DRAW_ICON_ALIGN_LEFT] = { kIcnFileNew,      (i32)countof(kIcnFileNew),      0 },
+        [DRAW_ICON_FOLDER_OPEN   - DRAW_ICON_ALIGN_LEFT] = { kIcnFolderOpen,   (i32)countof(kIcnFolderOpen),   0 },
+        [DRAW_ICON_WRAP          - DRAW_ICON_ALIGN_LEFT] = { kIcnWrap,         (i32)countof(kIcnWrap),         0 },
+        [DRAW_ICON_STRIKE        - DRAW_ICON_ALIGN_LEFT] = { kIcnStrike,       (i32)countof(kIcnStrike),       0 },
+        [DRAW_ICON_UNDERLINE     - DRAW_ICON_ALIGN_LEFT] = { kIcnUnderline,    (i32)countof(kIcnUnderline),    0 },
+        [DRAW_ICON_MARGINS       - DRAW_ICON_ALIGN_LEFT] = { kIcnMargins,      (i32)countof(kIcnMargins),      0 },
+    };
+    DrawIconSpec empty = { 0, 0, 0 };
+    if (icon < DRAW_ICON_ALIGN_LEFT) return empty;
+    isize idx = (isize)icon - (isize)DRAW_ICON_ALIGN_LEFT;
+    if (idx >= (isize)countof(kDrawIconExtSpecs)) return empty;
+    return kDrawIconExtSpecs[idx];
 }
 
 static inline f32 draw_sdf_icon_ext(f32 u, f32 v, DrawIconId icon, f32 sw) {

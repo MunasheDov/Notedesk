@@ -49,48 +49,51 @@ typedef enum {
 } DrawIconId;
 
 static inline Str draw_icon_label(DrawIconId icon) {
-    switch (icon) {
-        case DRAW_ICON_ARROW_LEFT:    return STR("back");
-        case DRAW_ICON_ARROW_RIGHT:   return STR("fwd");
-        case DRAW_ICON_ARROW_UP:      return STR("up");
-        case DRAW_ICON_ARROW_DOWN:    return STR("down");
-        case DRAW_ICON_REFRESH:       return STR("refresh");
-        case DRAW_ICON_GEAR:          return STR("gear");
-        case DRAW_ICON_CLOSE:         return STR("close");
-        case DRAW_ICON_EXPAND:        return STR("expand");
-        case DRAW_ICON_BOLT:          return STR("bolt");
-        case DRAW_ICON_HOME:          return STR("home");
-        case DRAW_ICON_CHECK:         return STR("check");
-        case DRAW_ICON_CHEVRON_DOWN:  return STR("chevron_down");
-        case DRAW_ICON_CHEVRON_RIGHT: return STR("chevron_right");
-        case DRAW_ICON_ALIGN_LEFT:    return STR("align_left");
-        case DRAW_ICON_ALIGN_CENTER:  return STR("align_center");
-        case DRAW_ICON_ALIGN_RIGHT:   return STR("align_right");
-        case DRAW_ICON_ALIGN_JUSTIFY: return STR("align_justify");
-        case DRAW_ICON_LIST_BULLET:   return STR("list_bullet");
-        case DRAW_ICON_LIST_NUMBER:   return STR("list_number");
-        case DRAW_ICON_LIST_CHECK:    return STR("list_check");
-        case DRAW_ICON_QUOTE:         return STR("quote");
-        case DRAW_ICON_HIGHLIGHT:     return STR("highlight");
-        case DRAW_ICON_CLEAR_FMT:     return STR("clear_fmt");
-        case DRAW_ICON_PAINT_FMT:     return STR("paint_fmt");
-        case DRAW_ICON_LINK:          return STR("link");
-        case DRAW_ICON_IMAGE:         return STR("image");
-        case DRAW_ICON_TABLE:         return STR("table");
-        case DRAW_ICON_OUTLINE:       return STR("outline");
-        case DRAW_ICON_CODE:          return STR("code");
-        case DRAW_ICON_UNDO:          return STR("undo");
-        case DRAW_ICON_REDO:          return STR("redo");
-        case DRAW_ICON_SEARCH:        return STR("search");
-        case DRAW_ICON_SAVE:          return STR("save");
-        case DRAW_ICON_FILE_NEW:      return STR("file_new");
-        case DRAW_ICON_FOLDER_OPEN:   return STR("folder_open");
-        case DRAW_ICON_WRAP:          return STR("wrap");
-        case DRAW_ICON_STRIKE:        return STR("strike");
-        case DRAW_ICON_UNDERLINE:     return STR("underline");
-        case DRAW_ICON_MARGINS:       return STR("margins");
-        default:                      return STR("icon");
+    static const char *const kIconLabels[] = {
+        [DRAW_ICON_ARROW_LEFT]    = "back",
+        [DRAW_ICON_ARROW_RIGHT]   = "fwd",
+        [DRAW_ICON_ARROW_UP]      = "up",
+        [DRAW_ICON_ARROW_DOWN]    = "down",
+        [DRAW_ICON_REFRESH]       = "refresh",
+        [DRAW_ICON_GEAR]          = "gear",
+        [DRAW_ICON_CLOSE]         = "close",
+        [DRAW_ICON_EXPAND]        = "expand",
+        [DRAW_ICON_BOLT]          = "bolt",
+        [DRAW_ICON_HOME]          = "home",
+        [DRAW_ICON_CHECK]         = "check",
+        [DRAW_ICON_CHEVRON_DOWN]  = "chevron_down",
+        [DRAW_ICON_CHEVRON_RIGHT] = "chevron_right",
+        [DRAW_ICON_ALIGN_LEFT]    = "align_left",
+        [DRAW_ICON_ALIGN_CENTER]  = "align_center",
+        [DRAW_ICON_ALIGN_RIGHT]   = "align_right",
+        [DRAW_ICON_ALIGN_JUSTIFY] = "align_justify",
+        [DRAW_ICON_LIST_BULLET]   = "list_bullet",
+        [DRAW_ICON_LIST_NUMBER]   = "list_number",
+        [DRAW_ICON_LIST_CHECK]    = "list_check",
+        [DRAW_ICON_QUOTE]         = "quote",
+        [DRAW_ICON_HIGHLIGHT]     = "highlight",
+        [DRAW_ICON_CLEAR_FMT]     = "clear_fmt",
+        [DRAW_ICON_PAINT_FMT]     = "paint_fmt",
+        [DRAW_ICON_LINK]          = "link",
+        [DRAW_ICON_IMAGE]         = "image",
+        [DRAW_ICON_TABLE]         = "table",
+        [DRAW_ICON_OUTLINE]       = "outline",
+        [DRAW_ICON_CODE]          = "code",
+        [DRAW_ICON_UNDO]          = "undo",
+        [DRAW_ICON_REDO]          = "redo",
+        [DRAW_ICON_SEARCH]        = "search",
+        [DRAW_ICON_SAVE]          = "save",
+        [DRAW_ICON_FILE_NEW]      = "file_new",
+        [DRAW_ICON_FOLDER_OPEN]   = "folder_open",
+        [DRAW_ICON_WRAP]          = "wrap",
+        [DRAW_ICON_STRIKE]        = "strike",
+        [DRAW_ICON_UNDERLINE]     = "underline",
+        [DRAW_ICON_MARGINS]       = "margins",
+    };
+    if ((i32)icon >= 0 && (usize)icon < countof(kIconLabels) && kIconLabels[icon]) {
+        return str_from_cstr(kIconLabels[icon]);
     }
+    return STR("icon");
 }
 
 enum {

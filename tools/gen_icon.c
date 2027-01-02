@@ -15,17 +15,9 @@ enum {
     ICON_PATH_CAP     = 1024,
     ICON_MAX_SIZE     = 256,
     ICON_RAW_CAP      = ICON_MAX_SIZE * ICON_MAX_SIZE * 4 + ICON_MAX_SIZE,
-    ICON_DEFLATE_CAP  = 512 * 1024,
-    ICON_ZLIB_CAP     = 512 * 1024,
     ICON_PNG_CAP      = 512 * 1024,
     ICON_ICO_CAP      = 1024 * 1024,
     ICON_HDR_CAP      = 256 * 1024,
-    ICON_HASH_BITS    = 15,
-    ICON_HASH_SIZE    = 1 << ICON_HASH_BITS,
-    ICON_WINDOW       = 32768,
-    ICON_MAX_CHAIN    = 48,
-    ICON_MAX_MATCH    = 258,
-    ICON_MIN_MATCH    = 3,
     ICON_MAX_PAYLOAD  = 512 * 1024,
     ICON_ENTRY_COUNT  = 10,
     ICON_HEADER_SIZE  = 6,
@@ -40,15 +32,6 @@ typedef struct {
     f64 b;
     f64 a;
 } IconRgba;
-
-typedef struct {
-    u8   *data;
-    usize cap;
-    usize len;
-    u32   bits;
-    i32   bit_count;
-    b32   overflow;
-} IconBitWriter;
 
 typedef struct {
     u8   *data;
@@ -288,205 +271,6 @@ static u32 ic_get_u32_le(const u8 *src) {
     return (u32)src[0] | ((u32)src[1] << 8) | ((u32)src[2] << 16) | ((u32)src[3] << 24);
 }
 
-static u32 ic_crc32(const u8 *data, usize len) {
-    u32 crc = 0xFFFFFFFFu;
-    for (usize i = 0; i < len; ++i) {
-        crc ^= (u32)data[i];
-        for (i32 k = 0; k < 8; ++k) {
-            u32 mask = (u32)(-(i32)(crc & 1u));
-            crc = (crc >> 1) ^ (0xEDB88320u & mask);
-        }
-    }
-    return ~crc;
-}
-
-static u32 ic_adler32(const u8 *data, usize len) {
-    u32 s1 = 1u;
-    u32 s2 = 0u;
-    for (usize i = 0; i < len; ++i) {
-        s1 += (u32)data[i];
-        if (s1 >= 65521u) s1 -= 65521u;
-        s2 += s1;
-        if (s2 >= 65521u) s2 -= 65521u;
-    }
-    return (s2 << 16) | s1;
-}
-
-static void ic_bw_put_bit(IconBitWriter *bw, u32 bit) {
-    if (bw->overflow) return;
-    bw->bits |= (bit & 1u) << bw->bit_count;
-    bw->bit_count++;
-    if (bw->bit_count == 8) {
-        if (bw->len >= bw->cap) {
-            bw->overflow = 1;
-            return;
-        }
-        bw->data[bw->len++] = (u8)bw->bits;
-        bw->bits = 0;
-        bw->bit_count = 0;
-    }
-}
-
-static void ic_bw_lsb(IconBitWriter *bw, u32 value, i32 nbits) {
-    for (i32 i = 0; i < nbits; ++i) {
-        ic_bw_put_bit(bw, (value >> i) & 1u);
-    }
-}
-
-static void ic_bw_msb(IconBitWriter *bw, u32 value, i32 nbits) {
-    for (i32 i = nbits - 1; i >= 0; --i) {
-        ic_bw_put_bit(bw, (value >> i) & 1u);
-    }
-}
-
-static void ic_bw_fixed_sym(IconBitWriter *bw, u32 sym) {
-    if (sym <= 143u) {
-        ic_bw_msb(bw, 0x30u + sym, 8);
-    } else if (sym <= 255u) {
-        ic_bw_msb(bw, 0x190u + (sym - 144u), 9);
-    } else if (sym <= 279u) {
-        ic_bw_msb(bw, sym - 256u, 7);
-    } else {
-        ic_bw_msb(bw, 0xC0u + (sym - 280u), 8);
-    }
-}
-
-static void ic_deflate_len_code(i32 len, u32 *out_sym, u32 *out_extra, i32 *out_bits) {
-    static const i32 BASE[29] = {
-        3, 4, 5, 6, 7, 8, 9, 10, 11, 13, 15, 17, 19, 23, 27, 31,
-        35, 43, 51, 59, 67, 83, 99, 115, 131, 163, 195, 227, 258,
-    };
-    static const i32 EXTRA[29] = {
-        0, 0, 0, 0, 0, 0, 0, 0, 1, 1, 1, 1, 2, 2, 2, 2,
-        3, 3, 3, 3, 4, 4, 4, 4, 5, 5, 5, 5, 0,
-    };
-    for (i32 i = 28; i >= 0; --i) {
-        if (len >= BASE[i]) {
-            *out_sym = 257u + (u32)i;
-            *out_extra = (u32)(len - BASE[i]);
-            *out_bits = EXTRA[i];
-            return;
-        }
-    }
-    *out_sym = 257u;
-    *out_extra = 0u;
-    *out_bits = 0;
-}
-
-static void ic_deflate_dist_code(u32 dist, u32 *out_code, u32 *out_extra, i32 *out_bits) {
-    static const u32 BASE[30] = {
-        1u, 2u, 3u, 4u, 5u, 7u, 9u, 13u, 17u, 25u,
-        33u, 49u, 65u, 97u, 129u, 193u, 257u, 385u, 513u, 769u,
-        1025u, 1537u, 2049u, 3073u, 4097u, 6145u, 8193u, 12289u, 16385u, 24577u,
-    };
-    static const i32 EXTRA[30] = {
-        0, 0, 0, 0, 1, 1, 2, 2, 3, 3,
-        4, 4, 5, 5, 6, 6, 7, 7, 8, 8,
-        9, 9, 10, 10, 11, 11, 12, 12, 13, 13,
-    };
-    for (i32 i = 29; i >= 0; --i) {
-        if (dist >= BASE[i]) {
-            *out_code = (u32)i;
-            *out_extra = dist - BASE[i];
-            *out_bits = EXTRA[i];
-            return;
-        }
-    }
-    *out_code = 0u;
-    *out_extra = 0u;
-    *out_bits = 0;
-}
-
-static u32 ic_hash3(const u8 *p) {
-    u32 h = ((u32)p[0] << 10) ^ ((u32)p[1] << 5) ^ (u32)p[2];
-    return (h * 2654435761u) >> (32 - ICON_HASH_BITS);
-}
-
-static i32 ic_match_len(const u8 *raw, usize a, usize b, usize max_len) {
-    usize n = 0u;
-    while (n < max_len && raw[a + n] == raw[b + n]) n++;
-    return (i32)n;
-}
-
-static void ic_deflate_fixed(const u8 *raw, usize raw_len, u8 *out, usize cap, usize *out_len) {
-    IconBitWriter bw;
-    mem_zero(&bw, sizeof(bw));
-    bw.data = out;
-    bw.cap = cap;
-    ic_bw_lsb(&bw, 1u, 1);
-    ic_bw_lsb(&bw, 1u, 2);
-
-    u32 *head = (u32 *)os_mem_alloc((usize)ICON_HASH_SIZE * sizeof(u32));
-    u32 *prev = (u32 *)os_mem_alloc(raw_len * sizeof(u32));
-    if (!head || !prev || raw_len == 0u) {
-        os_mem_free(head);
-        os_mem_free(prev);
-        *out_len = 0u;
-        return;
-    }
-    mem_zero(head, (usize)ICON_HASH_SIZE * sizeof(u32));
-    mem_zero(prev, raw_len * sizeof(u32));
-
-    usize pos = 0u;
-    while (pos < raw_len && !bw.overflow) {
-        i32 best_len = 0;
-        u32 best_dist = 0u;
-        if (pos + (usize)ICON_MIN_MATCH <= raw_len) {
-            u32 h = ic_hash3(raw + pos);
-            u32 entry = head[h];
-            u32 cand = entry ? entry - 1u : 0xFFFFFFFFu;
-            usize max_len = raw_len - pos;
-            if (max_len > (usize)ICON_MAX_MATCH) max_len = (usize)ICON_MAX_MATCH;
-            for (i32 chain = 0; chain < ICON_MAX_CHAIN && cand != 0xFFFFFFFFu; ++chain) {
-                if (cand >= pos) break;
-                u32 dist = (u32)(pos - cand);
-                if (dist > (u32)ICON_WINDOW) break;
-                i32 n = ic_match_len(raw, pos, (usize)cand, max_len);
-                if (n > best_len && n >= ICON_MIN_MATCH) {
-                    best_len = n;
-                    best_dist = dist;
-                    if (best_len >= (i32)max_len) break;
-                }
-                u32 pv = prev[cand];
-                cand = pv ? pv - 1u : 0xFFFFFFFFu;
-            }
-            prev[pos] = entry;
-            head[h] = (u32)pos + 1u;
-        }
-        if (best_len >= ICON_MIN_MATCH) {
-            u32 sym = 0u, extra = 0u, dcode = 0u, dextra = 0u;
-            i32 lbits = 0, dbits = 0;
-            ic_deflate_len_code(best_len, &sym, &extra, &lbits);
-            ic_bw_fixed_sym(&bw, sym);
-            ic_bw_lsb(&bw, extra, lbits);
-            ic_deflate_dist_code(best_dist, &dcode, &dextra, &dbits);
-            ic_bw_msb(&bw, dcode, 5);
-            ic_bw_lsb(&bw, dextra, dbits);
-            for (i32 k = 1; k < best_len; ++k) {
-                usize ipos = pos + (usize)k;
-                if (ipos + (usize)ICON_MIN_MATCH <= raw_len) {
-                    u32 h = ic_hash3(raw + ipos);
-                    prev[ipos] = head[h];
-                    head[h] = (u32)ipos + 1u;
-                }
-            }
-            pos += (usize)best_len;
-        } else {
-            ic_bw_fixed_sym(&bw, (u32)raw[pos]);
-            pos++;
-        }
-    }
-    ic_bw_fixed_sym(&bw, 256u);
-    if (bw.bit_count > 0 && bw.len < bw.cap) {
-        bw.data[bw.len++] = (u8)bw.bits;
-        bw.bits = 0;
-        bw.bit_count = 0;
-    }
-    *out_len = bw.overflow ? 0u : bw.len;
-    os_mem_free(head);
-    os_mem_free(prev);
-}
-
 static b32 ic_png_chunk_append(u8 *out, usize cap, usize *pos, const char *tag,
                                const u8 *data, usize len) {
     if (*pos + 12u + len > cap) return 0;
@@ -502,7 +286,7 @@ static b32 ic_png_chunk_append(u8 *out, usize cap, usize *pos, const char *tag,
         mem_copy(out + *pos, data, len);
         *pos += len;
     }
-    ic_put_u32_be(out + *pos, ic_crc32(out + tag_pos, 4u + len));
+    ic_put_u32_be(out + *pos, base_crc32(out + tag_pos, 4u + len));
     *pos += 4u;
     return 1;
 }
@@ -513,32 +297,17 @@ static b32 ic_encode_png_rgba(i32 w, i32 h, const u8 *rgba, u8 *out, usize cap, 
     usize raw_len = (usize)h * (stride + 1u);
     if (raw_len > (usize)ICON_RAW_CAP) return 0;
     u8 *raw = (u8 *)os_mem_alloc(raw_len);
-    u8 *zlib = (u8 *)os_mem_alloc(ICON_ZLIB_CAP);
-    u8 *deflated = (u8 *)os_mem_alloc(ICON_DEFLATE_CAP);
-    if (!raw || !zlib || !deflated) {
-        os_mem_free(raw);
-        os_mem_free(zlib);
-        os_mem_free(deflated);
-        return 0;
-    }
+    if (!raw) return 0;
     usize rp = 0u;
     for (i32 y = 0; y < h; ++y) {
         raw[rp++] = 0u;
         mem_copy(raw + rp, rgba + (usize)y * stride, stride);
         rp += stride;
     }
-    usize deflated_len = 0u;
-    ic_deflate_fixed(raw, raw_len, deflated, ICON_DEFLATE_CAP, &deflated_len);
-    b32 ok = deflated_len > 0u && deflated_len + 6u <= (usize)ICON_ZLIB_CAP;
-    usize zlen = 0u;
-    if (ok) {
-        zlib[0] = 0x78u;
-        zlib[1] = 0x01u;
-        mem_copy(zlib + 2u, deflated, deflated_len);
-        zlen = 2u + deflated_len;
-        ic_put_u32_be(zlib + zlen, ic_adler32(raw, raw_len));
-        zlen += 4u;
-    }
+    isize zlen = 0;
+    u8 *zlib = tool_zlib_encode_and_verify(raw, (isize)raw_len, &zlen);
+    os_mem_free(raw);
+    b32 ok = (zlib && zlen > 0) ? 1 : 0;
     static const u8 kPngSig[8] = { 0x89u, 0x50u, 0x4Eu, 0x47u, 0x0Du, 0x0Au, 0x1Au, 0x0Au };
     usize pos = 0u;
     if (ok && cap >= 8u) {
@@ -554,11 +323,9 @@ static b32 ic_encode_png_rgba(i32 w, i32 h, const u8 *rgba, u8 *out, usize cap, 
     ihdr[8] = 8u;
     ihdr[9] = 6u;
     if (ok && !ic_png_chunk_append(out, cap, &pos, "IHDR", ihdr, sizeof(ihdr))) ok = 0;
-    if (ok && !ic_png_chunk_append(out, cap, &pos, "IDAT", zlib, zlen)) ok = 0;
+    if (ok && !ic_png_chunk_append(out, cap, &pos, "IDAT", zlib, (usize)zlen)) ok = 0;
     if (ok && !ic_png_chunk_append(out, cap, &pos, "IEND", 0, 0u)) ok = 0;
-    os_mem_free(raw);
     os_mem_free(zlib);
-    os_mem_free(deflated);
     if (!ok) return 0;
     *out_len = pos;
     return 1;
