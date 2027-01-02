@@ -61,12 +61,24 @@ static b32 nmac_is_recordable_key(OS_Key k, u32 mods) {
     if (k == OS_KEY_TAB && !ctrl) return 1;
     if (k == OS_KEY_ESCAPE && !ctrl && !shift) return 1;
     if (ctrl && !shift &&
-        (k == OS_KEY_A || k == OS_KEY_L || k == OS_KEY_C || k == OS_KEY_X ||
+        (k == OS_KEY_A || k == OS_KEY_C || k == OS_KEY_X ||
          k == OS_KEY_V || k == OS_KEY_D || k == OS_KEY_SLASH)) {
         return 1;
     }
-    if (ctrl && shift && k == OS_KEY_K) return 1;
+    if (ctrl && shift && (k == OS_KEY_K || k == OS_KEY_L)) return 1;
     return 0;
+}
+
+static b32 nmac_tab_is_editable_text(const NoteTab *tab) {
+    if (!tab || tab->is_diff || tab->doc.is_binary || tab->hex_mode || tab->is_virtual_doc) {
+        return 0;
+    }
+    NoteViewId v = tab->view_id;
+    if (v == VIEW_JSON_TREE || v == VIEW_HTML_WYSIWYG || v == VIEW_BIN_INFO ||
+        v == VIEW_SQLITE || v == VIEW_HEX || v == VIEW_TABLE) {
+        return 0;
+    }
+    return 1;
 }
 
 static void nmac_push_text_chunks(NoteMacroState *ms, const u8 *bytes, isize len) {
@@ -130,7 +142,7 @@ static void nmac_replay_key(NoteApp *app, NoteTab *tab, OS_Key k, u32 m,
     } else if (ctrl && k == OS_KEY_A) {
         doc_select_all(&tab->doc);
         *io_moved = 1;
-    } else if (ctrl && k == OS_KEY_L) {
+    } else if (ctrl && shift && k == OS_KEY_L) {
         doc_select_line(&tab->doc);
         *io_moved = 1;
     } else if (ctrl && (k == OS_KEY_C || k == OS_KEY_X)) {
@@ -232,6 +244,7 @@ void note_macro_toggle_record(NoteApp *app) {
 void note_macro_capture_input(NoteApp *app, const OS_Input *inp) {
     if (!app || !inp || !app->macro_recording) return;
     if (app->focus != FOCUS_EDITOR || app->popover != POP_NONE) return;
+    if (!nmac_tab_is_editable_text(note_app_active_tab(app))) return;
     NoteMacroState *ms = nmac_ensure(app);
     if (!ms || ms->playing) return;
 
@@ -259,7 +272,7 @@ void note_macro_capture_input(NoteApp *app, const OS_Input *inp) {
 b32 note_macro_play(NoteApp *app, f64 now_sec) {
     if (!app) return 0;
     NoteTab *tab = note_app_active_tab(app);
-    if (!tab || tab->is_diff || tab->doc.is_binary || tab->hex_mode) return 0;
+    if (!nmac_tab_is_editable_text(tab)) return 0;
 
     NoteMacroState *ms = (NoteMacroState *)app->macro_state;
     if (!ms || ms->count <= 0 || ms->playing) {

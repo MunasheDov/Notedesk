@@ -180,3 +180,58 @@ void note_bookmarks_on_edit(NoteTab *tab, i64 off, i64 del_len, i64 ins_len) {
     }
     bm->count = out;
 }
+
+void note_bookmarks_on_swap(NoteTab *tab, const NoteDoc *doc,
+                            i64 a_s, i64 a_e, i64 b_s, i64 b_e) {
+    if (!tab || !doc || !tab->bookmarks) return;
+    if (a_e < a_s || b_s < a_e || b_e < b_s) return;
+    NoteBookmarkSet *bm = (NoteBookmarkSet *)tab->bookmarks;
+    if (bm->count <= 0) return;
+
+    i64 a_shift = (b_e - b_s) + (b_s - a_e);
+    i64 b_shift = -((a_e - a_s) + (b_s - a_e));
+    i64 total = doc_total_lines(doc);
+    i64 max_ln = i64_max(0, total - 1);
+    bm->tracked_lines = total;
+
+    i64 base_ln = doc_line_from_offset(doc, i64_clamp(0, a_s, doc->total_bytes));
+    i64 new_a_ln = doc_line_from_offset(doc, i64_clamp(0, a_s + a_shift, doc->total_bytes));
+    i64 a_end_ln = (a_e > a_s)
+        ? doc_line_from_offset(doc, i64_clamp(0, a_e + a_shift - 1, doc->total_bytes))
+        : new_a_ln;
+    i64 b_end_ln = (b_e > b_s)
+        ? doc_line_from_offset(doc, i64_clamp(0, b_e + b_shift - 1, doc->total_bytes))
+        : base_ln;
+    i64 n_a = a_end_ln - new_a_ln + 1;
+    i64 n_b = b_end_ln - base_ln + 1;
+    i64 n_gap = (new_a_ln - base_ln) - n_b;
+    i64 old_a0 = base_ln;
+    i64 old_a1 = base_ln + n_a - 1;
+    i64 old_b0 = base_ln + n_a + n_gap;
+    i64 old_b1 = old_b0 + n_b - 1;
+
+    for (i32 i = 0; i < bm->count; ++i) {
+        i64 ln = bm->lines[i];
+        if (ln >= old_a0 && ln <= old_a1) ln += (n_b + n_gap);
+        else if (ln >= old_b0 && ln <= old_b1) ln -= (n_a + n_gap);
+        bm->lines[i] = i64_clamp(0, ln, max_ln);
+    }
+
+    for (i32 i = 1; i < bm->count; ++i) {
+        i64 key = bm->lines[i];
+        i32 j = i - 1;
+        while (j >= 0 && bm->lines[j] > key) {
+            bm->lines[j + 1] = bm->lines[j];
+            j--;
+        }
+        bm->lines[j + 1] = key;
+    }
+
+    i32 out = 0;
+    for (i32 i = 0; i < bm->count; ++i) {
+        if (out == 0 || bm->lines[i] != bm->lines[out - 1]) {
+            bm->lines[out++] = bm->lines[i];
+        }
+    }
+    bm->count = out;
+}

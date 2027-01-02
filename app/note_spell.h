@@ -66,6 +66,7 @@ typedef struct {
     u32    letter_idx[NSP_ALPHA_COUNT + 1];
     b32    loaded;
     b32    has_non_ascii_dict;
+    u64    dict_gen;
 } NoteSpellState;
 
 /* ---- Open-Addressed 64-Bit Hash Set ---- */
@@ -682,6 +683,7 @@ void note_spell_ignore_session(NoteApp *app, Str word) {
     NoteSpellState *sp = note_spell_ensure_loaded(app);
     if (!sp) return;
     nsp_set_insert_word(sp, word);
+    sp->dict_gen++;
     note_app_set_status_fmt(app, "Ignored '%.*s' for this session", (i32)word.len, word.cdata);
     app->fast_paint.valid = 0;
     app->immediate_redraw = 1;
@@ -694,6 +696,7 @@ void note_spell_add_personal(NoteApp *app, Str word) {
     NoteSpellState *sp = note_spell_ensure_loaded(app);
     if (!sp) return;
     nsp_set_insert_word(sp, word);
+    sp->dict_gen++;
 
     if (app->config_dir[0]) {
         os_fs_mkdir_p(app->config_dir);
@@ -839,17 +842,19 @@ static void note_spell_draw_line_waves(SwCanvas *c, NoteApp *app, const NoteTab 
     NoteSpellState *sp = note_spell_ensure_loaded(app);
     if (!sp) return;
 
-    static u64 s_uid = 0, s_gen = 0;
-    static const u8 *s_ptr = 0;
+    static u64 s_uid = 0, s_gen = 0, s_dict_gen = 0, s_hash = 0;
     static isize s_len = -1;
     static i32 s_cnt = 0;
     static i32 s_w0[NSP_LINE_CACHE_MAX], s_w1[NSP_LINE_CACHE_MAX];
 
-    if (s_uid != tab->tab_uid || s_gen != tab->doc.edit_gen || s_ptr != line.data || s_len != line.len) {
+    u64 line_hash = hash64_bytes(line.data, line.len);
+    if (s_uid != tab->tab_uid || s_gen != tab->doc.edit_gen ||
+        s_dict_gen != sp->dict_gen || s_len != line.len || s_hash != line_hash) {
         s_uid = tab->tab_uid;
         s_gen = tab->doc.edit_gen;
-        s_ptr = line.data;
+        s_dict_gen = sp->dict_gen;
         s_len = line.len;
+        s_hash = line_hash;
         s_cnt = 0;
         isize pos = 0, w0 = 0, w1 = 0;
         b32 in_code = 0;

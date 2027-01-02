@@ -250,7 +250,10 @@ static b32 note_nav_hist_pop_handle_keys(NoteApp *app, const OS_Input *inp, b32 
             *out_redraw = 1;
             return 1;
         }
-        i32 nav = note_pop_list_nav_key(app, k, n, &st->scroll, 1, NHP_MAX_ROWS_VIS, 0, out_redraw);
+        f32 z = (app->dpi_scale > 0.0f) ? app->dpi_scale : 1.0f;
+        i32 row_h = ui_sc(z, NHP_ROW_H_DP, NHP_ROW_MIN_H);
+        i32 view_h = i32_min(n, NHP_MAX_ROWS_VIS) * row_h;
+        i32 nav = note_pop_list_nav_key(app, k, n, &st->scroll, row_h, view_h, 0, out_redraw);
         if (nav == POP_NAV_MOVED) {
             if (app->pop_kbd_idx >= 0 && app->pop_kbd_idx < n) {
                 st->hover_row = app->pop_kbd_idx;

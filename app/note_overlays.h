@@ -295,9 +295,11 @@ void note_overlays_doc_edit_cb(void *ctx, const NoteDoc *doc, i64 off, i64 del_l
     }
 }
 
+void note_bookmarks_on_swap(NoteTab *tab, const NoteDoc *doc, i64 a_s, i64 a_e, i64 b_s, i64 b_e);
+
 void note_overlays_doc_swap_cb(void *ctx, const NoteDoc *doc, i64 a_s, i64 a_e, i64 b_s, i64 b_e) {
     NoteApp *app = (NoteApp *)ctx;
-    if (!app || !doc || !app->overlays || app->overlay_count <= 0) return;
+    if (!app || !doc) return;
     if (a_e < a_s || b_s < a_e || b_e < b_s) return;
 
     i32 tab_idx = IDX_NONE;
@@ -308,6 +310,8 @@ void note_overlays_doc_swap_cb(void *ctx, const NoteDoc *doc, i64 a_s, i64 a_e, 
         }
     }
     if (tab_idx < 0) return;
+    note_bookmarks_on_swap(&app->tabs[tab_idx], doc, a_s, a_e, b_s, b_e);
+    if (!app->overlays || app->overlay_count <= 0) return;
 
     i64 a_shift = (b_e - b_s) + (b_s - a_e);
     i64 b_shift = -((a_e - a_s) + (b_s - a_e));

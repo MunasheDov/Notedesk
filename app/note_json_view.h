@@ -582,7 +582,14 @@ static void njt_draw_disclosure(SwCanvas *c, i32 cx, i32 cy, i32 r, b32 expanded
     }
 }
 static Str njt_sanitized_slice(Arena *a, const u8 *src, i32 off, i32 len, i32 max_bytes) {
+    enum {
+        NJT_UTF8_2B = 2, NJT_UTF8_3B = 3, NJT_UTF8_4B = 4,
+        NJT_U8_M2 = 0xE0u, NJT_U8_T2 = 0xC0u,
+        NJT_U8_M3 = 0xF0u, NJT_U8_T3 = 0xE0u,
+        NJT_U8_M4 = 0xF8u, NJT_U8_T4 = 0xF0u,
+    };
     if (!a || !src || off < 0 || len <= 0) return STR_EMPTY;
+    b32 truncated = (len > max_bytes) ? 1 : 0;
     i32 take = i32_min(len, max_bytes), n = 0;
     char *out = arena_push_raw(a, char, take + 1);
     for (i32 i = 0; i < take; ++i) {
@@ -590,8 +597,18 @@ static Str njt_sanitized_slice(Arena *a, const u8 *src, i32 off, i32 len, i32 ma
         if (b == '\n' || b == '\r' || b == '\t') out[n++] = ' ';
         else if (b >= (u8)NJT_CTRL_CHAR_LIM) out[n++] = (char)b;
     }
-    while (n > 0 && ((u8)out[n - 1] & (u8)UTF8_CONT_MASK) == (u8)UTF8_CONT_TAG) n--;
-    if (n > 0 && (u8)out[n - 1] >= (u8)UTF8_ASCII_LIMIT) n--;
+    if (truncated && n > 0) {
+        i32 p = n - 1;
+        while (p >= 0 && ((u8)out[p] & (u8)UTF8_CONT_MASK) == (u8)UTF8_CONT_TAG) p--;
+        if (p >= 0 && (u8)out[p] >= (u8)UTF8_ASCII_LIMIT) {
+            u8 lead = (u8)out[p];
+            i32 need = 1;
+            if ((lead & (u8)NJT_U8_M2) == (u8)NJT_U8_T2) need = NJT_UTF8_2B;
+            else if ((lead & (u8)NJT_U8_M3) == (u8)NJT_U8_T3) need = NJT_UTF8_3B;
+            else if ((lead & (u8)NJT_U8_M4) == (u8)NJT_U8_T4) need = NJT_UTF8_4B;
+            if (n - p < need) n = p;
+        }
+    }
     out[n] = 0;
     return str_make(out, (isize)n);
 }

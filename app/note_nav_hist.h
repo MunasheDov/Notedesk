@@ -267,10 +267,11 @@ static b32 nhist_apply_target(NoteApp *app, NoteTab *tab, NoteTabHistory *h, i32
         app->fast_paint.valid = 0;
         note_app_mark_config_dirty(app, 0, app->last_time_sec);
     } else {
+        i32 prev_tab = app->active_tab;
         ok = target_virt ? note_help_open_uri(app, str_from_cstr(target_uri), 0)
                          : (note_app_open_path_ex(app, target_uri, target_scr, 1) >= 0);
-        if (!ok) h->cur = old_cur;
-        else {
+        if (!ok || app->active_tab != prev_tab) h->cur = old_cur;
+        if (ok) {
             app->status_msg[0] = 0;
             app->status_until_sec = 0.0;
             NoteTab *act = note_app_active_tab(app);
