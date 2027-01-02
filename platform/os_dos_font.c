@@ -753,13 +753,19 @@ void os_font_shutdown(void) {
 void os_font_init(const char *exe_dir) {
     os_font_shutdown();
     if (exe_dir) cstr_copy_cstr(g_dos_exe_dir, DTF_PATH_CAP, exe_dir);
-    if (!dos_load_bundled_ttf(&g_dos_faces[OS_FONT_REGULAR], "Arimo-Regular.ttf")) {
+    if (!dos_load_bundled_ttf(&g_dos_faces[OS_FONT_REGULAR], "Arimo-Regular.ttf") &&
+        !dos_load_bundled_ttf(&g_dos_faces[OS_FONT_REGULAR], "ARIMO.TTF") &&
+        !dos_load_bundled_ttf(&g_dos_faces[OS_FONT_REGULAR], "ARIMO-~1.TTF")) {
         (void)dos_load_bundled_ttf(&g_dos_faces[OS_FONT_REGULAR], "Roboto-Regular.ttf");
     }
-    if (!dos_load_bundled_ttf(&g_dos_faces[OS_FONT_BOLD], "Arimo-Bold.ttf")) {
+    if (!dos_load_bundled_ttf(&g_dos_faces[OS_FONT_BOLD], "Arimo-Bold.ttf") &&
+        !dos_load_bundled_ttf(&g_dos_faces[OS_FONT_BOLD], "ARIMOB.TTF")) {
         (void)dos_load_bundled_ttf(&g_dos_faces[OS_FONT_BOLD], "Roboto-Bold.ttf");
     }
-    (void)dos_load_bundled_ttf(&g_dos_faces[OS_FONT_MONO], "JetBrainsMono-Regular.ttf");
+    if (!dos_load_bundled_ttf(&g_dos_faces[OS_FONT_MONO], "JetBrainsMono-Regular.ttf") &&
+        !dos_load_bundled_ttf(&g_dos_faces[OS_FONT_MONO], "JBMONO.TTF")) {
+        (void)dos_load_bundled_ttf(&g_dos_faces[OS_FONT_MONO], "JETBRA~1.TTF");
+    }
     (void)dos_load_bundled_ttf(&g_dos_fallback_cjk, "DroidSansFallbackFull.ttf.z");
     if (!g_dos_fallback_cjk.face.valid && g_dos_embed_cjk_data && g_dos_embed_cjk_len > 0u) {
         u8 *copy = (u8 *)os_mem_alloc(g_dos_embed_cjk_len);

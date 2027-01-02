@@ -295,7 +295,7 @@ i32 os_utc_offset_sec(void) {
 void os_delay_ms(i32 ms) {
     if (ms <= 0) return;
 #ifdef __DJGPP__
-    usleep((useconds_t)ms * (useconds_t)DOS_US_PER_MS);
+    usleep((u32)ms * (u32)DOS_US_PER_MS);
 #else
     struct timespec ts;
     ts.tv_sec = (time_t)(ms / DOS_US_PER_MS);
@@ -726,24 +726,33 @@ void os_get_app_dir(OS_DirKind kind, const char *app_name, char *out, isize cap)
     os_fs_mkdir_p(out);
 }
 
+#ifdef __DJGPP__
+extern int __crt0_argc;
+extern char **__crt0_argv;
+#endif
 isize os_get_cli_args(Arena *a, Str *out_args, isize max_args) {
+#ifdef __DJGPP__
+    isize n = 0;
+    if (!a || !out_args || max_args <= 0 || __crt0_argc <= 1 || !__crt0_argv) return 0;
+    for (int i = 1; i < __crt0_argc && n < max_args; ++i) {
+        if (__crt0_argv[i] && __crt0_argv[i][0]) out_args[n++] = str_clone(a, str_from_cstr(__crt0_argv[i]));
+    }
+    return n;
+#else
     (void)a;
     (void)out_args;
     (void)max_args;
     return 0;
+#endif
 }
-
 isize os_stdio_read(u8 *dst, isize max_len) {
     if (!dst || max_len <= 0) return 0;
     isize r = (isize)read(DOS_STDIN_FD, dst, (usize)max_len);
     return (r > 0) ? r : 0;
 }
-
 b32 os_stdio_write(const u8 *src, isize len) {
-    if (!src || len <= 0) return 1;
-    return dos_write_all_fd(DOS_STDOUT_FD, src, len);
+    return (!src || len <= 0) ? 1 : dos_write_all_fd(DOS_STDOUT_FD, src, len);
 }
-
 b32 os_instance_acquire(const char *lock_path, OS_InstanceLock *out_lock) {
     (void)lock_path;
     if (out_lock) {
@@ -752,11 +761,7 @@ b32 os_instance_acquire(const char *lock_path, OS_InstanceLock *out_lock) {
     }
     return 1;
 }
-
-void os_instance_release(OS_InstanceLock *lock) {
-    if (lock) lock->held = 0;
-}
-
+void os_instance_release(OS_InstanceLock *lock) { if (lock) lock->held = 0; }
 void os_fast_exit(i32 code) {
     dos_video_emergency_text_mode();
     _exit((int)code);

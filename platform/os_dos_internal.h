@@ -8,6 +8,10 @@
  * Pure freestanding C11, zero app-domain types, zero libc headers.
  */
 
+#ifdef __DJGPP__
+#undef __STRICT_ANSI__
+#endif
+
 #include "base/base_os.h"
 
 enum {
