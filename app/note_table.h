@@ -753,7 +753,6 @@ static Str note_tbl_copy_range_ex(Arena *a, const NoteDoc *doc, u8 delim,
 }
 static inline Str note_tbl_copy_range(Arena *a, const NoteDoc *doc, u8 delim, i64 r0, i32 c0, i64 r1, i32 c1) { return note_tbl_copy_range_ex(a, doc, delim, r0, c0, r1, c1, 0); }
 
-static b32 note_tbl_paste_should_split(const u8 *data, i64 len, u8 delim, b32 has_tab, b32 has_comma, i64 paste_rows);
 static b32 note_tbl_paste_range_ex(NoteDoc *doc, u8 delim, i64 start_row, i32 start_col,
                                    Str clip_text, f64 now_sec, b32 *out_too_big) {
     if (out_too_big) *out_too_big = 0;
