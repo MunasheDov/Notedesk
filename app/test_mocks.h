@@ -558,7 +558,8 @@ void *os_ipc_wait_handle(const OS_IpcServer *srv) {
     return 0;
 }
 void os_window_prewarm(void) {}
-b32  os_window_fb_preserved(void) { return 0; }
+static b32 g_mock_fb_preserved = 0;
+b32  os_window_fb_preserved(void) { return g_mock_fb_preserved; }
 void os_window_present_rects(const OS_Rect *rects, isize count) {
     (void)rects;
     (void)count;
@@ -619,6 +620,7 @@ void os_fast_exit(i32 code) { (void)code; }
 
 static char              g_mock_mono_font[OS_FONT_NAME_CAP] = NOTE_DEFAULT_EDITOR_FONT;
 static OS_FontRenderMode g_mock_font_render = OS_FONT_RENDER_AUTO;
+static i32               g_mock_glyph_style_calls[OS_FONT_COUNT];
 
 b32  os_font_set_family(const char *family_name) { return 1; }
 void os_font_set_embedded_cjk(const u8 *data, usize len) {
@@ -638,6 +640,7 @@ const OS_FontPage *os_font_page(OS_FontStyle style, i32 px) { return 0; }
 OS_FontMetrics os_font_metrics(OS_FontStyle style, i32 px) { return (OS_FontMetrics){ 14, 4, 18 }; }
 OS_Glyph os_font_glyph(OS_FontStyle style, i32 px, u32 cp) {
     g_mock_glyph_calls++;
+    if (style < OS_FONT_COUNT) g_mock_glyph_style_calls[style]++;
     if (cp < 0x20u || cp == 0x7Fu || (cp >= 0xD800u && cp <= 0xDFFFu) || cp > 0x10FFFFu) {
         g_mock_glyph_bad_cp_cnt++;
     }

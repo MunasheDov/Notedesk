@@ -660,7 +660,7 @@ static void nlk_jump_tab_line_col(NoteApp *app, NoteTab *dst, i64 line_1based, i
     note_app_center_cursor(app, dst);
     i64 dest_top = dst->top_line;
     if (f32_abs(dst->scroll_rem_px) > NE_HALF_ROUND) {
-        i32 lh = i32_max(1, editor_line_height(app));
+        i32 lh = i32_max(1, editor_line_height_for(app, dst));
         f32 dl = (dst->scroll_px_off + dst->scroll_rem_px) / (f32)lh;
         dest_top = i64_clamp(0, dst->top_line + (i64)((dl >= 0.0f) ? (dl + NE_HALF_ROUND) : (dl - NE_HALF_ROUND)), i64_max(0, tot - 1));
     }
@@ -898,11 +898,11 @@ static b32 note_links_editor_hover_and_click(NoteUi *ui, NoteTab *tab,
     const VisRowInfo *vr = &rows[hit_r];
     if (md_wy && vr->md_kind != 0) return 0;
     return note_links_row_hover_and_click(ui, tab, vr, row_lines[hit_r], hit_ctx->base_x,
-                                          OS_FONT_MONO, hit_ctx->fpx, hit_ctx->eff_tab_w,
+                                          editor_tab_font_style(tab), hit_ctx->fpx, hit_ctx->eff_tab_w,
                                           out_hl_span, out_hl_line);
 }
 
-static void note_links_draw_row_underline(SwCanvas *c, const ThemePalette *th,
+static void note_links_draw_row_underline(SwCanvas *c, const ThemePalette *th, const NoteTab *tab,
                                           const VisRowInfo *vr, Str lstr,
                                           const NoteLinkSpan *hl_span, i64 hl_line,
                                           i32 base_x, i32 row_y, i32 lh, i32 fpx, i32 eff_tab_w) {
@@ -910,8 +910,9 @@ static void note_links_draw_row_underline(SwCanvas *c, const ThemePalette *th,
     i32 vis_s = i32_clamp(vr->seg_start, hl_span->byte_s, vr->seg_end);
     i32 vis_e = i32_clamp(vis_s, hl_span->byte_e, vr->seg_end);
     if (vis_e <= vis_s) return;
-    i32 sx0 = base_x + note_measure_span_px(lstr, vr->seg_start, vis_s, 0, OS_FONT_MONO, fpx, eff_tab_w);
-    i32 sx1 = base_x + note_measure_span_px(lstr, vr->seg_start, vis_e, 0, OS_FONT_MONO, fpx, eff_tab_w);
+    OS_FontStyle fstyle = editor_tab_font_style(tab);
+    i32 sx0 = base_x + note_measure_span_px(lstr, vr->seg_start, vis_s, 0, fstyle, fpx, eff_tab_w);
+    i32 sx1 = base_x + note_measure_span_px(lstr, vr->seg_start, vis_e, 0, fstyle, fpx, eff_tab_w);
     if (sx1 <= sx0) return;
     draw_rect_fill(c, rect_make(sx0, row_y + i32_max(1, lh - NLK_ULINE_OFF_Y), sx1 - sx0, 1), th->accent_bg);
 }

@@ -508,13 +508,13 @@ static b32 editor_draw_row_overlay_bg_style(const NoteApp *app, SwCanvas *c, con
     return drew;
 }
 
-static b32 editor_draw_row_overlay_bg(const NoteApp *app, SwCanvas *c, const ThemePalette *th,
+static b32 editor_draw_row_overlay_bg(const NoteApp *app, const NoteTab *tab, SwCanvas *c, const ThemePalette *th,
                                       Str lstr, i64 line_idx, i32 seg_start, i32 seg_end,
                                       i32 row_y, i32 row_h, Rect text_r, i32 base_x,
                                       i32 fpx, f32 dpi, i32 eff_tab_w) {
     return editor_draw_row_overlay_bg_style(app, c, th, lstr, line_idx, seg_start, seg_end,
                                             row_y, row_h, text_r, base_x,
-                                            OS_FONT_MONO, fpx, dpi, eff_tab_w);
+                                            editor_tab_font_style(tab), fpx, dpi, eff_tab_w);
 }
 
 static void ovl_collect_margin_items(const NoteApp *app, i64 line_idx, i32 content_y, i32 content_h,

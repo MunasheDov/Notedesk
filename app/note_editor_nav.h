@@ -42,7 +42,7 @@ static i32 editor_nav_wrap_line_at(const NoteApp *app, const NoteTab *tab, i64 l
     }
     if (out_inf) *out_inf = inf;
     if (wrap) {
-        return i32_max(1, note_wrap_line(lstr, OS_FONT_MONO, fpx, eff_tw, wrap_w,
+        return i32_max(1, note_wrap_line(lstr, editor_tab_font_style(tab), fpx, eff_tw, wrap_w,
                                          segs, NOTE_WRAP_MAX_SEGS));
     }
     segs[0].start = 0;
@@ -115,7 +115,7 @@ static void editor_nav_prepare_cur_line(const NoteApp *app, const NoteTab *tab,
     mem_zero(out, sizeof(*out));
     out->dpi = editor_dpi(app);
     out->fpx = editor_font_px(app);
-    out->lh = editor_line_height(app);
+    out->lh = editor_line_height_for(app, tab);
     out->eff_tw = note_tab_effective_tab_width(app, tab);
     out->wrap_w = editor_compute_wrap_w(app, tab);
     out->lbuf = arena_push_raw(a, u8, NOTE_LINE_READ_CAP);
@@ -137,8 +137,9 @@ static void editor_move_vertical_visual(const NoteApp *app, NoteTab *tab,
     ArenaTemp scratch = scratch_begin(0, 0);
     EditorNavLineCtx nc;
     editor_nav_prepare_cur_line(app, tab, scratch.arena, &nc);
+    OS_FontStyle fstyle = editor_tab_font_style(tab);
     i32 cur_x = md_nav_x_for_byte(&nc.inf, nc.lstr, nc.segs[nc.cur_sub].start, nc.segs[nc.cur_sub].end,
-                                  nc.rel_cur, nc.fpx, nc.dpi, nc.eff_tw);
+                                  nc.rel_cur, fstyle, nc.fpx, nc.dpi, nc.eff_tw);
     if (tab->preferred_x_px < 0 || (tab->preferred_x_px == 0 && cur_x > 0)) {
         tab->preferred_x_px = cur_x;
     }
@@ -211,7 +212,7 @@ static void editor_move_vertical_visual(const NoteApp *app, NoteTab *tab,
     isize seg_s = (isize)nc.segs[dst_sub].start;
     isize seg_e = (isize)nc.segs[dst_sub].end;
     isize hit = md_nav_byte_for_x(&dst_inf, dst_str, (i32)seg_s, (i32)seg_e,
-                                  tab->preferred_x_px, nc.fpx, nc.dpi, nc.eff_tw);
+                                  tab->preferred_x_px, fstyle, nc.fpx, nc.dpi, nc.eff_tw);
     /* Soft-wrap boundary guard: keep caret on dst_sub rather than wrapping onto dst_sub + 1 */
     if (dst_sub + 1 < dst_nseg && hit >= seg_e && seg_e > seg_s) {
         hit = seg_e - 1;
@@ -298,14 +299,14 @@ static i32 editor_nav_line_metrics(NoteApp *app, const NoteTab *tab, i64 li,
         return nseg;
     }
     if (out_row_h) *out_row_h = lh;
-    return i32_max(1, note_wrap_line(ls, OS_FONT_MONO, fpx, eff_tw, wrap_w,
+    return i32_max(1, note_wrap_line(ls, editor_tab_font_style(tab), fpx, eff_tw, wrap_w,
                                      segs, NOTE_WRAP_MAX_SEGS));
 }
 
 static void editor_ensure_cursor_visible_visual(NoteApp *app, NoteTab *tab, i64 cur_ln) {
     f32 dpi = editor_dpi(app);
     i32 fpx = editor_font_px(app);
-    i32 lh = editor_line_height(app);
+    i32 lh = editor_line_height_for(app, tab);
     i32 eff_tw = note_tab_effective_tab_width(app, tab);
     i32 wrap_w = editor_compute_wrap_w(app, tab);
     i32 text_pad_y = editor_text_pad_y(app);

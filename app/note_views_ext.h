@@ -237,9 +237,9 @@ Rect note_v3_fold_pill_clamp_pub(Rect pr, Rect bounds, f32 dpi) {
 }
 
 static Rect note_v3_fold_pill_rect(Str lstr, i32 seg_start, i32 seg_end, i32 base_x,
-                                   i32 row_y, i32 lh, i32 fpx, f32 dpi, i32 eff_tab_w) {
+                                   i32 row_y, i32 lh, OS_FontStyle font_style, i32 fpx, f32 dpi, i32 eff_tab_w) {
     i32 end_x = base_x + note_measure_span_px(lstr, seg_start, seg_end, 0,
-                                              OS_FONT_MONO, fpx, eff_tab_w);
+                                              font_style, fpx, eff_tab_w);
     return note_v3_fold_pill_rect_at(end_x, row_y, lh, fpx, dpi);
 }
 
@@ -274,7 +274,7 @@ static b32 note_v3_fold_interact(NoteUi *ui, NoteTab *tab, const void *rows_v,
                 ? i32_max(1, vr->row_h - vr->md_pad_top - vr->md_pad_bot)
                 : lh;
             Rect pr = note_v3_fold_pill_rect(row_lines[ri], vr->seg_start, vr->seg_end,
-                                             base_x, py, ph, fpx, dpi, eff_tab_w);
+                                             base_x, py, ph, editor_tab_font_style(tab), fpx, dpi, eff_tab_w);
             pr = note_v3_fold_pill_clamp(pr, text_r, dpi);
             Rect cpr = rect_intersect(pr, text_r);
             if (cpr.w > 0 && cpr.h > 0 && ui_region_contains(cpr, inp->mouse_x, inp->mouse_y)) {
@@ -344,7 +344,7 @@ static b32 note_v3_draw_sel_row(SwCanvas *c, const ThemePalette *th, const NoteT
                                 i32 base_x, i32 row_y, i32 lh, i32 fpx, i32 eff_tab_w) {
     return note_draw_sel_row_style(c, th, tab, lstr, line_doc_start, seg_start, seg_end,
                                    is_last_subrow, has_sel, sel_lo, sel_hi,
-                                   base_x, row_y, lh, OS_FONT_MONO, fpx, eff_tab_w);
+                                   base_x, row_y, lh, editor_tab_font_style(tab), fpx, eff_tab_w);
 }
 
 static void note_v3_draw_row_decor(NoteApp *app, const NoteTab *tab, SwCanvas *c,
@@ -353,14 +353,15 @@ static void note_v3_draw_row_decor(NoteApp *app, const NoteTab *tab, SwCanvas *c
                                    i32 seg_start, i32 seg_end, b32 is_last_subrow,
                                    i32 base_x, i32 row_y, i32 text_dy, i32 ascent,
                                    i32 lh, i32 fpx, f32 dpi, i32 eff_tab_w, i32 caret_w) {
+    OS_FontStyle fstyle = editor_tab_font_style(tab);
     if (app->spell_check) {
         note_spell_draw_line_waves(c, app, tab, lstr, seg_start, seg_end,
-                                   OS_FONT_MONO, fpx, eff_tab_w, base_x,
+                                   fstyle, fpx, eff_tab_w, base_x,
                                    row_y + text_dy + ascent, th->danger_fg);
     }
     if (is_last_subrow && note_fold_is_collapsed(tab, line_idx)) {
         i32 end_x = base_x + note_measure_span_px(lstr, seg_start, seg_end, 0,
-                                                  OS_FONT_MONO, fpx, eff_tab_w);
+                                                  fstyle, fpx, eff_tab_w);
         note_v3_draw_fold_pill_at(c, th, inp, hot, tab, line_idx, end_x, row_y, lh, fpx, dpi);
     }
     if (app->focus != FOCUS_EDITOR || app->popover != POP_NONE || !inp->focused || !app->caret_visible) {
@@ -375,7 +376,7 @@ static void note_v3_draw_row_decor(NoteApp *app, const NoteTab *tab, SwCanvas *c
                      (is_last_subrow && rel == (i64)seg_end);
         if (!on_seg) continue;
         i32 cx = base_x + note_measure_span_px(lstr, seg_start, (i32)rel, 0,
-                                               OS_FONT_MONO, fpx, eff_tab_w);
+                                               fstyle, fpx, eff_tab_w);
         draw_rect_fill(c, rect_make(cx, row_y + 1, caret_w, i32_max(NE_CARET_MIN_H, lh - 2)),
                        th->caret);
     }
@@ -448,7 +449,7 @@ static void note_v3_box_sel_drag(NoteApp *app, NoteTab *tab, const OS_Input *inp
 static b32 note_v3_mc_handle_key(NoteApp *app, NoteTab *tab, OS_Key k, u32 m,
                                  f64 now_sec, b32 *io_edited, b32 *io_moved) {
     if (note_mc_count(tab) <= 1) return 0;
-    i32 lh = i32_max(1, editor_line_height(app));
+    i32 lh = i32_max(1, editor_line_height_for(app, tab));
     i32 page_lines = i32_max(NOTE_MC_PAGE_MIN_LINES,
                              (app->anchors.editor_rect.h - editor_text_pad_y(app)) / lh - 1);
     return note_mc_handle_key_ext(app, tab, k, m, page_lines, now_sec, io_edited, io_moved);

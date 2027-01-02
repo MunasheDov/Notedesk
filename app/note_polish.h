@@ -890,7 +890,7 @@ b32 note_find_matching_bracket(const NoteDoc *doc, i64 cursor, i64 *out_a, i64 *
     return 0;
 }
 
-static b32 note_draw_bracket_match_row(const NoteApp *app, SwCanvas *c, const ThemePalette *th,
+static b32 note_draw_bracket_match_row(const NoteApp *app, const NoteTab *tab, SwCanvas *c, const ThemePalette *th,
                                        Str lstr, i64 line_doc_start, i32 seg_start, i32 seg_end,
                                        i32 base_x, i32 row_y, i32 lh, i32 fpx, i32 eff_tab_w) {
     if (!app || !app->has_bracket_match) return 0;
@@ -906,8 +906,8 @@ static b32 note_draw_bracket_match_row(const NoteApp *app, SwCanvas *c, const Th
         if (bo < row_lo || bo >= row_hi) continue;
         i32 rel = (i32)(bo - line_doc_start);
         if (rel < seg_start || rel >= seg_end) continue;
-        i32 x0 = base_x + note_measure_span_px(lstr, seg_start, rel, 0, OS_FONT_MONO, fpx, eff_tab_w);
-        i32 x1 = base_x + note_measure_span_px(lstr, seg_start, rel + 1, 0, OS_FONT_MONO, fpx, eff_tab_w);
+        i32 x0 = base_x + note_measure_span_px(lstr, seg_start, rel, 0, editor_tab_font_style(tab), fpx, eff_tab_w);
+        i32 x1 = base_x + note_measure_span_px(lstr, seg_start, rel + 1, 0, editor_tab_font_style(tab), fpx, eff_tab_w);
         Rect br = rect_make(x0, row_y, i32_max(2, x1 - x0), lh);
         draw_rect_fill(c, br, bg);
         draw_rect_outline(c, br, edge, 1);

@@ -131,6 +131,13 @@ static void note_fast_paint_capture(NoteApp *app, const NoteTab *tab, const OS_I
     cstr_copy_cstr(fp->editor_font, (isize)sizeof(fp->editor_font), app->editor_font);
     cstr_copy_cstr(fp->updater_avail_ver, (isize)sizeof(fp->updater_avail_ver), app->updater.available_version);
     cstr_copy_cstr(fp->display_title, (isize)sizeof(fp->display_title), tab->display_title);
+    NoteAppV3State *v3 = note_app_v3_ensure(app);
+    if (!v3) {
+        fp->valid = 0;
+        return;
+    }
+    v3->fp_code_font_hash = hash64_str(str_from_cstr(app->code_font));
+    v3->fp_font_style = (u8)editor_tab_font_style(tab);
 }
 
 static b32 note_fast_paint_can_run(const NoteApp *app, const NoteTab *tab,
@@ -182,5 +189,9 @@ static b32 note_fast_paint_can_run(const NoteApp *app, const NoteTab *tab,
     if (tab->scroll_x != fp->scroll_x) return 0;
     if (tab->scroll_px_off != 0.0f || tab->scroll_rem_px != 0.0f || tab->scroll_vel_px != 0.0f) return 0;
     if (!cstr_eq(tab->display_title, fp->display_title)) return 0;
+    const NoteAppV3State *v3 = note_app_v3_get(app);
+    if (!v3) return 0;
+    if (v3->fp_font_style != (u8)editor_tab_font_style(tab)) return 0;
+    if (v3->fp_code_font_hash != hash64_str(str_from_cstr(app->code_font))) return 0;
     return 1;
 }

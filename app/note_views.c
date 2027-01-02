@@ -101,10 +101,11 @@ static void note_sync_cursor_horiz(NoteApp *app, NoteTab *tab, i64 cur_ln, b32 c
     i32 rel = (i32)i64_clamp(0, tab->doc.cursor - lstart, lread);
     i32 fpx = editor_font_px(app);
     i32 eff_tw = note_tab_effective_tab_width(app, tab);
-    i32 cx = note_measure_span_px(str_make(lbuf, (isize)lread), 0, rel, 0, OS_FONT_MONO, fpx, eff_tw);
+    OS_FontStyle fstyle = editor_tab_font_style(tab);
+    i32 cx = note_measure_span_px(str_make(lbuf, (isize)lread), 0, rel, 0, fstyle, fpx, eff_tw);
     i32 text_pad_x = editor_text_pad_x(app);
     i32 text_w = i32_max(NV_TEXT_MIN_W, editor_compute_wrap_w(app, tab));
-    i32 char_w = i32_max(NE_MIN_DIGIT_W, os_text_width(OS_FONT_MONO, fpx, STR("M")));
+    i32 char_w = i32_max(NE_MIN_DIGIT_W, os_text_width(fstyle, fpx, STR("M")));
     i32 margin = i32_min(text_w / NV_HSCROLL_MARG_DIV, i32_max(text_pad_x * 2, char_w * 2));
     b32 keep_h = (tab->preferred_x_px >= 0 && tab->scroll_x > 0 &&
                   tab->preferred_x_px >= tab->scroll_x && tab->preferred_x_px < tab->scroll_x + text_w);
@@ -132,7 +133,7 @@ void note_app_center_cursor(NoteApp *app, NoteTab *tab) {
     i64 cur_ln = doc_line_from_offset(&tab->doc, tab->doc.cursor);
     note_fold_reveal_line(tab, cur_ln);
     i64 total_lines = doc_total_lines(&tab->doc);
-    i32 lh = editor_line_height(app);
+    i32 lh = editor_line_height_for(app, tab);
     i32 text_pad_y = editor_text_pad_y(app);
     i32 ed_h = (app->anchors.editor_rect.h > 0) ? app->anchors.editor_rect.h : app->tw.default_win_h;
     i32 vis = i32_max(1, (ed_h - text_pad_y) / lh);
@@ -454,10 +455,11 @@ static b32 note_try_fast_paint(NoteUi *ui, NoteTab *tab, ChromeAnchors *ca, b32 
         if (init_st.mode != SYN_ST_NONE) return 0;
     }
 
+    OS_FontStyle fstyle = editor_tab_font_style(tab);
     NoteWrapSeg *segs = arena_push_raw(&app->frame, NoteWrapSeg, NOTE_WRAP_MAX_SEGS);
     i32 nseg = 1;
     if (note_tab_effective_word_wrap(app, tab)) {
-        nseg = note_wrap_line(lstr, OS_FONT_MONO, fp->fpx, fp->eff_tab_w,
+        nseg = note_wrap_line(lstr, fstyle, fp->fpx, fp->eff_tab_w,
                               fp->wrap_w, segs, NOTE_WRAP_MAX_SEGS);
     } else {
         segs[0] = (NoteWrapSeg){ 0, (i32)lstr.len, 0 };
@@ -475,7 +477,7 @@ static b32 note_try_fast_paint(NoteUi *ui, NoteTab *tab, ChromeAnchors *ca, b32 
     }
 
     f32 dpi = editor_dpi(app);
-    OS_FontMetrics fp_fm = os_font_metrics(OS_FONT_MONO, fp->fpx);
+    OS_FontMetrics fp_fm = os_font_metrics(fstyle, fp->fpx);
     i32 caret_w = ui_sc(dpi, (f32)NE_CARET_W_MIN, NE_CARET_W_MIN);
     u32 bg_cur_px = color_pack_xrgb(th->cur_line_bg);
     Rect row_band = rect_intersect(rect_make(fp->text_r.x, fp->cur_line_y, fp->text_r.w, nseg * fp->lh),
@@ -486,13 +488,13 @@ static b32 note_try_fast_paint(NoteUi *ui, NoteTab *tab, ChromeAnchors *ca, b32 
     for (i32 si = 0; si < nseg; ++si) {
         i32 ry = fp->cur_line_y + si * fp->lh;
         b32 is_last = (si == nseg - 1) ? 1 : 0;
-        editor_draw_text_row(c, th, lstr, segs[si].start, segs[si].end, fp->base_x,
-                             ry + fp->text_dy, ry, fp->lh, fp->fpx, dpi, fp->eff_tab_w,
-                             note_tab_effective_show_ws(app, tab), spans, span_count, 0,
-                             is_last, tab->doc.eol, 1, bg_cur_px);
+        editor_draw_text_row_style(c, th, lstr, segs[si].start, segs[si].end, fp->base_x,
+                                   ry + fp->text_dy, ry, fp->lh, fp->fpx, dpi, fp->eff_tab_w,
+                                   note_tab_effective_show_ws(app, tab), spans, span_count, 0,
+                                   is_last, tab->doc.eol, 1, bg_cur_px, fstyle);
         if (app->spell_check) {
             note_spell_draw_line_waves(c, app, tab, lstr, segs[si].start, segs[si].end,
-                                       OS_FONT_MONO, fp->fpx, fp->eff_tab_w, fp->base_x,
+                                       fstyle, fp->fpx, fp->eff_tab_w, fp->base_x,
                                        ry + fp->text_dy + fp_fm.ascent, th->danger_fg);
         }
         note_ime_draw_editor_caret(app, tab, c, th, inp, lstr, lstart,

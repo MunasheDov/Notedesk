@@ -80,10 +80,14 @@ static inline i32 editor_text_pad_x(const NoteApp *app) {
 static inline i32 editor_text_pad_y(const NoteApp *app) {
     return ui_sc(editor_dpi(app), (f32)NE_TEXT_PAD_Y, NE_TEXT_PAD_Y);
 }
-static i32 editor_line_height(const NoteApp *app) {
-    i32 fpx = editor_font_px(app);
-    OS_FontMetrics fm = os_font_metrics(OS_FONT_MONO, fpx);
-    return fm.line_height + editor_line_pad_y(app);
+static i32 editor_line_height_style(const NoteApp *app, OS_FontStyle style) {
+    return os_font_metrics(style, editor_font_px(app)).line_height + editor_line_pad_y(app);
+}
+static inline i32 editor_line_height_for(const NoteApp *app, const NoteTab *tab) {
+    return editor_line_height_style(app, editor_tab_font_style(tab));
+}
+static inline i32 editor_line_height(const NoteApp *app) {
+    return editor_line_height_style(app, OS_FONT_MONO);
 }
 
 static i32 editor_gutter_width(const NoteApp *app, const NoteTab *tab) {
@@ -97,7 +101,7 @@ static i32 editor_gutter_width(const NoteApp *app, const NoteTab *tab) {
         digits++;
     }
     if (digits < NE_GUTTER_MIN_DIGS) digits = NE_GUTTER_MIN_DIGS;
-    i32 dw = os_text_width(OS_FONT_MONO, fpx, STR("0"));
+    i32 dw = os_text_width(editor_tab_font_style(tab), fpx, STR("0"));
     if (dw < NE_MIN_DIGIT_W) dw = NE_MIN_DIGIT_W;
     return digits * dw + editor_gutter_pad_x(app) * 2 + note_v3_fold_gutter_extra(app, tab);
 }
@@ -115,14 +119,15 @@ static i32 editor_margin_px(const NoteApp *app, const NoteTab *tab, i32 avail_w,
 }
 
 typedef struct {
-    Rect text_r;
-    i32  base_x;
-    i32  text_pad_x;
-    i32  hscroll;
-    i32  fpx;
-    f32  dpi;
-    i32  eff_tab_w;
-    b32  md_wy;
+    Rect         text_r;
+    i32          base_x;
+    i32          text_pad_x;
+    i32          hscroll;
+    i32          fpx;
+    f32          dpi;
+    i32          eff_tab_w;
+    b32          md_wy;
+    OS_FontStyle font_style;
 } EditorHitCtx;
 
 static i64 md_hit_doc_offset(const VisRowInfo *vr, Str lstr, i32 mouse_x, const EditorHitCtx *hc);
@@ -340,7 +345,7 @@ static i32 editor_collect_vis_rows(NoteApp *app, const NoteTab *tab, const Edito
         }
         Str lstr = str_make(lcopy, (isize)lread);
         if (!note_tab_effective_word_wrap(app, tab) && lstr.len > 0) {
-            i32 lw = note_measure_span_px(lstr, 0, lstr.len, 0, OS_FONT_MONO, vc->fpx, vc->eff_tab_w);
+            i32 lw = note_measure_span_px(lstr, 0, lstr.len, 0, editor_tab_font_style(tab), vc->fpx, vc->eff_tab_w);
             if (lw > vis_max_px) vis_max_px = lw;
         }
 
@@ -364,7 +369,7 @@ static i32 editor_collect_vis_rows(NoteApp *app, const NoteTab *tab, const Edito
                                         vc->fpx, vc->dpi, vc->eff_tab_w, vc->wrap_w,
                                         vc->segs, NOTE_WRAP_MAX_SEGS);
         } else if (note_tab_effective_word_wrap(app, tab)) {
-            nseg = note_wrap_line(lstr, OS_FONT_MONO, vc->fpx, vc->eff_tab_w,
+            nseg = note_wrap_line(lstr, editor_tab_font_style(tab), vc->fpx, vc->eff_tab_w,
                                   vc->wrap_w, vc->segs, NOTE_WRAP_MAX_SEGS);
         } else {
             vc->segs[0].start = 0;
@@ -443,8 +448,9 @@ static void draw_editor_viewport(NoteUi *ui, NoteTab *tab, Rect er) {
     i32 text_pad_x = editor_text_pad_x(app);
     i32 text_pad_y = editor_text_pad_y(app);
     i32 gutter_pad_x = editor_gutter_pad_x(app);
-    OS_FontMetrics fm = os_font_metrics(OS_FONT_MONO, fpx);
-    i32 lh = editor_line_height(app);
+    OS_FontStyle fstyle = editor_tab_font_style(tab);
+    OS_FontMetrics fm = os_font_metrics(fstyle, fpx);
+    i32 lh = editor_line_height_style(app, fstyle);
     i32 vis_rows = i32_max(1, (er.h - text_pad_y) / lh);
 
     if (!tab) {
@@ -650,7 +656,7 @@ static void draw_editor_viewport(NoteUi *ui, NoteTab *tab, Rect er) {
     }
 
     EditorHitCtx hit_ctx = {
-        text_r, base_x, text_pad_x, note_tab_effective_word_wrap(app, tab) ? 0 : tab->scroll_x, fpx, dpi, eff_tab_w, md_wy,
+        text_r, base_x, text_pad_x, note_tab_effective_word_wrap(app, tab) ? 0 : tab->scroll_x, fpx, dpi, eff_tab_w, md_wy, fstyle,
     };
 
     b32 md_consumed = margin_consumed;
@@ -842,7 +848,7 @@ static void draw_editor_viewport(NoteUi *ui, NoteTab *tab, Rect er) {
         if (gutter_w > 0 && vr->subrow == 0 &&
             vr->md_kind != MD_ROW_TABLE_SEP && vr->md_kind != MD_ROW_DIRECTIVE) {
             Str num_s = str_fmt(&app->frame, "%lld", vr->line_idx + 1);
-            i32 nw = os_text_width(OS_FONT_MONO, fpx, num_s);
+            i32 nw = os_text_width(fstyle, fpx, num_s);
             i32 nx = gutter_r.x + gutter_r.w - gutter_pad_x - note_v3_fold_gutter_extra(app, tab) - nw;
             i32 ch = i32_max(1, vr->row_h - vr->md_pad_top - vr->md_pad_bot);
             i32 gut_y = vr->y + vr->md_pad_top + (ch - fm.line_height) / 2;
@@ -853,7 +859,7 @@ static void draw_editor_viewport(NoteUi *ui, NoteTab *tab, Rect er) {
             note_v3_draw_fold_gutter(c, th, inp, hot, tab, vr->line_idx, gutter_r, vr->y + vr->md_pad_top, ch, dpi);
             i32 pen_g = nx * (1 << OS_FONT_ADV_SHIFT);
             u32 prev_g = 0u;
-            (void)draw_text_pen_26_6(c, OS_FONT_MONO, fpx, &pen_g, &prev_g, gut_y,
+            (void)draw_text_pen_26_6(c, fstyle, fpx, &pen_g, &prev_g, gut_y,
                                      num_s, is_cur_ln ? th->gutter_cur_fg : th->gutter_fg,
                                      DECO_NONE, 1, bg_gut_px);
             canvas_pop_clip(c);
@@ -884,7 +890,7 @@ static void draw_editor_viewport(NoteUi *ui, NoteTab *tab, Rect er) {
             b32 row_hl = 0;
 
             /* Agent overlay highlights */
-            if (editor_draw_row_overlay_bg(app, c, th, lstr, vr->line_idx, vr->seg_start, vr->seg_end,
+            if (editor_draw_row_overlay_bg(app, tab, c, th, lstr, vr->line_idx, vr->seg_start, vr->seg_end,
                                            vr->y, lh, text_r, base_x, fpx, dpi, eff_tab_w)) {
                 row_hl = 1;
             }
@@ -894,11 +900,11 @@ static void draw_editor_viewport(NoteUi *ui, NoteTab *tab, Rect er) {
                 b32 hl_hit = app->find_regex
                     ? (find_re_ok && editor_highlight_find_regex_on_row(
                           c, th, lstr, vr->seg_start, vr->seg_end, vr->line_doc_start, &find_re,
-                          app->find_whole_word, sel_lo, sel_hi, has_sel, base_x, vr->y, lh, fpx, eff_tab_w))
+                          app->find_whole_word, sel_lo, sel_hi, has_sel, base_x, vr->y, lh, fpx, eff_tab_w, fstyle))
                     : editor_highlight_find_on_row_ex(
                           c, th, lstr, vr->seg_start, vr->seg_end, vr->line_doc_start, find_q,
                           app->find_case_sensitive, app->find_whole_word, sel_lo, sel_hi, has_sel,
-                          base_x, vr->y, lh, fpx, eff_tab_w);
+                          base_x, vr->y, lh, fpx, eff_tab_w, fstyle);
                 if (hl_hit) row_hl = 1;
             }
 
@@ -908,19 +914,19 @@ static void draw_editor_viewport(NoteUi *ui, NoteTab *tab, Rect er) {
                                      base_x, vr->y, lh, fpx, eff_tab_w)) row_hl = 1;
 
             /* Bracket match highlight */
-            if (note_draw_bracket_match_row(app, c, th, lstr, vr->line_doc_start, vr->seg_start, vr->seg_end, base_x, vr->y, lh, fpx, eff_tab_w)) row_hl = 1;
+            if (note_draw_bracket_match_row(app, tab, c, th, lstr, vr->line_doc_start, vr->seg_start, vr->seg_end, base_x, vr->y, lh, fpx, eff_tab_w)) row_hl = 1;
 
             /* Text + syntax + whitespace */
-            editor_draw_text_row(c, th, lstr, vr->seg_start, vr->seg_end, base_x,
-                                 vr->y + text_dy, vr->y, lh, fpx, dpi, eff_tab_w,
-                                 note_tab_effective_show_ws(app, tab),
-                                 vr->syn_base_off >= 0 ? spans : 0,
-                                 vr->syn_base_off >= 0 ? span_count : 0,
-                                 vr->syn_base_off >= 0 ? vr->syn_base_off : 0,
-                                 vr->is_last_subrow, tab->doc.eol,
-                                 !row_hl, is_cur_ln ? bg_cur_px : bg_norm_px);
+            editor_draw_text_row_style(c, th, lstr, vr->seg_start, vr->seg_end, base_x,
+                                       vr->y + text_dy, vr->y, lh, fpx, dpi, eff_tab_w,
+                                       note_tab_effective_show_ws(app, tab),
+                                       vr->syn_base_off >= 0 ? spans : 0,
+                                       vr->syn_base_off >= 0 ? span_count : 0,
+                                       vr->syn_base_off >= 0 ? vr->syn_base_off : 0,
+                                       vr->is_last_subrow, tab->doc.eol,
+                                       !row_hl, is_cur_ln ? bg_cur_px : bg_norm_px, fstyle);
             if (link_hl_line == vr->line_idx) {
-                note_links_draw_row_underline(c, th, vr, lstr, &link_hl, link_hl_line,
+                note_links_draw_row_underline(c, th, tab, vr, lstr, &link_hl, link_hl_line,
                                               base_x, vr->y, lh, fpx, eff_tab_w);
             }
 
@@ -930,7 +936,7 @@ static void draw_editor_viewport(NoteUi *ui, NoteTab *tab, Rect er) {
                                          m_items, &m_count, app->overlay_count);
             } else if (app->overlay_count > 0 && vr->is_last_subrow) {
                 i32 raw_end_x = base_x + note_measure_span_px(lstr, vr->seg_start, vr->seg_end, 0,
-                                                              OS_FONT_MONO, fpx, eff_tab_w);
+                                                              fstyle, fpx, eff_tab_w);
                 editor_draw_row_overlays(ui, vr->line_idx, vr->y, lh,
                                          vr->is_last_subrow, text_r, raw_end_x, fpx, dpi, hot, &ovl_tip);
             }

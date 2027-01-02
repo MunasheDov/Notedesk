@@ -100,7 +100,8 @@ static b32 editor_highlight_find_regex_on_row(SwCanvas *c, const ThemePalette *t
                                               i32 seg_start, i32 seg_end, i64 line_doc_start,
                                               const BaseRegex *re, b32 whole_word,
                                               i64 sel_lo, i64 sel_hi, b32 has_sel,
-                                              i32 base_x, i32 row_y, i32 lh, i32 fpx, i32 tab_w) {
+                                              i32 base_x, i32 row_y, i32 lh, i32 fpx, i32 tab_w,
+                                              OS_FontStyle font_style) {
     if (!re || seg_end <= seg_start) return 0;
     ArenaTemp scr = scratch_begin(0, 0);
     BaseRegexSpan *spans = arena_push_raw(scr.arena, BaseRegexSpan, NFB_ROW_MAX_SPANS);
@@ -117,11 +118,11 @@ static b32 editor_highlight_find_regex_on_row(SwCanvas *c, const ThemePalette *t
         i32 h1 = i32_min(m1, seg_end);
         if (h1 <= h0) continue;
         if (h0 > pen_byte) {
-            pen_26_6 += note_measure_span_26_6(line, pen_byte, h0, pen_26_6, OS_FONT_MONO, fpx, tab_w);
+            pen_26_6 += note_measure_span_26_6(line, pen_byte, h0, pen_26_6, font_style, fpx, tab_w);
             pen_byte = h0;
         }
         i32 x0 = base_x + ((pen_26_6 + OS_FONT_ADV_HALF) >> OS_FONT_ADV_SHIFT);
-        pen_26_6 += note_measure_span_26_6(line, pen_byte, h1, pen_26_6, OS_FONT_MONO, fpx, tab_w);
+        pen_26_6 += note_measure_span_26_6(line, pen_byte, h1, pen_26_6, font_style, fpx, tab_w);
         pen_byte = h1;
         i32 x1 = base_x + ((pen_26_6 + OS_FONT_ADV_HALF) >> OS_FONT_ADV_SHIFT);
         i64 doc_lo = line_doc_start + (i64)m0;

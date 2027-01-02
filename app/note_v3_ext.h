@@ -243,7 +243,17 @@ typedef struct {
     OS_Input          synth_q[NOTE_SYNTH_Q_CAP];
     i32               synth_q_head;
     i32               synth_q_count;
+    u64               fp_code_font_hash;
+    u8                fp_font_style;
 } NoteAppV3State;
+
+static inline OS_FontStyle editor_tab_font_style(const NoteTab *tab) {
+    if (tab && !tab->is_diff && !tab->word_mode && !tab->md_wysiwyg &&
+        (tab->doc_mode == NOTE_MODE_CODE || (!tab->doc_mode_manual && syn_lang_is_code(tab->lang)))) {
+        return OS_FONT_CODE;
+    }
+    return OS_FONT_MONO;
+}
 
 static inline b32 note_path_is_app_scratch(const NoteApp *app, const char *path) {
     if (!app || !app->scratch_dir[0] || !path || !path[0]) return 0;

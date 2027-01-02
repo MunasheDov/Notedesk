@@ -255,7 +255,7 @@ static i32 editor_line_subrow_count(const NoteApp *app, const NoteTab *tab, i64 
     u8 *lbuf = arena_push_raw(scratch.arena, u8, NOTE_LINE_READ_CAP);
     NoteWrapSeg *segs = arena_push_raw(scratch.arena, NoteWrapSeg, NOTE_WRAP_MAX_SEGS);
     i64 lread = doc_read_line(&tab->doc, line_idx, lbuf, NOTE_LINE_READ_CAP, 0, 0);
-    i32 nseg = note_wrap_line(str_make(lbuf, (isize)lread), OS_FONT_MONO, fpx, tab_w, wrap_w, segs, NOTE_WRAP_MAX_SEGS);
+    i32 nseg = note_wrap_line(str_make(lbuf, (isize)lread), editor_tab_font_style(tab), fpx, tab_w, wrap_w, segs, NOTE_WRAP_MAX_SEGS);
     scratch_end(scratch);
     return i32_max(1, nseg);
 }
@@ -565,7 +565,7 @@ static i32 editor_utf8_strict_len(const u8 *p, const u8 *end, u32 *out_cp) {
 static b32 editor_highlight_find_on_row_ex(SwCanvas *c, const ThemePalette *th, Str line, i32 seg_start,
                                            i32 seg_end, i64 line_doc_start, Str query, b32 case_sens,
                                            b32 whole_word, i64 sel_lo, i64 sel_hi, b32 has_sel,
-                                           i32 base_x, i32 row_y, i32 lh, i32 fpx, i32 tab_w) {
+                                           i32 base_x, i32 row_y, i32 lh, i32 fpx, i32 tab_w, OS_FontStyle font_style) {
     if (query.len <= 0 || query.len > seg_end - seg_start) return 0;
     b32 hit = 0;
     i32 qlen = (i32)query.len;
@@ -589,11 +589,11 @@ static b32 editor_highlight_find_on_row_ex(SwCanvas *c, const ThemePalette *th, 
         }
         if (ok) {
             if (p > pen_byte) {
-                pen_26_6 += note_measure_span_26_6(line, pen_byte, p, pen_26_6, OS_FONT_MONO, fpx, tab_w);
+                pen_26_6 += note_measure_span_26_6(line, pen_byte, p, pen_26_6, font_style, fpx, tab_w);
                 pen_byte = p;
             }
             i32 x0 = base_x + ((pen_26_6 + OS_FONT_ADV_HALF) >> OS_FONT_ADV_SHIFT);
-            pen_26_6 += note_measure_span_26_6(line, pen_byte, p + qlen, pen_26_6, OS_FONT_MONO, fpx, tab_w);
+            pen_26_6 += note_measure_span_26_6(line, pen_byte, p + qlen, pen_26_6, font_style, fpx, tab_w);
             pen_byte = p + qlen;
             i32 x1 = base_x + ((pen_26_6 + OS_FONT_ADV_HALF) >> OS_FONT_ADV_SHIFT);
             i64 doc_lo = line_doc_start + p;
@@ -612,7 +612,7 @@ static b32 editor_highlight_find_on_row(SwCanvas *c, const ThemePalette *th, Str
                                         i64 line_doc_start, Str query, b32 case_sens, i64 sel_lo, i64 sel_hi,
                                         b32 has_sel, i32 base_x, i32 row_y, i32 lh, i32 fpx, i32 tab_w) {
     return editor_highlight_find_on_row_ex(c, th, line, seg_start, seg_end, line_doc_start, query, case_sens,
-                                           0, sel_lo, sel_hi, has_sel, base_x, row_y, lh, fpx, tab_w);
+                                           0, sel_lo, sel_hi, has_sel, base_x, row_y, lh, fpx, tab_w, OS_FONT_MONO);
 }
 
 static void editor_draw_ws_space(SwCanvas *c, i32 x, i32 y, i32 adv, i32 lh, f32 dpi, Color col) {
@@ -667,7 +667,7 @@ static i64 editor_hit_doc_offset(const VisRowInfo *rows, const Str *row_lines, i
         return md_hit_doc_offset(vr, row_lines[hit_r], mouse_x, hc);
     }
     isize byte_in_line = note_byte_from_x_px(row_lines[hit_r], vr->seg_start, vr->seg_end,
-                                             mouse_x - hc->base_x, OS_FONT_MONO, hc->fpx, hc->eff_tab_w);
+                                             mouse_x - hc->base_x, hc->font_style, hc->fpx, hc->eff_tab_w);
     return vr->line_doc_start + (i64)byte_in_line;
 }
 
@@ -851,17 +851,17 @@ static void editor_draw_drop_caret(SwCanvas *c, const ThemePalette *th, const No
     i64 rel_drop = tab->drag_text_drop_off - vr->line_doc_start;
     if (!((rel_drop >= vr->seg_start && rel_drop < vr->seg_end) ||
           (vr->is_last_subrow && rel_drop == vr->seg_end))) return;
-    i32 dx = base_x + note_measure_span_px(lstr, vr->seg_start, (i32)rel_drop, 0, OS_FONT_MONO, fpx, eff_tab_w);
+    i32 dx = base_x + note_measure_span_px(lstr, vr->seg_start, (i32)rel_drop, 0, editor_tab_font_style(tab), fpx, eff_tab_w);
     draw_rect_fill(c, rect_make(dx, vr->y + 1, caret_w + 1, i32_max(NE_CARET_MIN_H, vr->row_h - 2)), th->accent_bg);
 }
 
-static void editor_draw_text_row(SwCanvas *c, const ThemePalette *th, Str line,
-                                 i32 seg_start, i32 seg_end, i32 base_x, i32 text_y, i32 row_y,
-                                 i32 lh, i32 fpx, f32 dpi, i32 tab_w, b32 show_ws,
-                                 const SynSpan *spans, i32 span_count, i32 syn_base_off,
-                                 b32 is_last_subrow, NoteEol eol, b32 has_bg, u32 bg_px) {
-    const OS_FontPage *pg = os_font_page(OS_FONT_MONO, fpx);
-    i32 space_adv_26_6 = note_space_adv_26_6(pg, OS_FONT_MONO, fpx);
+static void editor_draw_text_row_style(SwCanvas *c, const ThemePalette *th, Str line,
+                                       i32 seg_start, i32 seg_end, i32 base_x, i32 text_y, i32 row_y,
+                                       i32 lh, i32 fpx, f32 dpi, i32 tab_w, b32 show_ws,
+                                       const SynSpan *spans, i32 span_count, i32 syn_base_off,
+                                       b32 is_last_subrow, NoteEol eol, b32 has_bg, u32 bg_px, OS_FontStyle font_style) {
+    const OS_FontPage *pg = os_font_page(font_style, fpx);
+    i32 space_adv_26_6 = note_space_adv_26_6(pg, font_style, fpx);
 
     i32 span_i = 0, sp_hi = span_count;
     i32 abs_seg_start = syn_base_off + seg_start;
@@ -889,7 +889,7 @@ static void editor_draw_text_row(SwCanvas *c, const ThemePalette *th, Str line,
         }
         if (b < NE_ASCII_CTRL_MAX || b == NE_ASCII_DEL) {
             prev_cp = 0u;
-            (void)draw_text_pen_26_6(c, OS_FONT_MONO, fpx, &pen_26_6, &prev_cp, text_y,
+            (void)draw_text_pen_26_6(c, font_style, fpx, &pen_26_6, &prev_cp, text_y,
                                      STR("\xC2\xB7"), th->ws_glyph, DECO_NONE, has_bg, bg_px);
             prev_cp = 0u;
             pos++;
@@ -900,15 +900,15 @@ static void editor_draw_text_row(SwCanvas *c, const ThemePalette *th, Str line,
             i32 ulen = editor_utf8_strict_len(line.data + pos, line.data + seg_end, &cp);
             if (ulen <= 0) {
                 prev_cp = 0u;
-                (void)draw_text_pen_26_6(c, OS_FONT_MONO, fpx, &pen_26_6, &prev_cp, text_y,
+                (void)draw_text_pen_26_6(c, font_style, fpx, &pen_26_6, &prev_cp, text_y,
                                          STR("\xEF\xBF\xBD"), th->ws_glyph, DECO_NONE, has_bg, bg_px);
                 prev_cp = 0u;
                 pos++;
                 continue;
             }
             if (show_ws && cp == NE_WS_IDEO_SPACE) {
-                if (prev_cp != 0u) pen_26_6 += os_font_kerning_26_6(OS_FONT_MONO, fpx, prev_cp, cp);
-                OS_Glyph g = os_font_glyph(OS_FONT_MONO, fpx, cp);
+                if (prev_cp != 0u) pen_26_6 += os_font_kerning_26_6(font_style, fpx, prev_cp, cp);
+                OS_Glyph g = os_font_glyph(font_style, fpx, cp);
                 i32 adv_26_6 = (g.adv_26_6 > 0) ? g.adv_26_6
                              : (g.advance > 0 ? (g.advance << OS_FONT_ADV_SHIFT) : (space_adv_26_6 * 2));
                 i32 px0 = (pen_26_6 + OS_FONT_ADV_HALF) >> OS_FONT_ADV_SHIFT;
@@ -924,7 +924,7 @@ static void editor_draw_text_row(SwCanvas *c, const ThemePalette *th, Str line,
             if (pg && prev_cp >= (u32)ASCII_SPACE && prev_cp < (u32)ASCII_END) {
                 pen_26_6 += (i32)pg->ascii_kern_26_6[prev_cp - (u32)ASCII_SPACE][0];
             } else if (prev_cp != 0u) {
-                pen_26_6 += os_font_kerning_26_6(OS_FONT_MONO, fpx, prev_cp, (u32)ASCII_SPACE);
+                pen_26_6 += os_font_kerning_26_6(font_style, fpx, prev_cp, (u32)ASCII_SPACE);
             }
             i32 px0 = (pen_26_6 + OS_FONT_ADV_HALF) >> OS_FONT_ADV_SHIFT;
             pen_26_6 += space_adv_26_6;
@@ -973,7 +973,7 @@ static void editor_draw_text_row(SwCanvas *c, const ThemePalette *th, Str line,
         }
         if (pos > run_start) {
             Str run = str_slice(line, run_start, pos);
-            (void)draw_text_pen_26_6(c, OS_FONT_MONO, fpx, &pen_26_6, &prev_cp,
+            (void)draw_text_pen_26_6(c, font_style, fpx, &pen_26_6, &prev_cp,
                                      text_y, run, col, DECO_NONE, has_bg, bg_px);
         }
     }
@@ -986,4 +986,8 @@ static void editor_draw_text_row(SwCanvas *c, const ThemePalette *th, Str line,
         draw_text(c, OS_FONT_REGULAR, epx, end_x + ui_sc(dpi, (f32)NE_EOL_GAP_X, NE_EOL_GAP_X),
                   row_y + (lh - efm.line_height) / 2, eol_mark, th->ws_glyph);
     }
+}
+
+static void editor_draw_text_row(SwCanvas *c, const ThemePalette *th, Str line, i32 seg_start, i32 seg_end, i32 base_x, i32 text_y, i32 row_y, i32 lh, i32 fpx, f32 dpi, i32 tab_w, b32 show_ws, const SynSpan *spans, i32 span_count, i32 syn_base_off, b32 is_last_subrow, NoteEol eol, b32 has_bg, u32 bg_px) {
+    editor_draw_text_row_style(c, th, line, seg_start, seg_end, base_x, text_y, row_y, lh, fpx, dpi, tab_w, show_ws, spans, span_count, syn_base_off, is_last_subrow, eol, has_bg, bg_px, OS_FONT_MONO);
 }

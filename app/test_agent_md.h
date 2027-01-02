@@ -294,6 +294,101 @@ static void test_drag_move_checkbox_codefont_and_agent(void) {
         os_mem_free(resp_buf);
     }
 
+    /* 17h. Code font (OS_FONT_CODE) in Code mode vs OS_FONT_MONO in Plain mode + fast-paint invalidation */
+    {
+        mock_vfs_reset();
+        CHECK(mock_vfs_put("/work/code_demo.c", (const u8 *)"int main(void) { return 0; }\n", 29));
+        CHECK(mock_vfs_put("/work/plain_demo.txt", (const u8 *)"hello plain text\n", 17));
+        NoteApp *app = (NoteApp *)os_mem_calloc(1, sizeof(NoteApp));
+        const i32 cw = 640;
+        const i32 ch = 360;
+        u32 *fb = (u32 *)os_mem_calloc((usize)cw * (usize)ch, sizeof(u32));
+        OS_Input *inp = (OS_Input *)os_mem_calloc(1, sizeof(OS_Input));
+        CHECK(app != 0 && fb != 0 && inp != 0);
+        note_app_init(app);
+        app->restore_session = 0;
+        app->focus = FOCUS_EDITOR;
+        SwCanvas canvas;
+        canvas_init(&canvas, fb, cw, ch);
+        inp->win_w = cw;
+        inp->win_h = ch;
+        inp->visible = 1;
+        inp->focused = 1;
+        inp->mouse_x = IDX_NONE;
+        inp->mouse_y = IDX_NONE;
+        inp->refresh_hz = OS_HZ_DEFAULT;
+
+        /* Open & render C file: must use OS_FONT_CODE and capture fp_font_style == OS_FONT_CODE */
+        CHECK(note_app_open_path_ex(app, "/work/code_demo.c", 0, 1) >= 0);
+        NoteTab *ctab = note_app_active_tab(app);
+        CHECK(ctab != 0 && ctab->lang == SYN_LANG_C && ctab->doc_mode == NOTE_MODE_CODE);
+        CHECK(editor_tab_font_style(ctab) == OS_FONT_CODE);
+        app->status_msg[0] = 0;
+        app->fast_paint.valid = 0;
+        mem_zero(g_mock_glyph_style_calls, sizeof(g_mock_glyph_style_calls));
+        (void)note_app_update_and_render(app, inp, &canvas, 100.0);
+        CHECK(g_mock_glyph_style_calls[OS_FONT_CODE] > 0);
+        CHECK(app->fast_paint.valid == 1);
+        const NoteAppV3State *v3 = note_app_v3_get(app);
+        CHECK(v3 != 0 && v3->fp_font_style == (u8)OS_FONT_CODE);
+        CHECK(v3->fp_code_font_hash == hash64_str(str_from_cstr(app->code_font)));
+
+        /* Fast-paint path in Code mode must also invoke OS_FONT_CODE (zero OS_FONT_MONO glyphs) */
+        g_mock_fb_preserved = 1;
+        app->caret_visible = 0;
+        mem_zero(g_mock_glyph_style_calls, sizeof(g_mock_glyph_style_calls));
+        (void)note_app_update_and_render(app, inp, &canvas, 100.0);
+        CHECK(app->present_rect_count > 0);
+        CHECK(g_mock_glyph_style_calls[OS_FONT_CODE] > 0);
+        CHECK(g_mock_glyph_style_calls[OS_FONT_MONO] == 0);
+
+        /* Calling note_app_set_code_font() invalidates fast-paint and updates OS_FONT_CODE */
+        note_app_set_code_font(app, "Consolas");
+        CHECK(cstr_eq(g_mock_code_font, "Consolas"));
+        CHECK(app->fast_paint.valid == 0);
+        app->status_msg[0] = 0;
+        (void)note_app_update_and_render(app, inp, &canvas, 101.0);
+        v3 = note_app_v3_get(app);
+        CHECK(app->fast_paint.valid == 1 && v3 != 0);
+        CHECK(v3->fp_code_font_hash == hash64_str(STR("Consolas")));
+
+        /* Stale fp_code_font_hash must block fast-paint even if fast_paint.valid remained set */
+        cstr_copy_cstr(app->code_font, (isize)sizeof(app->code_font), "DejaVu Sans Mono");
+        (void)note_app_update_and_render(app, inp, &canvas, 101.0);
+        CHECK(app->present_rect_count == 0);
+        CHECK(v3->fp_code_font_hash == hash64_str(STR("DejaVu Sans Mono")));
+
+        /* Open & render plain text file: must use OS_FONT_MONO (zero OS_FONT_CODE glyphs) */
+        CHECK(note_app_open_path_ex(app, "/work/plain_demo.txt", 0, 1) >= 0);
+        NoteTab *ptab = note_app_active_tab(app);
+        CHECK(ptab != 0 && ptab->lang == SYN_LANG_PLAIN && ptab->doc_mode == NOTE_MODE_PLAIN);
+        CHECK(editor_tab_font_style(ptab) == OS_FONT_MONO);
+        app->status_msg[0] = 0;
+        app->fast_paint.valid = 0;
+        mem_zero(g_mock_glyph_style_calls, sizeof(g_mock_glyph_style_calls));
+        (void)note_app_update_and_render(app, inp, &canvas, 102.0);
+        CHECK(g_mock_glyph_style_calls[OS_FONT_MONO] > 0);
+        CHECK(g_mock_glyph_style_calls[OS_FONT_CODE] == 0);
+        CHECK(app->fast_paint.valid == 1);
+        CHECK(v3->fp_font_style == (u8)OS_FONT_MONO);
+
+        /* Switching plain tab to Code mode switches editor_tab_font_style & invalidates fast-paint */
+        ptab->doc_mode = NOTE_MODE_CODE;
+        ptab->doc_mode_manual = 1;
+        CHECK(editor_tab_font_style(ptab) == OS_FONT_CODE);
+        mem_zero(g_mock_glyph_style_calls, sizeof(g_mock_glyph_style_calls));
+        (void)note_app_update_and_render(app, inp, &canvas, 102.0);
+        CHECK(app->present_rect_count == 0);
+        CHECK(g_mock_glyph_style_calls[OS_FONT_CODE] > 0);
+        CHECK(v3->fp_font_style == (u8)OS_FONT_CODE);
+
+        g_mock_fb_preserved = 0;
+        note_app_shutdown(app);
+        os_mem_free(inp);
+        os_mem_free(fb);
+        os_mem_free(app);
+    }
+
     CHECK(g_mock_open_maps == 0);
     mock_vfs_reset();
 }

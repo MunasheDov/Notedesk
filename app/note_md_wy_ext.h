@@ -98,10 +98,10 @@ static void md_wy_draw_caret(NoteApp *app, const NoteTab *tab, SwCanvas *c, cons
 }
 
 static i32 md_nav_x_for_byte(const MdLineInfo *inf, Str lstr, i32 seg_start, i32 seg_end,
-                             i32 rel_cur, i32 fpx, f32 dpi, i32 eff_tw) {
+                             i32 rel_cur, OS_FontStyle raw_style, i32 fpx, f32 dpi, i32 eff_tw) {
     i32 clamped = i32_clamp(seg_start, rel_cur, seg_end);
     if (!inf || inf->kind == MD_ROW_RAW) {
-        return note_measure_span_px(lstr, seg_start, clamped, 0, OS_FONT_MONO, fpx, eff_tw);
+        return note_measure_span_px(lstr, seg_start, clamped, 0, raw_style, fpx, eff_tw);
     }
     if (inf->kind == MD_ROW_FENCE_BODY) {
         return note_measure_span_px(lstr, seg_start, clamped, 0, OS_FONT_CODE, fpx, eff_tw);
@@ -113,13 +113,13 @@ static i32 md_nav_x_for_byte(const MdLineInfo *inf, Str lstr, i32 seg_start, i32
         return md_visual_caret_x(0, str_slice(lstr, seg_start, seg_end), 0, 0, i32_max(1, inf->row_h),
                                  st, use_px, dpi, eff_tw, (isize)(clamped - seg_start));
     }
-    return note_measure_span_px(lstr, seg_start, clamped, 0, OS_FONT_MONO, fpx, eff_tw);
+    return note_measure_span_px(lstr, seg_start, clamped, 0, raw_style, fpx, eff_tw);
 }
 
 static isize md_nav_byte_for_x(const MdLineInfo *inf, Str lstr, i32 seg_start, i32 seg_end,
-                               i32 x_px, i32 fpx, f32 dpi, i32 eff_tw) {
+                               i32 x_px, OS_FontStyle raw_style, i32 fpx, f32 dpi, i32 eff_tw) {
     if (!inf || inf->kind == MD_ROW_RAW) {
-        return note_byte_from_x_px(lstr, seg_start, seg_end, x_px, OS_FONT_MONO, fpx, eff_tw);
+        return note_byte_from_x_px(lstr, seg_start, seg_end, x_px, raw_style, fpx, eff_tw);
     }
     if (inf->kind == MD_ROW_FENCE_BODY) {
         return note_byte_from_x_px(lstr, seg_start, seg_end, x_px, OS_FONT_CODE, fpx, eff_tw);
@@ -137,7 +137,7 @@ static isize md_nav_byte_for_x(const MdLineInfo *inf, Str lstr, i32 seg_start, i
                                   st, use_px, dpi, eff_tw, rgba(0, 0, 0, 0), DECO_NONE, 0, 0u, 0, &q);
         return (isize)seg_start + q.hit_byte;
     }
-    return note_byte_from_x_px(lstr, seg_start, seg_end, x_px, OS_FONT_MONO, fpx, eff_tw);
+    return note_byte_from_x_px(lstr, seg_start, seg_end, x_px, raw_style, fpx, eff_tw);
 }
 
 /* ---- WYSIWYG Selection Highlights (Inline Prose) ---- */

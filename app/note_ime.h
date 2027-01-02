@@ -92,9 +92,10 @@ static inline void note_ime_draw_editor_caret(NoteApp *app, const NoteTab *tab,
     b32 on_seg = (rel_cur >= seg_start && rel_cur < seg_end) ||
                  (is_last_subrow && rel_cur == seg_end);
     if (!on_seg) return;
+    OS_FontStyle fstyle = editor_tab_font_style(tab);
     i32 cx = base_x + note_measure_span_px(lstr, seg_start, (i32)rel_cur, 0,
-                                           OS_FONT_MONO, fpx, eff_tab_w);
-    note_ime_draw_and_spot(app, c, th, inp, OS_FONT_MONO, fpx, cx, row_y, lh,
+                                           fstyle, fpx, eff_tab_w);
+    note_ime_draw_and_spot(app, c, th, inp, fstyle, fpx, cx, row_y, lh,
                            text_r, caret_w, th->cur_line_bg);
 }
 
