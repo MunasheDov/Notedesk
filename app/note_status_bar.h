@@ -236,6 +236,27 @@ static void draw_status_bar(NoteUi *ui, NoteTab *tab, ChromeAnchors *ca) {
                     *ui->f.needs_redraw = 1;
                 }
             }
+        } else if (tab->view_id == VIEW_BIN_INFO || tab->view_id == VIEW_HEX) {
+            chrome_draw_status_sep(c, th, &row, gap_s);
+            Str enc_lbl = tab->doc.is_binary ? note_tr(app, STR("Binary")) : doc_encoding_label(tab->doc.encoding);
+            chrome_status_pop_pill(ui, ca, &row, gap_s, f11, enc_lbl, POP_ENCODING,
+                                   note_tr(app, STR("Text Encoding (Reopen / Save with Encoding)")), 0, &ca->enc_btn);
+            if (v3) v3->encoding_btn_rect = ca->enc_btn;
+            chrome_draw_status_sep(c, th, &row, gap_s);
+            note_draw_status_muted(c, th, &row, gap_s, f11, fm11.line_height, NC_STAT_PILL_PAD, NC_STAT_MIN_LEFT_W,
+                                   note_fmt_bytes_compact(&app->frame, tab->doc.total_bytes));
+            if (tab->codec_id != CODEC_ID_RAW_TEXT && tab->codec_id != CODEC_ID_BIN) {
+                const char *cn = note_codec_short_name(tab->codec_id);
+                if (cn && cn[0]) chrome_draw_status_pill(c, &row, gap_s, f11, fm11.line_height, str_from_cstr(cn), th->accent_bg);
+            }
+            if (tab->missing_file) {
+                if (chrome_draw_status_action_pill(ui, ca, &row, gap_s, f11, fm11.line_height,
+                                                   note_tr(app, STR("Missing")), chrome_warn_amber(th),
+                                                   STR("File missing on disk \xC2\xB7 Click to retry reload"))) {
+                    (void)note_app_reload_active_tab(app);
+                    *ui->f.needs_redraw = 1;
+                }
+            }
         } else {
             chrome_draw_status_sep(c, th, &row, gap_s);
             Str enc_lbl = tab->doc.is_binary ? note_tr(app, STR("Binary")) : doc_encoding_label(tab->doc.encoding);

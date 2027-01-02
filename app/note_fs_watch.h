@@ -105,11 +105,13 @@ static void nfs_check_tab(NoteApp *app, i32 i) {
                     ext->disk_deleted = 0;
                     t->disk_changed_warned = 0;
                     app->fast_paint.valid = 0;
+                    app->immediate_redraw = 1;
                     note_app_set_status_fmt(app, "File renamed or moved to: %s", nfs_basename(found));
                 } else {
                     ext->disk_deleted = 1;
                     t->disk_changed_warned = 0;
                     app->fast_paint.valid = 0;
+                    app->immediate_redraw = 1;
                     note_app_set_status_fmt(app, "File removed from disk: %s", t->display_title);
                 }
                 scratch_end(sc);
@@ -125,6 +127,7 @@ static void nfs_check_tab(NoteApp *app, i32 i) {
         ext->disk_renamed = 0;
         ext->disk_renamed_path[0] = 0;
         app->fast_paint.valid = 0;
+        app->immediate_redraw = 1;
     }
 
     if (!ext->disk_stat_init) {
@@ -134,15 +137,18 @@ static void nfs_check_tab(NoteApp *app, i32 i) {
         if (fi.is_readonly && !prev_ro) {
             ext->disk_readonly_dismissed = 0;
             app->fast_paint.valid = 0;
+            app->immediate_redraw = 1;
         }
         if (prev_mt > 0 && prev_mt != fi.mtime_sec) {
             if (!t->doc.dirty) {
                 if (note_app_reload_tab_idx(app, i, 1)) {
+                    app->immediate_redraw = 1;
                     note_app_set_status_fmt(app, "Reloaded %s (changed on disk)", t->display_title);
                 }
             } else {
                 t->disk_changed_warned = 1;
                 app->fast_paint.valid = 0;
+                app->immediate_redraw = 1;
             }
         }
         return;
@@ -153,6 +159,7 @@ static void nfs_check_tab(NoteApp *app, i32 i) {
         ext->disk_readonly = fi.is_readonly;
         ext->disk_readonly_dismissed = 0;
         app->fast_paint.valid = 0;
+        app->immediate_redraw = 1;
         if (fi.is_readonly) {
             note_app_set_status_fmt(app, "File is now read-only on disk: %s", t->display_title);
         } else {
@@ -169,11 +176,13 @@ static void nfs_check_tab(NoteApp *app, i32 i) {
         if (!t->doc.dirty) {
             if (note_app_reload_tab_idx(app, i, 1)) {
                 nfs_record_stat(t, ext, &fi);
+                app->immediate_redraw = 1;
                 note_app_set_status_fmt(app, "Reloaded %s (changed on disk)", t->display_title);
             }
         } else if (!t->disk_changed_warned) {
             t->disk_changed_warned = 1;
             app->fast_paint.valid = 0;
+            app->immediate_redraw = 1;
             char kb[NOTE_TITLE_CAP];
             Str sc = note_cmd_shortcut_label(app, CMD_RELOAD_FILE, kb, (isize)sizeof(kb));
             if (sc.len > 0) {

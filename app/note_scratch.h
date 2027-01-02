@@ -450,11 +450,60 @@ static b32 note_codec_is_readonly(NoteCodecId id) {
             id == CODEC_ID_MOBI || id == CODEC_ID_DJVU || id == CODEC_ID_BIN) ? 1 : 0;
 }
 
+b32 note_codec_open_with_fallback(NoteApp *app, NoteTab *tab, const char *path,
+                                  char *warn, isize warn_cap, char *err, isize err_cap);
+
+static void note_tab_free_resources(NoteTab *t) {
+    note_tab_free_v3_ext(t);
+    note_tab_free_diff_snaps(t);
+    note_tab_free_table_state(t);
+    note_tab_free_md_caches(t);
+    note_tab_free_syn_cache(t);
+    note_tab_free_bin_view(t);
+    note_tab_free_vis_preview(t);
+    note_bookmarks_free(t);
+    note_asset_store_free(&t->assets);
+    note_sheet_book_free(&t->sheets);
+    doc_free(&t->doc);
+}
+
+static void note_sync_tab_disk_stat(NoteTab *t, b32 is_scratch) {
+    if (!t) return;
+    NoteTabV3Ext *ext = is_scratch ? (NoteTabV3Ext *)t->v3_ext : note_tab_v3_ensure(t);
+    if (is_scratch || !t->path[0]) {
+        t->disk_mtime_sec = 0;
+        if (ext) ext->disk_stat_init = ext->disk_deleted = ext->disk_renamed = 0;
+        return;
+    }
+    OS_FileInfo fi = {0};
+    if (os_fs_stat_ex(t->path, &fi)) {
+        t->disk_mtime_sec = fi.mtime_sec;
+        if (ext) {
+            ext->disk_size = fi.size;
+            ext->disk_mtime_nsec = fi.mtime_nsec;
+            ext->disk_dev_id = fi.dev_id;
+            ext->disk_file_id = fi.file_id;
+            ext->disk_readonly = fi.is_readonly;
+            ext->disk_readonly_dismissed = 0;
+            ext->disk_stat_init = 1;
+            ext->disk_deleted = ext->disk_renamed = ext->heal_perm_denied = 0;
+            ext->disk_renamed_path[0] = 0;
+        }
+    } else {
+        t->disk_mtime_sec = os_fs_mtime_sec(t->path);
+        if (ext) ext->disk_stat_init = 0;
+    }
+}
+
 i32 note_app_open_path_ex(NoteApp *app, const char *path, b32 is_scratch, b32 replace_current) {
     if (!app || !app->tabs || !path || !path[0]) return IDX_NONE;
     if (!is_scratch && note_path_is_app_scratch(app, path)) is_scratch = 1;
     for (i32 i = 0; i < app->tab_count; ++i) {
         if (!app->tabs[i].is_diff && cstr_eq(app->tabs[i].path, path)) {
+            if (app->active_tab != i) {
+                app->status_msg[0] = 0;
+                app->status_until_sec = 0.0;
+            }
             if (app->tabs[i].missing_file) (void)note_tab_heal_missing_file(app, i);
             if (app->active_tab != i) {
                 app->active_tab = i;
@@ -499,11 +548,12 @@ i32 note_app_open_path_ex(NoteApp *app, const char *path, b32 is_scratch, b32 re
     ArenaTemp scratch = scratch_begin(0, 0);
     NoteTab *tmp = arena_new(scratch.arena, NoteTab);
     char *err = arena_push(scratch.arena, char, ERR_CAP);
+    char *codec_warn = arena_push(scratch.arena, char, ERR_CAP);
     doc_init(&tmp->doc);
     cstr_copy_cstr(tmp->path, (isize)sizeof(tmp->path), path);
     tmp->is_scratch = is_scratch ? 1 : 0;
     i32 prev_ovl = app->overlay_count;
-    if (!note_codec_open_into_tab(app, tmp, path, err, ERR_CAP)) {
+    if (!note_codec_open_with_fallback(app, tmp, path, codec_warn, ERR_CAP, err, ERR_CAP)) {
         note_asset_store_free(&tmp->assets);
         note_sheet_book_free(&tmp->sheets);
         doc_free(&tmp->doc);
@@ -521,24 +571,14 @@ i32 note_app_open_path_ex(NoteApp *app, const char *path, b32 is_scratch, b32 re
         if (!cur_empty_scratch) note_viewstate_capture_tab(app, t);
         if (cur_empty_scratch && t->undo_cache_path[0]) (void)os_fs_remove(t->undo_cache_path);
         note_recovery_clear_tab(app, t);
-        note_tab_free_v3_ext(t);
-        note_tab_free_diff_snaps(t);
-        note_tab_free_table_state(t);
-        note_tab_free_md_caches(t);
-        note_tab_free_syn_cache(t);
-        note_tab_free_bin_view(t);
-        note_tab_free_vis_preview(t);
-        note_bookmarks_free(t);
-        note_asset_store_free(&t->assets);
-        note_sheet_book_free(&t->sheets);
-        doc_free(&t->doc);
+        note_tab_free_resources(t);
     }
     *t = *tmp;
     t->tab_uid = ++app->next_tab_uid;
     cstr_copy_cstr(t->path, (isize)sizeof(t->path), path);
     t->is_scratch = is_scratch ? 1 : 0;
     t->scratch_has_file = is_scratch ? 1 : 0;
-    t->disk_mtime_sec = is_scratch ? 0 : os_fs_mtime_sec(path);
+    note_sync_tab_disk_stat(t, is_scratch);
     t->preferred_x_px = IDX_NONE;
 
     note_undo_make_cache_path(app->cache_dir, path, 0,
@@ -561,6 +601,12 @@ i32 note_app_open_path_ex(NoteApp *app, const char *path, b32 is_scratch, b32 re
     }
     (void)note_viewstate_apply_tab(app, t);
     note_app_record_recent(app, t->path, t->display_title, is_scratch);
+    if (codec_warn[0]) {
+        note_app_set_status(app, codec_warn);
+    } else {
+        app->status_msg[0] = 0;
+        app->status_until_sec = 0.0;
+    }
     note_app_sync_window_title(app);
     scratch_end(scratch);
     return idx;
@@ -588,29 +634,7 @@ b32 note_app_open_dialog_ex(NoteApp *app, b32 replace_current) {
 b32 note_app_open_dialog(NoteApp *app) { return note_app_open_dialog_ex(app, 1); }
 static void note_finish_tab_save(NoteApp *app, NoteTab *t, b32 is_scratch) {
     t->disk_changed_warned = t->missing_file = 0;
-    NoteTabV3Ext *ext = is_scratch ? (NoteTabV3Ext *)t->v3_ext : note_tab_v3_ensure(t);
-    if (is_scratch || !t->path[0]) {
-        t->disk_mtime_sec = 0;
-        if (ext) ext->disk_stat_init = ext->disk_deleted = ext->disk_renamed = 0;
-    } else {
-        OS_FileInfo fi = {0};
-        if (os_fs_stat_ex(t->path, &fi)) {
-            t->disk_mtime_sec = fi.mtime_sec;
-            if (ext) {
-                ext->disk_size = fi.size;
-                ext->disk_mtime_nsec = fi.mtime_nsec;
-                ext->disk_dev_id = fi.dev_id;
-                ext->disk_file_id = fi.file_id;
-                ext->disk_readonly = fi.is_readonly;
-                ext->disk_stat_init = 1;
-                ext->disk_deleted = ext->disk_renamed = ext->heal_perm_denied = 0;
-                ext->disk_renamed_path[0] = 0;
-            }
-        } else {
-            t->disk_mtime_sec = os_fs_mtime_sec(t->path);
-            if (ext) ext->disk_stat_init = 0;
-        }
-    }
+    note_sync_tab_disk_stat(t, is_scratch);
     if (!is_scratch) note_recovery_clear_tab(app, t);
     note_flush_one_undo(app, t);
     note_app_refresh_tab_meta(app, t);
@@ -883,17 +907,7 @@ void note_app_close_tab(NoteApp *app, i32 idx, b32 force_discard) {
         note_viewstate_capture_tab(app, t);
         note_app_record_closed_tab(app, t);
         note_recovery_clear_tab(app, t);
-        note_tab_free_v3_ext(t);
-        note_tab_free_diff_snaps(t);
-        note_tab_free_table_state(t);
-        note_tab_free_md_caches(t);
-        note_tab_free_syn_cache(t);
-        note_tab_free_bin_view(t);
-        note_tab_free_vis_preview(t);
-        note_bookmarks_free(t);
-        note_asset_store_free(&t->assets);
-        note_sheet_book_free(&t->sheets);
-        doc_free(&t->doc);
+        note_tab_free_resources(t);
     }
     i32 tail = app->tab_count - idx - 1;
     if (tail > 0) mem_move(&app->tabs[idx], &app->tabs[idx + 1], (usize)tail * sizeof(NoteTab));

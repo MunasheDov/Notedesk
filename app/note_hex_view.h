@@ -466,13 +466,18 @@ static void nhex_handle_keys(NoteApp *app, NoteTab *tab, const OS_Input *inp,
         } else if (k == OS_KEY_DOWN) {
             next = i64_min(max_off, next + NHEX_COLS);
             is_nav = 1;
-        } else if (k == OS_KEY_PAGE_UP) {
-            next = i64_max(0, next - page_rows * NHEX_COLS);
-            tab->hex_scroll_row = i64_clamp(0, tab->hex_scroll_row - page_rows, g->max_scroll_row);
-            is_nav = 1;
-        } else if (k == OS_KEY_PAGE_DOWN) {
-            next = i64_min(max_off, next + page_rows * NHEX_COLS);
-            tab->hex_scroll_row = i64_clamp(0, tab->hex_scroll_row + page_rows, g->max_scroll_row);
+        } else if (k == OS_KEY_PAGE_UP || k == OS_KEY_PAGE_DOWN) {
+            i64 dir = (k == OS_KEY_PAGE_DOWN) ? 1 : -1;
+            i64 sel_row = next / NHEX_COLS;
+            b32 sel_vis = (sel_row >= tab->hex_scroll_row && sel_row < tab->hex_scroll_row + (i64)g->vis_rows) ? 1 : 0;
+            i64 prev_top = tab->hex_scroll_row;
+            tab->hex_scroll_row = i64_clamp(0, prev_top + dir * page_rows, g->max_scroll_row);
+            if (sel_vis) {
+                next = i64_clamp(0, next + dir * page_rows * NHEX_COLS, max_off);
+            } else {
+                i64 row = (dir > 0 && tab->hex_scroll_row == prev_top) ? (g->total_rows - 1) : tab->hex_scroll_row;
+                next = i64_clamp(0, row * NHEX_COLS + (next % NHEX_COLS), max_off);
+            }
             is_nav = 1;
         } else if (k == OS_KEY_HOME) {
             next = ctrl ? 0 : (next - (next % NHEX_COLS));

@@ -584,6 +584,12 @@ const char *note_codec_short_name(NoteCodecId id) {
     return "";
 }
 
+static b32 codec_is_rich_container_or_bin(NoteCodecId id) {
+    return (id == CODEC_ID_EPUB || id == CODEC_ID_DOCX || id == CODEC_ID_ODT ||
+            id == CODEC_ID_XLSX || id == CODEC_ID_ODS || id == CODEC_ID_PDF ||
+            id == CODEC_ID_MOBI || id == CODEC_ID_DJVU) ? 1 : 0;
+}
+
 b32 note_codec_open_into_tab(NoteApp *app, NoteTab *tab, const char *path,
                              char *err, isize err_cap) {
     if (err && err_cap > 0) err[0] = 0;
@@ -633,7 +639,22 @@ b32 note_codec_open_into_tab(NoteApp *app, NoteTab *tab, const char *path,
         note_sheet_book_free(&tab->sheets);
         tab->codec_id = CODEC_ID_RAW_TEXT;
         tab->codec_lossy_confirmed = 0;
-        return doc_open_file(&tab->doc, path, err, err_cap);
+        b32 ok_raw = doc_open_file(&tab->doc, path, err, err_cap);
+        if (ok_raw && (codec_is_rich_container_or_bin(cand->id) || tab->doc.is_binary)) {
+            const char *sn = (cand->short_name && cand->short_name[0]) ? cand->short_name : "document";
+            if (err && err_cap > 0) {
+                if ((cand->flags & CODEC_F_CONTAINER) != 0u) {
+                    cstr_fmt(err, err_cap, "Could not open %s (invalid or corrupted archive)", sn);
+                } else {
+                    cstr_fmt(err, err_cap, "Could not decode %s (invalid or corrupted file)", sn);
+                }
+            }
+            if (tab->doc.is_binary) {
+                codec_apply_tab_view(tab, VIEW_BIN_INFO);
+                tab->doc_mode = NOTE_MODE_BINARY;
+            }
+        }
+        return ok_raw;
     }
 
     if (cand->max_import_bytes > 0 && raw_size > cand->max_import_bytes) {
@@ -699,6 +720,41 @@ b32 note_codec_open_into_tab(NoteApp *app, NoteTab *tab, const char *path,
         codec_import_comments_to_overlays(app, tab, ctx.comments, ctx.comment_count);
     }
     scratch_end(scratch);
+    return 1;
+}
+
+b32 note_codec_open_with_fallback(NoteApp *app, NoteTab *tab, const char *path,
+                                  char *warn, isize warn_cap, char *err, isize err_cap) {
+    if (warn && warn_cap > 0) warn[0] = 0;
+    if (err && err_cap > 0) err[0] = 0;
+    b32 opened = note_codec_open_into_tab(app, tab, path, err, err_cap);
+    if (opened) {
+        if (err && err[0] && warn && warn_cap > 0) cstr_copy_cstr(warn, warn_cap, err);
+        return 1;
+    }
+    NoteCodecId cid = note_codec_import_id_for_ext(path);
+    if (cid == CODEC_ID_RAW_TEXT) return 0;
+    note_asset_store_free(&tab->assets);
+    note_sheet_book_free(&tab->sheets);
+    doc_free(&tab->doc);
+    doc_init(&tab->doc);
+    tab->codec_id = CODEC_ID_RAW_TEXT;
+    tab->codec_lossy_confirmed = 0;
+    ArenaTemp sc = scratch_begin(0, 0);
+    char *raw_err = arena_push(sc.arena, char, ERR_CAP);
+    b32 ok_raw = doc_open_file(&tab->doc, path, raw_err, ERR_CAP);
+    scratch_end(sc);
+    if (!ok_raw) return 0;
+    if (warn && warn_cap > 0) {
+        const char *sn = note_codec_short_name(cid);
+        const char *fmt_s = (sn && sn[0]) ? sn : "document";
+        if (err && err[0]) cstr_fmt(warn, warn_cap, "Could not open %s (%s)", fmt_s, err);
+        else cstr_fmt(warn, warn_cap, "Could not decode %s (invalid or corrupted file)", fmt_s);
+    }
+    if (tab->doc.is_binary) {
+        codec_apply_tab_view(tab, VIEW_BIN_INFO);
+        tab->doc_mode = NOTE_MODE_BINARY;
+    }
     return 1;
 }
 

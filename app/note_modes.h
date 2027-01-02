@@ -232,6 +232,7 @@ static inline b32 nmode_tab_has_json_tree(const NoteTab *tab) {
 const char *note_tab_mode_pill_label(const NoteTab *tab) {
     if (!tab) return note_doc_mode_label(NOTE_MODE_PLAIN);
     if (!tab->is_diff && tab->view_id == VIEW_JSON_TREE) return "JSON Tree";
+    if (!tab->is_diff && (tab->view_id == VIEW_HEX || tab->hex_mode)) return "Hex";
     return note_doc_mode_label(tab->doc_mode);
 }
 
@@ -402,7 +403,9 @@ static void note_chrome_draw_mode_pill(NoteUi *ui, NoteTab *tab, ChromeAnchors *
     if (res.clicked) chrome_toggle_pop(ui, ca, POP_MODE);
     if (res.hovered) {
         NoteDocMode m = (tab->doc_mode < NOTE_MODE_COUNT) ? tab->doc_mode : NOTE_MODE_PLAIN;
-        Str mname = (tab->view_id == VIEW_JSON_TREE) ? STR("JSON Tree") : note_tr_cstr(app, kNoteModeMeta[m].title);
+        Str mname = (tab->view_id == VIEW_JSON_TREE) ? STR("JSON Tree")
+                  : (tab->view_id == VIEW_HEX)       ? STR("Hex")
+                  : note_tr_cstr(app, kNoteModeMeta[m].title);
         Str tip = note_tr_fmt1(app, I18N_KEY_TIP_DOC_MODE, mname);
         chrome_set_tooltip(ui, ca, pill_r, tip, 1);
     }
