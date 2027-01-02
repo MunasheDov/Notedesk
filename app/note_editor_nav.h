@@ -12,15 +12,26 @@ enum {
 };
 
 static i32 editor_compute_wrap_w(const NoteApp *app, const NoteTab *tab) {
+    f32 z = note_app_effective_scale(app);
     i32 fpx = editor_font_px(app);
-    i32 sb_w = ui_sc(note_app_effective_scale(app), app->tw.sbar_w, NE_VBAR_MIN_W);
+    i32 sb_w = ui_sc(z, app->tw.sbar_w, NE_VBAR_MIN_W);
     i32 ed_w = (app->anchors.editor_rect.w > 0) ? app->anchors.editor_rect.w : app->tw.default_win_w;
     i32 avail_w = i32_max(1, ed_w - sb_w);
+    b32 allow_mm = (tab && !tab->word_mode && !tab->hex_mode && !tab->is_diff && !tab->doc.is_binary &&
+                    tab->view_id != VIEW_TABLE && tab->view_id != VIEW_BIN_INFO &&
+                    tab->view_id != VIEW_WORD && tab->view_id != VIEW_HEX &&
+                    tab->view_id != VIEW_DIFF) ? 1 : 0;
+    if (allow_mm && app->show_minimap && avail_w >= ui_sc(z, NMM_MIN_VIEW_DP, NMM_MIN_VIEW_MIN)) {
+        i32 mm_w = i32_min(ui_sc(z, NMM_WIDTH_DP, NMM_WIDTH_MIN), avail_w / NMM_MAX_WIDTH_DIV);
+        avail_w = i32_max(1, avail_w - mm_w);
+    }
     i32 gutter_w = editor_gutter_width(app, tab);
     i32 margin_x = editor_margin_px(app, tab, avail_w, fpx, gutter_w);
     i32 text_pad_x = editor_text_pad_x(app);
     i32 page_w = (margin_x > 0) ? i32_max(1, avail_w - margin_x * 2) : avail_w;
-    return i32_max(NE_WRAP_MIN_W, i32_max(1, page_w - gutter_w) - text_pad_x * 2);
+    Rect page_r = { 0, 0, page_w, 0 };
+    note_word_apply_page_margins(app, tab, &page_r);
+    return i32_max(NE_WRAP_MIN_W, i32_max(1, page_r.w - gutter_w) - text_pad_x * 2);
 }
 
 static i32 editor_nav_wrap_line_at(const NoteApp *app, const NoteTab *tab, i64 line_idx, Str lstr,

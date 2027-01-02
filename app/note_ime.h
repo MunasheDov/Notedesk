@@ -12,6 +12,7 @@ enum {
     NOTE_IME_DARK_CUT   = 128000,
     NOTE_IME_R_SHIFT    = 16,
     NOTE_IME_G_SHIFT    = 8,
+    NOTE_IME_NDB_FOCUS  = 0x100,
 };
 
 static inline b32 note_ime_color_is_dark(Color c) {
@@ -47,9 +48,15 @@ static inline b32 note_ime_has_text_focus(const NoteApp *app, const OS_Input *in
             app->updater_source_open) {
             return 1;
         }
+        if (app->focus == FOCUS_UPDATER_FALLBACK && app->popover == POP_UPDATER) return 1;
         if (app->focus == FOCUS_PALETTE && app->popover == POP_PALETTE) return 1;
         if (app->focus == FOCUS_KEYBIND_SEARCH && app->popover == POP_KEYBINDS &&
             app->keybind_rec_cmd == 0) {
+            return 1;
+        }
+        if (app->focus == FOCUS_LANG_SEARCH || app->focus == FOCUS_SESSION_NAME ||
+            app->focus == FOCUS_LINK_LABEL || app->focus == FOCUS_LINK_URL ||
+            app->focus == FOCUS_COMMENT) {
             return 1;
         }
         return 0;
@@ -57,6 +64,14 @@ static inline b32 note_ime_has_text_focus(const NoteApp *app, const OS_Input *in
     if (app->focus == FOCUS_FIND) return app->find_open ? 1 : 0;
     if (app->focus == FOCUS_REPLACE) return (app->find_open && app->replace_open) ? 1 : 0;
     if (app->focus == FOCUS_GOTO) return app->goto_open ? 1 : 0;
+    if (app->focus == FOCUS_SEARCH_PANEL || app->focus == FOCUS_ADDRESS ||
+        app->focus == FOCUS_LANG_SEARCH || app->focus == FOCUS_SESSION_NAME ||
+        app->focus == FOCUS_LINK_LABEL || app->focus == FOCUS_LINK_URL ||
+        app->focus == FOCUS_COMMENT || app->focus == FOCUS_CONSOLE ||
+        app->focus == FOCUS_UPDATER_FALLBACK ||
+        app->focus == (NoteFocusKind)NOTE_IME_NDB_FOCUS) {
+        return 1;
+    }
     return (app->focus == FOCUS_EDITOR) ? 1 : 0;
 }
 

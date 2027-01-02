@@ -40,6 +40,7 @@ static b32  note_v3_draw_sel_row(SwCanvas *c, const ThemePalette *th, const Note
 static void note_v3_draw_row_decor(NoteApp *app, const NoteTab *tab, SwCanvas *c, const ThemePalette *th, const OS_Input *inp, b32 hot, i64 line_idx, Str lstr, i64 line_doc_start, i32 seg_start, i32 seg_end, b32 is_last_subrow, i32 base_x, i32 row_y, i32 text_dy, i32 ascent, i32 lh, i32 fpx, f32 dpi, i32 eff_tab_w, i32 caret_w);
 static void note_v3_editor_lclick(NoteUi *ui, NoteTab *tab, f32 dpi, b32 has_sel, i64 sel_lo, i64 sel_hi, i64 hit_off, i64 hit_line);
 static void note_v3_box_sel_drag(NoteApp *app, NoteTab *tab, const OS_Input *inp, i64 drag_off, b32 has_rows);
+static void note_word_apply_page_margins(const NoteApp *app, const NoteTab *tab, Rect *page_r);
 #include "app/note_overlays.h"
 #include "app/note_minimap.h"
 #define NOTE_MD_IMG_IMPL
@@ -343,8 +344,11 @@ static b32 note_handle_global_shortcuts(NoteApp *app, NoteTab *tab, const OS_Inp
             if (app->focus == FOCUS_CONSOLE && cid == CMD_FIND) continue;
             if (app->focus == FOCUS_EDITOR && tab) {
                 if (tab->is_diff && (cid == CMD_FIND || cid == CMD_COPY)) continue;
-                if (tab->hex_mode && (cid == CMD_FIND || cid == CMD_GOTO_LINE || cid == CMD_COPY)) continue;
-                if (tab->view_id == VIEW_JSON_TREE && (cid == CMD_FIND || cid == CMD_COPY)) continue;
+                if (tab->hex_mode && (cid == CMD_FIND || cid == CMD_FIND_NEXT || cid == CMD_FIND_PREV ||
+                                      cid == CMD_GOTO_LINE || cid == CMD_COPY)) continue;
+                if (tab->view_id == VIEW_JSON_TREE &&
+                    (cid == CMD_FIND || cid == CMD_FIND_NEXT || cid == CMD_FIND_PREV ||
+                     cid == CMD_COPY || cid == CMD_TOGGLE_WORD_COUNT)) continue;
                 if (tab->view_id == VIEW_SQLITE && cid == CMD_FIND) continue;
                 if (tab->view_id == VIEW_HTML_WYSIWYG) {
                     if (cid == CMD_COPY || cid == CMD_SELECT_ALL) continue;
@@ -451,6 +455,11 @@ static b32 note_try_fast_paint(NoteUi *ui, NoteTab *tab, ChromeAnchors *ca, b32 
     b32 has_ml = note_line_has_ml_delim(lstr);
     if (do_syn && (fp->cur_line_has_ml_delim || has_ml || !fp->cur_line_syn_clean)) return 0;
     if (do_syn && tab->custom_lang_id <= 0) {
+        if (tab->lang == SYN_LANG_MARKDOWN && !tab->md_wysiwyg) {
+            MdFenceState mfs;
+            md_scan_fence_state_before(&tab->doc, cur_ln, &mfs);
+            if (mfs.in_fence) return 0;
+        }
         NoteSynState init_st = note_syn_state_at_line(app, tab, cur_ln);
         if (init_st.mode != SYN_ST_NONE) return 0;
     }
@@ -462,6 +471,10 @@ static b32 note_try_fast_paint(NoteUi *ui, NoteTab *tab, ChromeAnchors *ca, b32 
         nseg = note_wrap_line(lstr, fstyle, fp->fpx, fp->eff_tab_w,
                               fp->wrap_w, segs, NOTE_WRAP_MAX_SEGS);
     } else {
+        if (tab->doc.edit_gen != fp->edit_gen && tab->max_vis_line_px <= fp->wrap_w) {
+            i32 lw = note_measure_span_px(lstr, 0, (i32)lstr.len, 0, fstyle, fp->fpx, fp->eff_tab_w);
+            if (lw > fp->wrap_w) return 0;
+        }
         segs[0] = (NoteWrapSeg){ 0, (i32)lstr.len, 0 };
     }
     if (nseg != fp->cur_line_nseg) return 0;

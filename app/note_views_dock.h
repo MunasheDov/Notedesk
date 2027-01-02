@@ -84,6 +84,21 @@ static i32 note_word_page_margin_px(const NoteApp *app, const NoteTab *tab,
     return (avail_w - target_w) / 2;
 }
 
+static void note_word_apply_page_margins(const NoteApp *app, const NoteTab *tab, Rect *page_r) {
+    if (!app || !tab || !page_r || !tab->word_mode || !tab->word_page_layout) return;
+    static const i32 kMinTextW = 160;
+    f32 ppi = editor_physical_ppi(app);
+    i32 ml = (tab->word_margin_l_in > 0.0f) ? (i32)(tab->word_margin_l_in * ppi + NE_HALF_ROUND) : 0;
+    i32 mr = (tab->word_margin_r_in > 0.0f) ? (i32)(tab->word_margin_r_in * ppi + NE_HALF_ROUND) : 0;
+    i32 max_sum = i32_max(0, page_r->w - kMinTextW);
+    if (ml + mr > max_sum && ml + mr > 0) {
+        ml = (ml * max_sum) / (ml + mr);
+        mr = max_sum - ml;
+    }
+    page_r->x += ml;
+    page_r->w = i32_max(1, page_r->w - ml - mr);
+}
+
 static void note_word_draw_sheet_frame(SwCanvas *c, const ThemePalette *th,
                                        Rect er, Rect page_r, i32 margin_x) {
     (void)er;

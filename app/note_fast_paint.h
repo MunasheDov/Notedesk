@@ -19,10 +19,13 @@ static b32 note_line_has_ml_delim(Str line) {
     if (!line.data || line.len <= 0) return 0;
     isize eff = line.len;
     while (eff > 0 && line.data[eff - 1] == '\r') eff--;
-    if (eff > 0 && line.data[eff - 1] == '\\') return 1;
+    if (eff > 0 && (line.data[eff - 1] == '\\' || line.data[eff - 1] == '|' || line.data[eff - 1] == '>')) return 1;
     for (isize i = 0; i < eff; ++i) {
         u8 ch = line.data[i];
         if (ch == '`' || ch == '<' || ch == '>') return 1;
+        if (ch == '~' && i + 2 < eff && line.data[i + 1] == '~' && line.data[i + 2] == '~') return 1;
+        if (ch == '{' && i + 1 < eff && line.data[i + 1] == '-') return 1;
+        if (ch == '-' && i + 1 < eff && line.data[i + 1] == '}') return 1;
         if (ch == '/' && i + 1 < eff && line.data[i + 1] == '*') return 1;
         if (ch == '*' && i + 1 < eff && line.data[i + 1] == '/') return 1;
         if (ch == '?' && i + 1 < eff && line.data[i + 1] == '>') return 1;

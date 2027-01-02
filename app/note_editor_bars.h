@@ -275,7 +275,7 @@ static void editor_walk_back_subrows(const NoteApp *app, const NoteTab *tab, i64
                 sub = 0;
                 break;
             }
-            ln--;
+            ln = note_fold_next_visible_line(tab, ln - 1, -1);
             sub = i32_max(0, editor_line_subrow_count(app, tab, ln, fpx, wrap_w, tab_w) - 1);
             back--;
         }
@@ -293,11 +293,15 @@ static void editor_calc_max_scroll(const NoteApp *app, const NoteTab *tab, i64 t
     }
     i32 vr = i32_max(1, vis_rows);
     if (!note_tab_effective_word_wrap(app, tab)) {
-        if (out_max_line) *out_max_line = (vr >= 2) ? i64_max(0, total_lines - (i64)vr + 1) : i64_max(0, total_lines - 1);
+        i64 ln = total_lines - 1;
+        if (note_fold_line_is_hidden(tab, ln)) ln = note_fold_next_visible_line(tab, ln, -1);
+        for (i32 r = (vr >= 2) ? (vr - 2) : 0; r > 0 && ln > 0; --r) ln = note_fold_next_visible_line(tab, ln - 1, -1);
+        if (out_max_line) *out_max_line = ln;
         if (out_max_sub) *out_max_sub = 0;
         return;
     }
     i64 last_ln = total_lines - 1;
+    if (note_fold_line_is_hidden(tab, last_ln)) last_ln = note_fold_next_visible_line(tab, last_ln, -1);
     i32 last_sub = i32_max(0, editor_line_subrow_count(app, tab, last_ln, fpx, wrap_w, tab_w) - 1);
     editor_walk_back_subrows(app, tab, last_ln, last_sub, (vr >= 2) ? (vr - 2) : 0,
                              fpx, wrap_w, tab_w, out_max_line, out_max_sub);

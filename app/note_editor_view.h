@@ -215,7 +215,9 @@ static void editor_walk_back_px(NoteApp *app, const NoteTab *tab,
                         : 0;
         }
         if (!note_tab_effective_word_wrap(app, tab)) {
-            if (out_ln) *out_ln = i64_max(0, start_ln - (i64)(fit_rows - 1));
+            i64 ln = start_ln;
+            for (i32 r = fit_rows - 1; r > 0 && ln > 0; --r) ln = note_fold_next_visible_line(tab, ln - 1, -1);
+            if (out_ln) *out_ln = ln;
             if (out_sub) *out_sub = 0;
         } else {
             editor_walk_back_subrows(app, tab, start_ln, s_sub, fit_rows - 1,
@@ -533,6 +535,7 @@ static void draw_editor_viewport(NoteUi *ui, NoteTab *tab, Rect er) {
         page_r = rect_make(er.x + margin_x, er.y, i32_max(1, er.w - margin_x * 2), er.h);
     }
     if (tab->word_mode && tab->word_page_layout) note_word_draw_sheet_frame(c, th, er, page_r, margin_x);
+    note_word_apply_page_margins(app, tab, &page_r);
     b32 tufte_mode = (app->overlay_count > 0 &&
                       right_m.w >= ui_sc(dpi, (f32)OVL_TUFTE_MIN_W_DP, OVL_TUFTE_MIN_W_MIN));
     b32 in_right_m = (tufte_mode && hot && ui_region_contains(right_m, inp->mouse_x, inp->mouse_y));
