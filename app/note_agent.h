@@ -514,6 +514,7 @@ static i32 agent_cmd_read(AgentCtx *c, NoteTab *tab) {
         i64 off = 0;
         i64 len = tab->doc.total_bytes;
         i64 cap = is_rb || is_sel ? (i64)NOTE_AGENT_READ_BYTES_MAX : (i64)NOTE_AGENT_READ_MAX;
+        const NoteDoc *rdoc = is_sel ? note_html_wy_active_doc(tab) : &tab->doc;
         if (is_rb) {
             i64 args[2];
             if (!agent_parse_i64_n(c, 1, 2, args) || args[0] < 0 || args[1] < 0) {
@@ -522,9 +523,9 @@ static i32 agent_cmd_read(AgentCtx *c, NoteTab *tab) {
             off = args[0];
             len = args[1];
         } else if (is_sel) {
-            i64 lo = tab->doc.cursor;
-            i64 hi = tab->doc.cursor;
-            (void)doc_sel_range(&tab->doc, &lo, &hi);
+            i64 lo = rdoc->cursor;
+            i64 hi = rdoc->cursor;
+            (void)doc_sel_range(rdoc, &lo, &hi);
             sb_fmt(c->out, "SEL %lld %lld\n", (i64)lo, (i64)hi);
             off = lo;
             len = hi - lo;
@@ -540,7 +541,7 @@ static i32 agent_cmd_read(AgentCtx *c, NoteTab *tab) {
             doc_line_bounds(&tab->doc, i64_clamp(sl, el, total) - 1, 0, 0, &lnext);
             len = (lnext > off) ? (lnext - off) : 0;
         }
-        i64 got = agent_emit_data(c->out, &tab->doc, off, i64_min(len, cap));
+        i64 got = agent_emit_data(c->out, rdoc, off, i64_min(len, cap));
         if (is_rb) sb_fmt(c->out, "OK READ_BYTES offset=%lld bytes=%lld\n", (i64)off, (i64)got);
         else if (is_sel) sb_cstr(c->out, "OK GET_SELECTION\n");
         else if (is_gt) sb_fmt(c->out, "OK GET_TEXT bytes=%lld\n", (i64)got);

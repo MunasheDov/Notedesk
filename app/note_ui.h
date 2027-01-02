@@ -957,3 +957,5 @@ typedef struct {
 void note_mem_snapshot(const NoteApp *app, NoteMemSnapshot *out);
 void note_mem_format_kv(const NoteMemSnapshot *s, StrBuf *out);
 u64  note_vis_and_bin_ram_bytes(const NoteTab *tab);
+const NoteDoc *note_html_wy_active_doc(const NoteTab *tab);
+i32  note_sqlite_pending_count(const NoteTab *tab);

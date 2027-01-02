@@ -200,10 +200,11 @@ static i32 agent_cmd_get_ext(AgentCtx *c, NoteTab *tab) {
     if (agent_is(cmd, "GET_STATE")) {
         const NoteApp *app = c->app;
         if (tab) note_tab_sync_view_id(tab);
-        i64 cur = tab ? tab->doc.cursor : 0;
+        const NoteDoc *cdoc = tab ? note_html_wy_active_doc(tab) : 0;
+        i64 cur = cdoc ? cdoc->cursor : 0;
         i64 slo = cur;
         i64 shi = cur;
-        if (tab) (void)doc_sel_range(&tab->doc, &slo, &shi);
+        if (cdoc) (void)doc_sel_range(cdoc, &slo, &shi);
         Str lang = tab ? syn_lang_label(tab->lang) : STR("Plain Text");
         Str margin = note_margin_mode_label(app->wide_margin);
         const char *view_s = note_view_slug(tab ? (tab->is_diff ? VIEW_DIFF : tab->view_id) : VIEW_RAW);
@@ -214,11 +215,12 @@ static i32 agent_cmd_get_ext(AgentCtx *c, NoteTab *tab) {
                "\ndirty=%d\nscratch=%d\ngen=%llu\nlines=%lld\nbytes=%lld\ncursor=%lld\nline=%lld\ncol=%lld"
                "\nsel_lo=%lld\nsel_hi=%lld\nlang=%.*s\nmd_wysiwyg=%d\nview=%s\nword_mode=%d\noutline=%d"
                "\nreveal_codes=%d\ncursors=%d\ntheme=%s",
-               (tab && tab->doc.dirty) ? 1 : 0, (tab && tab->is_scratch) ? 1 : 0,
+               (tab && (tab->doc.dirty || note_sqlite_pending_count(tab) > 0)) ? 1 : 0,
+               (tab && tab->is_scratch) ? 1 : 0,
                (u64)(tab ? tab->doc.edit_gen : 0),
                (i64)(tab ? doc_total_lines(&tab->doc) : 0), (i64)(tab ? tab->doc.total_bytes : 0),
-               (i64)cur, (i64)(tab ? doc_line_from_offset(&tab->doc, cur) + 1 : 0),
-               (i64)(tab ? doc_col_from_offset(&tab->doc, cur) + 1 : 0), (i64)slo, (i64)shi,
+               (i64)cur, (i64)(cdoc ? doc_line_from_offset(cdoc, cur) + 1 : 0),
+               (i64)(cdoc ? doc_col_from_offset(cdoc, cur) + 1 : 0), (i64)slo, (i64)shi,
                (i32)lang.len, lang.cdata, (tab && tab->md_wysiwyg) ? 1 : 0,
                view_s ? view_s : "raw", (tab && tab->word_mode) ? 1 : 0,
                app->show_outline ? 1 : 0, app->show_reveal_codes ? 1 : 0,
@@ -349,13 +351,14 @@ static i32 agent_cmd_get_ext(AgentCtx *c, NoteTab *tab) {
     }
     if (agent_is(cmd, "GET_CURSOR")) {
         if (!tab) return agent_err(c->out, "GET_CURSOR", "no active tab");
-        i64 cur = tab->doc.cursor;
+        const NoteDoc *cdoc = note_html_wy_active_doc(tab);
+        i64 cur = cdoc->cursor;
         i64 slo = cur;
         i64 shi = cur;
-        b32 has_sel = doc_sel_range(&tab->doc, &slo, &shi);
+        b32 has_sel = doc_sel_range(cdoc, &slo, &shi);
         sb_fmt(c->out, "cursor=%lld\nline=%lld\ncol=%lld\nsel_lo=%lld\nsel_hi=%lld\nhas_sel=%d\nOK GET_CURSOR\n",
-               (i64)cur, (i64)(doc_line_from_offset(&tab->doc, cur) + 1),
-               (i64)(doc_col_from_offset(&tab->doc, cur) + 1),
+               (i64)cur, (i64)(doc_line_from_offset(cdoc, cur) + 1),
+               (i64)(doc_col_from_offset(cdoc, cur) + 1),
                (i64)slo, (i64)shi, has_sel ? 1 : 0);
         return 1;
     }

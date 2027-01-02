@@ -153,7 +153,8 @@ static void draw_tab_bar_item(NoteUi *ui, ChromeAnchors *ca, const TabDrawCtx *t
     const NoteTab *nt = &app->tabs[ti];
     const char *base_t = nt->display_title[0] ? nt->display_title : (nt->is_diff ? note_tr_c(app, "Diff") : note_tr_c(app, "Scratch"));
     b32 is_miss = (!nt->is_diff && nt->missing_file) ? 1 : 0;
-    b32 is_dirty = (!nt->is_diff && !nt->is_scratch && nt->doc.dirty) ? 1 : 0;
+    b32 is_dirty = (!nt->is_diff && !nt->is_scratch &&
+                    (nt->doc.dirty || note_sqlite_pending_count(nt) > 0)) ? 1 : 0;
     b32 has_dot = (is_dirty || nt->is_diff || is_miss) ? 1 : 0;
     b32 is_pin = note_tab_is_pinned(nt);
 

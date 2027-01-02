@@ -777,6 +777,7 @@ static void nhw_free_preview(NoteTab *pt, b32 bmk) {
     note_tab_free_md_tbl_edit(pt);
     note_tab_free_md_caches(pt);
     note_tab_free_syn_cache(pt);
+    note_tab_free_v3_ext(pt);
     if (bmk) note_bookmarks_free(pt);
 }
 static void nhw_free_slot(i32 idx) {
