@@ -30,6 +30,7 @@ enum {
     NMENU_UNDER_PAD_BOT = 2, NMENU_PILL_CHEV_MIN = 8, NMENU_PILL_GAP_MIN = 4,
     NMENU_MOD_MASK = OS_MOD_SHIFT | OS_MOD_CTRL | OS_MOD_ALT,
     NMENU_ACT_NONE = 0,     NMENU_ACT_RECENT = 1,    NMENU_ACT_SETTINGS = 2, NMENU_ACT_EXIT = 3,
+    NMENU_NAV_MIN_W = 22,   NMENU_ADDR_MIN_W = 140,  NMENU_ADDR_GAP_MIN = 4, NMENU_NAV_BTN_COUNT = 2,
 };
 
 static const f32 NMENU_BTN_PAD_DP   = 18.0f;
@@ -39,6 +40,9 @@ static const f32 NMENU_KEY_GAP_DP   = 28.0f;
 static const f32 NMENU_W_DP         = 236.0f;
 static const f32 NMENU_PILL_CHEV_DP = 10.0f;
 static const f32 NMENU_PILL_GAP_DP  = 4.0f;
+static const f32 NMENU_NAV_W_DP     = 26.0f;
+static const f32 NMENU_ADDR_MIN_DP  = 140.0f;
+static const f32 NMENU_ADDR_GAP_DP  = 4.0f;
 
 typedef struct {
     Str         label;
@@ -500,6 +504,10 @@ i32 note_menu_expanded_toolbar_min_w(const NoteApp *app, f32 z, i32 f12, i32 gea
     } else if (tab && !tab->is_diff && note_tab_supports_visual_preview(tab)) {
         total += os_text_width(OS_FONT_BOLD, f12, note_tab_vis_toggle_label(tab)) + pad;
     }
+    i32 nav_w = ui_sc(z, NMENU_NAV_W_DP, NMENU_NAV_MIN_W);
+    i32 addr_min_w = ui_sc(z, NMENU_ADDR_MIN_DP, NMENU_ADDR_MIN_W);
+    i32 addr_pad = ui_sc(z, NMENU_ADDR_GAP_DP, NMENU_ADDR_GAP_MIN) * 2;
+    total += sep_w + nav_w * NMENU_NAV_BTN_COUNT + addr_min_w + addr_pad;
     return total;
 }
 

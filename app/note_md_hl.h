@@ -19,6 +19,12 @@ enum {
     MD_HL_BULLET_STYLES  = 3,
     MD_HL_BULLET_SQ_MIN  = 4,
     MD_HL_SEL_TINT_ALPHA = 96,
+    MD_WORD_FI_DIV       = 3,
+    MD_WORD_H1_PAD_TOP   = 10,
+    MD_WORD_HN_PAD_TOP   = 6,
+    MD_WORD_H_PAD_BOT    = 4,
+    MD_WORD_P_PAD_BOT    = 3,
+    MD_WORD_PAD_MIN      = 2,
 };
 
 static const f32 MD_HL_RING_RAD_ADD   = 0.3f;
@@ -58,6 +64,7 @@ typedef struct {
     MdSpanQuery     span_q;
     const MdHlRect *hls;
     i32             hl_count;
+    i32             just_sp_26_6;
 } MdLinkHit;
 
 typedef struct {
@@ -236,6 +243,7 @@ static b32 md_hit_valid_run(Str seg, isize r0, isize r1, OS_FontStyle style, i32
     if (q->target_x_26_6 <= *io_pen) return md_hit_finish(q, r0);
     if (r1 <= r0) return 0;
     i32 sp_adv = note_space_adv_26_6(os_font_page(style, px), style, px);
+    i32 jsp = q->just_sp_26_6;
     isize p = r0;
     while (p < r1) {
         if (seg.data[p] == '\t') {
@@ -247,8 +255,17 @@ static b32 md_hit_valid_run(Str seg, isize r0, isize r1, OS_FontStyle style, i32
             p++;
             continue;
         }
+        if (jsp > 0 && seg.data[p] == ' ') {
+            i32 adv = sp_adv + jsp;
+            if (q->target_x_26_6 < *io_pen + adv) {
+                return md_hit_finish(q, ((q->target_x_26_6 - *io_pen) * 2 < adv) ? p : (p + 1));
+            }
+            *io_pen += adv;
+            p++;
+            continue;
+        }
         isize c0 = p;
-        while (p < r1 && seg.data[p] != '\t') p++;
+        while (p < r1 && seg.data[p] != '\t' && !(jsp > 0 && seg.data[p] == ' ')) p++;
         i32 adv = note_measure_span_26_6(seg, c0, p, 0, style, px, tab_w);
         if (q->target_x_26_6 < *io_pen + adv) {
             i32 rel_px = (q->target_x_26_6 - *io_pen + OS_FONT_ADV_HALF) >> OS_FONT_ADV_SHIFT;
@@ -272,7 +289,7 @@ static inline void md_hl_span_mark_pt(MdSpanQuery *sq, isize byte_off, i32 pen_2
 }
 
 static void md_hl_span_valid_run(Str seg, isize r0, isize r1, OS_FontStyle style, i32 px,
-                                 i32 tab_w, i32 base_26_6, i32 *io_pen, MdSpanQuery *sq) {
+                                 i32 tab_w, i32 base_26_6, i32 jsp, i32 *io_pen, MdSpanQuery *sq) {
     md_hl_span_mark_pt(sq, r0, *io_pen, 1, 1);
     if (r1 <= r0) return;
     i32 sp_adv = note_space_adv_26_6(os_font_page(style, px), style, px);
@@ -284,8 +301,13 @@ static void md_hl_span_valid_run(Str seg, isize r0, isize r1, OS_FontStyle style
             p++;
             continue;
         }
+        if (jsp > 0 && seg.data[p] == ' ') {
+            *io_pen += sp_adv + jsp;
+            p++;
+            continue;
+        }
         isize c0 = p;
-        while (p < r1 && seg.data[p] != '\t') p++;
+        while (p < r1 && seg.data[p] != '\t' && !(jsp > 0 && seg.data[p] == ' ')) p++;
         isize c1 = p;
         if (!sq->has_lo && sq->q_lo > c0 && sq->q_lo < c1) {
             *io_pen += note_measure_span_26_6(seg, c0, sq->q_lo, 0, style, px, tab_w);
@@ -314,7 +336,7 @@ static inline void md_emit_piece(SwCanvas *c, OS_FontStyle style, i32 px, i32 *i
 }
 
 static void md_emit_valid_run(SwCanvas *c, OS_FontStyle style, i32 px, i32 *io_pen, u32 *io_prev,
-                              i32 y, Str text, Color col, TextDeco deco, b32 has_bg, u32 bg_px, i32 tab_w, i32 base_26_6) {
+                              i32 y, Str text, Color col, TextDeco deco, b32 has_bg, u32 bg_px, i32 tab_w, i32 base_26_6, i32 jsp) {
     if (text.len <= 0) return;
     i32 sp_adv = note_space_adv_26_6(os_font_page(style, px), style, px);
     isize pos = 0;
@@ -322,6 +344,13 @@ static void md_emit_valid_run(SwCanvas *c, OS_FontStyle style, i32 px, i32 *io_p
         u8 b = text.data[pos];
         if (b == '\t') {
             *io_pen += note_tab_advance_26_6(*io_pen - base_26_6, sp_adv, tab_w);
+            *io_prev = 0u;
+            pos++;
+            continue;
+        }
+        if (jsp > 0 && b == ' ') {
+            md_emit_piece(c, style, px, io_pen, io_prev, y, STR(" "), col, deco, has_bg, bg_px);
+            *io_pen += jsp;
             *io_prev = 0u;
             pos++;
             continue;
@@ -336,7 +365,7 @@ static void md_emit_valid_run(SwCanvas *c, OS_FontStyle style, i32 px, i32 *io_p
         isize r0 = pos;
         while (pos < text.len) {
             u8 ch = text.data[pos];
-            if (ch < NE_ASCII_CTRL_MAX || ch == NE_ASCII_DEL) break;
+            if (ch < NE_ASCII_CTRL_MAX || ch == NE_ASCII_DEL || (jsp > 0 && ch == ' ')) break;
             i32 step = (ch >= UTF8_ASCII_LIMIT) ? editor_utf8_strict_len(text.data + pos, text.data + text.len, 0) : 1;
             if (step <= 0) break;
             pos += step;
@@ -348,14 +377,15 @@ static void md_emit_valid_run(SwCanvas *c, OS_FontStyle style, i32 px, i32 *io_p
 static inline void md_run_or_hit(SwCanvas *c, OS_FontStyle style, i32 px, i32 *io_pen, u32 *io_prev,
                                  i32 y, Str seg, isize r0, isize r1, Color col, TextDeco deco,
                                  b32 has_bg, u32 bg_px, i32 tab_w, i32 base_26_6, MdLinkHit *out_link) {
+    i32 jsp = out_link ? out_link->just_sp_26_6 : 0;
     if (out_link && out_link->want_offset) {
         (void)md_hit_valid_run(seg, r0, r1, style, px, tab_w, base_26_6, io_pen, out_link);
         *io_prev = 0u;
     } else if (out_link && out_link->span_q.active) {
-        md_hl_span_valid_run(seg, r0, r1, style, px, tab_w, base_26_6, io_pen, &out_link->span_q);
+        md_hl_span_valid_run(seg, r0, r1, style, px, tab_w, base_26_6, jsp, io_pen, &out_link->span_q);
         *io_prev = 0u;
     } else {
-        md_emit_valid_run(c, style, px, io_pen, io_prev, y, str_slice(seg, r0, r1), col, deco, has_bg, bg_px, tab_w, base_26_6);
+        md_emit_valid_run(c, style, px, io_pen, io_prev, y, str_slice(seg, r0, r1), col, deco, has_bg, bg_px, tab_w, base_26_6, jsp);
     }
 }
 
@@ -443,7 +473,7 @@ static i32 md_draw_code_text_row(SwCanvas *c, const ThemePalette *th, Str line, 
         } else {
             pos = lim;
         }
-        md_emit_valid_run(c, OS_FONT_CODE, fpx, &pen_26_6, &prev_cp, text_y, str_slice(line, r0, pos), col, DECO_NONE, has_bg, bg_px, tab_w, base_26_6);
+        md_emit_valid_run(c, OS_FONT_CODE, fpx, &pen_26_6, &prev_cp, text_y, str_slice(line, r0, pos), col, DECO_NONE, has_bg, bg_px, tab_w, base_26_6, 0);
     }
     i32 end_x = (pen_26_6 + OS_FONT_ADV_HALF) >> OS_FONT_ADV_SHIFT;
     if (show_ws && is_last_subrow) {
@@ -565,13 +595,14 @@ static void md_hl_push_rect(MdHlRect *hls, i32 *io_n, i32 x0, i32 x1, i32 y, i32
 }
 
 static void md_hl_map_inline_span(const ThemePalette *th, Str seg, i32 tx, i32 row_y, i32 row_h,
-                                  OS_FontStyle st, i32 use_px, f32 dpi, i32 tab_w,
+                                  OS_FontStyle st, i32 use_px, f32 dpi, i32 tab_w, i32 jsp,
                                   isize q_lo, isize q_hi, i32 *out_x0, i32 *out_x1) {
     MdLinkHit q;
     mem_zero(&q, sizeof(q));
     q.span_q.active = 1;
     q.span_q.q_lo = isize_clamp(0, q_lo, seg.len);
     q.span_q.q_hi = isize_clamp(q.span_q.q_lo, q_hi, seg.len);
+    q.just_sp_26_6 = jsp;
     (void)md_draw_inline_runs(0, th, seg, tx, row_y, row_y, row_h, st, use_px, dpi, tab_w,
                               rgba(0, 0, 0, 0), DECO_NONE, 0, 0u, 0, &q);
     *out_x0 = q.span_q.has_lo ? q.span_q.x0 : tx;
@@ -583,7 +614,7 @@ static void md_hl_map_inline_span(const ThemePalette *th, Str seg, i32 tx, i32 r
 static b32 md_hl_inline_row_highlights(const NoteApp *app, SwCanvas *c, const ThemePalette *th,
                                        const VisRowInfo *vr, Str lstr, Str seg, Rect text_r,
                                        i32 base_x, i32 card_x, i32 tx, i32 content_y, i32 content_h,
-                                       i32 hl_h, OS_FontStyle st, i32 use_px, f32 dpi, i32 tab_w,
+                                       i32 hl_h, OS_FontStyle st, i32 use_px, f32 dpi, i32 tab_w, i32 jsp,
                                        Str find_q, i64 sel_lo, i64 sel_hi, b32 has_sel,
                                        MdHlRect *hls, i32 *out_hl_n) {
     b32 had_hl = 0;
@@ -609,7 +640,7 @@ static b32 md_hl_inline_row_highlights(const NoteApp *app, SwCanvas *c, const Th
                     if (c1 > c0) {
                         i32 x0 = tx;
                         i32 x1 = tx;
-                        md_hl_map_inline_span(th, seg, tx, content_y, hl_h, st, use_px, dpi, tab_w,
+                        md_hl_map_inline_span(th, seg, tx, content_y, hl_h, st, use_px, dpi, tab_w, jsp,
                                               (isize)(c0 - vr->seg_start), (isize)(c1 - vr->seg_start),
                                               &x0, &x1);
                         ovl_draw_span_box(c, x0, x1, content_y, hl_h, base_c, is_cur);
@@ -647,7 +678,7 @@ static b32 md_hl_inline_row_highlights(const NoteApp *app, SwCanvas *c, const Th
             if (m < 0) break;
             i32 x0 = tx;
             i32 x1 = tx;
-            md_hl_map_inline_span(th, seg, tx, content_y, hl_h, st, use_px, dpi, tab_w,
+            md_hl_map_inline_span(th, seg, tx, content_y, hl_h, st, use_px, dpi, tab_w, jsp,
                                   (isize)(m - vr->seg_start),
                                   (isize)(m + (i32)find_q.len - vr->seg_start), &x0, &x1);
             i64 doc_lo = vr->line_doc_start + (i64)m;

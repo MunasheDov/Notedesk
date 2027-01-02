@@ -111,19 +111,20 @@ static void note_sync_cursor_horiz(NoteApp *app, NoteTab *tab, i64 cur_ln, b32 c
     b32 keep_h = (tab->preferred_x_px >= 0 && tab->scroll_x > 0 &&
                   tab->preferred_x_px >= tab->scroll_x && tab->preferred_x_px < tab->scroll_x + text_w);
     if (center_x) {
-        if (cx - tab->scroll_x > text_w - margin || cx < tab->scroll_x + margin) {
-            tab->scroll_x = i32_max(0, cx - text_w / 2);
-        }
+        if (cx - tab->scroll_x > text_w - margin || cx < tab->scroll_x + margin) tab->scroll_x = i32_max(0, cx - text_w / 2);
     } else if (cx - tab->scroll_x > text_w - margin) tab->scroll_x = i32_max(0, cx - (text_w - margin));
-    else if (!keep_h && tab->scroll_x > 0 && cx < tab->scroll_x + margin) {
-        tab->scroll_x = (cx < text_w / 2) ? 0 : i32_max(0, cx - margin);
-    }
+    else if (!keep_h && tab->scroll_x > 0 && cx < tab->scroll_x + margin) tab->scroll_x = (cx < text_w / 2) ? 0 : i32_max(0, cx - margin);
     scratch_end(scratch);
 }
 void note_app_ensure_cursor_visible(NoteApp *app, NoteTab *tab) {
     if (!app || !tab) return;
     i64 cur_ln = doc_line_from_offset(&tab->doc, tab->doc.cursor);
     note_fold_reveal_line(tab, cur_ln);
+    if (note_word_is_page_mode(tab)) {
+        NoteTabV3Ext *ext = note_tab_v3_ensure(tab);
+        if (ext) ext->word_page_center_req = 1;
+        return;
+    }
     editor_ensure_cursor_visible_visual(app, tab, cur_ln);
     note_sync_cursor_horiz(app, tab, cur_ln, 0);
 }
@@ -133,6 +134,11 @@ void note_app_center_cursor(NoteApp *app, NoteTab *tab) {
     tab->preferred_x_px = IDX_NONE;
     i64 cur_ln = doc_line_from_offset(&tab->doc, tab->doc.cursor);
     note_fold_reveal_line(tab, cur_ln);
+    if (note_word_is_page_mode(tab)) {
+        NoteTabV3Ext *ext = note_tab_v3_ensure(tab);
+        if (ext) ext->word_page_center_req = 1;
+        return;
+    }
     i64 total_lines = doc_total_lines(&tab->doc);
     i32 lh = editor_line_height_for(app, tab);
     i32 text_pad_y = editor_text_pad_y(app);
@@ -161,13 +167,8 @@ void note_app_center_cursor(NoteApp *app, NoteTab *tab) {
     i32 wrap_w = editor_compute_wrap_w(app, tab);
     i64 max_top_line = 0;
     i32 max_top_sub = 0;
-    if (tab->lang == SYN_LANG_MARKDOWN && tab->md_wysiwyg) {
-        editor_calc_max_scroll_md(app, tab, total_lines, i32_max(lh, ed_h - text_pad_y),
-                                  lh, fpx, dpi, wrap_w, eff_tw, &max_top_line, &max_top_sub);
-    } else {
-        editor_calc_max_scroll(app, tab, total_lines, vis, fpx, wrap_w, eff_tw,
-                               &max_top_line, &max_top_sub);
-    }
+    if (tab->lang == SYN_LANG_MARKDOWN && tab->md_wysiwyg) editor_calc_max_scroll_md(app, tab, total_lines, i32_max(lh, ed_h - text_pad_y), lh, fpx, dpi, wrap_w, eff_tw, &max_top_line, &max_top_sub);
+    else editor_calc_max_scroll(app, tab, total_lines, vis, fpx, wrap_w, eff_tw, &max_top_line, &max_top_sub);
 
     if (!note_tab_effective_word_wrap(app, tab)) {
         i64 want_top = i64_clamp(0, cur_ln - (i64)half_rows, max_top_line);
@@ -303,21 +304,19 @@ static b32 note_handle_global_shortcuts(NoteApp *app, NoteTab *tab, const OS_Inp
             consumed = 1;
             continue;
         }
-        if (k == OS_KEY_ESCAPE && app->popover != POP_NONE && app->popover != POP_THEME_STUDIO) {
-            if (app->popover == POP_HELP) {
-                note_help_float_set_open(app, 0, app->help_sheet_tab);
-            } else {
-                note_app_close_popover(app, 1);
-            }
+        if (k == OS_KEY_ESCAPE && app->popover != POP_NONE && app->popover != POP_THEME_STUDIO &&
+            app->popover != POP_SESSIONS && app->popover != POP_SESSIONS_QUICK) {
+            if (app->popover == POP_HELP) note_help_float_set_open(app, 0, app->help_sheet_tab);
+            else note_app_close_popover(app, 1);
             *out_redraw = 1;
             consumed = 1;
             continue;
         }
-        if (note_views_ext_escape_dock(app, k, out_redraw)) {
+        if (app->popover == POP_NONE && note_views_ext_escape_dock(app, k, out_redraw)) {
             consumed = 1;
             continue;
         }
-        if (k == OS_KEY_ESCAPE && (app->find_open || app->goto_open)) {
+        if (app->popover == POP_NONE && k == OS_KEY_ESCAPE && (app->find_open || app->goto_open)) {
             app->find_open = 0;
             app->replace_open = 0;
             app->goto_open = 0;
@@ -326,7 +325,7 @@ static b32 note_handle_global_shortcuts(NoteApp *app, NoteTab *tab, const OS_Inp
             consumed = 1;
             continue;
         }
-        if (k == OS_KEY_ESCAPE && note_help_float_is_open(app) &&
+        if (app->popover == POP_NONE && k == OS_KEY_ESCAPE && note_help_float_is_open(app) &&
             !(tab && tab->table && tab->table->editing)) {
             note_help_float_set_open(app, 0, app->help_sheet_tab);
             *out_redraw = 1;
@@ -629,6 +628,8 @@ static b32 note_raw_input_active(const NoteApp *app, const OS_Input *inp) {
 
 b32 note_app_update_and_render(NoteApp *app, const OS_Input *inp, SwCanvas *canvas, f64 now_sec) {
     if (!app || !inp || !canvas) return 0;
+    NoteAppV3State *v3_f = note_app_v3_ensure(app);
+    if (v3_f) v3_f->frame_id++;
     arena_reset(&app->frame);
     if (app->app_start_sec <= 0.0) app->app_start_sec = now_sec;
     b32 is_real_frame = (!app->has_synth_inp && !app->synth_click_release_pending) ? 1 : 0;

@@ -186,11 +186,11 @@ static void test_w36_sticky_pinned_tab_under_overflow(void) {
         CHECK(app->anchors.tab_rects[0].x >= 0);
         CHECK(app->anchors.tab_rects[0].w > 0);
 
-        /* Switch to last unpinned tab so unpinned strip scrolls far right; pinned tab stays at x == 0 */
+        /* Switch to last unpinned tab so unpinned strip scrolls far right; pinned tab stays anchored at strip start */
         (void)note_app_switch_tab(app, 13, 1.3);
         w36_render_frame(app, &cv, &idle, 1.4);
         CHECK(v3->tab_scroll_x > 100);
-        CHECK(app->anchors.tab_rects[0].x == 0);
+        CHECK(app->anchors.tab_rects[0].x == v3->session_btn_rect.x + v3->session_btn_rect.w);
         CHECK(app->anchors.tab_rects[0].w > 0);
 
         os_mem_free(fb);

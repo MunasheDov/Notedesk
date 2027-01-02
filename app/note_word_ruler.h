@@ -49,9 +49,12 @@ static const f32 WRUL_MIN_PX_PER_IN = 24.0f;
 typedef struct {
     i32 handle;
     u64 tab_uid;
+    f64 last_click_t;
+    i32 last_click_h;
 } WordRulerDrag;
 
-static WordRulerDrag g_word_ruler_drag = { 0, 0 };
+static const f64 WRUL_DBLCLK_SEC = 0.40;
+static WordRulerDrag g_word_ruler_drag = { 0, 0, 0.0, 0 };
 
 static f32 word_ruler_ppi(const NoteApp *app) {
     OS_ScreenFontInfo si = os_font_screen_info();
@@ -84,6 +87,9 @@ void note_word_draw_ruler(NoteUi *ui, Rect ruler_r, i32 page_x, i32 page_w) {
     draw_rect_fill(c, ruler_r, th->tab_bg);
     draw_rect_fill(c, rect_get_bottom(ruler_r, 1), th->bar_border);
 
+    NoteAppV3State *v3 = note_app_v3_ensure(app);
+    if (v3) v3->word_ruler_dragging = 0;
+
     if (!tab || tab->is_diff || tab->doc.is_binary) {
         g_word_ruler_drag.handle = WRUL_DRAG_NONE;
         note_surface_end(c);
@@ -107,7 +113,8 @@ void note_word_draw_ruler(NoteUi *ui, Rect ruler_r, i32 page_x, i32 page_w) {
     f32 mr = f32_clamp(WRUL_MARGIN_MIN_IN,
                        tab->word_margin_r_in > 0.0f ? tab->word_margin_r_in : 1.0f,
                        WRUL_MARGIN_MAX_IN);
-    f32 fi = f32_clamp(0.0f, tab->word_first_indent_in, WRUL_MARGIN_MAX_IN);
+    f32 fi_max = f32_min(WRUL_MARGIN_MAX_IN, f32_max(0.0f, (total_in - ml - mr) / (f32)NWP_FIRST_IND_DIV));
+    f32 fi = f32_clamp(0.0f, tab->word_first_indent_in, fi_max);
 
     i32 x_ml = page_x + (i32)(ml * px_per_in + WRUL_HALF_F32);
     i32 x_fi = page_x + (i32)((ml + fi) * px_per_in + WRUL_HALF_F32);
@@ -129,15 +136,29 @@ void note_word_draw_ruler(NoteUi *ui, Rect ruler_r, i32 page_x, i32 page_w) {
     b32 over_mr = ui->f.allow_input && ui_region_contains(hit_mr, inp->mouse_x, inp->mouse_y);
 
     if (ui->f.allow_input && inp->btn_pressed[OS_MBTN_LEFT]) {
-        if (over_fi) {
-            g_word_ruler_drag.handle = WRUL_DRAG_FIRST;
-            g_word_ruler_drag.tab_uid = tab->tab_uid;
-        } else if (over_ml) {
-            g_word_ruler_drag.handle = WRUL_DRAG_LEFT;
-            g_word_ruler_drag.tab_uid = tab->tab_uid;
-        } else if (over_mr) {
-            g_word_ruler_drag.handle = WRUL_DRAG_RIGHT;
-            g_word_ruler_drag.tab_uid = tab->tab_uid;
+        i32 hit_h = over_fi ? WRUL_DRAG_FIRST : (over_ml ? WRUL_DRAG_LEFT : (over_mr ? WRUL_DRAG_RIGHT : WRUL_DRAG_NONE));
+        if (hit_h != WRUL_DRAG_NONE) {
+            f64 dt = ui->now_sec - g_word_ruler_drag.last_click_t;
+            if (g_word_ruler_drag.last_click_h == hit_h && g_word_ruler_drag.last_click_t > 0.0 &&
+                dt >= 0.0 && dt <= WRUL_DBLCLK_SEC) {
+                if (hit_h == WRUL_DRAG_FIRST) tab->word_first_indent_in = 0.0f;
+                else {
+                    tab->word_margin_l_in = 1.0f;
+                    tab->word_margin_r_in = 1.0f;
+                }
+                g_word_ruler_drag.handle = WRUL_DRAG_NONE;
+                g_word_ruler_drag.last_click_t = 0.0;
+                g_word_ruler_drag.last_click_h = WRUL_DRAG_NONE;
+                tab->max_scroll_valid = 0;
+                app->fast_paint.valid = 0;
+                note_app_set_status(app, (hit_h == WRUL_DRAG_FIRST) ? "First-line indent reset to 0.00\"" : "Page margins reset to 1.00\"");
+                *ui->f.needs_redraw = 1;
+            } else {
+                g_word_ruler_drag.handle = hit_h;
+                g_word_ruler_drag.tab_uid = tab->tab_uid;
+                g_word_ruler_drag.last_click_t = ui->now_sec;
+                g_word_ruler_drag.last_click_h = hit_h;
+            }
         }
     }
 
@@ -149,20 +170,35 @@ void note_word_draw_ruler(NoteUi *ui, Rect ruler_r, i32 page_x, i32 page_w) {
             f32 lim = f32_min(WRUL_MARGIN_MAX_IN, f32_max(WRUL_MARGIN_MIN_IN, max_pair - mr));
             ml = f32_clamp(WRUL_MARGIN_MIN_IN, word_ruler_snap(raw, fine), lim);
             tab->word_margin_l_in = ml;
+            fi_max = f32_min(WRUL_MARGIN_MAX_IN, f32_max(0.0f, (total_in - ml - mr) / (f32)NWP_FIRST_IND_DIV));
+            if (tab->word_first_indent_in > fi_max) {
+                fi = fi_max;
+                tab->word_first_indent_in = fi;
+            }
         } else if (g_word_ruler_drag.handle == WRUL_DRAG_FIRST) {
             f32 raw = (f32)(inp->mouse_x - page_x) / px_per_in - ml;
-            f32 lim = f32_min(WRUL_MARGIN_MAX_IN, f32_max(0.0f, total_in - ml - mr - WRUL_MIN_BODY_IN));
-            fi = f32_clamp(0.0f, word_ruler_snap(raw, fine), lim);
+            fi = f32_clamp(0.0f, word_ruler_snap(raw, fine), fi_max);
             tab->word_first_indent_in = fi;
         } else if (g_word_ruler_drag.handle == WRUL_DRAG_RIGHT) {
             f32 raw = (f32)(page_x + page_w - inp->mouse_x) / px_per_in;
             f32 lim = f32_min(WRUL_MARGIN_MAX_IN, f32_max(WRUL_MARGIN_MIN_IN, max_pair - ml));
             mr = f32_clamp(WRUL_MARGIN_MIN_IN, word_ruler_snap(raw, fine), lim);
             tab->word_margin_r_in = mr;
+            fi_max = f32_min(WRUL_MARGIN_MAX_IN, f32_max(0.0f, (total_in - ml - mr) / (f32)NWP_FIRST_IND_DIV));
+            if (tab->word_first_indent_in > fi_max) {
+                fi = fi_max;
+                tab->word_first_indent_in = fi;
+            }
         }
         x_ml = page_x + (i32)(ml * px_per_in + WRUL_HALF_F32);
         x_fi = page_x + (i32)((ml + fi) * px_per_in + WRUL_HALF_F32);
         x_mr = page_x + page_w - (i32)(mr * px_per_in + WRUL_HALF_F32);
+        if (v3) {
+            v3->word_ruler_dragging = 1;
+            v3->word_ruler_guide_x = (g_word_ruler_drag.handle == WRUL_DRAG_FIRST)
+                                         ? x_fi
+                                         : ((g_word_ruler_drag.handle == WRUL_DRAG_LEFT) ? x_ml : x_mr);
+        }
         if (ui->f.cursor) *ui->f.cursor = OS_CURSOR_EW;
         tab->max_scroll_valid = 0;
         app->fast_paint.valid = 0;
@@ -171,9 +207,9 @@ void note_word_draw_ruler(NoteUi *ui, Rect ruler_r, i32 page_x, i32 page_w) {
         if (ui->f.cursor) *ui->f.cursor = OS_CURSOR_EW;
         char tip[WRUL_TIP_BUF_CAP];
         Rect ar = over_fi ? hit_fi : (over_ml ? hit_ml : hit_mr);
-        if (over_fi) cstr_fmt(tip, (isize)sizeof(tip), "First-Line Indent: %.2f\"", (f64)fi);
-        else if (over_ml) cstr_fmt(tip, (isize)sizeof(tip), "Left Margin: %.2f\"", (f64)ml);
-        else cstr_fmt(tip, (isize)sizeof(tip), "Right Margin: %.2f\"", (f64)mr);
+        if (over_fi) cstr_fmt(tip, (isize)sizeof(tip), "First-Line Indent: %.2f\" (dbl-click to reset)", (f64)fi);
+        else if (over_ml) cstr_fmt(tip, (isize)sizeof(tip), "Left Margin: %.2f\" (dbl-click to reset)", (f64)ml);
+        else cstr_fmt(tip, (isize)sizeof(tip), "Right Margin: %.2f\" (dbl-click to reset)", (f64)mr);
         note_set_hover_tooltip(app, str_from_cstr(tip), ar.x + ar.w / 2, ruler_r.y + ruler_r.h, 1, ui->now_sec);
         app->anchors.hit_tooltip = 1;
     }
@@ -188,24 +224,26 @@ void note_word_draw_ruler(NoteUi *ui, Rect ruler_r, i32 page_x, i32 page_w) {
     draw_rect_fill(c, rect_make(page_x, ruler_r.y, 1, ruler_r.h), th->bar_border);
     draw_rect_fill(c, rect_make(page_x + page_w - 1, ruler_r.y, 1, ruler_r.h), th->bar_border);
 
-    /* 1/8", 1/2", and 1" calibration ticks + inch numbers */
+    /* 1/8", 1/2", and 1" calibration ticks + margin-relative inch numbers (Google Docs / Word style) */
     i32 fpx = i32_max(WRUL_FONT_MIN, ui_font_px(z, WRUL_FONT_DP));
     OS_FontMetrics fm = os_font_metrics(OS_FONT_REGULAR, fpx);
     i32 ty = ruler_r.y + i32_max(1, (ruler_r.h - fm.line_height) / 2 - 1);
-    i32 max_e = i32_min(WRUL_MAX_EIGHTHS, (i32)(total_in * (f32)WRUL_EIGHTHS_IN) + 1);
+    i32 min_e = -i32_min(WRUL_MAX_EIGHTHS, (i32)(ml * (f32)WRUL_EIGHTHS_IN) + 1);
+    i32 max_e = i32_min(WRUL_MAX_EIGHTHS, (i32)((total_in - ml) * (f32)WRUL_EIGHTHS_IN) + 1);
 
-    for (i32 e = 0; e <= max_e; ++e) {
-        i32 tx = page_x + (i32)((f32)e * WRUL_EIGHTH_IN_F * px_per_in + WRUL_HALF_F32);
-        if (tx > page_x + page_w) break;
+    for (i32 e = min_e; e <= max_e; ++e) {
+        i32 tx = x_ml + (i32)((f32)e * WRUL_EIGHTH_IN_F * px_per_in + (e >= 0 ? WRUL_HALF_F32 : -WRUL_HALF_F32));
+        if (tx < page_x || tx > page_x + page_w) continue;
         if (tx < ruler_r.x || tx >= ruler_r.x + ruler_r.w) continue;
-        b32 is_inch = ((e % WRUL_EIGHTHS_IN) == 0);
-        b32 is_half = (!is_inch && (e % WRUL_HALF_IN) == 0);
+        i32 ae = i32_abs(e);
+        b32 is_inch = ((ae % WRUL_EIGHTHS_IN) == 0);
+        b32 is_half = (!is_inch && (ae % WRUL_HALF_IN) == 0);
         i32 th_px = is_inch ? WRUL_TICK_FULL_H : (is_half ? WRUL_TICK_HALF_H : WRUL_TICK_EIGHTH_H);
         i32 t_h = i32_min(th_px, i32_max(1, ruler_r.h - 2));
         draw_rect_fill(c, rect_make(tx, bot_y - t_h, 1, t_h), is_inch ? th->text : th->muted_text);
 
-        if (is_inch && e > 0) {
-            Str num = str_fmt(&app->frame, "%d", e / WRUL_EIGHTHS_IN);
+        if (is_inch && ae > 0) {
+            Str num = str_fmt(&app->frame, "%d", ae / WRUL_EIGHTHS_IN);
             i32 nw = os_text_width(OS_FONT_REGULAR, fpx, num);
             i32 nx = tx - nw / 2;
             i32 clr = tri_hw + WRUL_LBL_GAP;

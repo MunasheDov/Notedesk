@@ -18,6 +18,127 @@ enum {
     MD_WY_TBL_INLINE_MAX = 512,
 };
 
+static const f32 MD_WORD_LTR_W_IN      = 8.50f;
+static const f32 MD_WORD_A4_W_IN       = 8.27f;
+static const f32 MD_WORD_MARGIN_MIN_IN = 0.25f;
+static const f32 MD_WORD_MARGIN_MAX_IN = 2.50f;
+static const f32 MD_WORD_MARGIN_DEF_IN = 1.00f;
+static const f32 MD_WORD_MIN_BODY_IN   = 1.00f;
+static const f32 MD_WORD_MIN_PPI       = 28.0f;
+
+static i32 md_word_first_indent_px(const NoteApp *app, const NoteTab *tab, i32 avail_w) {
+    if (!tab || !tab->word_mode || tab->word_first_indent_in <= 0.0f || avail_w <= 0) return 0;
+    f32 base_ppi = editor_physical_ppi(app);
+    f32 ppi = base_ppi;
+    if (tab->word_page_layout && !tab->is_diff && !tab->doc.is_binary) {
+        f32 pw_in = tab->word_paper_a4 ? MD_WORD_A4_W_IN : MD_WORD_LTR_W_IN;
+        f32 ml_in = f32_clamp(MD_WORD_MARGIN_MIN_IN,
+                              tab->word_margin_l_in > 0.0f ? tab->word_margin_l_in : MD_WORD_MARGIN_DEF_IN,
+                              MD_WORD_MARGIN_MAX_IN);
+        f32 mr_in = f32_clamp(MD_WORD_MARGIN_MIN_IN,
+                              tab->word_margin_r_in > 0.0f ? tab->word_margin_r_in : MD_WORD_MARGIN_DEF_IN,
+                              MD_WORD_MARGIN_MAX_IN);
+        f32 body_in = f32_max(MD_WORD_MIN_BODY_IN, pw_in - ml_in - mr_in);
+        i32 pad_x = editor_text_pad_x(app);
+        i32 gut_w = editor_gutter_width(app, tab);
+        f32 est_ppi = (f32)(avail_w + pad_x * 2 + gut_w) / body_in;
+        ppi = f32_clamp(MD_WORD_MIN_PPI, est_ppi, base_ppi);
+    }
+    i32 fi = (i32)(tab->word_first_indent_in * ppi + MD_HL_ROUND_HALF);
+    return i32_clamp(0, fi, i32_max(0, avail_w / MD_WORD_FI_DIV));
+}
+
+static i32 md_hl_span_width_px(Str seg, isize s0, isize s1, i32 pen_rel_26_6,
+                               OS_FontStyle st, i32 px, i32 tab_w, i32 jsp) {
+    i32 hw_26_6 = note_measure_span_26_6(seg, s0, s1, pen_rel_26_6, st, px, tab_w);
+    if (jsp > 0) {
+        for (isize k = s0; k < s1; ++k) {
+            if (seg.data[k] == ' ') hw_26_6 += jsp;
+        }
+    }
+    i32 x0 = (pen_rel_26_6 + OS_FONT_ADV_HALF) >> OS_FONT_ADV_SHIFT;
+    i32 x1 = (pen_rel_26_6 + hw_26_6 + OS_FONT_ADV_HALF) >> OS_FONT_ADV_SHIFT;
+    return i32_max(0, x1 - x0);
+}
+
+static i32 md_row_just_sp_26_6(const VisRowInfo *vr, Str seg, i32 avail_w, OS_FontStyle st,
+                               i32 use_px, f32 dpi, i32 tab_w) {
+    if (!vr || vr->md_kind != MD_ROW_PARAGRAPH || vr->md_level != MD_ALIGN_JUST || vr->is_last_subrow) return 0;
+    if (!seg.data || seg.len <= 0 || avail_w <= 0) return 0;
+    isize len = seg.len;
+    while (len > 0 && seg.data[len - 1] == ' ') len--;
+    i32 sp = 0;
+    for (isize i = 0; i < len; ++i) {
+        if (seg.data[i] == '\\' && i + 1 < len && md_is_esc_punct(seg.data[i + 1])) {
+            i++;
+            continue;
+        }
+        if (seg.data[i] == '`') {
+            isize end_bt = IDX_NONE;
+            for (isize k = i + 1; k < seg.len && end_bt == IDX_NONE; ++k) {
+                if (seg.data[k] == '`') end_bt = k;
+            }
+            if (end_bt != IDX_NONE && end_bt > i + 1) {
+                i = end_bt;
+                continue;
+            }
+        }
+        if (seg.data[i] == ' ') sp++;
+    }
+    if (sp <= 0) return 0;
+    i32 rw = md_draw_inline_runs(0, 0, str_slice(seg, 0, len), 0, 0, 0, use_px, st, use_px,
+                                 dpi, tab_w, rgba(0, 0, 0, 0), DECO_NONE, 0, 0u, 0, 0);
+    i32 gap = avail_w - rw;
+    if (gap <= 0 || gap * 2 > avail_w) return 0;
+    return (gap << OS_FONT_ADV_SHIFT) / sp;
+}
+
+static b32 md_toggle_task_checkbox(NoteTab *tab, i64 check_off, b32 is_checked, f64 now_sec) {
+    if (!tab || check_off < 0 || check_off >= tab->doc.total_bytes) return 0;
+    i64 sc = tab->doc.cursor;
+    i64 sa = tab->doc.sel_anchor;
+    b32 ss = tab->doc.has_sel;
+    tab->doc.sel_anchor = check_off;
+    tab->doc.cursor = check_off + 1;
+    tab->doc.has_sel = 1;
+    b32 ok = doc_insert_text(&tab->doc, is_checked ? STR(" ") : STR("x"), now_sec, 0);
+    tab->doc.cursor = sc;
+    tab->doc.sel_anchor = sa;
+    tab->doc.has_sel = ss;
+    if (ok && tab->is_scratch && tab->scratch_dirty_since == 0.0) tab->scratch_dirty_since = now_sec;
+    return ok;
+}
+
+static i64 md_hit_doc_offset(const VisRowInfo *vr, Str lstr, i32 mouse_x, const EditorHitCtx *hc) {
+    if (vr->md_kind == MD_ROW_FENCE_BODY) {
+        i32 card_x = md_fence_card_x(hc->text_r, hc->text_pad_x, 0);
+        i32 code_x = card_x + ui_sc(hc->dpi, (f32)MD_CODE_PAD_X, MD_CODE_PAD_MIN) - hc->hscroll;
+        isize b = note_byte_from_x_px(lstr, vr->seg_start, vr->seg_end,
+                                      mouse_x - code_x, OS_FONT_CODE, hc->fpx, hc->eff_tab_w);
+        return vr->line_doc_start + (i64)b;
+    }
+    if (vr->md_kind == MD_ROW_RAW || vr->md_kind == MD_ROW_HR || vr->md_kind == MD_ROW_PAGE_BREAK ||
+        vr->md_kind == MD_ROW_DIRECTIVE || vr->md_kind == MD_ROW_IMAGE ||
+        vr->md_kind == MD_ROW_FENCE_OPEN || vr->md_kind == MD_ROW_FENCE_CLOSE ||
+        vr->md_kind == MD_ROW_TABLE_HDR || vr->md_kind == MD_ROW_TABLE_SEP || vr->md_kind == MD_ROW_TABLE_ROW) {
+        isize b = note_byte_from_x_px(lstr, vr->seg_start, vr->seg_end,
+                                      mouse_x - hc->base_x, OS_FONT_MONO, hc->fpx, hc->eff_tab_w);
+        return vr->line_doc_start + (i64)b;
+    }
+    i32 tx = hc->base_x;
+    i32 use_px = hc->fpx;
+    OS_FontStyle st = OS_FONT_REGULAR;
+    md_row_inline_layout(vr, lstr, hc->text_r, hc->base_x, hc->text_pad_x, hc->hscroll, hc->fpx, hc->dpi, hc->eff_tab_w, &tx, &st, &use_px);
+    if (mouse_x <= tx) return vr->line_doc_start + (i64)vr->seg_start;
+    Str seg = str_slice(lstr, vr->seg_start, vr->seg_end);
+    i32 jsp = md_row_just_sp_26_6(vr, seg, i32_max(1, hc->text_r.w - hc->text_pad_x * 2 - (tx - hc->base_x)), st, use_px, hc->dpi, hc->eff_tab_w);
+    MdLinkHit q = { .want_offset = 1, .target_x_26_6 = mouse_x * (1 << OS_FONT_ADV_SHIFT), .just_sp_26_6 = jsp };
+    (void)md_draw_inline_runs(0, 0, seg,
+                              tx, vr->y, vr->y, vr->row_h, st, use_px, hc->dpi, hc->eff_tab_w,
+                              rgba(0, 0, 0, 0), DECO_NONE, 0, 0u, 0, &q);
+    return vr->line_doc_start + (i64)vr->seg_start + (i64)q.hit_byte;
+}
+
 static Color md_inline_code_color(const ThemePalette *th) {
     b32 is_dark = (!th || ((i32)th->bg.r + (i32)th->bg.g + (i32)th->bg.b) < MD_LUMA_LIGHT) ? 1 : 0;
     return is_dark ? rgba(MD_WY_CODE_DK_R, MD_WY_CODE_DK_G, MD_WY_CODE_DK_B, RGBA_MAX)
@@ -26,8 +147,8 @@ static Color md_inline_code_color(const ThemePalette *th) {
 
 /* ---- Exact WYSIWYG Caret Measurement, Rendering & Vertical Nav ---- */
 
-static i32 md_visual_caret_x(const ThemePalette *th, Str seg, i32 tx, i32 row_y, i32 row_h,
-                             OS_FontStyle st, i32 use_px, f32 dpi, i32 tab_w, isize byte_off) {
+static i32 md_visual_caret_x_ex(const ThemePalette *th, Str seg, i32 tx, i32 row_y, i32 row_h,
+                                OS_FontStyle st, i32 use_px, f32 dpi, i32 tab_w, isize byte_off, i32 jsp) {
     if (!seg.data || seg.len <= 0 || byte_off <= 0) return tx;
     isize clamped = isize_clamp(0, byte_off, seg.len);
     MdLinkHit q;
@@ -35,9 +156,15 @@ static i32 md_visual_caret_x(const ThemePalette *th, Str seg, i32 tx, i32 row_y,
     q.span_q.active = 1;
     q.span_q.q_lo = clamped;
     q.span_q.q_hi = seg.len + 1;
+    q.just_sp_26_6 = jsp;
     i32 end_x = md_draw_inline_runs(0, th, seg, tx, row_y, row_y, row_h, st, use_px, dpi, tab_w,
                                     rgba(0, 0, 0, 0), DECO_NONE, 0, 0u, 0, &q);
     return q.span_q.has_lo ? q.span_q.x0 : end_x;
+}
+
+static i32 md_visual_caret_x(const ThemePalette *th, Str seg, i32 tx, i32 row_y, i32 row_h,
+                             OS_FontStyle st, i32 use_px, f32 dpi, i32 tab_w, isize byte_off) {
+    return md_visual_caret_x_ex(th, seg, tx, row_y, row_h, st, use_px, dpi, tab_w, byte_off, 0);
 }
 
 static void md_wy_draw_caret(NoteApp *app, const NoteTab *tab, SwCanvas *c, const ThemePalette *th,
@@ -61,7 +188,7 @@ static void md_wy_draw_caret(NoteApp *app, const NoteTab *tab, SwCanvas *c, cons
         return;
     }
     if (vr->md_kind == MD_ROW_FENCE_BODY) {
-        i32 code_x = card_x + ui_sc(dpi, (f32)MD_CODE_PAD_X, MD_CODE_PAD_MIN) - (app->word_wrap ? 0 : tab->scroll_x);
+        i32 code_x = card_x + ui_sc(dpi, (f32)MD_CODE_PAD_X, MD_CODE_PAD_MIN) - (note_tab_effective_word_wrap(app, tab) ? 0 : tab->scroll_x);
         i32 body_y = vr->y + vr->md_pad_top;
         i32 b_off = i32_clamp(vr->seg_start, (i32)rel_cur, vr->seg_end);
         i32 cx = code_x + note_measure_span_px(lstr, vr->seg_start, b_off, 0, OS_FONT_CODE, fpx, eff_tab_w);
@@ -86,13 +213,14 @@ static void md_wy_draw_caret(NoteApp *app, const NoteTab *tab, SwCanvas *c, cons
     i32 tx = base_x;
     i32 use_px = fpx;
     OS_FontStyle st = OS_FONT_REGULAR;
-    md_row_inline_layout(vr, lstr, text_r, base_x, text_pad_x, app->word_wrap ? 0 : tab->scroll_x,
+    md_row_inline_layout(vr, lstr, text_r, base_x, text_pad_x, note_tab_effective_word_wrap(app, tab) ? 0 : tab->scroll_x,
                          fpx, dpi, eff_tab_w, &tx, &st, &use_px);
     Str seg = str_slice(lstr, vr->seg_start, vr->seg_end);
     isize seg_off = (rel_cur > (i64)vr->seg_start)
                         ? isize_min((isize)(rel_cur - (i64)vr->seg_start), seg.len)
                         : 0;
-    i32 cx = md_visual_caret_x(th, seg, tx, content_y, hl_h, st, use_px, dpi, eff_tab_w, seg_off);
+    i32 jsp = md_row_just_sp_26_6(vr, seg, i32_max(1, text_r.w - text_pad_x * 2 - (tx - base_x)), st, use_px, dpi, eff_tab_w);
+    i32 cx = md_visual_caret_x_ex(th, seg, tx, content_y, hl_h, st, use_px, dpi, eff_tab_w, seg_off, jsp);
     Color bg_c = (vr->md_kind == MD_ROW_QUOTE) ? md_blend_color(th->bg, th->bar_bg, MD_BLEND_QUOTE_PCT) : th->bg;
     note_ime_draw_and_spot(app, c, th, inp, st, use_px, cx, content_y, hl_h, text_r, caret_w, bg_c);
 }
@@ -144,7 +272,7 @@ static isize md_nav_byte_for_x(const MdLineInfo *inf, Str lstr, i32 seg_start, i
 
 static b32 md_wy_draw_inline_sel_one(SwCanvas *c, const ThemePalette *th, const VisRowInfo *vr, Str seg,
                                      i32 tx, i32 content_y, i32 hl_h, OS_FontStyle st, i32 use_px,
-                                     f32 dpi, i32 tab_w, i64 slo, i64 shi, MdHlRect *hls, i32 *io_hl_n) {
+                                     f32 dpi, i32 tab_w, i32 jsp, i64 slo, i64 shi, MdHlRect *hls, i32 *io_hl_n) {
     i64 ov_lo = 0;
     i64 ov_hi = 0;
     b32 past_eol = 0;
@@ -156,10 +284,10 @@ static b32 md_wy_draw_inline_sel_one(SwCanvas *c, const ThemePalette *th, const 
     i32 sx0 = tx;
     i32 sx1 = tx;
     if (ov_hi > ov_lo) {
-        md_hl_map_inline_span(th, seg, tx, content_y, hl_h, st, use_px, dpi, tab_w,
+        md_hl_map_inline_span(th, seg, tx, content_y, hl_h, st, use_px, dpi, tab_w, jsp,
                               (isize)(ov_lo - row_lo), (isize)(ov_hi - row_lo), &sx0, &sx1);
     } else if (seg.len > 0) {
-        sx0 = md_visual_caret_x(th, seg, tx, content_y, hl_h, st, use_px, dpi, tab_w, seg.len);
+        sx0 = md_visual_caret_x_ex(th, seg, tx, content_y, hl_h, st, use_px, dpi, tab_w, seg.len, jsp);
         sx1 = sx0;
     }
     if (past_eol) sx1 += i32_max(NE_SEL_EOL_MIN_W, use_px / 2);
@@ -172,10 +300,10 @@ static b32 md_wy_draw_inline_sel_one(SwCanvas *c, const ThemePalette *th, const 
 
 static b32 md_wy_draw_inline_sel(SwCanvas *c, const ThemePalette *th, const NoteTab *tab, const VisRowInfo *vr,
                                  Str seg, i32 tx, i32 content_y, i32 hl_h, OS_FontStyle st, i32 use_px,
-                                 f32 dpi, i32 tab_w, i64 sel_lo, i64 sel_hi, b32 has_sel,
+                                 f32 dpi, i32 tab_w, i32 jsp, i64 sel_lo, i64 sel_hi, b32 has_sel,
                                  MdHlRect *hls, i32 *io_hl_n) {
     b32 hit = 0;
-    if (has_sel && md_wy_draw_inline_sel_one(c, th, vr, seg, tx, content_y, hl_h, st, use_px, dpi, tab_w,
+    if (has_sel && md_wy_draw_inline_sel_one(c, th, vr, seg, tx, content_y, hl_h, st, use_px, dpi, tab_w, jsp,
                                              sel_lo, sel_hi, hls, io_hl_n)) {
         hit = 1;
     }
@@ -185,7 +313,7 @@ static b32 md_wy_draw_inline_sel(SwCanvas *c, const ThemePalette *th, const Note
     for (i32 k = 0; k < cnt; ++k) {
         NoteSubCursor sc = ext->mc.curs[k];
         if (!sc.has_sel || sc.cur == sc.anc) continue;
-        if (md_wy_draw_inline_sel_one(c, th, vr, seg, tx, content_y, hl_h, st, use_px, dpi, tab_w,
+        if (md_wy_draw_inline_sel_one(c, th, vr, seg, tx, content_y, hl_h, st, use_px, dpi, tab_w, jsp,
                                       i64_min(sc.cur, sc.anc), i64_max(sc.cur, sc.anc), hls, io_hl_n)) {
             hit = 1;
         }
@@ -547,7 +675,33 @@ static b32 md_tbl_try_toggle_checkbox(NoteUi *ui, NoteTab *tab, const VisRowInfo
     return 1;
 }
 
-static i32 md_wrap_prose_segs(Str line, i32 marker_len, OS_FontStyle st, i32 use_px,
+static void md_wrap_break_token_cp(Str body, isize tok_s, isize tok_e, i32 marker_len,
+                                   OS_FontStyle st, i32 use_px, i32 eff_tab_w, i32 max_w,
+                                   NoteWrapSeg *segs, i32 max_segs, i32 *io_nseg,
+                                   isize *io_seg_start, i32 *io_seg_w) {
+    isize p = tok_s;
+    while (p < tok_e) {
+        i32 clen = 1;
+        if (body.data[p] >= UTF8_ASCII_LIMIT) {
+            i32 ul = editor_utf8_strict_len(body.data + p, body.data + tok_e, 0);
+            if (ul > 0) clen = ul;
+        }
+        i32 cw = note_measure_span_px(body, p, p + clen, *io_seg_w, st, use_px, eff_tab_w);
+        if (*io_seg_w > 0 && *io_seg_w + cw > max_w && p > *io_seg_start && *io_nseg + 1 < max_segs) {
+            segs[*io_nseg].start = marker_len + (i32)*io_seg_start;
+            segs[*io_nseg].end = marker_len + (i32)p;
+            segs[*io_nseg].width_px = *io_seg_w;
+            (*io_nseg)++;
+            *io_seg_start = p;
+            *io_seg_w = 0;
+            cw = note_measure_span_px(body, p, p + clen, 0, st, use_px, eff_tab_w);
+        }
+        *io_seg_w += cw;
+        p += clen;
+    }
+}
+
+static i32 md_wrap_prose_segs(Str line, i32 marker_len, i32 first_ind, OS_FontStyle st, i32 use_px,
                               i32 eff_tab_w, i32 max_w, NoteWrapSeg *segs, i32 max_segs) {
     Str body = str_slice(line, marker_len, line.len);
     if (body.len <= 0 || max_segs <= 0) {
@@ -559,7 +713,7 @@ static i32 md_wrap_prose_segs(Str line, i32 marker_len, OS_FontStyle st, i32 use
         }
         return 0;
     }
-    if (str_find(body, STR("](")) < 0) {
+    if (first_ind <= 0 && str_find(body, STR("](")) < 0) {
         i32 nseg = note_wrap_line(body, st, use_px, eff_tab_w, max_w, segs, max_segs);
         for (i32 i = 0; i < nseg; ++i) {
             segs[i].start += marker_len;
@@ -569,12 +723,14 @@ static i32 md_wrap_prose_segs(Str line, i32 marker_len, OS_FontStyle st, i32 use
     }
     i32 nseg = 0;
     isize seg_start = 0;
-    i32 seg_w = 0;
+    i32 seg_w = (first_ind > 0) ? first_ind : 0;
     isize pos = 0;
     for (i32 step = 0; step < MD_INLINE_MAX_STEPS && pos < body.len; ++step) {
         isize tok_s = pos;
         isize tok_e = pos;
         i32 tok_w = 0;
+        b32 is_ws = 0;
+        b32 is_plain = 0;
         if (body.data[pos] == '\\' && pos + 1 < body.len && md_is_esc_punct(body.data[pos + 1])) {
             tok_e = pos + 2;
             tok_w = os_text_width(st, use_px, str_slice(body, pos + 1, pos + 2));
@@ -590,9 +746,11 @@ static i32 md_wrap_prose_segs(Str line, i32 marker_len, OS_FontStyle st, i32 use
                 tok_w = os_text_width(st, use_px, str_slice(body, pos, pos + 1));
             }
         } else if (body.data[pos] == ' ' || body.data[pos] == '\t') {
+            is_ws = 1;
             while (tok_e < body.len && (body.data[tok_e] == ' ' || body.data[tok_e] == '\t')) tok_e++;
             tok_w = note_measure_span_px(body, tok_s, tok_e, seg_w, st, use_px, eff_tab_w);
         } else {
+            is_plain = 1;
             while (tok_e < body.len && body.data[tok_e] != ' ' && body.data[tok_e] != '\t' &&
                    body.data[tok_e] != '\\' && body.data[tok_e] != '[') {
                 tok_e++;
@@ -601,15 +759,38 @@ static i32 md_wrap_prose_segs(Str line, i32 marker_len, OS_FontStyle st, i32 use
             if (tok_e <= tok_s) tok_e = tok_s + 1;
             tok_w = os_text_width(st, use_px, str_slice(body, tok_s, tok_e));
         }
-        if (seg_w > 0 && seg_w + tok_w > max_w && tok_s > seg_start && nseg + 1 < max_segs) {
-            segs[nseg].start = marker_len + (i32)seg_start;
-            segs[nseg].end = marker_len + (i32)tok_s;
-            segs[nseg].width_px = seg_w;
-            nseg++;
-            seg_start = tok_s;
-            seg_w = 0;
+        if (is_ws) {
+            seg_w += tok_w;
+            if (seg_w >= max_w && tok_e < body.len && nseg + 1 < max_segs) {
+                segs[nseg].start = marker_len + (i32)seg_start;
+                segs[nseg].end = marker_len + (i32)tok_e;
+                segs[nseg].width_px = seg_w;
+                nseg++;
+                seg_start = tok_e;
+                seg_w = 0;
+            }
+        } else if (seg_w + tok_w > max_w) {
+            u32 first_cp = 0u;
+            b32 first_cjk = (is_plain && body.data[tok_s] >= UTF8_ASCII_LIMIT &&
+                             editor_utf8_strict_len(body.data + tok_s, body.data + tok_e, &first_cp) > 0 &&
+                             note_cp_is_cjk(first_cp)) ? 1 : 0;
+            if (!first_cjk && seg_w > 0 && tok_s > seg_start && nseg + 1 < max_segs) {
+                segs[nseg].start = marker_len + (i32)seg_start;
+                segs[nseg].end = marker_len + (i32)tok_s;
+                segs[nseg].width_px = seg_w;
+                nseg++;
+                seg_start = tok_s;
+                seg_w = 0;
+            }
+            if (is_plain && seg_w + tok_w > max_w && nseg + 1 < max_segs) {
+                md_wrap_break_token_cp(body, tok_s, tok_e, marker_len, st, use_px, eff_tab_w, max_w,
+                                       segs, max_segs, &nseg, &seg_start, &seg_w);
+            } else {
+                seg_w += tok_w;
+            }
+        } else {
+            seg_w += tok_w;
         }
-        seg_w += tok_w;
         pos = tok_e;
     }
     if (nseg < max_segs) {

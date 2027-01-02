@@ -987,3 +987,12 @@ void     os_crash_set_context(const char *context_utf8);
 b32      os_crash_maybe_run_viewer(int argc, char **argv);
 void     os_show_fatal_dialog(const char *title, const char *summary, const char *details, const char *log_path);
 void     os_reveal_in_file_manager(const char *file_path);
+
+typedef struct {
+    const char *id;
+    const char *label;
+    const char *args;
+} OS_TaskbarAction;
+b32      os_set_taskbar_actions(const char *app_name, const char *exe_path,
+                                const char *category_title,
+                                const OS_TaskbarAction *actions, isize action_count);

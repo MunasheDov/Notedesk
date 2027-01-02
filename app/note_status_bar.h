@@ -323,7 +323,20 @@ static void draw_status_bar(NoteUi *ui, NoteTab *tab, ChromeAnchors *ca) {
             }
             note_draw_status_muted(c, th, &row, gap_s, f11, fm11.line_height, NC_STAT_PILL_PAD, NC_STAT_MIN_LEFT_W, chrome_status_sel(app, tab));
             chrome_status_draw_codec_and_missing(ui, ca, tab, &row, gap_s, f11, fm11.line_height, 0, 0);
-            if (tab->word_mode) chrome_draw_status_pill(c, &row, gap_s, f11, fm11.line_height, note_tr_ctx(app, STR("status"), STR("Word")), th->accent_bg);
+            if (tab->word_mode) {
+                const NoteTabV3Ext *tv3 = note_tab_v3_get(tab);
+                if (tab->word_page_layout && tv3 && tv3->word_page_count > 0) {
+                    Str plbl = str_fmt(&app->frame, "Page %d / %d", i32_max(1, tv3->word_cur_page), tv3->word_page_count);
+                    if (chrome_draw_status_action_pill(ui, ca, &row, gap_s, f11, fm11.line_height,
+                                                       plbl, th->accent_bg,
+                                                       STR("Page Layout View \xC2\xB7 Click to toggle Pageless"))) {
+                        note_word_toggle_page_layout(app);
+                        *ui->f.needs_redraw = 1;
+                    }
+                } else {
+                    chrome_draw_status_pill(c, &row, gap_s, f11, fm11.line_height, note_tr_ctx(app, STR("status"), STR("Word")), th->accent_bg);
+                }
+            }
             i32 mc_n = note_mc_count(tab);
             if (mc_n > 1) {
                 if (chrome_draw_status_action_pill(ui, ca, &row, gap_s, f11, fm11.line_height,

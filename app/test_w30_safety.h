@@ -4,8 +4,12 @@
 i32 note_keybinds_cmd_name_dup_count(void);
 
 enum {
-    W30_FB_W = 800,
-    W30_FB_H = 600,
+    W30_FB_W   = 800,
+    W30_FB_H   = 600,
+    W30_ADDR_X = 200,
+    W30_ADDR_Y = 30,
+    W30_ADDR_W = 240,
+    W30_ADDR_H = 24,
 };
 
 static void w30_send_key_frame(NoteApp *app, SwCanvas *canvas, OS_Key key, u32 mods, f64 now_sec) {
@@ -115,8 +119,15 @@ static void test_w30_mode_and_focus_traps(void) {
     CHECK(app->focus == FOCUS_EDITOR);
     CHECK(str_find_nocase_from(str_from_cstr(app->status_msg), STR("Distraction-Free"), 0) >= 0);
 
-    /* Ctrl+L works normally when Distraction-Free is off */
+    /* Ctrl+L blocked when Address Bar is unrendered (addr_bar_rect.w <= 0) */
     app->distraction_free = 0;
+    app->addr_bar_rect = rect_make(0, 0, 0, 0);
+    CHECK(note_cmd_exec(app, CMD_FOCUS_ADDRESS, 22.5));
+    CHECK(app->focus == FOCUS_EDITOR);
+    CHECK(str_find_nocase_from(str_from_cstr(app->status_msg), STR("Address bar"), 0) >= 0);
+
+    /* Ctrl+L works normally when Distraction-Free is off and Address Bar is rendered */
+    app->addr_bar_rect = rect_make(W30_ADDR_X, W30_ADDR_Y, W30_ADDR_W, W30_ADDR_H);
     CHECK(note_cmd_exec(app, CMD_FOCUS_ADDRESS, 23.0));
     CHECK(app->focus == FOCUS_ADDRESS);
 

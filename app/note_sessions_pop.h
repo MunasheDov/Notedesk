@@ -79,6 +79,13 @@ typedef struct {
     char                inspect_name[NOTE_NAMED_SESS_NAME_CAP];
     NoteNamedSessDetail detail;
     b32                 dirty;
+    b32                 ctx_open;
+    b32                 ctx_just_opened;
+    i32                 ctx_x;
+    i32                 ctx_y;
+    Rect                ctx_rect;
+    b32                 ctx_pinned;
+    char                ctx_name[NOTE_NAMED_SESS_NAME_CAP];
 } NoteSessionsUi;
 
 static NoteSessionsUi *note_sessions_ui_ensure(NoteApp *app) {
@@ -186,6 +193,9 @@ static void note_sessions_pop_on_open(NoteApp *app) {
     if (!s) return;
     s->dirty = 1;
     s->filter_focused = 0;
+    s->ctx_open = 0;
+    s->ctx_just_opened = 0;
+    s->ctx_name[0] = 0;
     mem_zero(&s->scroll, sizeof(s->scroll));
     mem_zero(&s->detail_scroll, sizeof(s->detail_scroll));
     textbox_clear(&s->name_box);
@@ -221,15 +231,61 @@ static void note_sessions_do_delete(NoteApp *app, NoteSessionsUi *s, const char 
     cstr_copy_cstr(dname, (isize)sizeof(dname), name);
     if (note_named_sess_delete(app, str_from_cstr(dname))) {
         if (cstr_eq(app->active_session_name, dname)) app->active_session_name[0] = 0;
-        note_app_set_status_fmt(app, "Deleted session '%s'", dname);
+        note_app_set_status_fmt(app, "Deleted session '%s' \xE2\x80\x94 Ctrl+Z or Undo to restore", dname);
         s->dirty = 1;
         note_sessions_refresh(app, s);
     }
 }
 
+static b32 note_sessions_draw_pin_star(NoteUi *ui, Rect star_r, b32 pinned,
+                                       b32 allow_input, b32 row_hovered, b32 sel_only) {
+    NoteApp *app = ui->app;
+    SwCanvas *c = ui->f.c;
+    const OS_Input *inp = ui->f.inp;
+    const ThemePalette *th = ui->th;
+    f32 z = ui->f.scale;
+    Color star_gold = rgb_hex(note_recent_is_light_theme(th) ? (u32)REC_STAR_LIGHT_HEX
+                                                             : (u32)REC_STAR_DARK_HEX);
+    b32 star_hov = note_recent_pin_begin(c, inp, allow_input, star_r);
+    b32 row_pressed = (row_hovered && allow_input && inp->btn_down[OS_MBTN_LEFT]) ? 1 : 0;
+    b32 star_pressed = (star_hov && inp->btn_down[OS_MBTN_LEFT]) ? 1 : 0;
+    if (row_pressed || star_pressed) draw_rect_fill(c, star_r, th->active_bg);
+    else if (row_hovered || star_hov) draw_rect_fill(c, star_r, th->hover_bg);
+    else if (sel_only) draw_rect_fill(c, star_r, th->accent_bg);
+
+    Color scol = rgba(th->muted_text.r, th->muted_text.g, th->muted_text.b, REC_STAR_IDLE_ALPHA);
+    if (pinned) scol = sel_only ? th->accent_fg : star_gold;
+    else if (star_hov) scol = star_gold;
+    else if (sel_only) scol = rgba(th->accent_fg.r, th->accent_fg.g, th->accent_fg.b, REC_STAR_HOV_ALPHA);
+    else if (row_hovered) scol = rgba(th->muted_text.r, th->muted_text.g, th->muted_text.b, REC_STAR_HOV_ALPHA);
+    note_recent_draw_star(c, star_r, z, pinned, scol);
+    b32 clicked = 0;
+    if (star_hov) {
+        if (ui->f.cursor) *ui->f.cursor = OS_CURSOR_HAND;
+        Str tip = note_tr(app, pinned ? STR("Unpin session (remove from taskbar)")
+                                      : STR("Pin session to top & taskbar"));
+        note_chrome_set_tooltip(ui, &app->anchors, star_r, tip, 1);
+        if (inp->btn_pressed[OS_MBTN_LEFT]) clicked = 1;
+    }
+    note_recent_pin_end(c);
+    return clicked;
+}
+
+static void note_sessions_do_toggle_pin(NoteApp *app, NoteSessionsUi *s, const char *name) {
+    if (!app || !s || !name || !name[0]) return;
+    char pname[NOTE_NAMED_SESS_NAME_CAP];
+    cstr_copy_cstr(pname, (isize)sizeof(pname), name);
+    if (note_named_sess_toggle_pin(app, str_from_cstr(pname))) {
+        s->dirty = 1;
+        note_sessions_refresh(app, s);
+    }
+}
+
+#include "app/note_sess_ctx.h"
+
 static void note_sessions_handle_text_input(NoteApp *app, const OS_Input *inp, b32 *out_redraw) {
     NoteSessionsUi *s = note_sessions_ui_ensure(app);
-    if (!s || !inp) return;
+    if (!s || !inp || s->ctx_open) return;
     TextBox *tb = s->filter_focused ? &s->filter_box : &s->name_box;
     b32 changed = textbox_handle_input(tb, inp, &app->frame, 0);
     if (changed && s->filter_focused) {
@@ -246,7 +302,8 @@ static b32 note_sessions_handle_keys(NoteApp *app, const OS_Input *inp, b32 *out
     if (!app || !inp || app->popover != POP_SESSIONS || inp->key_count <= 0) return 0;
     NoteSessionsUi *s = note_sessions_ui_ensure(app);
     if (!s) return 0;
-    if (s->dirty) note_sessions_refresh(app, s);
+    note_sessions_sync_dirty(app, s);
+    if (note_sess_ctx_handle_keys(s, inp, out_redraw)) return 1;
 
     f32 z = note_app_effective_scale(app);
     i32 row_h = ui_sc(z, SESSPOP_ROW_H_DP, SESSPOP_ROW_MIN_H);
@@ -255,6 +312,14 @@ static b32 note_sessions_handle_keys(NoteApp *app, const OS_Input *inp, b32 *out
 
     for (isize i = 0; i < inp->key_count; ++i) {
         OS_Key k = inp->keys[i].key;
+        u32 mods = inp->keys[i].mods;
+        if (k == OS_KEY_Z && (mods & OS_MOD_CTRL) != 0u) {
+            TextBox *atb = s->filter_focused ? &s->filter_box : &s->name_box;
+            if (textbox_str(atb).len == 0 && note_sess_do_undo_delete(app, s)) {
+                if (out_redraw) *out_redraw = 1;
+                return 1;
+            }
+        }
         if (k == OS_KEY_TAB) {
             s->filter_focused = !s->filter_focused;
             app->focus = FOCUS_SESSION_NAME;
@@ -331,7 +396,7 @@ static Str note_sessions_theme_label(u32 theme_id) {
 
 static void note_sessions_draw_detail_pane(NoteUi *ui, UiFrame *puf, NoteSessionsUi *s,
                                            Rect pane, const NotePopFonts *pf,
-                                           Str home_s, Color warn_col,
+                                           Str home_s, Color warn_col, b32 allow_click,
                                            i32 *io_load_idx, i32 *io_upd_idx, i32 *io_del_idx) {
     NoteApp *app = ui->app;
     SwCanvas *c = ui->f.c;
@@ -382,7 +447,7 @@ static void note_sessions_draw_detail_pane(NoteUi *ui, UiFrame *puf, NoteSession
 
     if (act_row.w >= open_bw) {
         Rect open_r = rect_cut_left(&act_row, open_bw);
-        if (ui_button(puf, open_r, open_lbl, pf->f12, 1, 1, 1, 0).clicked) {
+        if (ui_button(puf, open_r, open_lbl, pf->f12, 1, 1, 1, 0).clicked && allow_click) {
             *io_load_idx = s->inspect_idx;
         }
         (void)rect_cut_left(&act_row, gap);
@@ -394,12 +459,12 @@ static void note_sessions_draw_detail_pane(NoteUi *ui, UiFrame *puf, NoteSession
             note_chrome_set_tooltip(ui, &app->anchors, upd_r,
                                     note_tr(app, STR("Overwrite this session with currently open tabs")), 0);
         }
-        if (ures.clicked) *io_upd_idx = s->inspect_idx;
+        if (ures.clicked && allow_click) *io_upd_idx = s->inspect_idx;
         (void)rect_cut_left(&act_row, gap);
     }
     if (act_row.w >= del_bw) {
         Rect del_r = rect_cut_right(&act_row, del_bw);
-        if (ui_button(puf, del_r, del_lbl, pf->f12, 1, 0, 0, 0).clicked) {
+        if (ui_button(puf, del_r, del_lbl, pf->f12, 1, 0, 0, 0).clicked && allow_click) {
             *io_del_idx = s->inspect_idx;
         }
     }
@@ -564,7 +629,7 @@ static void note_draw_sessions_popover(NoteUi *ui) {
 
     NoteSessionsUi *s = note_sessions_ui_ensure(app);
     if (!s) return;
-    if (s->dirty) note_sessions_refresh(app, s);
+    note_sessions_sync_dirty(app, s);
     note_sessions_ensure_detail(app, s);
 
     NotePopFonts pf = note_pop_fonts_calc(app, z);
@@ -596,6 +661,12 @@ static void note_draw_sessions_popover(NoteUi *ui) {
 
     i32 open_cnt = note_sessions_open_tab_count(app);
     b32 upd_active_clicked = 0;
+    const NoteAppV3State *v3_pr0 = note_app_v3_get(app);
+    Rect modal_r = (v3_pr0 && v3_pr0->last_pop_rect.w > 0) ? v3_pr0->last_pop_rect : body;
+    b32 over_ctx = note_sess_ctx_mouse_over(app, s, modal_r, c->w, c->h, z,
+                                            ui->f.inp->mouse_x, ui->f.inp->mouse_y);
+    UiFrame bg_f = puf;
+    if (over_ctx) bg_f.allow_input = 0;
 
     /* Workspace status row + 1-click Update Active button */
     Rect sub_r = rect_cut_top(&body, i32_max(pf.fm11.line_height, inp_h - SESSPOP_ROW_GAP_MN));
@@ -605,12 +676,12 @@ static void note_draw_sessions_popover(NoteUi *ui) {
         if (sub_r.w > ua_w + POP_ROW_MIN_SZ * 2) {
             Rect ua_r = rect_cut_right(&sub_r, ua_w);
             (void)rect_cut_right(&sub_r, gap);
-            UiBtnResult ures = ui_button(&puf, ua_r, ua_lbl, pf.f11, 1, 0, 0, 0);
+            UiBtnResult ures = ui_button(&bg_f, ua_r, ua_lbl, pf.f11, 1, 0, 0, 0);
             if (ures.hovered) {
                 Str tip = str_fmt(&app->frame, "Update '%s' with current tabs", app->active_session_name);
                 note_chrome_set_tooltip(ui, &app->anchors, ua_r, tip, 1);
             }
-            if (ures.clicked) upd_active_clicked = 1;
+            if (ures.clicked && !s->ctx_open) upd_active_clicked = 1;
         }
     }
     Str sub_txt = app->active_session_name[0]
@@ -636,33 +707,34 @@ static void note_draw_sessions_popover(NoteUi *ui) {
     (void)rect_cut_right(&inp_row, gap);
 
     b32 can_save = (typed_name.len > 0 && open_cnt > 0) ? 1 : 0;
-    if (ui_textbox(&puf, inp_row, &s->name_box, note_tr(app, STR("Save current workspace as\xE2\x80\xA6")),
+    if (ui_textbox(&bg_f, inp_row, &s->name_box, note_tr(app, STR("Save current workspace as\xE2\x80\xA6")),
                    app->focus == FOCUS_SESSION_NAME && !s->filter_focused)) {
         app->focus = FOCUS_SESSION_NAME;
         s->filter_focused = 0;
         app->anchors.textbox_clicked = 1;
         *ui->f.needs_redraw = 1;
     }
-    b32 save_clicked = ui_button(&puf, save_r, save_lbl, pf.f12, can_save, can_save, 1, 0).clicked;
+    b32 save_clicked = (!s->ctx_open && ui_button(&bg_f, save_r, save_lbl, pf.f12, can_save, can_save, 1, 0).clicked) ? 1 : 0;
 
     (void)rect_cut_top(&body, gap);
     draw_rect_fill(c, rect_cut_top(&body, 1), th->bar_border);
     (void)rect_cut_top(&body, gap);
 
-    /* Bottom footer hint */
+    /* Bottom footer hint + optional Undo-Delete banner */
     if (body.h > row_h + ftr_h + gap) {
         Rect ftr_r = rect_cut_bottom(&body, ftr_h);
         draw_rect_fill(c, rect_cut_bottom(&body, 1), th->bar_border);
         (void)rect_cut_bottom(&body, row_gap);
         Str hint_s = note_pop_ellipsize(
             &app->frame, OS_FONT_REGULAR, pf.f11,
-            note_tr(app, STR("Click or Enter: open \xC2\xB7 \xE2\x86\x91\xE2\x86\x93 / Hover: inspect tabs \xC2\xB7 Tab: switch input \xC2\xB7 Esc: close")),
+            note_tr(app, STR("Click/Enter: open \xC2\xB7 Right-click: menu/delete \xC2\xB7 Ctrl+Z: undo delete \xC2\xB7 Esc: close")),
             ftr_r.w);
         canvas_push_clip(c, ftr_r);
         draw_text(c, OS_FONT_REGULAR, pf.f11, ftr_r.x, ftr_r.y + (ftr_r.h - pf.fm11.line_height) / 2,
                   hint_s, th->muted_text);
         canvas_pop_clip(c);
     }
+    note_sess_draw_undo_bar(ui, &bg_f, s, &body, &pf, bg_f.allow_input && !s->ctx_open);
 
     char *home_buf = arena_push_raw(&app->frame, char, PATH_CAP);
     Str home_s = STR_EMPTY;
@@ -683,6 +755,10 @@ static void note_draw_sessions_popover(NoteUi *ui) {
     i32 load_idx = IDX_NONE;
     i32 upd_idx = IDX_NONE;
     i32 del_idx = IDX_NONE;
+    i32 pin_idx = IDX_NONE;
+    i32 rclick_idx = IDX_NONE;
+    i32 star_w = ui_sc(z, REC_STAR_COL_W_DP, REC_STAR_COL_W_MIN);
+    b32 row_allow = (bg_f.allow_input && !s->ctx_open) ? 1 : 0;
 
     /* Left pane: Filter bar + Column header + Scrollable 2-line session cards */
     if (s->count > 0 && left_pane.h > inp_h + row_h + gap) {
@@ -691,14 +767,14 @@ static void note_draw_sessions_popover(NoteUi *ui) {
         if (has_flt && flt_row.w > del_w + POP_ROW_MIN_SZ) {
             Rect clr_r = rect_cut_right(&flt_row, del_w);
             (void)rect_cut_right(&flt_row, row_gap);
-            if (ui_icon_button(&puf, clr_r, DRAW_ICON_CLOSE, 1, 0, 0, 1).clicked) {
+            if (ui_icon_button(&bg_f, clr_r, DRAW_ICON_CLOSE, 1, 0, 0, 1).clicked && !s->ctx_open) {
                 textbox_clear(&s->filter_box);
                 note_sessions_rebuild_filter(app, s);
                 note_sessions_ensure_detail(app, s);
                 *ui->f.needs_redraw = 1;
             }
         }
-        if (ui_textbox(&puf, flt_row, &s->filter_box,
+        if (ui_textbox(&bg_f, flt_row, &s->filter_box,
                        note_tr(app, STR("Filter sessions\xE2\x80\xA6")),
                        app->focus == FOCUS_SESSION_NAME && s->filter_focused)) {
             app->focus = FOCUS_SESSION_NAME;
@@ -732,9 +808,9 @@ static void note_draw_sessions_popover(NoteUi *ui) {
             i32 rhw = os_text_width(OS_FONT_BOLD, pf.f11, right_h);
             i32 right_x = hdr_r.x + hdr_r.w - del_w - row_gap - text_pad - rhw;
             canvas_push_clip(c, hdr_r);
-            draw_text(c, OS_FONT_BOLD, pf.f11, hdr_r.x + text_pad, hy,
+            draw_text(c, OS_FONT_BOLD, pf.f11, hdr_r.x + star_w + text_pad, hy,
                       note_tr(app, STR("Session")), th->muted_text);
-            if (right_x > hdr_r.x + text_pad + POP_ROW_MIN_SZ) {
+            if (right_x > hdr_r.x + star_w + text_pad + POP_ROW_MIN_SZ) {
                 draw_text(c, OS_FONT_BOLD, pf.f11, right_x, hy, right_h, th->muted_text);
             }
             canvas_pop_clip(c);
@@ -744,7 +820,7 @@ static void note_draw_sessions_popover(NoteUi *ui) {
         Rect list_sb = {0};
         b32 need_sb = 0;
         UiFrame list_f = {0};
-        if (note_pop_begin_scroll_list(ui, &puf, &left_pane, tot_h, sb_w, puf.allow_input,
+        if (note_pop_begin_scroll_list(ui, &bg_f, &left_pane, tot_h, sb_w, bg_f.allow_input,
                                        &s->scroll, &list_sb, &need_sb, &list_f)) {
             Rect list_r = left_pane;
             i64 now_unix = os_unix_time_sec();
@@ -760,9 +836,18 @@ static void note_draw_sessions_popover(NoteUi *ui) {
                 const NoteNamedSessInfo *it = &s->items[idx];
                 if ((fi & 1) != 0) draw_rect_fill(c, rr, alt_bg);
 
+                Rect full_rr = rr;
+                b32 can_rc = (puf.allow_input && !over_ctx &&
+                              ui_region_contains(list_r, ui->f.inp->mouse_x, ui->f.inp->mouse_y)) ? 1 : 0;
+                if (can_rc && ui->f.inp->btn_pressed[OS_MBTN_RIGHT] &&
+                    ui_region_contains(full_rr, ui->f.inp->mouse_x, ui->f.inp->mouse_y)) {
+                    rclick_idx = idx;
+                }
+
                 Rect del_slot = rect_cut_right(&rr, del_w);
                 (void)rect_cut_right(&rr, row_gap);
                 Rect del_r = rect_center_y(del_slot, del_sz);
+                Rect star_r = rect_cut_left(&rr, star_w);
 
                 b32 is_kbd = (fi == app->pop_kbd_idx) ? 1 : 0;
                 b32 is_insp = (idx == s->inspect_idx) ? 1 : 0;
@@ -771,7 +856,7 @@ static void note_draw_sessions_popover(NoteUi *ui) {
 
                 UiBtnResult rres = ui_list_row(&list_f, rr, STR_EMPTY, STR_EMPTY,
                                                pf.f12, is_kbd || (show_split && is_insp),
-                                               puf.allow_input);
+                                               row_allow);
                 if (rres.hovered) {
                     if (s->inspect_idx != idx) {
                         s->inspect_idx = idx;
@@ -782,9 +867,14 @@ static void note_draw_sessions_popover(NoteUi *ui) {
                         note_chrome_set_tooltip(ui, &app->anchors, rr, str_from_cstr(it->preview), 1);
                     }
                 }
-                if (rres.clicked) load_idx = idx;
+                if (rres.clicked && row_allow) load_idx = idx;
 
                 b32 sel_only = ((is_kbd || (show_split && is_insp)) && !rres.hovered) ? 1 : 0;
+                if (note_sessions_draw_pin_star(ui, star_r, it->pinned,
+                                                list_f.allow_input,
+                                                rres.hovered, sel_only) && row_allow) {
+                    pin_idx = idx;
+                }
                 Color fg_main = sel_only ? th->accent_fg : th->text;
                 Color fg_sub = sel_only ? th->accent_fg : th->muted_text;
                 i32 lh1 = pf.fm12.line_height;
@@ -852,17 +942,23 @@ static void note_draw_sessions_popover(NoteUi *ui) {
                     note_chrome_set_tooltip(ui, &app->anchors, del_r,
                                             note_tr(app, STR("Delete session")), 1);
                 }
-                if (dres.clicked) del_idx = idx;
+                if (dres.clicked && row_allow) del_idx = idx;
             }
             canvas_pop_clip(c);
-            if (need_sb) ui_scrollbar(&puf, list_sb, tot_h, (f32)list_r.h, &s->scroll);
+            if (need_sb) ui_scrollbar(&bg_f, list_sb, tot_h, (f32)list_r.h, &s->scroll);
         }
     }
 
     if (show_split && right_pane.w > 0 && right_pane.h > 0) {
-        note_sessions_draw_detail_pane(ui, &puf, s, right_pane, &pf, home_s, warn_col,
-                                       &load_idx, &upd_idx, &del_idx);
+        note_sessions_draw_detail_pane(ui, &bg_f, s, right_pane, &pf, home_s, warn_col,
+                                       row_allow, &load_idx, &upd_idx, &del_idx);
     }
+
+    if (rclick_idx >= 0 && rclick_idx < s->count) {
+        note_sess_ctx_open(s, ui->f.inp->mouse_x, ui->f.inp->mouse_y, &s->items[rclick_idx]);
+        *ui->f.needs_redraw = 1;
+    }
+    note_sess_ctx_draw_and_handle(ui, &puf, s, modal_r, pf.f12, puf.allow_input);
 
     note_surface_end(c);
 
@@ -879,6 +975,9 @@ static void note_draw_sessions_popover(NoteUi *ui) {
         *ui->f.needs_redraw = 1;
     } else if (del_idx >= 0 && del_idx < s->count) {
         note_sessions_do_delete(app, s, s->items[del_idx].name);
+        *ui->f.needs_redraw = 1;
+    } else if (pin_idx >= 0 && pin_idx < s->count) {
+        note_sessions_do_toggle_pin(app, s, s->items[pin_idx].name);
         *ui->f.needs_redraw = 1;
     } else if (load_idx >= 0 && load_idx < s->count) {
         note_sessions_do_load(app, &s->items[load_idx]);

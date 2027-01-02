@@ -55,14 +55,10 @@ static void editor_draw_empty_state(NoteUi *ui, Rect er, Rect vbar_r) {
     note_editor_canvas_end(c);
 }
 
-static inline b32 editor_at_top(i64 top_line, i32 top_sub) {
-    return (top_line <= 0 && top_sub <= 0) ? 1 : 0;
-}
-
+static inline b32 editor_at_top(i64 top_line, i32 top_sub) { return (top_line <= 0 && top_sub <= 0) ? 1 : 0; }
 static inline b32 editor_at_bottom(i64 top_line, i32 top_sub, i64 max_line, i32 max_sub) {
     return (top_line > max_line || (top_line == max_line && top_sub >= max_sub)) ? 1 : 0;
 }
-
 static inline i32 editor_subrow_h(i32 base_h, i32 pad_top, i32 pad_bot, i32 sub, i32 nseg) {
     i32 pt = (sub == 0) ? pad_top : 0;
     i32 pb = (sub == nseg - 1) ? pad_bot : 0;
@@ -657,7 +653,13 @@ static void editor_draw_ws_ideo(SwCanvas *c, i32 x, i32 y, i32 adv, i32 lh, f32 
 
 static i32 editor_row_from_y(const VisRowInfo *rows, i32 row_count, i32 mouse_y) {
     for (i32 ri = 0; ri < row_count; ++ri) {
-        if (mouse_y < rows[ri].y + rows[ri].row_h) return ri;
+        if (mouse_y < rows[ri].y + rows[ri].row_h) {
+            if (ri > 0 && mouse_y < rows[ri].y) {
+                i32 mid = (rows[ri - 1].y + rows[ri - 1].row_h + rows[ri].y) / 2;
+                return (mouse_y < mid) ? (ri - 1) : ri;
+            }
+            return ri;
+        }
     }
     return row_count - 1;
 }

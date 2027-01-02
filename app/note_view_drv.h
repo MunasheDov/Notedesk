@@ -94,6 +94,7 @@ static void nvd_word_on_enter(NoteApp *app, NoteTab *tab) {
     }
     if (tab->word_margin_l_in <= 0.0f) tab->word_margin_l_in = NVD_DEF_WORD_MARGIN_IN;
     if (tab->word_margin_r_in <= 0.0f) tab->word_margin_r_in = NVD_DEF_WORD_MARGIN_IN;
+    tab->word_page_layout = 1;
 }
 
 static void nvd_word_on_leave(NoteApp *app, NoteTab *tab) {

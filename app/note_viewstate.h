@@ -426,6 +426,7 @@ static b32 nvs_read_file_into(const char *fpath, NoteViewStateCache *dst, u64 *o
 
 void note_viewstate_free(NoteApp *app) {
     if (!app) return;
+    note_named_sess_trash_free(app);
     if (app->viewstate_cache) {
         os_mem_free(app->viewstate_cache);
         app->viewstate_cache = 0;

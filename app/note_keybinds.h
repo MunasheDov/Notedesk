@@ -263,6 +263,8 @@ static const NoteCmdNameEntry kNoteCmdNames[] = {
     { CMD_INSERT_LINE_ABOVE,       "insert_line_above" },
     { CMD_WORD_BLOCKQUOTE,         "word_blockquote" },
     { CMD_SPREADSHEET_COND,        "spreadsheet_cond" },
+    { CMD_SESSIONS_QUICK,          "sessions_quick" },
+    { CMD_UNDO_DELETE_SESSION,     "undo_delete_session" },
 };
 
 static const NoteKeyNameEntry kNoteKeyNames[] = {

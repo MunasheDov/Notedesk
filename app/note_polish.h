@@ -981,6 +981,7 @@ b32 note_app_register_open_with(NoteApp *app, b32 unregister) {
                                    countof(kNoteOpenWithExts), png, png_len);
     os_mem_free(png);
     scratch_end(scratch);
+    if (ok && app) note_named_sess_sync_taskbar(app);
 
     if (app) {
         note_app_set_status(app, ok ? "Registered NoteDesk in OS 'Open With'"

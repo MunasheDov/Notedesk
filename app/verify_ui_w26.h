@@ -262,6 +262,29 @@ static i32 vui_scen_w26_word_vector_icons_and_no_ln(VuiSession *s, const char *n
         vui_printf(1, "ASSERT_FAIL %s toggling line numbers OFF failed\n", name);
         viols++;
     }
+
+    /* Paginated Document Mode (multi-page sheets + pagebreak + Light & Dark) */
+    static const char kPagedDoc[] =
+        "# Quarterly Editorial Memo\n\n"
+        "Paragraph with **bold**, *italic*, <u>underline</u>, ~~strike~~, and ==highlight==.\n\n"
+        "<!-- pagebreak -->\n\n"
+        "## Page Two Section\n\n"
+        "Second page content rendered inside a distinct page rectangle.\n";
+    doc_set_text_mem(&tab->doc, STR(kPagedDoc));
+    tab->word_page_layout = 1;
+    tab->word_first_indent_in = 0.5f;
+    viols += vui_w15_step_light_dark(s, name);
+    const NoteTabV3Ext *ptv3 = note_tab_v3_get(tab);
+    if (!ptv3 || ptv3->word_page_count < 2) {
+        vui_printf(1, "ASSERT_FAIL %s expected >= 2 pages in paginated Document Mode\n", name);
+        viols++;
+    }
+
+    /* Browser-style Quick Session Switcher dropdown anchored to top-left tab-bar pill */
+    note_app_toggle_popover(app, POP_SESSIONS_QUICK);
+    viols += vui_w15_step_light_dark(s, name);
+    note_app_close_popover(app, 0);
+    viols += vui_step_frame(s, name);
     return viols;
 }
 

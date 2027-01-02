@@ -62,14 +62,30 @@ typedef struct {
     DragTextState drag_text_state;
 } NoteSplitSavedPane;
 
-static f32 g_split_sec_rem_px = 0.0f;
-static f32 g_split_sec_vel_px = 0.0f;
-static b32 g_split_picker_open = 0;
-static b32 g_split_sync_armed = 0;
-static i64 g_split_last_primary_top = 0;
-static i64 g_split_last_secondary_top = 0;
-static i32 g_split_last_primary_idx = IDX_NONE;
-static i32 g_split_last_secondary_idx = IDX_NONE;
+static f32   g_split_sec_rem_px = 0.0f;
+static f32   g_split_sec_vel_px = 0.0f;
+static f32   g_split_sec_wp_scroll_y = 0.0f;
+static f32   g_split_sec_wp_scroll_rem = 0.0f;
+static f32   g_split_sec_wp_scroll_vel = 0.0f;
+static i32   g_split_sec_wp_cur_page = 1;
+static i32   g_split_sec_wp_page_count = 1;
+static b32   g_split_sec_wp_center_req = 0;
+static void *g_split_sec_wp_pages = 0;
+static b32   g_split_picker_open = 0;
+static b32   g_split_sync_armed = 0;
+static i64   g_split_last_primary_top = 0;
+static i64   g_split_last_secondary_top = 0;
+static i32   g_split_last_primary_idx = IDX_NONE;
+static i32   g_split_last_secondary_idx = IDX_NONE;
+
+static void note_split_free_sec_wp_cache(void) {
+    if (!g_split_sec_wp_pages) return;
+    NoteWordPageCache *pc = (NoteWordPageCache *)g_split_sec_wp_pages;
+    os_mem_free(pc->rows);
+    os_mem_free(pc->page_first_row);
+    os_mem_free(pc);
+    g_split_sec_wp_pages = 0;
+}
 
 static void note_split_seed_from_tab(NoteApp *app, const NoteTab *t) {
     if (!app || !t) return;
@@ -82,6 +98,14 @@ static void note_split_seed_from_tab(NoteApp *app, const NoteTab *t) {
     app->split_has_sel = t->doc.has_sel;
     g_split_sec_rem_px = 0.0f;
     g_split_sec_vel_px = 0.0f;
+    const NoteTabV3Ext *ext = note_tab_v3_get(t);
+    g_split_sec_wp_scroll_y = ext ? ext->word_page_scroll_y : 0.0f;
+    g_split_sec_wp_scroll_rem = 0.0f;
+    g_split_sec_wp_scroll_vel = 0.0f;
+    g_split_sec_wp_cur_page = (ext && ext->word_cur_page > 0) ? ext->word_cur_page : 1;
+    g_split_sec_wp_page_count = (ext && ext->word_page_count > 0) ? ext->word_page_count : 1;
+    g_split_sec_wp_center_req = 0;
+    note_split_free_sec_wp_cache();
 }
 
 static void note_split_clamp_tab_state(NoteTab *t) {
@@ -129,6 +153,33 @@ static void note_split_swap_same_file_state(NoteApp *app, NoteTab *t) {
     g_split_sec_rem_px = tmp_rm;
     g_split_sec_vel_px = tmp_vl;
 
+    if (note_tab_v3_get(t) || g_split_sec_wp_pages || note_word_is_page_mode(t)) {
+        NoteTabV3Ext *ext = note_tab_v3_ensure(t);
+        if (ext) {
+            f32 tmp_wy = ext->word_page_scroll_y;
+            f32 tmp_wr = ext->word_page_scroll_rem;
+            f32 tmp_wv = ext->word_page_scroll_vel;
+            i32 tmp_cp = ext->word_cur_page;
+            i32 tmp_pc = ext->word_page_count;
+            b32 tmp_cr = ext->word_page_center_req;
+            void *tmp_wp = ext->word_pages;
+            ext->word_page_scroll_y = g_split_sec_wp_scroll_y;
+            ext->word_page_scroll_rem = g_split_sec_wp_scroll_rem;
+            ext->word_page_scroll_vel = g_split_sec_wp_scroll_vel;
+            ext->word_cur_page = g_split_sec_wp_cur_page;
+            ext->word_page_count = g_split_sec_wp_page_count;
+            ext->word_page_center_req = g_split_sec_wp_center_req;
+            ext->word_pages = g_split_sec_wp_pages;
+            g_split_sec_wp_scroll_y = tmp_wy;
+            g_split_sec_wp_scroll_rem = tmp_wr;
+            g_split_sec_wp_scroll_vel = tmp_wv;
+            g_split_sec_wp_cur_page = tmp_cp;
+            g_split_sec_wp_page_count = tmp_pc;
+            g_split_sec_wp_center_req = tmp_cr;
+            g_split_sec_wp_pages = tmp_wp;
+        }
+    }
+
     note_split_clamp_tab_state(t);
 }
 
@@ -141,6 +192,13 @@ void note_split_close(NoteApp *app) {
     app->split_tab = tab_h_nil();
     g_split_sec_rem_px = 0.0f;
     g_split_sec_vel_px = 0.0f;
+    g_split_sec_wp_scroll_y = 0.0f;
+    g_split_sec_wp_scroll_rem = 0.0f;
+    g_split_sec_wp_scroll_vel = 0.0f;
+    g_split_sec_wp_cur_page = 1;
+    g_split_sec_wp_page_count = 1;
+    g_split_sec_wp_center_req = 0;
+    note_split_free_sec_wp_cache();
     g_split_picker_open = 0;
     g_split_sync_armed = 0;
     g_split_last_primary_idx = IDX_NONE;
@@ -420,6 +478,14 @@ static void note_split_draw_secondary(NoteUi *ui, Rect sec_r, void (*draw_one)(N
     NoteSplitSavedPane saved;
     mem_zero(&saved, sizeof(saved));
     i32 saved_vbar_grab_y = 0;
+    NoteTabV3Ext *sec_ext = 0;
+    f32 saved_wp_y = 0.0f;
+    f32 saved_wp_rem = 0.0f;
+    f32 saved_wp_vel = 0.0f;
+    i32 saved_wp_cur = 1;
+    i32 saved_wp_cnt = 1;
+    b32 saved_wp_creq = 0;
+    void *saved_wp_pages = 0;
 
     if (same_file) {
         saved.top_line = cur_tab->top_line;
@@ -437,6 +503,26 @@ static void note_split_draw_secondary(NoteUi *ui, Rect sec_r, void (*draw_one)(N
         saved.selecting_text = cur_tab->selecting_text;
         saved.drag_text_state = cur_tab->drag_text_state;
         saved_vbar_grab_y = cur_tab->vbar_grab_y;
+
+        if (note_word_is_page_mode(cur_tab) || cur_tab->v3_ext || g_split_sec_wp_pages) {
+            sec_ext = note_tab_v3_ensure(cur_tab);
+            if (sec_ext) {
+                saved_wp_y = sec_ext->word_page_scroll_y;
+                saved_wp_rem = sec_ext->word_page_scroll_rem;
+                saved_wp_vel = sec_ext->word_page_scroll_vel;
+                saved_wp_cur = sec_ext->word_cur_page;
+                saved_wp_cnt = sec_ext->word_page_count;
+                saved_wp_creq = sec_ext->word_page_center_req;
+                saved_wp_pages = sec_ext->word_pages;
+                sec_ext->word_page_scroll_y = g_split_sec_wp_scroll_y;
+                sec_ext->word_page_scroll_rem = g_split_sec_wp_scroll_rem;
+                sec_ext->word_page_scroll_vel = g_split_sec_wp_scroll_vel;
+                sec_ext->word_cur_page = g_split_sec_wp_cur_page;
+                sec_ext->word_page_count = g_split_sec_wp_page_count;
+                sec_ext->word_page_center_req = 0;
+                sec_ext->word_pages = g_split_sec_wp_pages;
+            }
+        }
 
         cur_tab->top_line = app->split_top_line;
         cur_tab->top_subrow = app->split_top_sub;
@@ -518,6 +604,21 @@ static void note_split_draw_secondary(NoteUi *ui, Rect sec_r, void (*draw_one)(N
         cur_tab->dragging_hbar = saved.dragging_hbar;
         cur_tab->selecting_text = saved.selecting_text;
         cur_tab->drag_text_state = saved.drag_text_state;
+        if (sec_ext) {
+            g_split_sec_wp_scroll_y = sec_ext->word_page_scroll_y;
+            g_split_sec_wp_scroll_rem = sec_ext->word_page_scroll_rem;
+            g_split_sec_wp_scroll_vel = sec_ext->word_page_scroll_vel;
+            g_split_sec_wp_cur_page = sec_ext->word_cur_page;
+            g_split_sec_wp_page_count = sec_ext->word_page_count;
+            g_split_sec_wp_pages = sec_ext->word_pages;
+            sec_ext->word_page_scroll_y = saved_wp_y;
+            sec_ext->word_page_scroll_rem = saved_wp_rem;
+            sec_ext->word_page_scroll_vel = saved_wp_vel;
+            sec_ext->word_cur_page = saved_wp_cur;
+            sec_ext->word_page_count = saved_wp_cnt;
+            sec_ext->word_page_center_req = saved_wp_creq;
+            sec_ext->word_pages = saved_wp_pages;
+        }
     } else {
         app->active_tab = saved_active;
     }

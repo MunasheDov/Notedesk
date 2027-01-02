@@ -881,6 +881,7 @@ void note_word_toggle_mode(NoteApp *app) {
         }
         if (tab->word_margin_l_in <= 0.0f) tab->word_margin_l_in = WFMT_DEF_MARGIN_IN;
         if (tab->word_margin_r_in <= 0.0f) tab->word_margin_r_in = WFMT_DEF_MARGIN_IN;
+        tab->word_page_layout = 1;
         note_app_set_status(app, "Word Processing Mode ON");
     } else {
         WordPreModeState *st = word_fmt_pre_state_slot(tab->tab_uid, 0);

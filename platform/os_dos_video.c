@@ -847,3 +847,13 @@ b32 os_subproc_is_alive(OS_Subproc *p, i32 *ec) {
 }
 
 void os_subproc_kill(OS_Subproc *p) { (void)p; }
+
+b32 os_set_taskbar_actions(const char *a, const char *e, const char *c,
+                           const OS_TaskbarAction *act, isize n) {
+    (void)a;
+    (void)e;
+    (void)c;
+    (void)act;
+    (void)n;
+    return 0;
+}

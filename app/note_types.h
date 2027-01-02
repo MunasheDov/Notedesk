@@ -149,7 +149,7 @@ enum {
     POP_FIRST_RUN     = 27,
     POP_SESSIONS      = 28,
     POP_MARGIN        = 29,
-    POP_NAV_HIST      = 30, POP_ENCODING = 31,
+    POP_NAV_HIST      = 30, POP_ENCODING = 31, POP_SESSIONS_QUICK = 32,
 };
 typedef u32 NoteContextKind;
 enum {

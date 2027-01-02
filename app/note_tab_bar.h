@@ -314,6 +314,108 @@ static void draw_tab_bar_strip(NoteUi *ui, ChromeAnchors *ca, const TabDrawCtx *
     canvas_pop_clip(c);
 }
 
+static void draw_tab_bar_workspace_btn(NoteUi *ui, ChromeAnchors *ca, NoteAppV3State *v3,
+                                       Rect *io_bar, i32 tabs_h, i32 f12, i32 lh12, f32 z,
+                                       f32 dot_r, i32 dot_d) {
+    enum {
+        NC_WS_MIN_BAR_W   = 260,
+        NC_WS_LBL_BAR_W   = 880,
+        NC_WS_LBL_MAX_TAB = 6,
+        NC_WS_MAX_NAME_DP = 132,
+        NC_WS_MAX_DIV     = 4,
+        NC_WS_CHEV_MIN    = 8,
+        NC_WS_GRID_MIN    = 9,
+        NC_WS_PAD_MIN     = 5,
+        NC_WS_GAP_MIN     = 3,
+    };
+    static const f32 NC_WS_CHEV_DP = 9.0f;
+    static const f32 NC_WS_GRID_DP = 10.0f;
+    static const f32 NC_WS_PAD_DP  = 6.0f;
+    static const f32 NC_WS_GAP_DP  = 4.0f;
+
+    NoteApp *app = ui->app;
+    SwCanvas *c = ui->f.c;
+    const ThemePalette *th = ui->th;
+    if (v3) v3->session_btn_rect = rect_make(0, 0, 0, 0);
+    if (!io_bar || io_bar->w < NC_WS_MIN_BAR_W) return;
+
+    i32 pad_x = ui_sc(z, NC_WS_PAD_DP, NC_WS_PAD_MIN);
+    i32 gap_x = ui_sc(z, NC_WS_GAP_DP, NC_WS_GAP_MIN);
+    i32 chev_sz = ui_sc(z, NC_WS_CHEV_DP, NC_WS_CHEV_MIN);
+    i32 grid_sz = ui_sc(z, NC_WS_GRID_DP, NC_WS_GRID_MIN);
+
+    b32 has_active = (app->active_session_name[0] != 0) ? 1 : 0;
+    b32 show_lbl = (has_active ||
+                    (app->tab_count <= NC_WS_LBL_MAX_TAB &&
+                     c->w >= ui_sc(z, (f32)NC_WS_LBL_BAR_W, NC_WS_LBL_BAR_W))) ? 1 : 0;
+    Str raw_lbl = has_active ? str_from_cstr(app->active_session_name) : note_tr(app, STR("Sessions"));
+    OS_FontStyle fst = has_active ? OS_FONT_BOLD : OS_FONT_REGULAR;
+
+    i32 lead_w = has_active ? dot_d : grid_sz;
+    i32 max_w = i32_min(ui_sc(z, (f32)NC_WS_MAX_NAME_DP, NC_WS_MAX_NAME_DP),
+                        i32_max(pad_x * 2 + lead_w + gap_x + chev_sz, io_bar->w / NC_WS_MAX_DIV));
+    i32 lbl_w = show_lbl ? os_text_width(fst, f12, raw_lbl) : 0;
+    i32 want_w = pad_x * 2 + lead_w + (show_lbl ? (gap_x + lbl_w) : 0) + gap_x + chev_sz;
+    i32 btn_w = i32_clamp(pad_x * 2 + lead_w + gap_x + chev_sz, want_w, i32_max(pad_x * 2 + lead_w + gap_x + chev_sz, max_w));
+    if (btn_w >= io_bar->w) return;
+
+    Rect slot = rect_cut_left(io_bar, btn_w);
+    Rect vis_r = rect_make(slot.x, slot.y, i32_max(1, slot.w - 1), i32_max(1, tabs_h - 1));
+    if (v3) v3->session_btn_rect = slot;
+
+    b32 is_open = (app->popover == POP_SESSIONS_QUICK || app->popover == POP_SESSIONS) ? 1 : 0;
+    UiBtnResult res = ui_button(&ui->f, vis_r, STR_EMPTY, f12, 1, is_open, 0, 1);
+    draw_rect_fill(c, rect_get_right(slot, 1), th->bar_border);
+    if (is_open && vis_r.w > 2) {
+        draw_rect_fill(c, rect_get_bottom(vis_r, NC_TAB_STRIPE_H), th->accent_bg);
+    }
+
+    Color fg = (is_open || has_active) ? th->text : th->muted_text;
+    i32 lx = vis_r.x + pad_x;
+    i32 rx = vis_r.x + vis_r.w - pad_x;
+
+    canvas_push_clip(c, vis_r);
+    if (has_active) {
+        Color dcol = th->accent_bg;
+        draw_circle_aa(c, (f32)lx + dot_r, (f32)vis_r.y + (f32)vis_r.h * NC_HALF_F32,
+                       dot_r, dcol, rgba(0, 0, 0, 0), 0.0f);
+        lx += dot_d + gap_x;
+    } else {
+        i32 gsq = i32_max(2, (grid_sz - 2) / 2);
+        i32 gtot = gsq * 2 + 2;
+        i32 gx = lx;
+        i32 gy = vis_r.y + (vis_r.h - gtot) / 2;
+        draw_rect_fill(c, rect_make(gx, gy, gsq, gsq), fg);
+        draw_rect_fill(c, rect_make(gx + gsq + 2, gy, gsq, gsq), fg);
+        draw_rect_fill(c, rect_make(gx, gy + gsq + 2, gsq, gsq), fg);
+        draw_rect_fill(c, rect_make(gx + gsq + 2, gy + gsq + 2, gsq, gsq), fg);
+        lx += gtot + gap_x;
+    }
+
+    Rect chev_r = rect_make(rx - chev_sz, vis_r.y + (vis_r.h - chev_sz) / 2, chev_sz, chev_sz);
+    draw_icon_aa(c, chev_r, DRAW_ICON_CHEVRON_DOWN, fg);
+    i32 text_max = i32_max(0, chev_r.x - gap_x - lx);
+    if (show_lbl && text_max > 0) {
+        char ebuf[NOTE_TITLE_CAP];
+        Str fit_lbl = ui_ellipsize_text(raw_lbl, fst, f12, text_max, ebuf, (isize)sizeof(ebuf));
+        draw_text(c, fst, f12, lx, vis_r.y + (vis_r.h - lh12) / 2, fit_lbl, fg);
+    }
+    canvas_pop_clip(c);
+
+    if (res.clicked) {
+        chrome_toggle_pop(ui, ca, POP_SESSIONS_QUICK);
+    } else if (res.hovered && ui->f.allow_input && ui->f.inp->btn_pressed[OS_MBTN_MIDDLE]) {
+        chrome_toggle_pop(ui, ca, POP_SESSIONS);
+    }
+    if (res.hovered) {
+        Str base_tip = has_active
+                           ? str_fmt(&app->frame, "Workspace: %s \xC2\xB7 Click to switch", app->active_session_name)
+                           : note_tr(app, STR("Workspaces & Sessions \xC2\xB7 Click to switch or save"));
+        chrome_set_tooltip(ui, ca, vis_r, note_cmd_fmt_tip(app, str_to_cstr(&app->frame, base_tip), CMD_SESSIONS_QUICK), 1);
+    }
+    chrome_kbd_rclick(ui, vis_r, CMD_SESSIONS_QUICK);
+}
+
 static void draw_tab_bar(NoteUi *ui, ChromeAnchors *ca) {
     NoteApp *app = ui->app;
     SwCanvas *c = ui->f.c;
@@ -344,6 +446,12 @@ static void draw_tab_bar(NoteUi *ui, ChromeAnchors *ca) {
     i32 win_ctrl_w = custom_chrome ? (win_btn_w * NC_WIN_BTN_COUNT) : 0;
     Rect win_ctrl_r = rect_cut_right(&bar, win_ctrl_w);
     i32 win_ctrl_x0 = win_ctrl_r.x;
+
+    f32 dot_r = f32_max(NC_DIRTY_DOT_R_MIN, NC_DIRTY_DOT_R_DP * z);
+    i32 dot_d = i32_max(NC_DIRTY_DOT_MIN_D, (i32)(dot_r + dot_r + NC_HALF_F32));
+    NoteAppV3State *v3_st = note_app_v3_ensure(app);
+    draw_tab_bar_workspace_btn(ui, ca, v3_st, &bar, tabs_h, f12, fm12.line_height, z, dot_r, dot_d);
+
     i32 drag_min_w = custom_chrome
                          ? i32_min(ui_sc(z, NC_WIN_DRAG_MIN_DP, NC_MIN_WIN_DRAG_W),
                                    i32_max(0, bar.w / NC_WIN_DRAG_MAX_DIV))
@@ -358,8 +466,6 @@ static void draw_tab_bar(NoteUi *ui, ChromeAnchors *ca) {
     i32 pin_min_w = i32_max(tab_x_w + gap_s, ui_sc(z, NC_TAB_PIN_MIN_DP, NC_MIN_TAB_PIN_W));
     i32 pin_max_w = i32_max(pin_min_w, pref_min_w);
 
-    f32 dot_r = f32_max(NC_DIRTY_DOT_R_MIN, NC_DIRTY_DOT_R_DP * z);
-    i32 dot_d = i32_max(NC_DIRTY_DOT_MIN_D, (i32)(dot_r + dot_r + NC_HALF_F32));
     Color dirty_dot_col = rgba(th->find_cur_bg.r, th->find_cur_bg.g, th->find_cur_bg.b, RGBA_MAX);
     Color warn_col = chrome_warn_amber(th);
 
@@ -446,7 +552,6 @@ static void draw_tab_bar(NoteUi *ui, ChromeAnchors *ca) {
     Rect pin_strip = rect_make(strip.x, strip.y, pinned_w, strip.h);
     Rect unpin_strip = rect_make(strip.x + pinned_w, strip.y, i32_max(0, strip.w - pinned_w), strip.h);
 
-    NoteAppV3State *v3_st = note_app_v3_ensure(app);
     i32 max_scroll_x = has_overflow ? i32_max(0, unpinned_total_w - unpin_strip.w) : 0;
     i32 scroll_x = 0;
     if (v3_st) {

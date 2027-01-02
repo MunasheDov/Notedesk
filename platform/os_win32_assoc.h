@@ -423,3 +423,5 @@ void os_sync_shell_icons(const char *app_name, b32 force_notify) {
     scratch_end(scratch);
     win32_assoc_unload(&api);
 }
+
+#include "platform/os_win32_jumplist.h"

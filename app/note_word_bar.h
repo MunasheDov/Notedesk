@@ -301,10 +301,13 @@ void note_word_draw_format_bar(NoteUi *ui, Rect bar_r) {
     word_bar_draw_sep(c, th, &row, sep_w, &overflow);
     word_bar_draw_cmd_group(ui, &row, f12, kWordBarBlocks, WBAR_BLOCK_COUNT, can_edit, fmt_flags, &overflow);
 
-    /* Group 6: Page Layout, Paper Size, Reveal Codes & Document Map */
+    /* Group 6: Page Layout, Paper Size, Page Break, Reveal Codes & Document Map */
     word_bar_draw_sep(c, th, &row, sep_w, &overflow);
     b32 page_on = (can_edit && tab->word_page_layout) ? 1 : 0;
-    if (word_bar_slot(ui, &row, f12, STR("Page"), STR("Toggle Page Layout View"), can_edit, page_on, &overflow)) {
+    if (word_bar_slot(ui, &row, f12, STR("Page"),
+                      page_on ? STR("Page Layout (Paginated) \xE2\x80\x94 Click for Pageless")
+                              : STR("Pageless View \xE2\x80\x94 Click for Page Layout"),
+                      can_edit, page_on, &overflow)) {
         note_word_toggle_page_layout(app);
         *ui->f.needs_redraw = 1;
     }
@@ -319,6 +322,12 @@ void note_word_draw_format_bar(NoteUi *ui, Rect bar_r) {
         note_app_set_status(app, tab->word_paper_a4 ? "Paper Size: A4 (210x297mm)"
                                                     : "Paper Size: US Letter (8.5x11in)");
         *ui->f.needs_redraw = 1;
+    }
+    if (word_bar_slot(ui, &row, f12, STR("Break"), STR("Insert Page Break"), can_edit, 0, &overflow) && can_edit) {
+        if (note_word_exec_fmt(app, NOTE_WFMT_PAGE_BREAK, ui->now_sec)) {
+            app->focus = FOCUS_EDITOR;
+            *ui->f.needs_redraw = 1;
+        }
     }
     if (word_bar_icon_slot(ui, &row, DRAW_ICON_CODE,
                            STR("Toggle WordPerfect Reveal Codes (Alt+F3)"),

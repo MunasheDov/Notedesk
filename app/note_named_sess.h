@@ -123,6 +123,36 @@ static b32 nds_make_dir(const NoteApp *app, char *out_dir, isize cap) {
     return 1;
 }
 
+static void nds_match_existing_stem(const char *sdir, Str safe, char *out_stem, isize cap) {
+    if (!sdir || !sdir[0] || safe.len <= 0 || !out_stem || cap <= 1) return;
+    ArenaTemp sc = scratch_begin(0, 0);
+    OS_DirEntry *entries = arena_push(sc.arena, OS_DirEntry, NDS_DIR_LIST_MAX);
+    isize cnt = os_fs_list_dir(sdir, entries, NDS_DIR_LIST_MAX);
+    for (isize i = 0; i < cnt; ++i) {
+        if (entries[i].is_dir) continue;
+        Str fn = str_from_cstr(entries[i].name);
+        if (!str_ends_with(fn, STR(".ndsess")) || fn.len <= (isize)NDS_EXT_LEN) continue;
+        Str stem = str_slice(fn, 0, fn.len - (isize)NDS_EXT_LEN);
+        if (str_eq(stem, safe)) {
+            cstr_copy(out_stem, cap, stem);
+            scratch_end(sc);
+            return;
+        }
+    }
+    for (isize i = 0; i < cnt; ++i) {
+        if (entries[i].is_dir) continue;
+        Str fn = str_from_cstr(entries[i].name);
+        if (!str_ends_with(fn, STR(".ndsess")) || fn.len <= (isize)NDS_EXT_LEN) continue;
+        Str stem = str_slice(fn, 0, fn.len - (isize)NDS_EXT_LEN);
+        if (str_eq_nocase(stem, safe)) {
+            cstr_copy(out_stem, cap, stem);
+            scratch_end(sc);
+            return;
+        }
+    }
+    scratch_end(sc);
+}
+
 static b32 nds_make_file_path(const NoteApp *app, Str name, char *out_dir, isize dir_cap,
                               char *out_path, isize path_cap) {
     if (!out_path || path_cap <= 1) return 0;
@@ -137,6 +167,7 @@ static b32 nds_make_file_path(const NoteApp *app, Str name, char *out_dir, isize
         scratch_end(sc);
         return 0;
     }
+    nds_match_existing_stem(dbuf, str_from_cstr(safe), safe, (isize)sizeof(safe));
     isize n = cstr_fmt(out_path, path_cap, "%s/%s.ndsess", dbuf, safe);
     scratch_end(sc);
     if (n <= 0 || n >= path_cap) {
@@ -285,6 +316,9 @@ static b32 nds_read_tab_rec(NdbcReader *pr, NoteNamedSessTab *rec) {
     return pr->failed ? 0 : 1;
 }
 
+static b32  nds_pin_is_pinned(const NoteApp *app, Str name);
+static void nds_trash_evict_name(NoteApp *app, Str name);
+
 b32 note_named_sess_save(NoteApp *app, Str name) {
     if (!app || !app->tabs) return 0;
     Str clean = str_trim(name);
@@ -419,7 +453,9 @@ b32 note_named_sess_save(NoteApp *app, Str name) {
     }
     os_mem_free(raw);
     if (ok) {
+        nds_trash_evict_name(app, clean);
         cstr_copy(app->active_session_name, (isize)sizeof(app->active_session_name), clean);
+        if (nds_pin_is_pinned(app, clean)) note_named_sess_sync_taskbar(app);
         note_app_set_status_fmt(app, "Saved session '%.*s' (%d %s)",
                                 (i32)clean.len, clean.cdata,
                                 saved_count, (saved_count == 1) ? "tab" : "tabs");
@@ -781,6 +817,8 @@ static b32 nds_probe_file_full(const char *fpath, const char *fname, b32 verify_
     return ok;
 }
 
+#include "app/note_sess_pin.h"
+
 b32 note_named_sess_inspect(const NoteApp *app, Str name, NoteNamedSessDetail *out) {
     if (!app || !out) return 0;
     mem_zero(out, sizeof(*out));
@@ -788,11 +826,15 @@ b32 note_named_sess_inspect(const NoteApp *app, Str name, NoteNamedSessDetail *o
     char *fpath = arena_push_raw(sc.arena, char, PATH_CAP);
     b32 ok = nds_make_file_path(app, name, 0, 0, fpath, PATH_CAP) &&
              nds_probe_file_full(fpath, 0, 0, 0, out);
+    if (ok) {
+        out->info.pinned = nds_pin_is_pinned(app, str_from_cstr(out->info.name));
+    }
     scratch_end(sc);
     return ok;
 }
 
 static b32 nds_info_comes_before(const NoteNamedSessInfo *a, const NoteNamedSessInfo *b) {
+    if (a->pinned != b->pinned) return a->pinned ? 1 : 0;
     if (a->saved_unix != b->saved_unix) return (a->saved_unix > b->saved_unix) ? 1 : 0;
     isize i = 0;
     while (a->name[i] && b->name[i]) {
@@ -821,6 +863,8 @@ i32 note_named_sess_list(const NoteApp *app, NoteNamedSessInfo *out, i32 cap) {
     }
 
     char *fpath = arena_push_raw(sc.arena, char, PATH_CAP);
+    NdsPinName *pins = arena_push(sc.arena, NdsPinName, NOTE_NAMED_SESS_MAX_LIST);
+    i32 pin_cnt = nds_pin_load_list(app, pins, NOTE_NAMED_SESS_MAX_LIST);
     i32 count = 0;
     i32 limit = i32_min(cap, NOTE_NAMED_SESS_MAX_LIST);
     for (isize i = 0; i < n && count < limit; ++i) {
@@ -830,6 +874,8 @@ i32 note_named_sess_list(const NoteApp *app, NoteNamedSessInfo *out, i32 cap) {
         isize plen = cstr_fmt(fpath, PATH_CAP, "%s/%s", sdir, entries[i].name);
         if (plen <= 0 || plen >= PATH_CAP) continue;
         if (nds_probe_file_full(fpath, entries[i].name, 0, &out[count], 0)) {
+            out[count].pinned =
+                (nds_pin_find_idx(pins, pin_cnt, str_from_cstr(out[count].name)) >= 0) ? 1 : 0;
             count++;
         }
     }
@@ -851,12 +897,26 @@ i32 note_named_sess_list(const NoteApp *app, NoteNamedSessInfo *out, i32 cap) {
 
 b32 note_named_sess_delete(NoteApp *app, Str name) {
     if (!app) return 0;
+    Str clean = str_trim(name);
+    if (clean.len <= 0) return 0;
     ArenaTemp sc = scratch_begin(0, 0);
     char *fpath = arena_push_raw(sc.arena, char, PATH_CAP);
-    b32 ok = nds_make_file_path(app, name, 0, 0, fpath, PATH_CAP) && os_fs_remove(fpath);
-    if (ok && app->active_session_name[0] &&
-        str_eq_nocase(str_from_cstr(app->active_session_name), str_trim(name))) {
-        app->active_session_name[0] = 0;
+    b32 ok = 0;
+    if (nds_make_file_path(app, clean, 0, 0, fpath, PATH_CAP)) {
+        u8 *backup = 0;
+        isize backup_len = 0;
+        (void)os_fs_read_file(fpath, NDS_MAX_FILE_BYTES, &backup, &backup_len);
+        b32 was_pinned = nds_pin_is_pinned(app, clean);
+        b32 was_active = (app->active_session_name[0] &&
+                          str_eq_nocase(str_from_cstr(app->active_session_name), clean)) ? 1 : 0;
+        ok = os_fs_remove(fpath);
+        if (ok) {
+            nds_trash_push(app, clean, backup, backup_len, was_pinned, was_active);
+            if (was_active) app->active_session_name[0] = 0;
+            if (nds_pin_remove_name(app, clean)) note_named_sess_sync_taskbar(app);
+        } else {
+            os_mem_free(backup);
+        }
     }
     scratch_end(sc);
     return ok;

@@ -56,6 +56,7 @@ enum {
     NOTE_IPC_PREFIX_LEN   = 12,    NOTE_CTL_PREFIX_LEN   = 6,
     NOTE_EP_PREFIX_LEN    = 11,    NOTE_POS_PREFIX_LEN   = 6,
     NOTE_SIZE_PREFIX_LEN  = 7,     NOTE_ADOPT_PREFIX_LEN = 12,
+    NOTE_SESS_PREFIX_LEN  = 10,
     NOTE_CLI_WIN_MIN_W    = 320,   NOTE_CLI_WIN_MIN_H    = 240,
     NOTE_CLI_WIN_MAX_DIM  = 7680,  NOTE_CTL_INIT_CAP     = 4096,
     NOTE_CTL_CHUNK        = 16384, NOTE_CTL_GROW         = 2,
@@ -71,7 +72,7 @@ typedef struct {
     b32                 new_window, has_pos_override, has_size_override, want_maximized;
     i32                 pos_x, pos_y, size_w, size_h;
     const char         *adopt_tab_path, *diff_left, *diff_right, *bench_out, *prof_out;
-    const char         *agent_ipc_ep, *ctl_ep, *script_path, *relaunch_manifest;
+    const char         *agent_ipc_ep, *ctl_ep, *script_path, *relaunch_manifest, *session_name;
     const char *const  *ctl_args;
     isize               ctl_argc;
 } NoteCliOpts;
@@ -649,6 +650,7 @@ static i32 note_run_app(const NoteCliOpts *opts) {
     if (!note_boot_check_fonts_ready()) return note_boot_abort(app, 1, 1);
     u64 t_font = os_now_ns();
 
+    if (opts && opts->session_name && opts->session_name[0]) (void)note_named_sess_load(app, str_from_cstr(opts->session_name));
     note_open_cli_files(app);
     if (opts && opts->diff_mode && opts->diff_left && opts->diff_right) {
         (void)note_diff_open_files(app, opts->diff_left, opts->diff_right);
@@ -741,6 +743,7 @@ static i32 note_run_app(const NoteCliOpts *opts) {
             note_sync_agent_ipc(app, opts, &ipc_prev_enabled, &ipc_start_failed);
             if (!bench_startup) note_instances_register(app, app->agent_ipc_active ? app->agent_ipc.endpoint : 0);
             if (!bench_startup) os_sync_shell_icons("NoteDesk", just_updated);
+            if (!bench_startup) note_named_sess_sync_taskbar(app);
         } else if (app->deferred_init_done && !app->deferred_probe_done &&
                    app->deferred_probe_at_sec > 0.0 && os_now_sec() >= app->deferred_probe_at_sec) {
             app->deferred_probe_done = 1;
@@ -947,6 +950,8 @@ static void note_parse_cli_args(NoteCliOpts *opts, const char *const *argv, isiz
         else if (cstr_eq(arg, "--maximized")) opts->want_maximized = 1;
         else if (cstr_eq(arg, "--adopt-tab") && i + 1 < argc) opts->adopt_tab_path = argv[++i];
         else if (cstr_starts_with(arg, "--adopt-tab=")) opts->adopt_tab_path = arg + NOTE_ADOPT_PREFIX_LEN;
+        else if (cstr_eq(arg, "--session") && i + 1 < argc) opts->session_name = argv[++i];
+        else if (cstr_starts_with(arg, "--session=")) opts->session_name = arg + NOTE_SESS_PREFIX_LEN;
         else if (cstr_eq(arg, "--diff") && i + 2 < argc) {
             opts->diff_mode = 1;
             opts->diff_left = argv[++i];

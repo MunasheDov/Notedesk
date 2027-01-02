@@ -173,6 +173,7 @@ void note_tab_free_v3_ext(NoteTab *tab) {
     if (!tab || !tab->v3_ext) return;
     NoteTabV3Ext *ext = (NoteTabV3Ext *)tab->v3_ext;
     note_unity_view_free(tab);
+    note_word_pages_free(ext);
     note_fold_free(ext);
     os_mem_free(ext);
     tab->v3_ext = 0;
@@ -189,6 +190,7 @@ void note_app_free_v3_app(NoteApp *app) {
     note_console_free(app);
     note_unity_meta_free(app);
     note_nav_hist_pop_free(app);
+    note_split_free_sec_wp_cache();
     os_mem_free(v3);
     app->v3_app = 0;
 }
@@ -562,12 +564,37 @@ static void note_views_ext_layout_docks(NoteUi *ui, Rect *io_ed_r) {
         i32 ruler_h = ui_sc(z, NVD_RULER_H_DP, NVD_RULER_MIN_H);
         if (io_ed_r->h > ruler_h + NVD_MIN_EDITOR_H) {
             Rect ruler_r = rect_cut_top(io_ed_r, ruler_h);
+            Rect pane_r = *io_ed_r;
+            if (app->split_active && pane_r.w >= NSPLIT_MIN_TOTAL_W) {
+                f32 ratio = f32_clamp(NSPLIT_RATIO_MIN,
+                                      app->split_ratio > NSPLIT_RATIO_EPS ? app->split_ratio : NSPLIT_RATIO_DEF,
+                                      NSPLIT_RATIO_MAX);
+                i32 div_w = ui_sc(z, NSPLIT_DIV_W_DP, NSPLIT_DIV_MIN_W);
+                i32 split_avail = i32_max(2, pane_r.w - div_w);
+                i32 min_pane = i32_min(NSPLIT_MIN_PANE_W, split_avail / NSPLIT_MIN_PANE_DIV);
+                i32 left_w = i32_clamp(min_pane, (i32)((f32)split_avail * ratio + NSPLIT_ROUND_HALF),
+                                       i32_max(min_pane, split_avail - min_pane));
+                if (app->split_focus_right) {
+                    pane_r = rect_make(pane_r.x + left_w + div_w, pane_r.y,
+                                       i32_max(1, pane_r.w - left_w - div_w), pane_r.h);
+                } else {
+                    pane_r = rect_make(pane_r.x, pane_r.y, left_w, pane_r.h);
+                }
+            }
             i32 sb_w = ui_sc(z, app->tw.sbar_w, NE_VBAR_MIN_W);
-            i32 avail_w = i32_max(1, io_ed_r->w - sb_w);
+            i32 avail_w = i32_max(1, pane_r.w - sb_w);
             i32 gutter_w = editor_gutter_width(app, tab);
-            i32 margin_x = editor_margin_px(app, tab, avail_w, editor_font_px(app), gutter_w);
-            i32 page_x = io_ed_r->x + margin_x + gutter_w;
-            i32 page_w = i32_max(1, avail_w - margin_x * 2 - gutter_w);
+            i32 page_x = 0;
+            i32 page_w = 1;
+            if (note_word_is_page_mode(tab)) {
+                NoteWordPageGeom g = note_word_calc_page_geom(app, tab, pane_r.x, avail_w, gutter_w, editor_line_height_for(app, tab));
+                page_x = g.page_x;
+                page_w = g.page_w;
+            } else {
+                i32 margin_x = editor_margin_px(app, tab, avail_w, editor_font_px(app), gutter_w);
+                page_x = pane_r.x + margin_x + gutter_w;
+                page_w = i32_max(1, avail_w - margin_x * 2 - gutter_w);
+            }
             note_word_draw_ruler(ui, ruler_r, page_x, page_w);
         }
     }
@@ -626,7 +653,8 @@ static void note_views_ext_render_editor_area(NoteUi *ui, NoteTab *tab, ChromeAn
     b32 resizing_side = note_dir_browser_layout_and_draw(ui, &ed_r);
     note_views_ext_layout_docks(ui, &ed_r);
     const NoteAppV3State *v3 = note_app_v3_get(ui->app);
-    if (v3 && (v3->outline_resize.dragging || v3->search_dock_resize.dragging || v3->codes_dock_resize.dragging)) {
+    if (v3 && (v3->outline_resize.dragging || v3->search_dock_resize.dragging ||
+               v3->codes_dock_resize.dragging || v3->word_ruler_dragging)) {
         resizing_side = 1;
     }
     ca->editor_rect = ed_r;

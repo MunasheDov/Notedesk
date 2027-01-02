@@ -484,11 +484,19 @@ b32 note_bincache_load_history(NoteApp *app) {
 }
 
 /* ---- Editable Address Bar Host Glue (widgets/w_address_bar.h) ---- */
+typedef struct {
+    WAddrBar bar;
+    u64      skip_frame_id;
+} NoteAddrBarHost;
+
 static WAddrBar *naddr_ensure(NoteApp *app) {
     if (!app) return 0;
     if (!app->addr_bar) {
-        app->addr_bar = os_mem_calloc(1, sizeof(WAddrBar));
-        if (app->addr_bar) ((WAddrBar *)app->addr_bar)->sel_idx = IDX_NONE;
+        NoteAddrBarHost *host = (NoteAddrBarHost *)os_mem_calloc(1, sizeof(NoteAddrBarHost));
+        if (host) {
+            host->bar.sel_idx = IDX_NONE;
+            app->addr_bar = host;
+        }
     }
     return (WAddrBar *)app->addr_bar;
 }
@@ -503,6 +511,37 @@ static Str naddr_display_text(Arena *a, const NoteTab *tab) {
     if (tab->is_virtual_doc && tab->virtual_uri[0]) return str_from_cstr(tab->virtual_uri);
     if (tab->is_scratch) return str_fmt(a, "scratch://%s", tab->display_title[0] ? tab->display_title : "Scratch");
     return tab->path[0] ? str_from_cstr(tab->path) : STR("scratch://Scratch");
+}
+static b32 naddr_extract_pipe(const NoteApp *app, Arena *a, Str s, Str *out_pipe) {
+    if (out_pipe) *out_pipe = STR_EMPTY;
+    if (s.len <= 0) return 0;
+    if (s.data[0] == '|') {
+        if (out_pipe) *out_pipe = s;
+        return 1;
+    }
+    const NoteTab *tab = (app && app->tabs && app->active_tab >= 0 && app->active_tab < app->tab_count)
+                             ? &app->tabs[app->active_tab]
+                             : 0;
+    if (!tab || tab->is_diff) return 0;
+    Str disp = naddr_display_text(a, tab);
+    if (disp.len > 0 && s.len > disp.len && str_starts_with(s, disp)) {
+        isize p = disp.len;
+        while (p < s.len && (s.data[p] == ' ' || s.data[p] == '\t')) p++;
+        if (p < s.len && s.data[p] == '|') {
+            if (out_pipe) *out_pipe = str_slice(s, p, s.len);
+            return 1;
+        }
+    }
+    return 0;
+}
+static void naddr_release_if_hidden(NoteApp *app) {
+    if (!app) return;
+    WAddrBar *bar = (WAddrBar *)app->addr_bar;
+    if (bar) w_addr_close_ac(bar);
+    if (app->focus == FOCUS_ADDRESS) {
+        app->focus = FOCUS_EDITOR;
+        app->fast_paint.valid = 0;
+    }
 }
 static b32 naddr_contains_nocase(Str hay, Str needle) {
     if (needle.len <= 0) return 1;
@@ -561,6 +600,7 @@ static void naddr_suggest_cb(void *ctx, Str query, WAddrSuggestion *out, i32 max
     }
     ArenaTemp sc = scratch_begin(0, 0);
     Str q = str_trim(query);
+    Str pipe_q = STR_EMPTY;
     if (q.len > 0 && q.data[0] == ':') {
         i64 ln = 0;
         Cut parts = str_cut(str_slice(q, 1, q.len), ':');
@@ -572,9 +612,9 @@ static void naddr_suggest_cb(void *ctx, Str query, WAddrSuggestion *out, i32 max
             naddr_push_sugg(out, max_out, &cnt, STR("Go to line :N or :line:col"), STR(":1"), STR("Line"));
             if (tot > 1) naddr_push_sugg(out, max_out, &cnt, str_fmt(sc.arena, "Jump to last line (%lld)", (i64)tot), str_fmt(sc.arena, ":%lld", (i64)tot), STR("Line"));
         }
-    } else if (q.len > 0 && q.data[0] == '|') {
-        Str cmd = str_trim(str_slice(q, 1, q.len));
-        if (cmd.len > 0) naddr_push_sugg(out, max_out, &cnt, str_fmt(sc.arena, "Pipe through: %.*s", (i32)cmd.len, cmd.cdata), q, STR("Pipe"));
+    } else if (naddr_extract_pipe(app, sc.arena, q, &pipe_q)) {
+        Str cmd = str_trim(str_slice(pipe_q, 1, pipe_q.len));
+        if (cmd.len > 0) naddr_push_sugg(out, max_out, &cnt, str_fmt(sc.arena, "Pipe through: %.*s", (i32)cmd.len, cmd.cdata), pipe_q, STR("Pipe"));
         else for (isize i = 0; i < countof(kNotePipeSuggs); ++i) naddr_push_sugg(out, max_out, &cnt, str_from_cstr(kNotePipeSuggs[i].label), str_from_cstr(kNotePipeSuggs[i].uri), STR("Pipe"));
     } else {
         b32 force_help = (str_starts_with_nocase(q, STR("help")) || q.len == 0) ? 1 : 0;
@@ -604,13 +644,19 @@ static void naddr_submit(NoteApp *app, Str raw, f64 now_sec) {
     app->focus = FOCUS_EDITOR;
     app->fast_paint.valid = 0;
     if (s.len <= 0) return;
+    {
+        ArenaTemp sc_p = scratch_begin(0, 0);
+        Str pipe_s = STR_EMPTY;
+        if (naddr_extract_pipe(app, sc_p.arena, s, &pipe_s)) {
+            Str cmd = str_trim(str_slice(pipe_s, 1, pipe_s.len));
+            if (cmd.len > 0) (void)note_pipe_exec(app, cmd, now_sec);
+            scratch_end(sc_p);
+            return;
+        }
+        scratch_end(sc_p);
+    }
     if (note_help_is_uri(s) || str_starts_with_nocase(s, STR("help://"))) {
         (void)note_help_open_uri(app, s, 0);
-        return;
-    }
-    if (s.data[0] == '|') {
-        Str cmd = str_trim(str_slice(s, 1, s.len));
-        if (cmd.len > 0) (void)note_pipe_exec(app, cmd, now_sec);
         return;
     }
     if (s.data[0] == ':') {
@@ -639,7 +685,7 @@ static void naddr_submit(NoteApp *app, Str raw, f64 now_sec) {
     cstr_copy(path_buf, PATH_CAP, s);
     b32 is_dir = 0;
     if (os_fs_stat(path_buf, 0, 0, &is_dir) && is_dir) {
-        WAddrBar *bar = naddr_ensure(app);
+        WAddrBar *bar = (app->addr_bar_rect.w > 0) ? naddr_ensure(app) : 0;
         if (bar) {
             isize plen = cstr_len(path_buf);
             if (plen > 0 && path_buf[plen - 1] != '/' && path_buf[plen - 1] != '\\' && plen + 1 < PATH_CAP) {
@@ -655,16 +701,57 @@ static void naddr_submit(NoteApp *app, Str raw, f64 now_sec) {
     scratch_end(sc);
 }
 
-static void note_addr_bar_focus(NoteApp *app) {
-    WAddrBar *bar = (app && !app->distraction_free) ? naddr_ensure(app) : 0;
-    if (!bar) return;
+void note_nav_submit_addr(NoteApp *app, Str raw, f64 now_sec) { naddr_submit(app, raw, now_sec); }
+
+b32 note_nav_focus_addr_bar(NoteApp *app, f64 now_sec) {
+    if (!app || app->distraction_free || app->addr_bar_rect.w <= 0) {
+        if (app && app->focus == FOCUS_ADDRESS) naddr_release_if_hidden(app);
+        return 0;
+    }
+    WAddrBar *bar = naddr_ensure(app);
+    if (!bar) return 0;
     note_app_close_popover(app, 1);
-    textbox_set(&bar->box, naddr_display_text(&app->frame, note_app_active_tab(app)));
+    ArenaTemp sc = scratch_begin(0, 0);
+    textbox_set(&bar->box, naddr_display_text(sc.arena, note_app_active_tab(app)));
+    scratch_end(sc);
     textbox_select_all(&bar->box);
     bar->focused = 1;
     app->focus = FOCUS_ADDRESS;
     waddr_refresh_suggs(bar, naddr_suggest_cb, app);
+    (void)now_sec;
+    const NoteAppV3State *v3_f = note_app_v3_get(app);
+    ((NoteAddrBarHost *)bar)->skip_frame_id = v3_f ? v3_f->frame_id : 0u;
     app->fast_paint.valid = 0;
+    return 1;
+}
+
+b32 note_nav_open_pipe_bar(NoteApp *app, f64 now_sec) {
+    if (!app || app->distraction_free || app->addr_bar_rect.w <= 0) {
+        if (app && app->focus == FOCUS_ADDRESS) naddr_release_if_hidden(app);
+        return 0;
+    }
+    WAddrBar *bar = naddr_ensure(app);
+    if (!bar) return 0;
+    note_app_close_popover(app, 0);
+    textbox_set(&bar->box, STR("|"));
+    bar->focused = 1;
+    app->focus = FOCUS_ADDRESS;
+    waddr_refresh_suggs(bar, naddr_suggest_cb, app);
+    (void)now_sec;
+    const NoteAppV3State *v3_p = note_app_v3_get(app);
+    ((NoteAddrBarHost *)bar)->skip_frame_id = v3_p ? v3_p->frame_id : 0u;
+    app->fast_paint.valid = 0;
+    return 1;
+}
+
+static void note_addr_bar_focus(NoteApp *app) {
+    if (!app || app->distraction_free) return;
+    if (app->addr_bar_rect.w <= 0) {
+        naddr_release_if_hidden(app);
+        note_app_set_status(app, "Address bar is hidden \xE2\x80\x94 widen the window or enable Classic Menus");
+        return;
+    }
+    (void)note_nav_focus_addr_bar(app, -1.0);
 }
 static b32 note_nav_escape_address(NoteApp *app, OS_Key k, b32 *out_redraw) {
     if (!app || k != OS_KEY_ESCAPE || app->focus != FOCUS_ADDRESS) return 0;
@@ -681,6 +768,11 @@ static b32 note_nav_escape_address(NoteApp *app, OS_Key k, b32 *out_redraw) {
 static b32 note_nav_handle_input(NoteApp *app, NoteTab *tab, const OS_Input *inp, b32 *out_redraw) {
     if (!app || !inp) return 0;
     if (app->focus == FOCUS_ADDRESS) {
+        if (app->distraction_free || app->addr_bar_rect.w <= 0) {
+            naddr_release_if_hidden(app);
+            if (out_redraw) *out_redraw = 1;
+            return 0;
+        }
         for (isize i = 0; i < inp->key_count; ++i) {
             if ((inp->keys[i].mods & (u32)NHIST_MOD_MASK) == OS_MOD_CTRL && inp->keys[i].key == OS_KEY_L) {
                 note_addr_bar_focus(app);
@@ -721,7 +813,6 @@ static i32 note_chrome_menus_min_w_tr(const NoteApp *app, f32 z, i32 f12) {
     }
     return total;
 }
-static i32 note_chrome_menus_min_w(f32 z, i32 f12) { return note_chrome_menus_min_w_tr(0, z, f12); }
 static Rect note_chrome_menu_mid_rect(const NoteTab *tab, const ChromeAnchors *ca, Rect row, f32 z, i32 f12) {
     (void)tab;
     (void)z;
@@ -788,7 +879,7 @@ static void note_chrome_draw_nav_addr(NoteUi *ui, NoteTab *tab, ChromeAnchors *c
     if ((app->classic_menus || app->toolbar_auto_folded) && tab && !tab->is_diff && mid.w > 0) {
         i32 mmin = note_chrome_menus_min_w_tr(app, z, f12);
         i32 rem_w = (mid.x + mid.w) - ca->toolbar_rect.x;
-        if (syn_lang_has_wysiwyg(tab->lang)) {
+        if (!tab->doc.is_binary && (syn_lang_has_wysiwyg(tab->lang) || tab->doc_mode == NOTE_MODE_MARKDOWN)) {
             b32 is_tbl = syn_lang_is_table(tab->lang);
             i32 w1 = chrome_btn_w(z, f12, note_tr(app, is_tbl ? STR("Table") : STR("WYSIWYG")));
             if (rem_w >= w1 + mmin) {
@@ -806,15 +897,22 @@ static void note_chrome_draw_nav_addr(NoteUi *ui, NoteTab *tab, ChromeAnchors *c
     }
     app->nav_back_btn = app->nav_fwd_btn = app->addr_bar_rect = rect_make(0, 0, 0, 0);
     i32 sep_w = ui_sc(z, NHIST_SEP_W_DP, NHIST_SEP_MIN_W), nav_w = ui_sc(z, NHIST_NAV_W_DP, NHIST_NAV_MIN_W);
-    if (mid.w < sep_w + nav_w * 2) return;
+    if (mid.w < sep_w + nav_w * 2) {
+        naddr_release_if_hidden(app);
+        return;
+    }
     chrome_draw_group_sep(ui->f.c, ui->th, rect_cut_left(&mid, sep_w));
     app->nav_back_btn = rect_cut_left(&mid, nav_w);
     nhist_draw_nav_btn(ui, tab, ca, app->nav_back_btn, DRAW_ICON_ARROW_LEFT, note_tab_hist_can_back(tab), -1, STR("Back (Alt+Left \xC2\xB7 Hold or right-click for history)"), CMD_NAV_BACK);
     app->nav_fwd_btn = rect_cut_left(&mid, nav_w);
     nhist_draw_nav_btn(ui, tab, ca, app->nav_fwd_btn, DRAW_ICON_ARROW_RIGHT, note_tab_hist_can_forward(tab), 1, STR("Forward (Alt+Right \xC2\xB7 Hold or right-click for history)"), CMD_NAV_FORWARD);
-    Rect addr_slot = rect_pad_xy(mid, ui_sc(z, NHIST_ADDR_GAP_DP, NHIST_ADDR_GAP_MIN), ui_sc(z, NHIST_ADDR_PAD_Y_DP, NHIST_ADDR_PAD_Y_MIN));
+    i32 pad_y = i32_min(ui_sc(z, NHIST_ADDR_PAD_Y_DP, NHIST_ADDR_PAD_Y_MIN), i32_max(1, (mid.h - NC_MIN_BTN_H) / 2));
+    Rect addr_slot = rect_pad_xy(mid, ui_sc(z, NHIST_ADDR_GAP_DP, NHIST_ADDR_GAP_MIN), pad_y);
     WAddrBar *bar = (addr_slot.w >= ui_sc(z, NHIST_ADDR_MIN_DP, NHIST_ADDR_MIN_W) && addr_slot.h >= NC_MIN_BTN_H) ? naddr_ensure(app) : 0;
-    if (!bar) return;
+    if (!bar) {
+        naddr_release_if_hidden(app);
+        return;
+    }
     app->addr_bar_rect = addr_slot;
     Str disp = naddr_display_text(&app->frame, tab);
     if (app->focus == FOCUS_ADDRESS && !bar->focused) {
@@ -827,8 +925,24 @@ static void note_chrome_draw_nav_addr(NoteUi *ui, NoteTab *tab, ChromeAnchors *c
         bar->sel_idx = IDX_NONE;
     }
     b32 was_foc = bar->focused;
+    UiFrame addr_f = ui->f;
+    NoteAddrBarHost *host = (NoteAddrBarHost *)bar;
+    const NoteAppV3State *v3_cur = note_app_v3_get(app);
+    u64 cur_frame_id = v3_cur ? v3_cur->frame_id : 0u;
+    if (host->skip_frame_id != 0u) {
+        b32 same_frame = (host->skip_frame_id == cur_frame_id) ? 1 : 0;
+        host->skip_frame_id = 0u;
+        if (same_frame && ui->f.inp) {
+            OS_Input *muted = arena_new(&app->frame, OS_Input);
+            *muted = *ui->f.inp;
+            muted->key_count = 0;
+            muted->text_len = 0;
+            muted->btn_pressed[OS_MBTN_LEFT] = 0;
+            addr_f.inp = muted;
+        }
+    }
     char *submitted = arena_push(&app->frame, char, PATH_CAP);
-    b32 did_submit = w_addr_bar_draw(&ui->f, ui->f.style, bar, addr_slot, disp, STR("Path, :line, help://, or |cmd (Ctrl+L)"), naddr_suggest_cb, app, submitted, PATH_CAP);
+    b32 did_submit = w_addr_bar_draw(&addr_f, ui->f.style, bar, addr_slot, disp, STR("Path, :line, help://, or |cmd (Ctrl+L)"), naddr_suggest_cb, app, submitted, PATH_CAP);
     if (!was_foc && bar->focused) {
         note_app_close_popover(app, 1);
         app->focus = FOCUS_ADDRESS;
@@ -843,16 +957,26 @@ static void note_chrome_draw_nav_addr(NoteUi *ui, NoteTab *tab, ChromeAnchors *c
         *ui->f.needs_redraw = 1;
     }
 }
-static b32 note_addr_bar_dropdown_hit(const NoteApp *app, i32 mx, i32 my) {
-    const WAddrBar *bar = app ? (const WAddrBar *)app->addr_bar : 0;
-    if (!bar || !bar->dropdown_open || bar->sugg_count <= 0 || app->addr_bar_rect.w <= 0) return 0;
+static b32 note_addr_bar_dropdown_hit(NoteApp *app, i32 mx, i32 my) {
+    WAddrBar *bar = app ? (WAddrBar *)app->addr_bar : 0;
+    if (!bar) return 0;
+    if (app->distraction_free || app->focus != FOCUS_ADDRESS) {
+        w_addr_close_ac(bar);
+        return 0;
+    }
+    if (!bar->dropdown_open || bar->sugg_count <= 0 || app->addr_bar_rect.w <= 0) return 0;
     SwCanvas tmp_c = { .w = app->last_win_w, .h = app->last_win_h };
     return ui_region_contains(waddr_dropdown_rect(&tmp_c, bar, app->addr_bar_rect, note_app_effective_scale(app)), mx, my);
 }
 static void note_addr_bar_draw_overlay(NoteUi *ui) {
     NoteApp *app = ui ? ui->app : 0;
     WAddrBar *bar = app ? (WAddrBar *)app->addr_bar : 0;
-    if (!bar || !bar->dropdown_open || bar->sugg_count <= 0 || app->addr_bar_rect.w <= 0) return;
+    if (!bar) return;
+    if (app->distraction_free || app->focus != FOCUS_ADDRESS) {
+        w_addr_close_ac(bar);
+        return;
+    }
+    if (!bar->dropdown_open || bar->sugg_count <= 0 || app->addr_bar_rect.w <= 0) return;
     char *picked_buf = arena_push(&app->frame, char, PATH_CAP);
     b32 picked = 0;
     UI_VERIFY_LAYER(ui->f.c, UI_LAYER_POPOVER);

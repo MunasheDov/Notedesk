@@ -296,7 +296,7 @@ static void note_pop_fast_paint_capture_kind(NoteApp *app, const OS_Input *inp, 
     if (!app) return;
     NotePopFastPaint *pfp = &app->pop_fast_paint;
     mem_zero(pfp, sizeof(*pfp));
-    if (!inp || !c || hit_tooltip || inp->drag_hovering) return;
+    if (!inp || !c || hit_tooltip || inp->drag_hovering || note_kbd_assign_is_open(app)) return;
     if (!note_pop_fast_paint_supported(kind)) return;
     if (kind == POP_SETTINGS && (app->settings_sub_open != SETTINGS_SUB_NONE ||
                                  app->preview_kind != PREVIEW_NONE ||
@@ -333,7 +333,7 @@ static b32 note_pop_fast_paint_match(const NoteApp *app, const OS_Input *inp,
     if (c && c->verify) return 0;
 #endif
     const NotePopFastPaint *pfp = &app->pop_fast_paint;
-    if (!pfp->valid || !os_window_fb_preserved() || inp->exposed) return 0;
+    if (!pfp->valid || !os_window_fb_preserved() || inp->exposed || note_kbd_assign_is_open(app)) return 0;
     if (inp->ime_active || inp->ime_changed || inp->drag_hovering) return 0;
     if (pfp->popover != expected) return 0;
     if (c->w != pfp->win_w || c->h != pfp->win_h) return 0;
@@ -359,7 +359,7 @@ static b32 note_pop_fast_paint_match(const NoteApp *app, const OS_Input *inp,
 
 static b32 note_pop_fast_paint_eligible(const NoteApp *app, const OS_Input *inp,
                                         const SwCanvas *c, Rect pop_rect) {
-    if (!app) return 0;
+    if (!app || note_kbd_assign_is_open(app)) return 0;
     if (!note_pop_fast_paint_supported(app->popover) || app->popover == POP_HELP) return 0;
     if ((app->popover == POP_MENU_FILE || app->popover == POP_MENU_EDIT ||
          app->popover == POP_MENU_VIEW || app->popover == POP_TOOLS ||

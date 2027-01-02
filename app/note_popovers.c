@@ -232,6 +232,7 @@ static i32 note_pop_two_btn_row(const UiFrame *puf, Rect *row, i32 f12, i32 gap,
 #include "app/note_setup_pop.h"
 #include "app/note_export_pop.h"
 #include "app/note_sessions_pop.h"
+#include "app/note_sess_quick.h"
 #include "app/note_margin_ui.h"
 #include "app/note_enc_pop.h"
 /* ---- Public Popover Lifecycle & Focused Text Input ---- */
@@ -345,6 +346,7 @@ void note_app_toggle_popover(NoteApp *app, NotePopoverKind kind) {
     else if (kind == POP_PLUGINS) mem_zero(&app->plugins_scroll, sizeof(app->plugins_scroll));
     else if (kind == POP_FIRST_RUN) note_setup_pop_on_open();
     else if (kind == POP_SESSIONS) note_sessions_pop_on_open(app);
+    else if (kind == POP_SESSIONS_QUICK) note_sess_quick_on_open(app);
 }
 void note_app_open_context_menu(NoteApp *app, NoteContextKind kind, i32 x, i32 y, i32 tab_idx) {
     if (!app || kind == CTX_NONE) return;
@@ -419,7 +421,7 @@ static b32 note_pop_focus_valid(const NoteApp *app) {
         case FOCUS_LINK_LABEL:
         case FOCUS_LINK_URL:         return app->popover == POP_LINK;
         case FOCUS_COMMENT:          return app->popover == POP_COMMENT;
-        case FOCUS_SESSION_NAME:     return app->popover == POP_SESSIONS;
+        case FOCUS_SESSION_NAME:     return app->popover == POP_SESSIONS || app->popover == POP_SESSIONS_QUICK;
         default:                     return 1;
     }
 }
@@ -465,7 +467,10 @@ void note_handle_popover_text_input(NoteApp *app, const OS_Input *inp, b32 *out_
         case FOCUS_UPDATER_FALLBACK:
             note_pop_handle_updater_url_input(app, inp, &app->updater_fallback_box, app->update_fallback_url, (isize)sizeof(app->update_fallback_url), out_needs_redraw);
             break;
-        case FOCUS_SESSION_NAME:     note_sessions_handle_text_input(app, inp, out_needs_redraw); break;
+        case FOCUS_SESSION_NAME:
+            if (app->popover == POP_SESSIONS_QUICK) note_sess_quick_handle_text_input(app, inp, out_needs_redraw);
+            else note_sessions_handle_text_input(app, inp, out_needs_redraw);
+            break;
         default:                     break;
     }
 }
@@ -682,7 +687,8 @@ b32 note_handle_popover_keys(NoteApp *app, const OS_Input *inp, f64 now_sec, b32
             case POP_PLUGINS:       return note_plugins_pop_handle_keys(app, inp, out_redraw);
             case POP_EXPORT:        return note_export_pop_handle_keys(app, inp, now_sec, out_redraw);
             case POP_FIRST_RUN:     return note_setup_handle_keys(app, inp, now_sec, out_redraw);
-            case POP_SESSIONS:      return note_sessions_handle_keys(app, inp, out_redraw);
+            case POP_SESSIONS:       return note_sessions_handle_keys(app, inp, out_redraw);
+            case POP_SESSIONS_QUICK: return note_sess_quick_handle_keys(app, inp, out_redraw);
             case POP_CONFIRM_CLOSE: return note_confirm_pop_handle_keys(app, inp, out_redraw);
             case POP_MARGIN:        return note_margin_pop_handle_keys(app, inp, now_sec, out_redraw);
             case POP_ENCODING:      return note_enc_pop_handle_keys(app, inp, out_redraw);
@@ -788,6 +794,8 @@ static Rect note_calc_popover_rect(const NoteApp *app, const ChromeAnchors *ca,
             return note_margin_pop_calc_rect(app, ca, win_w, win_h, z);
         case POP_ENCODING:
             return note_enc_pop_calc_rect(app, ca, win_w, win_h, z);
+        case POP_SESSIONS_QUICK:
+            return note_sess_quick_calc_rect(app, ca, win_w, win_h, z);
         default:
             return rect_make(0, 0, 0, 0);
     }
@@ -844,7 +852,8 @@ static void note_dispatch_popover_content(NoteUi *ui, ChromeAnchors *ca, UiFrame
         case POP_THEME_STUDIO:  note_draw_theme_studio_popover(ui, puf, pop_rect, allow_click); break;
         case POP_MODE:          note_mode_pop_draw(ui, puf, pop_rect, allow_click);             break;
         case POP_MARGIN:        note_draw_margin_popover(ui, puf, pop_rect, allow_click);       break;
-        case POP_ENCODING:      note_draw_enc_popover(ui, puf, pop_rect, allow_click);          break;
+        case POP_ENCODING:       note_draw_enc_popover(ui, puf, pop_rect, allow_click);          break;
+        case POP_SESSIONS_QUICK: note_draw_sess_quick_popover(ui, puf, pop_rect, allow_click);   break;
         default:                break;
     }
 }

@@ -136,6 +136,13 @@ typedef struct {
     u8                 encoding;      /* 0=UTF-8, 1=UTF-8 BOM, 2=UTF-16 LE, 3=UTF-16 BE, 4=Win1252 */
     u8                 log_sev_mask;  /* 0=all, else bitmask of visible log severity buckets */
     void              *unity_view;    /* Lazy Unity Hierarchy / Material visual preview state */
+    void              *word_pages;    /* Lazy paginated Document Mode layout cache */
+    f32                word_page_scroll_y;
+    f32                word_page_scroll_rem;
+    f32                word_page_scroll_vel;
+    i32                word_cur_page;
+    i32                word_page_count;
+    b32                word_page_center_req;
 } NoteTabV3Ext;
 
 typedef struct {
@@ -216,7 +223,13 @@ typedef struct {
     Rect              tab_scroll_l_rect;
     Rect              tab_scroll_r_rect;
     Rect              encoding_btn_rect;
+    Rect              session_btn_rect;
+    void             *sess_trash;
+    b32               sessions_ui_dirty;
+    u64               frame_id;
     Rect              preview_btn_rect;
+    b32               word_ruler_dragging;
+    i32               word_ruler_guide_x;
     Rect              console_rect;
     Rect              outline_rect;
     b32               confirm_reload_mode;

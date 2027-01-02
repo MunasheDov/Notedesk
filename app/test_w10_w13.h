@@ -527,6 +527,79 @@ static void test_w11_w12_help_html_plan9_and_errors(void) {
     CHECK(note_pipe_exec(app, STR("|wc"), 12.0));
     CHECK(tc_doc_contains(&ptab->doc, STR("2 lines, 2 words")));
 
+    /* Whole-document |number with no selection: cursor at EOF and mid-file (plain + Markdown WYSIWYG) */
+    doc_set_text_mem(&ptab->doc, STR("alpha\nbeta\ngamma\n"));
+    doc_move_cursor(&ptab->doc, ptab->doc.total_bytes, 0);
+    ptab->scratch_dirty_since = 0.0;
+    CHECK(!ptab->doc.has_sel && ptab->doc.cursor == ptab->doc.total_bytes);
+    CHECK(note_pipe_exec(app, STR("|number"), 13.0));
+    CHECK(doc_equals(&ptab->doc, "1. alpha\n2. beta\n3. gamma\n"));
+    CHECK(ptab->scratch_dirty_since > 0.0);
+    CHECK(note_doc_undo(&ptab->doc));
+    CHECK(doc_equals(&ptab->doc, "alpha\nbeta\ngamma\n"));
+    doc_move_cursor(&ptab->doc, 7, 0);
+    CHECK(!ptab->doc.has_sel && ptab->doc.cursor == 7);
+    CHECK(note_pipe_exec(app, STR("|number"), 14.0));
+    CHECK(doc_equals(&ptab->doc, "1. alpha\n2. beta\n3. gamma\n"));
+    CHECK(note_doc_undo(&ptab->doc));
+    CHECK(doc_equals(&ptab->doc, "alpha\nbeta\ngamma\n"));
+
+    i32 mpi = note_app_new_scratch_tab(app, 1);
+    NoteTab *mptab = &app->tabs[mpi];
+    mptab->lang = SYN_LANG_MARKDOWN;
+    mptab->lang_manual = 1;
+    mptab->md_wysiwyg = 1;
+    mptab->view_id = VIEW_MD_HYBRID;
+    doc_set_text_mem(&mptab->doc, STR("# Title\nfirst line\nsecond line\n"));
+    doc_move_cursor(&mptab->doc, mptab->doc.total_bytes, 0);
+    CHECK(note_pipe_exec(app, STR("|number"), 15.0));
+    CHECK(doc_equals(&mptab->doc, "1. # Title\n2. first line\n3. second line\n"));
+    CHECK(note_doc_undo(&mptab->doc));
+    CHECK(doc_equals(&mptab->doc, "# Title\nfirst line\nsecond line\n"));
+    doc_move_cursor(&mptab->doc, 10, 0);
+    CHECK(note_pipe_exec(app, STR("|number"), 16.0));
+    CHECK(doc_equals(&mptab->doc, "1. # Title\n2. first line\n3. second line\n"));
+    CHECK(note_doc_undo(&mptab->doc));
+    CHECK(doc_equals(&mptab->doc, "# Title\nfirst line\nsecond line\n"));
+    mptab->is_virtual_doc = 1;
+    CHECK(!note_pipe_exec(app, STR("|number"), 16.5));
+    mptab->is_virtual_doc = 0;
+
+    /* Built-in pipe delegates shell metacharacters & unsupported flags, keeps valid built-ins */
+    {
+        Str sample = STR("beta\nalpha\n");
+        u8 *ob = 0;
+        isize ol = 0;
+        b32 unk = 0;
+        char perr[128] = {0};
+        CHECK(!note_pipe_run_builtin(STR("|wc -l"), sample, &ob, &ol, &unk, perr, (isize)sizeof(perr)) && unk == 1 && !ob);
+        CHECK(!note_pipe_run_builtin(STR("|sort -n"), sample, &ob, &ol, &unk, perr, (isize)sizeof(perr)) && unk == 1 && !ob);
+        CHECK(!note_pipe_run_builtin(STR("|sort | uniq"), sample, &ob, &ol, &unk, perr, (isize)sizeof(perr)) && unk == 1 && !ob);
+        CHECK(!note_pipe_run_builtin(STR("|uniq -c"), sample, &ob, &ol, &unk, perr, (isize)sizeof(perr)) && unk == 1 && !ob);
+        CHECK(!note_pipe_run_builtin(STR("|grep -n a"), sample, &ob, &ol, &unk, perr, (isize)sizeof(perr)) && unk == 1 && !ob);
+        CHECK(!note_pipe_run_builtin(STR("|fmt -w 72"), sample, &ob, &ol, &unk, perr, (isize)sizeof(perr)) && unk == 1 && !ob);
+        CHECK(!note_pipe_run_builtin(STR("|number -b"), sample, &ob, &ol, &unk, perr, (isize)sizeof(perr)) && unk == 1 && !ob);
+
+        CHECK(note_pipe_run_builtin(STR("|wc"), sample, &ob, &ol, &unk, perr, (isize)sizeof(perr)) && unk == 0);
+        CHECK(str_eq(str_make(ob, ol), STR("2 lines, 2 words, 11 bytes\n")));
+        os_mem_free(ob);
+        CHECK(note_pipe_run_builtin(STR("|sort"), sample, &ob, &ol, &unk, perr, (isize)sizeof(perr)) && unk == 0);
+        CHECK(str_eq(str_make(ob, ol), STR("alpha\nbeta\n")));
+        os_mem_free(ob);
+        CHECK(note_pipe_run_builtin(STR("|sort -r"), sample, &ob, &ol, &unk, perr, (isize)sizeof(perr)) && unk == 0);
+        CHECK(str_eq(str_make(ob, ol), STR("beta\nalpha\n")));
+        os_mem_free(ob);
+        CHECK(note_pipe_run_builtin(STR("|number"), sample, &ob, &ol, &unk, perr, (isize)sizeof(perr)) && unk == 0);
+        CHECK(str_eq(str_make(ob, ol), STR("1. beta\n2. alpha\n")));
+        os_mem_free(ob);
+        CHECK(note_pipe_run_builtin(STR("|grep -v beta"), sample, &ob, &ol, &unk, perr, (isize)sizeof(perr)) && unk == 0);
+        CHECK(str_eq(str_make(ob, ol), STR("alpha\n")));
+        os_mem_free(ob);
+        CHECK(note_pipe_run_builtin(STR("|fmt 80"), sample, &ob, &ol, &unk, perr, (isize)sizeof(perr)) && unk == 0);
+        CHECK(str_eq(str_make(ob, ol), STR("beta alpha\n")));
+        os_mem_free(ob);
+    }
+
     /* 4) Compiler Error Format Parser -> Sticky NoteOverlay Inlays */
     i32 ci = note_app_new_scratch_tab(app, 1);
     NoteTab *ctab = &app->tabs[ci];

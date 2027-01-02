@@ -59,6 +59,7 @@ static b32 note_default_apps_register_ex(NoteApp *app, b32 register_types, b32 a
                                       add_context_menu, png, png_len);
     os_mem_free(png);
     scratch_end(scratch);
+    if (ok && app) note_named_sess_sync_taskbar(app);
 
     if (app) {
         note_app_set_status(app, note_tr_c(app, ok ? "System setup updated"

@@ -254,15 +254,24 @@ static b32 pipe_ch(XmlBuf *b, char c) {
 }
 static Str *pipe_split_lines(Str input, isize *out_n, b32 *out_tnl) {
     *out_n = 0;
-    *out_tnl = (input.len > 0 && input.data[input.len - 1] == '\n') ? 1 : 0;
-    isize body = *out_tnl ? (input.len - 1) : input.len;
-    if (body <= 0 && !*out_tnl) return 0;
+    *out_tnl = 0;
+    if (input.len <= 0) return 0;
+    isize body = input.len;
+    if (input.data[body - 1] == '\n') {
+        *out_tnl = 1;
+        body--;
+        if (body > 0 && input.data[body - 1] == '\r') body--;
+    } else if (input.data[body - 1] == '\r') {
+        *out_tnl = 1;
+        body--;
+    }
     isize cap = PIPE_LINES_INIT, n = 0, st = 0;
     Str *lines = (Str *)os_mem_alloc((usize)cap * sizeof(Str));
     if (!lines) return 0;
     for (isize i = 0; i <= body; ++i) {
-        if (i != body && input.data[i] != '\n') continue;
-        isize e = (i > st && input.data[i - 1] == '\r') ? (i - 1) : i;
+        b32 is_end = (i == body) ? 1 : 0;
+        b32 is_eol = (!is_end && (input.data[i] == '\n' || input.data[i] == '\r')) ? 1 : 0;
+        if (!is_end && !is_eol) continue;
         if (n >= cap) {
             cap *= PIPE_OUT_GROW;
             Str *nl = (Str *)os_mem_realloc(lines, (usize)cap * sizeof(Str));
@@ -272,7 +281,8 @@ static Str *pipe_split_lines(Str input, isize *out_n, b32 *out_tnl) {
             }
             lines = nl;
         }
-        lines[n++] = str_make(input.data + st, e - st);
+        lines[n++] = str_make(input.data + st, i - st);
+        if (is_eol && input.data[i] == '\r' && i + 1 < body && input.data[i + 1] == '\n') i++;
         st = i + 1;
     }
     *out_n = n;
@@ -317,7 +327,45 @@ static b32 pipe_join_lines(XmlBuf *out, const Str *lines, isize n, b32 tnl) {
     }
     return (ok && tnl && n > 0) ? pipe_ch(out, '\n') : ok;
 }
-static Str pipe_parse_flags(Str args, b32 *out_r, b32 *out_u, b32 *out_v, b32 *out_i) {
+static b32 pipe_is_shell_var_start(u8 c) {
+    return (c == '(' || c == '{' || c == '_' || ascii_is_alnum(c)) ? 1 : 0;
+}
+static b32 pipe_has_shell_meta(Str s, b32 allow_regex_dollar) {
+    u8 q = 0;
+    for (isize i = 0; i < s.len; ++i) {
+        u8 c = s.data[i];
+        if (q == '\'') {
+            if (c == '\'') q = 0;
+            continue;
+        }
+        if (q == '"') {
+            if (c == '\\' && i + 1 < s.len) {
+                i++;
+                continue;
+            }
+            if (c == '"') {
+                q = 0;
+                continue;
+            }
+            if (c == '`') return 1;
+            if (c == '$' && (!allow_regex_dollar || (i + 1 < s.len && pipe_is_shell_var_start(s.data[i + 1])))) return 1;
+            continue;
+        }
+        if (c == '\'' || c == '"') {
+            q = c;
+            continue;
+        }
+        if (c == '\\' && i + 1 < s.len) {
+            i++;
+            continue;
+        }
+        if (c == '|' || c == ';' || c == '&' || c == '>' || c == '<' || c == '`') return 1;
+        if (c == '$' && (!allow_regex_dollar || (i + 1 < s.len && pipe_is_shell_var_start(s.data[i + 1])))) return 1;
+    }
+    return 0;
+}
+static Str pipe_parse_flags(Str args, b32 *out_r, b32 *out_u, b32 *out_v, b32 *out_i, b32 *out_bad) {
+    if (out_bad) *out_bad = 0;
     Str rem = str_trim(args);
     while (rem.len > 1 && rem.data[0] == '-') {
         Cut c = str_cut(rem, ' ');
@@ -326,6 +374,10 @@ static Str pipe_parse_flags(Str args, b32 *out_r, b32 *out_u, b32 *out_v, b32 *o
             else if (out_u && c.head.data[k] == 'u') *out_u = 1;
             else if (out_v && c.head.data[k] == 'v') *out_v = 1;
             else if (out_i && c.head.data[k] == 'i') *out_i = 1;
+            else {
+                if (out_bad) *out_bad = 1;
+                return rem;
+            }
         }
         rem = c.ok ? str_trim(c.tail) : STR_EMPTY;
     }
@@ -360,9 +412,8 @@ static b32 pipe_run_fmt(XmlBuf *out, const Str *lines, isize n, i32 cols, b32 tn
     }
     return (ok && tnl && emitted) ? pipe_ch(out, '\n') : ok;
 }
-static b32 pipe_run_grep(XmlBuf *out, const Str *lines, isize n, Str args, b32 tnl, char *err, isize err_cap) {
-    b32 inv = 0, ci = 0;
-    Str rem = pipe_parse_flags(args, 0, 0, &inv, &ci);
+static b32 pipe_run_grep(XmlBuf *out, const Str *lines, isize n, Str rem, b32 inv, b32 ci,
+                         b32 tnl, char *err, isize err_cap) {
     if (rem.len >= 2 && ((rem.data[0] == '"' && rem.data[rem.len - 1] == '"') ||
                          (rem.data[0] == '\'' && rem.data[rem.len - 1] == '\''))) rem = str_slice(rem, 1, rem.len - 1);
     if (rem.len <= 0) {
@@ -384,27 +435,65 @@ static b32 pipe_run_grep(XmlBuf *out, const Str *lines, isize n, Str args, b32 t
     base_regex_free(&re);
     return ok;
 }
-static b32 pipe_line_filter(Str verb, Str args, Str input, XmlBuf *out, char *err, isize err_cap) {
+static b32 pipe_line_filter(Str verb, Str args, Str input, XmlBuf *out,
+                            b32 *out_unknown, char *err, isize err_cap) {
+    b32 is_sort = str_eq_nocase(verb, STR("sort"));
+    b32 is_uniq = str_eq_nocase(verb, STR("uniq"));
+    b32 is_trim = str_eq_nocase(verb, STR("trim"));
+    b32 is_rev = str_eq_nocase(verb, STR("reverse"));
+    b32 is_num = str_eq_nocase(verb, STR("number"));
+    b32 is_grep = str_eq_nocase(verb, STR("grep"));
+    b32 rev = 0, uniq = 0, ci = 0, inv = 0, bad = 0;
+    i64 cols = PIPE_FMT_DEF_COLS;
+    Str grep_pat = STR_EMPTY;
+    if (is_trim || is_rev || is_num) {
+        if (args.len > 0) {
+            if (out_unknown) *out_unknown = 1;
+            return 0;
+        }
+    } else if (is_sort) {
+        Str rem = pipe_parse_flags(args, &rev, &uniq, 0, &ci, &bad);
+        if (bad || rem.len > 0) {
+            if (out_unknown) *out_unknown = 1;
+            return 0;
+        }
+    } else if (is_uniq) {
+        Str rem = pipe_parse_flags(args, 0, 0, 0, &ci, &bad);
+        if (bad || rem.len > 0) {
+            if (out_unknown) *out_unknown = 1;
+            return 0;
+        }
+    } else if (is_grep) {
+        grep_pat = pipe_parse_flags(args, 0, 0, &inv, &ci, &bad);
+        if (bad) {
+            if (out_unknown) *out_unknown = 1;
+            return 0;
+        }
+    } else if (args.len > 0) {
+        if (args.data[0] == '-' || args.data[0] == '+' || !str_parse_i64(args, &cols) || cols <= 0) {
+            if (out_unknown) *out_unknown = 1;
+            return 0;
+        }
+        cols = i64_clamp(PIPE_FMT_MIN_C, cols, PIPE_FMT_MAX_C);
+    }
     isize n = 0;
     b32 tnl = 0, ok = 1;
     Str *lines = pipe_split_lines(input, &n, &tnl);
-    if (str_eq_nocase(verb, STR("sort"))) {
-        b32 rev = 0, uniq = 0, ci = 0;
-        (void)pipe_parse_flags(args, &rev, &uniq, 0, &ci);
+    if (is_sort) {
         pipe_sort_lines(lines, n, ci, rev);
         ok = pipe_join_lines(out, lines, uniq ? pipe_dedupe_adj(lines, n, ci) : n, tnl);
-    } else if (str_eq_nocase(verb, STR("uniq"))) ok = pipe_join_lines(out, lines, pipe_dedupe_adj(lines, n, str_eq(args, STR("-i"))), tnl);
-    else if (str_eq_nocase(verb, STR("trim"))) {
+    } else if (is_uniq) ok = pipe_join_lines(out, lines, pipe_dedupe_adj(lines, n, ci), tnl);
+    else if (is_trim) {
         for (isize i = 0; i < n; ++i) lines[i] = str_trim(lines[i]);
         ok = pipe_join_lines(out, lines, n, tnl);
-    } else if (str_eq_nocase(verb, STR("reverse"))) {
+    } else if (is_rev) {
         for (isize i = 0; i < n / 2; ++i) {
             Str t = lines[i];
             lines[i] = lines[n - 1 - i];
             lines[n - 1 - i] = t;
         }
         ok = pipe_join_lines(out, lines, n, tnl);
-    } else if (str_eq_nocase(verb, STR("number"))) {
+    } else if (is_num) {
         char nb[PIPE_NUM_BUF_CAP];
         for (isize i = 0; i < n && ok; ++i) {
             if (i > 0) ok = pipe_ch(out, '\n');
@@ -412,17 +501,13 @@ static b32 pipe_line_filter(Str verb, Str args, Str input, XmlBuf *out, char *er
             if (ok) ok = xml_buf_append_raw(out, lines[i]);
         }
         if (ok && tnl && n > 0) ok = pipe_ch(out, '\n');
-    } else if (str_eq_nocase(verb, STR("grep"))) ok = pipe_run_grep(out, lines, n, args, tnl, err, err_cap);
-    else {
-        i64 cols = PIPE_FMT_DEF_COLS;
-        if (args.len > 0 && str_parse_i64(args, &cols)) cols = i64_clamp(PIPE_FMT_MIN_C, cols, PIPE_FMT_MAX_C);
-        ok = pipe_run_fmt(out, lines, n, (i32)cols, tnl);
-    }
+    } else if (is_grep) ok = pipe_run_grep(out, lines, n, grep_pat, inv, ci, tnl, err, err_cap);
+    else ok = pipe_run_fmt(out, lines, n, (i32)cols, tnl);
     os_mem_free(lines);
     return ok;
 }
-static b32 note_pipe_run_builtin(Str raw_cmd, Str input, u8 **out_buf, isize *out_len,
-                                 b32 *out_unknown, char *err, isize err_cap) {
+b32 note_pipe_run_builtin(Str raw_cmd, Str input, u8 **out_buf, isize *out_len,
+                          b32 *out_unknown, char *err, isize err_cap) {
     *out_buf = 0;
     *out_len = 0;
     if (out_unknown) *out_unknown = 0;
@@ -434,30 +519,57 @@ static b32 note_pipe_run_builtin(Str raw_cmd, Str input, u8 **out_buf, isize *ou
     }
     Cut sp = str_cut(cmd, ' ');
     Str verb = str_trim(sp.head), args = sp.ok ? str_trim(sp.tail) : STR_EMPTY;
+    if (pipe_has_shell_meta(cmd, str_eq_nocase(verb, STR("grep")))) {
+        if (out_unknown) *out_unknown = 1;
+        return 0;
+    }
     XmlBuf out = {0};
     b32 ok = 1;
     if (str_eq_nocase(verb, STR("upper")) || str_eq_nocase(verb, STR("lower")) || str_eq_nocase(verb, STR("title"))) {
-        b32 up = str_eq_nocase(verb, STR("upper")), lo = str_eq_nocase(verb, STR("lower")), ws = 1;
-        for (isize i = 0; i < input.len && ok; ++i) {
-            u8 ch = up ? ascii_upper(input.data[i]) : (lo ? ascii_lower(input.data[i]) : (ws ? ascii_upper(input.data[i]) : ascii_lower(input.data[i])));
-            ws = ascii_is_alnum(input.data[i]) ? 0 : 1;
-            ok = pipe_ch(&out, (char)ch);
+        if (args.len > 0) {
+            if (out_unknown) *out_unknown = 1;
+            ok = 0;
+        } else {
+            b32 up = str_eq_nocase(verb, STR("upper")), lo = str_eq_nocase(verb, STR("lower")), ws = 1;
+            for (isize i = 0; i < input.len && ok; ++i) {
+                u8 ch = up ? ascii_upper(input.data[i]) : (lo ? ascii_lower(input.data[i]) : (ws ? ascii_upper(input.data[i]) : ascii_lower(input.data[i])));
+                ws = ascii_is_alnum(input.data[i]) ? 0 : 1;
+                ok = pipe_ch(&out, (char)ch);
+            }
         }
     } else if (str_eq_nocase(verb, STR("wc"))) {
-        i64 lc = (input.len > 0 && input.data[input.len - 1] != '\n') ? 1 : 0, wc = 0;
-        b32 in_w = 0;
-        for (isize i = 0; i < input.len; ++i) {
-            if (input.data[i] == '\n') lc++;
-            if (ascii_is_space(input.data[i])) in_w = 0;
-            else if (!in_w) wc += (in_w = 1);
+        if (args.len > 0) {
+            if (out_unknown) *out_unknown = 1;
+            ok = 0;
+        } else {
+            b32 ends_nl = (input.len > 0 && (input.data[input.len - 1] == '\n' || input.data[input.len - 1] == '\r')) ? 1 : 0;
+            i64 lc = (input.len > 0 && !ends_nl) ? 1 : 0;
+            i64 wc = 0;
+            b32 in_w = 0;
+            for (isize i = 0; i < input.len; ++i) {
+                u8 c = input.data[i];
+                if (c == '\r') {
+                    lc++;
+                    if (i + 1 < input.len && input.data[i + 1] == '\n') i++;
+                    in_w = 0;
+                    continue;
+                }
+                if (c == '\n') lc++;
+                if (ascii_is_space(c)) in_w = 0;
+                else if (!in_w) {
+                    in_w = 1;
+                    wc++;
+                }
+            }
+            char wcb[PIPE_WC_BUF_CAP];
+            ok = xml_buf_append_raw(&out, str_make(wcb, cstr_fmt(wcb, PIPE_WC_BUF_CAP, "%lld lines, %lld words, %lld bytes%s",
+                                    lc, wc, (i64)input.len, ends_nl ? "\n" : "")));
         }
-        char wcb[PIPE_WC_BUF_CAP];
-        ok = xml_buf_append_raw(&out, str_make(wcb, cstr_fmt(wcb, PIPE_WC_BUF_CAP, "%lld lines, %lld words, %lld bytes%s",
-                                lc, wc, (i64)input.len, (input.len > 0 && input.data[input.len - 1] == '\n') ? "\n" : "")));
     } else if (str_eq_nocase(verb, STR("sort")) || str_eq_nocase(verb, STR("uniq")) || str_eq_nocase(verb, STR("trim")) ||
                str_eq_nocase(verb, STR("reverse")) || str_eq_nocase(verb, STR("number")) ||
-               str_eq_nocase(verb, STR("grep")) || str_eq_nocase(verb, STR("fmt"))) ok = pipe_line_filter(verb, args, input, &out, err, err_cap);
-    else {
+               str_eq_nocase(verb, STR("grep")) || str_eq_nocase(verb, STR("fmt"))) {
+        ok = pipe_line_filter(verb, args, input, &out, out_unknown, err, err_cap);
+    } else {
         if (out_unknown) *out_unknown = 1;
         ok = 0;
     }
@@ -469,16 +581,44 @@ static b32 note_pipe_run_builtin(Str raw_cmd, Str input, u8 **out_buf, isize *ou
     *out_len = out.len;
     return 1;
 }
+static u8 *pipe_norm_eol_alloc(Str src, NoteEol eol, isize *out_len) {
+    if (out_len) *out_len = 0;
+    if (!src.data || src.len <= 0) return 0;
+    usize cap = (eol == NOTE_EOL_CRLF) ? ((usize)src.len * (usize)PIPE_OUT_GROW + (usize)PIPE_OUT_GROW)
+                                       : ((usize)src.len + (usize)PIPE_OUT_GROW);
+    u8 *dst = (u8 *)os_mem_alloc(cap);
+    if (!dst) return 0;
+    isize n = 0;
+    for (isize i = 0; i < src.len; ++i) {
+        u8 c = src.data[i];
+        if (c == '\r' || c == '\n') {
+            if (c == '\r' && i + 1 < src.len && src.data[i + 1] == '\n') i++;
+            if (eol == NOTE_EOL_CRLF) {
+                dst[n++] = '\r';
+                dst[n++] = '\n';
+            } else {
+                dst[n++] = (eol == NOTE_EOL_CR) ? '\r' : '\n';
+            }
+        } else {
+            dst[n++] = c;
+        }
+    }
+    if (out_len) *out_len = n;
+    return dst;
+}
 b32 note_pipe_exec(NoteApp *app, Str shell_cmd, f64 now_sec) {
     NoteTab *tab = app ? note_app_active_tab(app) : 0;
     if (!app) return 0;
-    if (!tab || tab->is_diff || tab->doc.is_binary) {
+    if (!tab || tab->is_diff || tab->is_virtual_doc || tab->doc.is_binary) {
         note_app_set_status(app, "Pipe unavailable for current tab");
         return 0;
     }
     i64 lo = 0, hi = 0;
     b32 has_sel = doc_sel_range(&tab->doc, &lo, &hi);
-    if (!has_sel) hi = tab->doc.total_bytes;
+    if (!has_sel) {
+        lo = 0;
+        hi = tab->doc.total_bytes;
+    }
     i64 span = hi - lo;
     if (span > (i64)PIPE_MAX_BYTES) {
         note_app_set_status(app, "Pipe input exceeds 4 MiB limit");
@@ -508,23 +648,43 @@ b32 note_pipe_exec(NoteApp *app, Str shell_cmd, f64 now_sec) {
         return 0;
     }
     Str final_out = used_ext ? ext_out : str_make(out_buf, out_len);
-    if (!has_sel && tab->doc.total_bytes > 0) {
-        tab->doc.sel_anchor = 0;
-        tab->doc.cursor = tab->doc.total_bytes;
-        tab->doc.has_sel = 1;
+    b32 need_norm = 0;
+    if (final_out.len > 0) {
+        if (tab->doc.eol != NOTE_EOL_LF) need_norm = 1;
+        else {
+            for (isize i = 0; i < final_out.len; ++i) {
+                if (final_out.data[i] == '\r') {
+                    need_norm = 1;
+                    break;
+                }
+            }
+        }
     }
-    b32 applied = doc_paste_text(&tab->doc, final_out, now_sec);
+    u8 *norm_buf = 0;
+    Str repl = final_out;
+    b32 applied = 0;
+    if (need_norm) {
+        isize norm_len = 0;
+        norm_buf = pipe_norm_eol_alloc(final_out, tab->doc.eol, &norm_len);
+        if (norm_buf) repl = str_make(norm_buf, norm_len);
+    }
+    if (!need_norm || norm_buf) {
+        i64 cur_after = lo + (i64)repl.len;
+        i64 anc_after = (has_sel && repl.len > 0) ? lo : cur_after;
+        b32 sel_after = (has_sel && repl.len > 0) ? 1 : 0;
+        applied = doc_replace_range(&tab->doc, lo, hi, repl, cur_after, anc_after, sel_after, now_sec);
+    }
+    i64 repl_bytes = (i64)repl.len;
+    os_mem_free(norm_buf);
     os_mem_free(out_buf);
     arena_destroy(&ext_arena);
     if (applied) {
-        if (has_sel && tab->doc.cursor > lo) {
-            tab->doc.sel_anchor = lo;
-            tab->doc.has_sel = 1;
-        }
-        tab->max_scroll_valid = app->fast_paint.valid = 0;
+        note_cmd_mark_tab_edited(app, tab, now_sec);
+        tab->max_scroll_valid = 0;
+        app->fast_paint.valid = 0;
         app->immediate_redraw = 1;
         Str cs = str_trim(shell_cmd);
-        note_app_set_status_fmt(app, "Pipe '%.*s' applied (%lld -> %lld bytes)", (i32)isize_min(cs.len, PIPE_NUM_BUF_CAP), cs.cdata, span, (i64)final_out.len);
+        note_app_set_status_fmt(app, "Pipe '%.*s' applied (%lld -> %lld bytes)", (i32)isize_min(cs.len, PIPE_NUM_BUF_CAP), cs.cdata, span, repl_bytes);
     }
     return applied;
 }

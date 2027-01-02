@@ -63,6 +63,8 @@ enum {
     NTD_ADOPT_PFX_LEN      = 10,
     NTD_HOVER_PFX_LEN      = 15,
     NTD_FILE_PFX_LEN       = 5,
+    NTD_SESS_PFX_LEN       = 13,
+    NTD_CLI_SESS_PFX_LEN   = 10,
     NTD_POS_BUF_CAP        = 64,
     NTD_SPAWN_ARGC         = 5,
     NTD_RECT_PFX_LEN       = 8,
@@ -497,6 +499,23 @@ static inline b32 note_tab_drag_handle_ipc_str(NoteApp *app, Str req_view,
         return 1;
     }
 
+    if (note_tab_drag_kw_match(line0, STR("LOAD_SESSION")) &&
+        line0.len > (isize)NTD_SESS_PFX_LEN) {
+        Str sname = str_trim(str_slice(line0, (isize)NTD_SESS_PFX_LEN, line0.len));
+        if (sname.len > 0 && note_named_sess_load(app, sname)) {
+            note_app_close_popover(app, 0);
+            os_window_focus();
+            app->focus = FOCUS_EDITOR;
+            app->fast_paint.valid = 0;
+            app->pop_fast_paint.valid = 0;
+            if (out_dirty) *out_dirty = 1;
+            sb_cstr(out_reply, "OK LOAD_SESSION\nEND\n");
+        } else {
+            sb_cstr(out_reply, "ERR LOAD_SESSION\nEND\n");
+        }
+        return 1;
+    }
+
     if (note_tab_drag_kw_match(line0, STR("TAB_ADOPT")) &&
         line0.len > (isize)NTD_ADOPT_PFX_LEN) {
         Str rest = str_trim(str_slice(line0, (isize)NTD_ADOPT_PFX_LEN, line0.len));
@@ -550,26 +569,9 @@ static inline b32 note_single_inst_ep_seen(char *const *seen, i32 count, const c
     return 0;
 }
 
-static inline b32 note_single_inst_try_forward_cli(const char *cache_dir,
-                                                   const char *const *files,
-                                                   isize file_count) {
-    if (!files || file_count <= 0) return 0;
-    os_allow_focus_handoff();
-
-    char *req_mem = (char *)os_mem_alloc((usize)NTD_IPC_REQ_CAP);
-    if (!req_mem) return 0;
+static inline b32 note_single_inst_send_to_any(const char *cache_dir, const u8 *req_buf,
+                                               isize req_len, Str ok_marker) {
     ArenaTemp sc = scratch_begin(0, 0);
-    StrBuf req = sb_from_buf(req_mem, NTD_IPC_REQ_CAP);
-    char *abs_p = arena_push(sc.arena, char, PATH_CAP);
-    sb_cstr(&req, "OPEN_CLI_FILES\n");
-    for (isize i = 0; i < file_count; ++i) {
-        if (!files[i] || !files[i][0]) continue;
-        const char *use_p = files[i];
-        if (os_fs_abs_path(files[i], abs_p, PATH_CAP) && abs_p[0]) use_p = abs_p;
-        sb_fmt(&req, "FILE %s\n", use_p);
-    }
-    sb_cstr(&req, "END\n");
-
     char **cands = arena_push(sc.arena, char *, NTD_MAX_CAND_EPS);
     i32 cand_n = 0;
     char *def_ep = arena_push(sc.arena, char, PATH_CAP);
@@ -596,15 +598,38 @@ static inline b32 note_single_inst_try_forward_cli(const char *cache_dir,
     for (i32 i = 0; i < cand_n; ++i) {
         u8 *resp = 0;
         isize resp_len = 0;
-        if (os_ipc_connect_send(cands[i], req.buf, req.len, &resp, &resp_len) &&
+        if (os_ipc_connect_send(cands[i], req_buf, req_len, &resp, &resp_len) &&
             resp && resp_len > 0 &&
-            str_find(str_make(resp, resp_len), STR("OK OPEN_CLI_FILES")) >= 0) {
+            str_find(str_make(resp, resp_len), ok_marker) >= 0) {
             forwarded = 1;
         }
         os_mem_free(resp);
         if (forwarded) break;
     }
+    scratch_end(sc);
+    return forwarded;
+}
 
+static inline b32 note_single_inst_try_forward_cli(const char *cache_dir,
+                                                   const char *const *files,
+                                                   isize file_count) {
+    if (!files || file_count <= 0) return 0;
+    os_allow_focus_handoff();
+
+    char *req_mem = (char *)os_mem_alloc((usize)NTD_IPC_REQ_CAP);
+    if (!req_mem) return 0;
+    ArenaTemp sc = scratch_begin(0, 0);
+    StrBuf req = sb_from_buf(req_mem, NTD_IPC_REQ_CAP);
+    char *abs_p = arena_push(sc.arena, char, PATH_CAP);
+    sb_cstr(&req, "OPEN_CLI_FILES\n");
+    for (isize i = 0; i < file_count; ++i) {
+        if (!files[i] || !files[i][0]) continue;
+        const char *use_p = files[i];
+        if (os_fs_abs_path(files[i], abs_p, PATH_CAP) && abs_p[0]) use_p = abs_p;
+        sb_fmt(&req, "FILE %s\n", use_p);
+    }
+    sb_cstr(&req, "END\n");
+    b32 forwarded = note_single_inst_send_to_any(cache_dir, req.buf, req.len, STR("OK OPEN_CLI_FILES"));
     scratch_end(sc);
     os_mem_free(req_mem);
     return forwarded;
@@ -872,7 +897,8 @@ static inline isize note_cli_collect_files(Arena *a, const char **out_files, isi
             continue;
         }
         if (str_eq(arg, STR("--pos")) || str_eq(arg, STR("--adopt-tab")) ||
-            str_eq(arg, STR("--script")) || str_eq(arg, STR("--endpoint"))) {
+            str_eq(arg, STR("--script")) || str_eq(arg, STR("--endpoint")) ||
+            str_eq(arg, STR("--session")) || str_eq(arg, STR("--size"))) {
             i += 1;
             continue;
         }
@@ -882,12 +908,53 @@ static inline isize note_cli_collect_files(Arena *a, const char **out_files, isi
     return n;
 }
 
+static inline const char *note_cli_find_session(Arena *a) {
+    if (!a) return 0;
+    Str *args = arena_push(a, Str, NTD_CLI_MAX_FILES);
+    isize argc = os_get_cli_args(a, args, NTD_CLI_MAX_FILES);
+    for (isize i = 0; i < argc; ++i) {
+        Str arg = str_trim(args[i]);
+        if (str_eq(arg, STR("--session")) && i + 1 < argc) {
+            Str nm = str_trim(args[i + 1]);
+            if (nm.len > 0) return str_to_cstr(a, nm);
+        } else if (str_starts_with(arg, STR("--session=")) &&
+                   arg.len > (isize)NTD_CLI_SESS_PFX_LEN) {
+            Str nm = str_trim(str_slice(arg, (isize)NTD_CLI_SESS_PFX_LEN, arg.len));
+            if (nm.len > 0) return str_to_cstr(a, nm);
+        }
+    }
+    return 0;
+}
+
+static inline b32 note_single_inst_try_forward_session(const char *cache_dir,
+                                                       const char *session_name) {
+    if (!session_name || !session_name[0]) return 0;
+    os_allow_focus_handoff();
+    ArenaTemp sc = scratch_begin(0, 0);
+    char *req_buf = arena_push_raw(sc.arena, char, NTD_IPC_REPLY_CAP);
+    StrBuf req = sb_from_buf(req_buf, NTD_IPC_REPLY_CAP);
+    sb_cstr(&req, "LOAD_SESSION ");
+    for (const char *p = session_name; *p; ++p) {
+        if (*p != '\r' && *p != '\n') sb_char(&req, *p);
+    }
+    sb_cstr(&req, "\nEND\n");
+    b32 forwarded = note_single_inst_send_to_any(cache_dir, req.buf, req.len, STR("OK LOAD_SESSION"));
+    scratch_end(sc);
+    return forwarded;
+}
+
 static inline b32 note_single_inst_try_forward_current_cli(void) {
     ArenaTemp sc = scratch_begin(0, 0);
     char *cdir = arena_push(sc.arena, char, PATH_CAP);
     os_get_app_dir(OS_DIR_CACHE, "notedesk", cdir, PATH_CAP);
+    const char *sess = note_cli_find_session(sc.arena);
     const char **files = arena_push(sc.arena, const char *, NTD_CLI_MAX_FILES);
     isize cnt = note_cli_collect_files(sc.arena, files, NTD_CLI_MAX_FILES);
+    if (sess && sess[0] && note_single_inst_try_forward_session(cdir, sess)) {
+        if (cnt > 0) (void)note_single_inst_try_forward_cli(cdir, files, cnt);
+        scratch_end(sc);
+        return 1;
+    }
     b32 ok = (cnt > 0 && note_single_inst_try_forward_cli(cdir, files, cnt)) ? 1 : 0;
     scratch_end(sc);
     return ok;

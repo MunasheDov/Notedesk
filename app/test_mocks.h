@@ -28,29 +28,41 @@ b32  os_get_exe_path(char *out, isize cap) {
     cstr_copy_cstr(out, cap, "/mock/bin/notedesk");
     return 1;
 }
-b32  os_register_open_with(const char *app_name, const char *exe_path,
-                           const char *const *exts, isize ext_count,
-                           const u8 *icon_png, isize icon_png_len) {
-    (void)app_name;
-    (void)exe_path;
-    (void)exts;
-    (void)ext_count;
-    (void)icon_png;
-    (void)icon_png_len;
+b32  os_register_open_with(const char *a, const char *e, const char *const *x, isize xc, const u8 *i, isize il) {
+    (void)a;
+    (void)e;
+    (void)x;
+    (void)xc;
+    (void)i;
+    (void)il;
     g_mock_open_with_registered = 1;
     return 1;
 }
-b32  os_register_default_apps(const char *app_name, const char *exe_path,
-                              const char *const *exts, isize ext_count,
-                              b32 add_context_menu,
-                              const u8 *icon_png, isize icon_png_len) {
-    (void)add_context_menu;
-    return os_register_open_with(app_name, exe_path, exts, ext_count, icon_png, icon_png_len);
+b32  os_register_default_apps(const char *a, const char *e, const char *const *x, isize xc, b32 cm, const u8 *i, isize il) {
+    (void)cm;
+    return os_register_open_with(a, e, x, xc, i, il);
 }
 void os_open_default_apps_ui(void) {}
-void os_sync_shell_icons(const char *app_name, b32 force_notify) {
-    (void)app_name;
-    (void)force_notify;
+void os_sync_shell_icons(const char *a, b32 f) {
+    (void)a;
+    (void)f;
+}
+enum { MOCK_TB_MAX = 16, MOCK_TB_STR_CAP = 128 };
+static i32  g_mock_tb_calls = 0;
+static i32  g_mock_tb_count = 0;
+static char g_mock_tb_labels[MOCK_TB_MAX][MOCK_TB_STR_CAP];
+static char g_mock_tb_args[MOCK_TB_MAX][MOCK_TB_STR_CAP];
+b32 os_set_taskbar_actions(const char *a, const char *e, const char *c, const OS_TaskbarAction *act, isize n) {
+    (void)a;
+    (void)e;
+    (void)c;
+    g_mock_tb_calls++;
+    g_mock_tb_count = (act && n > 0) ? (i32)isize_min(n, (isize)MOCK_TB_MAX) : 0;
+    for (i32 i = 0; i < g_mock_tb_count; ++i) {
+        cstr_copy_cstr(g_mock_tb_labels[i], MOCK_TB_STR_CAP, act[i].label ? act[i].label : "");
+        cstr_copy_cstr(g_mock_tb_args[i], MOCK_TB_STR_CAP, act[i].args ? act[i].args : "");
+    }
+    return 1;
 }
 b32  os_print_document(const char *title, const char *file_path, const char *pdf_path) {
     (void)title;
@@ -119,6 +131,8 @@ b32  os_unregister_open_with(const char *app_name, const char *const *exts, isiz
     (void)exts;
     (void)ext_count;
     g_mock_open_with_registered = 0;
+    g_mock_tb_calls = 0;
+    g_mock_tb_count = 0;
     return 1;
 }
 void os_get_app_dir(OS_DirKind kind, const char *app_name, char *out, isize cap) {
@@ -184,6 +198,8 @@ static void mock_vfs_reset(void) {
     g_mock_glyph_calls = 0;
     g_mock_glyph_bad_cp_cnt = 0;
     g_mock_open_with_registered = 0;
+    g_mock_tb_calls = 0;
+    g_mock_tb_count = 0;
     g_mock_ime_x = 0;
     g_mock_ime_y = 0;
     g_mock_ime_w = 0;

@@ -275,9 +275,13 @@ static i32 vui_scen_fitts_scroll_find_caret(VuiSession *s, const char *name) {
     Rect set_r = app->anchors.settings_btn;
     if (set_r.x + set_r.w != s->w || set_r.y != app->anchors.tabs_h || set_r.h != app->anchors.tool_h - 1) viols++;
 
+    const NoteAppV3State *v3 = note_app_v3_get(app);
+    if (!v3 || v3->session_btn_rect.x != 0 || v3->session_btn_rect.y != 0 ||
+        v3->session_btn_rect.w <= 0 || v3->session_btn_rect.h != app->anchors.tabs_h) viols++;
     UiVRect tab0_r = {0};
     if (ui_verify_find_widget(s->verify, str_from_cstr(app->tabs[0].display_title), 0, 0, &tab0_r)) {
-        if (tab0_r.x != 0 || tab0_r.y != 0 || tab0_r.h != app->anchors.tabs_h) viols++;
+        i32 want_x = v3 ? (v3->session_btn_rect.x + v3->session_btn_rect.w) : 0;
+        if (tab0_r.x != want_x || tab0_r.y != 0 || tab0_r.h != app->anchors.tabs_h) viols++;
     }
 
     /* 2. Smooth scroll glide + settle + Ctrl+F vertical centering */

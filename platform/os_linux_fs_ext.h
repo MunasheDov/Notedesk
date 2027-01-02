@@ -590,6 +590,8 @@ b32 os_register_default_apps(const char *app_name, const char *exe_path,
     return ok ? 1 : 0;
 }
 
+#include "platform/os_linux_taskbar.h"
+
 void os_open_default_apps_ui(void) {
 #if defined(OS_HEADLESS_NO_DESKTOP) && OS_HEADLESS_NO_DESKTOP
     return;

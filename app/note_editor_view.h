@@ -53,6 +53,7 @@ typedef struct {
     i32 md_marker_len;
     i32 md_pad_top;
     i32 md_pad_bot;
+    i32 md_first_ind;
     u8  md_kind;
     u8  md_level;
     u8  md_fence_lang;
@@ -143,6 +144,7 @@ static void editor_calc_max_scroll_md(NoteApp *app, const NoteTab *tab, i64 tota
 #include "app/note_editor_bars.h"
 #include "app/note_links.h"
 #include "app/note_md_wysiwyg.h"
+#include "app/note_word_pages.h"
 #define NOTE_IMG_EDITOR_HIT
 #include "app/note_img_clip.h"
 #undef NOTE_IMG_EDITOR_HIT
@@ -169,7 +171,7 @@ static void editor_line_visual_metrics(NoteApp *app, const NoteTab *tab, i64 lin
     i32 pad_top = 0;
     i32 pad_bot = 0;
     (void)active_ln;
-    b32 md_wy = (tab && tab->lang == SYN_LANG_MARKDOWN && tab->md_wysiwyg) ? 1 : 0;
+    b32 md_wy = (tab && (tab->lang == SYN_LANG_MARKDOWN || tab->word_mode) && tab->md_wysiwyg) ? 1 : 0;
     if (md_wy) {
         ArenaTemp scratch = scratch_begin(0, 0);
         u8 *lbuf = arena_push_raw(scratch.arena, u8, NOTE_LINE_READ_CAP);
@@ -204,7 +206,7 @@ static void editor_walk_back_px(NoteApp *app, const NoteTab *tab,
         if (out_sub) *out_sub = 0;
         return;
     }
-    b32 md_wy = (tab->lang == SYN_LANG_MARKDOWN && tab->md_wysiwyg) ? 1 : 0;
+    b32 md_wy = ((tab->lang == SYN_LANG_MARKDOWN || tab->word_mode) && tab->md_wysiwyg) ? 1 : 0;
     i32 budget = i32_max(1, max_h);
     if (!md_wy) {
         i32 fit_rows = i32_max(1, budget / i32_max(1, lh));
@@ -395,6 +397,7 @@ static i32 editor_collect_vis_rows(NoteApp *app, const NoteTab *tab, const Edito
             rows[row_count].md_marker_len = md_inf.marker_len;
             rows[row_count].md_pad_top = pt;
             rows[row_count].md_pad_bot = pb;
+            rows[row_count].md_first_ind = (si == 0) ? md_inf.first_ind : 0;
             rows[row_count].md_kind = md_inf.kind;
             rows[row_count].md_level = md_inf.level;
             rows[row_count].md_fence_lang = md_inf.fence_lang;
@@ -475,14 +478,16 @@ static void draw_editor_viewport(NoteUi *ui, NoteTab *tab, Rect er) {
     note_fold_sync_viewport(app, tab, ui->now_sec);
     i32 orig_er_h = er.h;
 
+    b32 page_mode = note_word_is_page_mode(tab);
     i32 gutter_w = editor_gutter_width(app, tab);
-    i32 margin_x = editor_margin_px(app, tab, er.w, fpx, gutter_w);
-    b32 margin_consumed = 0;
-    b32 margin_rail_hot = 0;
-    note_editor_margin_rails_step(ui, tab, er, gutter_w, text_pad_x, dpi,
-                                  &margin_x, &margin_consumed, &margin_rail_hot);
-    i32 est_page_w = (margin_x > 0) ? i32_max(1, er.w - margin_x * 2) : er.w;
-    i32 est_wrap_w = i32_max(NE_WRAP_MIN_W, i32_max(1, est_page_w - gutter_w) - text_pad_x * 2);
+    i32 margin_x = page_mode ? 0 : editor_margin_px(app, tab, er.w, fpx, gutter_w);
+    b32 margin_consumed = 0, margin_rail_hot = 0;
+    if (!page_mode) {
+        note_editor_margin_rails_step(ui, tab, er, gutter_w, text_pad_x, dpi, &margin_x, &margin_consumed, &margin_rail_hot);
+    }
+    i32 est_page_w = page_mode ? note_word_calc_page_geom(app, tab, er.x, er.w, gutter_w, lh).text_w
+                               : ((margin_x > 0) ? i32_max(1, er.w - margin_x * 2) : er.w);
+    i32 est_wrap_w = i32_max(NE_WRAP_MIN_W, i32_max(1, est_page_w - (page_mode ? 0 : gutter_w)) - text_pad_x * 2);
 
     b32 show_hbar = 0;
     i32 hbar_content_w = 0;
@@ -493,118 +498,99 @@ static void draw_editor_viewport(NoteUi *ui, NoteTab *tab, Rect er) {
         hbar_content_w = (tab->max_vis_line_px > 0) ? (tab->max_vis_line_px + text_pad_x) : 0;
         show_hbar = (orig_er_h > sb_w * 2 && (tab->scroll_x > 0 || tab->max_vis_line_px > est_wrap_w));
     }
-
     Rect hbar_r = {0};
     if (show_hbar) {
         hbar_r = rect_cut_bottom(&er, sb_w);
         vis_rows = i32_max(1, (er.h - text_pad_y) / lh);
     }
 
-    b32 md_wy = (tab->lang == SYN_LANG_MARKDOWN && tab->md_wysiwyg) ? 1 : 0;
+    b32 md_wy = ((tab->lang == SYN_LANG_MARKDOWN || tab->word_mode) && tab->md_wysiwyg) ? 1 : 0;
     i64 cur_line = doc_line_from_offset(&tab->doc, tab->doc.cursor);
     i64 max_top_line = 0;
     i32 max_top_sub = 0;
-    editor_get_max_scroll(app, tab, total_lines, cur_line, i32_max(lh, er.h - text_pad_y),
-                          vis_rows, lh, fpx, dpi, est_wrap_w, eff_tab_w, md_wy,
-                          &max_top_line, &max_top_sub);
-    editor_clamp_scroll_pos(tab, max_top_line, max_top_sub);
+    b32 hot = 0;
+    Rect right_m = rect_make(0, 0, 0, 0), gutter_r = rect_make(0, 0, 0, 0), text_r = er;
+    i32 wrap_w = est_wrap_w;
+    EditorVbarCtx vb_ctx = { vbar_r, total_lines, 0, cur_line, 0, vis_rows, lh, fpx, est_wrap_w, eff_tab_w, show_hbar ? sb_w : 0, dpi, md_wy };
+    NoteWordPageFrame wp_frame = {0};
 
-    /* Update scrollbar drag state before rendering lines; draw thumbs after physics for 0-lag sync */
-    i64 pre_scroll_top = tab->top_line;
-    EditorVbarCtx vb_ctx = {
-        vbar_r, total_lines, max_top_line, cur_line,
-        max_top_sub, vis_rows, lh, fpx, est_wrap_w, eff_tab_w, show_hbar ? sb_w : 0,
-        dpi, md_wy,
-    };
-    editor_vbar_step(ui, tab, &vb_ctx, 0);
-    if (show_hbar) editor_hbar_step(ui, tab, hbar_r, hbar_content_w, est_wrap_w, text_pad_x, 0);
-    else tab->dragging_hbar = 0;
-
-    b32 allow_ed = ui->f.allow_input && !tab->dragging_vbar && !tab->dragging_hbar;
-    b32 hot = note_editor_canvas_begin(c, inp, allow_ed, er);
-    if (hot && ui->f.cursor) *ui->f.cursor = OS_CURSOR_IBEAM;
-
-    Rect page_r = er;
-    Rect right_m = rect_make(0, 0, 0, 0);
-    if (margin_x > 0) {
-        Rect left_m = rect_make(er.x, er.y, margin_x, er.h);
-        right_m = rect_make(er.x + er.w - margin_x, er.y, margin_x, er.h);
-        draw_rect_fill(c, left_m, th->gutter_bg);
-        draw_rect_fill(c, right_m, th->gutter_bg);
-        note_editor_margin_draw_rails(c, th, left_m, right_m, margin_rail_hot);
-        page_r = rect_make(er.x + margin_x, er.y, i32_max(1, er.w - margin_x * 2), er.h);
+    if (page_mode) {
+        nwp_viewport_begin(ui, tab, er, vbar_r, show_hbar ? sb_w : 0, gutter_w, text_pad_x, lh, fpx, dpi,
+                           eff_tab_w, note_tab_effective_word_wrap(app, tab), md_wy,
+                           &wp_frame, &hot, &right_m, &gutter_r, &text_r, &wrap_w);
+        if (show_hbar) editor_hbar_step(ui, tab, hbar_r, hbar_content_w, wrap_w, text_pad_x, 0);
+        else tab->dragging_hbar = 0;
+    } else {
+        editor_get_max_scroll(app, tab, total_lines, cur_line, i32_max(lh, er.h - text_pad_y), vis_rows, lh, fpx, dpi, est_wrap_w, eff_tab_w, md_wy, &max_top_line, &max_top_sub);
+        editor_clamp_scroll_pos(tab, max_top_line, max_top_sub);
+        i64 pre_scroll_top = tab->top_line;
+        vb_ctx.max_top_line = max_top_line;
+        vb_ctx.max_top_sub = max_top_sub;
+        editor_vbar_step(ui, tab, &vb_ctx, 0);
+        if (show_hbar) editor_hbar_step(ui, tab, hbar_r, hbar_content_w, est_wrap_w, text_pad_x, 0);
+        else tab->dragging_hbar = 0;
+        hot = note_editor_canvas_begin(c, inp, ui->f.allow_input && !tab->dragging_vbar && !tab->dragging_hbar, er);
+        if (hot && ui->f.cursor) *ui->f.cursor = OS_CURSOR_IBEAM;
+        Rect page_r = er;
+        if (margin_x > 0) {
+            Rect left_m = rect_make(er.x, er.y, margin_x, er.h);
+            right_m = rect_make(er.x + er.w - margin_x, er.y, margin_x, er.h);
+            draw_rect_fill(c, left_m, th->gutter_bg);
+            draw_rect_fill(c, right_m, th->gutter_bg);
+            note_editor_margin_draw_rails(c, th, left_m, right_m, margin_rail_hot);
+            page_r = rect_make(er.x + margin_x, er.y, i32_max(1, er.w - margin_x * 2), er.h);
+        }
+        draw_rect_fill(c, page_r, th->bg);
+        note_word_apply_page_margins(app, tab, &page_r);
+        gutter_r = rect_make(page_r.x, page_r.y, gutter_w, page_r.h);
+        text_r = rect_make(page_r.x + gutter_w, page_r.y, i32_max(1, page_r.w - gutter_w), page_r.h);
+        if (gutter_w > 0) {
+            draw_rect_fill(c, gutter_r, th->gutter_bg);
+            draw_rect_fill(c, rect_get_right(gutter_r, 1), th->gutter_border);
+        }
+        wrap_w = i32_max(NE_WRAP_MIN_W, text_r.w - text_pad_x * 2);
+        f32 eff_spd = note_effective_scroll_speed(app);
+        if (hot && (ui_wheel_has_y(inp) || ui_wheel_has_x(inp))) {
+            b32 ctrl = (inp->mods & OS_MOD_CTRL) != 0;
+            f32 h_axis = ui_wheel_horiz_axis(inp);
+            if (ctrl && ui_wheel_has_y(inp)) {
+                note_app_set_editor_font_size(app, app->editor_font_size + ui_wheel_zoom_step(inp));
+                *ui->f.needs_redraw = 1;
+            } else if (!note_tab_effective_word_wrap(app, tab) && f32_abs(h_axis) > OS_SCROLL_EPS) {
+                i32 hstep = ui_sc(dpi, (f32)NE_HSCROLL_STEP_PX, NE_HSCROLL_STEP_PX);
+                i32 hlim = i32_max(tab->scroll_x, i32_max(0, tab->max_vis_line_px + text_pad_x - wrap_w));
+                (void)ui_wheel_scroll_i32(&tab->scroll_x, hlim, h_axis, (f32)hstep, eff_spd);
+            } else if (ui_wheel_has_y(inp)) {
+                f32 step = inp->scroll_is_smooth ? (NE_SCROLL_SMOOTH_STEP * dpi) : (app->tw.scroll_step_px * dpi);
+                f32 delta_px = ui_wheel_step_px(inp->scroll_y, step, eff_spd);
+                b32 at_top_bound = (delta_px < 0.0f && editor_at_top(tab->top_line, tab->top_subrow) && tab->scroll_px_off <= 0.0f && tab->scroll_rem_px <= 0.0f);
+                b32 at_bot_bound = (delta_px > 0.0f && editor_at_bottom(tab->top_line, tab->top_subrow, max_top_line, max_top_sub) && tab->scroll_px_off <= 0.0f && tab->scroll_rem_px >= 0.0f);
+                if (at_top_bound || at_bot_bound) {
+                    tab->scroll_rem_px = 0.0f;
+                    tab->scroll_vel_px = 0.0f;
+                } else {
+                    tab->scroll_rem_px = f32_clamp(-(f32)NE_SCROLL_MAX_REM_PX, tab->scroll_rem_px + delta_px, (f32)NE_SCROLL_MAX_REM_PX);
+                }
+            }
+        }
+        f32 as_dpx = 0.0f;
+        if (note_autoscroll_step_delta(ui, max_top_line > 0 || max_top_sub > 0, &as_dpx)) {
+            if (!editor_scroll_shift_px(app, tab, as_dpx, lh, max_top_line, max_top_sub, fpx, wrap_w, eff_tab_w)) app->animating = 1;
+        }
+        if (editor_smooth_scroll_step(app, tab, ui->f.dt, lh, max_top_line, max_top_sub, fpx, wrap_w, eff_tab_w)) app->animating = 1;
+        if (((tab->selecting_text && tab->selecting_dragged) || tab->drag_text_state == DRAG_TEXT_ACTIVE) &&
+            inp->btn_down[OS_MBTN_LEFT] && app->focus == FOCUS_EDITOR) {
+            if (editor_edge_autoscroll(ui, tab, text_r, lh, max_top_line, max_top_sub, fpx, wrap_w, eff_tab_w)) app->animating = 1;
+        }
+        if (note_fold_line_is_hidden(tab, tab->top_line)) {
+            tab->top_line = note_fold_next_visible_line(tab, tab->top_line, tab->top_line >= pre_scroll_top ? 1 : -1);
+            tab->top_subrow = 0;
+        }
     }
-    if (tab->word_mode && tab->word_page_layout) note_word_draw_sheet_frame(c, th, er, page_r, margin_x);
-    note_word_apply_page_margins(app, tab, &page_r);
-    b32 tufte_mode = (app->overlay_count > 0 &&
-                      right_m.w >= ui_sc(dpi, (f32)OVL_TUFTE_MIN_W_DP, OVL_TUFTE_MIN_W_MIN));
+    b32 tufte_mode = (app->overlay_count > 0 && right_m.w >= ui_sc(dpi, (f32)OVL_TUFTE_MIN_W_DP, OVL_TUFTE_MIN_W_MIN));
     b32 in_right_m = (tufte_mode && hot && ui_region_contains(right_m, inp->mouse_x, inp->mouse_y));
     if (in_right_m && ui->f.cursor) *ui->f.cursor = OS_CURSOR_ARROW;
     if (margin_rail_hot && ui->f.cursor) *ui->f.cursor = OS_CURSOR_EW;
-
-    Rect gutter_r = rect_make(page_r.x, page_r.y, gutter_w, page_r.h);
-    Rect text_r = rect_make(page_r.x + gutter_w, page_r.y, i32_max(1, page_r.w - gutter_w), page_r.h);
-    if (gutter_w > 0) {
-        draw_rect_fill(c, gutter_r, th->gutter_bg);
-        draw_rect_fill(c, rect_get_right(gutter_r, 1), th->gutter_border);
-    }
-    draw_rect_fill(c, text_r, th->bg);
-    i32 wrap_w = i32_max(NE_WRAP_MIN_W, text_r.w - text_pad_x * 2);
-
-    /* Handle wheel scrolling (Chan-style critically-damped smooth spring) */
-    f32 eff_spd = note_effective_scroll_speed(app);
-    if (hot && (ui_wheel_has_y(inp) || ui_wheel_has_x(inp))) {
-        b32 ctrl = (inp->mods & OS_MOD_CTRL) != 0;
-        f32 h_axis = ui_wheel_horiz_axis(inp);
-        if (ctrl && ui_wheel_has_y(inp)) {
-            note_app_set_editor_font_size(app, app->editor_font_size + ui_wheel_zoom_step(inp));
-            *ui->f.needs_redraw = 1;
-        } else if (!note_tab_effective_word_wrap(app, tab) && f32_abs(h_axis) > OS_SCROLL_EPS) {
-            i32 hstep = ui_sc(dpi, (f32)NE_HSCROLL_STEP_PX, NE_HSCROLL_STEP_PX);
-            i32 hlim = i32_max(tab->scroll_x, i32_max(0, tab->max_vis_line_px + text_pad_x - wrap_w));
-            (void)ui_wheel_scroll_i32(&tab->scroll_x, hlim, h_axis, (f32)hstep, eff_spd);
-        } else if (ui_wheel_has_y(inp)) {
-            f32 step = inp->scroll_is_smooth ? (NE_SCROLL_SMOOTH_STEP * dpi) : (app->tw.scroll_step_px * dpi);
-            f32 delta_px = ui_wheel_step_px(inp->scroll_y, step, eff_spd);
-            b32 at_top_bound = (delta_px < 0.0f &&
-                                editor_at_top(tab->top_line, tab->top_subrow) &&
-                                tab->scroll_px_off <= 0.0f && tab->scroll_rem_px <= 0.0f);
-            b32 at_bot_bound = (delta_px > 0.0f &&
-                                editor_at_bottom(tab->top_line, tab->top_subrow, max_top_line, max_top_sub) &&
-                                tab->scroll_px_off <= 0.0f && tab->scroll_rem_px >= 0.0f);
-            if (at_top_bound || at_bot_bound) {
-                tab->scroll_rem_px = 0.0f;
-                tab->scroll_vel_px = 0.0f;
-            } else {
-                tab->scroll_rem_px = f32_clamp(-(f32)NE_SCROLL_MAX_REM_PX,
-                                               tab->scroll_rem_px + delta_px,
-                                               (f32)NE_SCROLL_MAX_REM_PX);
-            }
-        }
-    }
-
-    f32 as_dpx = 0.0f;
-    if (note_autoscroll_step_delta(ui, max_top_line > 0 || max_top_sub > 0, &as_dpx)) {
-        if (!editor_scroll_shift_px(app, tab, as_dpx, lh, max_top_line, max_top_sub, fpx, wrap_w, eff_tab_w)) app->animating = 1;
-    }
-    if (editor_smooth_scroll_step(app, tab, ui->f.dt, lh, max_top_line, max_top_sub,
-                                  fpx, wrap_w, eff_tab_w)) {
-        app->animating = 1;
-    }
-
-    if (((tab->selecting_text && tab->selecting_dragged) || tab->drag_text_state == DRAG_TEXT_ACTIVE) &&
-        inp->btn_down[OS_MBTN_LEFT] && app->focus == FOCUS_EDITOR) {
-        if (editor_edge_autoscroll(ui, tab, text_r, lh, max_top_line, max_top_sub,
-                                   fpx, wrap_w, eff_tab_w)) {
-            app->animating = 1;
-        }
-    }
-
-    if (note_fold_line_is_hidden(tab, tab->top_line)) {
-        tab->top_line = note_fold_next_visible_line(tab, tab->top_line,
-                                                    tab->top_line >= pre_scroll_top ? 1 : -1);
-        tab->top_subrow = 0;
-    }
 
     i32 base_x = text_r.x + text_pad_x - (note_tab_effective_word_wrap(app, tab) ? 0 : tab->scroll_x);
 
@@ -625,7 +611,7 @@ static void draw_editor_viewport(NoteUi *ui, NoteTab *tab, Rect er) {
     MdFenceState md_fs;
     mem_zero(&md_fs, sizeof(md_fs));
     md_fs.open_line = IDX_NONE;
-    if (tab->lang == SYN_LANG_MARKDOWN && (do_syn || md_wy)) {
+    if (!page_mode && tab->lang == SYN_LANG_MARKDOWN && (do_syn || md_wy)) {
         md_scan_fence_state_before(&tab->doc, tab->top_line, &md_fs);
     }
 
@@ -638,9 +624,14 @@ static void draw_editor_viewport(NoteUi *ui, NoteTab *tab, Rect er) {
         do_syn, md_wy, total_lines, syn_buf, tmp_lbuf, segs,
     };
     i32 vis_max_px = 0;
-    i32 row_count = editor_collect_vis_rows(app, tab, &vis_ctx, &md_fs, cur_line,
-                                            has_sel, sel_lo, sel_hi, rows, row_lines,
-                                            &syn_len, &vis_max_px);
+    i32 row_count = page_mode
+                        ? nwp_viewport_collect(app, tab, &wp_frame, er, wrap_w, lh, fpx, dpi, eff_tab_w,
+                                               note_tab_effective_word_wrap(app, tab), md_wy, do_syn, syn_buf, tmp_lbuf, 0,
+                                               rows, row_lines, &syn_len, &vis_max_px)
+                        : editor_collect_vis_rows(app, tab, &vis_ctx, &md_fs, cur_line, has_sel, sel_lo, sel_hi, rows, row_lines, &syn_len, &vis_max_px);
+    if (page_mode && row_count > 0 && tab->lang == SYN_LANG_MARKDOWN && do_syn) {
+        md_scan_fence_state_before(&tab->doc, rows[0].line_idx, &md_fs);
+    }
 
     if (!note_tab_effective_word_wrap(app, tab)) {
         tab->max_vis_line_px = tab->dragging_hbar
@@ -684,7 +675,7 @@ static void draw_editor_viewport(NoteUi *ui, NoteTab *tab, Rect er) {
         editor_drag_text_hover_cursor(ui, tab, rows, row_lines, row_count, has_sel, sel_lo, sel_hi, &hit_ctx);
     }
 
-    if (hot && !md_consumed) note_maybe_start_autoscroll(ui, tab, er, max_top_line > 0 || max_top_sub > 0);
+    if (hot && !md_consumed) note_maybe_start_autoscroll(ui, tab, er, page_mode ? (wp_frame.total_h > er.h) : (max_top_line > 0 || max_top_sub > 0));
     /* Handle mouse click / double-click / triple-click / drag selection & right-click menu */
     if (hot && inp->btn_pressed[OS_MBTN_RIGHT]) {
         if (inp->ime_active) os_window_ime_commit();
@@ -757,9 +748,15 @@ static void draw_editor_viewport(NoteUi *ui, NoteTab *tab, Rect er) {
         has_sel = new_has_sel;
         sel_lo = new_sel_lo;
         sel_hi = new_sel_hi;
-        row_count = editor_collect_vis_rows(app, tab, &vis_ctx, &md_fs, cur_line,
-                                            has_sel, sel_lo, sel_hi, rows, row_lines,
-                                            &syn_len, 0);
+        row_count = page_mode
+                        ? nwp_viewport_collect(app, tab, &wp_frame, er, wrap_w, lh, fpx, dpi, eff_tab_w,
+                                               note_tab_effective_word_wrap(app, tab), md_wy, do_syn, syn_buf, tmp_lbuf,
+                                               (fold_toggled || tab->doc.edit_gen != pre_click_gen) ? 1 : 0,
+                                               rows, row_lines, &syn_len, 0)
+                        : editor_collect_vis_rows(app, tab, &vis_ctx, &md_fs, cur_line, has_sel, sel_lo, sel_hi, rows, row_lines, &syn_len, 0);
+        if (page_mode && row_count > 0 && tab->lang == SYN_LANG_MARKDOWN && do_syn) {
+            md_scan_fence_state_before(&tab->doc, rows[0].line_idx, &md_fs);
+        }
         app->last_vis_start_line = (row_count > 0) ? rows[0].line_idx : tab->top_line;
         app->last_vis_end_line = (row_count > 0) ? rows[row_count - 1].line_idx : tab->top_line;
     } else {
@@ -981,12 +978,14 @@ static void draw_editor_viewport(NoteUi *ui, NoteTab *tab, Rect er) {
     note_draw_autoscroll_anchor(ui, er);
     note_editor_canvas_end(c);
     if (mm_w > 0) note_minimap_draw(ui, tab, mm_r);
-    vb_ctx.total_lines = doc_total_lines(&tab->doc);
-    vb_ctx.cur_line = cur_line;
-    editor_get_max_scroll(app, tab, vb_ctx.total_lines, cur_line, i32_max(lh, er.h - text_pad_y),
-                          vis_rows, lh, fpx, dpi, wrap_w, eff_tab_w, md_wy,
-                          &vb_ctx.max_top_line, &vb_ctx.max_top_sub);
-    editor_vbar_step(ui, tab, &vb_ctx, 1);
+    if (page_mode && wp_frame.ext) {
+        nwp_step_vbar(ui, tab, wp_frame.ext, vbar_r, er.h, wp_frame.total_h, show_hbar ? sb_w : 0, 1);
+    } else {
+        vb_ctx.total_lines = doc_total_lines(&tab->doc);
+        vb_ctx.cur_line = cur_line;
+        editor_get_max_scroll(app, tab, vb_ctx.total_lines, cur_line, i32_max(lh, er.h - text_pad_y), vis_rows, lh, fpx, dpi, wrap_w, eff_tab_w, md_wy, &vb_ctx.max_top_line, &vb_ctx.max_top_sub);
+        editor_vbar_step(ui, tab, &vb_ctx, 1);
+    }
     if (show_hbar) {
         i32 draw_hcw = (tab->max_vis_line_px > 0) ? (tab->max_vis_line_px + text_pad_x) : 0;
         editor_hbar_step(ui, tab, hbar_r, draw_hcw, wrap_w, text_pad_x, 1);

@@ -26,8 +26,12 @@ static i32 editor_compute_wrap_w(const NoteApp *app, const NoteTab *tab) {
         avail_w = i32_max(1, avail_w - mm_w);
     }
     i32 gutter_w = editor_gutter_width(app, tab);
-    i32 margin_x = editor_margin_px(app, tab, avail_w, fpx, gutter_w);
     i32 text_pad_x = editor_text_pad_x(app);
+    if (note_word_is_page_mode(tab)) {
+        NoteWordPageGeom g = note_word_calc_page_geom(app, tab, 0, avail_w, gutter_w, editor_line_height_for(app, tab));
+        return i32_max(NE_WRAP_MIN_W, g.text_w - text_pad_x * 2);
+    }
+    i32 margin_x = editor_margin_px(app, tab, avail_w, fpx, gutter_w);
     i32 page_w = (margin_x > 0) ? i32_max(1, avail_w - margin_x * 2) : avail_w;
     Rect page_r = { 0, 0, page_w, 0 };
     note_word_apply_page_margins(app, tab, &page_r);
@@ -42,7 +46,7 @@ static i32 editor_nav_wrap_line_at(const NoteApp *app, const NoteTab *tab, i64 l
     inf.kind = MD_ROW_RAW;
     inf.row_h = lh;
     b32 wrap = note_tab_effective_word_wrap(app, tab);
-    b32 md_wy = (tab->lang == SYN_LANG_MARKDOWN && tab->md_wysiwyg) ? 1 : 0;
+    b32 md_wy = ((tab->lang == SYN_LANG_MARKDOWN || tab->word_mode) && tab->md_wysiwyg) ? 1 : 0;
     if (md_wy) {
         MdFenceState fs;
         md_scan_fence_state_before(&tab->doc, line_idx, &fs);
@@ -239,7 +243,7 @@ static void editor_move_home_end(const NoteApp *app, NoteTab *tab,
                                  b32 is_end, b32 extend_sel, b32 read_only) {
     if (!app || !tab || doc_total_lines(&tab->doc) <= 0) return;
     b32 wrap = note_tab_effective_word_wrap(app, tab);
-    b32 md_wy = (tab->lang == SYN_LANG_MARKDOWN && tab->md_wysiwyg) ? 1 : 0;
+    b32 md_wy = ((tab->lang == SYN_LANG_MARKDOWN || tab->word_mode) && tab->md_wysiwyg) ? 1 : 0;
     if (!wrap && !md_wy) {
         if (is_end) doc_move_end(&tab->doc, extend_sel);
         else doc_move_home(&tab->doc, extend_sel);
@@ -291,7 +295,7 @@ static i32 editor_nav_line_metrics(NoteApp *app, const NoteTab *tab, i64 li,
     if (out_pad_top) *out_pad_top = 0;
     if (out_pad_bot) *out_pad_bot = 0;
     b32 wrap = note_tab_effective_word_wrap(app, tab);
-    b32 md_wy = (tab->lang == SYN_LANG_MARKDOWN && tab->md_wysiwyg) ? 1 : 0;
+    b32 md_wy = ((tab->lang == SYN_LANG_MARKDOWN || tab->word_mode) && tab->md_wysiwyg) ? 1 : 0;
     if (!md_wy && !wrap) {
         if (out_row_h) *out_row_h = lh;
         return 1;
@@ -315,6 +319,7 @@ static i32 editor_nav_line_metrics(NoteApp *app, const NoteTab *tab, i64 li,
 }
 
 static void editor_ensure_cursor_visible_visual(NoteApp *app, NoteTab *tab, i64 cur_ln) {
+    if (note_word_is_page_mode(tab)) return;
     f32 dpi = editor_dpi(app);
     i32 fpx = editor_font_px(app);
     i32 lh = editor_line_height_for(app, tab);
@@ -354,7 +359,7 @@ static void editor_ensure_cursor_visible_visual(NoteApp *app, NoteTab *tab, i64 
         return;
     }
 
-    b32 md_wy = (tab->lang == SYN_LANG_MARKDOWN && tab->md_wysiwyg) ? 1 : 0;
+    b32 md_wy = ((tab->lang == SYN_LANG_MARKDOWN || tab->word_mode) && tab->md_wysiwyg) ? 1 : 0;
     MdFenceState fs;
     md_fence_state_reset(&fs);
     if (md_wy) md_scan_fence_state_before(&tab->doc, tab->top_line, &fs);

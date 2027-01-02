@@ -13,7 +13,6 @@
 #include "app/note_margin_ui.h"
 
 extern void doc_begin_frame_budget(i32 max_pieces);
-static i32  note_chrome_menus_min_w(f32 z, i32 f12);
 static i32  note_chrome_menus_min_w_tr(const NoteApp *app, f32 z, i32 f12);
 static Rect note_chrome_menu_mid_rect(const NoteTab *tab, const ChromeAnchors *ca, Rect row, f32 z, i32 f12);
 static void note_chrome_draw_nav_addr(NoteUi *ui, NoteTab *tab, ChromeAnchors *ca, Rect mid, i32 f12);
@@ -209,6 +208,7 @@ static void draw_tool_bar(NoteUi *ui, NoteTab *tab, ChromeAnchors *ca) {
     Rect z_r = rect_make(0, 0, 0, 0);
     ca->menu_file_btn = ca->menu_edit_btn = ca->menu_view_btn = z_r;
     ca->menu_help_btn = ca->tools_btn = ca->recent_btn = z_r;
+    if (tab && !tab->is_diff) note_doc_mode_sync(tab);
     i32 expanded_min_w = note_menu_expanded_toolbar_min_w(app, z, f12, gear_w, sep_w, tab) +
                          note_margin_split_w(z, row.h);
     app->toolbar_auto_folded = (!app->classic_menus && row.w < expanded_min_w) ? 1 : 0;
@@ -221,18 +221,11 @@ static void draw_tool_bar(NoteUi *ui, NoteTab *tab, ChromeAnchors *ca) {
     if (set_r.clicked) chrome_toggle_pop(ui, ca, POP_SETTINGS);
     if (set_r.hovered) chrome_set_tooltip(ui, ca, ca->settings_btn, note_cmd_fmt_tip(app, note_tr_c(app, "Open Settings"), CMD_OPEN_SETTINGS), 1);
     chrome_kbd_rclick(ui, ca->settings_btn, CMD_OPEN_SETTINGS);
-    note_chrome_draw_margin_split(ui, tab, ca, &row, use_menus ? note_chrome_menus_min_w(z, f12) : 0);
+    note_chrome_draw_margin_split(ui, tab, ca, &row, use_menus ? note_chrome_menus_min_w_tr(app, z, f12) : 0);
     if (use_menus) {
-        note_chrome_draw_mode_pill(ui, tab, ca, &row, note_chrome_menus_min_w(z, f12), f12);
+        note_chrome_draw_mode_pill(ui, tab, ca, &row, note_chrome_menus_min_w_tr(app, z, f12), f12);
         note_menu_draw_bar(ui, tab, ca, row, f12);
         Rect mid = note_chrome_menu_mid_rect(tab, ca, row, z, f12);
-        if (tab && !tab->is_diff && !tab->doc.is_binary &&
-            !syn_lang_has_wysiwyg(tab->lang) && tab->doc_mode == NOTE_MODE_MARKDOWN) {
-            i32 wy_w = chrome_btn_w(z, f12, note_tr(app, STR("WYSIWYG")));
-            i32 mmin = note_chrome_menus_min_w_tr(app, z, f12);
-            i32 rem_w = (mid.x + mid.w) - ca->toolbar_rect.x;
-            if (rem_w >= wy_w + mmin) mid.w = i32_max(0, mid.w - wy_w);
-        }
         chrome_draw_nav_addr_fit(ui, tab, ca, mid, f12);
         note_surface_end(c);
         return;
@@ -259,19 +252,18 @@ static void draw_tool_bar(NoteUi *ui, NoteTab *tab, ChromeAnchors *ca) {
         note_app_mark_config_dirty(app, 0, ui->now_sec);
         *ui->f.needs_redraw = 1;
     }
-    if (has_text && (syn_lang_has_wysiwyg(tab->lang) ||
-                     (tab->doc_mode == NOTE_MODE_MARKDOWN && !tab->doc.is_binary))) {
+    if (has_text && !tab->doc.is_binary &&
+        (syn_lang_has_wysiwyg(tab->lang) || tab->doc_mode == NOTE_MODE_MARKDOWN)) {
         b32 is_tbl = syn_lang_is_table(tab->lang), is_html = (tab->lang == SYN_LANG_HTML || tab->codec_id == CODEC_ID_HTML) ? 1 : 0;
-        b32 can_wy = !tab->doc.is_binary, wy_on = is_html ? (tab->view_id == VIEW_HTML_WYSIWYG) : tab->md_wysiwyg;
-        Str wy_tip = can_wy ? note_cmd_fmt_tip(app, note_tr_c(app, is_tbl ? "Toggle Table Grid" : (is_html ? "Toggle HTML WYSIWYG" : "Toggle Markdown WYSIWYG")), CMD_TOGGLE_MD_WYSIWYG)
-                            : note_tr(app, STR("Table view unavailable for binary file"));
+        b32 wy_on = is_html ? (tab->view_id == VIEW_HTML_WYSIWYG) : tab->md_wysiwyg;
+        Str wy_tip = note_cmd_fmt_tip(app, note_tr_c(app, is_tbl ? "Toggle Table Grid" : (is_html ? "Toggle HTML WYSIWYG" : "Toggle Markdown WYSIWYG")), CMD_TOGGLE_MD_WYSIWYG);
         if (chrome_tool_slot(ui, ca, &row, 1, f12, note_tr(app, is_tbl ? STR("Table") : STR("WYSIWYG")),
-                             wy_tip, can_wy, can_wy && wy_on, 0, CMD_TOGGLE_MD_WYSIWYG) && can_wy) {
+                             wy_tip, 1, wy_on, 0, CMD_TOGGLE_MD_WYSIWYG)) {
             note_app_toggle_md_wysiwyg(app);
             note_tab_sync_view_id(tab);
             *ui->f.needs_redraw = 1;
         }
-        if (is_tbl && can_wy && tab->md_wysiwyg &&
+        if (is_tbl && tab->md_wysiwyg &&
             chrome_tool_slot(ui, ca, &row, 1, f12, note_tr(app, STR("Header")), note_tr(app, STR("Toggle Sticky Header Row")), 1, tab->table ? tab->table->has_header : 1, 0, CMD_TABLE_TOGGLE_HEADER)) {
             (void)note_table_exec_cmd(app, CMD_TABLE_TOGGLE_HEADER, ui->now_sec);
             *ui->f.needs_redraw = 1;

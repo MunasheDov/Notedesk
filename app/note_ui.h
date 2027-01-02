@@ -485,6 +485,7 @@ typedef struct {
     u32  view_flags;
     f32  zoom;
     i32  editor_font_size;
+    b32  pinned;
 } NoteNamedSessInfo;
 
 typedef struct {
@@ -512,6 +513,12 @@ b32  note_named_sess_inspect(const NoteApp *app, Str name, NoteNamedSessDetail *
 b32  note_named_sess_save(NoteApp *app, Str name);
 b32  note_named_sess_load(NoteApp *app, Str name);
 b32  note_named_sess_delete(NoteApp *app, Str name);
+b32  note_named_sess_can_undo_delete(const NoteApp *app, char *out_name, isize cap);
+b32  note_named_sess_undo_delete(NoteApp *app);
+void note_named_sess_trash_clear(NoteApp *app);
+void note_named_sess_trash_free(NoteApp *app);
+b32  note_named_sess_toggle_pin(NoteApp *app, Str name);
+void note_named_sess_sync_taskbar(const NoteApp *app);
 i32  note_app_open_missing_tab(NoteApp *app, const char *path, const char *title,
                                const char *reason, const char *sess_name);
 b32  note_tab_heal_missing_file(NoteApp *app, i32 idx);
@@ -529,6 +536,9 @@ b32         note_tab_hist_can_forward(const NoteTab *tab);
 b32         note_tab_hist_go(NoteApp *app, NoteTab *tab, i32 dir);
 void        note_tab_hist_free(NoteTab *tab);
 void        note_addr_bar_free(NoteApp *app);
+b32         note_nav_focus_addr_bar(NoteApp *app, f64 now_sec);
+b32         note_nav_open_pipe_bar(NoteApp *app, f64 now_sec);
+void        note_nav_submit_addr(NoteApp *app, Str raw, f64 now_sec);
 b32         note_bincache_save_history(const NoteApp *app);
 b32         note_bincache_load_history(NoteApp *app);
 
@@ -547,6 +557,9 @@ void        note_plumber_free(NoteApp *app);
 b32         note_plumber_route(NoteApp *app, NoteTab *tab, Str clicked_text,
                                char *out_tip, isize tip_cap, b32 execute);
 b32         note_pipe_exec(NoteApp *app, Str shell_cmd, f64 now_sec);
+b32         note_pipe_run_builtin(Str raw_cmd, Str input, u8 **out_buf, isize *out_len,
+                                  b32 *out_unknown, char *err, isize err_cap);
+void        note_cmd_mark_tab_edited(NoteApp *app, NoteTab *tab, f64 now_sec);
 
 /* ---- Wave 12: Per-Filetype Run Commands, Compiler Error Inlays & External Pipe ---- */
 

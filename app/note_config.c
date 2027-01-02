@@ -691,6 +691,7 @@ void note_app_toggle_distraction_free(NoteApp *app) {
         app->find_open = 0;
         app->replace_open = 0;
         app->goto_open = 0;
+        app->addr_bar_rect = rect_make(0, 0, 0, 0);
         app->focus = FOCUS_EDITOR;
         if (!os_window_is_fullscreen()) os_window_toggle_fullscreen();
         char kb[NOTE_TITLE_CAP];

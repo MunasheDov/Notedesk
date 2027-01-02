@@ -6,6 +6,8 @@
  * Included by app/test_core.c; zero libc/POSIX headers, Win64 -Wstack-usage=4096 safe.
  */
 
+#include "widgets/w_address_bar.h"
+
 static b32 test_cstr_is_clean_title(const char *s) {
     if (!s || !s[0]) return 0;
     const u8 *p = (const u8 *)s;
@@ -821,4 +823,135 @@ static void test_session_open_and_metadata(void) {
 
     CHECK(g_mock_open_maps == 0);
     mock_vfs_reset();
+
+    /* 16d. Plan 9 pipe prefill, <tab_addr>|cmd submit/suggestions, & Markdown toolbar auto-fold */
+    {
+        enum {
+            TE_WIN_W_1160 = 1160,
+            TE_WIN_W_1240 = 1240,
+            TE_WIN_H      = 720,
+            TE_NARROW_W   = 320,
+            TE_PIPE_CAP   = 256,
+        };
+        static const f64 TE_T0 = 10.0;
+        static const f64 TE_T1 = 10.1;
+        static const f64 TE_T2 = 10.2;
+        static const f64 TE_T3 = 10.3;
+        static const f64 TE_T4 = 10.4;
+        static const f64 TE_T5 = 10.5;
+        static const f64 TE_T6 = 10.6;
+        static const f64 TE_T7 = 10.7;
+        static const f64 TE_T8 = 10.8;
+        static const f64 TE_T9 = 10.9;
+        static const f64 TE_T10 = 11.0;
+
+        NoteApp *pa = (NoteApp *)os_mem_calloc(1, sizeof(NoteApp));
+        u32 *fb = (u32 *)os_mem_calloc((usize)(TE_WIN_W_1240 * TE_WIN_H), sizeof(u32));
+        OS_Input *inp = (OS_Input *)os_mem_calloc(1, sizeof(OS_Input));
+        CHECK(pa != 0 && fb != 0 && inp != 0);
+        if (pa && fb && inp) {
+            note_app_init_opts(pa, 0, 1);
+            CHECK(mock_vfs_put("/work/pipe_demo.md", (const u8 *)"alpha\nbeta\n", 11));
+            CHECK(note_app_open_path_ex(pa, "/work/pipe_demo.md", 0, 1) == 0);
+            NoteTab *ptab = note_app_active_tab(pa);
+            CHECK(ptab != 0 && ptab->lang == SYN_LANG_MARKDOWN);
+
+            /* Guard cleanly when addr_bar_rect.w <= 0 */
+            pa->focus = FOCUS_EDITOR;
+            pa->addr_bar_rect = rect_make(0, 0, 0, 0);
+            CHECK(note_cmd_exec(pa, CMD_PIPE_COMMAND, TE_T0));
+            CHECK(pa->focus == FOCUS_EDITOR);
+            CHECK(str_find_nocase_from(str_from_cstr(pa->status_msg), STR("Address bar"), 0) >= 0);
+
+            /* Expanded toolbar (classic_menus = 0) in Markdown raw & WYSIWYG keeps addr_bar_rect.w > 0 */
+            pa->classic_menus = 0;
+            inp->focused = 1;
+            inp->visible = 1;
+            inp->mouse_in_window = 1;
+
+            SwCanvas cv = {0};
+            canvas_init(&cv, fb, TE_WIN_W_1160, TE_WIN_H);
+            inp->win_w = TE_WIN_W_1160;
+            inp->win_h = TE_WIN_H;
+            (void)note_app_update_and_render(pa, inp, &cv, TE_T1);
+            CHECK(pa->addr_bar_rect.w > 0 && pa->addr_bar_rect.h > 0);
+
+            ptab->md_wysiwyg = 1;
+            note_tab_sync_view_id(ptab);
+            (void)note_app_update_and_render(pa, inp, &cv, TE_T2);
+            CHECK(pa->addr_bar_rect.w > 0 && pa->addr_bar_rect.h > 0);
+
+            canvas_init(&cv, fb, TE_WIN_W_1240, TE_WIN_H);
+            inp->win_w = TE_WIN_W_1240;
+            (void)note_app_update_and_render(pa, inp, &cv, TE_T3);
+            CHECK(pa->addr_bar_rect.w > 0 && pa->addr_bar_rect.h > 0);
+
+            ptab->md_wysiwyg = 0;
+            note_tab_sync_view_id(ptab);
+            (void)note_app_update_and_render(pa, inp, &cv, TE_T4);
+            CHECK(pa->addr_bar_rect.w > 0 && pa->addr_bar_rect.h > 0);
+
+            /* CMD_PIPE_COMMAND prefills "|" (cursor=1, no selection) & opens Pipe suggestions */
+            CHECK(note_cmd_exec(pa, CMD_PIPE_COMMAND, TE_T5));
+            WAddrBar *bar = (WAddrBar *)pa->addr_bar;
+            CHECK(pa->focus == FOCUS_ADDRESS && bar != 0);
+            if (bar) {
+                CHECK(str_eq(textbox_str(&bar->box), STR("|")));
+                CHECK(bar->box.cursor == 1 && bar->box.has_sel == 0);
+                CHECK(bar->focused == 1 && bar->dropdown_open == 1 && bar->sugg_count > 0);
+                CHECK(cstr_eq(bar->suggs[0].badge, "Pipe"));
+                (void)note_app_update_and_render(pa, inp, &cv, TE_T6);
+                CHECK(pa->focus == FOCUS_ADDRESS && bar->focused == 1);
+                CHECK(str_eq(textbox_str(&bar->box), STR("|")));
+                CHECK(bar->dropdown_open == 1 && bar->sugg_count > 0);
+
+                /* Typing |number after prefilled <tab_display_addr> produces Pipe suggestion */
+                CHECK(note_cmd_exec(pa, CMD_FOCUS_ADDRESS, TE_T7));
+                inp->key_count = 1;
+                inp->keys[0].key = OS_KEY_RIGHT;
+                inp->keys[0].mods = 0;
+                (void)note_app_update_and_render(pa, inp, &cv, TE_T8);
+                inp->key_count = 0;
+                Str pipe_in = STR("|number");
+                mem_copy(inp->text_utf8, pipe_in.data, (usize)pipe_in.len);
+                inp->text_len = pipe_in.len;
+                (void)note_app_update_and_render(pa, inp, &cv, TE_T9);
+                inp->text_len = 0;
+                CHECK(str_eq(textbox_str(&bar->box), STR("/work/pipe_demo.md|number")));
+                CHECK(bar->dropdown_open == 1 && bar->sugg_count == 1);
+                CHECK(cstr_eq(bar->suggs[0].badge, "Pipe") && cstr_eq(bar->suggs[0].value, "|number"));
+            }
+
+            /* Narrowing window so Address Bar hides releases FOCUS_ADDRESS instead of trapping input */
+            canvas_init(&cv, fb, TE_NARROW_W, TE_WIN_H);
+            inp->win_w = TE_NARROW_W;
+            (void)note_app_update_and_render(pa, inp, &cv, TE_T10);
+            CHECK(pa->addr_bar_rect.w == 0);
+            CHECK(pa->focus == FOCUS_EDITOR);
+
+            /* naddr_submit accepts both |number and <tab_display_addr>|number (file & scratch) */
+            doc_set_text_mem(&ptab->doc, STR("alpha\nbeta\n"));
+            note_nav_submit_addr(pa, STR("|number"), TE_T10);
+            CHECK(doc_equals(&ptab->doc, "1. alpha\n2. beta\n"));
+
+            doc_set_text_mem(&ptab->doc, STR("first\nsecond\n"));
+            note_nav_submit_addr(pa, STR("/work/pipe_demo.md|number"), TE_T10);
+            CHECK(doc_equals(&ptab->doc, "1. first\n2. second\n"));
+
+            i32 si = note_app_new_scratch_tab(pa, 1);
+            NoteTab *stab = &pa->tabs[si];
+            doc_set_text_mem(&stab->doc, STR("one\ntwo\n"));
+            char sc_pipe[TE_PIPE_CAP];
+            cstr_fmt(sc_pipe, (isize)sizeof(sc_pipe), "scratch://%s|number", stab->display_title);
+            note_nav_submit_addr(pa, str_from_cstr(sc_pipe), TE_T10);
+            CHECK(doc_equals(&stab->doc, "1. one\n2. two\n"));
+
+            note_app_shutdown(pa);
+        }
+        os_mem_free(inp);
+        os_mem_free(fb);
+        os_mem_free(pa);
+        CHECK(g_mock_open_maps == 0);
+        mock_vfs_reset();
+    }
 }

@@ -419,6 +419,8 @@ static const NoteCmdDef kNoteCommands[] = {
     { CMD_INSERT_LINE_ABOVE, "Edit", "Insert Line Above", "Ctrl+Shift+Enter", OS_KEY_NONE, 0, CMD_F_PALETTE | CMD_F_HELP | CMD_F_NEEDS_TAB },
     { CMD_WORD_BLOCKQUOTE, "Word", "Toggle Blockquote", "", OS_KEY_NONE, 0, CMD_F_PALETTE | CMD_F_NEEDS_TAB },
     { CMD_SPREADSHEET_COND, "Table", "Conditional Formatting / Heatmap\xE2\x80\xA6", "", OS_KEY_NONE, 0, CMD_F_PALETTE | CMD_F_NEEDS_TAB },
+    { CMD_SESSIONS_QUICK, "File", "Switch Session / Workspace\xE2\x80\xA6", "Ctrl+Alt+W", OS_KEY_W, OS_MOD_CTRL | OS_MOD_ALT, CMD_F_GLOBAL | CMD_F_PALETTE | CMD_F_HELP },
+    { CMD_UNDO_DELETE_SESSION, "File", "Undo Delete Session", "", OS_KEY_NONE, 0, CMD_F_GLOBAL | CMD_F_PALETTE },
 };
 
 const NoteCmdDef *note_commands_table(isize *out_count) {
@@ -594,7 +596,7 @@ void note_app_toggle_md_wysiwyg(NoteApp *app) {
     }
 }
 
-static void note_cmd_mark_tab_edited(NoteApp *app, NoteTab *tab, f64 now_sec) {
+void note_cmd_mark_tab_edited(NoteApp *app, NoteTab *tab, f64 now_sec) {
     if (!app || !tab) return;
     note_mc_clear(tab);
     if (tab->is_scratch && tab->scratch_dirty_since <= 0.0) {
@@ -612,7 +614,7 @@ static void note_cmd_mark_tab_edited(NoteApp *app, NoteTab *tab, f64 now_sec) {
 static b32 note_cmd_is_popover_cmd(NoteCmdId id) {
     return id == CMD_OPEN_PALETTE || id == CMD_OPEN_HELP || id == CMD_SPREADSHEET_HELP || id == CMD_OPEN_CHANGELOG ||
            id == CMD_OPEN_SETTINGS || id == CMD_OPEN_THEME_STUDIO || id == CMD_OPEN_KEYBINDS ||
-           id == CMD_OPEN_TOOLS || id == CMD_OPEN_RECENT || id == CMD_SESSIONS ||
+           id == CMD_OPEN_TOOLS || id == CMD_OPEN_RECENT || id == CMD_SESSIONS || id == CMD_SESSIONS_QUICK ||
            id == CMD_OPEN_LANG || id == CMD_OPEN_INDENT || id == CMD_OPEN_UPDATER ||
            id == CMD_OPEN_PLUGINS || id == CMD_OPEN_MODE_PICKER ||
            id == CMD_EXPORT_MENU || id == CMD_DEFAULT_APPS_SETUP || id == CMD_ABOUT;

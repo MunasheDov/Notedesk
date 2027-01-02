@@ -341,9 +341,11 @@ static b32 note_cmd_exec_w4(NoteApp *app, NoteTab *tab, i32 target_tab, NoteCmdI
                 note_app_set_status(app, "Address bar is hidden in Distraction-Free mode (F11)");
                 return 1;
             }
-            note_app_close_popover(app, 0);
-            app->focus = FOCUS_ADDRESS;
-            app->fast_paint.valid = 0;
+            if (app->addr_bar_rect.w <= 0) {
+                note_app_set_status(app, "Address bar is hidden \xE2\x80\x94 widen the window or enable Classic Menus");
+                return 1;
+            }
+            (void)note_nav_focus_addr_bar(app, now_sec);
             return 1;
         case CMD_OPEN_HELP_DOCS:
             return note_help_open_uri(app, STR("help://index"), 0);
@@ -364,10 +366,13 @@ static b32 note_cmd_exec_w4(NoteApp *app, NoteTab *tab, i32 target_tab, NoteCmdI
                 note_app_set_status(app, "Address bar is hidden in Distraction-Free mode (F11)");
                 return 1;
             }
-            note_app_close_popover(app, 0);
-            app->focus = FOCUS_ADDRESS;
-            app->fast_paint.valid = 0;
-            note_app_set_status(app, "Type |<command> in the Address Bar and press Enter to pipe");
+            if (app->addr_bar_rect.w <= 0) {
+                note_app_set_status(app, "Address bar is hidden \xE2\x80\x94 widen the window or enable Classic Menus to pipe");
+                return 1;
+            }
+            if (note_nav_open_pipe_bar(app, now_sec)) {
+                note_app_set_status(app, "Type command after | in the Address Bar and press Enter to pipe");
+            }
             return 1;
         case CMD_OPEN_MODE_PICKER:
             if (!tab || tab->is_diff) return 0;
@@ -460,6 +465,14 @@ static b32 note_cmd_exec_w4(NoteApp *app, NoteTab *tab, i32 target_tab, NoteCmdI
             return 1;
         case CMD_SESSIONS:
             note_app_toggle_popover(app, POP_SESSIONS);
+            return 1;
+        case CMD_SESSIONS_QUICK:
+            note_app_toggle_popover(app, POP_SESSIONS_QUICK);
+            return 1;
+        case CMD_UNDO_DELETE_SESSION:
+            if (!note_named_sess_undo_delete(app)) {
+                note_app_set_status(app, "No deleted session to restore");
+            }
             return 1;
         case CMD_TAB_1:
         case CMD_TAB_2:
