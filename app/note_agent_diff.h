@@ -36,7 +36,7 @@ static i32 agent_cmd_diff_mode(AgentCtx *c, NoteTab *tab) {
         if (!note_diff_open_tabs(c->app, (i32)ab[0], (i32)ab[1])) {
             return agent_err(c->out, "DIFF_TABS", "failed to open diff");
         }
-        c->app->fast_paint.valid = 0;
+        agent_mark_dirty(c->app);
         agent_diff_emit_summary(c->out, "DIFF_TABS", c->app, note_diff_get(c->app));
         return 1;
     }
@@ -49,7 +49,7 @@ static i32 agent_cmd_diff_mode(AgentCtx *c, NoteTab *tab) {
         if (!note_diff_open_files(c->app, left_p, right_p)) {
             return agent_err(c->out, "DIFF_OPEN", "failed to open files");
         }
-        c->app->fast_paint.valid = 0;
+        agent_mark_dirty(c->app);
         agent_diff_emit_summary(c->out, "DIFF_OPEN", c->app, note_diff_get(c->app));
         return 1;
     }
@@ -58,7 +58,7 @@ static i32 agent_cmd_diff_mode(AgentCtx *c, NoteTab *tab) {
         if (!note_diff_open_saved(c->app, c->target_tab)) {
             return agent_err(c->out, "DIFF_SAVED", "failed to compare with saved file");
         }
-        c->app->fast_paint.valid = 0;
+        agent_mark_dirty(c->app);
         agent_diff_emit_summary(c->out, "DIFF_SAVED", c->app, note_diff_get(c->app));
         return 1;
     }
@@ -67,14 +67,14 @@ static i32 agent_cmd_diff_mode(AgentCtx *c, NoteTab *tab) {
         if (!note_diff_open_clipboard(c->app, c->target_tab)) {
             return agent_err(c->out, "DIFF_CLIPBOARD", "failed to compare with clipboard");
         }
-        c->app->fast_paint.valid = 0;
+        agent_mark_dirty(c->app);
         agent_diff_emit_summary(c->out, "DIFF_CLIPBOARD", c->app, note_diff_get(c->app));
         return 1;
     }
     if (agent_is(cmd, "DIFF_CLOSE")) {
         i32 closed_tab = note_diff_is_active(c->app) ? c->app->active_tab : IDX_NONE;
         note_diff_close(c->app);
-        c->app->fast_paint.valid = 0;
+        agent_mark_dirty(c->app);
         sb_fmt(c->out, "OK DIFF_CLOSE tab=%d\n", closed_tab);
         return 1;
     }
@@ -86,7 +86,7 @@ static i32 agent_cmd_diff_mode(AgentCtx *c, NoteTab *tab) {
         }
         (void)note_diff_step_hunk(c->app, is_next ? 1 : -1);
         const NoteDiffView *dv = note_diff_get(c->app);
-        c->app->fast_paint.valid = 0;
+        agent_mark_dirty(c->app);
         sb_fmt(c->out, "OK %s hunk=%d count=%d tab=%d\n", tag,
                dv ? diff_hunk_h_to_idx0(dv->cur_hunk) : IDX_NONE, dv ? dv->hunk_count : 0,
                dv ? c->app->active_tab : IDX_NONE);
@@ -109,7 +109,7 @@ static i32 agent_cmd_diff_mode(AgentCtx *c, NoteTab *tab) {
         }
         note_diff_set_opts(c->app, unified, ignore_ws, changes_only);
         const NoteDiffView *dv = note_diff_get(c->app);
-        c->app->fast_paint.valid = 0;
+        agent_mark_dirty(c->app);
         sb_fmt(c->out, "OK DIFF_SET unified=%d ignore_ws=%d changes_only=%d hunks=%d tab=%d\n",
                (dv && dv->unified) ? 1 : 0,
                (dv && dv->ignore_ws) ? 1 : 0,
@@ -141,7 +141,7 @@ static i32 agent_cmd_diff_mode(AgentCtx *c, NoteTab *tab) {
             return agent_err(c->out, "DIFF_APPLY", "failed to apply hunk");
         }
         const NoteDiffView *dv = note_diff_get(c->app);
-        c->app->fast_paint.valid = 0;
+        agent_mark_dirty(c->app);
         sb_fmt(c->out, "OK DIFF_APPLY hunk=%d dir=%s hunks=%d tab=%d\n",
                (i32)hunk_idx, dir_s, dv ? dv->hunk_count : 0,
                dv ? c->app->active_tab : IDX_NONE);
@@ -206,7 +206,7 @@ static const AgentCmdSpec kAgentCmds[] = {
     /* edit */
     { "CURSOR", 0, "edit", 1, agent_cmd_nav_edit, "CURSOR <off>", "Move cursor to byte offset (alias: PUT_CURSOR)", "CURSOR 0", "OK CURSOR <off>" },
     { "PUT_CURSOR", 0, "edit", 1, agent_cmd_put_ext, "PUT_CURSOR <off>", "Move cursor to byte offset and scroll into view", "PUT_CURSOR 0", "OK PUT_CURSOR cursor=<off>" },
-    { "GOTO", 0, "edit", 1, agent_cmd_nav_edit, "GOTO <line> [col]", "Move cursor to 1-based line and column", "GOTO 10 1", "OK GOTO line=<L> col=<C> cursor=<O>" },
+    { "GOTO", 0, "edit", 1, agent_cmd_nav_edit, "GOTO <line> [col]", "Move cursor to 1-based line and column and scroll into view", "GOTO 10 1", "OK GOTO line=<L> col=<C> cursor=<O>" },
     { "SELECT", 0, "edit", 1, agent_cmd_nav_edit, "SELECT <lo> <hi>", "Select byte range [lo, hi]", "SELECT 0 10", "OK SELECT lo=<lo> hi=<hi>" },
     { "SELECT_ALL", 0, "edit", 1, agent_cmd_nav_edit, "SELECT_ALL", "Select entire document", "SELECT_ALL", "OK SELECT_ALL lo=0 hi=<N>" },
     { "SELECT_LINE", 0, "edit", 1, agent_cmd_nav_edit, "SELECT_LINE", "Select current line", "SELECT_LINE", "OK SELECT_LINE lo=<lo> hi=<hi>" },
@@ -244,7 +244,7 @@ static const AgentCmdSpec kAgentCmds[] = {
     /* input */
     { "INPUT_CLICK", 0, "input", 1, agent_cmd_input, "INPUT_CLICK <x> <y> [left|middle|right]", "Inject synthetic mouse press + next-frame release", "INPUT_CLICK 200 120 left", "OK INPUT_CLICK x=<x> y=<y> btn=<b>" },
     { "INPUT_MOVE", 0, "input", 1, agent_cmd_input, "INPUT_MOVE <x> <y>", "Inject synthetic mouse hover position", "INPUT_MOVE 150 60", "OK INPUT_MOVE x=<x> y=<y>" },
-    { "INPUT_SCROLL", 0, "input", 1, agent_cmd_input, "INPUT_SCROLL <dx> <dy>", "Inject synthetic scroll wheel delta", "INPUT_SCROLL 0 -3", "OK INPUT_SCROLL dx=<dx> dy=<dy>" },
+    { "INPUT_SCROLL", 0, "input", 1, agent_cmd_input, "INPUT_SCROLL <dx> <dy>", "Inject synthetic scroll wheel delta (dy > 0 scrolls down, dy < 0 scrolls up)", "INPUT_SCROLL 0 3", "OK INPUT_SCROLL dx=<dx> dy=<dy>" },
     { "INPUT_KEY", 0, "input", 1, agent_cmd_input, "INPUT_KEY <key> [mods]", "Inject key event (mods: ctrl, shift, alt)", "INPUT_KEY S ctrl", "OK INPUT_KEY key=<k> mods=<m>" },
     { "INPUT_TEXT", 0, "input", 2, agent_cmd_input, "INPUT_TEXT <payload>", "Inject UTF-8 text input into focused widget", "INPUT_TEXT \"hello\"", "OK INPUT_TEXT bytes=<N>" },
     /* diff */

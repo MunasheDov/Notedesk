@@ -257,54 +257,18 @@ static i32 agent_cmd_get_ext(AgentCtx *c, NoteTab *tab) {
     }
     if (agent_is(cmd, "GET_FRAME")) {
         if (c->argc < 2 || c->argv[1].len <= 0) return agent_err(c->out, "GET_FRAME", "missing path");
+        if (c->argc != 2 && c->argc != NOTE_AGENT_ARG_THREE && c->argc != NOTE_AGENT_ARG_SIX) {
+            return agent_err(c->out, "GET_FRAME", "invalid arguments");
+        }
         const char *path = str_to_cstr(c->a, c->argv[1]);
         Rect crop = {0};
         const Rect *crop_ptr = 0;
-        const u32 *src_px = c->live_px;
-        i32 src_w = c->live_w;
-        i32 src_h = c->live_h;
-        u32 *tmp_px = 0;
         if (c->argc == NOTE_AGENT_ARG_THREE) {
-            if ((!src_px || src_w <= 0 || src_h <= 0) && c->app->anchors.editor_rect.w <= 0) {
-                i32 rw = (c->app->saved_win.w >= NOTE_AGENT_CAP_MIN_W)
-                             ? c->app->saved_win.w : NOTE_AGENT_CAP_DEF_W;
-                i32 rh = (c->app->saved_win.h >= NOTE_AGENT_CAP_MIN_H)
-                             ? c->app->saved_win.h : NOTE_AGENT_CAP_DEF_H;
-                rw = i32_clamp(NOTE_AGENT_CAP_MIN_W, rw, NOTE_AGENT_CAP_MAX_DIM);
-                rh = i32_clamp(NOTE_AGENT_CAP_MIN_H, rh, NOTE_AGENT_CAP_MAX_DIM);
-                tmp_px = (u32 *)os_mem_calloc((usize)rw * (usize)rh, sizeof(u32));
-                if (tmp_px) {
-                    SwCanvas cv;
-                    canvas_init(&cv, tmp_px, rw, rh);
-                    OS_Input *ri = arena_push(c->a, OS_Input, 1);
-                    ri->win_w = rw;
-                    ri->win_h = rh;
-                    ri->visible = 1;
-                    ri->focused = 1;
-                    ri->mouse_x = IDX_NONE;
-                    ri->mouse_y = IDX_NONE;
-                    ri->exposed = 1;
-                    ri->refresh_hz = OS_HZ_DEFAULT;
-                    b32 prev_skip = c->app->skip_bg_in_render;
-                    c->app->skip_bg_in_render = 1;
-                    c->app->fast_paint.valid = 0;
-                    (void)note_app_update_and_render(c->app, ri, &cv, c->now);
-                    c->app->skip_bg_in_render = prev_skip;
-                    src_px = tmp_px;
-                    src_w = rw;
-                    src_h = rh;
-                }
-            }
             Str reg = c->argv[2];
-            if (agent_is(reg, "editor")) crop = c->app->anchors.editor_rect;
-            else if (agent_is(reg, "toolbar")) crop = c->app->anchors.toolbar_rect;
-            else if (agent_is(reg, "status")) crop = c->app->anchors.status_rect;
-            else if (agent_is(reg, "tabs")) crop = c->app->anchors.tabs_rect;
-            else {
-                if (tmp_px) os_mem_free(tmp_px);
+            if (!agent_is(reg, "editor") && !agent_is(reg, "toolbar") &&
+                !agent_is(reg, "status") && !agent_is(reg, "tabs")) {
                 return agent_err(c->out, "GET_FRAME", "unknown region");
             }
-            crop_ptr = &crop;
         } else if (c->argc == NOTE_AGENT_ARG_SIX) {
             i64 cr[NOTE_AGENT_ARG_FOUR];
             if (!agent_parse_i64_n(c, 2, NOTE_AGENT_ARG_FOUR, cr) || cr[2] <= 0 || cr[NOTE_AGENT_ARG_THREE] <= 0) {
@@ -312,8 +276,62 @@ static i32 agent_cmd_get_ext(AgentCtx *c, NoteTab *tab) {
             }
             crop = rect_make((i32)cr[0], (i32)cr[1], (i32)cr[2], (i32)cr[NOTE_AGENT_ARG_THREE]);
             crop_ptr = &crop;
-        } else if (c->argc != 2) {
-            return agent_err(c->out, "GET_FRAME", "invalid arguments");
+        }
+        const u32 *src_px = c->live_px;
+        i32 src_w = c->live_w;
+        i32 src_h = c->live_h;
+        u32 *tmp_px = 0;
+        b32 was_imm = c->app->immediate_redraw ? 1 : 0;
+        b32 need_fresh = was_imm ||
+                         (c->argc == NOTE_AGENT_ARG_THREE &&
+                          (!src_px || src_w <= 0 || src_h <= 0) &&
+                          c->app->anchors.editor_rect.w <= 0);
+        if (need_fresh) {
+            i32 rw = (src_w >= NOTE_AGENT_CAP_MIN_W)
+                         ? src_w
+                         : ((c->app->saved_win.w >= NOTE_AGENT_CAP_MIN_W)
+                                ? c->app->saved_win.w : NOTE_AGENT_CAP_DEF_W);
+            i32 rh = (src_h >= NOTE_AGENT_CAP_MIN_H)
+                         ? src_h
+                         : ((c->app->saved_win.h >= NOTE_AGENT_CAP_MIN_H)
+                                ? c->app->saved_win.h : NOTE_AGENT_CAP_DEF_H);
+            rw = i32_clamp(NOTE_AGENT_CAP_MIN_W, rw, NOTE_AGENT_CAP_MAX_DIM);
+            rh = i32_clamp(NOTE_AGENT_CAP_MIN_H, rh, NOTE_AGENT_CAP_MAX_DIM);
+            tmp_px = (u32 *)os_mem_calloc((usize)rw * (usize)rh, sizeof(u32));
+            if (tmp_px) {
+                SwCanvas cv;
+                canvas_init(&cv, tmp_px, rw, rh);
+                cv.img_cache = c->app->img_scale_cache;
+                OS_Input *ri = arena_push(c->a, OS_Input, 1);
+                ri->win_w = rw;
+                ri->win_h = rh;
+                ri->visible = 1;
+                ri->focused = 1;
+                ri->mouse_x = IDX_NONE;
+                ri->mouse_y = IDX_NONE;
+                ri->exposed = 1;
+                ri->refresh_hz = OS_HZ_DEFAULT;
+                b32 prev_skip = c->app->skip_bg_in_render;
+                c->app->skip_bg_in_render = 1;
+                c->app->fast_paint.valid = 0;
+                c->app->pop_fast_paint.valid = 0;
+                (void)note_app_update_and_render(c->app, ri, &cv, c->now);
+                c->app->skip_bg_in_render = prev_skip;
+                c->app->fast_paint.valid = 0;
+                c->app->pop_fast_paint.valid = 0;
+                if (was_imm) c->app->immediate_redraw = 1;
+                src_px = tmp_px;
+                src_w = rw;
+                src_h = rh;
+            }
+        }
+        if (c->argc == NOTE_AGENT_ARG_THREE) {
+            Str reg = c->argv[2];
+            if (agent_is(reg, "editor")) crop = c->app->anchors.editor_rect;
+            else if (agent_is(reg, "toolbar")) crop = c->app->anchors.toolbar_rect;
+            else if (agent_is(reg, "status")) crop = c->app->anchors.status_rect;
+            else crop = c->app->anchors.tabs_rect;
+            crop_ptr = &crop;
         }
         i32 w = 0;
         i32 h = 0;
@@ -508,7 +526,7 @@ static i32 agent_cmd_put_ext(AgentCtx *c, NoteTab *tab) {
         }
         doc_move_cursor(&tab->doc, off, 0);
         note_app_ensure_cursor_visible(c->app, tab);
-        c->app->fast_paint.valid = 0;
+        agent_mark_dirty(c->app);
         sb_fmt(c->out, "OK PUT_CURSOR cursor=%lld\n", (i64)tab->doc.cursor);
         return 1;
     }
@@ -563,7 +581,7 @@ static i32 agent_cmd_put_ext(AgentCtx *c, NoteTab *tab) {
         tab->scroll_rem_px = 0.0f;
         tab->scroll_vel_px = 0.0f;
         if (has_sx) tab->scroll_x = i32_max(0, (i32)sx);
-        c->app->fast_paint.valid = 0;
+        agent_mark_dirty(c->app);
         sb_fmt(c->out, "OK PUT_SCROLL top_line=%lld scroll_x=%d\n", (i64)tab->top_line, tab->scroll_x);
         return 1;
     }
@@ -574,7 +592,7 @@ static i32 agent_cmd_put_ext(AgentCtx *c, NoteTab *tab) {
             return agent_err(c->out, "PUT_TAB_ORDER", "invalid tab indices");
         }
         note_app_reorder_tab(c->app, (i32)args[0], (i32)args[1]);
-        c->app->fast_paint.valid = 0;
+        agent_mark_dirty(c->app);
         sb_fmt(c->out, "OK PUT_TAB_ORDER from=%d to=%d active=%d\n",
                (i32)args[0], (i32)args[1], c->app->active_tab);
         return 1;
@@ -595,7 +613,7 @@ static void agent_ovl_clear_tab(NoteApp *app, i32 target_tab) {
     }
     app->overlay_count = dst;
     app->overlay_cur = new_cur;
-    app->fast_paint.valid = 0;
+    agent_mark_dirty(app);
 }
 
 static b32 agent_ovl_parse_author(Str arg, Str *out_author) {
@@ -644,7 +662,7 @@ static i32 agent_cmd_overlays(AgentCtx *c, NoteTab *tab) {
     if (agent_is(cmd, "OVERLAY_CLEAR")) {
         if (c->tab_scoped) agent_ovl_clear_tab(c->app, c->target_tab);
         else note_overlays_clear(c->app);
-        c->app->fast_paint.valid = 0;
+        agent_mark_dirty(c->app);
         sb_cstr(c->out, "OK OVERLAY_CLEAR\n");
         return 1;
     }
@@ -656,6 +674,7 @@ static i32 agent_cmd_overlays(AgentCtx *c, NoteTab *tab) {
         if (agent_ovl_parse_author(c->argv[1], &author)) {
             if (author.len <= 0) return agent_err(c->out, "OVERLAY_REMOVE", "empty author");
             i32 removed = note_overlays_remove_by_author(c->app, author);
+            agent_mark_dirty(c->app);
             sb_fmt(c->out, "OK OVERLAY_REMOVE removed=%d count=%d\n", removed, c->app->overlay_count);
             return 1;
         }
@@ -664,6 +683,7 @@ static i32 agent_cmd_overlays(AgentCtx *c, NoteTab *tab) {
             return agent_err(c->out, "OVERLAY_REMOVE", "invalid overlay index");
         }
         (void)note_overlays_remove(c->app, (i32)idx);
+        agent_mark_dirty(c->app);
         sb_fmt(c->out, "OK OVERLAY_REMOVE count=%d\n", c->app->overlay_count);
         return 1;
     }
@@ -702,7 +722,7 @@ static i32 agent_cmd_overlays(AgentCtx *c, NoteTab *tab) {
         note_overlays_sync_offsets(c->app, o);
         i32 idx = c->app->overlay_count++;
         if (overlay_h_is_nil(c->app->overlay_cur) && !bg_tab) (void)note_overlays_goto(c->app, idx);
-        c->app->fast_paint.valid = 0;
+        agent_mark_dirty(c->app);
         sb_fmt(c->out, "OK OVERLAY_ADD idx=%d count=%d\n", idx, c->app->overlay_count);
         return 1;
     }
@@ -753,7 +773,7 @@ static i32 agent_cmd_overlays(AgentCtx *c, NoteTab *tab) {
         }
         c->app->overlay_count = base_idx + cnt;
         if (cnt > 0 && !bg_tab) (void)note_overlays_goto(c->app, base_idx);
-        c->app->fast_paint.valid = 0;
+        agent_mark_dirty(c->app);
         sb_fmt(c->out, "OK OVERLAY_MARK_ALL count=%d\n", cnt);
         return 1;
     }
@@ -762,7 +782,7 @@ static i32 agent_cmd_overlays(AgentCtx *c, NoteTab *tab) {
         const char *tag = is_next ? "OVERLAY_NEXT" : "OVERLAY_PREV";
         if (c->app->overlay_count <= 0) return agent_err(c->out, tag, "no overlays");
         (void)note_overlays_step(c->app, is_next ? 1 : -1);
-        c->app->fast_paint.valid = 0;
+        agent_mark_dirty(c->app);
         sb_fmt(c->out, "OK %s cur=%d count=%d\n", tag, overlay_h_to_idx0(c->app->overlay_cur), c->app->overlay_count);
         return 1;
     }
@@ -773,7 +793,7 @@ static i32 agent_cmd_overlays(AgentCtx *c, NoteTab *tab) {
             return agent_err(c->out, "OVERLAY_GOTO", "invalid overlay index");
         }
         (void)note_overlays_goto(c->app, (i32)idx);
-        c->app->fast_paint.valid = 0;
+        agent_mark_dirty(c->app);
         sb_fmt(c->out, "OK OVERLAY_GOTO cur=%d count=%d\n", overlay_h_to_idx0(c->app->overlay_cur), c->app->overlay_count);
         return 1;
     }
@@ -860,7 +880,7 @@ static i32 agent_cmd_plugins(AgentCtx *c, NoteTab *tab) {
         } else {
             ok = note_tasks_run_active(c->app, c->now);
         }
-        c->app->fast_paint.valid = 0;
+        agent_mark_dirty(c->app);
         if (!ok) {
             return agent_err(c->out, "RUN_TASK",
                              c->app->status_msg[0] ? c->app->status_msg : "task failed");

@@ -111,11 +111,16 @@ static i64 agent_emit_data(StrBuf *out, const NoteDoc *doc, i64 off, i64 len) {
     sb_cstr(out, "\nDATA_END\n");
     return got;
 }
+static void agent_mark_dirty(NoteApp *app) {
+    app->fast_paint.valid = 0;
+    app->pop_fast_paint.valid = 0;
+    app->immediate_redraw = 1;
+}
 static void agent_mark_edited(NoteApp *app, NoteTab *tab, f64 now_sec) {
     if (tab->is_scratch && tab->scratch_dirty_since <= 0.0) tab->scratch_dirty_since = now_sec;
     note_app_refresh_tab_meta(app, tab);
     if (tab == note_app_active_tab(app)) note_app_sync_window_title(app);
-    app->fast_paint.valid = 0;
+    agent_mark_dirty(app);
 }
 static void agent_insert_and_mark(AgentCtx *c, NoteTab *tab, Str text) {
     if (text.len > 0 || tab->doc.has_sel) {
@@ -127,7 +132,7 @@ static void agent_set_sel(NoteApp *app, NoteTab *tab, i64 lo, i64 hi) {
     tab->doc.sel_anchor = lo;
     tab->doc.cursor = hi;
     tab->doc.has_sel = (lo != hi) ? 1 : 0;
-    app->fast_paint.valid = 0;
+    agent_mark_dirty(app);
 }
 
 static b32 agent_parse_lit(Str s, isize pos, isize *out_off, isize *out_len, b32 *out_trunc) {
@@ -442,10 +447,25 @@ static i32 agent_cmd_files(AgentCtx *c, NoteTab *tab) {
                           : (agent_is(cmd, "PUT_OPEN_NEW") ? "PUT_OPEN_NEW"
                           : (agent_is(cmd, "OPEN") ? "OPEN" : "OPEN_NEW")));
         if (!is_new && (c->argc < 2 || c->argv[1].len <= 0)) return agent_err(c->out, tag, "missing path");
+        const char *open_p = is_new ? 0 : str_to_cstr(c->a, c->argv[1]);
+        b32 was_confirm = (c->app->popover == POP_CONFIRM_CLOSE) ? 1 : 0;
         i32 idx = is_new ? note_app_new_scratch_tab(c->app, 1)
-                         : note_app_open_path_ex(c->app, str_to_cstr(c->a, c->argv[1]), 0, replace_cur);
-        if (idx < 0) return agent_err(c->out, tag, is_new ? "max tabs reached" : "failed to open path");
-        c->app->fast_paint.valid = 0;
+                         : note_app_open_path_ex(c->app, open_p, 0, replace_cur);
+        if (idx < 0) {
+            NoteTab *act = note_app_active_tab(c->app);
+            if (!is_new && replace_cur && act && !act->is_diff && !act->is_scratch &&
+                act->doc.dirty && c->app->popover == POP_CONFIRM_CLOSE &&
+                cstr_eq(c->app->confirm_replace_path, open_p)) {
+                if (!was_confirm) {
+                    c->app->popover = POP_NONE;
+                    c->app->confirm_replace_path[0] = 0;
+                    c->app->confirm_close_tab = tab_h_nil();
+                }
+                return agent_err(c->out, tag, "active tab has unsaved changes (save, undo, or use OPEN_NEW)");
+            }
+            return agent_err(c->out, tag, is_new ? "max tabs reached" : "failed to open path");
+        }
+        agent_mark_dirty(c->app);
         sb_fmt(c->out, "OK %s tab=%d\n", tag, idx);
         return 1;
     }
@@ -458,6 +478,7 @@ static i32 agent_cmd_files(AgentCtx *c, NoteTab *tab) {
         b32 ok = as ? note_app_finish_save_as(c->app, c->target_tab, str_to_cstr(c->a, c->argv[1]))
                     : note_app_save_tab(c->app, c->target_tab, 0);
         if (!ok) return agent_err(c->out, tag, "failed");
+        agent_mark_dirty(c->app);
         sb_fmt(c->out, "OK %s\n", tag);
         return 1;
     }
@@ -476,7 +497,7 @@ static i32 agent_cmd_files(AgentCtx *c, NoteTab *tab) {
             note_app_apply_file_prefs(c->app, &c->app->tabs[c->app->active_tab]);
             note_app_sync_window_title(c->app);
         }
-        c->app->fast_paint.valid = 0;
+        agent_mark_dirty(c->app);
         sb_fmt(c->out, cl ? "OK CLOSE tab=%d\n" : (put_t ? "OK PUT_TAB tab=%d\n" : "OK TAB %d\n"), (i32)idx);
         return 1;
     }
@@ -615,7 +636,7 @@ static i32 agent_cmd_nav_edit(AgentCtx *c, NoteTab *tab) {
         i64 off = 0;
         if (!tab || c->argc < 2 || !str_parse_i64(c->argv[1], &off)) return agent_err(c->out, "CURSOR", "invalid offset");
         doc_move_cursor(&tab->doc, off, 0);
-        c->app->fast_paint.valid = 0;
+        agent_mark_dirty(c->app);
         sb_fmt(c->out, "OK CURSOR %lld\n", (i64)tab->doc.cursor);
         return 1;
     }
@@ -627,7 +648,12 @@ static i32 agent_cmd_nav_edit(AgentCtx *c, NoteTab *tab) {
         i64 li = 0;
         i64 pos = agent_resolve_line_col(&tab->doc, line, col, &li);
         doc_move_cursor(&tab->doc, pos, 0);
-        c->app->fast_paint.valid = 0;
+        b32 prev_smooth = c->app->scroll_smooth;
+        c->app->scroll_smooth = 0;
+        note_app_center_cursor(c->app, tab);
+        c->app->scroll_smooth = prev_smooth;
+        tab->top_subrow = 0;
+        agent_mark_dirty(c->app);
         sb_fmt(c->out, "OK GOTO line=%lld col=%lld cursor=%lld\n",
                (i64)(li + 1), (i64)(doc_col_from_offset(&tab->doc, pos) + 1), (i64)pos);
         return 1;
@@ -645,7 +671,7 @@ static i32 agent_cmd_nav_edit(AgentCtx *c, NoteTab *tab) {
             agent_set_sel(c->app, tab, i64_clamp(0, args[0], tab->doc.total_bytes),
                           i64_clamp(0, args[1], tab->doc.total_bytes));
         }
-        c->app->fast_paint.valid = 0;
+        agent_mark_dirty(c->app);
         i64 lo = tab->doc.cursor;
         i64 hi = tab->doc.cursor;
         (void)doc_sel_range(&tab->doc, &lo, &hi);
@@ -784,7 +810,7 @@ static i32 agent_cmd_app(AgentCtx *c, NoteTab *tab) {
             app->active_tab = i32_clamp(0, prev_tab, app->tab_count - 1);
             note_app_sync_window_title(app);
         }
-        app->fast_paint.valid = 0;
+        agent_mark_dirty(app);
         sb_fmt(c->out, ok ? "OK CMD id=%u\n" : "ERR CMD id=%u failed\n", (u32)cid);
         return ok ? 1 : 0;
     }
@@ -856,7 +882,7 @@ static i32 agent_cmd_app(AgentCtx *c, NoteTab *tab) {
     } else ok = 0;
     if (!ok) return agent_err(c->out, set_tag, "invalid key or value");
     if (cfg_dirty) note_app_mark_config_dirty(app, 0, c->now);
-    app->fast_paint.valid = 0;
+    agent_mark_dirty(app);
     sb_fmt(c->out, "OK %s %.*s\n", set_tag, (i32)key.len, key.cdata);
     return 1;
 }
