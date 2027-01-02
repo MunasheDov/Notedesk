@@ -426,3 +426,13 @@ f32 os_detect_scroll_multiplier(void) {
     }
     return 1.0f;
 }
+
+#ifdef __i386__
+__attribute__((used))
+i32 __ctzdi2(u64 x) {
+    if (x == 0u) return (i32)WIN32_U64_BITS;
+    u32 lo = (u32)x;
+    if (lo != 0u) return (i32)__builtin_ctz(lo);
+    return (i32)WIN32_COMPAT_U32_SHIFT + (i32)__builtin_ctz((u32)(x >> WIN32_COMPAT_U32_SHIFT));
+}
+#endif

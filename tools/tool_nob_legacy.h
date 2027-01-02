@@ -43,7 +43,7 @@ static void sync_obj_stamp(const char *obj_dir, const char *cc, TargetOS os, Bui
                            const char *tag, char *stamp_out, isize cap) {
     char sig[256];
     cstr_fmt(stamp_out, cap, "%s/.flags", obj_dir);
-    cstr_fmt(sig, (isize)sizeof(sig), "cc=%s os=%s cfg=%s tag=%s c11=v6",
+    cstr_fmt(sig, (isize)sizeof(sig), "cc=%s os=%s cfg=%s tag=%s c11=v7",
              cc, os_dir_name(os), cfg_dir_name(cfg), tag ? tag : "std");
     nob_sync_flags_stamp(stamp_out, sig);
 }
