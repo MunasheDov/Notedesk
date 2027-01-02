@@ -1,5 +1,16 @@
 # Changelog
 
+## 0.4.3
+- Fixed a brief toolbar overlap when closing Split View while viewing a SQLite database, and made Split View `Sync` scrolling work in both directions.
+- Improved high-zoom (`150%`) layouts across Split View SQLite tables, Theme Studio previews, and the address bar.
+- Fixed Numeric Line Sort so negative numbers and decimals sort in the right order, and improved `snake_case` and `kebab-case` conversion for uppercase acronyms like `HTTPServerResponse`.
+- Fixed spreadsheet formulas referencing a text cell (such as `=A2`) so they show the text instead of `0`.
+- Raised the code-folding limit so very large files (80,000+ lines) keep fold markers all the way to the bottom, and kept fold badges from clipping into the Minimap.
+- Corrupt EPUB and archive documents now show a clear message and open cleanly in Binary Inspector instead of garbled text.
+- Read-only files now show their banner immediately on open, and open files continue checking for disk changes even when the window is in the background.
+- Improved Hex View labels, status bar cleanliness, and `PageDown`/`PageUp` scrolling after using the mouse wheel.
+- Fixed navigation scrolling, screen refresh, and error messages for external control commands.
+
 ## 0.4.2
 - Fixed the tab bar when many tabs are open: the `<` and `>` scroll arrows work smoothly, the `▾` tab list menu now appears on top as expected, clipped tabs no longer catch stray clicks, and pinned tabs stay visible on the left.
 - Fixed spreadsheet sorting so summary `TOTAL` rows stay at the bottom and formulas update cleanly when rows move, and added `#CIRC!` detection for circular formulas.
