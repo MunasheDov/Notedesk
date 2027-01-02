@@ -658,7 +658,7 @@ static b32 note_mc_move_lines(NoteApp *app, NoteTab *tab, i32 dir, f64 now_sec) 
         if (a_len > 0) doc_read_bytes(d, a_s, buf + b_len + sep_len, a_len);
 
         i64 blk_lo = (dir < 0) ? b_s : a_s;
-        i64 blk_hi = (dir < 0) ? b_e : a_e;
+        i64 blk_hi = (dir < 0) ? (b_e + sep_len) : b_s;
         i64 delta = (dir < 0) ? -(a_len + sep_len) : (b_len + sep_len);
         if (doc_replace_range(d, a_s, b_e, str_make(buf, (isize)span), a_s, a_s, 0, now_sec)) {
             any_edit = 1;
@@ -723,7 +723,7 @@ static b32 note_mc_duplicate_lines(NoteApp *app, NoteTab *tab, f64 now_sec) {
             if (llen > 0) doc_read_bytes(d, ls, buf + eol_s.len, llen);
             if (doc_replace_range(d, le, le, str_make(buf, (isize)ins_len),
                                   lo + ins_len, lo + ins_len, 0, now_sec)) {
-                note_mc_shift_slots_ins(w.slots, w.total, ls, ins_len);
+                note_mc_shift_slots_ins(w.slots + i, w.total - i, ls, ins_len);
                 any_edit = 1;
             }
             os_mem_free(buf);

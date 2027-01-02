@@ -23,8 +23,11 @@ static NoteDiffView *diff_view_alloc(void) {
     return dv;
 }
 
+extern void note_diff_ux_forget(const NoteDiffView *dv);
+
 static void diff_view_destroy(NoteDiffView *dv) {
     if (!dv) return;
+    note_diff_ux_forget(dv);
     diff_side_clear(&dv->left);
     diff_side_clear(&dv->right);
     os_mem_free(dv->rows);

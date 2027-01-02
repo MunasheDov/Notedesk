@@ -481,8 +481,14 @@ b32 doc_convert_eol(NoteDoc *d, NoteEol new_eol, f64 now_sec) {
     b32 ok = 1;
     if (norm_len != d->total_bytes || !mem_eq(raw, norm, (usize)norm_len)) {
         i64 nc = i64_clamp(0, d->cursor, norm_len);
+        while (nc > 0 && nc < norm_len && (norm[nc] & UTF8_CONT_MASK) == UTF8_CONT_TAG) nc--;
+        if (nc > 0 && nc < norm_len && norm[nc - 1] == '\r' && norm[nc] == '\n') nc--;
         ok = doc_apply_edit(d, UNDO_OP_OTHER, 0, d->total_bytes, norm, norm_len,
                             nc, nc, 0, now_sec, 0.0);
+    } else if (d->eol != new_eol) {
+        d->eol = new_eol;
+        d->edit_gen++;
+        doc_refresh_dirty(d);
     }
     if (ok) d->eol = new_eol;
     os_mem_free(raw);
@@ -762,6 +768,7 @@ static b32 doc_regex_find_re(const NoteDoc *d, const BaseRegex *re, i64 from_off
     doc_clamp_scope(d, range_lo, range_hi, &r_lo, &r_hi);
     if (r_hi <= r_lo && r_hi < d->total_bytes) return 0;
     from_off = i64_clamp(r_lo, from_off, r_hi);
+    doc_ensure_indexed_through_off((NoteDoc *)d, r_hi);
     i64 first_ln = doc_line_from_offset(d, r_lo), last_ln = doc_line_from_offset(d, r_hi);
     i64 start_ln = doc_line_from_offset(d, from_off);
     BaseRegexSpan caps[BASE_REGEX_MAX_CAPS];
@@ -869,6 +876,7 @@ i32 doc_count_matches_regex_ex(const NoteDoc *d, Str pattern, b32 case_sensitive
     ArenaTemp scr = scratch_begin(0, 0);
     u8 *lbuf = arena_push_raw(scr.arena, u8, NOTE_LINE_READ_CAP);
     BaseRegexSpan caps[BASE_REGEX_MAX_CAPS];
+    doc_ensure_indexed_through_off((NoteDoc *)d, r_hi);
     i64 first_ln = doc_line_from_offset(d, r_lo), last_ln = doc_line_from_offset(d, r_hi), scanned = 0;
     i32 count = 0;
     for (i64 ln = first_ln; lbuf && ln <= last_ln && count < cap && scanned < DOC_FIND_COUNT_MAX_BYTES; ++ln) {
@@ -946,6 +954,7 @@ i32 doc_replace_all_regex_ex(NoteDoc *d, Str pattern, Str replacement,
     u8 *lbuf = arena_push_raw(scr.arena, u8, NOTE_LINE_READ_CAP);
     BaseRegexSpan caps[BASE_REGEX_MAX_CAPS];
     DocGrowBuf out = { 0, 0, 0, (i64)DOC_BATCH_MAX_BYTES, 0 };
+    doc_ensure_indexed_through_off((NoteDoc *)d, r_hi);
     i64 first_ln = doc_line_from_offset(d, r_lo), last_ln = doc_line_from_offset(d, r_hi);
     i64 emitted = r_lo, last_after = 0;
     i32 count = 0;

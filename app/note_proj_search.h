@@ -222,10 +222,14 @@ static void nps_scan_file_buf(NoteProjSearch *ps, u64 my_gen, const char *full_p
                 if (!ww || npr_word_ok(line, m0, m1)) {
                     if (!nps_emit_hit(ps, my_gen, full_path, rel_path, &fh, line_no, ls,
                                       line, m0, m1, tmp, io_since_wake)) return;
+                    if (m1 > m0) {
+                        lp = m1;
+                        continue;
+                    }
                 }
-                if (m1 > m0) lp = m1;
-                else if (m0 >= line.len) break;
-                else lp = m0 + 1;
+                if (m0 >= line.len) break;
+                lp = m0 + 1;
+                while (lp < line.len && (line.data[lp] & UTF8_CONT_MASK) == UTF8_CONT_TAG) lp++;
             }
         } else if (query.len > 0 && line.len >= query.len) {
             isize lim = line.len - query.len;
@@ -344,7 +348,16 @@ static void nps_worker_main(void *arg) {
     char *qbuf = (char *)os_mem_alloc(BASE_TEXTBOX_CAP);
     char *gbuf = (char *)os_mem_alloc(BASE_TEXTBOX_CAP);
     char *rbuf = (char *)os_mem_alloc(PATH_CAP);
-    if (!ps || !qbuf || !gbuf || !rbuf) goto done;
+    if (!ps || !qbuf || !gbuf || !rbuf) {
+        if (ps) {
+            os_mutex_lock(ps->lock);
+            ps->worker_running = 0;
+            ps->searching = 0;
+            ps->dirty_ui = 1;
+            os_mutex_unlock(ps->lock);
+        }
+        goto done;
+    }
     for (;;) {
         os_mutex_lock(ps->lock);
         if (ps->shutdown || !ps->req_pending) {
@@ -372,6 +385,7 @@ done:
     os_mem_free(qbuf);
     os_mem_free(gbuf);
     os_mem_free(rbuf);
+    os_scratch_release();
 }
 
 /* ---- State Lifecycle & Request Dispatch ---- */

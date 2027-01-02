@@ -246,7 +246,13 @@ static b32 naf_scan_regex(NoteAsyncFind *af, const NafJob *job, NafResult *out) 
                 count++;
                 if (first_any < 0) first_any = m_off;
                 if (first_ge < 0 && m_off >= job->cursor) first_ge = m_off;
-                lp = (caps[0].end > caps[0].start) ? caps[0].end : (caps[0].start + 1);
+                if (caps[0].end > caps[0].start) {
+                    lp = caps[0].end;
+                } else {
+                    if (caps[0].start >= line.len) break;
+                    lp = caps[0].start + 1;
+                    while (lp < line.len && (line.data[lp] & UTF8_CONT_MASK) == UTF8_CONT_TAG) lp++;
+                }
             } else {
                 if (caps[0].start >= line.len) break;
                 lp = caps[0].start + 1;
@@ -375,7 +381,14 @@ static NafSnap *naf_acquire_snapshot(NoteAsyncFind *af, const NoteTab *tab) {
     if (total > 0) {
         i64 scan_len = i64_min(total, (i64)NAF_MAX_SCAN_BYTES);
         s->truncated = (total > (i64)NAF_MAX_SCAN_BYTES) ? 1 : 0;
-        i64 bom_off = tab->doc.has_bom ? (i64)NAF_UTF8_BOM_LEN : 0;
+        i64 bom_off = 0;
+        enum { NAF_BOM_B0 = 0xEFu, NAF_BOM_B1 = 0xBBu, NAF_BOM_B2 = 0xBFu };
+        if (tab->doc.has_bom && tab->doc.orig_map.mapped && tab->doc.orig_map.data &&
+            tab->doc.orig_map.size == total + (i64)NAF_UTF8_BOM_LEN &&
+            tab->doc.orig_map.data[0] == NAF_BOM_B0 && tab->doc.orig_map.data[1] == NAF_BOM_B1 &&
+            tab->doc.orig_map.data[2] == NAF_BOM_B2) {
+            bom_off = (i64)NAF_UTF8_BOM_LEN;
+        }
         b32 mapped = 0;
 #ifndef _WIN32
         if (!tab->doc.dirty && !tab->doc.is_binary &&

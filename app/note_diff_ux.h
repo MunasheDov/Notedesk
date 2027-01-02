@@ -43,6 +43,15 @@ typedef struct {
 static NoteDiffUxState g_ndiff_ux_slots[NDIFF_UX_SLOTS];
 static u64             g_ndiff_ux_seq = 0u;
 
+void note_diff_ux_forget(const NoteDiffView *dv) {
+    if (!dv) return;
+    for (i32 i = 0; i < NDIFF_UX_SLOTS; ++i) {
+        if (g_ndiff_ux_slots[i].dv == dv) {
+            mem_zero(&g_ndiff_ux_slots[i], sizeof(NoteDiffUxState));
+        }
+    }
+}
+
 static NoteDiffUxState *note_diff_ux_get(const NoteDiffView *dv, b32 create) {
     if (!dv) return 0;
     i32 free_i = IDX_NONE;

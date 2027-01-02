@@ -178,8 +178,12 @@ static void note_fold_scan_brace(const NoteDoc *d, SynLang lang, i64 scan_lines,
     b32 is_rust = (lang == SYN_LANG_RUST) ? 1 : 0;
     i32 sp = 0;
 
+    i64 prev_lstart = 0;
     for (i64 ln = 0; ln < scan_lines; ++ln) {
-        i64 len = doc_read_line(d, ln, lbuf, NFD_LINE_SCAN_CAP, 0, 0);
+        i64 lstart = 0;
+        i64 len = doc_read_line(d, ln, lbuf, NFD_LINE_SCAN_CAP, &lstart, 0);
+        if (ln > 0 && lstart <= prev_lstart) break;
+        prev_lstart = lstart;
         b32 in_dq = 0;
         b32 in_sq = 0;
         for (i64 i = 0; i < len; ++i) {
@@ -264,8 +268,12 @@ static void note_fold_scan_md(const NoteDoc *d, i64 scan_lines,
     u8 fence_ch = 0;
     i32 fence_len = 0;
 
+    i64 prev_lstart = 0;
     for (i64 ln = 0; ln < scan_lines; ++ln) {
-        i64 len = doc_read_line(d, ln, lbuf, NFD_LINE_SCAN_CAP, 0, 0);
+        i64 lstart = 0;
+        i64 len = doc_read_line(d, ln, lbuf, NFD_LINE_SCAN_CAP, &lstart, 0);
+        if (ln > 0 && lstart <= prev_lstart) break;
+        prev_lstart = lstart;
         i64 p = 0;
         while (p < len && p < NFD_MD_MAX_LEAD_SP && lbuf[p] == ' ') p++;
 
@@ -323,8 +331,12 @@ static void note_fold_scan_indent(const NoteDoc *d, i64 scan_lines,
     i64 prev_line = IDX_NONE;
     i32 prev_indent = 0;
 
+    i64 prev_lstart = 0;
     for (i64 ln = 0; ln < scan_lines; ++ln) {
-        i64 len = doc_read_line(d, ln, lbuf, NFD_LINE_SCAN_CAP, 0, 0);
+        i64 lstart = 0;
+        i64 len = doc_read_line(d, ln, lbuf, NFD_LINE_SCAN_CAP, &lstart, 0);
+        if (ln > 0 && lstart <= prev_lstart) break;
+        prev_lstart = lstart;
         i64 p = 0;
         i32 ind = 0;
         while (p < len && (lbuf[p] == ' ' || lbuf[p] == '\t')) {
@@ -367,8 +379,12 @@ static void note_fold_scan_section(const NoteDoc *d, SynLang lang, i64 scan_line
     i64 last_nonblank = IDX_NONE;
     b32 is_unity = (lang == SYN_LANG_UNITY_YAML) ? 1 : 0;
 
+    i64 prev_lstart = 0;
     for (i64 ln = 0; ln < scan_lines; ++ln) {
-        i64 len = doc_read_line(d, ln, lbuf, NFD_LINE_SCAN_CAP, 0, 0);
+        i64 lstart = 0;
+        i64 len = doc_read_line(d, ln, lbuf, NFD_LINE_SCAN_CAP, &lstart, 0);
+        if (ln > 0 && lstart <= prev_lstart) break;
+        prev_lstart = lstart;
         i64 p = 0;
         while (p < len && (lbuf[p] == ' ' || lbuf[p] == '\t')) p++;
         if (p >= len) continue;
@@ -425,8 +441,12 @@ static void note_fold_scan_xml(const NoteDoc *d, SynLang lang, i64 scan_lines,
     b32 in_cmt = 0;
     i32 sp = 0;
 
+    i64 prev_lstart = 0;
     for (i64 ln = 0; ln < scan_lines; ++ln) {
-        i64 len = doc_read_line(d, ln, lbuf, NFD_LINE_SCAN_CAP, 0, 0);
+        i64 lstart = 0;
+        i64 len = doc_read_line(d, ln, lbuf, NFD_LINE_SCAN_CAP, &lstart, 0);
+        if (ln > 0 && lstart <= prev_lstart) break;
+        prev_lstart = lstart;
         for (i64 i = 0; i < len; ++i) {
             if (in_cmt) {
                 if (i + 2 < len && lbuf[i] == '-' && lbuf[i + 1] == '-' && lbuf[i + 2] == '>') {

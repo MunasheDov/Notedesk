@@ -405,12 +405,9 @@ b32 doc_ensure_final_newline(NoteDoc *d, f64 now_sec) {
     i64 saved_cur = d->cursor;
     i64 saved_anc = d->sel_anchor;
     b32 saved_sel = d->has_sel;
-    doc_move_cursor(d, d->total_bytes, 0);
-    b32 ok = doc_insert_text(d, str_make(eol_b, (isize)eol_n), now_sec, 0);
-    d->cursor = saved_cur;
-    d->sel_anchor = saved_anc;
-    d->has_sel = saved_sel;
-    return ok;
+    return doc_replace_range(d, d->total_bytes, d->total_bytes,
+                             str_make(eol_b, (isize)eol_n),
+                             saved_cur, saved_anc, saved_sel, now_sec);
 }
 
 static b32 doc_parse_lead_f64(Str s, f64 *out_v) {
@@ -512,11 +509,10 @@ b32 doc_sort_lines_ex(NoteDoc *d, b32 desc, b32 ignore_case, b32 numeric, f64 no
         doc_batch_end(&b);
         return 0;
     }
+    i64 trail = 0;
     Str *lines = 0;
     isize li = 0;
-    if (!doc_split_buf_lines(b.src, b.span, (i64)DOC_SORT_MAX_LINES, &lines, &li) || li <= 1) {
-        os_mem_free(lines);
-        doc_batch_end(&b);
+    if (!doc_xform_split_body(&b, 2, &trail, &lines, &li)) {
         return 0;
     }
     Str *tmp = (Str *)os_mem_alloc((usize)li * sizeof(Str));
@@ -527,6 +523,7 @@ b32 doc_sort_lines_ex(NoteDoc *d, b32 desc, b32 ignore_case, b32 numeric, f64 no
     }
     doc_merge_sort_lines_ex(lines, tmp, li, desc, ignore_case, numeric);
     doc_gb_append_lines_joined(&b.out, lines, li, d->eol);
+    if (trail > 0) doc_gb_append(&b.out, b.src + (b.span - trail), trail);
     os_mem_free(lines);
     os_mem_free(tmp);
     return doc_batch_commit(d, &b, 1, b.r_start, b.r_start, 0, now_sec);
