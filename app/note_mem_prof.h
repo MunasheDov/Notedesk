@@ -235,6 +235,7 @@ void note_mem_trim_caches(NoteApp *app) {
         if (!app->show_dir_browser && app->dir_browser) {
             note_dir_browser_free(app);
         }
+        note_proj_search_trim_ram(app);
         if (!app->no_config && app->cache_dir[0] && app->viewstate_cache) {
             (void)note_viewstate_save_disk(app);
             os_mem_free(app->viewstate_cache);

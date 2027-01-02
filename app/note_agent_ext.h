@@ -168,13 +168,22 @@ static void agent_build_widget_tree(const NoteApp *app, const NoteTab *tab, StrB
 
     i64 vis_s = app->last_vis_start_line;
     i64 vis_e = app->last_vis_end_line;
+    Rect ed_r = (v3 && v3->last_editor_rect.w > 0 && v3->last_editor_rect.h > 0)
+                    ? v3->last_editor_rect : ca->editor_rect;
     sb_fmt(tb, "  EDITOR rect=(%d,%d,%d,%d) vis_lines=%lld..%lld top_line=%lld scroll_x=%d\n",
-           ca->editor_rect.x, ca->editor_rect.y, ca->editor_rect.w, ca->editor_rect.h,
+           ed_r.x, ed_r.y, ed_r.w, ed_r.h,
            (i64)(vis_s + 1), (i64)(vis_e + 1),
            (i64)(tab ? tab->top_line : 0), tab ? tab->scroll_x : 0);
     if (v3) {
+        if (app->show_dir_browser) agent_tree_rect_opt(tb, "  ", "sidebar", v3->last_sidebar_rect);
         agent_tree_rect_opt(tb, "  ", "outline", v3->outline_rect);
         agent_tree_rect_opt(tb, "  ", "console", v3->console_rect);
+        Rect dock_r = ((app->show_search_panel || app->show_reveal_codes) &&
+                       v3->last_dock_rect.w > 0 && v3->last_dock_rect.h > 0)
+                          ? v3->last_dock_rect
+                          : (note_console_is_open(app) ? v3->console_rect : rect_make(0, 0, 0, 0));
+        agent_tree_rect_opt(tb, "  ", "dock", dock_r);
+        if (app->popover != POP_NONE) agent_tree_rect_opt(tb, "  ", "popover_rect", v3->last_pop_rect);
     }
 
     i32 sy = i32_max(0, wh - ca->status_h);
@@ -409,10 +418,42 @@ static i32 agent_cmd_get_ext(AgentCtx *c, NoteTab *tab) {
         i64 off = doc_offset_from_line(&tab->doc, start_li);
         i64 lnext = 0;
         doc_line_bounds(&tab->doc, end_li, 0, 0, &lnext);
-        i64 len = (lnext > off) ? (lnext - off) : 0;
-        sb_fmt(c->out, "top_line=%lld\nend_line=%lld\nscroll_x=%d\n",
-               (i64)(start_li + 1), (i64)(end_li + 1), tab->scroll_x);
-        (void)agent_emit_data(c->out, &tab->doc, off, i64_min(len, (i64)NOTE_AGENT_READ_MAX));
+        const NoteTabV3Ext *tv3 = note_tab_v3_get(tab);
+        if (!tv3 || !tv3->fold.any_collapsed) {
+            i64 len = (lnext > off) ? (lnext - off) : 0;
+            sb_fmt(c->out, "top_line=%lld\nend_line=%lld\nscroll_x=%d\n",
+                   (i64)(start_li + 1), (i64)(end_li + 1), tab->scroll_x);
+            (void)agent_emit_data(c->out, &tab->doc, off, i64_min(len, (i64)NOTE_AGENT_READ_MAX));
+        } else {
+            if (!has_vis) {
+                i64 vis_cnt = 0;
+                for (i64 ln = start_li; ln <= max_li; ++ln) {
+                    if (note_fold_line_is_hidden(tab, ln)) continue;
+                    end_li = ln;
+                    if (++vis_cnt > (i64)NOTE_AGENT_VIS_FALLBACK) break;
+                }
+                doc_line_bounds(&tab->doc, end_li, 0, 0, &lnext);
+            }
+            i64 vcap = i64_clamp(1, (lnext > off ? lnext - off : 0) + 1, (i64)NOTE_AGENT_READ_MAX);
+            char *vbuf = (char *)os_mem_alloc((usize)vcap);
+            if (!vbuf) return agent_err(c->out, "GET_VISIBLE", "out of memory");
+            StrBuf vb = sb_from_buf(vbuf, (isize)vcap);
+            for (i64 ln = start_li; ln <= end_li; ++ln) {
+                if (note_fold_line_is_hidden(tab, ln)) continue;
+                i64 ls = 0;
+                i64 ln_end = 0;
+                doc_line_bounds(&tab->doc, ln, &ls, 0, &ln_end);
+                i64 take = i64_min((ln_end > ls) ? (ln_end - ls) : 0, (i64)(vb.cap - 1 - vb.len));
+                if (take <= 0) continue;
+                i64 got = doc_read_bytes(&tab->doc, ls, (u8 *)(vb.buf + vb.len), take);
+                if (got > 0) vb.len += (isize)got;
+            }
+            vb.buf[vb.len] = 0;
+            sb_fmt(c->out, "top_line=%lld\nend_line=%lld\nscroll_x=%d\n",
+                   (i64)(start_li + 1), (i64)(end_li + 1), tab->scroll_x);
+            (void)agent_emit_str_data(c->out, str_make(vb.buf, vb.len));
+            os_mem_free(vbuf);
+        }
         sb_cstr(c->out, "OK GET_VISIBLE\n");
         return 1;
     }
@@ -444,6 +485,33 @@ static i32 agent_cmd_get_ext(AgentCtx *c, NoteTab *tab) {
 static i32 agent_tab_opt_start(Str cmd) {
     const AgentCmdSpec *sp = agent_find_cmd_spec(cmd);
     return (sp && sp->tab_opt_at > 0) ? (i32)sp->tab_opt_at : 1;
+}
+
+static void agent_rewrite_cmd_alias(Str *argv, i32 *io_argc) {
+    static const struct { const char *alias; const char *canon; } kAliases[] = {
+        { "Toggle Word Mode", "Word Processing Mode" },
+        { "Word Mode", "Word Processing Mode" },
+        { "Toggle Minimap", "Minimap" },
+        { "Toggle Log Table View", "Toggle Markdown WYSIWYG" },
+        { "Toggle Table View", "Toggle Markdown WYSIWYG" },
+        { "Toggle Table Grid", "Toggle Markdown WYSIWYG" },
+    };
+    i32 argc = *io_argc;
+    if (argc < 2 || !agent_is(argv[0], "CMD")) return;
+    char joined[NOTE_AGENT_CMD_JOIN_CAP];
+    StrBuf jsb = sb_from_buf(joined, (isize)sizeof(joined));
+    for (i32 i = 1; i < argc; ++i) {
+        if (i > 1) sb_char(&jsb, ' ');
+        sb_str(&jsb, argv[i]);
+    }
+    Str q = str_trim(str_make(jsb.buf, jsb.len));
+    for (isize i = 0; i < countof(kAliases); ++i) {
+        if (agent_is(q, kAliases[i].alias)) {
+            argv[1] = str_from_cstr(kAliases[i].canon);
+            *io_argc = 2;
+            return;
+        }
+    }
 }
 
 static b32 agent_extract_tab_scope(const NoteApp *app, Str **io_argv, i32 *io_argc,
@@ -480,6 +548,7 @@ static b32 agent_extract_tab_scope(const NoteApp *app, Str **io_argv, i32 *io_ar
             i--;
         }
     }
+    agent_rewrite_cmd_alias(argv, &argc);
     *io_argv = argv;
     *io_argc = argc;
     return 1;
@@ -816,54 +885,42 @@ static i32 agent_cmd_plugins(AgentCtx *c, NoteTab *tab) {
         return 1;
     }
     if (agent_is(cmd, "PLUGIN_CALL")) {
-        if (c->argc < NOTE_AGENT_ARG_THREE || c->argv[1].len <= 0 || c->argv[2].len <= 0) {
+        if (c->argc < NOTE_AGENT_ARG_THREE || c->argv[1].len <= 0 || c->argv[2].len <= 0)
             return agent_err(c->out, "PLUGIN_CALL", "missing plugin name or op");
-        }
         Str payload = (c->argc >= NOTE_AGENT_ARG_FOUR) ? c->argv[NOTE_AGENT_ARG_THREE] : STR_EMPTY;
         Str reply = STR_EMPTY;
         char *err = arena_push(c->a, char, ERR_CAP);
-        if (!note_plugins_call(c->app, c->argv[1], c->argv[2], payload, c->a, &reply, err, ERR_CAP)) {
+        if (!note_plugins_call(c->app, c->argv[1], c->argv[2], payload, c->a, &reply, err, ERR_CAP))
             return agent_err(c->out, "PLUGIN_CALL", err[0] ? err : "plugin call failed");
-        }
         (void)agent_emit_str_data(c->out, reply);
         sb_fmt(c->out, "OK PLUGIN_CALL bytes=%lld\n", (i64)reply.len);
         return 1;
     }
     if (agent_is(cmd, "PLUGIN_RELOAD")) {
-        if (c->argc < 2 || c->argv[1].len <= 0) {
-            return agent_err(c->out, "PLUGIN_RELOAD", "missing plugin name");
-        }
+        if (c->argc < 2 || c->argv[1].len <= 0) return agent_err(c->out, "PLUGIN_RELOAD", "missing plugin name");
         if (agent_is(c->argv[1], "all") || str_eq(c->argv[1], STR("*"))) {
             (void)note_plugins_poll_reload(c->app, c->now);
             sb_fmt(c->out, "OK PLUGIN_RELOAD count=%d\n", note_plugins_count(c->app));
             return 1;
         }
-        if (!note_plugins_reload_one(c->app, c->argv[1])) {
+        if (!note_plugins_reload_one(c->app, c->argv[1]))
             return agent_err(c->out, "PLUGIN_RELOAD", "plugin not found or reload failed");
-        }
         sb_fmt(c->out, "OK PLUGIN_RELOAD name=%.*s\n", (i32)c->argv[1].len, c->argv[1].cdata);
         return 1;
     }
     if (agent_is(cmd, "PLUGIN_ENABLE")) {
         b32 en = 0;
-        if (c->argc < NOTE_AGENT_ARG_THREE || c->argv[1].len <= 0 ||
-            !agent_parse_bool(c->argv[2], &en)) {
+        if (c->argc < NOTE_AGENT_ARG_THREE || c->argv[1].len <= 0 || !agent_parse_bool(c->argv[2], &en))
             return agent_err(c->out, "PLUGIN_ENABLE", "expected PLUGIN_ENABLE <name> <0|1>");
-        }
-        if (!note_plugins_set_enabled(c->app, c->argv[1], en)) {
+        if (!note_plugins_set_enabled(c->app, c->argv[1], en))
             return agent_err(c->out, "PLUGIN_ENABLE", "plugin not found");
-        }
-        sb_fmt(c->out, "OK PLUGIN_ENABLE name=%.*s enabled=%d\n",
-               (i32)c->argv[1].len, c->argv[1].cdata, en ? 1 : 0);
+        sb_fmt(c->out, "OK PLUGIN_ENABLE name=%.*s enabled=%d\n", (i32)c->argv[1].len, c->argv[1].cdata, en ? 1 : 0);
         return 1;
     }
     if (agent_is(cmd, "PLUGIN_UNQUARANTINE")) {
-        if (c->argc < 2 || c->argv[1].len <= 0) {
-            return agent_err(c->out, "PLUGIN_UNQUARANTINE", "missing plugin name");
-        }
-        if (!note_plugins_unquarantine(c->app, c->argv[1])) {
+        if (c->argc < 2 || c->argv[1].len <= 0) return agent_err(c->out, "PLUGIN_UNQUARANTINE", "missing plugin name");
+        if (!note_plugins_unquarantine(c->app, c->argv[1]))
             return agent_err(c->out, "PLUGIN_UNQUARANTINE", "plugin not found");
-        }
         sb_fmt(c->out, "OK PLUGIN_UNQUARANTINE name=%.*s\n", (i32)c->argv[1].len, c->argv[1].cdata);
         return 1;
     }
@@ -873,18 +930,11 @@ static i32 agent_cmd_plugins(AgentCtx *c, NoteTab *tab) {
         return 1;
     }
     if (agent_is(cmd, "RUN_TASK")) {
-        b32 ok = 0;
-        if (c->argc >= 2 && c->argv[1].len > 0) {
-            Str err_fmt = (c->argc >= NOTE_AGENT_ARG_THREE) ? c->argv[2] : STR_EMPTY;
-            ok = note_tasks_run_cmd(c->app, c->argv[1], err_fmt, c->now);
-        } else {
-            ok = note_tasks_run_active(c->app, c->now);
-        }
+        b32 ok = (c->argc >= 2 && c->argv[1].len > 0)
+                     ? note_tasks_run_cmd(c->app, c->argv[1], (c->argc >= NOTE_AGENT_ARG_THREE) ? c->argv[2] : STR_EMPTY, c->now)
+                     : note_tasks_run_active(c->app, c->now);
         agent_mark_dirty(c->app);
-        if (!ok) {
-            return agent_err(c->out, "RUN_TASK",
-                             c->app->status_msg[0] ? c->app->status_msg : "task failed");
-        }
+        if (!ok) return agent_err(c->out, "RUN_TASK", c->app->status_msg[0] ? c->app->status_msg : "task failed");
         sb_fmt(c->out, "OK RUN_TASK overlays=%d", c->app->overlay_count);
         agent_sb_qkv(c->out, " status=", c->app->status_msg);
         sb_char(c->out, '\n');

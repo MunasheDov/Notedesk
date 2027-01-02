@@ -232,6 +232,12 @@ static void note_mark_scratch_edited(NoteApp *app, NoteTab *tab, f64 now_sec) {
 
 #include "app/note_editor_keys.h"
 
+static b32 note_is_blocking_modal_popover(NotePopoverKind p) {
+    return (p == POP_KEYBINDS || p == POP_THEME_STUDIO || p == POP_CONFIRM_CLOSE ||
+            p == POP_ABOUT || p == POP_CHANGELOG || p == POP_UPDATER ||
+            p == POP_SESSIONS || p == POP_PLUGINS || p == POP_FIRST_RUN) ? 1 : 0;
+}
+
 static b32 note_handle_global_shortcuts(NoteApp *app, NoteTab *tab, const OS_Input *inp,
                                         f64 now_sec, b32 *out_redraw) {
     b32 consumed = 0;
@@ -239,7 +245,8 @@ static b32 note_handle_global_shortcuts(NoteApp *app, NoteTab *tab, const OS_Inp
         OS_Key k = inp->keys[i].key;
         u32 m = inp->keys[i].mods;
         if (inp->ime_active && (m & (OS_MOD_CTRL | OS_MOD_ALT)) == 0) continue;
-        if (note_menu_process_key(app, k, m, now_sec, out_redraw)) {
+        if (!note_is_blocking_modal_popover(app->popover) &&
+            note_menu_process_key(app, k, m, now_sec, out_redraw)) {
             consumed = 1;
             continue;
         }
@@ -284,6 +291,7 @@ static b32 note_handle_global_shortcuts(NoteApp *app, NoteTab *tab, const OS_Inp
             consumed = 1;
             continue;
         }
+        if (note_is_blocking_modal_popover(app->popover)) continue;
         NoteCmdId cid = note_cmd_match_key_app(app, k, m, app->focus);
         if (app->focus == FOCUS_EDITOR && note_views_w4_f2_table_guard(tab, cid, k, m)) continue;
         if ((app->popover == POP_UPDATER || app->popover == POP_CHANGELOG) &&
@@ -483,7 +491,11 @@ void note_tab_free_diff_snaps(NoteTab *tab) {
 }
 
 static const OS_Input *note_merge_synth_input(NoteApp *app, const OS_Input *inp) {
-    if (!app->has_synth_inp && !app->synth_click_release_pending && !app->has_synth_mouse) return inp;
+    NoteAppV3State *v3 = app->v3_app ? (NoteAppV3State *)app->v3_app : 0;
+    if (!app->has_synth_inp && !app->synth_click_release_pending && !app->has_synth_mouse &&
+        (!v3 || v3->synth_q_count <= 0)) {
+        return inp;
+    }
     OS_Input *m = arena_push(&app->frame, OS_Input, 1);
     *m = *inp;
     if (app->has_synth_mouse) {
@@ -503,19 +515,26 @@ static const OS_Input *note_merge_synth_input(NoteApp *app, const OS_Input *inp)
         m->scroll_x += s->scroll_x;
         m->scroll_y += s->scroll_y;
         m->mods |= s->mods;
+        if (s->mouse_in_window) {
+            m->mouse_x = s->mouse_x;
+            m->mouse_y = s->mouse_y;
+            m->mouse_in_window = 1;
+            app->has_synth_mouse = 1;
+            app->synth_mouse_x = s->mouse_x;
+            app->synth_mouse_y = s->mouse_y;
+        }
         for (i32 b = 0; b < OS_MBTN_COUNT; ++b) {
             if (s->btn_pressed[b]) {
                 m->btn_pressed[b] = 1;
                 m->btn_down[b] = 1;
                 pressed_now = 1;
+                app->synth_click_release_pending = 1;
+                app->synth_click_btn = b;
+                app->synth_click_x = m->mouse_x;
+                app->synth_click_y = m->mouse_y;
             }
             if (s->btn_down[b]) m->btn_down[b] = 1;
             if (s->btn_released[b]) m->btn_released[b] = 1;
-        }
-        if (s->mouse_in_window) {
-            m->mouse_x = s->mouse_x;
-            m->mouse_y = s->mouse_y;
-            m->mouse_in_window = 1;
         }
         m->focused = 1;
         mem_zero(&app->synth_inp, sizeof(app->synth_inp));
@@ -531,6 +550,15 @@ static const OS_Input *note_merge_synth_input(NoteApp *app, const OS_Input *inp)
         m->mouse_in_window = 1;
         m->focused = 1;
         app->synth_click_release_pending = 0;
+        app->fast_paint.valid = 0;
+    }
+    if (!app->has_synth_inp && !app->synth_click_release_pending && v3 && v3->synth_q_count > 0) {
+        app->synth_inp = v3->synth_q[v3->synth_q_head];
+        mem_zero(&v3->synth_q[v3->synth_q_head], sizeof(OS_Input));
+        v3->synth_q_head = (v3->synth_q_head + 1) % NOTE_SYNTH_Q_CAP;
+        v3->synth_q_count--;
+        app->has_synth_inp = 1;
+        app->immediate_redraw = 1;
         app->fast_paint.valid = 0;
     }
     return m;
@@ -815,6 +843,9 @@ b32 note_app_update_and_render(NoteApp *app, const OS_Input *inp, SwCanvas *canv
                            note_try_popover_fast_paint(&ui, ca)));
     PROF_END();
     if (fast_hit) {
+        if (v3_cur && v3_cur->last_editor_rect.w > 0 && v3_cur->last_editor_rect.h > 0) {
+            ca->editor_rect = v3_cur->last_editor_rect;
+        }
         if (ca->hit_tooltip) note_draw_hover_tooltip(&ui);
         note_ime_finish_frame(app, inp, ime_pre);
         note_a11y_frame_publish(app, canvas->w, canvas->h);
@@ -837,6 +868,12 @@ b32 note_app_update_and_render(NoteApp *app, const OS_Input *inp, SwCanvas *canv
 
     note_toast_tick_dismiss(app, now_sec);
     note_views_ext_render_editor_area(&ui, tab, ca);
+    NoteAppV3State *v3_lay = note_app_v3_ensure(app);
+    if (v3_lay) {
+        v3_lay->last_editor_rect = ca->editor_rect;
+        if (!app->show_search_panel) v3_lay->last_dock_rect = rect_make(0, 0, 0, 0);
+        if (!app->show_dir_browser) v3_lay->last_sidebar_rect = rect_make(0, 0, 0, 0);
+    }
     PROF_BEGIN("note_status_popovers");
     if (!app->distraction_free) draw_status_bar(&ui, tab, ca);
     if (pop_before == POP_NONE && app->popover != POP_NONE) ca->clicked_chrome_toggle = 1;
@@ -846,6 +883,7 @@ b32 note_app_update_and_render(NoteApp *app, const OS_Input *inp, SwCanvas *canv
         app->fast_paint.valid = 0;
     }
     NoteAppV3State *v3_ovl = app->v3_app ? (NoteAppV3State *)app->v3_app : 0;
+    if (v3_ovl && app->popover == POP_NONE) v3_ovl->last_pop_rect = rect_make(0, 0, 0, 0);
     if (v3_ovl && v3_ovl->tab_list_open) {
         if (app->distraction_free || app->popover != POP_NONE || !v3_ovl->tab_list_has_overflow) {
             v3_ovl->tab_list_open = 0;

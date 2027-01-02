@@ -498,9 +498,18 @@ static void note_proj_search_free(NoteAppV3State *v3) {
     v3->proj_search = 0;
 }
 
+void note_proj_search_trim_ram(NoteApp *app) {
+    if (!app || !app->v3_app) return;
+    NoteAppV3State *v3 = (NoteAppV3State *)app->v3_app;
+    NoteProjSearch *ps = (NoteProjSearch *)v3->proj_search;
+    if (!ps || (app->show_search_panel && ps->panel_open)) return;
+    note_proj_search_free(v3);
+    v3->last_dock_rect = rect_make(0, 0, 0, 0);
+}
+
 static void nps_resolve_root(const NoteApp *app, char *out, isize cap) {
     out[0] = 0;
-    if (app && app->dir_browser) {
+    if (app && app->show_dir_browser && app->dir_browser) {
         const char *db_root = (const char *)app->dir_browser;
         if (db_root[0]) {
             cstr_copy_cstr(out, cap, db_root);
@@ -677,6 +686,7 @@ static void nps_close_panel(NoteApp *app, NoteProjSearch *ps, b32 *out_redraw) {
     app->show_search_panel = 0;
     if (app->focus == FOCUS_SEARCH_PANEL) app->focus = FOCUS_EDITOR;
     app->fast_paint.valid = 0;
+    note_proj_search_trim_ram(app);
     if (out_redraw) *out_redraw = 1;
 }
 static void nps_focus_box(NoteApp *app, NoteProjSearch *ps, b32 glob, b32 *out_redraw) {
@@ -819,7 +829,10 @@ static void nps_draw_header(NoteUi *ui, NoteProjSearch *ps, Rect hdr_r, i32 f12,
     nps_flag_toggle(ui, ps, &row, f12, 0, STR(".*"), STR("Regular Expression"), &ps->regex, &app->find_regex);
     npr_draw_folder_replace_toggle(ui, ps, &row, f12, gap_s);
     Rect cls_r = rect_cut_right(&row, row.h);
-    if (ui_icon_button(&ui->f, cls_r, DRAW_ICON_CLOSE, 1, 0, 0, 1).clicked) nps_close_panel(app, ps, ui->f.needs_redraw);
+    if (ui_icon_button(&ui->f, cls_r, DRAW_ICON_CLOSE, 1, 0, 0, 1).clicked) {
+        nps_close_panel(app, ps, ui->f.needs_redraw);
+        return;
+    }
 
     if (row.w > NPS_BADGE_MIN_W) {
         (void)rect_cut_left(&row, gap_m);
@@ -846,6 +859,7 @@ static void note_proj_search_draw(NoteUi *ui, Rect panel_r) {
 
     NoteProjSearch *ps = nps_ensure_state(app);
     if (!ps) return;
+    if (app->v3_app) ((NoteAppV3State *)app->v3_app)->last_dock_rect = panel_r;
     if (!ps->root_dir[0]) nps_resolve_root(app, ps->root_dir, PATH_CAP);
 
     os_mutex_lock(ps->lock);
@@ -868,6 +882,10 @@ static void note_proj_search_draw(NoteUi *ui, Rect panel_r) {
     Rect rem = rect_make(panel_r.x, panel_r.y + 1, panel_r.w, i32_max(0, panel_r.h - 1));
     Rect hdr_r = rect_cut_top(&rem, i32_min(hdr_h, rem.h));
     nps_draw_header(ui, ps, hdr_r, f12, hit_cnt, files_sc, searching, trunc, bad_re);
+    if (!app->show_search_panel) {
+        note_surface_end(c);
+        return;
+    }
     npr_draw_folder_replace_row(ui, ps, &rem, hdr_h, f12, hit_cnt, searching, bad_re);
 
     Rect body_r = rem;
