@@ -242,13 +242,13 @@ static void ncon_draw_ansi_seg(SwCanvas *c, const ThemePalette *th, const NoteCo
             }
             if ((st->flags & NCON_AF_UL) != 0u) has_ul = 1;
         }
-        i32 run_w = (has_bg || has_ul) ? note_measure_span_px(lstr, cur, next_b, pen_x - base_x, OS_FONT_MONO, fpx, NCON_TAB_W) : 0;
+        i32 run_w = (has_bg || has_ul) ? note_measure_span_px(lstr, cur, next_b, pen_x - base_x, OS_FONT_CODE, fpx, NCON_TAB_W) : 0;
         if (has_bg && run_w > 0) draw_rect_fill(c, rect_make(pen_x, row_y, run_w, lh), bg_c);
         i32 tx = pen_x;
         i32 p = cur;
         while (p < next_b) {
             if (lstr.data[p] == '\t') {
-                tx += note_measure_span_px(lstr, p, p + 1, tx - base_x, OS_FONT_MONO, fpx, NCON_TAB_W);
+                tx += note_measure_span_px(lstr, p, p + 1, tx - base_x, OS_FONT_CODE, fpx, NCON_TAB_W);
                 p++;
                 continue;
             }
@@ -256,7 +256,7 @@ static void ncon_draw_ansi_seg(SwCanvas *c, const ThemePalette *th, const NoteCo
             while (p < next_b && lstr.data[p] != '\t') p++;
             i32 pen_26 = tx * (1 << OS_FONT_ADV_SHIFT);
             u32 prev_g = 0u;
-            (void)draw_text_pen_26_6(c, OS_FONT_MONO, fpx, &pen_26, &prev_g, row_y + text_dy, str_slice(lstr, ts, p), fg, DECO_NONE, 0, 0u);
+            (void)draw_text_pen_26_6(c, OS_FONT_CODE, fpx, &pen_26, &prev_g, row_y + text_dy, str_slice(lstr, ts, p), fg, DECO_NONE, 0, 0u);
             tx = (pen_26 + OS_FONT_ADV_HALF) >> OS_FONT_ADV_SHIFT;
         }
         if (has_ul && run_w > 0) draw_rect_fill(c, rect_make(pen_x, row_y + text_dy + ascent + 1, run_w, 1), fg);
@@ -461,9 +461,9 @@ static Rect ncon_draw_header(NoteUi *ui, NoteConsoleMgr *mgr, NoteConsoleChan *c
         Str cmd_s = str_fmt(&app->frame, "$ %s", ch->last_cmd);
         isize ecap = NCON_CMD_CAP + NCON_GAP_S;
         char *ebuf = arena_push_raw(&app->frame, char, ecap);
-        Str fit_cmd = ui_ellipsize_text(cmd_s, OS_FONT_MONO, f11, i32_max(1, row.w - NCON_GAP_S), ebuf, ecap);
+        Str fit_cmd = ui_ellipsize_text(cmd_s, OS_FONT_CODE, f11, i32_max(1, row.w - NCON_GAP_S), ebuf, ecap);
         canvas_push_clip(c, row);
-        draw_text(c, OS_FONT_MONO, f11, row.x, row.y + (row.h - fm11.line_height) / 2, fit_cmd, th->muted_text);
+        draw_text(c, OS_FONT_CODE, f11, row.x, row.y + (row.h - fm11.line_height) / 2, fit_cmd, th->muted_text);
         canvas_pop_clip(c);
         if (fit_cmd.len < cmd_s.len && ui->f.allow_input && ui->f.inp &&
             ui_region_contains(row, ui->f.inp->mouse_x, ui->f.inp->mouse_y)) {
@@ -538,6 +538,7 @@ static void ncon_draw_chan_menu(NoteUi *ui, NoteConsoleMgr *mgr, Rect chip_r, Re
                                     i32_max(1, rrow.w - NCON_PAD_X_MIN * 2), ebuf, NOTE_TITLE_CAP);
         if (ui_button(&ui->f, rrow, ell, f11, 1, is_cur, 0, 1).clicked) {
             ncon_select_chan(mgr, ih);
+            item->is_open = 1;
             app->fast_paint.valid = 0;
             if (ui->f.needs_redraw) *ui->f.needs_redraw = 1;
             break;
@@ -569,7 +570,7 @@ static i64 ncon_hit_offset(const NoteConVisRow *rows, const Str *lines, i32 rcnt
     const NoteConVisRow *vr = &rows[idx];
     i32 rel_x = i32_max(0, mx - base_x);
     i32 bcol = (i32)note_byte_from_x_px(lines[idx], vr->seg_start, vr->seg_end,
-                                        rel_x, OS_FONT_MONO, fpx, NCON_TAB_W);
+                                        rel_x, OS_FONT_CODE, fpx, NCON_TAB_W);
     return vr->line_doc_start + (i64)bcol;
 }
 
@@ -684,7 +685,7 @@ static void note_console_draw(NoteUi *ui, Rect dock_r) {
     f32 dpi = editor_dpi(app);
     i32 fpx = editor_font_px(app);
     i32 lh = editor_line_height(app);
-    OS_FontMetrics fm = os_font_metrics(OS_FONT_MONO, fpx);
+    OS_FontMetrics fm = os_font_metrics(OS_FONT_CODE, fpx);
     i32 pad_x = ui_sc(z, NCON_PAD_X_DP, NCON_PAD_X_MIN);
     i32 pad_y = ui_sc(z, NCON_PAD_Y_DP, NCON_PAD_Y_MIN);
     i32 text_dy = (lh - fm.line_height) / 2;
@@ -702,7 +703,7 @@ static void note_console_draw(NoteUi *ui, Rect dock_r) {
         }
         draw_rect_fill(c, body_r, th->bg);
         canvas_push_clip(c, text_r);
-        draw_text(c, OS_FONT_MONO, fpx, text_r.x, text_r.y + text_dy,
+        draw_text(c, OS_FONT_CODE, fpx, text_r.x, text_r.y + text_dy,
                   STR("No output yet. Press Ctrl+F5 or Shift+F5 to run a file task (or type notes here)."), th->muted_text);
         canvas_pop_clip(c);
         note_editor_canvas_end(c);
@@ -733,12 +734,13 @@ static void note_console_draw(NoteUi *ui, Rect dock_r) {
     }
     b32 hot = note_editor_canvas_begin(c, inp, ui->f.allow_input && !menu_blocks && !ch->scroll.dragging_bar && !mgr->dragging_hbar, body_r);
     if (hot && ui->f.cursor) *ui->f.cursor = OS_CURSOR_IBEAM;
-    if (hot && ui_wheel_has_y(inp)) {
-        if ((inp->mods & OS_MOD_SHIFT) != 0u && !mgr->word_wrap) {
-            ch->scroll_x = i32_max(0, ch->scroll_x + (i32)(-inp->scroll_y * (f32)NCON_HSCROLL_STEP));
-        } else {
+    if (hot && (ui_wheel_has_y(inp) || ui_wheel_has_x(inp))) {
+        f32 h_axis = ui_wheel_horiz_axis(inp);
+        if (!mgr->word_wrap && f32_abs(h_axis) > OS_SCROLL_EPS) {
+            ch->scroll_x = i32_max(0, ch->scroll_x + (i32)(h_axis * (f32)NCON_HSCROLL_STEP));
+        } else if (ui_wheel_has_y(inp)) {
             f32 step_px = inp->scroll_is_smooth ? (inp->scroll_y * (f32)lh) : (inp->scroll_y * (f32)(lh * NCON_WHEEL_ROWS));
-            ch->scroll.target_y = ch->scroll.cur_y = f32_clamp(0.0f, ch->scroll.target_y - step_px, max_scroll);
+            ch->scroll.target_y = ch->scroll.cur_y = f32_clamp(0.0f, ch->scroll.target_y + step_px, max_scroll);
         }
         if (ui->f.needs_redraw) *ui->f.needs_redraw = 1;
     }
@@ -761,7 +763,7 @@ static void note_console_draw(NoteUi *ui, Rect dock_r) {
         i64 lstart = 0;
         i64 got = doc_read_line(&ch->doc, ln, tmp_lbuf, NOTE_LINE_READ_CAP, &lstart, 0);
         Str tmp_str = str_make(tmp_lbuf, (isize)got);
-        i32 nseg = mgr->word_wrap ? i32_max(1, note_wrap_line(tmp_str, OS_FONT_MONO, fpx, NCON_TAB_W, wrap_w, segs, NOTE_WRAP_MAX_SEGS)) : 1;
+        i32 nseg = mgr->word_wrap ? i32_max(1, note_wrap_line(tmp_str, OS_FONT_CODE, fpx, NCON_TAB_W, wrap_w, segs, NOTE_WRAP_MAX_SEGS)) : 1;
         if (!mgr->word_wrap) segs[0] = (NoteWrapSeg){ 0, (i32)tmp_str.len, 0 };
         if (cur_vrow + nseg <= first_vrow) {
             cur_vrow += nseg;
@@ -795,10 +797,10 @@ static void note_console_draw(NoteUi *ui, Rect dock_r) {
             if (inp->mouse_y < rows[ri].y || inp->mouse_y >= rows[ri].y + lh) continue;
             i32 rel_x = inp->mouse_x - base_x;
             i32 seg_w = note_measure_span_px(row_lines[ri], rows[ri].seg_start, rows[ri].seg_end,
-                                             0, OS_FONT_MONO, fpx, NCON_TAB_W);
+                                             0, OS_FONT_CODE, fpx, NCON_TAB_W);
             if (rel_x >= 0 && rel_x < seg_w) {
                 i32 bcol = (i32)note_byte_from_x_px(row_lines[ri], rows[ri].seg_start, rows[ri].seg_end,
-                                                    rel_x, OS_FONT_MONO, fpx, NCON_TAB_W);
+                                                    rel_x, OS_FONT_CODE, fpx, NCON_TAB_W);
                 NoteLinkSpan sp;
                 NoteTab *ref_tab = ncon_link_ref_tab(app, ch);
                 if (nlk_find_confirmed_at_col(app, ref_tab, ui->now_sec, row_lines[ri],
@@ -877,7 +879,7 @@ static void note_console_draw(NoteUi *ui, Rect dock_r) {
     i32 caret_w = ui_sc(dpi, (f32)NE_CARET_W_MIN, NE_CARET_W_MIN);
 
     if (ch->doc.total_bytes == 0) {
-        draw_text(c, OS_FONT_MONO, fpx, text_r.x, text_r.y + text_dy,
+        draw_text(c, OS_FONT_CODE, fpx, text_r.x, text_r.y + text_dy,
                   STR("No output yet. Press Ctrl+F5 or Shift+F5 to run a file task (or type notes here)."), th->muted_text);
     }
 
@@ -886,7 +888,7 @@ static void note_console_draw(NoteUi *ui, Rect dock_r) {
         const NoteConVisRow *vr = &rows[ri];
         Str lstr = row_lines[ri];
         if (!mgr->word_wrap) {
-            i32 lw = note_measure_span_px(lstr, vr->seg_start, vr->seg_end, 0, OS_FONT_MONO, fpx, NCON_TAB_W) + pad_x * 2;
+            i32 lw = note_measure_span_px(lstr, vr->seg_start, vr->seg_end, 0, OS_FONT_CODE, fpx, NCON_TAB_W) + pad_x * 2;
             if (lw > vis_max_px) vis_max_px = lw;
         }
         if (app->focus == FOCUS_CONSOLE && vr->line_idx == cur_ln) {
@@ -900,9 +902,9 @@ static void note_console_draw(NoteUi *ui, Rect dock_r) {
             b32 nl_sel = (vr->is_last_subrow && sel_lo <= seg_hi && sel_hi > seg_hi) ? 1 : 0;
             if (ov_hi > ov_lo || nl_sel) {
                 i32 sx0 = base_x + note_measure_span_px(lstr, vr->seg_start, (i32)(ov_lo - vr->line_doc_start),
-                                                        0, OS_FONT_MONO, fpx, NCON_TAB_W);
+                                                        0, OS_FONT_CODE, fpx, NCON_TAB_W);
                 i32 sx1 = base_x + note_measure_span_px(lstr, vr->seg_start, (i32)(i64_max(ov_lo, ov_hi) - vr->line_doc_start),
-                                                        0, OS_FONT_MONO, fpx, NCON_TAB_W);
+                                                        0, OS_FONT_CODE, fpx, NCON_TAB_W);
                 if (nl_sel) sx1 += NE_SEL_EOL_MIN_W;
                 if (sx1 > sx0) draw_rect_fill(c, rect_make(sx0, vr->y, sx1 - sx0, lh), th->sel_bg);
             }
@@ -913,8 +915,8 @@ static void note_console_draw(NoteUi *ui, Rect dock_r) {
             i32 vs = i32_clamp(vr->seg_start, hl_link.byte_s, vr->seg_end);
             i32 ve = i32_clamp(vs, hl_link.byte_e, vr->seg_end);
             if (ve > vs) {
-                i32 lx0 = base_x + note_measure_span_px(lstr, vr->seg_start, vs, 0, OS_FONT_MONO, fpx, NCON_TAB_W);
-                i32 lx1 = base_x + note_measure_span_px(lstr, vr->seg_start, ve, 0, OS_FONT_MONO, fpx, NCON_TAB_W);
+                i32 lx0 = base_x + note_measure_span_px(lstr, vr->seg_start, vs, 0, OS_FONT_CODE, fpx, NCON_TAB_W);
+                i32 lx1 = base_x + note_measure_span_px(lstr, vr->seg_start, ve, 0, OS_FONT_CODE, fpx, NCON_TAB_W);
                 draw_rect_fill(c, rect_make(lx0, vr->y + lh - 2, lx1 - lx0, 1), th->accent_bg);
             }
         }
@@ -922,7 +924,7 @@ static void note_console_draw(NoteUi *ui, Rect dock_r) {
             i32 rel_c = (i32)(ch->doc.cursor - vr->line_doc_start);
             if (rel_c >= vr->seg_start && (rel_c < vr->seg_end || vr->is_last_subrow)) {
                 i32 cx = base_x + note_measure_span_px(lstr, vr->seg_start, i32_min(rel_c, vr->seg_end),
-                                                       0, OS_FONT_MONO, fpx, NCON_TAB_W);
+                                                       0, OS_FONT_CODE, fpx, NCON_TAB_W);
                 draw_rect_fill(c, rect_make(cx, vr->y + 1, caret_w, i32_max(NE_CARET_MIN_H, lh - 2)), th->caret);
             }
         }

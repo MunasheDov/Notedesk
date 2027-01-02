@@ -100,6 +100,8 @@ static b32 ntask_find_rule(const NoteTaskMgr *mgr, Str ext, NoteTaskRule *out) {
                  "$file:$line:$col: $sev: $msg" },
         { "rs",  "rustc \"$filepath\" -o \"%TEMP%\\nd_run.exe\" && \"%TEMP%\\nd_run.exe\"",
                  "$file:$line:$col: $sev: $msg" },
+        { "py",  "where python >nul 2>&1 & if not errorlevel 1 (python \"$filepath\") else (where py >nul 2>&1 & if not errorlevel 1 (py \"$filepath\") else (python3 \"$filepath\"))",
+                 "" },
 #else
         { "c",   "cc -Wall -Wextra -x c \"$filepath\" -lm -o \"/tmp/nd_run_$$$$\" && \"/tmp/nd_run_$$$$\"; rc=$?; rm -f \"/tmp/nd_run_$$$$\"; exit $rc",
                  "$file:$line:$col: $sev: $msg" },
@@ -107,8 +109,9 @@ static b32 ntask_find_rule(const NoteTaskMgr *mgr, Str ext, NoteTaskRule *out) {
                  "$file:$line:$col: $sev: $msg" },
         { "rs",  "rustc \"$filepath\" -o \"/tmp/nd_run_$$$$\" && \"/tmp/nd_run_$$$$\"; rc=$?; rm -f \"/tmp/nd_run_$$$$\"; exit $rc",
                  "$file:$line:$col: $sev: $msg" },
+        { "py",  "if command -v python3 >/dev/null 2>&1; then python3 \"$filepath\"; elif command -v python >/dev/null 2>&1; then python \"$filepath\"; else echo \"python3 or python not found on PATH\" >&2; exit 127; fi",
+                 "" },
 #endif
-        { "py",  "python3 \"$filepath\"",                         "" },
         { "sh",  "sh \"$filepath\"",                              "$file:$line: $msg" },
         { "js",  "node \"$filepath\"",                            "$file:$line:$col: $msg" },
         { "go",  "go run \"$filepath\"",                          "$file:$line:$col: $msg" },
@@ -612,7 +615,7 @@ b32 note_tasks_open_config(NoteApp *app) {
         "#   timeout_ms   = 10000                          (250..120000 ms)\n"
         "#\n"
         "# Examples (uncomment to enable):\n"
-        "# [py]\n"
+        "# [py]   (built-in auto-tries python3 / python / py)\n"
         "# cmd = python3 \"$filepath\"\n"
         "# timeout_ms = 15000\n"
         "#\n"
@@ -805,15 +808,40 @@ static NoteTab *ntask_runnable_tab(NoteApp *app, f64 now_sec) {
     }
     return tab;
 }
+static Str ntask_tab_task_ext(const NoteTab *tab) {
+    if (!tab) return STR_EMPTY;
+    Str ext = STR_EMPTY;
+    if (tab->lang_manual) {
+        ext = ntask_ext_from_lang(tab->lang);
+        if (ext.len > 0) return ext;
+    }
+    if (!tab->is_scratch && tab->path[0]) ntask_split_path(str_from_cstr(tab->path), 0, 0, 0, &ext);
+    if (ext.len == 0) ext = ntask_ext_from_lang(tab->lang);
+    if (ext.len == 0 && tab->path[0]) ntask_split_path(str_from_cstr(tab->path), 0, 0, 0, &ext);
+    return ext;
+}
+b32 note_tasks_lookup_for_tab(NoteApp *app, const NoteTab *tab, char *out_ext, isize ext_cap,
+                              char *out_cmd, isize cmd_cap) {
+    if (!app || !tab) return 0;
+    NoteTaskMgr *mgr = ntask_ensure_mgr(app);
+    if (!mgr) return 0;
+    Str ext = ntask_tab_task_ext(tab);
+    ArenaTemp sc = scratch_begin(0, 0);
+    NoteTaskRule *rule = arena_push(sc.arena, NoteTaskRule, 1);
+    b32 ok = ntask_find_rule(mgr, ext, rule);
+    if (ok) {
+        if (out_ext && ext_cap > 0) cstr_copy_cstr(out_ext, ext_cap, rule->ext);
+        if (out_cmd && cmd_cap > 0) cstr_copy_cstr(out_cmd, cmd_cap, rule->cmd);
+    }
+    scratch_end(sc);
+    return ok;
+}
 static b32 ntask_run_for_tab(NoteApp *app, NoteTab *tab, f64 now_sec) {
     if (!app || !tab || tab->is_diff || tab->is_virtual_doc) return 0;
     NoteTaskMgr *mgr = ntask_ensure_mgr(app);
     if (!mgr) return 0;
     ntask_poll_reload(app, mgr);
-    Str ext = STR_EMPTY;
-    if (!tab->is_scratch && tab->path[0]) ntask_split_path(str_from_cstr(tab->path), 0, 0, 0, &ext);
-    if (ext.len == 0) ext = ntask_ext_from_lang(tab->lang);
-    if (ext.len == 0 && tab->path[0]) ntask_split_path(str_from_cstr(tab->path), 0, 0, 0, &ext);
+    Str ext = ntask_tab_task_ext(tab);
     ArenaTemp sc = scratch_begin(0, 0);
     NoteTaskRule *rule = arena_push(sc.arena, NoteTaskRule, 1);
     b32 ok = 0;

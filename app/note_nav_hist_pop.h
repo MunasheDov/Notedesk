@@ -512,7 +512,7 @@ static void note_draw_nav_hist_popover(NoteUi *ui) {
         (void)rect_cut_right(&list_r, 2);
     }
     if (allow && in_pop && inp->scroll_y != 0.0f) {
-        st->scroll.target_y -= inp->scroll_y * (f32)(row_h * NHP_WHEEL_ROWS);
+        st->scroll.target_y += inp->scroll_y * (f32)(row_h * NHP_WHEEL_ROWS);
         *ui->f.needs_redraw = 1;
     }
     f32 max_off = (f32)i32_max(0, content_h - list_r.h);

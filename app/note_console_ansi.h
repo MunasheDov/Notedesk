@@ -588,11 +588,17 @@ static void note_console_record_run_for_tab(NoteApp *app, u64 tab_uid, Str tab_l
     }
 
     if (auto_open) {
-        mgr->open = 1;
-        /* Never steal focus from the editor on auto-open */
-        if (app->focus == FOCUS_SEARCH_PANEL) app->focus = FOCUS_EDITOR;
-        app->show_search_panel = 0;
+        ch->is_open = 1;
+        if (!mgr->pinned || console_chan_h_eq(ch_h, mgr->active_chan)) {
+            mgr->open = 1;
+            mgr->open_tab_uid = tab_uid;
+            /* Never steal focus from the editor on auto-open */
+            if (app->focus == FOCUS_SEARCH_PANEL) app->focus = FOCUS_EDITOR;
+            app->show_search_panel = 0;
+        }
     }
+    const NoteTab *act = note_app_active_tab(app);
+    if (act && act->tab_uid == tab_uid) mgr->last_tab_uid = tab_uid;
     ch->scroll_to_end = 1;
     ch->scroll_x = 0;
     mgr->find_hash = 0u;

@@ -36,6 +36,7 @@ typedef struct {
     u64             last_used_seq;
     char            tab_label[NOTE_TITLE_CAP];
     b32             has_run;
+    b32             is_open;
     b32             last_timed_out;
     i32             last_exit_code;
     i32             last_elapsed_ms;
@@ -79,6 +80,8 @@ typedef struct {
     b32              word_wrap;
     b32              append_mode;
     b32              pinned;
+    u64              open_tab_uid;
+    u64              last_tab_uid;
     ConsoleChanH     active_chan;
     b32              chan_menu_open;
     u64              use_seq;
@@ -364,7 +367,10 @@ static NoteConsoleChan *ncon_ensure_active_chan(NoteApp *app) {
     Str lbl = ncon_tab_display_label(tab);
     ConsoleChanH h = console_chan_h_nil();
     ch = ncon_ensure_chan_for_tab(app, uid, lbl, &h);
-    if (ch && !console_chan_h_is_nil(h)) ncon_select_chan(mgr, h);
+    if (ch && !console_chan_h_is_nil(h)) {
+        if (mgr->open) ch->is_open = 1;
+        ncon_select_chan(mgr, h);
+    }
     return ch;
 }
 
@@ -422,6 +428,8 @@ void note_console_free(NoteApp *app) {
 void note_console_on_tab_closed(NoteApp *app, u64 tab_uid) {
     NoteConsoleMgr *mgr = ncon_mgr_get(app);
     if (!mgr || tab_uid == 0u) return;
+    if (mgr->open_tab_uid == tab_uid) mgr->open_tab_uid = 0u;
+    if (mgr->last_tab_uid == tab_uid) mgr->last_tab_uid = 0u;
     ConsoleChanH h = ncon_find_chan_h_by_uid(mgr, tab_uid);
     if (console_chan_h_is_nil(h)) return;
     ncon_drop_chan_h(app, mgr, h, tab_uid);
@@ -431,16 +439,37 @@ void note_console_on_tab_switched(NoteApp *app, u64 tab_uid) {
     NoteConsoleMgr *mgr = ncon_mgr_get(app);
     if (!mgr) return;
     mgr->chan_menu_open = 0;
+    mgr->last_tab_uid = tab_uid;
     if (mgr->pinned || tab_uid == 0u) return;
     ConsoleChanH target = ncon_find_chan_h_by_uid(mgr, tab_uid);
-    if (console_chan_h_is_nil(target)) {
-        /* Smart auto-follow: keep current channel visible when jumping to a tab without output */
-        return;
+    if (!console_chan_h_is_nil(target)) {
+        ncon_select_chan(mgr, target);
+        NoteConsoleChan *ch = ncon_chan_at(mgr, target);
+        b32 want_open = (ch && ch->is_open) ? 1 : 0;
+        mgr->open = want_open;
+        mgr->open_tab_uid = want_open ? tab_uid : 0u;
+    } else {
+        ncon_select_chan(mgr, console_chan_h_nil());
+        mgr->open = (mgr->open_tab_uid == tab_uid) ? 1 : 0;
     }
-    ncon_select_chan(mgr, target);
+    if (!mgr->open && app) {
+        if (app->focus == FOCUS_CONSOLE) app->focus = FOCUS_EDITOR;
+        NoteAppV3State *v3 = (NoteAppV3State *)app->v3_app;
+        if (v3) v3->console_rect = rect_make(0, 0, 0, 0);
+    }
     if (app) {
         app->fast_paint.valid = 0;
         app->immediate_redraw = 1;
+    }
+}
+
+static inline void note_console_sync_active_tab(NoteApp *app) {
+    NoteConsoleMgr *mgr = ncon_mgr_get(app);
+    if (!mgr || !app) return;
+    const NoteTab *act = note_app_active_tab(app);
+    u64 uid = act ? act->tab_uid : 0u;
+    if (uid != mgr->last_tab_uid) {
+        note_console_on_tab_switched(app, uid);
     }
 }
 
@@ -453,16 +482,41 @@ void note_console_set_open(NoteApp *app, b32 open, b32 focus_console) {
     if (!app) return;
     NoteConsoleMgr *mgr = open ? ncon_mgr_ensure(app) : ncon_mgr_get(app);
     if (!mgr) return;
-    mgr->open = open ? 1 : 0;
-    if (!open) mgr->chan_menu_open = 0;
+    const NoteTab *act = note_app_active_tab(app);
+    u64 active_uid = act ? act->tab_uid : 0u;
     if (open) {
+        mgr->open = 1;
+        mgr->open_tab_uid = active_uid;
+        mgr->last_tab_uid = active_uid;
+        if (!mgr->pinned) {
+            ConsoleChanH th = (active_uid != 0u) ? ncon_find_chan_h_by_uid(mgr, active_uid) : mgr->active_chan;
+            if (!console_chan_h_is_nil(th)) {
+                ncon_select_chan(mgr, th);
+                NoteConsoleChan *ch = ncon_chan_at(mgr, th);
+                if (ch) ch->is_open = 1;
+            } else {
+                ncon_select_chan(mgr, console_chan_h_nil());
+            }
+        } else {
+            NoteConsoleChan *ch = ncon_chan_at(mgr, mgr->active_chan);
+            if (ch) ch->is_open = 1;
+        }
         if (focus_console) {
             app->focus = FOCUS_CONSOLE;
             app->caret_blink_epoch = app->last_time_sec;
             app->caret_visible = 1;
         }
-    } else if (app->focus == FOCUS_CONSOLE) {
-        app->focus = FOCUS_EDITOR;
+    } else {
+        mgr->open = 0;
+        mgr->open_tab_uid = 0u;
+        mgr->chan_menu_open = 0;
+        NoteConsoleChan *ch = ncon_chan_at(mgr, mgr->active_chan);
+        if (ch) ch->is_open = 0;
+        if (app->focus == FOCUS_CONSOLE) {
+            app->focus = FOCUS_EDITOR;
+        }
+        NoteAppV3State *v3 = (NoteAppV3State *)app->v3_app;
+        if (v3) v3->console_rect = rect_make(0, 0, 0, 0);
     }
     app->fast_paint.valid = 0;
     app->immediate_redraw = 1;
@@ -577,6 +631,11 @@ b32 note_console_ux_query_find(const NoteApp *app, b32 *out_open, b32 *out_focus
     return 1;
 }
 
+f32 note_console_scroll_y(const NoteApp *app) {
+    const NoteConsoleChan *ch = ncon_active_chan(app);
+    return ch ? ch->scroll.target_y : 0.0f;
+}
+
 /* ---- Wrap-Prefix Cache & Clipboard Helpers ---- */
 
 static void ncon_sync_wrap_cache(const NoteConsoleMgr *mgr, NoteConsoleChan *ch, i32 fpx, i32 wrap_w) {
@@ -612,7 +671,7 @@ static void ncon_sync_wrap_cache(const NoteConsoleMgr *mgr, NoteConsoleChan *ch,
     for (i32 ln = 0; ln < tot; ++ln) {
         ch->wrap_prefix[ln] = sum;
         i64 got = doc_read_line(&ch->doc, (i64)ln, lbuf, NOTE_LINE_READ_CAP, 0, 0);
-        i32 nseg = (got > 0) ? note_wrap_line(str_make(lbuf, (isize)got), OS_FONT_MONO, fpx,
+        i32 nseg = (got > 0) ? note_wrap_line(str_make(lbuf, (isize)got), OS_FONT_CODE, fpx,
                                               NCON_TAB_W, eff_w, segs, NOTE_WRAP_MAX_SEGS)
                              : 1;
         sum += i32_max(1, nseg);
@@ -668,7 +727,7 @@ static i32 ncon_cursor_vis_row(const NoteConsoleMgr *mgr, NoteConsoleChan *ch, i
     NoteWrapSeg *segs = arena_push_raw(sc.arena, NoteWrapSeg, NOTE_WRAP_MAX_SEGS);
     i64 ls = 0;
     i64 got = doc_read_line(&ch->doc, cur_ln, lbuf, NOTE_LINE_READ_CAP, &ls, 0);
-    i32 nseg = i32_max(1, note_wrap_line(str_make(lbuf, (isize)got), OS_FONT_MONO, fpx, NCON_TAB_W,
+    i32 nseg = i32_max(1, note_wrap_line(str_make(lbuf, (isize)got), OS_FONT_CODE, fpx, NCON_TAB_W,
                                          i32_max(NCON_MIN_WRAP_W, wrap_w), segs, NOTE_WRAP_MAX_SEGS));
     i32 rel = (i32)i64_clamp(0, ch->doc.cursor - ls, got);
     for (i32 si = 0; si < nseg; ++si) {

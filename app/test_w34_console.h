@@ -15,6 +15,18 @@ extern ConsoleChanH note_console_active_chan_h(const NoteApp *app);
 extern b32          note_console_active_meta(const NoteApp *app, u64 *out_uid,
                                              i32 *out_exit_code, char *out_cmd, isize cmd_cap);
 extern i32          note_console_snap_count_for_uid(const NoteApp *app, u64 tab_uid);
+extern f32          note_console_scroll_y(const NoteApp *app);
+extern b32          note_tasks_lookup_for_tab(NoteApp *app, const NoteTab *tab, char *out_ext,
+                                              isize ext_cap, char *out_cmd, isize cmd_cap);
+
+enum {
+    W34_WHEEL_LINES = 48,
+    W34_WHEEL_BUF   = 2048,
+    W34_EXT_CAP     = 32,
+    W34_CMD_CAP     = 512,
+    W34_WIN_W       = 960,
+    W34_WIN_H       = 640,
+};
 
 static void run_w34_console_tests(NoteApp *app) {
     b32 own_app = (app == 0) ? 1 : 0;
@@ -104,20 +116,43 @@ static void run_w34_console_tests(NoteApp *app) {
     CHECK(!str_contains_nocase(txt_a, STR("OK_B")));
     CHECK(note_console_span_count(app) == spans_a);
 
-    /* 2) Smart auto-follow on jump to Tab C (no channel): keeps Tab A visible! */
+    /* 2) Per-tab open/close visibility: unpinned switch to Tab C (no channel) hides console */
     CHECK(note_app_switch_tab(app, ti_c, 3.0));
-    CHECK(note_console_is_open(app));
+    CHECK(!note_console_is_open(app));
     CHECK(note_console_chan_count(app) == 2);
+    CHECK(console_chan_h_is_nil(note_console_active_chan_h(app)));
+
+    /* Switching back to Tab A re-opens Tab A's console */
+    CHECK(note_app_switch_tab(app, ti_a, 3.1));
+    CHECK(note_console_is_open(app));
     CHECK(note_console_active_meta(app, &got_uid, &got_exit, 0, 0));
     CHECK(got_uid == uid_a && got_exit == 1);
     CHECK(str_contains_nocase(note_console_get_text(app, sc.arena), STR("ERR_A")));
+
+    /* Closing Tab B's console keeps Tab B closed on return while Tab A remains open */
+    CHECK(note_app_switch_tab(app, ti_b, 3.2));
+    CHECK(note_console_is_open(app));
+    note_console_set_open(app, 0, 0);
+    CHECK(!note_console_is_open(app));
+    CHECK(note_app_switch_tab(app, ti_a, 3.3));
+    CHECK(note_console_is_open(app));
+    CHECK(note_console_active_meta(app, &got_uid, 0, 0, 0) && got_uid == uid_a);
+    CHECK(note_app_switch_tab(app, ti_b, 3.4));
+    CHECK(!note_console_is_open(app));
+    note_console_set_open(app, 1, 0);
+    CHECK(note_console_is_open(app));
     (void)uid_c;
 
-    /* 3) Pinning: pin Tab A's channel, switch to Tab B -> Tab A stays displayed until unpinned */
+    /* 3) Pinning: pin Tab A's channel, switch to Tab C & Tab B -> Tab A stays open & visible */
     CHECK(note_app_switch_tab(app, ti_a, 3.5));
     note_console_set_pinned(app, 1);
     CHECK(note_console_is_pinned(app) == 1);
+    CHECK(note_app_switch_tab(app, ti_c, 3.55));
+    CHECK(note_console_is_open(app));
+    CHECK(note_console_active_meta(app, &got_uid, 0, 0, 0) && got_uid == uid_a);
+    CHECK(str_contains_nocase(note_console_get_text(app, sc.arena), STR("ERR_A")));
     CHECK(note_app_switch_tab(app, ti_b, 3.6));
+    CHECK(note_console_is_open(app));
     CHECK(note_console_active_meta(app, &got_uid, 0, 0, 0) && got_uid == uid_a);
     CHECK(str_contains_nocase(note_console_get_text(app, sc.arena), STR("ERR_A")));
 
@@ -246,6 +281,74 @@ static void run_w34_console_tests(NoteApp *app) {
     NoteMemSnapshot snap_zero = {0};
     note_mem_snapshot(app, &snap_zero);
     CHECK(snap_zero.views_bytes == snap_empty.views_bytes);
+
+    /* 8) Console mouse wheel scroll direction: scroll_y > 0 scrolls DOWN, scroll_y < 0 scrolls UP */
+    {
+        char *lbuf = arena_push_raw(sc.arena, char, W34_WHEEL_BUF);
+        StrBuf lsb = sb_from_buf(lbuf, W34_WHEEL_BUF);
+        for (i32 li = 0; li < W34_WHEEL_LINES; ++li) {
+            sb_fmt(&lsb, "output line %02d\n", li);
+        }
+        note_console_record_run(app, STR("seq"), STR("/proj"), str_make(lbuf, lsb.len),
+                                0, 0, 5, 0, 1, 7.0);
+        u32 *fb = (u32 *)os_mem_calloc((usize)(W34_WIN_W * W34_WIN_H), sizeof(u32));
+        CHECK(fb != 0);
+        if (fb) {
+            SwCanvas cv = {0};
+            canvas_init(&cv, fb, W34_WIN_W, W34_WIN_H);
+            OS_Input inp = {0};
+            inp.focused = 1;
+            (void)note_app_update_and_render(app, &inp, &cv, 7.1);
+            const NoteAppV3State *v3 = note_app_v3_get(app);
+            CHECK(v3 != 0 && v3->console_rect.w > 0 && v3->console_rect.h > 0);
+            f32 y_end = note_console_scroll_y(app);
+            CHECK(y_end > 0.0f);
+
+            /* Negative scroll_y => scroll UP (decreases target_y) */
+            inp.mouse_x = v3->console_rect.x + v3->console_rect.w / 2;
+            inp.mouse_y = v3->console_rect.y + (v3->console_rect.h * 2) / 3;
+            inp.scroll_y = -1.0f;
+            (void)note_app_update_and_render(app, &inp, &cv, 7.2);
+            f32 y_up = note_console_scroll_y(app);
+            CHECK(y_up < y_end);
+
+            /* Positive scroll_y => scroll DOWN (increases target_y) */
+            inp.scroll_y = 1.0f;
+            (void)note_app_update_and_render(app, &inp, &cv, 7.3);
+            f32 y_down = note_console_scroll_y(app);
+            CHECK(y_down > y_up);
+            os_mem_free(fb);
+        }
+    }
+
+    /* 9) Built-in [py] task fallback (python3 + python) & manual language override priority */
+    {
+        i32 ti_py = note_app_new_scratch_tab(app, 1);
+        CHECK(ti_py >= 0);
+        NoteTab *t_py = &app->tabs[ti_py];
+        t_py->is_scratch = 0;
+        cstr_copy_cstr(t_py->path, PATH_CAP, "/proj/script.py");
+        t_py->lang = SYN_LANG_PYTHON;
+        t_py->lang_manual = 0;
+        char ext_b[W34_EXT_CAP];
+        char cmd_b[W34_CMD_CAP];
+        CHECK(note_tasks_lookup_for_tab(app, t_py, ext_b, (isize)sizeof(ext_b), cmd_b, (isize)sizeof(cmd_b)));
+        CHECK(cstr_eq(ext_b, "py"));
+        Str py_cmd = str_from_cstr(cmd_b);
+        CHECK(str_contains_nocase(py_cmd, STR("python3")));
+        CHECK(str_contains_nocase(py_cmd, STR("python \"")));
+
+        /* .txt file with lang_manual = 0 has no built-in rule; lang_manual = 1 with Python overrides .txt */
+        cstr_copy_cstr(t_py->path, PATH_CAP, "/proj/notes.txt");
+        t_py->lang = SYN_LANG_PLAIN;
+        t_py->lang_manual = 0;
+        CHECK(!note_tasks_lookup_for_tab(app, t_py, ext_b, (isize)sizeof(ext_b), cmd_b, (isize)sizeof(cmd_b)));
+        t_py->lang = SYN_LANG_PYTHON;
+        t_py->lang_manual = 1;
+        CHECK(note_tasks_lookup_for_tab(app, t_py, ext_b, (isize)sizeof(ext_b), cmd_b, (isize)sizeof(cmd_b)));
+        CHECK(cstr_eq(ext_b, "py"));
+        CHECK(str_contains_nocase(str_from_cstr(cmd_b), STR("python3")));
+    }
 
     scratch_end(sc);
     if (own_app) w15_app_free(app);

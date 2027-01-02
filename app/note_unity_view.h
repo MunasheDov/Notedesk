@@ -226,7 +226,7 @@ static void nuv_handle_scroll(NoteUi *ui, Rect r, i32 *io_scroll, i32 content_h)
     const OS_Input *inp = ui->f.inp;
     i32 max_sc = i32_max(0, content_h - r.h);
     if (ui->f.allow_input && inp->scroll_y != 0.0f && ui_region_contains(r, inp->mouse_x, inp->mouse_y)) {
-        *io_scroll -= (i32)(inp->scroll_y * (f32)NUV_SCROLL_STEP);
+        *io_scroll += (i32)(inp->scroll_y * (f32)NUV_SCROLL_STEP);
         if (ui->f.needs_redraw) *ui->f.needs_redraw = 1;
     }
     *io_scroll = i32_clamp(0, *io_scroll, max_sc);

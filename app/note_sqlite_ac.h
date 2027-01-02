@@ -709,7 +709,7 @@ static void nsql_ac_draw(NoteUi *ui, NoteSqliteState *sv, Rect pane_r) {
             return;
         }
         if (over_pop && ac->count > NSQLAC_VIS_ROWS && ui->f.inp->scroll_y != 0.0f) {
-            i32 step = (ui->f.inp->scroll_y > 0.0f) ? -1 : 1;
+            i32 step = (ui->f.inp->scroll_y > 0.0f) ? 1 : -1;
             ac->scroll = i32_clamp(0, ac->scroll + step, ac->count - NSQLAC_VIS_ROWS);
             *ui->f.needs_redraw = 1;
         }
