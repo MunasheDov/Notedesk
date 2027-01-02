@@ -908,6 +908,7 @@ b32 note_app_update_and_render(NoteApp *app, const OS_Input *inp, SwCanvas *canv
     draw_find_goto_bar(&ui, tab, ca);
     PROF_END();
 
+    note_console_sync_active_tab(app);
     note_toast_tick_dismiss(app, now_sec);
     note_views_ext_render_editor_area(&ui, tab, ca);
     NoteAppV3State *v3_lay = note_app_v3_ensure(app);

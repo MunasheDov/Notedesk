@@ -314,6 +314,7 @@ typedef struct {
     i64  cursor;
     i64  top_line;
     b32  md_wysiwyg;
+    u8   lang, lang_manual;
 } NoteClosedTab;
 
 typedef struct {

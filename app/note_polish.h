@@ -436,19 +436,9 @@ void note_app_record_closed_tab(NoteApp *app, const NoteTab *t) {
             break;
         }
     }
-    if (dup_idx >= 0) {
-        if (dup_idx > 0) {
-            mem_move(&app->closed_tabs[1], &app->closed_tabs[0],
-                     (usize)dup_idx * sizeof(NoteClosedTab));
-        }
-    } else {
-        i32 keep = i32_min(app->closed_tab_count, NOTE_MAX_CLOSED_TABS - 1);
-        if (keep > 0) {
-            mem_move(&app->closed_tabs[1], &app->closed_tabs[0],
-                     (usize)keep * sizeof(NoteClosedTab));
-        }
-        app->closed_tab_count = keep + 1;
-    }
+    i32 shift_n = (dup_idx >= 0) ? dup_idx : i32_min(app->closed_tab_count, NOTE_MAX_CLOSED_TABS - 1);
+    if (shift_n > 0) mem_move(&app->closed_tabs[1], &app->closed_tabs[0], (usize)shift_n * sizeof(NoteClosedTab));
+    if (dup_idx < 0) app->closed_tab_count = shift_n + 1;
 
     NoteClosedTab *slot = &app->closed_tabs[0];
     mem_zero(slot, sizeof(*slot));
@@ -457,6 +447,8 @@ void note_app_record_closed_tab(NoteApp *app, const NoteTab *t) {
     slot->cursor = t->doc.cursor;
     slot->top_line = t->top_line;
     slot->md_wysiwyg = t->md_wysiwyg ? 1 : 0;
+    slot->lang = (u8)t->lang;
+    slot->lang_manual = t->lang_manual ? 1u : 0u;
 }
 
 b32 note_app_reopen_closed_tab(NoteApp *app) {
@@ -471,9 +463,7 @@ b32 note_app_reopen_closed_tab(NoteApp *app) {
     *item = app->closed_tabs[0];
 
     i32 rem = app->closed_tab_count - 1;
-    if (rem > 0) {
-        mem_move(&app->closed_tabs[0], &app->closed_tabs[1], (usize)rem * sizeof(NoteClosedTab));
-    }
+    if (rem > 0) mem_move(&app->closed_tabs[0], &app->closed_tabs[1], (usize)rem * sizeof(NoteClosedTab));
     app->closed_tab_count = rem;
     mem_zero(&app->closed_tabs[rem], sizeof(NoteClosedTab));
 
@@ -494,7 +484,17 @@ b32 note_app_reopen_closed_tab(NoteApp *app) {
     t->scroll_px_off = 0.0f;
     t->scroll_rem_px = 0.0f;
     t->scroll_vel_px = 0.0f;
-    if (syn_lang_has_wysiwyg(t->lang)) t->md_wysiwyg = item->md_wysiwyg ? 1 : 0;
+    if (item->lang_manual && item->lang < (u8)SYN_LANG_COUNT) {
+        t->lang = (SynLang)item->lang;
+        t->lang_manual = 1;
+        t->custom_lang_id = 0;
+        note_tab_free_syn_cache(t);
+        note_doc_mode_sync(t);
+    }
+    if (syn_lang_has_wysiwyg(t->lang)) {
+        t->md_wysiwyg = item->md_wysiwyg ? 1 : 0;
+        note_tab_sync_view_id(t);
+    }
     app->fast_paint.valid = 0;
     scratch_end(scratch);
     return 1;
