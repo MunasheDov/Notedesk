@@ -413,7 +413,38 @@ b32 doc_ensure_final_newline(NoteDoc *d, f64 now_sec) {
     return ok;
 }
 
+static b32 doc_parse_lead_f64(Str s, f64 *out_v) {
+    isize p = 0;
+    while (p < s.len && (s.data[p] == ' ' || s.data[p] == '\t')) p++;
+    if (p >= s.len) return 0;
+    isize start = p;
+    if (s.data[p] == '+' || s.data[p] == '-') p++;
+    b32 any = 0;
+    while (p < s.len && ascii_is_digit(s.data[p])) {
+        p++;
+        any = 1;
+    }
+    if (p < s.len && s.data[p] == '.') {
+        p++;
+        while (p < s.len && ascii_is_digit(s.data[p])) {
+            p++;
+            any = 1;
+        }
+    }
+    if (!any) return 0;
+    return str_parse_f64(str_slice(s, start, p), out_v);
+}
+
 static i32 doc_str_cmp_ex(Str a, Str b, b32 ignore_case, b32 numeric) {
+    if (numeric) {
+        f64 va = 0.0;
+        f64 vb = 0.0;
+        if (doc_parse_lead_f64(a, &va) && doc_parse_lead_f64(b, &vb)) {
+            if (va < vb) return -1;
+            if (va > vb) return 1;
+        }
+    }
+    b32 nocase = (ignore_case || numeric) ? 1 : 0;
     isize i = 0;
     isize j = 0;
     while (i < a.len && j < b.len) {
@@ -439,7 +470,7 @@ static i32 doc_str_cmp_ex(Str a, Str b, b32 ignore_case, b32 numeric) {
             if ((i - ai0) != (j - bj0)) return ((i - ai0) < (j - bj0)) ? -1 : 1;
             continue;
         }
-        if (ignore_case) {
+        if (nocase) {
             if (ca >= 'A' && ca <= 'Z') ca = (u8)(ca + ('a' - 'A'));
             if (cb >= 'A' && cb <= 'Z') cb = (u8)(cb + ('a' - 'A'));
         }
@@ -569,7 +600,9 @@ b32 doc_transform_ident_case(NoteDoc *d, i32 mode, f64 now_sec) {
             if (is_up && out_n > 0 && !need_sep) {
                 u8 prev = src[i - 1];
                 b32 prev_lo = (prev >= 'a' && prev <= 'z') || (prev >= '0' && prev <= '9');
-                if (prev_lo) need_sep = 1;
+                b32 prev_up = (prev >= 'A' && prev <= 'Z');
+                b32 next_lo = (i + 1 < span && src[i + 1] >= 'a' && src[i + 1] <= 'z');
+                if (prev_lo || (prev_up && next_lo)) need_sep = 1;
             }
             if (need_sep && out_n > 0 && dst[out_n - 1] != sep) {
                 dst[out_n++] = sep;

@@ -292,6 +292,19 @@ static Rect note_v3_fold_pill_rect_at(i32 end_x, i32 row_y, i32 lh, i32 fpx, f32
     return rect_make(end_x + gap, row_y + (lh - ph) / 2, ew + pad * 2, ph);
 }
 
+static Rect note_v3_fold_pill_clamp(Rect pr, Rect bounds, f32 dpi) {
+    if (bounds.w <= 0 || bounds.h <= 0) return pr;
+    i32 pad_r = ui_sc(dpi, NVE_FOLD_PILL_G_DP, NVE_FOLD_PILL_GAP);
+    i32 max_x = bounds.x + bounds.w - pad_r - pr.w;
+    if (pr.x > max_x) pr.x = i32_max(bounds.x, max_x);
+    return pr;
+}
+
+Rect note_v3_fold_pill_clamp_pub(Rect pr, Rect bounds, f32 dpi);
+Rect note_v3_fold_pill_clamp_pub(Rect pr, Rect bounds, f32 dpi) {
+    return note_v3_fold_pill_clamp(pr, bounds, dpi);
+}
+
 static Rect note_v3_fold_pill_rect(Str lstr, i32 seg_start, i32 seg_end, i32 base_x,
                                    i32 row_y, i32 lh, i32 fpx, f32 dpi, i32 eff_tab_w) {
     i32 end_x = base_x + note_measure_span_px(lstr, seg_start, seg_end, 0,
@@ -331,6 +344,7 @@ static b32 note_v3_fold_interact(NoteUi *ui, NoteTab *tab, const void *rows_v,
                 : lh;
             Rect pr = note_v3_fold_pill_rect(row_lines[ri], vr->seg_start, vr->seg_end,
                                              base_x, py, ph, fpx, dpi, eff_tab_w);
+            pr = note_v3_fold_pill_clamp(pr, text_r, dpi);
             Rect cpr = rect_intersect(pr, text_r);
             if (cpr.w > 0 && cpr.h > 0 && ui_region_contains(cpr, inp->mouse_x, inp->mouse_y)) {
                 if (ui->f.cursor) *ui->f.cursor = OS_CURSOR_HAND;
@@ -375,11 +389,15 @@ static void note_v3_draw_fold_pill_at(SwCanvas *c, const ThemePalette *th, const
                                       b32 hot, const NoteTab *tab, i64 line_idx,
                                       i32 end_x, i32 row_y, i32 lh, i32 fpx, f32 dpi) {
     if (!note_fold_is_collapsed(tab, line_idx)) return;
-    Rect pr = note_v3_fold_pill_rect_at(end_x, row_y, lh, fpx, dpi);
-    b32 hov = hot && ui_region_contains(pr, inp->mouse_x, inp->mouse_y);
+    Rect raw_pr = note_v3_fold_pill_rect_at(end_x, row_y, lh, fpx, dpi);
+    Rect pr = note_v3_fold_pill_clamp(raw_pr, c->clip, dpi);
+    Rect cpr = rect_intersect(pr, c->clip);
+    if (cpr.w <= 0 || cpr.h <= 0) return;
+    b32 hov = hot && ui_region_contains(cpr, inp->mouse_x, inp->mouse_y);
     Color bg = hov ? th->hover_bg
                    : rgba(th->accent_bg.r, th->accent_bg.g, th->accent_bg.b, NVE_FOLD_PILL_BG_A);
     Color fg = hov ? th->text : th->muted_text;
+    if (pr.x != raw_pr.x) draw_rect_fill(c, pr, th->bg);
     draw_rect_fill(c, pr, bg);
     draw_rect_outline(c, pr, hov ? th->accent_bg : th->bar_border, 1);
     OS_FontMetrics pfm = os_font_metrics(OS_FONT_BOLD, fpx);

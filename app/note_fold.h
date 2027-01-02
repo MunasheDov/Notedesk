@@ -13,7 +13,7 @@
 #include "app/note_v3_ext.h"
 
 enum {
-    NFD_MAX_SCAN_LINES = 65536,
+    NFD_MAX_SCAN_LINES = 262144,
     NFD_DEFER_LINES    = 512,
     NFD_INIT_CAP       = 64,
     NFD_GROW           = 2,
@@ -740,11 +740,13 @@ void note_fold_toggle_cur(NoteApp *app, NoteTab *tab) {
 }
 
 void note_fold_all(NoteApp *app, NoteTab *tab, b32 collapse) {
-    (void)app;
     if (!tab || tab->is_diff) return;
     note_fold_sync(tab);
     NoteTabV3Ext *ext = (NoteTabV3Ext *)tab->v3_ext;
-    if (!ext || !ext->fold.regions || ext->fold.count <= 0) return;
+    if (!ext || !ext->fold.regions || ext->fold.count <= 0) {
+        if (app) note_app_set_status(app, collapse ? "No foldable blocks" : "Unfolded all blocks");
+        return;
+    }
 
     NoteFoldState *fold = &ext->fold;
     b32 val = collapse ? 1 : 0;
@@ -760,6 +762,9 @@ void note_fold_all(NoteApp *app, NoteTab *tab, b32 collapse) {
             i64 off = doc_offset_from_line(&tab->doc, vis);
             doc_move_cursor(&tab->doc, off, 0);
         }
+        if (app) note_app_set_status_fmt(app, "Folded %d blocks", fold->count);
+    } else if (app) {
+        note_app_set_status(app, "Unfolded all blocks");
     }
 }
 
