@@ -95,11 +95,22 @@ jobs:
           restore-keys: |
             build-win64-${{ runner.os }}-
 
+      - name: Restore MinGW-w64 x64 apt cache
+        uses: actions/cache@v4
+        with:
+          path: /tmp/apt-mingw-x64
+          key: apt-mingw-x64-ubuntu2204-v1
+
       - name: Install MinGW-w64 win32 cross-compiler
         run: |
           if ! dpkg-query -W -f='${Status}' gcc-mingw-w64-x86-64-win32 2>/dev/null | grep -qx 'install ok installed'; then
-            sudo apt-get update -qq
-            sudo apt-get install -y --no-install-recommends gcc-mingw-w64-x86-64-win32
+            if ls /tmp/apt-mingw-x64/*.deb >/dev/null 2>&1; then
+              sudo dpkg -i /tmp/apt-mingw-x64/*.deb || (sudo apt-get -o Acquire::Retries=3 -o Acquire::http::Timeout=15 update -qq && sudo apt-get -f install -y --no-install-recommends)
+            else
+              mkdir -p /tmp/apt-mingw-x64/partial
+              sudo apt-get -o Acquire::Retries=3 -o Acquire::http::Timeout=15 update -qq
+              sudo apt-get -o Acquire::Retries=3 -o Acquire::http::Timeout=15 -o dir::cache::archives=/tmp/apt-mingw-x64 install -y --no-install-recommends gcc-mingw-w64-x86-64-win32
+            fi
           fi
 
       - name: Bootstrap nob

@@ -14,9 +14,11 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
-  release:
+  build-linux:
     runs-on: ubuntu-22.04
-    timeout-minutes: 20
+    timeout-minutes: 10
+    outputs:
+      version: ${{ steps.ver.outputs.version }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -33,10 +35,18 @@ jobs:
             exit 1
           fi
 
-      - name: Install build headers and MinGW cross-compiler
+      - name: Restore Linux build cache
+        uses: actions/cache@v4
+        with:
+          path: build
+          key: build-linux-release-${{ runner.os }}-${{ hashFiles('nob.c', 'base/*.h', 'tools/**') }}
+          restore-keys: |
+            build-linux-release-${{ runner.os }}-
+
+      - name: Install Linux build headers
         run: |
           pkgs=()
-          for p in libx11-dev libxext-dev libfreetype-dev libjpeg-dev libpng-dev zlib1g-dev gcc-mingw-w64-x86-64-win32 gcc-mingw-w64-i686-win32; do
+          for p in libx11-dev libxext-dev libfreetype-dev libjpeg-dev libpng-dev zlib1g-dev; do
             if ! dpkg-query -W -f='${Status}' "$p" 2>/dev/null | grep -qx 'install ok installed'; then
               pkgs+=("$p")
             fi
@@ -46,15 +56,150 @@ jobs:
             sudo apt-get -o Acquire::Retries=3 -o Acquire::http::Timeout=15 install -y --no-install-recommends "${pkgs[@]}"
           fi
 
-      - name: Build, test, lint, and package dist
-        env:
-          GH_TOKEN: ${{ github.token }}
+      - name: Build, test, lint, and verify GLIBC floor (Linux)
         run: |
           cc -std=c11 -O2 -I. -o nob nob.c
           ./nob test
-          ./nob --no-lint kit-check release win
-          ./nob --no-lint release win win32 dos-check ndpatch
+          ./nob --no-lint kit-check
+          ./nob --no-lint release dos-check ndpatch
           ! readelf --dyn-syms -W bin/notedesk | grep -qE 'GLIBC_2\.([4-9]|[1-9][0-9])'
+
+      - name: Upload Linux release artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: release-linux
+          retention-days: 1
+          path: |
+            bin/notedesk
+            build/tools/ndpatch
+
+  build-win64:
+    runs-on: ubuntu-22.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Restore Win64 build cache
+        uses: actions/cache@v4
+        with:
+          path: build
+          key: build-win64-${{ runner.os }}-${{ hashFiles('nob.c', 'base/*.h', 'tools/**') }}
+          restore-keys: |
+            build-win64-${{ runner.os }}-
+
+      - name: Restore MinGW-w64 x64 apt cache
+        uses: actions/cache@v4
+        with:
+          path: /tmp/apt-mingw-x64
+          key: apt-mingw-x64-ubuntu2204-v1
+
+      - name: Install MinGW-w64 x64 cross-compiler
+        run: |
+          if ! dpkg-query -W -f='${Status}' gcc-mingw-w64-x86-64-win32 2>/dev/null | grep -qx 'install ok installed'; then
+            if ls /tmp/apt-mingw-x64/*.deb >/dev/null 2>&1; then
+              sudo dpkg -i /tmp/apt-mingw-x64/*.deb || (sudo apt-get -o Acquire::Retries=3 -o Acquire::http::Timeout=15 update -qq && sudo apt-get -f install -y --no-install-recommends)
+            else
+              mkdir -p /tmp/apt-mingw-x64/partial
+              sudo apt-get -o Acquire::Retries=3 -o Acquire::http::Timeout=15 update -qq
+              sudo apt-get -o Acquire::Retries=3 -o Acquire::http::Timeout=15 -o dir::cache::archives=/tmp/apt-mingw-x64 install -y --no-install-recommends gcc-mingw-w64-x86-64-win32
+            fi
+          fi
+
+      - name: Build Win64 release and kit-check
+        run: |
+          cc -std=c11 -O2 -I. -o nob nob.c
+          ./nob --no-lint kit-check win
+          ./nob --no-lint win
+
+      - name: Upload Win64 release artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: release-win64
+          retention-days: 1
+          path: bin/notedesk.exe
+
+  build-win32:
+    runs-on: ubuntu-22.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Restore Win32 build cache
+        uses: actions/cache@v4
+        with:
+          path: build
+          key: build-win32-${{ runner.os }}-${{ hashFiles('nob.c', 'base/*.h', 'tools/**') }}
+          restore-keys: |
+            build-win32-${{ runner.os }}-
+
+      - name: Restore MinGW-w64 i686 apt cache
+        uses: actions/cache@v4
+        with:
+          path: /tmp/apt-mingw-i686
+          key: apt-mingw-i686-ubuntu2204-v1
+
+      - name: Install MinGW-w64 i686 cross-compiler
+        run: |
+          if ! dpkg-query -W -f='${Status}' gcc-mingw-w64-i686-win32 2>/dev/null | grep -qx 'install ok installed'; then
+            if ls /tmp/apt-mingw-i686/*.deb >/dev/null 2>&1; then
+              sudo dpkg -i /tmp/apt-mingw-i686/*.deb || (sudo apt-get -o Acquire::Retries=3 -o Acquire::http::Timeout=15 update -qq && sudo apt-get -f install -y --no-install-recommends)
+            else
+              mkdir -p /tmp/apt-mingw-i686/partial
+              sudo apt-get -o Acquire::Retries=3 -o Acquire::http::Timeout=15 update -qq
+              sudo apt-get -o Acquire::Retries=3 -o Acquire::http::Timeout=15 -o dir::cache::archives=/tmp/apt-mingw-i686 install -y --no-install-recommends gcc-mingw-w64-i686-win32
+            fi
+          fi
+
+      - name: Build Win32 (Win95/98/XP) release
+        run: |
+          cc -std=c11 -O2 -I. -o nob nob.c
+          ./nob --no-lint win32
+
+      - name: Upload Win32 release artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: release-win32
+          retention-days: 1
+          path: bin/notedesk32.exe
+
+  publish:
+    needs: [build-linux, build-win64, build-win32]
+    runs-on: ubuntu-22.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Download Linux artifacts
+        uses: actions/download-artifact@v4
+        with:
+          name: release-linux
+          path: .
+
+      - name: Download Win64 artifact
+        uses: actions/download-artifact@v4
+        with:
+          name: release-win64
+          path: bin
+
+      - name: Download Win32 artifact
+        uses: actions/download-artifact@v4
+        with:
+          name: release-win32
+          path: bin
+
+      - name: Package dist, deltas, and manifest
+        env:
+          GH_TOKEN: ${{ github.token }}
+          NOTEDESK_DIST_PREBUILT: '1'
+        run: |
+          chmod +x bin/notedesk build/tools/ndpatch
+          cc -std=c11 -O2 -I. -o nob nob.c
           mkdir -p dist
           cp bin/notedesk32.exe dist/notedesk32.exe
 
@@ -79,7 +224,6 @@ jobs:
                   export NOTEDESK_LINUX_DELTA=dist/notedesk-linux.ndpatch
                   delta_attached=1
                 else
-                  echo "Linux delta too large ($patch_sz vs $full_sz bytes); omitting."
                   rm -f dist/notedesk-linux.ndpatch
                 fi
               else
@@ -96,7 +240,6 @@ jobs:
                   export NOTEDESK_WIN_DELTA=dist/notedesk-win.ndpatch
                   delta_attached=1
                 else
-                  echo "Win64 delta too large ($patch_sz vs $full_sz bytes); omitting."
                   rm -f dist/notedesk-win.ndpatch
                 fi
               else
@@ -110,8 +253,8 @@ jobs:
           fi
 
           ./nob --no-lint dist
-          ls -lh dist/notedesk-manifest.ini dist/notedesk dist/notedesk.exe dist/*.ndpatch 2>/dev/null || \
-            ls -lh dist/notedesk-manifest.ini dist/notedesk dist/notedesk.exe
+          ls -lh dist/notedesk-manifest.ini dist/notedesk dist/notedesk.exe dist/notedesk32.exe dist/*.ndpatch 2>/dev/null || \
+            ls -lh dist/notedesk-manifest.ini dist/notedesk dist/notedesk.exe dist/notedesk32.exe
           cat dist/notedesk-manifest.ini
 
       - name: Publish GitHub Release
@@ -120,7 +263,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           tag="$GITHUB_REF_NAME"
-          ver="${{ steps.ver.outputs.version }}"
+          ver="${{ needs.build-linux.outputs.version }}"
           awk -v ver="$ver" '
             /^## / {
               if (in_sec) exit

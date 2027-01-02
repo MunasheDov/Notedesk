@@ -583,8 +583,10 @@ static b32 hash_file_sha(const char *path, char out_sha[UPD_SHA256_HEX_CAP], isi
 }
 
 static b32 run_dist(i32 jobs) {
-    if (!build_target(TARGET_LINUX, CFG_RELEASE, 1, 0, jobs)) return 0;
-    if (!build_target(TARGET_WIN32, CFG_RELEASE, 1, 0, jobs)) return 0;
+    if (!getenv("NOTEDESK_DIST_PREBUILT")) {
+        if (!build_target(TARGET_LINUX, CFG_RELEASE, 1, 0, jobs)) return 0;
+        if (!build_target(TARGET_WIN32, CFG_RELEASE, 1, 0, jobs)) return 0;
+    }
 
     if (!nob_mkdir_p("dist/notedesk-linux/assets/fonts") ||
         !nob_mkdir_p("dist/notedesk-win64/assets/fonts")) {
