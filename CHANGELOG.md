@@ -1,5 +1,17 @@
 # Changelog
 
+## 0.4.6
+- Fixed opening files from the command line and "Open With" on Linux, and fixed the crash report window on Windows so it opens when a crash occurs.
+- Fixed update verification and rollback checks so the first update check verifies signatures properly and blocks older unsigned or downgraded manifests.
+- Made running file tasks safer with file names and selections containing spaces or special characters.
+- Fixed regex Find, Count, and Replace All on very large files (over 4 MB), and made `F3` / `Shift+F3` honor Find in Selection and Whole Word in regex mode.
+- Fixed auto-closing brackets and quotes staying enabled by default, fixed sorting lines with a trailing newline, fixed line-ending conversion around multi-byte text, and fixed multi-cursor line duplication and movement.
+- Fixed closing tabs to the right so unsaved files ask for confirmation, fixed dismissing confirmation dialogs with `Esc` so the next close prompt behaves as expected, and kept comments and error highlights attached to the right tab when closing or reordering tabs.
+- Fixed per-tab Word Wrap scrolling and toolbar/menu checkmarks, fixed Split View drag-to-split and scrollbar dragging, fixed pinned tab dragging, and fixed `Esc` behavior in Quick Open and Theme Studio.
+- Fixed spreadsheets so percentage cells evaluate accurately in formulas, circular string formulas report `#CIRC!`, multi-part string formulas do not reuse stale values, and copying a single cell with commas no longer splits across adjacent columns on paste.
+- Fixed Unity scene hierarchy hangs on duplicate entries and missing objects past 64 children, fixed SQLite Safe Mode edits and read-only query checks, fixed Word Mode restoring Plain Text when turned off, fixed EPUB export for code blocks and tables, and fixed Output Console cut/scroll/undo edge cases and caret blinking.
+- Hardened PDF, 3D model, DOS font, and Theme Studio file handling against malformed or untrusted files, and fixed several platform stability and memory-leak issues across Linux and Windows.
+
 ## 0.4.5
 - Fixed mouse wheel scrolling in the Output Console, navigation history menu, Unity Inspector, and SQLite autocomplete popup so scrolling down moves down as expected.
 - Made the Output Console open and close per tab: switching to another tab hides the panel unless you pin it, and switching back restores that tab's output.
