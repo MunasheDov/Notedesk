@@ -17,23 +17,29 @@ enum {
 
 static b32 note_line_has_ml_delim(Str line) {
     if (!line.data || line.len <= 0) return 0;
-    if (line.data[line.len - 1] == '\\') return 1;
-    for (isize i = 0; i < line.len; ++i) {
+    isize eff = line.len;
+    while (eff > 0 && line.data[eff - 1] == '\r') eff--;
+    if (eff > 0 && line.data[eff - 1] == '\\') return 1;
+    for (isize i = 0; i < eff; ++i) {
         u8 ch = line.data[i];
-        if (ch == '`') return 1;
-        if (ch == '/' && i + 1 < line.len && line.data[i + 1] == '*') return 1;
-        if (ch == '*' && i + 1 < line.len && line.data[i + 1] == '/') return 1;
-        if ((ch == '"' || ch == '\'') && i + 2 < line.len &&
+        if (ch == '`' || ch == '<' || ch == '>') return 1;
+        if (ch == '/' && i + 1 < eff && line.data[i + 1] == '*') return 1;
+        if (ch == '*' && i + 1 < eff && line.data[i + 1] == '/') return 1;
+        if (ch == '?' && i + 1 < eff && line.data[i + 1] == '>') return 1;
+        if (ch == 'r' && i + 1 < eff && line.data[i + 1] == '#') return 1;
+        if (ch == 'R' && i + 1 < eff && line.data[i + 1] == '"') return 1;
+        if (ch == '[' && i + 1 < eff && (line.data[i + 1] == '=' || line.data[i + 1] == '[')) return 1;
+        if (ch == ']' && i + 1 < eff && (line.data[i + 1] == '=' || line.data[i + 1] == ']')) return 1;
+        if ((ch == '"' || ch == '\'') && i + 2 < eff &&
             line.data[i + 1] == ch && line.data[i + 2] == ch) {
             return 1;
         }
-        if (ch == '<' && i + NFP_HTML_OPEN_LEN <= line.len &&
-            line.data[i + 1] == '!' && line.data[i + 2] == '-' && line.data[i + NFP_TRIPLE_QUOTE_LEN] == '-') {
-            return 1;
-        }
-        if (ch == '-' && i + 2 < line.len && line.data[i + 1] == '-' && line.data[i + 2] == '>') {
-            return 1;
-        }
+        if (ch == '-' && i + 2 < eff && line.data[i + 1] == '-' && line.data[i + 2] == '>') return 1;
+    }
+    if (str_find(line, STR("CGPROGRAM")) >= 0 || str_find(line, STR("HLSLPROGRAM")) >= 0 ||
+        str_find(line, STR("CGINCLUDE")) >= 0 || str_find(line, STR("HLSLINCLUDE")) >= 0 ||
+        str_find(line, STR("ENDCG")) >= 0 || str_find(line, STR("ENDHLSL")) >= 0) {
+        return 1;
     }
     return 0;
 }

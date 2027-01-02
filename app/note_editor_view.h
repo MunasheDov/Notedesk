@@ -760,7 +760,7 @@ static void draw_editor_viewport(NoteUi *ui, NoteTab *tab, Rect er) {
         sel_hi = new_sel_hi;
     }
 
-    /* Tokenize visible window once */
+    /* Tokenize visible window once (splitting across collapsed fold gaps so state never bleeds) */
     SynSpan *spans = 0;
     i32 span_count = 0;
     if (do_syn && syn_buf && syn_len > 0) {
@@ -773,8 +773,23 @@ static void draw_editor_viewport(NoteUi *ui, NoteTab *tab, Rect er) {
             span_count = syn_tokenize_markdown(str_make(syn_buf, syn_len), md_fs.in_fence, md_fs.lang,
                                                md_fs.ch, md_fs.len, spans, NE_SYN_SPAN_CAP);
         } else {
-            NoteSynState init_st = note_syn_state_at_line(app, tab, tab->top_line);
-            span_count = syn_tokenize_ex(str_make(syn_buf, syn_len), tab->lang, init_st, spans, NE_SYN_SPAN_CAP);
+            for (i32 ri = 0; ri < row_count && span_count < NE_SYN_SPAN_CAP; ) {
+                if (rows[ri].syn_base_off < 0) {
+                    ri++;
+                    continue;
+                }
+                i64 run_ln = rows[ri].line_idx, prev_ln = run_ln;
+                i32 run_s = rows[ri].syn_base_off, run_e = run_s + (i32)row_lines[ri].len + 1;
+                ri++;
+                while (ri < row_count && rows[ri].syn_base_off >= 0 &&
+                       (rows[ri].line_idx == prev_ln || rows[ri].line_idx == prev_ln + 1)) {
+                    prev_ln = rows[ri].line_idx;
+                    run_e = i32_max(run_e, rows[ri].syn_base_off + (i32)row_lines[ri].len + 1);
+                    ri++;
+                }
+                span_count += note_syn_tokenize_run(app, tab, syn_buf, run_s, i32_min(run_e, syn_len),
+                                                    run_ln, spans + span_count, NE_SYN_SPAN_CAP - span_count);
+            }
         }
         PROF_END();
     }

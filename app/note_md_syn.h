@@ -101,7 +101,7 @@ static void md_flush_fence_body(const u8 *d, i32 body_start, i32 body_end,
 
     i32 base_n = *io_n;
     i32 remain = cap - base_n;
-    i32 sub_n = syn_tokenize(body, lang, out + base_n, remain);
+    i32 sub_n = syn_tokenize_ex(body, lang, syn_state_none(), out + base_n, remain);
     i32 prev_end = (base_n > 0) ? out[base_n - 1].end : 0;
     i32 write_idx = base_n;
     for (i32 k = 0; k < sub_n; ++k) {

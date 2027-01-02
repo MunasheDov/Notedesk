@@ -174,47 +174,16 @@ static void syn_next_line(const u8 *d, i32 len, i32 *io_pos, i32 *out_ls, i32 *o
     *out_le = le;
 }
 
+#define NOTE_SYN_ADV_TOKENIZER
+#include "app/note_syn_adv.h"
+#undef NOTE_SYN_ADV_TOKENIZER
+
 static i32 syn_scan_quoted(const u8 *d, i32 len, i32 start, u8 quote, b32 multiline, b32 allow_esc) {
-    i32 i = start + 1;
-    for (i32 s = 0; s < len && i < len; ++s) {
-        u8 c = d[i];
-        if (allow_esc && c == '\\' && i + 1 < len) {
-            i += 2;
-            continue;
-        }
-        if (c == quote) return i + 1;
-        if (!multiline && c == '\n') return i;
-        i++;
-    }
-    return i;
+    return syn_scan_quoted_body(d, len, start + 1, quote, multiline, allow_esc, 0);
 }
 
 static i32 syn_scan_number(const u8 *d, i32 len, i32 start, b32 is_odin) {
-    i32 i = start;
-    if (d[i] == '0' && i + 1 < len) {
-        u8 nx = ascii_lower(d[i + 1]);
-        if (nx == 'x' || nx == 'b' || nx == 'o' || (is_odin && (nx == 'h' || nx == 'd' || nx == 'z'))) {
-            i += 2;
-        }
-    }
-    for (i32 s = 0; s < len && i < len; ++s) {
-        u8 c = d[i];
-        if (c == '.') {
-            if (i + 1 < len && d[i + 1] == '.') break;
-            i++;
-        } else if (ascii_is_xdigit(c) || c == '_') {
-            i++;
-        } else if ((c == 'e' || c == 'E' || c == 'p' || c == 'P') && i > start) {
-            i++;
-            if (i < len && (d[i] == '+' || d[i] == '-')) i++;
-        } else if (c == 'u' || c == 'U' || c == 'l' || c == 'L' || c == 'f' || c == 'F' ||
-                   c == 'i' || c == 'z' || c == 'h' || (is_odin && (c == 'j' || c == 'k'))) {
-            i++;
-        } else {
-            break;
-        }
-    }
-    return i;
+    return syn_scan_number_v2(d, len, start, is_odin);
 }
 
 static i32 syn_odin_scan_attr_parens(const u8 *d, i32 len, i32 start) {
@@ -402,7 +371,8 @@ static b32 syn_try_preproc(const u8 *d, i32 len, SynFlags flags, b32 at_line_sta
     return 1;
 }
 
-static b32 syn_try_string(const u8 *d, i32 len, SynFlags flags, i32 *io_i, SynSpan *out, i32 *out_n, i32 max_spans) {
+static b32 syn_try_string(const u8 *d, i32 len, SynLang lang, SynFlags flags, i32 *io_i,
+                          SynSpan *out, i32 *out_n, i32 max_spans) {
     i32 i = *io_i, e = IDX_NONE;
     u8 c = d[i];
     SynTokKind kind = SYN_STRING;
@@ -413,7 +383,7 @@ static b32 syn_try_string(const u8 *d, i32 len, SynFlags flags, i32 *io_i, SynSp
         e = syn_scan_quoted(d, len, i, '"', 0, 1);
         if (flags & SYNF_JSON_KEYS) {
             i32 p = e;
-            while (p < len && (d[p] == ' ' || d[p] == '\t')) p++;
+            while (p < len && (d[p] == ' ' || d[p] == '\t' || d[p] == '\n' || d[p] == '\r')) p++;
             if (p < len && d[p] == ':') kind = SYN_FUNC;
         }
     } else if ((flags & SYNF_STR_SINGLE) && c == '\'') {
@@ -429,7 +399,7 @@ static b32 syn_try_string(const u8 *d, i32 len, SynFlags flags, i32 *io_i, SynSp
             e = syn_scan_quoted(d, len, i, '\'', 0, 1);
         }
     } else if ((flags & SYNF_STR_BACKTICK) && c == '`') {
-        e = syn_scan_quoted(d, len, i, '`', 1, (flags & SYNF_COLON_DECL_IDENT) == 0u);
+        e = syn_scan_quoted(d, len, i, '`', 1, (lang == SYN_LANG_JS || lang == SYN_LANG_SHELL) ? 1 : 0);
     }
     if (e < 0) return 0;
     syn_push_span(out, out_n, max_spans, i, e, kind, len);
@@ -516,12 +486,24 @@ i32 syn_tokenize_ex(Str src, SynLang lang, NoteSynState init_state, SynSpan *out
     if (lang == SYN_LANG_SHADER) return syn_tokenize_shader_ex(d, len, init_state, out_spans, cap);
     i32 v2_n = syn_v2_tokenize(d, len, lang, init_state, out_spans, cap);
     if (v2_n >= 0) return v2_n;
+    const SynLangSpec *v2_spec = syn_v2_lang_spec(lang);
+    const SynLangSpec *spec = v2_spec ? v2_spec : &kSynLangSpecs[lang];
     i32 out_n = 0;
     i32 i = 0;
+    b32 at_line_start = 1;
+    b32 regex_ok = 1;
     if (init_state.mode != SYN_ST_NONE) {
-        SynTokKind ik = SYN_COMMENT;
-        i = syn_scan_init_state(d, len, lang, init_state, &ik);
-        syn_push_span(out_spans, &out_n, cap, 0, i, ik, len);
+        if (lang == SYN_LANG_JS && init_state.mode == SYN_ST_BACKTICK) {
+            i = syn_js_tokenize_tpl(d, len, 0, init_state, 1, out_spans, &out_n, cap, spec);
+            at_line_start = 0;
+            regex_ok = 0;
+        } else {
+            SynTokKind ik = SYN_COMMENT;
+            i32 adv_i = syn_scan_init_state_adv(d, len, lang, init_state, &ik);
+            i = (adv_i >= 0) ? adv_i : syn_scan_init_state(d, len, lang, init_state, &ik);
+            if (i > 0) syn_push_span(out_spans, &out_n, cap, 0, i, ik, len);
+            at_line_start = 0;
+        }
         if (i >= len || out_n >= cap) return out_n;
     }
     if (lang == SYN_LANG_TOML) {
@@ -529,11 +511,8 @@ i32 syn_tokenize_ex(Str src, SynLang lang, NoteSynState init_state, SynSpan *out
         syn_shift_spans(out_spans + out_n, rem_n, i);
         return out_n + rem_n;
     }
-    const SynLangSpec *v2_spec = syn_v2_lang_spec(lang);
-    const SynLangSpec *spec = v2_spec ? v2_spec : &kSynLangSpecs[lang];
     SynFlags flags = (lang == SYN_LANG_ODIN) ? (SynFlags)SYNF_ODIN_FLAGS : spec->flags;
     b32 nocase = (flags & SYNF_NOCASE_KW) != 0u;
-    b32 at_line_start = (i == 0) ? 1 : 0;
 
     for (i32 iter = 0; iter < len && i < len && out_n < cap; ++iter) {
         i32 prev_i = i;
@@ -549,7 +528,9 @@ i32 syn_tokenize_ex(Str src, SynLang lang, NoteSynState init_state, SynSpan *out
             continue;
         }
 
-        if (syn_try_comment(d, len, flags, &i, out_spans, &out_n, cap)) {
+        if (syn_try_adv_lang_tok(d, len, lang, flags, &regex_ok, &i, out_spans, &out_n, cap, spec)) {
+            at_line_start = 0;
+        } else if (syn_try_comment(d, len, flags, &i, out_spans, &out_n, cap)) {
             at_line_start = 0;
         } else if (syn_try_preproc(d, len, flags, at_line_start, &i, out_spans, &out_n, cap)) {
             at_line_start = 0;
@@ -559,18 +540,21 @@ i32 syn_tokenize_ex(Str src, SynLang lang, NoteSynState init_state, SynSpan *out
             i32 s0 = i;
             i++;
             i32 se = i;
-            if (syn_try_string(d, len, flags, &se, out_spans, &out_n, cap)) {
+            if (syn_try_string(d, len, lang, flags, &se, out_spans, &out_n, cap)) {
                 if (out_n > 0 && out_spans[out_n - 1].start == i) out_spans[out_n - 1].start = s0;
                 i = se;
             }
             at_line_start = 0;
-        } else if (syn_try_string(d, len, flags, &i, out_spans, &out_n, cap)) {
+            regex_ok = 0;
+        } else if (syn_try_string(d, len, lang, flags, &i, out_spans, &out_n, cap)) {
             at_line_start = 0;
+            regex_ok = 0;
         } else if (ascii_is_digit(c)) {
             i32 n0 = i;
             i = syn_scan_number(d, len, i, (flags & SYNF_COLON_DECL_IDENT) != 0u);
             syn_push_span(out_spans, &out_n, cap, n0, i, SYN_NUMBER, len);
             at_line_start = 0;
+            regex_ok = 0;
         } else if (syn_is_ident_start(c)) {
             i32 w0 = i;
             for (i32 s = 0; s < len && i < len && syn_is_ident_char(d[i], flags); ++s) i++;
@@ -591,7 +575,10 @@ i32 syn_tokenize_ex(Str src, SynLang lang, NoteSynState init_state, SynSpan *out
             }
             syn_push_span(out_spans, &out_n, cap, w0, i, kind, len);
             at_line_start = 0;
+            regex_ok = (lang == SYN_LANG_JS && kind == SYN_KEYWORD &&
+                        syn_js_kw_allows_regex(d + w0, wlen)) ? 1 : 0;
         } else {
+            regex_ok = syn_js_punct_allows_regex(c);
             i++;
             at_line_start = 0;
         }
@@ -740,7 +727,7 @@ static const SynPunctRule kSynPunctRules[] = {
                               SYN_LANG_ODIN,    SYN_W_STRONG,   SYN_PR_STRUCT | SYN_PR_WB, 0),
     SYN_PR("*const",          SYN_LANG_C,       SYN_W_STRONG,   SYN_PR_STRUCT,            0),
     SYN_PR("<!doctype|<html", SYN_LANG_HTML, SYN_W_DECISIVE, SYN_PR_STRUCT | SYN_PR_CI, 0),
-    SYN_PR("<?xml",           SYN_LANG_XML,  SYN_W_DECISIVE, SYN_PR_STRUCT | SYN_PR_CI, 0),
+    SYN_PR("<?xml|<svg",      SYN_LANG_XML,  SYN_W_DECISIVE, SYN_PR_STRUCT | SYN_PR_CI, 0),
     SYN_PR("[gd_scene ",      SYN_LANG_TSCN, SYN_W_DECISIVE, SYN_PR_STRUCT,            0),
     SYN_PR("<body|</body>|</html>|<head|<div|</div>|<span|<script|<table|<form",
                               SYN_LANG_HTML,    SYN_W_STRONG,   SYN_PR_STRUCT | SYN_PR_CI, 0),

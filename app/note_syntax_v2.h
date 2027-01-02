@@ -192,86 +192,7 @@ static Str syn_v2_comment_prefix(SynLang lang) {
     }
 }
 
-/* ---- 1. XML / XAML / csproj / SVG Tokenizer ---- */
-
-static b32 syn_xml_is_name_ch(u8 c) {
-    return ascii_is_alnum(c) || c == '-' || c == '_' || c == ':' || c == '.';
-}
-
-static i32 syn_tokenize_xml(const u8 *d, i32 len, SynSpan *out, i32 max_spans) {
-    i32 out_n = 0;
-    i32 i = 0;
-    for (i32 iter = 0; iter < len && i < len && out_n < max_spans; ++iter) {
-        i32 prev = i;
-        if (d[i] == '<') {
-            if (SYN_AT(d, len, i, "<![CDATA[")) {
-                i32 open_end = i + SYN_V2_CDATA_OPEN_LEN;
-                syn_push_span(out, &out_n, max_spans, i, open_end, SYN_PREPROC, len);
-                i32 ce = syn_scan_delim3(d, len, open_end, ']', ']', '>');
-                if (ce >= open_end + SYN_V2_CDATA_END_LEN &&
-                    d[ce - SYN_V2_CDATA_END_LEN] == ']' && d[ce - 2] == ']' && d[ce - 1] == '>') {
-                    syn_push_span(out, &out_n, max_spans, open_end, ce - SYN_V2_CDATA_END_LEN, SYN_STRING, len);
-                    syn_push_span(out, &out_n, max_spans, ce - SYN_V2_CDATA_END_LEN, ce, SYN_PREPROC, len);
-                } else {
-                    syn_push_span(out, &out_n, max_spans, open_end, ce, SYN_STRING, len);
-                }
-                i = ce;
-            } else if (i + SYN_V2_XML_CMT_LEN <= len &&
-                       d[i + 1] == '!' && d[i + 2] == '-' && d[i + SYN_V2_CDATA_END_LEN] == '-') {
-                i32 c0 = i;
-                i = syn_scan_delim3(d, len, i + SYN_V2_XML_CMT_LEN, '-', '-', '>');
-                syn_push_span(out, &out_n, max_spans, c0, i, SYN_COMMENT, len);
-            } else {
-                i32 t0 = i++;
-                b32 is_pi = (i < len && d[i] == '?');
-                b32 is_decl = (i < len && d[i] == '!');
-                if (i < len && (d[i] == '/' || is_pi || is_decl)) i++;
-                for (i32 s = 0; s < len && i < len && syn_xml_is_name_ch(d[i]); ++s) i++;
-                SynTokKind tk = (is_pi || is_decl) ? SYN_PREPROC : SYN_KEYWORD;
-                syn_push_span(out, &out_n, max_spans, t0, i, tk, len);
-                for (i32 s = 0; s < len && i < len && d[i] != '>' && out_n < max_spans; ++s) {
-                    if (is_pi && d[i] == '?' && i + 1 < len && d[i + 1] == '>') break;
-                    if (!is_pi && d[i] == '/' && i + 1 < len && d[i + 1] == '>') break;
-                    if (d[i] == '"' || d[i] == '\'') {
-                        i32 s0 = i;
-                        i = syn_scan_quoted(d, len, i, d[i], 0, 0);
-                        syn_push_span(out, &out_n, max_spans, s0, i, SYN_STRING, len);
-                    } else if (syn_is_ident_start(d[i])) {
-                        i32 a0 = i;
-                        for (i32 k = 0; k < len && i < len && syn_xml_is_name_ch(d[i]); ++k) i++;
-                        syn_push_span(out, &out_n, max_spans, a0, i, SYN_TYPE, len);
-                    } else if (d[i] == '=') {
-                        syn_push_span(out, &out_n, max_spans, i, i + 1, SYN_PUNCT, len);
-                        i++;
-                    } else {
-                        i++;
-                    }
-                }
-                if (i + 1 < len && ((is_pi && d[i] == '?') || (!is_pi && d[i] == '/')) && d[i + 1] == '>') {
-                    syn_push_span(out, &out_n, max_spans, i, i + 2, tk, len);
-                    i += 2;
-                } else if (i < len && d[i] == '>') {
-                    syn_push_span(out, &out_n, max_spans, i, i + 1, tk, len);
-                    i++;
-                }
-            }
-        } else if (d[i] == '&') {
-            i32 p = i + 1;
-            if (p < len && d[p] == '#') p++;
-            for (i32 s = 0; s < SYN_V2_XML_ENT_MAX && p < len && ascii_is_alnum(d[p]); ++s) p++;
-            if (p > i + 1 && p < len && d[p] == ';') {
-                syn_push_span(out, &out_n, max_spans, i, p + 1, SYN_PREPROC, len);
-                i = p + 1;
-            } else {
-                i++;
-            }
-        } else {
-            i++;
-        }
-        if (i <= prev) i = prev + 1;
-    }
-    return out_n;
-}
+/* ---- 1. XML / XAML / csproj / SVG Tokenizer delegated to app/note_syn_xml.h ---- */
 
 /* ---- 2. Makefile Tokenizer ---- */
 
@@ -789,7 +710,7 @@ static i32 syn_tokenize_dot(const u8 *d, i32 len, SynSpan *out, i32 max_spans) {
             syn_push_span(out, &out_n, max_spans, i, e, SYN_COMMENT, len);
             i = e;
         } else if (c == '"') {
-            i32 e = syn_scan_quoted(d, len, i, '"', 0, 1);
+            i32 e = syn_scan_quoted(d, len, i, '"', 1, 1);
             syn_push_span(out, &out_n, max_spans, i, e, SYN_STRING, len);
             i = e;
         } else if (c == '-' && i + 1 < len && (d[i + 1] == '>' || d[i + 1] == '-')) {
@@ -900,19 +821,20 @@ static i32 syn_v2_tokenize(const u8 *d, i32 len, SynLang lang, NoteSynState init
     if (lang == SYN_LANG_TSCN) return syn_tokenize_tscn(d, len, out, cap);
     if (lang == SYN_LANG_LOG) return syn_tokenize_log(d, len, out, cap);
     if (lang == SYN_LANG_OBJ) return syn_tokenize_obj(d, len, out, cap);
-    if (lang == SYN_LANG_XML || lang == SYN_LANG_DOT) {
+    if (lang == SYN_LANG_XML) return syn_tokenize_xml_ex(d, len, init_state, out, cap);
+    if (lang == SYN_LANG_DOT) {
         i32 out_n = 0;
         i32 i = 0;
         if (init_state.mode == SYN_ST_BLOCK_CMT) {
-            i = (lang == SYN_LANG_XML)
-                    ? syn_scan_delim3(d, len, 0, '-', '-', '>')
-                    : syn_scan_delim2(d, len, 0, '*', '/');
+            i = syn_scan_delim2(d, len, 0, '*', '/');
             syn_push_span(out, &out_n, cap, 0, i, SYN_COMMENT, len);
             if (i >= len || out_n >= cap) return out_n;
+        } else if (init_state.mode == SYN_ST_RAW_STR) {
+            i = syn_scan_quoted_body(d, len, 0, '"', 1, 1, 0);
+            syn_push_span(out, &out_n, cap, 0, i, SYN_STRING, len);
+            if (i >= len || out_n >= cap) return out_n;
         }
-        i32 rem = (lang == SYN_LANG_XML)
-                      ? syn_tokenize_xml(d + i, len - i, out + out_n, cap - out_n)
-                      : syn_tokenize_dot(d + i, len - i, out + out_n, cap - out_n);
+        i32 rem = syn_tokenize_dot(d + i, len - i, out + out_n, cap - out_n);
         syn_shift_spans(out + out_n, rem, i);
         return out_n + rem;
     }

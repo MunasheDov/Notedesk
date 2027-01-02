@@ -381,6 +381,10 @@ static b32 note_try_fast_paint(NoteUi *ui, NoteTab *tab, ChromeAnchors *ca, b32 
     b32 do_syn = app->syntax_highlight && (tab->lang != SYN_LANG_PLAIN || tab->custom_lang_id > 0);
     b32 has_ml = note_line_has_ml_delim(lstr);
     if (do_syn && (fp->cur_line_has_ml_delim || has_ml || !fp->cur_line_syn_clean)) return 0;
+    if (do_syn && tab->custom_lang_id <= 0) {
+        NoteSynState init_st = note_syn_state_at_line(app, tab, cur_ln);
+        if (init_st.mode != SYN_ST_NONE) return 0;
+    }
 
     NoteWrapSeg *segs = arena_push_raw(&app->frame, NoteWrapSeg, NOTE_WRAP_MAX_SEGS);
     i32 nseg = 1;
