@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.4.2
+- Fixed the tab bar when many tabs are open: the `<` and `>` scroll arrows work smoothly, the `▾` tab list menu now appears on top as expected, clipped tabs no longer catch stray clicks, and pinned tabs stay visible on the left.
+- Fixed spreadsheet sorting so summary `TOTAL` rows stay at the bottom and formulas update cleanly when rows move, and added `#CIRC!` detection for circular formulas.
+- Fixed `Ctrl+Alt+Enter` in Find & Replace so it replaces all matches once instead of applying the first match twice.
+- Fixed saving a file right before running a file task so compiler error highlights are no longer cleared by an extra reload.
+- Fixed cursor line and column readout in HTML preview mode, and fixed the Output Console so the top line is no longer cut in half when scrolled to the bottom.
+- Improved toolbar stability and polish across Spreadsheets, SQLite, Diff, Unity Inspector, Settings, and dark-theme Markdown links, and added Blockquote and Conditional Formatting commands to the Command Palette.
+- Fixed peak memory reporting on Linux and reduced retained memory after closing Diff tabs.
+
 ## 0.4.1
 - Added experimental support for 32-bit Windows (Windows 95, 98, XP, and ReactOS), 32-bit MS-DOS, and older Linux systems.
 - Fixed internal links inside EPUB books so clicking links and table-of-contents entries jumps to the right place instead of showing a missing file error.
