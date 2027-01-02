@@ -66,68 +66,17 @@ static const char *cfg_dir_name(BuildCfg cfg) {
     return "release";
 }
 
-static void obj_paths(const char *obj_dir, const char *src, char *obj_out, isize obj_cap,
-                      char *dep_out, isize dep_cap) {
-    const char *base = cstr_find_last_char(src, '/');
-    base = base ? base + 1 : src;
-    char stem[128];
-    cstr_copy_cstr(stem, (isize)sizeof(stem), base);
-    char *dot = (char *)cstr_find_last_char(stem, '.');
-    if (dot) *dot = 0;
-    cstr_fmt(obj_out, obj_cap, "%s/%s.o", obj_dir, stem);
-    cstr_fmt(dep_out, dep_cap, "%s/%s.d", obj_dir, stem);
-}
-
 static const char *pick_env_or(const char *key, const char *def) {
     const char *env = getenv(key);
     return (env && env[0]) ? env : def;
 }
 
-static const char *pick_cc(TargetOS os) {
-#ifdef _WIN32
-    (void)os;
-    return pick_env_or("CC", "gcc");
-#else
-    return (os == TARGET_WIN32) ? pick_env_or("WIN_CC", "x86_64-w64-mingw32-gcc")
-                                : pick_env_or("CC", "gcc");
-#endif
-}
-
-static const char *pick_windres(void) {
-#ifdef _WIN32
-    return pick_env_or("WINDRES", "windres");
-#else
-    return pick_env_or("WIN_RC", "x86_64-w64-mingw32-windres");
-#endif
-}
-
-static void sync_obj_stamp(const char *obj_dir, const char *cc, TargetOS os, BuildCfg cfg,
-                           const char *tag, char *stamp_out, isize cap) {
-    char sig[256];
-    cstr_fmt(stamp_out, cap, "%s/.flags", obj_dir);
-    cstr_fmt(sig, (isize)sizeof(sig), "cc=%s os=%s cfg=%s tag=%s c11=v4",
-             cc, os_dir_name(os), cfg_dir_name(cfg), tag ? tag : "std");
-    nob_sync_flags_stamp(stamp_out, sig);
-}
-
-static b32 run_bin_args(const char *bin, char **extra_argv, i32 extra_argc, const char *label) {
-    NobCmd run = {0};
-    nob_cmd_push(&run, bin);
-    for (i32 i = 0; i < extra_argc; ++i) nob_cmd_push(&run, extra_argv[i]);
-    b32 ok = nob_run_sync(&run, label);
-    nob_cmd_free(&run);
-    return ok;
-}
-
-static b32 run_cmd_free(NobCmd *cmd, const char *label) {
-    b32 ok = nob_run_sync(cmd, label);
-    nob_cmd_free(cmd);
-    return ok;
-}
+#include "tools/tool_nob_legacy.h"
 
 static void append_common_cc_flags(NobCmd *cmd, TargetOS os, BuildCfg cfg, b32 is_linux_os) {
     nob_cmd_add(cmd, "-std=c11", "-Wall", "-Wextra", "-Wno-unused-parameter",
                 "-Wno-unused-function", "-Wno-missing-field-initializers", "-I.");
+    nob_linux_append_cc_compat(cmd, os, cfg);
     if (os == TARGET_LINUX && is_linux_os) nob_cmd_add(cmd, "-I/usr/include/freetype2");
     if (os == TARGET_WIN32) {
         nob_cmd_add(cmd, "-DWIN32_LEAN_AND_MEAN", "-D_WIN32_WINNT=0x0601", "-DCOBJMACROS",
@@ -341,15 +290,15 @@ static b32 link_binary(const char *cc, TargetOS os, BuildCfg cfg, const char *ou
         if (is_app) {
             nob_cmd_add(&cmd,
                 "-nostdlib", "-mwindows", "-Wl,-e,WinMainCRTStartup",
-                "-Wl,--subsystem,windows:6.1",
-                "-lkernel32", "-luser32", "-lgdi32", "-lshell32",
-                "-lole32", "-lwinhttp", "-lwinmm", "-lpsapi"
+                "-Wl,--subsystem,windows:5.02",
+                "-lkernel32", "-luser32", "-lgdi32", "-lshell32", "-lole32"
             );
         } else {
             nob_cmd_add(&cmd, "-nostdlib", "-mconsole", "-Wl,-e,mainCRTStartup", "-lkernel32");
         }
-    } else if (is_app) {
-        nob_cmd_add(&cmd, "-ldl", "-lpthread");
+    } else {
+        b32 has_start = (n_objs > 0 && str_ends_with(str_from_cstr(objs[0]), STR("os_linux_start.o"))) ? 1 : 0;
+        nob_linux_append_link_libs(&cmd, os, cfg, is_app, has_start);
     }
     char label[256];
     cstr_fmt(label, (isize)sizeof(label), "[LD] %s", out_bin);
@@ -524,8 +473,11 @@ static b32 build_target(TargetOS os, BuildCfg cfg, b32 build_app, b32 build_test
         }
         if (!nob_mkdir_p(out_dir)) return 0;
 
-        const char *app_link[40];
+        char start_obj[512];
+        if (!nob_linux_build_start_obj(cc, os, cfg, obj_dir, stamp_path, start_obj, (isize)sizeof(start_obj))) return 0;
+        const char *app_link[44];
         isize n_app = 0;
+        if (start_obj[0]) app_link[n_app++] = start_obj;
         for (isize i = 0; i < n_core; ++i) app_link[n_app++] = all_objs[i];
         for (isize i = app_start; i < app_end; ++i) app_link[n_app++] = all_objs[i];
         if (res_obj[0]) app_link[n_app++] = res_obj;
@@ -875,13 +827,13 @@ static b32 run_ram_sweep(i32 jobs, char **extra_argv, i32 extra_argc) {
 enum {
     OPT_CLEAN = 0, OPT_GEN, OPT_LINT, OPT_LINT_STRICT, OPT_NO_LINT,
     OPT_DEV, OPT_DEBUG, OPT_PROF, OPT_RELEASE, OPT_TEST, OPT_TEST_CORE, OPT_VERIFY_UI, OPT_FUZZ_MCTS,
-    OPT_BENCH_CHECK, OPT_RAM_SWEEP, OPT_QA_AGENT, OPT_WIN, OPT_WIN_TEST, OPT_DIST, OPT_NDPATCH,
-    OPT_INSTALL, OPT_KIT_CHECK, OPT_ALL, OPT_COUNT
+    OPT_BENCH_CHECK, OPT_RAM_SWEEP, OPT_QA_AGENT, OPT_WIN, OPT_WIN32, OPT_DOS, OPT_DOS_CHECK,
+    OPT_WIN_TEST, OPT_DIST, OPT_NDPATCH, OPT_INSTALL, OPT_KIT_CHECK, OPT_ALL, OPT_COUNT
 };
 
 int main(int argc, char **argv) {
     NOB_SELF_REBUILD(argc, argv, "base/nob.h", "base/base.h", "base/base_str.h",
-                     "base/base_updater.h", "app/note_version.h");
+                     "base/base_updater.h", "app/note_version.h", "tools/tool_nob_legacy.h");
 
     b32 opt[OPT_COUNT] = {0};
     i32 jobs = 0;
@@ -894,7 +846,8 @@ int main(int argc, char **argv) {
         { "dev", OPT_DEV }, { "debug", OPT_DEBUG }, { "prof", OPT_PROF },
         { "release", OPT_RELEASE }, { "build", OPT_RELEASE }, { "test", OPT_TEST },
         { "test-core", OPT_TEST_CORE }, { "verify-ui", OPT_VERIFY_UI }, { "fuzz-mcts", OPT_FUZZ_MCTS },
-        { "bench-check", OPT_BENCH_CHECK }, { "ram-sweep", OPT_RAM_SWEEP }, { "qa-agent", OPT_QA_AGENT }, { "win", OPT_WIN }, { "windows", OPT_WIN },
+        { "bench-check", OPT_BENCH_CHECK }, { "ram-sweep", OPT_RAM_SWEEP }, { "qa-agent", OPT_QA_AGENT },
+        { "win", OPT_WIN }, { "windows", OPT_WIN }, { "win32", OPT_WIN32 }, { "dos", OPT_DOS }, { "dos-check", OPT_DOS_CHECK },
         { "win-test", OPT_WIN_TEST }, { "dist", OPT_DIST }, { "ndpatch", OPT_NDPATCH },
         { "install", OPT_INSTALL }, { "kit-check", OPT_KIT_CHECK }, { "all", OPT_ALL },
     };
@@ -993,6 +946,9 @@ int main(int argc, char **argv) {
     if (opt[OPT_WIN] || opt[OPT_WIN_TEST]) {
         if (!build_target(TARGET_WIN32, CFG_RELEASE, opt[OPT_WIN], opt[OPT_WIN_TEST], jobs)) return 1;
     }
+    if (opt[OPT_WIN32] && !build_win32_x86(jobs)) return 1;
+    if (opt[OPT_DOS] && !build_dos_common(0, jobs)) return 1;
+    if (opt[OPT_DOS_CHECK] && !build_dos_common(1, jobs)) return 1;
 
     return 0;
 }

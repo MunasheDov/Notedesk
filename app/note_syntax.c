@@ -589,7 +589,7 @@ i32 syn_tokenize_ex(Str src, SynLang lang, NoteSynState init_state, SynSpan *out
 }
 
 i32 syn_tokenize(Str src, SynLang lang, SynSpan *out_spans, i32 max_spans) {
-    return syn_tokenize_ex(src, lang, (NoteSynState){ SYN_ST_NONE, 0u }, out_spans, max_spans);
+    return syn_tokenize_ex(src, lang, syn_state_none(), out_spans, max_spans);
 }
 
 SynSpan *syn_tokenize_arena(Arena *a, Str src, SynLang lang, i32 *out_count) {

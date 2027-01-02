@@ -20,6 +20,7 @@
 #include "app/test_w34_syntax.h"
 #include "app/test_w34_console.h"
 #include "app/test_w34_unity.h"
+#include "app/test_w35_dos.h"
 
 static void run_wave_ext_tests(void) {
     run_w29_handle_tests();
@@ -40,4 +41,5 @@ static void run_wave_ext_tests(void) {
     run_w34_syntax_tests(0);
     run_w34_console_tests(0);
     run_w34_unity_tests(0);
+    run_w35_dos_tests();
 }

@@ -36,7 +36,7 @@ jobs:
       - name: Install build headers and MinGW cross-compiler
         run: |
           pkgs=()
-          for p in libx11-dev libxext-dev libfreetype-dev libjpeg-dev libpng-dev zlib1g-dev gcc-mingw-w64-x86-64-win32; do
+          for p in libx11-dev libxext-dev libfreetype-dev libjpeg-dev libpng-dev zlib1g-dev gcc-mingw-w64-x86-64-win32 gcc-mingw-w64-i686-win32; do
             if ! dpkg-query -W -f='${Status}' "$p" 2>/dev/null | grep -qx 'install ok installed'; then
               pkgs+=("$p")
             fi
@@ -53,8 +53,10 @@ jobs:
           cc -std=c11 -O2 -I. -o nob nob.c
           ./nob test
           ./nob --no-lint kit-check release win
-          ./nob --no-lint release win ndpatch
+          ./nob --no-lint release win win32 dos-check ndpatch
+          ! readelf --dyn-syms -W bin/notedesk | grep -qE 'GLIBC_2\.([4-9]|[1-9][0-9])'
           mkdir -p dist
+          cp bin/notedesk32.exe dist/notedesk32.exe
 
           prev_tag=$(gh release list --limit 5 --json tagName,isDraft,isPrerelease -q '[.[] | select(.isDraft == false and .isPrerelease == false) | .tagName][0]' 2>/dev/null || true)
           if [ "$prev_tag" = "$GITHUB_REF_NAME" ]; then
@@ -131,6 +133,9 @@ jobs:
             dist/notedesk.exe
             dist/notedesk
           )
+          if [ -s dist/notedesk32.exe ]; then
+            assets+=(dist/notedesk32.exe)
+          fi
           if [ -s dist/notedesk-linux.ndpatch ]; then
             assets+=(dist/notedesk-linux.ndpatch)
           fi
