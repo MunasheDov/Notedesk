@@ -204,7 +204,7 @@ static void n3d_raster_strip(const N3dPool *p, i32 sy0, i32 sy1, i32 chunk) {
     u8 *fg_buf = p->fg_buf;
     i32 w = p->vp_w, ox = p->vp_x, oy = p->vp_y, stride = dst->w;
     Note3dShadingMode mode = p->mode;
-    b32 store_cel = (mode == N3D_SHADE_CEL && norm_buf && fg_buf) ? 1 : 0;
+    b32 store_cel = (mode == N3D_SHADE_CEL && norm_buf && fg_buf && ((usize)p->vp_w * (usize)p->vp_h) <= p->aux_cap) ? 1 : 0;
     i32 b_start = (chunk >= 0) ? p->bin_off[chunk] : 0;
     i32 b_end = (chunk >= 0) ? p->bin_off[chunk + 1] : p->tri_count;
     const N3dProjTri *tris = p->tris;
@@ -602,7 +602,7 @@ static void n3d_draw_ground_grid(const N3dTarget *tg, const f32 *zbuf, f32 grid_
 
 static void n3d_draw_sel_brackets(const N3dTarget *tg, const f32 *zbuf, const Note3dMesh *m, i32 sel_idx,
                                   f32 sy, f32 cy, f32 sp, f32 cp, const Note3dRenderOpts *opt, f32 focal) {
-    if (!m || sel_idx < 0 || sel_idx >= m->obj_count) return;
+    if (!m || sel_idx < 1 || sel_idx > m->obj_count) return;
     const Note3dObj *ob = &m->objs[sel_idx];
     f32 pad = f32_max(N3D_SEL_PAD_MIN, ob->radius * m->inv_radius * N3D_SEL_PAD_FRAC);
     f32 lo[N3D_RGB_N], hi[N3D_RGB_N], leg[N3D_RGB_N];
@@ -832,12 +832,11 @@ static void note_3d_render_rect(const Note3dMesh *m, SwCanvas *dst, Rect vp_r,
     if (opt->mode == N3D_SHADE_CEL) {
         if (npix > p->aux_cap) {
             u32 *nb = (u32 *)os_mem_realloc(p->norm_buf, npix * sizeof(u32));
+            if (nb) p->norm_buf = nb;
             u8 *fb = (u8 *)os_mem_realloc(p->fg_buf, npix * sizeof(u8));
-            if (nb && fb) {
-                p->norm_buf = nb;
-                p->fg_buf = fb;
-                p->aux_cap = npix;
-            }
+            if (fb) p->fg_buf = fb;
+            if (nb && fb) p->aux_cap = npix;
+            else p->aux_cap = 0;
         }
         if (p->fg_buf && npix <= p->aux_cap) mem_zero(p->fg_buf, npix * sizeof(u8));
     }
@@ -892,7 +891,7 @@ static void note_3d_render_rect(const Note3dMesh *m, SwCanvas *dst, Rect vp_r,
 
     if (opt->mode != N3D_SHADE_WIRE && p->tri_count > 0 && fg_x0 <= fg_x1 && fg_y0 <= fg_y1) {
         n3d_pool_dispatch(p, N3D_JOB_RASTER, fg_x0, fg_x1, fg_y0, fg_y1);
-        if (opt->mode == N3D_SHADE_CEL && p->norm_buf && p->fg_buf) {
+        if (opt->mode == N3D_SHADE_CEL && p->norm_buf && p->fg_buf && npix <= p->aux_cap) {
             n3d_pool_dispatch(p, N3D_JOB_OUTLINE, fg_x0, fg_x1, fg_y0, fg_y1);
         }
     }

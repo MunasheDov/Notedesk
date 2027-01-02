@@ -581,7 +581,7 @@ static void nvp_draw_dropdown_overlay(NoteUi *ui, NoteVisPreview *vp, Rect bound
 /* ---- Headers & Bottom-Left Stats/Hint Pill ---- */
 
 static void nvp_draw_header(NoteUi *ui, NoteTab *tab, NoteVisPreview *vp,
-                            NoteVisKind kind, Rect hdr_r) {
+                            NoteVisKind kind, Rect hdr_r, b32 *out_want_png) {
     NoteApp *app = ui->app;
     SwCanvas *c = ui->f.c;
     const ThemePalette *th = ui->th;
@@ -614,7 +614,7 @@ static void nvp_draw_header(NoteUi *ui, NoteTab *tab, NoteVisPreview *vp,
     }
 
     vp->ctrl_btn_r = rect_make(0, 0, 0, 0);
-    nvp_ux_draw_png_btn(ui, tab, kind, &rem, f11, bpad, gap, vp->last_body_r);
+    if (nvp_ux_draw_png_btn(ui, kind, &rem, f11, bpad, gap) && out_want_png) *out_want_png = 1;
     vp->view_btn_r = rect_make(0, 0, 0, 0);
     if (kind == VIS_KIND_OBJ) {
         nvp_draw_menu_toggle_btn(ui, vp, &rem, 1, f11, bpad, gap,
@@ -784,14 +784,16 @@ void note_vis_preview_draw_pane(NoteUi *ui, NoteTab *tab, Rect preview_r) {
         if (fs == fs && fs > VIS_EPS) vp->svg_fit_scale = fs;
     }
 
-    if (hdr_r.h > 0) nvp_draw_header(ui, tab, vp, kind, hdr_r);
+    b32 want_png = 0;
+    if (hdr_r.h > 0) nvp_draw_header(ui, tab, vp, kind, hdr_r, &want_png);
     b32 in_body = (ui->f.allow_input && vp->open_menu == NVP_MENU_NONE &&
                    ui_region_contains(body_r, inp->mouse_x, inp->mouse_y)) ? 1 : 0;
     b32 allow_vp = (ui->f.allow_input && vp->open_menu == NVP_MENU_NONE) ? 1 : 0;
+    b32 allow_keys = (allow_vp && (tab->doc.is_binary ? (in_body || vp->preview_focused) : vp->preview_focused)) ? 1 : 0;
     if (kind == VIS_KIND_SVG || kind == VIS_KIND_DOT) {
         vp->cam.drag_mode = N3D_DRAG_NONE;
         if (nvp_svg_handle_input(vp, inp, body_r, rw, rh, allow_vp, in_body,
-                                 ui->now_sec, ui->f.cursor)) {
+                                 allow_keys, ui->now_sec, ui->f.cursor)) {
             if (ui->f.needs_redraw) *ui->f.needs_redraw = 1;
         }
     }
@@ -804,13 +806,12 @@ void note_vis_preview_draw_pane(NoteUi *ui, NoteTab *tab, Rect preview_r) {
     if (kind == VIS_KIND_OBJ) {
         b32 spin_anim = 0;
         Note3dRenderOpts pre_ro = nvp_make_3d_opts(vp, vp->shade_mode, dark_theme, 0);
-        b32 keys_in = (in_body || (allow_vp && vp->preview_focused)) ? 1 : 0;
-        if (note_3d_handle_input_ex(&vp->cam, inp, body_r, allow_vp, in_body, ui->f.dt,
+        if (note_3d_handle_input_ex(&vp->cam, inp, body_r, allow_vp, in_body, allow_keys, ui->f.dt,
                                     vp->mesh_3d, &pre_ro, rw, rh, &vp->selected_obj,
                                     0, 0, 0, ui->f.cursor, &spin_anim)) {
             if (ui->f.needs_redraw) *ui->f.needs_redraw = 1;
         }
-        if (keys_in && !in_body) {
+        if (allow_keys && !in_body) {
             if (nvp_handle_3d_focused_keys(vp, inp, &spin_anim) && ui->f.needs_redraw) {
                 *ui->f.needs_redraw = 1;
             }
@@ -899,9 +900,11 @@ void note_vis_preview_draw_pane(NoteUi *ui, NoteTab *tab, Rect preview_r) {
             vp->zbuf = 0;
             vp->zbuf_cap = 0;
         }
+        if (want_png) nvp_ux_export_png(ui, tab, body_r);
         nvp_draw_3d_stats_pill(ui, vp, body_r, dark_theme);
     } else if (kind != VIS_KIND_NONE && vp->pixels && vp->pix_w > 0 && vp->pix_h > 0) {
         draw_image_scaled_uncached(c, vp->pixels, vp->pix_w, vp->pix_h, body_r);
+        if (want_png) nvp_ux_export_png(ui, tab, body_r);
         if (kind == VIS_KIND_MTL) nvp_ux_mtl_scrollbar(c, vp, inp, th, body_r, z, allow_vp, ui->f.needs_redraw);
     } else {
         draw_rect_fill(c, body_r, th->bg);

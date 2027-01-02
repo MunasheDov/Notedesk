@@ -170,7 +170,7 @@ static inline void nvp_svg_zoom_at(NoteVisPreview *vp, f32 new_zoom, Rect body_r
 
 static inline b32 nvp_svg_handle_input(NoteVisPreview *vp, const OS_Input *inp, Rect body_r,
                                        i32 rw, i32 rh, b32 allow_input, b32 in_body,
-                                       f64 now_sec, OS_Cursor *out_cursor) {
+                                       b32 allow_keys, f64 now_sec, OS_Cursor *out_cursor) {
     if (!vp || !inp) return 0;
     if (!allow_input) {
         vp->svg_dragging = 0;
@@ -218,9 +218,10 @@ static inline b32 nvp_svg_handle_input(NoteVisPreview *vp, const OS_Input *inp, 
         changed = 1;
     }
 
-    if (in_body || vp->preview_focused) {
+    if (allow_keys) {
         i32 cx = body_r.x + body_r.w / 2;
         i32 cy = body_r.y + body_r.h / 2;
+        b32 handled_zoom_key = 0;
         for (isize i = 0; i < inp->key_count; ++i) {
             if ((inp->keys[i].mods & (OS_MOD_CTRL | OS_MOD_ALT)) != 0u) continue;
             OS_Key k = inp->keys[i].key;
@@ -229,9 +230,11 @@ static inline b32 nvp_svg_handle_input(NoteVisPreview *vp, const OS_Input *inp, 
                 changed = 1;
             } else if (k == OS_KEY_PLUS) {
                 nvp_svg_zoom_at(vp, vp->svg_zoom * NVP_SVG_ZOOM_STEP, body_r, rw, rh, cx, cy);
+                handled_zoom_key = 1;
                 changed = 1;
             } else if (k == OS_KEY_MINUS) {
                 nvp_svg_zoom_at(vp, vp->svg_zoom / NVP_SVG_ZOOM_STEP, body_r, rw, rh, cx, cy);
+                handled_zoom_key = 1;
                 changed = 1;
             }
         }
@@ -244,10 +247,10 @@ static inline b32 nvp_svg_handle_input(NoteVisPreview *vp, const OS_Input *inp, 
                 } else if (ch == '1') {
                     nvp_svg_one_to_one(vp);
                     changed = 1;
-                } else if (ch == '+' || ch == '=') {
+                } else if ((ch == '+' || ch == '=') && !handled_zoom_key) {
                     nvp_svg_zoom_at(vp, vp->svg_zoom * NVP_SVG_ZOOM_STEP, body_r, rw, rh, cx, cy);
                     changed = 1;
-                } else if (ch == '-') {
+                } else if (ch == '-' && !handled_zoom_key) {
                     nvp_svg_zoom_at(vp, vp->svg_zoom / NVP_SVG_ZOOM_STEP, body_r, rw, rh, cx, cy);
                     changed = 1;
                 }

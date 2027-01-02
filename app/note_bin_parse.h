@@ -605,7 +605,7 @@ static NoteBinElfShdr nbin_elf_read_shdr(const NoteBinReader *r, u64 shoff, u64 
     mem_zero(&sh, sizeof(sh));
     u8 b[NBIN_ELF_SHDR64_SIZE];
     u64 need = is_64 ? (u64)NBIN_ELF_SHDR64_SIZE : (u64)NBIN_ELF_SHDR32_SIZE;
-    if (!nbin_read(r, shoff + (u64)idx * shent, b, need)) return sh;
+    if (idx < 0 || !nbin_read(r, shoff + (u64)idx * shent, b, need)) return sh;
     sh.name = nbin_u32_e(b, be);
     sh.type = nbin_u32_e(b + NBIN_PE_U32_SIZE, be);
     if (is_64) {
@@ -846,7 +846,7 @@ static b32 nbin_parse_elf(const NoteBinReader *r, Arena *a, NoteBinInfo *info) {
     }
 
     NoteBinElfShdr dynstr_sh = {0};
-    if (dynsym_sh.size > 0 && (i32)dynsym_sh.link < slim) {
+    if (dynsym_sh.size > 0 && dynsym_sh.link < (u32)slim) {
         dynstr_sh = nbin_elf_read_shdr(r, shoff, (u64)shent, (i32)dynsym_sh.link, is_64, be);
     }
 
@@ -862,7 +862,7 @@ static b32 nbin_parse_elf(const NoteBinReader *r, Arena *a, NoteBinInfo *info) {
 
     if (dynsym_sh.size > 0 && dynstr_sh.size > 0) {
         nbin_elf_parse_syms(r, a, info, dynsym_sh, dynstr_sh.offset, dynstr_sh.size);
-    } else if (symtab_sh.size > 0 && (i32)symtab_sh.link < slim) {
+    } else if (symtab_sh.size > 0 && symtab_sh.link < (u32)slim) {
         NoteBinElfShdr sstr_sh = nbin_elf_read_shdr(r, shoff, (u64)shent, (i32)symtab_sh.link, is_64, be);
         nbin_elf_parse_syms(r, a, info, symtab_sh, sstr_sh.offset, sstr_sh.size);
     }

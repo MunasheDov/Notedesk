@@ -297,7 +297,8 @@ static b32 n3d_obj_face_idx(Str tok, i32 vcnt, i32 ncnt, i32 *out_v, i32 *out_n)
 static void n3d_parse_obj(Note3dMesh *m, Str src, const char *path) {
     cstr_copy_cstr(m->fmt_label, N3D_FMT_LABEL_CAP, "OBJ");
     N3dVec3 *norms = 0;
-    i32 norm_count = 0, norm_cap = 0;
+    N3dVertH *obj_vmap = 0;
+    i32 norm_count = 0, norm_cap = 0, obj_v_count = 0, obj_v_cap = 0;
     N3dMatH cur_mtl = n3d_mat_h_nil();
     N3dObjH cur_obj = n3d_obj_h_nil();
     Str rem = src;
@@ -309,8 +310,11 @@ static void n3d_parse_obj(Note3dMesh *m, Str src, const char *path) {
             N3dVec3 vp = {0}, vc = {0};
             if (n3d_parse_v3_tok(&line, &vp)) {
                 b32 has_c = n3d_parse_v3_tok(&line, &vc);
-                (void)n3d_push_vert(m, vp, n3d_v3(0.0f, 0.0f, 0.0f),
-                                    has_c ? n3d_pack_rgb_f32(vc.x, vc.y, vc.z) : (u32)N3D_WHITE_RGB, has_c);
+                N3dVertH vh = n3d_push_vert(m, vp, n3d_v3(0.0f, 0.0f, 0.0f),
+                                            has_c ? n3d_pack_rgb_f32(vc.x, vc.y, vc.z) : (u32)N3D_WHITE_RGB, has_c);
+                if (n3d_vert_h_is_valid(vh) && n3d_grow_arr((void **)&obj_vmap, &obj_v_cap, obj_v_count + 1, N3D_MAX_VERTS, sizeof(N3dVertH))) {
+                    obj_vmap[obj_v_count++] = vh;
+                }
             }
         } else if (str_eq(kw, STR("vn"))) {
             N3dVec3 vn = {0};
@@ -331,8 +335,8 @@ static void n3d_parse_obj(Note3dMesh *m, Str src, const char *path) {
                 Str vt = n3d_next_ws_tok(&line);
                 if (vt.len <= 0) break;
                 i32 v0 = IDX_NONE;
-                if (!n3d_obj_face_idx(vt, m->vert_count, norm_count, &v0, &fn[fc])) continue;
-                fv[fc] = n3d_vert_h_from_idx0(v0);
+                if (!n3d_obj_face_idx(vt, obj_v_count, norm_count, &v0, &fn[fc])) continue;
+                fv[fc] = obj_vmap[v0];
                 if (fn[fc] >= 0) {
                     Note3dVert *vv = &m->verts[fv[fc].v];
                     N3dVec3 n = norms[fn[fc]];
@@ -365,6 +369,7 @@ static void n3d_parse_obj(Note3dMesh *m, Str src, const char *path) {
             for (i32 i = 1; i <= m->mat_count; ++i) if (str_eq_cstr(nm, m->mats[i].name)) cur_mtl = n3d_mat_h_make((u8)i);
         }
     }
+    os_mem_free(obj_vmap);
     os_mem_free(norms);
 }
 

@@ -256,7 +256,7 @@ static b32 note_3d_detect_drag_start(Note3dCtrlPreset preset, const OS_Input *in
 }
 
 static inline b32 note_3d_handle_input_ex(Note3dCamState *cam, const OS_Input *inp, Rect body_r,
-                                          b32 allow_input, b32 in_body, f32 dt,
+                                          b32 allow_input, b32 in_body, b32 allow_keys, f32 dt,
                                           const Note3dMesh *m, const Note3dRenderOpts *ro,
                                           i32 rw, i32 rh, N3dObjH *io_selected_obj,
                                           b32 *out_clicked_pick, i32 *out_click_x, i32 *out_click_y,
@@ -365,7 +365,7 @@ static inline b32 note_3d_handle_input_ex(Note3dCamState *cam, const OS_Input *i
         changed = 1;
     }
 
-    if (in_body) {
+    if (allow_keys) {
         N3dObjH sel_h = io_selected_obj ? *io_selected_obj : n3d_obj_h_nil();
         b32 want_focus_sel = 0, want_frame_all = 0;
         for (isize i = 0; i < inp->key_count; ++i) {
@@ -423,7 +423,7 @@ static inline b32 note_3d_handle_input_ex(Note3dCamState *cam, const OS_Input *i
 static b32 note_3d_handle_input(Note3dCamState *cam, const OS_Input *inp, Rect body_r,
                                 b32 allow_input, b32 in_body, f32 dt,
                                 OS_Cursor *out_cursor, b32 *out_animating) {
-    return note_3d_handle_input_ex(cam, inp, body_r, allow_input, in_body, dt,
+    return note_3d_handle_input_ex(cam, inp, body_r, allow_input, in_body, in_body, dt,
                                    0, 0, 0, 0, 0, 0, 0, 0, out_cursor, out_animating);
 }
 

@@ -186,15 +186,15 @@ static inline void nvp_ux_export_png(NoteUi *ui, NoteTab *tab, Rect body_r) {
     if (ui->f.needs_redraw) *ui->f.needs_redraw = 1;
 }
 
-static inline void nvp_ux_draw_png_btn(NoteUi *ui, NoteTab *tab, NoteVisKind kind,
-                                       Rect *rem, i32 f11, i32 bpad, i32 gap, Rect body_r) {
-    if (kind != VIS_KIND_SVG && kind != VIS_KIND_DOT && kind != VIS_KIND_OBJ) return;
+static inline b32 nvp_ux_draw_png_btn(NoteUi *ui, NoteVisKind kind,
+                                      Rect *rem, i32 f11, i32 bpad, i32 gap) {
+    if (kind != VIS_KIND_SVG && kind != VIS_KIND_DOT && kind != VIS_KIND_OBJ) return 0;
     Str png_lbl = STR("PNG");
     i32 png_w = os_text_width(OS_FONT_REGULAR, f11, png_lbl) + bpad;
-    if (rem->w < png_w) return;
+    if (rem->w < png_w) return 0;
     Rect br = rect_cut_right(rem, png_w);
     (void)rect_cut_right(rem, gap);
-    if (ui_button(&ui->f, br, png_lbl, f11, 1, 0, 0, 0).clicked) nvp_ux_export_png(ui, tab, body_r);
+    return ui_button(&ui->f, br, png_lbl, f11, 1, 0, 0, 0).clicked;
 }
 
 /* ---- Viewstate Snapshot Persistence ---- */
