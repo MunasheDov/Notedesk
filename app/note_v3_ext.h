@@ -206,7 +206,17 @@ typedef struct {
     i32               menu_scroll_y;
     NotePopoverKind   menu_scroll_pop;
     i32               tab_scroll_x;
+    i32               tab_scroll_last_active;
+    i32               tab_scroll_last_count;
     b32               tab_list_open;
+    b32               tab_list_has_overflow;
+    Rect              tab_list_btn_rect;
+    Rect              tab_scroll_l_rect;
+    Rect              tab_scroll_r_rect;
+    Rect              encoding_btn_rect;
+    Rect              preview_btn_rect;
+    Rect              console_rect;
+    Rect              outline_rect;
     b32               confirm_reload_mode;
     b32               confirm_close_others_mode;
     i32               confirm_close_others_keep_uid;

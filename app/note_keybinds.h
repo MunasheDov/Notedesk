@@ -261,6 +261,8 @@ static const NoteCmdNameEntry kNoteCmdNames[] = {
     { CMD_SORT_LINES_NUMERIC,      "sort_lines_numeric" },
     { CMD_INSERT_LINE_BELOW,       "insert_line_below" },
     { CMD_INSERT_LINE_ABOVE,       "insert_line_above" },
+    { CMD_WORD_BLOCKQUOTE,         "word_blockquote" },
+    { CMD_SPREADSHEET_COND,        "spreadsheet_cond" },
 };
 
 static const NoteKeyNameEntry kNoteKeyNames[] = {

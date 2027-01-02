@@ -417,6 +417,8 @@ static const NoteCmdDef kNoteCommands[] = {
     { CMD_SORT_LINES_NUMERIC, "Edit", "Sort Lines (Numeric)", "", OS_KEY_NONE, 0, CMD_F_PALETTE | CMD_F_NEEDS_TAB },
     { CMD_INSERT_LINE_BELOW, "Edit", "Insert Line Below", "Ctrl+Enter", OS_KEY_NONE, 0, CMD_F_PALETTE | CMD_F_HELP | CMD_F_NEEDS_TAB },
     { CMD_INSERT_LINE_ABOVE, "Edit", "Insert Line Above", "Ctrl+Shift+Enter", OS_KEY_NONE, 0, CMD_F_PALETTE | CMD_F_HELP | CMD_F_NEEDS_TAB },
+    { CMD_WORD_BLOCKQUOTE, "Word", "Toggle Blockquote", "", OS_KEY_NONE, 0, CMD_F_PALETTE | CMD_F_NEEDS_TAB },
+    { CMD_SPREADSHEET_COND, "Table", "Conditional Formatting / Heatmap\xE2\x80\xA6", "", OS_KEY_NONE, 0, CMD_F_PALETTE | CMD_F_NEEDS_TAB },
 };
 
 const NoteCmdDef *note_commands_table(isize *out_count) {

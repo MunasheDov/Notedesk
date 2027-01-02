@@ -55,6 +55,9 @@ typedef struct {
     OS_Input  inp;
     f64       now_sec;
     f64       max_step_ms;
+    f64       sum_step_ms;
+    i32       step_frames;
+    char      slowest_label[48];
     i32       total_violations;
 } MctsSession;
 
@@ -138,7 +141,12 @@ static i32 mcts_step_frame_dt(MctsSession *s, const char *label, f64 dt_sec) {
     (void)note_app_update_and_render(s->app, &s->inp, &cv, s->now_sec);
     i32 viols = ui_verify_end_frame(s->verify);
     f64 dt_ms = (os_now_sec() - t0) * 1000.0;
-    if (dt_ms > s->max_step_ms) s->max_step_ms = dt_ms;
+    s->sum_step_ms += dt_ms;
+    s->step_frames++;
+    if (dt_ms > s->max_step_ms) {
+        s->max_step_ms = dt_ms;
+        cstr_copy_cstr(s->slowest_label, (isize)sizeof(s->slowest_label), label ? label : "mcts");
+    }
 
     for (i32 i = 0; i < (i32)OS_MBTN_COUNT; ++i) {
         s->inp.btn_pressed[i] = 0;
@@ -257,7 +265,7 @@ enum {
     MCTS_MAX_DEPTH      = 16,
     MCTS_MAX_ACTIONS    = 96,
     MCTS_MAX_WIDGET_IDS = 2048,
-    MCTS_SEED_COUNT     = 9,
+    MCTS_SEED_COUNT     = 12,
 };
 
 typedef u8 MctsActKind;
@@ -394,7 +402,9 @@ static b32 mcts_skip_widget_id(Str id) {
            str_contains_nocase(id, STR("Print")) || str_contains_nocase(id, STR("Register")) ||
            str_contains_nocase(id, STR("Default Apps")) || str_contains_nocase(id, STR("Download")) ||
            str_contains_nocase(id, STR("Check for")) || str_contains_nocase(id, STR("Run File")) ||
-           str_contains_nocase(id, STR("Export"));
+           str_contains_nocase(id, STR("Export")) || str_contains_nocase(id, STR("Import")) ||
+           str_contains_nocase(id, STR("Reveal")) || str_contains_nocase(id, STR("Folder")) ||
+           str_contains_nocase(id, STR("Browse"));
 }
 
 static f32 mcts_command_prior(NoteCmdId id) {
@@ -409,8 +419,8 @@ static f32 mcts_command_prior(NoteCmdId id) {
         case CMD_RUN_FILE_TASK:
         case CMD_OPEN_TASK_OUTPUT:
         case CMD_CONFIGURE_TASKS:
-        case CMD_TOGGLE_CONSOLE:
         case CMD_PIPE_COMMAND:
+        case CMD_FIND_IN_FOLDER:
         case CMD_EXPORT_PDF:
         case CMD_EXPORT_RTF:
         case CMD_EXPORT_HTML:
@@ -446,11 +456,25 @@ static f32 mcts_command_prior(NoteCmdId id) {
         case CMD_TOGGLE_MD_WYSIWYG:
         case CMD_TOGGLE_VISUAL_PREVIEW:
         case CMD_TOGGLE_BIN_VIEW:
+        case CMD_TOGGLE_CONSOLE:
+        case CMD_QUICK_OPEN:
+        case CMD_GOTO_SYMBOL:
+        case CMD_OPEN_ENCODING:
+        case CMD_NAV_BACK:
+        case CMD_NAV_FORWARD:
             return 1.6f;
         case CMD_TOGGLE_WORD_MODE:
         case CMD_TOGGLE_HEX_VIEW:
         case CMD_TOGGLE_JSON_TREE:
         case CMD_TOGGLE_HTML_WYSIWYG:
+        case CMD_ADD_NEXT_OCCURRENCE:
+        case CMD_MC_SELECT_ALL_OCC:
+        case CMD_MC_ADD_LINE_ENDS:
+        case CMD_FOLD_TOGGLE:
+        case CMD_FOLD_ALL:
+        case CMD_UNFOLD_ALL:
+        case CMD_TOGGLE_SPELL_CHECK:
+        case CMD_SPREADSHEET_HELP:
         case CMD_TOGGLE_WORD_WRAP:
         case CMD_TOGGLE_LINE_NUMBERS:
         case CMD_TOGGLE_WHITESPACE:
@@ -739,8 +763,35 @@ static void mcts_load_seed_doc(MctsEngine *e, MctsSession *s, i32 seed_idx) {
         os_mem_free(pe);
         t->doc.is_binary = 1;
         (void)note_tab_set_view(s->app, t, VIEW_BIN_INFO);
-    } else {
+    } else if (seed_idx == 8) {
         if (e->sqlite_seed_path[0]) (void)note_app_open_path(s->app, e->sqlite_seed_path, 0);
+    } else if (seed_idx == 9) {
+        cstr_copy_cstr(t->path, PATH_CAP, "/tmp/seed_scene.unity");
+        cstr_copy_cstr(t->display_title, NOTE_TITLE_CAP, "seed_scene.unity");
+        doc_set_text_mem(&t->doc, STR(
+            "%YAML 1.1\n%TAG !u! tag:unity3d.com,2011:\n"
+            "--- !u!1 &100\nGameObject:\n  m_Name: Player\n  m_IsActive: 1\n"
+            "--- !u!4 &101\nTransform:\n  m_GameObject: {fileID: 100}\n  m_Father: {fileID: 0}\n"));
+        t->lang = SYN_LANG_UNITY_YAML;
+        (void)note_tab_set_view(s->app, t, VIEW_VISUAL_PREVIEW);
+    } else if (seed_idx == 10) {
+        cstr_copy_cstr(t->path, PATH_CAP, "/tmp/seed_doc.html");
+        cstr_copy_cstr(t->display_title, NOTE_TITLE_CAP, "seed_doc.html");
+        doc_set_text_mem(&t->doc, STR(
+            "<h1>Demo</h1><p>Example <code>scanf()</code>:</p>"
+            "<div class=\"sourceCode\"><table class=\"sourceCode c numberLines\"><tbody>"
+            "<tr><td class=\"lineNumbers\"><pre>1\n2\n</pre></td>"
+            "<td class=\"sourceCode\"><pre><code class=\"sourceCode c\">int a = 1;\nreturn a;</code></pre></td></tr>"
+            "</tbody></table></div>\n"));
+        t->lang = SYN_LANG_HTML;
+        (void)note_tab_set_view(s->app, t, VIEW_HTML_WYSIWYG);
+    } else {
+        cstr_copy_cstr(t->path, PATH_CAP, "/tmp/seed_calc.csv");
+        cstr_copy_cstr(t->display_title, NOTE_TITLE_CAP, "seed_calc.csv");
+        doc_set_text_mem(&t->doc, STR(
+            "Item,Qty,Price,Total\nWidget,4,12.50,=B2*C2\nGadget,2,35.00,=B3*C3\nSum,=SUM(B2:B3),=AVERAGE(C2:C3),=SUM(D2:D3)\n"));
+        t->lang = SYN_LANG_CSV;
+        (void)note_tab_set_view(s->app, t, VIEW_TABLE);
     }
 
     i32 comp = note_app_new_scratch_tab(s->app, 0);
@@ -892,14 +943,28 @@ int main(int argc, char **argv) {
             ui_verify_destroy(sess.verify);
             return 1;
         }
+        OS_MemInfo m0 = {0};
+        OS_MemInfo m1 = {0};
+        (void)os_mem_info(&m0);
         f64 t0 = os_now_sec();
         sess.max_step_ms = 0.0;
+        sess.sum_step_ms = 0.0;
+        sess.step_frames = 0;
+        sess.slowest_label[0] = 0;
         mcts_viols = mcts_run_fuzzer(&sess, seed, steps, eng);
         f64 elapsed_ms = (os_now_sec() - t0) * 1000.0;
+        (void)os_mem_info(&m1);
+        f64 avg_ms = (sess.step_frames > 0) ? (sess.sum_step_ms / (f64)sess.step_frames) : 0.0;
+        const f64 mib = 1048576.0;
         mcts_printf("MCTS_SUMMARY: seed=%llu steps=%d unique_states=%d unique_edges=%d "
-                    "widgets_hit=%d max_depth=%d elapsed_ms=%.1f violations=%d status=%s\n",
+                    "widgets_hit=%d max_depth=%d elapsed_ms=%.1f avg_frame_ms=%.2f "
+                    "max_frame_ms=%.2f(%s) rss_mb=%.2f->%.2f peak_rss_mb=%.2f priv_mb=%.2f->%.2f "
+                    "violations=%d status=%s\n",
                     seed, steps, eng->unique_states, eng->unique_edges,
-                    eng->unique_widgets, eng->max_depth_seen, elapsed_ms,
+                    eng->unique_widgets, eng->max_depth_seen, elapsed_ms, avg_ms,
+                    sess.max_step_ms, sess.slowest_label[0] ? sess.slowest_label : "none",
+                    (f64)m0.rss_bytes / mib, (f64)m1.rss_bytes / mib, (f64)m1.peak_rss_bytes / mib,
+                    (f64)m0.private_bytes / mib, (f64)m1.private_bytes / mib,
                     mcts_viols, (mcts_viols == 0) ? "PASS" : "FAIL");
         os_mem_free(eng);
     }
