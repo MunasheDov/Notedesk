@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.4.8
+- Added a browser-style Workspace / Session switcher pill on the top-left of the tab bar (`Ctrl+Alt+W`) for 1-click session switching, live search, quick save/update, and direct access to the Sessions Manager.
+- Added session pinning/favorites with clickable star buttons (matching Recent Files), right-click session context menus with undoable Delete (`Undo` banner, `Ctrl+Z`, and `Undo Delete Session` in the Command Palette), `--session <name>` CLI/single-instance switching, and OS taskbar right-click integration (Windows Jump Lists and Linux desktop actions).
+- Overhauled Document Mode into a real paginated page layout (enabled by default in Document Mode) with discrete US Letter / A4 sheets on a desk backdrop, drop shadows, full margins, headers and `Page N of M` footers, explicit `Break` page breaks, a `Page X / Y` status indicator, real first-line indents, true justified text alignment, and a 0-origin margin-relative ruler with live drag guides.
+- Fixed Document Mode cursor navigation across page breaks, justified-text selection/Find/link/`==highlight==`/inline code pill alignment, clicking in page bottom margins and page-break gaps, Markdown fenced code highlighting on scroll, same-file Split View independent page scrolling, cache invalidation on font/fold changes, prose wrapping with long words and CJK text, and autoscroll/horizontal scroll in Page Layout.
+- Fixed Plan 9 pipe commands (`Tools > Pipe Selection…`) so running pipes with no selection transforms the entire document cleanly with proper Undo cursor/selection restoration, prefills `|` with live Pipe suggestions in the Address Bar, supports `<current_path>|cmd` and `NOTE_EOL_CR` files, handles quoted `|grep` regex patterns as built-ins, and falls back cleanly to external commands for shell pipelines and extra flags.
+- Fixed Address Bar visibility at 80% zoom and lower, expanded toolbar auto-folding so the Address Bar is preserved, dismissing the Address Bar dropdown when entering Distraction-Free mode (`F11`), `Escape` handling in Sessions and Theme Studio popovers when Find/GoTo/Help is open, and Hotkey Assigner fast-paint overlap.
+
 ## 0.4.7
 - Made top tabs scrunch down more like Chrome when many tabs are open, hid close buttons on narrow inactive tabs to keep titles readable, added mouse-wheel scrolling when tabs overflow, and reserved an open grab area on the right side of the tab bar so you can always drag the window.
 - Fixed code formatting for C, C++, Rust, JavaScript, Go, Java, C#, Zig, Odin, SQL, CSS, and Markdown (preserving multi-line strings, Rust lifetimes and indented attributes, C++ digit separators, SQL table-qualified columns and leading decimals, CSS URLs, and inline triple-backtick code).
