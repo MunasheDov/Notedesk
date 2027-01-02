@@ -8,6 +8,11 @@
 
 #if !defined(__DJGPP__) && !defined(__DOS__)
 #include <dlfcn.h>
+#if defined(__linux__) && defined(__x86_64__) && defined(__GLIBC__) && \
+    !defined(OS_LINUX_NO_GLIBC_COMPAT) && !defined(__SANITIZE_ADDRESS__)
+__asm__(".symver dlopen,dlopen@GLIBC_2.2.5");
+__asm__(".symver dlsym,dlsym@GLIBC_2.2.5");
+#endif
 #endif
 
 typedef struct {

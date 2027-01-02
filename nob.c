@@ -90,9 +90,10 @@ static void append_common_cc_flags(NobCmd *cmd, TargetOS os, BuildCfg cfg, b32 i
     } else if (cfg == CFG_TEST) {
         nob_cmd_add(cmd, "-O0", "-DNDEBUG");
     } else {
-        nob_cmd_add(cmd, "-Os", "-DNDEBUG", "-flto=auto",
+        nob_cmd_add(cmd, "-Os", "-DNDEBUG",
                     "-fno-stack-protector", "-ffunction-sections", "-fdata-sections",
                     "-fmerge-all-constants", "-fno-ident");
+        if (!is_linux_os) nob_cmd_push(cmd, "-flto=auto");
         if (os == TARGET_LINUX) nob_cmd_add(cmd, "-fvisibility=hidden");
         if (os == TARGET_WIN32) nob_cmd_add(cmd, "-fno-omit-frame-pointer");
     }
@@ -111,7 +112,8 @@ static void submit_cc_batch(NobPool *pool, const char *cc, TargetOS os, BuildCfg
         if (!nob_needs_rebuild_dep(objs[k], srcs[i], dep, stamp)) continue;
         NobCmd cmd = {0};
         nob_cmd_push(&cmd, cc);
-        append_common_cc_flags(&cmd, os, cfg, is_linux_os);
+        b32 keep_symver = (os == TARGET_LINUX && (is_linux_os || cstr_eq(srcs[i], "app/note_main.c"))) ? 1 : 0;
+        append_common_cc_flags(&cmd, os, cfg, keep_symver);
         if (extra_def && extra_def[0]) nob_cmd_push(&cmd, extra_def);
         if (extra_def && cstr_eq(extra_def, "-DBASE_UI_VERIFY=1") &&
             cstr_eq(srcs[i], "app/note_main.c")) {
