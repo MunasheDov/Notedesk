@@ -870,6 +870,10 @@ static NoteTab *note_html_wy_preview_tab_for(NoteTab *tab, b32 sync_now) {
     return 0;
 }
 NoteTab *note_html_wy_preview_tab_pub(NoteTab *tab, b32 sync_now) { return note_html_wy_preview_tab_for(tab, sync_now); }
+const NoteDoc *note_html_wy_active_doc(const NoteTab *tab) {
+    NoteTab *pt = (tab && tab->view_id == VIEW_HTML_WYSIWYG) ? note_html_wy_preview_tab_for((NoteTab *)tab, 0) : 0;
+    return pt ? &pt->doc : (tab ? &tab->doc : 0);
+}
 
 static void note_html_wy_handle_keys(NoteApp *app, NoteTab *tab, const OS_Input *inp,
                                      f64 now_sec, b32 *out_redraw) {

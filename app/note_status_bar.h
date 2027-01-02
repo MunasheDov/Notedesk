@@ -2,6 +2,9 @@
 
 /* app/note_status_bar.h — Bottom status bar rendering & pills (included by note_chrome.h). */
 
+const NoteDoc *note_html_wy_active_doc(const NoteTab *tab);
+i32            note_sqlite_pending_count(const NoteTab *tab);
+
 static void chrome_status_pop_pill(NoteUi *ui, ChromeAnchors *ca, Rect *row, i32 gap_s, i32 f11,
                                    Str lbl, NotePopoverKind kind, Str tip, b32 emph, Rect *out_btn) {
     NoteApp *app = ui->app;
@@ -126,6 +129,15 @@ static Str chrome_cached_word_count_lbl(NoteApp *app, const NoteTab *tab) {
 }
 
 static Str chrome_status_pos(NoteApp *app, const NoteTab *tab) {
+    if (tab && tab->view_id == VIEW_HTML_WYSIWYG) {
+        const NoteDoc *d = note_html_wy_active_doc(tab);
+        i64 ln = d ? (doc_line_from_offset(d, d->cursor) + 1) : 1;
+        i64 col = d ? (doc_col_from_offset(d, d->cursor) + 1) : 1;
+        if (app->ui_lang_idx <= 0) return str_fmt(&app->frame, "Ln %lld, Col %lld", ln, col);
+        return note_tr_fmt2(app, I18N_KEY_STATUS_LN_COL,
+                            str_fmt(&app->frame, "%lld", ln),
+                            str_fmt(&app->frame, "%lld", col));
+    }
     if (app->ui_lang_idx <= 0) return note_format_status_pos(&app->frame, tab);
     if (syn_lang_is_table(tab->lang) && tab->md_wysiwyg && tab->table) {
         i64 r_cnt = i64_abs(tab->table->cur_row - tab->table->sel_anchor_row) + 1;
@@ -196,78 +208,107 @@ static void draw_status_bar(NoteUi *ui, NoteTab *tab, ChromeAnchors *ca) {
     if (ures.clicked) chrome_toggle_pop(ui, ca, POP_UPDATER);
     if (ures.hovered) chrome_set_tooltip(ui, ca, ca->updater_btn, note_tr(app, STR("Check for NoteDesk updates")), 0);
 
+    NoteAppV3State *v3 = note_app_v3_ensure(app);
+    if (v3) {
+        v3->encoding_btn_rect = rect_make(0, 0, 0, 0);
+        if (!note_console_is_open(app)) v3->console_rect = rect_make(0, 0, 0, 0);
+        if (!app->show_outline) v3->outline_rect = rect_make(0, 0, 0, 0);
+    }
+    ca->enc_btn = ca->lang_btn = ca->indent_btn = ca->eol_btn = rect_make(0, 0, 0, 0);
+
     if (tab && !tab->is_diff) {
         note_tab_sync_view_id(tab);
-        chrome_draw_status_sep(c, th, &row, gap_s);
-        Str enc_lbl = tab->doc.is_binary ? note_tr(app, STR("Binary")) : doc_encoding_label(tab->doc.encoding);
-        chrome_status_pop_pill(ui, ca, &row, gap_s, f11, enc_lbl, POP_ENCODING,
-                               note_tr(app, STR("Text Encoding (Reopen / Save with Encoding)")), 0, &ca->enc_btn);
-        chrome_draw_status_sep(c, th, &row, gap_s);
-        Str lang_lbl = (tab->lang == SYN_LANG_PLAIN) ? note_tr(app, syn_lang_label(tab->lang)) : syn_lang_label(tab->lang);
-        Str lang_tip = tab->lang_manual ? note_tr_fmt1(app, I18N_KEY_TIP_LANG_MANUAL, lang_lbl)
-                                        : note_tr(app, STR("Select Syntax Language"));
-        chrome_status_pop_pill(ui, ca, &row, gap_s, f11, lang_lbl, POP_LANG, lang_tip, tab->lang_manual, &ca->lang_btn);
-        chrome_draw_status_sep(c, th, &row, gap_s);
-        Str ind_lbl = note_tr_fmt1(app, note_tab_effective_use_spaces(app, tab) ? I18N_KEY_STATUS_SPACES : I18N_KEY_STATUS_TABS,
-                                   str_fmt(&app->frame, "%d", note_tab_effective_tab_width(app, tab)));
-        chrome_status_pop_pill(ui, ca, &row, gap_s, f11, ind_lbl, POP_INDENT, note_tr(app, STR("Indentation Settings")), 0, &ca->indent_btn);
-        chrome_draw_status_sep(c, th, &row, gap_s);
-        chrome_status_pop_pill(ui, ca, &row, gap_s, f11, doc_eol_label(tab->doc.eol), POP_EOL, note_tr(app, STR("Convert line endings (LF / CRLF / CR)")), 0, &ca->eol_btn);
-
-        chrome_draw_status_sep(c, th, &row, gap_s);
-        Str pos_lbl = chrome_status_pos(app, tab);
-        i32 pw = os_text_width(OS_FONT_BOLD, f11, pos_lbl) + NC_STAT_PILL_PAD;
-        if (row.w > pw + NC_STAT_MIN_LEFT_W) {
-            (void)rect_cut_right(&row, gap_s);
-            Rect pr = rect_cut_right(&row, pw);
-            UiBtnResult pres = ui_button(&ui->f, pr, pos_lbl, f11, 1, app->goto_open, 0, 1);
-            if (pres.clicked) {
-                note_app_open_goto(app);
-                *ui->f.needs_redraw = 1;
+        if (tab->view_id == VIEW_SQLITE) {
+            if (tab->codec_id != CODEC_ID_RAW_TEXT) {
+                const char *cn = note_codec_short_name(tab->codec_id);
+                if (cn && cn[0]) chrome_draw_status_pill(c, &row, gap_s, f11, fm11.line_height, str_from_cstr(cn), th->accent_bg);
             }
-            if (pres.hovered) {
-                Str dtip = chrome_doc_stats_tip(app, tab);
-                Str full_tip = str_fmt(&app->frame, "%.*s \xC2\xB7 Click or Ctrl+G to Go to Line", (i32)dtip.len, dtip.cdata);
-                chrome_set_tooltip(ui, ca, pr, full_tip, 0);
+            i32 sql_pend = note_sqlite_pending_count(tab);
+            if (sql_pend > 0) {
+                Str plbl = str_fmt(&app->frame, "Pending: %d", sql_pend);
+                chrome_draw_status_pill(c, &row, gap_s, f11, fm11.line_height, plbl, chrome_warn_amber(th));
             }
-        }
-        if ((app->show_word_count || tab->word_mode) && !tab->doc.is_binary) {
-            Str wc_lbl = chrome_cached_word_count_lbl(app, tab);
-            i32 ww = os_text_width(OS_FONT_BOLD, f11, wc_lbl) + NC_STAT_PILL_PAD;
-            if (wc_lbl.len > 0 && row.w > ww + NC_STAT_MIN_LEFT_W) {
-                (void)rect_cut_right(&row, gap_s);
-                Rect wr = rect_cut_right(&row, ww);
-                UiBtnResult wres = ui_button(&ui->f, wr, wc_lbl, f11, 1, 0, 0, 1);
-                if (wres.clicked) {
-                    Str stats = chrome_doc_stats_tip(app, tab);
-                    note_app_set_status_fmt(app, "%.*s", (i32)stats.len, stats.cdata);
+            if (tab->missing_file) {
+                if (chrome_draw_status_action_pill(ui, ca, &row, gap_s, f11, fm11.line_height,
+                                                   note_tr(app, STR("Missing")), chrome_warn_amber(th),
+                                                   STR("File missing on disk \xC2\xB7 Click to retry reload"))) {
+                    (void)note_app_reload_active_tab(app);
                     *ui->f.needs_redraw = 1;
                 }
-                if (wres.hovered) chrome_set_tooltip(ui, ca, wr, chrome_doc_stats_tip(app, tab), 0);
             }
-        }
-        note_draw_status_muted(c, th, &row, gap_s, f11, fm11.line_height, NC_STAT_PILL_PAD, NC_STAT_MIN_LEFT_W, chrome_status_sel(app, tab));
-        if (tab->codec_id != CODEC_ID_RAW_TEXT) {
-            const char *cn = note_codec_short_name(tab->codec_id);
-            if (cn && cn[0]) chrome_draw_status_pill(c, &row, gap_s, f11, fm11.line_height, str_from_cstr(cn), th->accent_bg);
-        }
-        if (tab->missing_file) {
-            if (chrome_draw_status_action_pill(ui, ca, &row, gap_s, f11, fm11.line_height,
-                                               note_tr(app, STR("Missing")), chrome_warn_amber(th),
-                                               STR("File missing on disk \xC2\xB7 Click to retry reload"))) {
-                (void)note_app_reload_active_tab(app);
-                *ui->f.needs_redraw = 1;
+        } else {
+            chrome_draw_status_sep(c, th, &row, gap_s);
+            Str enc_lbl = tab->doc.is_binary ? note_tr(app, STR("Binary")) : doc_encoding_label(tab->doc.encoding);
+            chrome_status_pop_pill(ui, ca, &row, gap_s, f11, enc_lbl, POP_ENCODING,
+                                   note_tr(app, STR("Text Encoding (Reopen / Save with Encoding)")), 0, &ca->enc_btn);
+            if (v3) v3->encoding_btn_rect = ca->enc_btn;
+            chrome_draw_status_sep(c, th, &row, gap_s);
+            Str lang_lbl = (tab->lang == SYN_LANG_PLAIN) ? note_tr(app, syn_lang_label(tab->lang)) : syn_lang_label(tab->lang);
+            Str lang_tip = tab->lang_manual ? note_tr_fmt1(app, I18N_KEY_TIP_LANG_MANUAL, lang_lbl)
+                                            : note_tr(app, STR("Select Syntax Language"));
+            chrome_status_pop_pill(ui, ca, &row, gap_s, f11, lang_lbl, POP_LANG, lang_tip, tab->lang_manual, &ca->lang_btn);
+            chrome_draw_status_sep(c, th, &row, gap_s);
+            Str ind_lbl = note_tr_fmt1(app, note_tab_effective_use_spaces(app, tab) ? I18N_KEY_STATUS_SPACES : I18N_KEY_STATUS_TABS,
+                                       str_fmt(&app->frame, "%d", note_tab_effective_tab_width(app, tab)));
+            chrome_status_pop_pill(ui, ca, &row, gap_s, f11, ind_lbl, POP_INDENT, note_tr(app, STR("Indentation Settings")), 0, &ca->indent_btn);
+            chrome_draw_status_sep(c, th, &row, gap_s);
+            chrome_status_pop_pill(ui, ca, &row, gap_s, f11, doc_eol_label(tab->doc.eol), POP_EOL, note_tr(app, STR("Convert line endings (LF / CRLF / CR)")), 0, &ca->eol_btn);
+
+            chrome_draw_status_sep(c, th, &row, gap_s);
+            Str pos_lbl = chrome_status_pos(app, tab);
+            i32 pw = os_text_width(OS_FONT_BOLD, f11, pos_lbl) + NC_STAT_PILL_PAD;
+            if (row.w > pw + NC_STAT_MIN_LEFT_W) {
+                (void)rect_cut_right(&row, gap_s);
+                Rect pr = rect_cut_right(&row, pw);
+                UiBtnResult pres = ui_button(&ui->f, pr, pos_lbl, f11, 1, app->goto_open, 0, 1);
+                if (pres.clicked) {
+                    note_app_open_goto(app);
+                    *ui->f.needs_redraw = 1;
+                }
+                if (pres.hovered) {
+                    Str dtip = chrome_doc_stats_tip(app, tab);
+                    Str full_tip = str_fmt(&app->frame, "%.*s \xC2\xB7 Click or Ctrl+G to Go to Line", (i32)dtip.len, dtip.cdata);
+                    chrome_set_tooltip(ui, ca, pr, full_tip, 0);
+                }
             }
-        }
-        if (tab->word_mode) chrome_draw_status_pill(c, &row, gap_s, f11, fm11.line_height, note_tr_ctx(app, STR("status"), STR("Word")), th->accent_bg);
-        i32 mc_n = note_mc_count(tab);
-        if (mc_n > 1) {
-            if (chrome_draw_status_action_pill(ui, ca, &row, gap_s, f11, fm11.line_height,
-                                               note_tr_plural(app, I18N_KEY_N_CURSOR_ONE, I18N_KEY_N_CURSOR_FEW, I18N_KEY_N_CURSOR_MANY, mc_n),
-                                               th->accent_bg, STR("Click to collapse to single cursor"))) {
-                note_mc_clear(tab);
-                note_app_set_status(app, "Collapsed to single cursor");
-                *ui->f.needs_redraw = 1;
+            if ((app->show_word_count || tab->word_mode) && !tab->doc.is_binary) {
+                Str wc_lbl = chrome_cached_word_count_lbl(app, tab);
+                i32 ww = os_text_width(OS_FONT_BOLD, f11, wc_lbl) + NC_STAT_PILL_PAD;
+                if (wc_lbl.len > 0 && row.w > ww + NC_STAT_MIN_LEFT_W) {
+                    (void)rect_cut_right(&row, gap_s);
+                    Rect wr = rect_cut_right(&row, ww);
+                    UiBtnResult wres = ui_button(&ui->f, wr, wc_lbl, f11, 1, 0, 0, 1);
+                    if (wres.clicked) {
+                        Str stats = chrome_doc_stats_tip(app, tab);
+                        note_app_set_status_fmt(app, "%.*s", (i32)stats.len, stats.cdata);
+                        *ui->f.needs_redraw = 1;
+                    }
+                    if (wres.hovered) chrome_set_tooltip(ui, ca, wr, chrome_doc_stats_tip(app, tab), 0);
+                }
+            }
+            note_draw_status_muted(c, th, &row, gap_s, f11, fm11.line_height, NC_STAT_PILL_PAD, NC_STAT_MIN_LEFT_W, chrome_status_sel(app, tab));
+            if (tab->codec_id != CODEC_ID_RAW_TEXT) {
+                const char *cn = note_codec_short_name(tab->codec_id);
+                if (cn && cn[0]) chrome_draw_status_pill(c, &row, gap_s, f11, fm11.line_height, str_from_cstr(cn), th->accent_bg);
+            }
+            if (tab->missing_file) {
+                if (chrome_draw_status_action_pill(ui, ca, &row, gap_s, f11, fm11.line_height,
+                                                   note_tr(app, STR("Missing")), chrome_warn_amber(th),
+                                                   STR("File missing on disk \xC2\xB7 Click to retry reload"))) {
+                    (void)note_app_reload_active_tab(app);
+                    *ui->f.needs_redraw = 1;
+                }
+            }
+            if (tab->word_mode) chrome_draw_status_pill(c, &row, gap_s, f11, fm11.line_height, note_tr_ctx(app, STR("status"), STR("Word")), th->accent_bg);
+            i32 mc_n = note_mc_count(tab);
+            if (mc_n > 1) {
+                if (chrome_draw_status_action_pill(ui, ca, &row, gap_s, f11, fm11.line_height,
+                                                   note_tr_plural(app, I18N_KEY_N_CURSOR_ONE, I18N_KEY_N_CURSOR_FEW, I18N_KEY_N_CURSOR_MANY, mc_n),
+                                                   th->accent_bg, STR("Click to collapse to single cursor"))) {
+                    note_mc_clear(tab);
+                    note_app_set_status(app, "Collapsed to single cursor");
+                    *ui->f.needs_redraw = 1;
+                }
             }
         }
     }

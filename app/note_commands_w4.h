@@ -8,6 +8,8 @@
  * Hex View, Macros, and Text Power Transforms.
  */
 
+#include "app/note_sheet_style.h"
+
 enum {
     NCMD_REFLOW_COLS_DEF = 80,
 };
@@ -124,6 +126,29 @@ static b32 note_cmd_exec_w4(NoteApp *app, NoteTab *tab, i32 target_tab, NoteCmdI
             return note_cmd_exec_w4_fmt(app, tab, NOTE_WFMT_UNDERLINE, now_sec);
         case CMD_WORD_HIGHLIGHT:
             return note_cmd_exec_w4_fmt(app, tab, NOTE_WFMT_HIGHLIGHT, now_sec);
+        case CMD_WORD_BLOCKQUOTE:
+            return note_cmd_exec_w4_fmt(app, tab, NOTE_WFMT_QUOTE, now_sec);
+        case CMD_SPREADSHEET_COND: {
+            if (!tab || tab->is_diff || tab->doc.is_binary ||
+                (!syn_lang_is_table(tab->lang) && !tab->sheets)) {
+                note_app_set_status(app, "Conditional formatting requires a CSV, TSV, or spreadsheet file");
+                return 1;
+            }
+            if (tab->view_id != VIEW_TABLE) (void)note_tab_set_view(app, tab, VIEW_TABLE);
+            NoteSheetStyles *st = note_sheet_styles_ensure(tab);
+            if (st) {
+                st->color_menu = (st->color_menu == (u8)NSH_MENU_COND) ? (u8)NSH_MENU_NONE : (u8)NSH_MENU_COND;
+                st->hover_swatch = 0;
+                note_app_close_popover(app, 0);
+                app->focus = FOCUS_EDITOR;
+                app->fast_paint.valid = 0;
+                app->immediate_redraw = 1;
+                note_app_set_status(app, st->color_menu == (u8)NSH_MENU_COND
+                                             ? "Conditional formatting menu opened"
+                                             : "Conditional formatting menu closed");
+            }
+            return 1;
+        }
         case CMD_WORD_PAGE_LAYOUT:
             note_word_toggle_page_layout(app);
             return 1;

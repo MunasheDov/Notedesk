@@ -39,7 +39,7 @@ enum {
     MD_ALIGN_CENTER = 1, MD_ALIGN_RIGHT = 2, MD_ALIGN_JUST = 3, MD_ALIGN_LEFT = 4,
     MD_U_OPEN_LEN = 3, MD_U_CLOSE_LEN = 4, MD_PB_LABEL_GAP = 10, MD_PB_FONT_SUB = 2,
     MD_HL_WARM_R = 250, MD_HL_WARM_G = 204, MD_HL_WARM_B = 21,
-    MD_HL_ALPHA_LT = 96, MD_HL_ALPHA_DK = 68, MD_LUMA_LIGHT = 384,
+    MD_HL_ALPHA_LT = 96, MD_HL_ALPHA_DK = 68, MD_LUMA_LIGHT = 384, MD_LINK_DK_LIFT_PCT = 44,
 };
 
 static const f32 MD_BULLET_RAD_MIN = 2.0f, MD_BULLET_RAD_RATIO = 0.16f, MD_HALF_F32 = 0.5f;
@@ -580,6 +580,12 @@ static b32 md_try_parse_link(Str s, isize pos, Str *out_label, Str *out_url, isi
     *out_next = rp + 1;
     return 1;
 }
+static inline Color md_link_fg_color(const ThemePalette *th, Color fallback) {
+    if (!th) return fallback;
+    b32 dark_bg = (((i32)th->bg.r + (i32)th->bg.g + (i32)th->bg.b) < MD_LUMA_LIGHT) ? 1 : 0;
+    b32 dim_acc = (((i32)th->accent_bg.r + (i32)th->accent_bg.g + (i32)th->accent_bg.b) < MD_LUMA_LIGHT) ? 1 : 0;
+    return (dark_bg && dim_acc) ? md_blend_color(th->accent_bg, rgba(RGBA_MAX, RGBA_MAX, RGBA_MAX, RGBA_MAX), MD_LINK_DK_LIFT_PCT) : th->accent_bg;
+}
 static i32 md_draw_inline_runs(SwCanvas *c, const ThemePalette *th, Str seg, i32 base_x, i32 text_y,
                                i32 row_y, i32 row_h, OS_FontStyle base_style, i32 px, f32 dpi, i32 tab_w,
                                Color base_col, TextDeco base_deco, b32 has_bg, u32 bg_px, const OS_Input *inp, MdLinkHit *out_link) {
@@ -647,7 +653,7 @@ static i32 md_draw_inline_runs(SwCanvas *c, const ThemePalette *th, Str seg, i32
             isize next_p = pos;
             if (md_try_parse_link(seg, pos, &label, &url, &next_p)) {
                 i32 lx0 = (pen_26_6 + OS_FONT_ADV_HALF) >> OS_FONT_ADV_SHIFT;
-                md_run_or_hit(c, base_style, px, &pen_26_6, &prev_cp, text_y, seg, pos + 1, pos + 1 + label.len, th ? th->accent_bg : base_col, base_deco | DECO_UNDERLINE, has_bg, bg_px, tab_w, base_26_6, out_link);
+                md_run_or_hit(c, base_style, px, &pen_26_6, &prev_cp, text_y, seg, pos + 1, pos + 1 + label.len, md_link_fg_color(th, base_col), base_deco | DECO_UNDERLINE, has_bg, bg_px, tab_w, base_26_6, out_link);
                 i32 lx1 = (pen_26_6 + OS_FONT_ADV_HALF) >> OS_FONT_ADV_SHIFT;
                 if (sq && !sq->has_lo && sq->q_lo < next_p) {
                     sq->x0 = (sq->q_hi <= next_p) ? lx0 : lx1;

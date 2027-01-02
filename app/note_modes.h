@@ -10,9 +10,10 @@
 
 #include "app/note_ui.h"
 
-Rect note_mode_pop_calc_rect(const NoteApp *app, const ChromeAnchors *ca, i32 win_w, i32 win_h, f32 z);
-void note_mode_pop_draw(NoteUi *ui, UiFrame *puf, Rect pop_rect, b32 pop_allow_click);
-b32  note_mode_pop_handle_keys(NoteApp *app, const OS_Input *inp, b32 *out_redraw);
+Rect        note_mode_pop_calc_rect(const NoteApp *app, const ChromeAnchors *ca, i32 win_w, i32 win_h, f32 z);
+void        note_mode_pop_draw(NoteUi *ui, UiFrame *puf, Rect pop_rect, b32 pop_allow_click);
+b32         note_mode_pop_handle_keys(NoteApp *app, const OS_Input *inp, b32 *out_redraw);
+const char *note_tab_mode_pill_label(const NoteTab *tab);
 
 static inline b32 note_tab_is_prose_doc_view(const NoteTab *tab) {
     if (!tab) return 0;
@@ -224,6 +225,16 @@ const char *note_doc_mode_label(NoteDocMode mode) {
     return kNoteModeMeta[mode].pill;
 }
 
+static inline b32 nmode_tab_has_json_tree(const NoteTab *tab) {
+    return (tab && !tab->is_diff && !tab->doc.is_binary && tab->lang == SYN_LANG_JSON) ? 1 : 0;
+}
+
+const char *note_tab_mode_pill_label(const NoteTab *tab) {
+    if (!tab) return note_doc_mode_label(NOTE_MODE_PLAIN);
+    if (!tab->is_diff && tab->view_id == VIEW_JSON_TREE) return "JSON Tree";
+    return note_doc_mode_label(tab->doc_mode);
+}
+
 void note_doc_mode_sync(NoteTab *tab) {
     if (!tab) return;
     note_sqlite_adopt_tab(tab);
@@ -363,7 +374,9 @@ static void note_chrome_draw_mode_pill(NoteUi *ui, NoteTab *tab, ChromeAnchors *
     if (!tab || tab->is_diff) return;
 
     note_doc_mode_sync(tab);
-    Str lbl = note_tr_cstr(app, note_doc_mode_label(tab->doc_mode));
+    Str lbl = (tab->view_id == VIEW_JSON_TREE)
+                  ? STR("JSON Tree")
+                  : note_tr_cstr(app, note_tab_mode_pill_label(tab));
     i32 chev_sz = ui_sc(ui->f.scale, NMODE_PILL_CHEV_DP, NMODE_PILL_CHEV_MIN);
     i32 pw = chrome_btn_w(ui->f.scale, f12, lbl) + chev_sz + NMODE_PILL_GAP_MIN;
     i32 gap = ui_sc(ui->f.scale, NMODE_PILL_GAP_DP, NMODE_PILL_GAP_MIN);
@@ -389,7 +402,8 @@ static void note_chrome_draw_mode_pill(NoteUi *ui, NoteTab *tab, ChromeAnchors *
     if (res.clicked) chrome_toggle_pop(ui, ca, POP_MODE);
     if (res.hovered) {
         NoteDocMode m = (tab->doc_mode < NOTE_MODE_COUNT) ? tab->doc_mode : NOTE_MODE_PLAIN;
-        Str tip = note_tr_fmt1(app, I18N_KEY_TIP_DOC_MODE, note_tr_cstr(app, kNoteModeMeta[m].title));
+        Str mname = (tab->view_id == VIEW_JSON_TREE) ? STR("JSON Tree") : note_tr_cstr(app, kNoteModeMeta[m].title);
+        Str tip = note_tr_fmt1(app, I18N_KEY_TIP_DOC_MODE, mname);
         chrome_set_tooltip(ui, ca, pill_r, tip, 1);
     }
     chrome_kbd_rclick(ui, pill_r, CMD_OPEN_MODE_PICKER);
@@ -399,11 +413,15 @@ static void note_chrome_draw_mode_pill(NoteUi *ui, NoteTab *tab, ChromeAnchors *
 
 Rect note_mode_pop_calc_rect(const NoteApp *app, const ChromeAnchors *ca, i32 win_w, i32 win_h, f32 z) {
     if (!app || !ca) return rect_make(0, 0, 0, 0);
+    const NoteTab *tab = (app->tabs && app->active_tab >= 0 && app->active_tab < app->tab_count)
+                             ? &app->tabs[app->active_tab]
+                             : 0;
+    i32 row_cnt = nmode_tab_has_json_tree(tab) ? (NOTE_MODE_COUNT + 1) : NOTE_MODE_COUNT;
     i32 pad = ui_sc(z, NMODE_POP_PAD_DP, NMODE_POP_PAD_MIN);
     i32 row_h = ui_sc(z, NMODE_POP_ROW_H_DP, NMODE_POP_ROW_MIN_H);
     i32 avail_w = i32_max(NMODE_POP_MIN_W, win_w - NMODE_POP_EDGE_PAD);
     i32 pw = i32_min(ui_sc(z, NMODE_POP_W_DP, NMODE_POP_MIN_W), avail_w);
-    i32 ph = NOTE_MODE_COUNT * row_h + pad * 2;
+    i32 ph = row_cnt * row_h + pad * 2;
     i32 nav_bot = ca->tabs_h + ca->tool_h;
     Rect anc = (app->mode_pill_btn.w > 0) ? app->mode_pill_btn : ca->settings_btn;
     i32 px = (anc.w > 0) ? (anc.x + anc.w - pw) : (win_w - pw);
@@ -431,6 +449,9 @@ void note_mode_pop_draw(NoteUi *ui, UiFrame *puf, Rect pop_rect, b32 pop_allow_c
 
     NoteTab *tab = note_app_active_tab(app);
     NoteDocMode cur_mode = tab ? tab->doc_mode : NOTE_MODE_PLAIN;
+    b32 has_json = nmode_tab_has_json_tree(tab);
+    i32 row_cnt = has_json ? (NOTE_MODE_COUNT + 1) : NOTE_MODE_COUNT;
+    b32 cur_json = (has_json && tab->view_id == VIEW_JSON_TREE) ? 1 : 0;
     Rect inner = rect_pad(pop_rect, pad);
 
     UiStyle hidden_st = *puf->style;
@@ -442,13 +463,15 @@ void note_mode_pop_draw(NoteUi *ui, UiFrame *puf, Rect pop_rect, b32 pop_allow_c
 
     i32 chosen = IDX_NONE;
     canvas_push_clip(c, inner);
-    for (i32 i = 0; i < NOTE_MODE_COUNT; ++i) {
+    for (i32 i = 0; i < row_cnt; ++i) {
         Rect rr = rect_cut_top(&inner, row_h);
         if (rr.h <= 0) break;
-        b32 is_cur = (tab && cur_mode == (NoteDocMode)i) ? 1 : 0;
+        b32 is_json_row = (i == NOTE_MODE_COUNT) ? 1 : 0;
+        b32 is_cur = is_json_row ? cur_json : ((tab && !cur_json && cur_mode == (NoteDocMode)i) ? 1 : 0);
         b32 is_sel = (app->pop_kbd_idx >= 0) ? (app->pop_kbd_idx == i) : is_cur;
 
-        Str m_title = note_tr_cstr(app, kNoteModeMeta[i].title);
+        Str m_title = is_json_row ? STR("JSON Tree") : note_tr_cstr(app, kNoteModeMeta[i].title);
+        Str m_desc = is_json_row ? STR("Interactive collapsible JSON tree explorer") : note_tr_cstr(app, kNoteModeMeta[i].desc);
         UiBtnResult rres = ui_list_row(&row_f, rr, m_title,
                                        STR_EMPTY, f12, is_sel, pop_allow_click);
         if (rres.clicked) chosen = i;
@@ -464,8 +487,7 @@ void note_mode_pop_draw(NoteUi *ui, UiFrame *puf, Rect pop_rect, b32 pop_allow_c
         canvas_push_clip(c, rr);
         draw_text(c, OS_FONT_BOLD, f12, rr.x + tpad, ty,
                   m_title, fg);
-        Str fit_desc = note_prev_ellipsize(&app->frame, OS_FONT_REGULAR, f11,
-                                           note_tr_cstr(app, kNoteModeMeta[i].desc), max_tw);
+        Str fit_desc = note_prev_ellipsize(&app->frame, OS_FONT_REGULAR, f11, m_desc, max_tw);
         draw_text(c, OS_FONT_REGULAR, f11, rr.x + tpad, ty + fm12.line_height, fit_desc, sub_fg);
         if (is_cur) {
             Rect ck_r = rect_make(rr.x + rr.w - tpad - chk_sz,
@@ -476,8 +498,14 @@ void note_mode_pop_draw(NoteUi *ui, UiFrame *puf, Rect pop_rect, b32 pop_allow_c
     }
     canvas_pop_clip(c);
 
-    if (chosen >= 0 && chosen < NOTE_MODE_COUNT) {
-        if (tab) note_doc_mode_set(app, tab, (NoteDocMode)chosen, 1);
+    if (chosen >= 0 && chosen < row_cnt) {
+        if (tab) {
+            if (chosen == NOTE_MODE_COUNT) {
+                if (note_tab_set_view(app, tab, VIEW_JSON_TREE)) note_app_set_status(app, "Mode: JSON Tree");
+            } else {
+                note_doc_mode_set(app, tab, (NoteDocMode)chosen, 1);
+            }
+        }
         note_app_close_popover(app, 0);
         *ui->f.needs_redraw = 1;
     }
@@ -486,6 +514,9 @@ void note_mode_pop_draw(NoteUi *ui, UiFrame *puf, Rect pop_rect, b32 pop_allow_c
 b32 note_mode_pop_handle_keys(NoteApp *app, const OS_Input *inp, b32 *out_redraw) {
     if (!app || !inp || app->popover != POP_MODE) return 0;
     NoteTab *tab = note_app_active_tab(app);
+    b32 has_json = nmode_tab_has_json_tree(tab);
+    i32 row_cnt = has_json ? (NOTE_MODE_COUNT + 1) : NOTE_MODE_COUNT;
+    i32 cur_def = (has_json && tab->view_id == VIEW_JSON_TREE) ? NOTE_MODE_COUNT : (tab ? (i32)tab->doc_mode : 0);
     b32 consumed = 0;
 
     for (isize i = 0; i < inp->key_count; ++i) {
@@ -498,9 +529,9 @@ b32 note_mode_pop_handle_keys(NoteApp *app, const OS_Input *inp, b32 *out_redraw
         }
         if (m != 0u) continue;
         if (k == OS_KEY_DOWN || k == OS_KEY_UP) {
-            i32 cur = (app->pop_kbd_idx >= 0) ? app->pop_kbd_idx : (tab ? (i32)tab->doc_mode : 0);
-            i32 step = (k == OS_KEY_DOWN) ? 1 : (NOTE_MODE_COUNT - 1);
-            app->pop_kbd_idx = (cur + step) % NOTE_MODE_COUNT;
+            i32 cur = (app->pop_kbd_idx >= 0) ? app->pop_kbd_idx : cur_def;
+            i32 step = (k == OS_KEY_DOWN) ? 1 : (row_cnt - 1);
+            app->pop_kbd_idx = (cur + step) % row_cnt;
             if (out_redraw) *out_redraw = 1;
             consumed = 1;
         } else if (k == OS_KEY_HOME) {
@@ -508,14 +539,18 @@ b32 note_mode_pop_handle_keys(NoteApp *app, const OS_Input *inp, b32 *out_redraw
             if (out_redraw) *out_redraw = 1;
             consumed = 1;
         } else if (k == OS_KEY_END) {
-            app->pop_kbd_idx = NOTE_MODE_COUNT - 1;
+            app->pop_kbd_idx = row_cnt - 1;
             if (out_redraw) *out_redraw = 1;
             consumed = 1;
         } else if (k == OS_KEY_RETURN) {
-            i32 pick = (app->pop_kbd_idx >= 0 && app->pop_kbd_idx < NOTE_MODE_COUNT)
-                           ? app->pop_kbd_idx
-                           : (tab ? (i32)tab->doc_mode : 0);
-            if (tab) note_doc_mode_set(app, tab, (NoteDocMode)pick, 1);
+            i32 pick = (app->pop_kbd_idx >= 0 && app->pop_kbd_idx < row_cnt) ? app->pop_kbd_idx : cur_def;
+            if (tab) {
+                if (pick == NOTE_MODE_COUNT) {
+                    if (note_tab_set_view(app, tab, VIEW_JSON_TREE)) note_app_set_status(app, "Mode: JSON Tree");
+                } else {
+                    note_doc_mode_set(app, tab, (NoteDocMode)pick, 1);
+                }
+            }
             note_app_close_popover(app, 0);
             if (out_redraw) *out_redraw = 1;
             return 1;

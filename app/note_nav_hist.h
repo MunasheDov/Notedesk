@@ -248,6 +248,8 @@ static b32 nhist_apply_target(NoteApp *app, NoteTab *tab, NoteTabHistory *h, i32
     b32 ok = 0;
     if (same_doc) {
         ok = 1;
+        app->status_msg[0] = 0;
+        app->status_until_sec = 0.0;
         if (target_has_view && target_view < (u32)VIEW_COUNT &&
             note_view_transition_is_hist(tab->view_id, (NoteViewId)target_view)) {
             (void)note_tab_set_view(app, tab, (NoteViewId)target_view);
@@ -269,6 +271,8 @@ static b32 nhist_apply_target(NoteApp *app, NoteTab *tab, NoteTabHistory *h, i32
                          : (note_app_open_path_ex(app, target_uri, target_scr, 1) >= 0);
         if (!ok) h->cur = old_cur;
         else {
+            app->status_msg[0] = 0;
+            app->status_until_sec = 0.0;
             NoteTab *act = note_app_active_tab(app);
             if (act && !act->is_diff) {
                 if (target_has_view && target_view < (u32)VIEW_COUNT && (NoteViewId)target_view != act->view_id) {

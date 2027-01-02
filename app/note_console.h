@@ -331,6 +331,8 @@ static Rect ncon_draw_header(NoteUi *ui, NoteConsoleMgr *mgr, NoteConsoleChan *c
 
     if (ncon_hdr_btn(&ui->f, &row, STR("\xC3\x97"), f11, btn_h, bpad, NCON_GAP_S, 1, 0, 0)) {
         note_console_set_open(app, 0, 0);
+        NoteAppV3State *v3 = note_app_v3_ensure(app);
+        if (v3) v3->console_rect = rect_make(0, 0, 0, 0);
         if (ui->f.needs_redraw) *ui->f.needs_redraw = 1;
     }
     if (ncon_hdr_btn(&ui->f, &row, STR("Tab"), f11, btn_h, bpad, NCON_GAP_S, 1, 0, 0)) {
@@ -457,9 +459,16 @@ static Rect ncon_draw_header(NoteUi *ui, NoteConsoleMgr *mgr, NoteConsoleChan *c
 
     if (ch && ch->last_cmd[0] && row.w > NCON_CMD_MIN_W) {
         Str cmd_s = str_fmt(&app->frame, "$ %s", ch->last_cmd);
+        isize ecap = NCON_CMD_CAP + NCON_GAP_S;
+        char *ebuf = arena_push_raw(&app->frame, char, ecap);
+        Str fit_cmd = ui_ellipsize_text(cmd_s, OS_FONT_MONO, f11, i32_max(1, row.w - NCON_GAP_S), ebuf, ecap);
         canvas_push_clip(c, row);
-        draw_text(c, OS_FONT_MONO, f11, row.x, row.y + (row.h - fm11.line_height) / 2, cmd_s, th->muted_text);
+        draw_text(c, OS_FONT_MONO, f11, row.x, row.y + (row.h - fm11.line_height) / 2, fit_cmd, th->muted_text);
         canvas_pop_clip(c);
+        if (fit_cmd.len < cmd_s.len && ui->f.allow_input && ui->f.inp &&
+            ui_region_contains(row, ui->f.inp->mouse_x, ui->f.inp->mouse_y)) {
+            note_chrome_set_tooltip(ui, &app->anchors, row, cmd_s, 1);
+        }
     }
     note_surface_end(c);
     return chip_r;
@@ -624,11 +633,21 @@ static void ncon_draw_find_bar(NoteUi *ui, NoteConsoleMgr *mgr, NoteConsoleChan 
     note_surface_end(c);
 }
 
+f32 note_console_calc_max_scroll(i32 tot_rows, i32 text_h, i32 lh) {
+    if (tot_rows <= 0 || lh <= 0) return 0.0f;
+    i32 vis_rows = i32_max(1, text_h / lh);
+    return (f32)(i32_max(0, tot_rows - vis_rows) * lh);
+}
+
 static void note_console_draw(NoteUi *ui, Rect dock_r) {
     if (!ui || !ui->app || !ui->f.c || !ui->f.inp) return;
     NoteApp *app = ui->app;
+    NoteAppV3State *v3 = note_app_v3_ensure(app);
     NoteConsoleMgr *mgr = ncon_mgr_get(app);
-    if (!mgr || !mgr->open) return;
+    if (!mgr || !mgr->open) {
+        if (v3) v3->console_rect = rect_make(0, 0, 0, 0);
+        return;
+    }
     PROF_BEGIN("note_console_draw");
 
     SwCanvas *c = ui->f.c;
@@ -637,9 +656,11 @@ static void note_console_draw(NoteUi *ui, Rect dock_r) {
     f32 z = ui->f.scale;
     i32 hdr_h = ui_sc(z, NCON_HDR_H_DP, NCON_HDR_MIN_H);
     if (dock_r.h <= hdr_h + NCON_PAD_Y_MIN * 2) {
+        if (v3) v3->console_rect = rect_make(0, 0, 0, 0);
         PROF_END();
         return;
     }
+    if (v3) v3->console_rect = dock_r;
 
     NoteConsoleChan *ch = ncon_chan_at(mgr, mgr->active_chan);
     Rect hdr_r = rect_cut_top(&dock_r, hdr_h);
@@ -694,18 +715,19 @@ static void note_console_draw(NoteUi *ui, Rect dock_r) {
     ch->last_view_h = i32_max(lh, text_r.h);
     ch->last_wrap_w = wrap_w;
     i32 tot_rows = ncon_total_vis_rows(mgr, ch, fpx, wrap_w);
-    f32 content_h = (f32)(tot_rows * lh) + (f32)(pad_y * 2);
-    f32 view_h = (f32)i32_max(1, body_r.h);
-    f32 max_scroll = f32_max(0.0f, content_h - view_h);
+    i32 vis_rows = i32_max(1, text_r.h / i32_max(1, lh));
+    f32 content_h = (f32)(tot_rows * lh);
+    f32 view_h = (f32)(vis_rows * lh);
+    f32 max_scroll = note_console_calc_max_scroll(tot_rows, text_r.h, lh);
     if (ch->scroll_to_end) {
         ch->scroll.target_y = ch->scroll.cur_y = max_scroll;
         ch->scroll_to_end = 0;
         ch->scroll_to_cursor = 0;
     } else if (ch->scroll_to_cursor) {
-        f32 cy0 = (f32)(ncon_cursor_vis_row(mgr, ch, fpx, wrap_w) * lh);
-        f32 cy1 = cy0 + (f32)lh;
+        i32 crow = ncon_cursor_vis_row(mgr, ch, fpx, wrap_w);
+        f32 cy0 = (f32)(crow * lh);
         if (cy0 < ch->scroll.cur_y) ch->scroll.cur_y = cy0;
-        else if (cy1 > ch->scroll.cur_y + (f32)text_r.h) ch->scroll.cur_y = cy1 - (f32)text_r.h;
+        else if (cy0 + (f32)lh > ch->scroll.cur_y + view_h) ch->scroll.cur_y = (f32)(i32_max(0, crow - vis_rows + 1) * lh);
         ch->scroll.target_y = ch->scroll.cur_y = f32_clamp(0.0f, ch->scroll.cur_y, max_scroll);
         ch->scroll_to_cursor = 0;
     }

@@ -612,8 +612,16 @@ static WordOutlineCache *word_outline_sync(const NoteApp *app, const NoteTab *ta
 }
 
 void note_word_draw_outline(NoteUi *ui, Rect side_r) {
-    if (!ui || !ui->app || side_r.w <= 0 || side_r.h <= 0) return;
+    if (!ui || !ui->app || side_r.w <= 0 || side_r.h <= 0) {
+        if (ui && ui->app) {
+            NoteAppV3State *v3z = note_app_v3_ensure(ui->app);
+            if (v3z) v3z->outline_rect = rect_make(0, 0, 0, 0);
+        }
+        return;
+    }
     NoteApp *app = ui->app;
+    NoteAppV3State *v3 = note_app_v3_ensure(app);
+    if (v3) v3->outline_rect = side_r;
     NoteTab *tab = note_app_active_tab(app);
     SwCanvas *c = ui->f.c;
     const OS_Input *inp = ui->f.inp;
@@ -627,8 +635,9 @@ void note_word_draw_outline(NoteUi *ui, Rect side_r) {
     Rect hdr = {0};
     if (note_word_draw_dock_hdr(ui, &body, WOUT_HDR_H_DP, WOUT_HDR_H_MIN,
                                 WOUT_CLOSE_W_DP, WOUT_CLOSE_W_MIN,
-                                note_tr(app, STR("Close Document Map (Ctrl+Shift+O)")), 1, &hdr)) {
+                                note_tr(app, STR("Close Document Outline (Ctrl+Shift+O)")), 1, &hdr)) {
         app->show_outline = 0;
+        if (v3) v3->outline_rect = rect_make(0, 0, 0, 0);
     }
 
     i32 f11 = ui_font_px(z, app->tw.font_ui_xs);

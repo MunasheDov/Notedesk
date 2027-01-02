@@ -927,8 +927,12 @@ void note_word_toggle_reveal_codes(NoteApp *app) {
 void note_word_toggle_outline(NoteApp *app) {
     if (!app) return;
     app->show_outline = !app->show_outline;
+    if (!app->show_outline) {
+        NoteAppV3State *v3 = note_app_v3_ensure(app);
+        if (v3) v3->outline_rect = rect_make(0, 0, 0, 0);
+    }
     app->fast_paint.valid = 0;
-    note_app_set_status(app, app->show_outline ? "Document Map ON" : "Document Map OFF");
+    note_app_set_status(app, app->show_outline ? "Document Outline ON" : "Document Outline OFF");
 }
 
 b32 note_word_exec_fmt(NoteApp *app, NoteWordFmtCmd cmd, f64 now_sec) {
