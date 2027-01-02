@@ -70,16 +70,19 @@ static NoteFoldMode note_fold_lang_mode(SynLang lang) {
         case SYN_LANG_CSS:
         case SYN_LANG_JSON:
         case SYN_LANG_DOT:
+        case SYN_LANG_SHADER:
             return NFD_MODE_BRACE;
         case SYN_LANG_MARKDOWN:
             return NFD_MODE_MD;
         case SYN_LANG_PYTHON:
         case SYN_LANG_GDSCRIPT:
         case SYN_LANG_MAKEFILE:
+        case SYN_LANG_YAML:
             return NFD_MODE_INDENT;
         case SYN_LANG_INI:
         case SYN_LANG_TOML:
         case SYN_LANG_TSCN:
+        case SYN_LANG_UNITY_YAML:
             return NFD_MODE_SECTION;
         case SYN_LANG_XML:
         case SYN_LANG_HTML:
@@ -358,10 +361,11 @@ static void note_fold_scan_indent(const NoteDoc *d, i64 scan_lines,
     }
 }
 
-static void note_fold_scan_section(const NoteDoc *d, i64 scan_lines,
+static void note_fold_scan_section(const NoteDoc *d, SynLang lang, i64 scan_lines,
                                    u8 *lbuf, NoteFoldState *fold) {
     i64 sec_start = IDX_NONE;
     i64 last_nonblank = IDX_NONE;
+    b32 is_unity = (lang == SYN_LANG_UNITY_YAML) ? 1 : 0;
 
     for (i64 ln = 0; ln < scan_lines; ++ln) {
         i64 len = doc_read_line(d, ln, lbuf, NFD_LINE_SCAN_CAP, 0, 0);
@@ -370,7 +374,14 @@ static void note_fold_scan_section(const NoteDoc *d, i64 scan_lines,
         if (p >= len) continue;
 
         b32 is_sec = 0;
-        if (lbuf[p] == '[') {
+        if (is_unity) {
+            if (p == 0 && len >= (i64)NFD_MD_FENCE_MIN &&
+                lbuf[0] == '-' && lbuf[1] == '-' && lbuf[2] == '-' &&
+                (len == (i64)NFD_MD_FENCE_MIN || lbuf[NFD_MD_FENCE_MIN] == ' ' ||
+                 lbuf[NFD_MD_FENCE_MIN] == '\t')) {
+                is_sec = 1;
+            }
+        } else if (lbuf[p] == '[') {
             for (i64 k = p + 1; k < len; ++k) {
                 if (lbuf[k] == ']') {
                     is_sec = 1;
@@ -546,7 +557,7 @@ static void note_fold_sync(NoteTab *tab) {
                 break;
             }
             case NFD_MODE_SECTION:
-                note_fold_scan_section(&tab->doc, scan_lines, lbuf, fold);
+                note_fold_scan_section(&tab->doc, tab->lang, scan_lines, lbuf, fold);
                 break;
             case NFD_MODE_XML: {
                 NoteFoldTagFrame *stk = arena_push_raw(scratch.arena, NoteFoldTagFrame, NFD_STACK_CAP);

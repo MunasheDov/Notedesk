@@ -60,6 +60,8 @@ enum {
     NLK_FENCE_MIN_LEN        = 3,
     NLK_SLUG_CAP             = 256,
     NLK_ANCHOR_SCAN_MAX      = 16384,
+    NLK_UNITY_GUID_LEN       = 32,
+    NLK_UNITY_GUID_KEY_LEN   = 5,
 };
 
 typedef struct {
@@ -367,6 +369,56 @@ static b32 nlk_parse_md_link_at(Str line, isize pos, Str *out_label, Str *out_de
     return 1;
 }
 
+static b32 nlk_is_unity_hex32(Str s) {
+    if (!s.data || s.len != NLK_UNITY_GUID_LEN) return 0;
+    for (isize i = 0; i < NLK_UNITY_GUID_LEN; ++i) {
+        if (!ascii_is_xdigit(s.data[i])) return 0;
+    }
+    return 1;
+}
+
+static b32 nlk_find_unity_ref_at_col(Str line, i32 byte_col, NoteLinkSpan *out) {
+    if (!line.data || byte_col < 0 || (isize)byte_col >= line.len) return 0;
+    isize ob = IDX_NONE;
+    for (isize i = (isize)byte_col; i >= 0; --i) {
+        if (line.data[i] == '}' && i < (isize)byte_col) break;
+        if (line.data[i] == '{') {
+            ob = i;
+            break;
+        }
+    }
+    if (ob >= 0) {
+        isize cb = IDX_NONE;
+        for (isize i = ob + 1; i < line.len; ++i) {
+            if (line.data[i] == '{') break;
+            if (line.data[i] == '}') {
+                cb = i;
+                break;
+            }
+        }
+        if (cb > ob && (isize)byte_col >= ob && (isize)byte_col <= cb) {
+            Str span = str_slice(line, ob, cb + 1);
+            b32 has_fid = (str_find(span, STR("fileID:")) >= 0) ? 1 : 0;
+            b32 has_guid = (str_find(span, STR("guid:")) >= 0) ? 1 : 0;
+            if (has_guid || (has_fid && str_find(span, STR("{fileID: 0}")) < 0)) {
+                return nlk_set_span(out, ob, cb + 1, span, NLK_KIND_PLUMB, 1);
+            }
+        }
+    }
+    isize gp = str_find(line, STR("guid:"));
+    if (gp >= 0) {
+        isize v = gp + NLK_UNITY_GUID_KEY_LEN;
+        while (v < line.len && (line.data[v] == ' ' || line.data[v] == '\t')) v++;
+        if (v + NLK_UNITY_GUID_LEN <= line.len && (isize)byte_col >= gp &&
+            (isize)byte_col < v + NLK_UNITY_GUID_LEN &&
+            nlk_is_unity_hex32(str_slice(line, v, v + NLK_UNITY_GUID_LEN))) {
+            return nlk_set_span(out, gp, v + NLK_UNITY_GUID_LEN,
+                                str_slice(line, gp, v + NLK_UNITY_GUID_LEN), NLK_KIND_PLUMB, 1);
+        }
+    }
+    return 0;
+}
+
 static b32 nlk_find_md_link_at_col(Str line, i32 byte_col, NoteLinkSpan *out) {
     if (!line.data || line.len < NLK_MD_MIN_LEN) return 0;
     for (isize i = 0; i < line.len; ++i) {
@@ -386,7 +438,7 @@ static b32 nlk_find_md_link_at_col(Str line, i32 byte_col, NoteLinkSpan *out) {
         }
         i = rp;
     }
-    return 0;
+    return nlk_find_unity_ref_at_col(line, byte_col, out);
 }
 
 /* ---- Path Leaf, :line[:col] & #L123 Suffix Parsing + Native Codec Support ---- */
@@ -450,6 +502,30 @@ static b32 nlk_parse_hash_line(Str frag, i64 *out_line, i32 *out_col) {
     return 1;
 }
 
+static b32 nlk_parse_paren_line_col(Str raw, Str *out_base, i64 *out_line, i32 *out_col) {
+    if (raw.len < NLK_DRIVE_PFX_LEN || raw.data[raw.len - 1] != ')') return 0;
+    isize lp = nlk_rfind_leaf_char(raw, raw.len - 2, '(');
+    if (lp <= 0) return 0;
+    Str inner = str_slice(raw, lp + 1, raw.len - 1);
+    isize comma = str_find(inner, STR(","));
+    i64 ln = 0;
+    i32 col = 0;
+    if (comma > 0) {
+        i64 cn = 0;
+        if (!nlk_parse_pos_int(str_slice(inner, 0, comma), &ln) ||
+            !nlk_parse_pos_int(str_slice(inner, comma + 1, inner.len), &cn)) {
+            return 0;
+        }
+        col = (i32)i64_clamp(1, cn, (i64)I32_MAX);
+    } else if (!nlk_parse_pos_int(inner, &ln)) {
+        return 0;
+    }
+    if (out_base) *out_base = str_slice(raw, 0, lp);
+    if (out_line) *out_line = ln;
+    if (out_col) *out_col = col;
+    return 1;
+}
+
 static void nlk_split_line_col(Str raw, Str *out_base, i64 *out_line, i32 *out_col) {
     Str base = raw;
     i64 line = 0;
@@ -457,6 +533,8 @@ static void nlk_split_line_col(Str raw, Str *out_base, i64 *out_line, i32 *out_c
     isize hi = nlk_rfind_leaf_char(raw, raw.len - 1, '#');
     if (hi > 0 && nlk_parse_hash_line(str_slice(raw, hi + 1, raw.len), &line, &col)) {
         base = str_slice(raw, 0, hi);
+    } else if (nlk_parse_paren_line_col(raw, &base, &line, &col)) {
+        /* Matched Unity / C# compiler path(line,col) or path(line) */
     } else {
         isize c1 = nlk_rfind_leaf_char(raw, raw.len - 1, ':');
         i64 n1 = 0;
@@ -716,4 +794,45 @@ static i64 nlk_find_heading_line(const NoteDoc *doc, SynLang lang, Str anchor) {
     if (pri_nm != IDX_NONE) return pri_nm;
     if (org_ex != IDX_NONE) return org_ex;
     return org_nm;
+}
+
+/* ---- Optional Unity GUID / fileID / Project-Root Hooks (Guarded for Standalone Tests) ---- */
+
+static b32 nlk_unity_resolve_project_path(const NoteApp *app, const NoteTab *tab, Str base,
+                                          char *out_path, isize out_cap) {
+#ifdef NOTE_UNITY_META_INCLUDED
+    return note_unity_link_resolve_project_path(app, tab, base, out_path, out_cap);
+#else
+    (void)app;
+    (void)tab;
+    (void)base;
+    (void)out_path;
+    (void)out_cap;
+    return 0;
+#endif
+}
+
+static b32 nlk_unity_format_tooltip(NoteApp *app, const NoteTab *tab, Str target,
+                                    char *out, isize cap) {
+#ifdef NOTE_UNITY_META_INCLUDED
+    return note_unity_link_format_tooltip(app, tab, target, out, cap);
+#else
+    (void)app;
+    (void)tab;
+    (void)target;
+    (void)out;
+    (void)cap;
+    return 0;
+#endif
+}
+
+static b32 nlk_unity_open_target(NoteApp *app, NoteTab *tab, Str target) {
+#ifdef NOTE_UNITY_META_INCLUDED
+    return note_unity_link_open_target(app, tab, target);
+#else
+    (void)app;
+    (void)tab;
+    (void)target;
+    return 0;
+#endif
 }

@@ -343,11 +343,17 @@ static b32 note_links_resolve_path(const NoteApp *app, const NoteTab *tab, Str r
     nlk_normalize_path(cands[ncand++], PATH_CAP);
 
     const char *chosen = cands[0];
+    b32 found_disk = 0;
     for (i32 i = 0; i < ncand; ++i) {
         if (os_fs_stat(cands[i], 0, 0, 0)) {
             chosen = cands[i];
+            found_disk = 1;
             break;
         }
+    }
+    if (!found_disk && nlk_unity_resolve_project_path(app, tab, base, out_path, out_cap)) {
+        scratch_end(scratch);
+        return 1;
     }
     cstr_copy_cstr(out_path, out_cap, chosen);
     scratch_end(scratch);
@@ -581,6 +587,7 @@ b32 note_links_format_tooltip(NoteApp *app, const NoteTab *tab, Str raw_target, 
     if (!out || cap <= 1) return 0;
     out[0] = 0;
     Str s = nlk_strip_angle_trim(raw_target);
+    if (app && s.len > 0 && nlk_unity_format_tooltip(app, tab, s, out, cap)) return out[0] != 0;
     if (app && s.len > 0 && note_plumber_route(app, (NoteTab *)tab, s, out, cap, 0)) return out[0] != 0;
     NoteLinkKind kind = nlk_classify_target(s);
     if (kind == NLK_KIND_NONE) return 0;
@@ -730,6 +737,7 @@ b32 note_links_open_target(NoteApp *app, NoteTab *tab, Str raw_target) {
         note_app_set_status(app, "Blocked unsafe link scheme");
         return 0;
     }
+    if (nlk_unity_open_target(app, tab, s)) return 1;
     if (note_plumber_route(app, tab, s, 0, 0, 1)) return 1;
 
     NoteLinkKind kind = nlk_classify_target(s);
