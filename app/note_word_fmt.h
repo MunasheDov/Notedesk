@@ -274,11 +274,41 @@ static b32 note_word_try_insert_pending_fmt(NoteApp *app, NoteTab *tab, Str type
         if (found_span) {
             isize in_s = best_s + tot_open_l;
             isize in_e = best_e - tot_close_l;
-            if (pos >= in_e) {
+            u32 kept_end = 0u;
+            isize adj_e = in_e;
+            while (adj_e > pos) {
+                b32 matched = 0;
+                for (isize k = 0; k < countof(kWordFmtDelims); ++k) {
+                    if (rem & kWordFmtDelims[k].bit) continue;
+                    Str cl = str_from_cstr(kWordFmtDelims[k].close);
+                    if (adj_e >= cl.len && str_eq_nocase(str_slice(line, adj_e - cl.len, adj_e), cl)) {
+                        adj_e -= cl.len;
+                        kept_end |= kWordFmtDelims[k].bit;
+                        matched = 1;
+                        break;
+                    }
+                }
+                if (!matched) break;
+            }
+            isize adj_s = in_s;
+            while (adj_s < pos) {
+                b32 matched = 0;
+                for (isize k = 0; k < countof(kWordFmtDelims); ++k) {
+                    if (rem & kWordFmtDelims[k].bit) continue;
+                    Str o = str_from_cstr(kWordFmtDelims[k].open);
+                    if (adj_s + o.len <= pos && str_eq_nocase(str_slice(line, adj_s, adj_s + o.len), o)) {
+                        adj_s += o.len;
+                        matched = 1;
+                        break;
+                    }
+                }
+                if (!matched) break;
+            }
+            if (pos >= adj_e) {
                 /* Cursor is right at end of styled span: step past closing delimiter */
                 rep_lo = lstart + (i64)best_e;
                 rep_hi = rep_lo;
-            } else if (pos <= in_s) {
+            } else if (pos <= adj_s) {
                 /* Cursor is right at start of styled span: insert before opening delimiter */
                 rep_lo = lstart + (i64)best_s;
                 rep_hi = rep_lo;
@@ -294,6 +324,7 @@ static b32 note_word_try_insert_pending_fmt(NoteApp *app, NoteTab *tab, Str type
                 mem_copy(post_buf, r_open, (usize)rol);
                 post_len = rol;
             }
+            (void)kept_end;
         }
     }
 
@@ -497,14 +528,26 @@ static b32 word_fmt_toggle_inline(NoteTab *tab, NoteWordFmtCmd cmd, Str open, St
                 isize left_n = w0 - in_s;
                 isize word_n = w1 - w0;
                 isize right_n = in_e - w1;
+                b32 only_delim = 1;
+                for (isize k = in_s; k < w0 && only_delim; ++k) {
+                    if (word_fmt_is_word_byte(line.data[k])) only_delim = 0;
+                }
+                for (isize k = w1; k < in_e && only_delim; ++k) {
+                    if (word_fmt_is_word_byte(line.data[k])) only_delim = 0;
+                }
                 isize cap = (ee - es) + open.len + close.len + WFMT_EXTRA_CAP;
                 u8 *ob = arena_push_raw(scratch.arena, u8, (usize)cap);
                 if (ob) {
                     isize p = 0;
-                    if (left_n > 0) word_fmt_append_wrapped(ob, &p, open, str_make(line.data + in_s, left_n), close);
-                    i64 ncur = lstart + (i64)es + (i64)p + (i64)(pos - w0);
-                    word_fmt_append_wrapped(ob, &p, STR_EMPTY, str_make(line.data + w0, word_n), STR_EMPTY);
-                    if (right_n > 0) word_fmt_append_wrapped(ob, &p, open, str_make(line.data + w1, right_n), close);
+                    i64 ncur = lstart + (i64)es + (i64)(pos - in_s);
+                    if (only_delim) {
+                        word_fmt_append_wrapped(ob, &p, STR_EMPTY, str_make(line.data + in_s, in_e - in_s), STR_EMPTY);
+                    } else {
+                        if (left_n > 0) word_fmt_append_wrapped(ob, &p, open, str_make(line.data + in_s, left_n), close);
+                        ncur = lstart + (i64)es + (i64)p + (i64)(pos - w0);
+                        word_fmt_append_wrapped(ob, &p, STR_EMPTY, str_make(line.data + w0, word_n), STR_EMPTY);
+                        if (right_n > 0) word_fmt_append_wrapped(ob, &p, open, str_make(line.data + w1, right_n), close);
+                    }
                     ok = word_fmt_replace_range(tab, lstart + (i64)es, lstart + (i64)ee,
                                                 str_make(ob, p), ncur, ncur, 0, now_sec);
                 }

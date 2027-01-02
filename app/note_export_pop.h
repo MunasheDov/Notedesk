@@ -354,16 +354,72 @@ static b32 note_exp_write_delim_or_txt(NoteApp *app, i32 tab_idx, i32 opt, f64 n
         if (src_d == dst_d) {
             fmt_buf_str(&out, src);
         } else {
-            b32 in_q = 0;
-            for (isize i = 0; i < src.len && !out.oom; ++i) {
-                u8 c = src.data[i];
-                if (c == '"') {
-                    in_q = !in_q;
-                    fmt_buf_ch(&out, c);
-                } else if (!in_q && c == src_d) {
-                    fmt_buf_ch(&out, dst_d);
-                } else {
-                    fmt_buf_ch(&out, c);
+            isize pos = 0;
+            while (pos < src.len && !out.oom) {
+                b32 first_col = 1;
+                b32 row_done = 0;
+                while (!row_done && !out.oom) {
+                    if (!first_col) fmt_buf_ch(&out, dst_d);
+                    first_col = 0;
+                    FmtBuf fld = {0};
+                    if (src_d == ',' && pos < src.len && src.data[pos] == '"') {
+                        pos++;
+                        while (pos < src.len && !fld.oom) {
+                            u8 c = src.data[pos++];
+                            if (c == '"') {
+                                if (pos < src.len && src.data[pos] == '"') {
+                                    fmt_buf_ch(&fld, '"');
+                                    pos++;
+                                } else {
+                                    break;
+                                }
+                            } else {
+                                fmt_buf_ch(&fld, c);
+                            }
+                        }
+                        while (pos < src.len && src.data[pos] != ',' && src.data[pos] != '\n' && src.data[pos] != '\r') pos++;
+                    } else {
+                        while (pos < src.len && src.data[pos] != src_d && src.data[pos] != '\n' && src.data[pos] != '\r' && !fld.oom) {
+                            fmt_buf_ch(&fld, src.data[pos++]);
+                        }
+                    }
+                    Str f = (fld.len > 0) ? str_make(fld.data, fld.len) : STR_EMPTY;
+                    if (dst_d == ',') {
+                        b32 need_q = 0;
+                        for (isize k = 0; k < f.len; ++k) {
+                            u8 fc = f.data[k];
+                            if (fc == ',' || fc == '"' || fc == '\n' || fc == '\r') {
+                                need_q = 1;
+                                break;
+                            }
+                        }
+                        if (need_q) {
+                            fmt_buf_ch(&out, '"');
+                            for (isize k = 0; k < f.len; ++k) {
+                                if (f.data[k] == '"') fmt_buf_ch(&out, '"');
+                                fmt_buf_ch(&out, f.data[k]);
+                            }
+                            fmt_buf_ch(&out, '"');
+                        } else {
+                            fmt_buf_str(&out, f);
+                        }
+                    } else {
+                        for (isize k = 0; k < f.len; ++k) {
+                            u8 fc = f.data[k];
+                            fmt_buf_ch(&out, (fc == '\t' || fc == '\n' || fc == '\r') ? ' ' : fc);
+                        }
+                    }
+                    fmt_buf_free(&fld);
+                    if (pos < src.len && src.data[pos] == src_d) {
+                        pos++;
+                    } else {
+                        if (pos < src.len && src.data[pos] == '\r') pos++;
+                        if (pos < src.len && src.data[pos] == '\n') {
+                            fmt_buf_ch(&out, '\n');
+                            pos++;
+                        }
+                        row_done = 1;
+                    }
                 }
             }
         }

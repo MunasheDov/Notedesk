@@ -224,7 +224,13 @@ static i32 prose_split_tbl(Str line, Str cells[PROSE_TBL_MAX_COLS]) {
     i32 cols = 0;
     for (isize i = s; i <= e && cols < PROSE_TBL_MAX_COLS; ) {
         isize nxt = i;
-        while (nxt < e && t.data[nxt] != '|') nxt++;
+        while (nxt < e && t.data[nxt] != '|') {
+            if (t.data[nxt] == '\\' && nxt + 1 < e) {
+                nxt += 2;
+                continue;
+            }
+            nxt++;
+        }
         cells[cols++] = str_trim(str_slice(t, i, nxt));
         if (nxt >= e) break;
         i = nxt + 1;

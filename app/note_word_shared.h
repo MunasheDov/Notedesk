@@ -52,9 +52,12 @@ static inline b32 note_word_find_enclosing_tag(Str line, isize pos, Str open, St
                                                isize *out_s, isize *out_e) {
     if (line.len < open.len + close.len) return 0;
     b32 single_star = (open.len == 1 && open.data[0] == '*' && close.len == 1 && close.data[0] == '*');
+    b32 double_star = (open.len == 2 && open.data[0] == '*' && open.data[1] == '*' &&
+                       close.len == 2 && close.data[0] == '*' && close.data[1] == '*');
     isize p = 0;
     b32 in_span = 0;
     isize span_s = 0;
+    b32 span_triple = 0;
     while (p < line.len) {
         if (line.data[p] == '\\' && p + 1 < line.len) {
             p += 2;
@@ -62,19 +65,27 @@ static inline b32 note_word_find_enclosing_tag(Str line, isize pos, Str open, St
         }
         if (!in_span) {
             if (p + open.len <= line.len && str_eq_nocase(str_slice(line, p, p + open.len), open)) {
-                if (single_star && p + 1 < line.len && line.data[p + 1] == '*') {
+                b32 is_triple = (p + 2 < line.len && line.data[p] == '*' && line.data[p + 1] == '*' && line.data[p + 2] == '*');
+                if (single_star && p + 1 < line.len && line.data[p + 1] == '*' && !is_triple) {
                     p += 2;
                     continue;
                 }
                 in_span = 1;
                 span_s = p;
+                span_triple = (single_star || double_star) && is_triple;
                 p += open.len;
                 continue;
             }
         } else if (p + close.len <= line.len && str_eq_nocase(str_slice(line, p, p + close.len), close)) {
             if (single_star && p + 1 < line.len && line.data[p + 1] == '*') {
-                p += 2;
-                continue;
+                if (span_triple && p + 2 < line.len && line.data[p + 2] == '*') {
+                    p += 2;
+                } else {
+                    p += 2;
+                    continue;
+                }
+            } else if (double_star && span_triple && p + 2 < line.len && line.data[p + 2] == '*') {
+                p += 1;
             }
             isize span_e = p + close.len;
             if (pos >= span_s + open.len && pos <= p) {
@@ -83,6 +94,7 @@ static inline b32 note_word_find_enclosing_tag(Str line, isize pos, Str open, St
                 return 1;
             }
             in_span = 0;
+            span_triple = 0;
             p = span_e;
             continue;
         }

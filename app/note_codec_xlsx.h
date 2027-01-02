@@ -595,6 +595,18 @@ static b32 ods_parse_content_xml(Str xml, Arena *a, OdsParseOut *out) {
                 re.pending_empty = 0;
                 re.csv_row = 0;
                 re.emitted = 0;
+                in_row = 0;
+                in_cell = 0;
+                in_p = 0;
+                had_p = 0;
+                if (re.max_col > 0) mem_zero(re.cells, (usize)re.max_col * sizeof(Str));
+                if (re.cell_sids && re.style_max_col > 0) mem_zero(re.cell_sids, (usize)re.style_max_col * sizeof(u16));
+                re.max_col = 0;
+                re.style_max_col = 0;
+                re.has_text = 0;
+                re.row_sid = 0u;
+                arena_temp_end(re.rtmp);
+                re.rtmp = arena_temp_begin(row_a);
                 stop_rows = 0;
                 while (xlsx_next_attr(&xr, &at)) {
                     if (str_eq(at.name, STR("name"))) sheet_name = xml_unescape(a, at.value);
@@ -676,6 +688,18 @@ static b32 ods_parse_content_xml(Str xml, Arena *a, OdsParseOut *out) {
                     out->sheet_count++;
                 }
                 if (tbl_depth == 1) {
+                    in_row = 0;
+                    in_cell = 0;
+                    in_p = 0;
+                    had_p = 0;
+                    if (re.max_col > 0) mem_zero(re.cells, (usize)re.max_col * sizeof(Str));
+                    if (re.cell_sids && re.style_max_col > 0) mem_zero(re.cell_sids, (usize)re.style_max_col * sizeof(u16));
+                    re.max_col = 0;
+                    re.style_max_col = 0;
+                    re.has_text = 0;
+                    re.row_sid = 0u;
+                    arena_temp_end(re.rtmp);
+                    re.rtmp = arena_temp_begin(row_a);
                     note_sheet_styles_free(sh_st);
                     sh_st = 0;
                 }

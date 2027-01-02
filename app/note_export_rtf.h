@@ -327,9 +327,9 @@ static void rtf_para_emit_cp(RtfPara *p, const RtfState *st, u32 cp) {
 static void rtf_para_flush(NoteExpBuf *md, RtfPara *p, b32 emit_nl) {
     rtf_para_close_styles(p, 0);
     if (p->has_nonws) {
-        if (p->align == PROSE_ALIGN_CENTER) note_exp_buf_cstr(md, "<!-- align:center -->");
-        else if (p->align == PROSE_ALIGN_RIGHT) note_exp_buf_cstr(md, "<!-- align:right -->");
-        else if (p->align == PROSE_ALIGN_JUSTIFY) note_exp_buf_cstr(md, "<!-- align:justify -->");
+        if (p->align == PROSE_ALIGN_CENTER) note_exp_buf_cstr(md, "<!-- align:center -->\n");
+        else if (p->align == PROSE_ALIGN_RIGHT) note_exp_buf_cstr(md, "<!-- align:right -->\n");
+        else if (p->align == PROSE_ALIGN_JUSTIFY) note_exp_buf_cstr(md, "<!-- align:justify -->\n");
 
         if (p->all_bold && p->max_fs >= RTF_FS_H1_MIN) {
             note_exp_buf_cstr(md, "# ");
@@ -383,6 +383,9 @@ b32 note_rtf_to_markdown(Arena *a, Str rtf_bytes, Str *out_md) {
     isize len = rtf_bytes.len;
     const u8 *d = rtf_bytes.data;
     i32 skip_fallback = 0;
+    i32 overflow_depth = 0;
+    i32 tbl_cols = 0;
+    i32 tbl_rows = 0;
     u32 pending_hi_surr = 0;
 
     while (i < len && !md.oom) {
@@ -393,12 +396,15 @@ b32 note_rtf_to_markdown(Arena *a, Str rtf_bytes, Str *out_md) {
             if (depth + 1 < RTF_STACK_MAX) {
                 stack[depth + 1] = stack[depth];
                 depth++;
+            } else {
+                overflow_depth++;
             }
             i++;
             continue;
         }
         if (c == '}') {
-            if (depth > 0) depth--;
+            if (overflow_depth > 0) overflow_depth--;
+            else if (depth > 0) depth--;
             i++;
             continue;
         }
@@ -473,6 +479,32 @@ b32 note_rtf_to_markdown(Arena *a, Str rtf_bytes, Str *out_md) {
 
             if (str_eq(ws, STR("par")) || str_eq(ws, STR("line"))) {
                 rtf_para_flush(&md, &para, 1);
+            } else if (str_eq(ws, STR("cell"))) {
+                rtf_para_close_styles(&para, 0);
+                if (tbl_cols == 0) note_exp_buf_cstr(&md, "| ");
+                else note_exp_buf_cstr(&md, " | ");
+                if (para.styled.len > 0) note_exp_buf_put(&md, para.styled.data, para.styled.len);
+                para.plain.len = 0;
+                para.styled.len = 0;
+                para.open_styles = 0;
+                para.has_nonws = 0;
+                para.all_bold = 1;
+                para.max_fs = 0;
+                para.has_any = 0;
+                tbl_cols++;
+            } else if (str_eq(ws, STR("row"))) {
+                if (tbl_cols > 0) {
+                    note_exp_buf_cstr(&md, " |\n");
+                    if (tbl_rows == 0) {
+                        note_exp_buf_char(&md, '|');
+                        for (i32 tc = 0; tc < tbl_cols; ++tc) note_exp_buf_cstr(&md, " --- |");
+                        note_exp_buf_char(&md, '\n');
+                    }
+                    tbl_rows++;
+                    tbl_cols = 0;
+                }
+            } else if (str_eq(ws, STR("trowd"))) {
+                tbl_cols = 0;
             } else if (str_eq(ws, STR("tab"))) {
                 rtf_para_emit_cp(&para, st, '\t');
             } else if (str_eq(ws, STR("page"))) {

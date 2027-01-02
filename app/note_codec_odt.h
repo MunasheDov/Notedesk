@@ -421,6 +421,7 @@ static void odt_imp_on_open(OdtImportState *st, const XmlTok *tok, const OdtAttr
         st->tbl = (OdtTblState){ .active = 1 };
         st->cell_buf.len = 0;
     } else if (st->tbl.active && odt_tag_is(tok, STR("table"), STR("table-row"))) {
+        st->tbl.in_cell = 0;
         st->tbl.col_idx = 0;
         st->cell_buf.len = 0;
     } else if (st->tbl.active && odt_tag_is(tok, STR("table"), STR("table-cell"))) {
@@ -524,27 +525,31 @@ static void odt_imp_on_close(OdtImportState *st, const XmlTok *tok) {
             }
         }
         st->tbl.in_cell = 0;
-    } else if (st->tbl.active && odt_tag_is(tok, STR("table"), STR("table-row")) && st->tbl.col_idx > 0) {
-        i32 cols = (st->tbl.row_idx > 0 && st->tbl.hdr_cols > st->tbl.col_idx) ? st->tbl.hdr_cols : st->tbl.col_idx;
-        if (st->tbl.row_idx == 0) {
-            odt_imp_sep(st, 1);
-            st->tbl.hdr_cols = cols;
-        }
-        odt_imp_emit(st, STR("|"));
-        for (i32 c = 0; c < cols; ++c) {
-            odt_imp_emit(st, STR(" "));
-            if (c < st->tbl.col_idx && st->tbl.cell_lens[c] > 0) odt_imp_emit(st, str_trim(str_make(st->cell_buf.data + st->tbl.cell_starts[c], st->tbl.cell_lens[c])));
-            odt_imp_emit(st, STR(" |"));
-        }
-        odt_imp_emit(st, STR("\n"));
-        if (st->tbl.row_idx++ == 0) {
+    } else if (st->tbl.active && odt_tag_is(tok, STR("table"), STR("table-row"))) {
+        st->tbl.in_cell = 0;
+        if (st->tbl.col_idx > 0) {
+            i32 cols = (st->tbl.row_idx > 0 && st->tbl.hdr_cols > st->tbl.col_idx) ? st->tbl.hdr_cols : st->tbl.col_idx;
+            if (st->tbl.row_idx == 0) {
+                odt_imp_sep(st, 1);
+                st->tbl.hdr_cols = cols;
+            }
             odt_imp_emit(st, STR("|"));
-            for (i32 c = 0; c < cols; ++c) odt_imp_emit(st, STR(" --- |"));
+            for (i32 c = 0; c < cols; ++c) {
+                odt_imp_emit(st, STR(" "));
+                if (c < st->tbl.col_idx && st->tbl.cell_lens[c] > 0) odt_imp_emit(st, str_trim(str_make(st->cell_buf.data + st->tbl.cell_starts[c], st->tbl.cell_lens[c])));
+                odt_imp_emit(st, STR(" |"));
+            }
             odt_imp_emit(st, STR("\n"));
+            if (st->tbl.row_idx++ == 0) {
+                odt_imp_emit(st, STR("|"));
+                for (i32 c = 0; c < cols; ++c) odt_imp_emit(st, STR(" --- |"));
+                odt_imp_emit(st, STR("\n"));
+            }
         }
         st->tbl.col_idx = 0;
         st->cell_buf.len = 0;
     } else if (st->tbl.active && odt_tag_is(tok, STR("table"), STR("table"))) {
+        st->tbl.in_cell = 0;
         st->tbl.active = 0;
         st->need_blank = 1;
     } else if (odt_tag_is(tok, STR("text"), STR("list"))) {
@@ -588,7 +593,7 @@ static b32 codec_odt_import(NoteCodecImportCtx *ctx) {
             odt_imp_on_open(st, &tok, st->attrs, ac);
             if (tok.kind == XML_SELF_CLOSE_TAG) odt_imp_on_close(st, &tok);
         } else if (tok.kind == XML_CLOSE_TAG) odt_imp_on_close(st, &tok);
-        else if ((tok.kind == XML_TEXT || tok.kind == XML_CDATA) && tok.value.len > 0) {
+        else if ((tok.kind == XML_TEXT || tok.kind == XML_CDATA) && tok.value.len > 0 && st->in_body && st->skip_depth == 0) {
             ArenaTemp tmp = arena_temp_begin(st->scratch);
             Str txt = xml_unescape(st->scratch, tok.value);
             if (st->ann_state == ODT_ANN_CREATOR) xml_buf_append_raw(&st->ann_author, txt);

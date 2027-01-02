@@ -272,6 +272,7 @@ static void epubw_collect_unreferenced_assets(EpubWriteCtx *w) {
     for (i32 i = 0; i < w->ctx->assets->count && w->asset_count < EPUBW_MAX_ASSETS; ++i) {
         const NoteAsset *a = &w->ctx->assets->items[i];
         if (!a->bytes || a->len <= 0 || !a->name[0]) continue;
+        if (str_starts_with(str_from_cstr(a->name), STR("__notedesk_"))) continue;
         Str uri = str_fmt(w->scratch, "asset://%s", a->name);
         (void)epubw_register_asset(w, uri);
     }

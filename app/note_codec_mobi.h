@@ -306,9 +306,10 @@ static b32 mobi_extract_markdown(Arena *scratch, Str raw, isize max_out_bytes,
     }
 
     Str decoded = (raw_text.len > 0) ? str_make(raw_text.data, raw_text.len) : STR_EMPTY;
+    isize utf8_limit = (max_out_bytes > 0) ? max_out_bytes : MOBI_MAX_OUT_BYTES;
     Str utf8_src = (encoding == (u32)MOBI_ENC_UTF8)
                    ? str_clone(scratch, decoded)
-                   : mobi_cp1252_to_utf8(scratch, decoded, limit);
+                   : mobi_cp1252_to_utf8(scratch, decoded, utf8_limit);
     xml_buf_free(&raw_text);
 
     if (encoding != (u32)MOBI_ENC_UTF8 && title.len > 0) {
