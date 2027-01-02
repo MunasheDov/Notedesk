@@ -14,7 +14,7 @@
 #include "app/note_unity_parse.h"
 #undef NOTE_UNITY_META_NO_IMPL
 
-static b32 w34_has_span(Str src, const SynSpan *sp, i32 n, Str tok, SynTokKind kind) {
+static b32 w34u_has_span(Str src, const SynSpan *sp, i32 n, Str tok, SynTokKind kind) {
     for (i32 i = 0; i < n; ++i) {
         if (sp[i].kind != kind) continue;
         if (sp[i].start < 0 || sp[i].end > src.len || sp[i].end <= sp[i].start) continue;
@@ -94,29 +94,29 @@ static void test_w34_yaml_and_shader_lexers(void) {
         "  m_Speed: -12.5\n");
     i32 n = syn_tokenize(uy, SYN_LANG_UNITY_YAML, sp, 512);
     CHECK(n > 15);
-    CHECK(w34_has_span(uy, sp, n, STR("%YAML 1.1"), SYN_PREPROC));
-    CHECK(w34_has_span(uy, sp, n, STR("---"), SYN_PREPROC));
-    CHECK(w34_has_span(uy, sp, n, STR("!u!1"), SYN_TYPE));
-    CHECK(w34_has_span(uy, sp, n, STR("&100"), SYN_FUNC));
-    CHECK(w34_has_span(uy, sp, n, STR("stripped"), SYN_KEYWORD));
-    CHECK(w34_has_span(uy, sp, n, STR("GameObject"), SYN_TYPE));
-    CHECK(w34_has_span(uy, sp, n, STR("m_Name"), SYN_FUNC));
-    CHECK(w34_has_span(uy, sp, n, STR("\"Player\""), SYN_STRING));
-    CHECK(w34_has_span(uy, sp, n, STR("# main hero"), SYN_COMMENT));
-    CHECK(w34_has_span(uy, sp, n, STR("true"), SYN_KEYWORD));
-    CHECK(w34_has_span(uy, sp, n, STR("fileID"), SYN_FUNC));
-    CHECK(w34_has_span(uy, sp, n, STR("11500000"), SYN_NUMBER));
-    CHECK(w34_has_span(uy, sp, n, STR("aabbccddeeff00112233445566778899"), SYN_STRING));
-    CHECK(w34_has_span(uy, sp, n, STR("|-"), SYN_PREPROC));
-    CHECK(w34_has_span(uy, sp, n, STR("block scalar line"), SYN_STRING));
-    CHECK(w34_has_span(uy, sp, n, STR("-12.5"), SYN_NUMBER));
+    CHECK(w34u_has_span(uy, sp, n, STR("%YAML 1.1"), SYN_PREPROC));
+    CHECK(w34u_has_span(uy, sp, n, STR("---"), SYN_PREPROC));
+    CHECK(w34u_has_span(uy, sp, n, STR("!u!1"), SYN_TYPE));
+    CHECK(w34u_has_span(uy, sp, n, STR("&100"), SYN_FUNC));
+    CHECK(w34u_has_span(uy, sp, n, STR("stripped"), SYN_KEYWORD));
+    CHECK(w34u_has_span(uy, sp, n, STR("GameObject"), SYN_TYPE));
+    CHECK(w34u_has_span(uy, sp, n, STR("m_Name"), SYN_FUNC));
+    CHECK(w34u_has_span(uy, sp, n, STR("\"Player\""), SYN_STRING));
+    CHECK(w34u_has_span(uy, sp, n, STR("# main hero"), SYN_COMMENT));
+    CHECK(w34u_has_span(uy, sp, n, STR("true"), SYN_KEYWORD));
+    CHECK(w34u_has_span(uy, sp, n, STR("fileID"), SYN_FUNC));
+    CHECK(w34u_has_span(uy, sp, n, STR("11500000"), SYN_NUMBER));
+    CHECK(w34u_has_span(uy, sp, n, STR("aabbccddeeff00112233445566778899"), SYN_STRING));
+    CHECK(w34u_has_span(uy, sp, n, STR("|-"), SYN_PREPROC));
+    CHECK(w34u_has_span(uy, sp, n, STR("block scalar line"), SYN_STRING));
+    CHECK(w34u_has_span(uy, sp, n, STR("-12.5"), SYN_NUMBER));
 
     /* YAML block continuation init_state */
     NoteSynState yst = { SYN_ST_YAML_BLOCK, 3u, 0u, 0u };
     Str ycont = STR("    still inside scalar\n");
     i32 yn = syn_tokenize_ex(ycont, SYN_LANG_YAML, yst, sp, 512);
     CHECK(yn == 1);
-    CHECK(w34_has_span(ycont, sp, yn, STR("still inside scalar"), SYN_STRING));
+    CHECK(w34u_has_span(ycont, sp, yn, STR("still inside scalar"), SYN_STRING));
 
     /* ShaderLab / HLSL / Compute tokenization */
     Str sh = STR(
@@ -141,32 +141,32 @@ static void test_w34_yaml_and_shader_lexers(void) {
         "}\n");
     i32 sn = syn_tokenize(sh, SYN_LANG_SHADER, sp, 512);
     CHECK(sn > 20);
-    CHECK(w34_has_span(sh, sp, sn, STR("Shader"), SYN_KEYWORD));
-    CHECK(w34_has_span(sh, sp, sn, STR("\"Custom/Lit\""), SYN_STRING));
-    CHECK(w34_has_span(sh, sp, sn, STR("Properties"), SYN_KEYWORD));
-    CHECK(w34_has_span(sh, sp, sn, STR("[MainTexture]"), SYN_PREPROC));
-    CHECK(w34_has_span(sh, sp, sn, STR("2D"), SYN_TYPE));
-    CHECK(w34_has_span(sh, sp, sn, STR("SubShader"), SYN_KEYWORD));
-    CHECK(w34_has_span(sh, sp, sn, STR("CGPROGRAM"), SYN_PREPROC));
-    CHECK(w34_has_span(sh, sp, sn, STR("#pragma"), SYN_PREPROC));
-    CHECK(w34_has_span(sh, sp, sn, STR("#include"), SYN_PREPROC));
-    CHECK(w34_has_span(sh, sp, sn, STR("\"UnityCG.cginc\""), SYN_STRING));
-    CHECK(w34_has_span(sh, sp, sn, STR("/* block comment */"), SYN_COMMENT));
-    CHECK(w34_has_span(sh, sp, sn, STR("float4"), SYN_TYPE));
-    CHECK(w34_has_span(sh, sp, sn, STR("POSITION"), SYN_TYPE));
-    CHECK(w34_has_span(sh, sp, sn, STR("SV_Position"), SYN_TYPE));
-    CHECK(w34_has_span(sh, sp, sn, STR("lerp"), SYN_FUNC));
-    CHECK(w34_has_span(sh, sp, sn, STR("saturate"), SYN_FUNC));
-    CHECK(w34_has_span(sh, sp, sn, STR("UnityObjectToClipPos"), SYN_FUNC));
-    CHECK(w34_has_span(sh, sp, sn, STR("ENDCG"), SYN_PREPROC));
+    CHECK(w34u_has_span(sh, sp, sn, STR("Shader"), SYN_KEYWORD));
+    CHECK(w34u_has_span(sh, sp, sn, STR("\"Custom/Lit\""), SYN_STRING));
+    CHECK(w34u_has_span(sh, sp, sn, STR("Properties"), SYN_KEYWORD));
+    CHECK(w34u_has_span(sh, sp, sn, STR("[MainTexture]"), SYN_PREPROC));
+    CHECK(w34u_has_span(sh, sp, sn, STR("2D"), SYN_TYPE));
+    CHECK(w34u_has_span(sh, sp, sn, STR("SubShader"), SYN_KEYWORD));
+    CHECK(w34u_has_span(sh, sp, sn, STR("CGPROGRAM"), SYN_PREPROC));
+    CHECK(w34u_has_span(sh, sp, sn, STR("#pragma"), SYN_PREPROC));
+    CHECK(w34u_has_span(sh, sp, sn, STR("#include"), SYN_PREPROC));
+    CHECK(w34u_has_span(sh, sp, sn, STR("\"UnityCG.cginc\""), SYN_STRING));
+    CHECK(w34u_has_span(sh, sp, sn, STR("/* block comment */"), SYN_COMMENT));
+    CHECK(w34u_has_span(sh, sp, sn, STR("float4"), SYN_TYPE));
+    CHECK(w34u_has_span(sh, sp, sn, STR("POSITION"), SYN_TYPE));
+    CHECK(w34u_has_span(sh, sp, sn, STR("SV_Position"), SYN_TYPE));
+    CHECK(w34u_has_span(sh, sp, sn, STR("lerp"), SYN_FUNC));
+    CHECK(w34u_has_span(sh, sp, sn, STR("saturate"), SYN_FUNC));
+    CHECK(w34u_has_span(sh, sp, sn, STR("UnityObjectToClipPos"), SYN_FUNC));
+    CHECK(w34u_has_span(sh, sp, sn, STR("ENDCG"), SYN_PREPROC));
 
     /* Shader SYN_ST_SHADER_CODE_CMT continuation */
     NoteSynState scmt = { SYN_ST_SHADER_CODE_CMT, 1u, 0u, 0u };
     Str sh2 = STR("still comment */ half3 col = normalize(n);\n");
     i32 sn2 = syn_tokenize_ex(sh2, SYN_LANG_SHADER, scmt, sp, 512);
-    CHECK(w34_has_span(sh2, sp, sn2, STR("still comment */"), SYN_COMMENT));
-    CHECK(w34_has_span(sh2, sp, sn2, STR("half3"), SYN_TYPE));
-    CHECK(w34_has_span(sh2, sp, sn2, STR("normalize"), SYN_FUNC));
+    CHECK(w34u_has_span(sh2, sp, sn2, STR("still comment */"), SYN_COMMENT));
+    CHECK(w34u_has_span(sh2, sp, sn2, STR("half3"), SYN_TYPE));
+    CHECK(w34u_has_span(sh2, sp, sn2, STR("normalize"), SYN_FUNC));
 
     scratch_end(sc);
 }

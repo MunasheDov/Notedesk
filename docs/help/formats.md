@@ -6,7 +6,7 @@ NoteDesk opens, edits, and exports everyday text, code, document, table, and dat
 
 ## Text and Code
 
-- **30+ Built-in Languages**: Plain Text, C, C++, Python, Rust, JavaScript/TypeScript, Shell, Go, Java, C#, SQL, HTML, CSS, JSON, Assembly, Lua, Zig, Haskell, Lisp, Diff, INI, Markdown, Odin, TOML, CSV, TSV, Org, AsciiDoc, reStructuredText, LaTeX, XML, and more.
+- **40 Built-in Languages**: Plain Text, C, C++, Python, Rust, JavaScript/TypeScript, Shell, Go, Java, C#, SQL, HTML, CSS, JSON, Assembly, Lua, Zig, Haskell, Lisp, Diff, INI, Markdown, Odin, TOML, YAML, UnityYAML, ShaderLab/HLSL/Cg/Compute, CSV, TSV, Org, AsciiDoc, reStructuredText, LaTeX, XML/SVG, Makefile, GDScript, Godot Scene, Graphviz DOT, Wavefront OBJ/MTL, and Log files.
 - **Custom Languages**: Place `.ini` language files in your `langs/` settings folder to add syntax colors for other languages.
 - **Large and Binary Files**: Very large files open quickly without loading everything at once. Switch to **Hex View** to inspect raw bytes.
 
@@ -24,7 +24,9 @@ NoteDesk opens, edits, and exports everyday text, code, document, table, and dat
 | PDF (`.pdf`) | — | Export PDF | Page layout |
 | Tables (`.csv`, `.tsv`) | Yes | Yes | Table grid or raw text |
 | Workbooks (`.xlsx`, `.ods`) | Yes | Multi-sheet | Table grid with sheet tabs |
-| Structured Data (`.json`) | Yes | Yes | Tree view or raw text |
+| Structured Data (`.json`, `.asmdef`, `.inputactions`, `.shadergraph`) | Yes | Yes | Tree view or raw text |
+| Unity Assets (`.unity`, `.prefab`, `.mat`, `.asset`, `.anim`, `.controller`) | Yes | Yes | Hierarchy / Material Inspector or UnityYAML source |
+| Unity Shaders & UI (`.shader`, `.hlsl`, `.cginc`, `.compute`, `.uxml`, `.uss`) | Yes | Yes | Syntax-highlighted code with folding |
 | SQLite (`.sqlite`, `.db`, `.sqlite3`) | Yes | Export CSV / edit with plugin | Table browser and SQL console |
 
 ## Comparing Files
