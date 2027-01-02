@@ -136,14 +136,20 @@ static void note_handle_editor_keys(NoteApp *app, NoteTab *tab, const OS_Input *
                 moved = 1;
             }
         } else if (k == OS_KEY_HOME) {
-            if (ctrl) doc_move_cursor(&tab->doc, 0, shift);
-            else doc_move_home(&tab->doc, shift);
-            tab->preferred_x_px = IDX_NONE;
+            if (ctrl) {
+                doc_move_cursor(&tab->doc, 0, shift);
+                tab->preferred_x_px = IDX_NONE;
+            } else {
+                editor_move_home_end(app, tab, 0, shift, 0);
+            }
             moved = 1;
         } else if (k == OS_KEY_END) {
-            if (ctrl) doc_move_cursor(&tab->doc, tab->doc.total_bytes, shift);
-            else doc_move_end(&tab->doc, shift);
-            tab->preferred_x_px = IDX_NONE;
+            if (ctrl) {
+                doc_move_cursor(&tab->doc, tab->doc.total_bytes, shift);
+                tab->preferred_x_px = IDX_NONE;
+            } else {
+                editor_move_home_end(app, tab, 1, shift, 0);
+            }
             moved = 1;
         } else if (k == OS_KEY_PAGE_UP) {
             editor_move_vertical_visual(app, tab, -page_lines, shift);

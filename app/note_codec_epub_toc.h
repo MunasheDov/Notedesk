@@ -12,7 +12,8 @@
 
 enum {
     EPUB_TOC_MAX_ENTRIES  = 512,
-    EPUB_TOC_MAX_ANCHORS  = 2048,
+    EPUB_TOC_MAX_ANCHORS  = 16384,
+    EPUB_TOC_CH_RESERVE   = 256,
     EPUB_TOC_MAX_HEADINGS = 512,
     EPUB_TOC_MAX_LEVEL    = 4,
     EPUB_TOC_MIN_BLOCK_N  = 2,
@@ -21,6 +22,8 @@ enum {
     EPUB_TOC_SLUG_CAP     = 128,
     EPUB_TOC_LINE_CAP     = 64,
     EPUB_TOC_SYNTH_CAP    = 32,
+    EPUB_URI_ENC_MUL      = 3,
+    EPUB_URI_HEX_MASK     = 0x0Fu,
 };
 
 typedef struct {
@@ -130,12 +133,13 @@ static void epub_toc_push(EpubTocList *toc, Arena *a, Str title, Str href_path, 
 }
 
 static void epub_anchor_push(EpubAnchorTable *at, Arena *a, Str zip_path, Str id, i64 line) {
-    if (!at || !at->items || at->count >= at->cap || zip_path.len <= 0) return;
+    if (!at || !at->items || zip_path.len <= 0) return;
     Str clean_id = str_trim(id);
-    for (i32 i = 0; i < at->count; ++i) {
-        if (str_eq(at->items[i].zip_path, zip_path) && str_eq(at->items[i].id, clean_id)) {
-            return;
-        }
+    i32 limit = (clean_id.len > 0 && at->cap > EPUB_TOC_CH_RESERVE)
+                ? (at->cap - EPUB_TOC_CH_RESERVE) : at->cap;
+    if (at->count >= limit) return;
+    for (i32 i = at->count - 1; i >= 0 && str_eq(at->items[i].zip_path, zip_path); --i) {
+        if (str_eq(at->items[i].id, clean_id)) return;
     }
     EpubAnchor *an = &at->items[at->count++];
     an->zip_path = zip_path;
@@ -566,6 +570,100 @@ static void epub_store_toc_asset(NoteAssetStore **assets, const EpubTocList *toc
     }
     if (tsv.len > 0) {
         (void)note_asset_store_add(assets, STR("__notedesk_toc__.tsv"),
+                                   STR("text/tab-separated-values"), tsv.data, tsv.len);
+    }
+    xml_buf_free(&tsv);
+}
+
+static Str epub_clean_link_label(Arena *a, Str raw) {
+    if (!a || raw.len <= 0 || !raw.data) return STR_EMPTY;
+    u8 *dst = arena_push_raw(a, u8, raw.len + 1);
+    isize out = 0;
+    b32 pending_sp = 0;
+    for (isize i = 0; i < raw.len; ++i) {
+        u8 c = raw.data[i];
+        if (c == '[' || c == ']' || ascii_is_space(c)) {
+            if (out > 0) pending_sp = 1;
+            continue;
+        }
+        if (pending_sp) {
+            dst[out++] = ' ';
+            pending_sp = 0;
+        }
+        dst[out++] = c;
+    }
+    dst[out] = 0u;
+    return str_make(dst, out);
+}
+
+static Str epub_uri_encode_part(Arena *a, Str s) {
+    if (!a || s.len <= 0 || !s.data) return STR_EMPTY;
+    static const char kHex[] = "0123456789ABCDEF";
+    u8 *dst = arena_push_raw(a, u8, s.len * EPUB_URI_ENC_MUL + 1);
+    isize n = 0;
+    for (isize i = 0; i < s.len; ++i) {
+        u8 ch = s.data[i];
+        if (ch <= (u8)ASCII_SPACE || ch == '(' || ch == ')' || ch == '<' || ch == '>' || ch == '#') {
+            dst[n++] = '%';
+            dst[n++] = (u8)kHex[(ch >> EPUB_PCT_SHIFT) & (u8)EPUB_URI_HEX_MASK];
+            dst[n++] = (u8)kHex[ch & (u8)EPUB_URI_HEX_MASK];
+        } else {
+            dst[n++] = ch;
+        }
+    }
+    dst[n] = 0u;
+    return str_make(dst, n);
+}
+
+static Str epub_rewrite_link_href(Arena *a, Str ch_path, Str ch_dir, Str raw_href) {
+    Str s = str_trim(raw_href);
+    if (s.len <= 0 || epub_is_remote_uri(s) || str_starts_with_nocase(s, STR("tel:")) ||
+        str_starts_with_nocase(s, STR("urn:")) || str_starts_with_nocase(s, STR("ftp:")) ||
+        str_starts_with_nocase(s, STR("javascript:"))) {
+        return s;
+    }
+    Str tpath = STR_EMPTY;
+    Str tfrag = STR_EMPTY;
+    epub_toc_split_href(a, ch_dir, s, &tpath, &tfrag);
+    if (tpath.len <= 0) {
+        if (tfrag.len <= 0) return s;
+        tpath = ch_path;
+    }
+    if (tpath.len <= 0) return s;
+    Str ep = epub_uri_encode_part(a, tpath);
+    if (tfrag.len > 0) {
+        Str ef = epub_uri_encode_part(a, tfrag);
+        return str_fmt(a, "epub://%.*s#%.*s", (i32)ep.len, ep.cdata, (i32)ef.len, ef.cdata);
+    }
+    return str_fmt(a, "epub://%.*s", (i32)ep.len, ep.cdata);
+}
+
+static void epub_tsv_append_clean(XmlBuf *tsv, Str s) {
+    for (isize k = 0; k < s.len; ++k) {
+        u8 c = s.data[k];
+        if (c == '\t' || c == '\r' || c == '\n') c = ' ';
+        if (!xml_buf_append_raw(tsv, str_make(&c, 1))) break;
+    }
+}
+
+static void epub_store_anchors_asset(NoteAssetStore **assets, const EpubAnchorTable *anchors,
+                                     i64 line_offset, i64 max_line) {
+    if (!assets || !anchors || anchors->count <= 0) return;
+    XmlBuf tsv;
+    mem_zero(&tsv, sizeof(tsv));
+    char pfx[EPUB_TOC_LINE_CAP];
+    for (i32 i = 0; i < anchors->count; ++i) {
+        const EpubAnchor *an = &anchors->items[i];
+        i64 ln = i64_clamp(0, an->line + line_offset, max_line);
+        cstr_fmt(pfx, (isize)sizeof(pfx), "%lld\t", ln);
+        if (!xml_buf_append_raw(&tsv, str_from_cstr(pfx))) break;
+        epub_tsv_append_clean(&tsv, an->zip_path);
+        if (!xml_buf_append_raw(&tsv, STR("\t"))) break;
+        epub_tsv_append_clean(&tsv, an->id);
+        if (!xml_buf_append_raw(&tsv, STR("\n"))) break;
+    }
+    if (tsv.len > 0) {
+        (void)note_asset_store_add(assets, STR("__notedesk_anchors__.tsv"),
                                    STR("text/tab-separated-values"), tsv.data, tsv.len);
     }
     xml_buf_free(&tsv);

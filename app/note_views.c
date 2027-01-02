@@ -290,6 +290,17 @@ static b32 note_handle_global_shortcuts(NoteApp *app, NoteTab *tab, const OS_Inp
                 if (tab->hex_mode && (cid == CMD_FIND || cid == CMD_GOTO_LINE || cid == CMD_COPY)) continue;
                 if (tab->view_id == VIEW_JSON_TREE && (cid == CMD_FIND || cid == CMD_COPY)) continue;
                 if (tab->view_id == VIEW_SQLITE && cid == CMD_FIND) continue;
+                if (tab->view_id == VIEW_HTML_WYSIWYG) {
+                    if (cid == CMD_COPY || cid == CMD_SELECT_ALL) continue;
+                    if (cid == CMD_UNDO || cid == CMD_REDO || cid == CMD_CUT || cid == CMD_PASTE ||
+                        cid == CMD_DELETE_LINE || cid == CMD_DUPLICATE_LINE ||
+                        cid == CMD_MOVE_LINE_UP || cid == CMD_MOVE_LINE_DOWN ||
+                        cid == CMD_TOGGLE_COMMENT || cid == CMD_INSERT_DATETIME ||
+                        cid == CMD_TOGGLE_CHECKBOX) {
+                        consumed = 1;
+                        continue;
+                    }
+                }
             }
         }
         if (cid != CMD_NONE) {
@@ -707,6 +718,8 @@ b32 note_app_update_and_render(NoteApp *app, const OS_Input *inp, SwCanvas *canv
                                (syn_lang_is_table(tab->lang) && tab->md_wysiwyg)) &&
                        !tab->doc.is_binary && !tab->is_diff) {
                 note_table_handle_keys(app, tab, inp, now_sec, &pre_redraw);
+            } else if (tab && tab->view_id == VIEW_HTML_WYSIWYG && !tab->is_diff && !tab->doc.is_binary) {
+                note_html_wy_handle_keys(app, tab, inp, now_sec, &pre_redraw);
             } else if (tab && tab->lang == SYN_LANG_MARKDOWN && tab->md_wysiwyg && !tab->doc.is_binary &&
                        md_tbl_is_active(tab)) {
                 md_tbl_handle_keys(app, tab, inp, now_sec, &pre_redraw);

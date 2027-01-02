@@ -9,6 +9,8 @@
 #include "widgets/w_address_bar.h"
 #include "app/note_i18n.h"
 
+static NoteTab *note_html_wy_preview_tab_for(NoteTab *tab, b32 sync_now);
+
 enum {
     NHIST_MAX_ENTRIES = 64, NHIST_VERSION = 1u, NHIST_HDR_BYTES = 16, NHIST_HDR_LEN_OFF = 8,
     NHIST_HDR_CRC_OFF = 12, NHIST_MAGIC_LEN = 4, NHIST_MAGIC_B3 = 3, NHIST_MAX_FILE_BYTES = 512 * 1024,
@@ -102,7 +104,8 @@ void note_tab_hist_push_ex(NoteTab *tab, const char *uri_or_path, i64 cursor, i6
     if (!h || h->navigating) return;
     if (BASE_HANDLE_VALID_IN(h->cur, h->count) && cstr_eq(h->entries[h->cur.v - 1u].uri, uri_or_path)) {
         NoteHistEntry *cur = &h->entries[h->cur.v - 1u];
-        if (!has_view_id || !cur->has_view_id || cur->view_id == view_id) {
+        if (!has_view_id || !cur->has_view_id ||
+            !note_view_transition_is_hist((NoteViewId)cur->view_id, (NoteViewId)view_id)) {
             cur->cursor = i64_max(0, cursor);
             cur->top_line = i64_max(0, top_line);
             cur->hex_sel_off = i64_max(0, tab->hex_sel_off);
@@ -128,6 +131,16 @@ void note_tab_hist_record_view(NoteTab *tab, u32 prev_view, u32 next_view) {
     if (!tab || tab->is_diff || prev_view == next_view) return;
     const char *key = nhist_tab_key(tab);
     if (!key[0]) return;
+    if (!note_view_transition_is_hist((NoteViewId)prev_view, (NoteViewId)next_view)) {
+        NoteTabHistory *h = (NoteTabHistory *)tab->nav_hist;
+        if (h && !h->navigating && BASE_HANDLE_VALID_IN(h->cur, h->count) &&
+            cstr_eq(h->entries[h->cur.v - 1u].uri, key)) {
+            NoteHistEntry *cur = &h->entries[h->cur.v - 1u];
+            cur->view_id = next_view;
+            cur->has_view_id = 1;
+        }
+        return;
+    }
     NoteTabHistory *h = nhist_ensure(tab);
     if (!h || h->navigating) return;
     if (h->count == 0) {
@@ -201,9 +214,11 @@ b32 note_tab_hist_get(const NoteTab *tab, i32 idx, NoteTabHistItem *out) {
 
 static void nhist_save_current(NoteTab *tab, NoteTabHistory *h) {
     if (!tab || !h || !BASE_HANDLE_VALID_IN(h->cur, h->count)) return;
+    NoteTab *nav_t = (tab->view_id == VIEW_HTML_WYSIWYG) ? note_html_wy_preview_tab_for(tab, 0) : 0;
+    if (!nav_t) nav_t = tab;
     NoteHistEntry *cur_e = &h->entries[h->cur.v - 1u];
-    cur_e->cursor = i64_max(0, tab->doc.cursor);
-    cur_e->top_line = i64_max(0, tab->top_line);
+    cur_e->cursor = i64_max(0, nav_t->doc.cursor);
+    cur_e->top_line = i64_max(0, nav_t->top_line);
     cur_e->hex_sel_off = i64_max(0, tab->hex_sel_off);
     cur_e->hex_scroll_row = i64_max(0, tab->hex_scroll_row);
     cur_e->view_id = (u32)tab->view_id;
@@ -233,16 +248,19 @@ static b32 nhist_apply_target(NoteApp *app, NoteTab *tab, NoteTabHistory *h, i32
     b32 ok = 0;
     if (same_doc) {
         ok = 1;
-        if (target_has_view && target_view < (u32)VIEW_COUNT && (NoteViewId)target_view != tab->view_id) {
+        if (target_has_view && target_view < (u32)VIEW_COUNT &&
+            note_view_transition_is_hist(tab->view_id, (NoteViewId)target_view)) {
             (void)note_tab_set_view(app, tab, (NoteViewId)target_view);
         }
-        doc_move_cursor(&tab->doc, i64_clamp(0, target_cur, tab->doc.total_bytes), 0);
-        tab->top_line = i64_clamp(0, target_top, i64_max(0, doc_total_lines(&tab->doc) - 1));
+        NoteTab *nav_t = (tab->view_id == VIEW_HTML_WYSIWYG) ? note_html_wy_preview_tab_for(tab, 1) : 0;
+        if (!nav_t) nav_t = tab;
+        doc_move_cursor(&nav_t->doc, i64_clamp(0, target_cur, nav_t->doc.total_bytes), 0);
+        nav_t->top_line = i64_clamp(0, target_top, i64_max(0, doc_total_lines(&nav_t->doc) - 1));
         tab->hex_sel_off = i64_clamp(0, target_hex_off, i64_max(0, tab->doc.total_bytes - 1));
         tab->hex_scroll_row = i64_max(0, target_hex_row);
-        tab->top_subrow = 0;
-        tab->scroll_px_off = tab->scroll_rem_px = tab->scroll_vel_px = 0.0f;
-        tab->preferred_x_px = IDX_NONE;
+        nav_t->top_subrow = 0;
+        nav_t->scroll_px_off = nav_t->scroll_rem_px = nav_t->scroll_vel_px = 0.0f;
+        nav_t->preferred_x_px = IDX_NONE;
         note_doc_mode_sync(tab);
         app->fast_paint.valid = 0;
         note_app_mark_config_dirty(app, 0, app->last_time_sec);

@@ -544,7 +544,7 @@ static void epub_flush_pending(EpubXhtmlCtx *st) {
     if (st->ch.pending_tag == EPUB_TAG_A && !st->ch.in_link && st->ch.attr_href.len > 0) {
         epub_flush_space(st);
         st->ch.in_link    = 1;
-        st->ch.link_href  = st->ch.attr_href;
+        st->ch.link_href  = epub_rewrite_link_href(st->scratch, st->ch_path, st->ch_dir, st->ch.attr_href);
         st->link_text.len = 0;
     } else if (st->ch.pending_tag == EPUB_TAG_IMG) {
         epub_emit_image(st, st->ch.attr_src, st->ch.attr_alt);
@@ -689,7 +689,7 @@ static void epub_on_close_tag(EpubXhtmlCtx *st, Str name) {
     } else if (str_eq_nocase(name, STR("a")) && st->ch.in_link) {
         st->ch.in_link = 0;
         Str lt = (st->link_text.len > 0)
-                 ? str_trim(str_make(st->link_text.data, st->link_text.len)) : STR_EMPTY;
+                 ? epub_clean_link_label(st->scratch, str_make(st->link_text.data, st->link_text.len)) : STR_EMPTY;
         if (lt.len > 0) {
             epub_begin_line(st);
             epub_out_char(st, '[');
@@ -904,9 +904,11 @@ static b32 epub_extract_markdown(Arena *scratch, Str raw, NoteAssetStore **asset
         md_buf.data[md_buf.len] = 0u;
     }
 
-    if (assets && toc.count > 0) {
+    if (assets && (toc.count > 0 || anchors.count > 0)) {
         i64 total_ln = epub_count_newlines(str_make(md_buf.data, md_buf.len)) + 1;
-        epub_store_toc_asset(assets, &toc, head_lines + toc_lines, i64_max(0, total_ln - 1));
+        i64 max_ln = i64_max(0, total_ln - 1);
+        if (toc.count > 0) epub_store_toc_asset(assets, &toc, head_lines + toc_lines, max_ln);
+        if (anchors.count > 0) epub_store_anchors_asset(assets, &anchors, head_lines + toc_lines, max_ln);
     }
 
     Str cloned = (md_buf.len > 0) ? str_clone(scratch, str_make(md_buf.data, md_buf.len)) : STR_EMPTY;

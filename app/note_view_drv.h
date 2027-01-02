@@ -28,6 +28,7 @@ enum {
     VIEW_F_PERSIST_PREF        = 1u << 7,
     VIEW_F_USE_MD_LAYOUT       = 1u << 8,
     VIEW_F_HIDE_SYNTAX_PILLS   = 1u << 9,
+    VIEW_F_HIST_VIEW           = 1u << 10,
 };
 
 static const f32 NVD_DEF_WORD_MARGIN_IN = 1.0f;
@@ -264,7 +265,7 @@ static const NoteViewDriver kNoteViewDrivers[VIEW_COUNT] = {
         .id          = VIEW_HEX,
         .slug        = "hex",
         .label       = "Hex Viewer",
-        .flags       = VIEW_F_READ_ONLY | VIEW_F_HIDE_SYNTAX_PILLS,
+        .flags       = VIEW_F_READ_ONLY | VIEW_F_HIDE_SYNTAX_PILLS | VIEW_F_HIST_VIEW,
         .can_display = nvd_hex_can_display,
         .on_enter    = nvd_hex_on_enter,
         .on_leave    = nvd_hex_on_leave,
@@ -291,7 +292,7 @@ static const NoteViewDriver kNoteViewDrivers[VIEW_COUNT] = {
         .id          = VIEW_HTML_WYSIWYG,
         .slug        = "html_wysiwyg",
         .label       = "HTML WYSIWYG",
-        .flags       = VIEW_F_IS_DOCUMENT | VIEW_F_ALLOWS_FIND | VIEW_F_ALLOWS_OUTLINE |
+        .flags       = VIEW_F_READ_ONLY | VIEW_F_IS_DOCUMENT | VIEW_F_ALLOWS_FIND | VIEW_F_ALLOWS_OUTLINE |
                        VIEW_F_PERSIST_PREF,
         .can_display = nvd_html_wy_can_display,
         .on_enter    = nvd_html_wy_on_enter,
@@ -301,7 +302,7 @@ static const NoteViewDriver kNoteViewDrivers[VIEW_COUNT] = {
         .id          = VIEW_SQLITE,
         .slug        = "sqlite",
         .label       = "SQLite Database",
-        .flags       = VIEW_F_READ_ONLY | VIEW_F_HIDE_SYNTAX_PILLS,
+        .flags       = VIEW_F_READ_ONLY | VIEW_F_HIDE_SYNTAX_PILLS | VIEW_F_HIST_VIEW,
         .can_display = nvd_sqlite_can_display,
         .on_enter    = nvd_sqlite_on_enter,
         .on_leave    = 0,
@@ -310,7 +311,7 @@ static const NoteViewDriver kNoteViewDrivers[VIEW_COUNT] = {
         .id          = VIEW_BIN_INFO,
         .slug        = "binary",
         .label       = "Binary Inspector",
-        .flags       = VIEW_F_READ_ONLY | VIEW_F_HIDE_SYNTAX_PILLS,
+        .flags       = VIEW_F_READ_ONLY | VIEW_F_HIDE_SYNTAX_PILLS | VIEW_F_HIST_VIEW,
         .can_display = nvd_bin_info_can_display,
         .on_enter    = nvd_bin_info_on_enter,
         .on_leave    = 0,
@@ -319,7 +320,7 @@ static const NoteViewDriver kNoteViewDrivers[VIEW_COUNT] = {
         .id          = VIEW_VISUAL_PREVIEW,
         .slug        = "preview",
         .label       = "Visual Preview",
-        .flags       = VIEW_F_ALLOWS_FIND | VIEW_F_ALLOWS_OUTLINE | VIEW_F_PERSIST_PREF,
+        .flags       = VIEW_F_ALLOWS_FIND | VIEW_F_ALLOWS_OUTLINE | VIEW_F_PERSIST_PREF | VIEW_F_HIST_VIEW,
         .can_display = nvd_vis_preview_can_display,
         .on_enter    = nvd_vis_preview_on_enter,
         .on_leave    = nvd_vis_preview_on_leave,
@@ -338,6 +339,11 @@ static inline u32 note_view_flags(NoteViewId id) {
 
 static inline b32 note_view_has_flag(NoteViewId id, u32 flag) {
     return ((note_view_flags(id) & flag) != 0u) ? 1 : 0;
+}
+
+static inline b32 note_view_transition_is_hist(NoteViewId a, NoteViewId b) {
+    return (a != b && (note_view_has_flag(a, VIEW_F_HIST_VIEW) ||
+                       note_view_has_flag(b, VIEW_F_HIST_VIEW))) ? 1 : 0;
 }
 
 static inline const char *note_view_label(NoteViewId id) {

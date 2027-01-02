@@ -790,11 +790,12 @@ static b32 md_handle_interactions(NoteUi *ui, NoteTab *tab, VisRowInfo *rows, co
     NoteApp *app = ui->app;
     const OS_Input *inp = ui->f.inp;
     b32 clicked = inp->btn_pressed[OS_MBTN_LEFT];
+    b32 ro_html = (tab->doc_mode == NOTE_MODE_HTML) ? 1 : 0;
     i32 hscroll = app->word_wrap ? 0 : tab->scroll_x;
     for (i32 ri = 0; ri < row_count; ++ri) {
         VisRowInfo *vr = &rows[ri];
         if (inp->mouse_y < vr->y || inp->mouse_y >= vr->y + vr->row_h) continue;
-        if (vr->md_kind == MD_ROW_TABLE_HDR || vr->md_kind == MD_ROW_TABLE_SEP || vr->md_kind == MD_ROW_TABLE_ROW) {
+        if (!ro_html && (vr->md_kind == MD_ROW_TABLE_HDR || vr->md_kind == MD_ROW_TABLE_SEP || vr->md_kind == MD_ROW_TABLE_ROW)) {
             i32 cw = 0, cx = md_fence_card_x(text_r, text_pad_x, &cw);
             return md_tbl_handle_mouse(ui, tab, vr, row_lines[ri], cx, cw, fpx, dpi, clicked);
         }
@@ -815,7 +816,7 @@ static b32 md_handle_interactions(NoteUi *ui, NoteTab *tab, VisRowInfo *rows, co
             }
             return 0;
         }
-        i32 chk_b = md_task_check_byte(row_lines[ri]);
+        i32 chk_b = ro_html ? IDX_NONE : md_task_check_byte(row_lines[ri]);
         if (chk_b != IDX_NONE) {
             Rect hit_r = {0};
             b32 chk_ok = 0;

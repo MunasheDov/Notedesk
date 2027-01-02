@@ -10,6 +10,8 @@
 #include "app/note_word_shared.h"
 #include "app/note_i18n.h"
 
+static NoteTab *note_html_wy_preview_tab_for(NoteTab *tab, b32 sync_now);
+
 enum {
     WOUT_MAX_ITEMS     = 512,
     WOUT_LABEL_CAP     = 80,
@@ -474,6 +476,10 @@ static b32 word_outline_load_toc_asset(WordOutlineCache *oc, const NoteAsset *a,
 
 static WordOutlineCache *word_outline_sync(const NoteApp *app, const NoteTab *tab) {
     if (!tab || tab->is_diff || tab->doc.is_binary) return 0;
+    if (tab->view_id == VIEW_HTML_WYSIWYG) {
+        NoteTab *pt = note_html_wy_preview_tab_for((NoteTab *)tab, 1);
+        if (pt) tab = pt;
+    }
     if (!g_word_outline_cache) {
         g_word_outline_cache = (WordOutlineCache *)os_mem_calloc(1, sizeof(WordOutlineCache));
         if (!g_word_outline_cache) return 0;
@@ -650,7 +656,9 @@ void note_word_draw_outline(NoteUi *ui, Rect side_r) {
         return;
     }
 
-    i64 cur_ln = doc_line_from_offset(&tab->doc, tab->doc.cursor);
+    NoteTab *nav_tab = (tab && tab->view_id == VIEW_HTML_WYSIWYG) ? note_html_wy_preview_tab_for(tab, 1) : 0;
+    if (!nav_tab) nav_tab = tab;
+    i64 cur_ln = doc_line_from_offset(&nav_tab->doc, nav_tab->doc.cursor);
     i32 active_idx = IDX_NONE;
     for (i32 i = 0; i < oc->count; ++i) {
         if (oc->items[i].line <= cur_ln) active_idx = i;
@@ -728,19 +736,19 @@ void note_word_draw_outline(NoteUi *ui, Rect side_r) {
             draw_rect_fill(c, rect_make(rr.x, rr.y, lv_ind, rr.h), th->accent_bg);
         }
         if (res.clicked) {
-            i64 prev_cur = tab->doc.cursor;
-            i64 prev_top = tab->top_line;
-            i64 total_ln = doc_total_lines(&tab->doc);
+            i64 prev_cur = nav_tab->doc.cursor;
+            i64 prev_top = nav_tab->top_line;
+            i64 total_ln = doc_total_lines(&nav_tab->doc);
             i64 target = i64_clamp(0, it->line, i64_max(0, total_ln - 1));
-            i64 off = doc_offset_from_line(&tab->doc, target);
-            doc_move_cursor(&tab->doc, off, 0);
-            note_fold_reveal_line(tab, target);
-            tab->top_line = target;
-            tab->top_subrow = 0;
-            tab->scroll_px_off = 0.0f;
-            tab->scroll_rem_px = 0.0f;
-            tab->scroll_vel_px = 0.0f;
-            tab->preferred_x_px = IDX_NONE;
+            i64 off = doc_offset_from_line(&nav_tab->doc, target);
+            doc_move_cursor(&nav_tab->doc, off, 0);
+            note_fold_reveal_line(nav_tab, target);
+            nav_tab->top_line = target;
+            nav_tab->top_subrow = 0;
+            nav_tab->scroll_px_off = 0.0f;
+            nav_tab->scroll_rem_px = 0.0f;
+            nav_tab->scroll_vel_px = 0.0f;
+            nav_tab->preferred_x_px = IDX_NONE;
             note_tab_hist_record_jump(tab, prev_cur, prev_top, off, target);
             app->focus = FOCUS_EDITOR;
             app->fast_paint.valid = 0;

@@ -14,7 +14,9 @@ enum {
     NHW_MAX_HEADING  = 6,  NHW_MAX_LIST_D = 8,  NHW_ENT_MAX_SCAN = 16, NHW_HEAD_TAG_LEN = 2,
     NHW_TAIL_TWO     = 2,  NHW_CLOSE_LEN  = 2,  NHW_NUM_BUF_CAP  = 24, NHW_FMT_SLOTS    = 5,
     NHW_BAR_MIN_H    = 22, NHW_BAR_PAD_M  = 6,  NHW_BAR_GAP_MIN  = 4,  NHW_BTN_PAD_MIN  = 10,
-    NHW_BAR_V_PAD    = 4,  NHW_LBL_CAP    = 128, NHW_MIN_BODY_H  = 24,
+    NHW_BAR_V_PAD    = 4,  NHW_LBL_CAP    = 128, NHW_MIN_BODY_H  = 24, NHW_FENCE_LEN    = 3,
+    NHW_PEEK_TOKS    = 1024, NHW_PEEK_BYTES = 16384, NHW_PEEK_TD_TOKS = 256, NHW_PEEK_TD_BYTES = 4096,
+    NHW_PAGE_MIN_LN  = 5,
 };
 static const f32 NHW_BAR_H_DP = 26.0f, NHW_BAR_PAD_DP = 8.0f, NHW_BAR_GAP_DP = 6.0f, NHW_BTN_PAD_DP = 16.0f;
 
@@ -34,16 +36,29 @@ static const NhwInlineSpec kNhwInlines[] = {
     { "u", 2, "<u>", "</u>" }, { "s", 3, "~~", "~~" }, { "del", 3, "~~", "~~" },
     { "strike", 3, "~~", "~~" }, { "mark", 4, "==", "==" },
 };
-enum { NHW_PEND_NONE = 0, NHW_PEND_A = 1, NHW_PEND_IMG = 2, NHW_PEND_PRE = 3, NHW_PEND_CODE = 4 };
+enum { NHW_PEND_NONE = 0, NHW_PEND_A = 1, NHW_PEND_IMG = 2, NHW_PEND_PRE = 3, NHW_PEND_CODE = 4, NHW_PEND_DIV = 5 };
 typedef struct {
     Arena *scratch;
     XmlBuf out, link_buf, cell_buf;
-    i32    skip_depth, pre_depth, code_depth, quote_depth, list_depth, tbl_cols, fmt_depth[NHW_FMT_SLOTS], list_num[NHW_MAX_LIST_D];
+    i32    skip_depth, skip_td_depth, pre_depth, code_depth, quote_depth, list_depth, tbl_cols;
+    i32    code_tbl_depth, div_depth, code_div_level, cell_pre_depth;
+    i32    fmt_depth[NHW_FMT_SLOTS], list_num[NHW_MAX_LIST_D];
     u8     list_ord[NHW_MAX_LIST_D], pend_tag;
-    b32    at_line_start, pending_space, in_link, in_table, in_cell, tbl_hdr_done, capped, oom, pre_lang_set;
-    isize  pre_fence_nl_pos;
-    Str    link_href, attr_href, attr_src, attr_alt;
+    b32    at_line_start, pending_space, in_link, in_table, in_cell, tbl_hdr_done, capped, oom;
+    b32    pre_lang_set, pre_body_started, code_div_active, cell_pre_line_open;
+    isize  pre_fence_start, pre_fence_nl_pos;
+    Str    link_href, attr_href, attr_src, attr_alt, code_div_lang, code_tbl_lang;
 } NhwCtx;
+
+static const char *const kNhwCodeTblCls[] = {
+    "sourceCode", "numberLines", "highlighttable", "rouge-table", "codehilitetable",
+};
+static const char *const kNhwLinenoCls[] = {
+    "lineNumbers", "linenos", "gutter", "rouge-gutter", "blob-num", "hljs-ln-numbers",
+};
+static const char *const kNhwCodeCellCls[] = {
+    "sourceCode", "code", "rouge-code", "blob-code",
+};
 static Str nhw_unescape(Arena *a, Str raw) {
     if (!a || !raw.data || raw.len <= 0 || str_find(raw, STR("&")) < 0) return (raw.data && raw.len > 0) ? raw : STR_EMPTY;
     u8 *dst = arena_push_raw(a, u8, raw.len + 1);
@@ -189,8 +204,51 @@ static void nhw_inline_escaped(NhwCtx *c, Str s) {
 static void nhw_text(NhwCtx *c, Str text) {
     if (c->capped || c->oom || text.len <= 0) return;
     if (c->pre_depth > 0 && !c->in_cell) {
-        nhw_out(c, text);
-        c->at_line_start = (text.data[text.len - 1] == '\n') ? 1 : 0;
+        isize i = 0;
+        if (!c->pre_body_started) {
+            b32 skipped = 0;
+            if (i < text.len && text.data[i] == '\r') {
+                i++;
+                skipped = 1;
+            }
+            if (i < text.len && text.data[i] == '\n') {
+                i++;
+                skipped = 1;
+            }
+            if (skipped || i < text.len) c->pre_body_started = 1;
+        }
+        for (; i < text.len && !c->capped && !c->oom; ++i) {
+            u8 ch = text.data[i];
+            if (ch == '\r') {
+                if (i + 1 < text.len && text.data[i + 1] == '\n') continue;
+                ch = '\n';
+            }
+            nhw_out_ch(c, (char)ch);
+            c->pre_body_started = 1;
+            c->at_line_start = (ch == '\n') ? 1 : 0;
+        }
+        return;
+    }
+    if (c->in_cell && c->cell_pre_depth > 0) {
+        for (isize i = 0; i < text.len && !c->capped && !c->oom; ++i) {
+            u8 ch = text.data[i];
+            if (ch == '\r' || ch == '\n') {
+                if (c->cell_pre_line_open) {
+                    nhw_inline(c, STR("`"));
+                    c->cell_pre_line_open = 0;
+                    c->pending_space = 1;
+                }
+                continue;
+            }
+            if (!c->cell_pre_line_open) {
+                if (ascii_is_space(ch)) continue;
+                nhw_flush_sp(c);
+                nhw_inline(c, STR("`"));
+                c->cell_pre_line_open = 1;
+            }
+            if (ch == '`') ch = '\'';
+            nhw_inline(c, str_make(&ch, 1));
+        }
         return;
     }
     for (isize i = 0; i < text.len && !c->capped && !c->oom;) {
@@ -207,6 +265,11 @@ static void nhw_text(NhwCtx *c, Str text) {
 }
 static void nhw_tbl_end_cell(NhwCtx *c) {
     if (!c->in_cell) return;
+    if (c->cell_pre_line_open) {
+        nhw_inline(c, STR("`"));
+        c->cell_pre_line_open = 0;
+    }
+    c->cell_pre_depth = 0;
     c->in_cell = c->pending_space = 0;
     Str cell = (c->cell_buf.len > 0) ? str_trim(str_make(c->cell_buf.data, c->cell_buf.len)) : STR_EMPTY;
     if (c->tbl_cols == 0) {
@@ -270,11 +333,19 @@ static b32 nhw_insert_fence_tag(NhwCtx *c, Str tag) {
     return 1;
 }
 
-static void nhw_try_class_lang(NhwCtx *c, Str cls) {
-    if (!c || c->pre_depth <= 0 || c->pre_lang_set || cls.len <= 0) return;
+static b32 nhw_cls_has_any(Str cls, const char *const *list, isize n) {
+    for (isize i = 0; i < cls.len;) {
+        while (i < cls.len && ascii_is_space(cls.data[i])) i++;
+        isize s = i;
+        while (i < cls.len && !ascii_is_space(cls.data[i])) i++;
+        if (i > s && nhw_tag_in(str_slice(cls, s, i), list, n)) return 1;
+    }
+    return 0;
+}
+
+static Str nhw_extract_class_lang(Str cls) {
     static const char *const kPfxs[] = { "language-", "lang-", "brush:" };
-    isize i = 0;
-    while (i < cls.len) {
+    for (isize i = 0; i < cls.len;) {
         while (i < cls.len && ascii_is_space(cls.data[i])) i++;
         isize s = i;
         while (i < cls.len && !ascii_is_space(cls.data[i])) i++;
@@ -288,11 +359,140 @@ static void nhw_try_class_lang(NhwCtx *c, Str cls) {
             }
         }
         SynLang lg = syn_lang_from_tag(tok);
-        if (lg != SYN_LANG_PLAIN && lg != SYN_LANG_MARKDOWN) {
-            (void)nhw_insert_fence_tag(c, tok);
-            return;
+        if (lg != SYN_LANG_PLAIN && lg != SYN_LANG_MARKDOWN) return tok;
+    }
+    return STR_EMPTY;
+}
+
+static void nhw_try_class_lang(NhwCtx *c, Str cls) {
+    if (!c || c->pre_depth <= 0 || c->pre_lang_set || cls.len <= 0) return;
+    Str lang = nhw_extract_class_lang(cls);
+    if (lang.len > 0) (void)nhw_insert_fence_tag(c, lang);
+}
+
+static b32 nhw_peek_code_table(const XmlReader *r_in, b32 in_code_div, Str *out_lang) {
+    if (out_lang) *out_lang = STR_EMPTY;
+    XmlReader peek = *r_in;
+    XmlTok tok;
+    isize end_pos = isize_min(peek.len, peek.pos + NHW_PEEK_BYTES);
+    b32 at_tbl_attrs = 1, has_code_cls = in_code_div ? 1 : 0, has_lineno_td = 0, has_th = 0;
+    b32 in_td = 0, pend_td_attrs = 0, td_has_pre = 0, td_pre_ml = 0, td_only_dig = 1;
+    i32 tbl_d = 1, tr_cnt = 0, pre_td_cnt = 0, ml_pre_cnt = 0, bad_sib_cnt = 0, td_pre_d = 0, steps = 0;
+    while (steps++ < NHW_PEEK_TOKS && peek.pos < end_pos && xml_next(&peek, &tok)) {
+        if (tok.kind == XML_ATTR) {
+            if ((at_tbl_attrs || pend_td_attrs) && str_eq_nocase(tok.name, STR("class"))) {
+                if (at_tbl_attrs && nhw_cls_has_any(tok.value, kNhwCodeTblCls, countof(kNhwCodeTblCls))) has_code_cls = 1;
+                if (pend_td_attrs && nhw_cls_has_any(tok.value, kNhwLinenoCls, countof(kNhwLinenoCls))) has_lineno_td = 1;
+                if (out_lang && out_lang->len == 0) *out_lang = nhw_extract_class_lang(tok.value);
+            }
+            continue;
+        }
+        at_tbl_attrs = pend_td_attrs = 0;
+        b32 flush_td = 0, open_td = 0;
+        if (tok.kind == XML_OPEN_TAG || tok.kind == XML_SELF_CLOSE_TAG) {
+            b32 open = (tok.kind == XML_OPEN_TAG) ? 1 : 0;
+            if (open && str_eq_nocase(tok.name, STR("table"))) tbl_d++;
+            else if (tbl_d == 1) {
+                if (open && str_eq_nocase(tok.name, STR("tr"))) tr_cnt++;
+                else if (str_eq_nocase(tok.name, STR("th"))) has_th = 1;
+                else if (open && str_eq_nocase(tok.name, STR("td"))) flush_td = open_td = 1;
+                else if (open && in_td && str_eq_nocase(tok.name, STR("pre"))) {
+                    td_has_pre = 1;
+                    td_pre_d++;
+                }
+            }
+        } else if (tok.kind == XML_CLOSE_TAG) {
+            if (str_eq_nocase(tok.name, STR("table")) && --tbl_d <= 0) break;
+            if (tbl_d == 1) {
+                if (str_eq_nocase(tok.name, STR("pre")) && td_pre_d > 0) td_pre_d--;
+                else if (str_eq_nocase(tok.name, STR("td")) || str_eq_nocase(tok.name, STR("tr"))) flush_td = 1;
+            }
+        } else if ((tok.kind == XML_TEXT || tok.kind == XML_CDATA) && in_td && tbl_d == 1) {
+            for (isize i = 0; i < tok.value.len; ++i) {
+                u8 ch = tok.value.data[i];
+                if (td_pre_d > 0 && (ch == '\n' || ch == '\r')) td_pre_ml = 1;
+                if (!ascii_is_digit(ch) && !ascii_is_space(ch)) td_only_dig = 0;
+            }
+        }
+        if (flush_td && in_td) {
+            if (td_has_pre) pre_td_cnt++;
+            if (td_pre_ml) ml_pre_cnt++;
+            if (!td_has_pre && !td_only_dig) bad_sib_cnt++;
+            in_td = 0;
+        }
+        if (open_td) {
+            in_td = pend_td_attrs = td_only_dig = 1;
+            td_has_pre = td_pre_ml = td_pre_d = 0;
         }
     }
+    if (in_td) {
+        if (td_has_pre) pre_td_cnt++;
+        if (td_pre_ml) ml_pre_cnt++;
+        if (!td_has_pre && !td_only_dig) bad_sib_cnt++;
+    }
+    return (has_code_cls || (has_lineno_td && pre_td_cnt > 0) ||
+            (tr_cnt == 1 && !has_th && ml_pre_cnt > 0 && bad_sib_cnt == 0)) ? 1 : 0;
+}
+
+static b32 nhw_peek_is_lineno_td(const XmlReader *r_in) {
+    XmlReader peek = *r_in;
+    XmlTok tok;
+    isize end_pos = isize_min(peek.len, peek.pos + NHW_PEEK_TD_BYTES);
+    b32 at_attrs = 1, has_digit = 0, has_nl = 0;
+    i32 num_runs = 0, td_d = 1, steps = 0;
+    while (steps++ < NHW_PEEK_TD_TOKS && peek.pos < end_pos && xml_next(&peek, &tok)) {
+        if (tok.kind == XML_ATTR) {
+            if (at_attrs && str_eq_nocase(tok.name, STR("class"))) {
+                if (nhw_cls_has_any(tok.value, kNhwLinenoCls, countof(kNhwLinenoCls))) return 1;
+                if (nhw_cls_has_any(tok.value, kNhwCodeCellCls, countof(kNhwCodeCellCls))) return 0;
+            }
+            continue;
+        }
+        at_attrs = 0;
+        if (tok.kind == XML_OPEN_TAG && str_eq_nocase(tok.name, STR("td"))) td_d++;
+        else if (tok.kind == XML_CLOSE_TAG) {
+            if ((str_eq_nocase(tok.name, STR("td")) && --td_d <= 0) ||
+                str_eq_nocase(tok.name, STR("tr")) || str_eq_nocase(tok.name, STR("table"))) break;
+        } else if (tok.kind == XML_TEXT || tok.kind == XML_CDATA) {
+            b32 in_num = 0;
+            for (isize i = 0; i < tok.value.len; ++i) {
+                u8 ch = tok.value.data[i];
+                if (ascii_is_digit(ch)) {
+                    has_digit = 1;
+                    if (!in_num) num_runs++;
+                    in_num = 1;
+                } else if (ascii_is_space(ch)) {
+                    if (ch == '\n' || ch == '\r') has_nl = 1;
+                    in_num = 0;
+                } else return 0;
+            }
+        }
+    }
+    return (has_digit && (has_nl || num_runs >= NHW_TAIL_TWO)) ? 1 : 0;
+}
+
+static void nhw_close_pre_fence(NhwCtx *c) {
+    Str body = (c->pre_fence_nl_pos > 0 && c->pre_fence_nl_pos + 1 < c->out.len)
+                   ? str_make(c->out.data + c->pre_fence_nl_pos + 1, c->out.len - (c->pre_fence_nl_pos + 1)) : STR_EMPTY;
+    if (!c->pre_lang_set) {
+        Str fb = (c->code_tbl_lang.len > 0) ? c->code_tbl_lang : c->code_div_lang;
+        if (fb.len > 0) (void)nhw_insert_fence_tag(c, fb);
+        else if (body.len > 0) {
+            SynLang det = syn_detect_lang(body);
+            if (det != SYN_LANG_PLAIN && det != SYN_LANG_MARKDOWN) (void)nhw_insert_fence_tag(c, syn_lang_label(det));
+        }
+    }
+    body = (c->pre_fence_nl_pos > 0 && c->pre_fence_nl_pos + 1 < c->out.len)
+               ? str_make(c->out.data + c->pre_fence_nl_pos + 1, c->out.len - (c->pre_fence_nl_pos + 1)) : STR_EMPTY;
+    b32 use_tilde = (body.len > 0 && str_find(body, STR("```")) >= 0) ? 1 : 0;
+    if (use_tilde && c->pre_fence_start >= 0 && c->pre_fence_start + NHW_FENCE_LEN <= c->out.len) {
+        mem_set(c->out.data + c->pre_fence_start, '~', (usize)NHW_FENCE_LEN);
+    }
+    c->pre_fence_start = c->pre_fence_nl_pos = 0;
+    c->pre_lang_set = c->pre_body_started = 0;
+    nhw_nl(c, 0);
+    nhw_out(c, use_tilde ? STR("~~~\n\n") : STR("```\n\n"));
+    c->at_line_start = 1;
 }
 
 static void nhw_on_open(NhwCtx *c, XmlReader *r, Str name, b32 sc) {
@@ -300,6 +500,10 @@ static void nhw_on_open(NhwCtx *c, XmlReader *r, Str name, b32 sc) {
     static const char *const kVoid[] = { "br", "hr", "img", "meta", "link", "input", "area", "base", "col", "source", "wbr" };
     if (nhw_tag_in(name, kRaw, countof(kRaw))) {
         if (!sc) nhw_skip_raw(r, name);
+        return;
+    }
+    if (c->skip_td_depth > 0) {
+        if (!sc && str_eq_nocase(name, STR("td"))) c->skip_td_depth++;
         return;
     }
     if (str_eq_nocase(name, STR("head")) || str_eq_nocase(name, STR("svg"))) {
@@ -313,6 +517,7 @@ static void nhw_on_open(NhwCtx *c, XmlReader *r, Str name, b32 sc) {
             nhw_out_ch(c, '\n');
             c->at_line_start = 1;
             c->pending_space = 0;
+            if (c->pre_depth > 0) c->pre_body_started = 1;
         }
         return;
     }
@@ -323,11 +528,17 @@ static void nhw_on_open(NhwCtx *c, XmlReader *r, Str name, b32 sc) {
         return;
     }
     if (str_eq_nocase(name, STR("img"))) {
-        c->pend_tag = NHW_PEND_IMG;
+        if (c->pre_depth == 0) c->pend_tag = NHW_PEND_IMG;
         return;
     }
     if (sc || nhw_tag_in(name, kVoid, countof(kVoid))) return;
-    i32 h = nhw_head_lv(name);
+    if (str_eq_nocase(name, STR("div"))) {
+        c->div_depth++;
+        if (!c->code_div_active && c->pre_depth == 0 && !c->in_cell) c->pend_tag = NHW_PEND_DIV;
+        if (!c->in_cell && c->pre_depth == 0) nhw_nl(c, 1);
+        return;
+    }
+    i32 h = (c->pre_depth == 0) ? nhw_head_lv(name) : 0;
     if (h > 0) {
         nhw_nl(c, 1);
         nhw_begin_line(c);
@@ -335,27 +546,49 @@ static void nhw_on_open(NhwCtx *c, XmlReader *r, Str name, b32 sc) {
         nhw_out_ch(c, ' ');
         return;
     }
-    for (isize i = 0; i < countof(kNhwInlines); ++i) {
-        if (str_eq_nocase(name, str_from_cstr(kNhwInlines[i].tag))) {
-            if (c->fmt_depth[kNhwInlines[i].slot]++ == 0) {
-                nhw_flush_sp(c);
-                nhw_inline(c, str_from_cstr(kNhwInlines[i].open_md));
+    if (c->pre_depth == 0) {
+        for (isize i = 0; i < countof(kNhwInlines); ++i) {
+            if (str_eq_nocase(name, str_from_cstr(kNhwInlines[i].tag))) {
+                if (c->fmt_depth[kNhwInlines[i].slot]++ == 0) {
+                    nhw_flush_sp(c);
+                    nhw_inline(c, str_from_cstr(kNhwInlines[i].open_md));
+                }
+                return;
             }
-            return;
         }
     }
     if (str_eq_nocase(name, STR("code"))) {
-        if (c->code_depth++ == 0 && c->pre_depth == 0) {
+        if (c->code_depth++ == 0 && c->pre_depth == 0 && c->cell_pre_depth == 0) {
             nhw_flush_sp(c);
             nhw_inline(c, STR("`"));
         } else if (c->pre_depth > 0 && !c->pre_lang_set) {
             c->pend_tag = NHW_PEND_CODE;
         }
-    } else if (str_eq_nocase(name, STR("a"))) c->pend_tag = NHW_PEND_A;
-    else if (str_eq_nocase(name, STR("table"))) {
-        nhw_nl(c, 1);
-        c->in_table = 1;
-        c->in_cell = c->tbl_hdr_done = c->tbl_cols = 0;
+    } else if (str_eq_nocase(name, STR("a"))) {
+        if (c->pre_depth == 0) c->pend_tag = NHW_PEND_A;
+    } else if (str_eq_nocase(name, STR("table"))) {
+        if (c->code_tbl_depth > 0) {
+            c->code_tbl_depth++;
+        } else {
+            Str tbl_lang = STR_EMPTY;
+            if (!c->in_table && nhw_peek_code_table(r, c->code_div_active, &tbl_lang)) {
+                nhw_nl(c, 1);
+                c->code_tbl_depth = 1;
+                c->code_tbl_lang = (tbl_lang.len > 0) ? tbl_lang : c->code_div_lang;
+            } else {
+                nhw_nl(c, 1);
+                c->in_table = 1;
+                c->in_cell = c->tbl_hdr_done = c->tbl_cols = 0;
+            }
+        }
+    } else if (c->code_tbl_depth > 0 && str_eq_nocase(name, STR("td"))) {
+        if (nhw_peek_is_lineno_td(r)) {
+            c->skip_depth++;
+            c->skip_td_depth = 1;
+        }
+    } else if (c->code_tbl_depth > 0 && (str_eq_nocase(name, STR("tr")) || str_eq_nocase(name, STR("tbody")) ||
+               str_eq_nocase(name, STR("thead")) || str_eq_nocase(name, STR("tfoot")) || str_eq_nocase(name, STR("th")))) {
+        /* Transparent wrapper inside code-layout table */
     } else if (str_eq_nocase(name, STR("tr")) && c->in_table) {
         nhw_tbl_end_row(c);
         nhw_nl(c, 0);
@@ -383,32 +616,55 @@ static void nhw_on_open(NhwCtx *c, XmlReader *r, Str name, b32 sc) {
     } else if (str_eq_nocase(name, STR("blockquote"))) {
         nhw_nl(c, 1);
         c->quote_depth++;
-    } else if (str_eq_nocase(name, STR("pre")) && c->pre_depth++ == 0 && !c->in_cell) {
-        nhw_nl(c, 1);
-        nhw_out(c, STR("```"));
-        c->pre_fence_nl_pos = c->out.len;
-        c->pre_lang_set = 0;
-        nhw_out_ch(c, '\n');
-        c->pend_tag = NHW_PEND_PRE;
-        c->at_line_start = 1;
-    } else if (nhw_is_block(name) && !c->in_cell) nhw_nl(c, 1);
+    } else if (str_eq_nocase(name, STR("pre"))) {
+        if (c->in_cell) {
+            c->cell_pre_depth++;
+        } else if (c->pre_depth++ == 0) {
+            nhw_nl(c, 1);
+            c->pre_fence_start = c->out.len;
+            nhw_out(c, STR("```"));
+            c->pre_fence_nl_pos = c->out.len;
+            c->pre_lang_set = 0;
+            c->pre_body_started = 0;
+            nhw_out_ch(c, '\n');
+            c->pend_tag = NHW_PEND_PRE;
+            c->at_line_start = 1;
+        }
+    } else if (nhw_is_block(name) && !c->in_cell && c->pre_depth == 0) nhw_nl(c, 1);
 }
 static void nhw_on_close(NhwCtx *c, Str name) {
+    if (c->skip_td_depth > 0) {
+        if (str_eq_nocase(name, STR("td")) && --c->skip_td_depth == 0 && c->skip_depth > 0) c->skip_depth--;
+        return;
+    }
     if (str_eq_nocase(name, STR("head")) || str_eq_nocase(name, STR("svg"))) {
         if (c->skip_depth > 0) c->skip_depth--;
         return;
     }
     if (c->skip_depth > 0) return;
-    for (isize i = 0; i < countof(kNhwInlines); ++i) {
-        if (str_eq_nocase(name, str_from_cstr(kNhwInlines[i].tag))) {
-            if (c->fmt_depth[kNhwInlines[i].slot] > 0 && --c->fmt_depth[kNhwInlines[i].slot] == 0) {
-                nhw_inline(c, str_from_cstr(kNhwInlines[i].close_md));
+    if (str_eq_nocase(name, STR("div"))) {
+        if (c->code_div_active && c->div_depth == c->code_div_level) {
+            c->code_div_active = 0;
+            c->code_div_lang = STR_EMPTY;
+        }
+        if (c->div_depth > 0) c->div_depth--;
+        if (!c->in_cell && c->pre_depth == 0) nhw_nl(c, 1);
+        return;
+    }
+    if (c->pre_depth == 0) {
+        for (isize i = 0; i < countof(kNhwInlines); ++i) {
+            if (str_eq_nocase(name, str_from_cstr(kNhwInlines[i].tag))) {
+                if (c->fmt_depth[kNhwInlines[i].slot] > 0 && --c->fmt_depth[kNhwInlines[i].slot] == 0) {
+                    nhw_inline(c, str_from_cstr(kNhwInlines[i].close_md));
+                }
+                return;
             }
-            return;
         }
     }
-    if (str_eq_nocase(name, STR("code")) && c->code_depth > 0 && --c->code_depth == 0 && c->pre_depth == 0) nhw_inline(c, STR("`"));
-    else if (str_eq_nocase(name, STR("a")) && c->in_link) {
+    if (str_eq_nocase(name, STR("code")) && c->code_depth > 0 && --c->code_depth == 0 &&
+        c->pre_depth == 0 && c->cell_pre_depth == 0) {
+        nhw_inline(c, STR("`"));
+    } else if (str_eq_nocase(name, STR("a")) && c->in_link) {
         c->in_link = 0;
         Str lt = (c->link_buf.len > 0) ? str_trim(str_make(c->link_buf.data, c->link_buf.len)) : STR_EMPTY;
         Str href = str_trim(c->link_href);
@@ -422,9 +678,15 @@ static void nhw_on_close(NhwCtx *c, Str name) {
         c->link_buf.len = 0;
         c->link_href = STR_EMPTY;
     } else if (str_eq_nocase(name, STR("table"))) {
-        nhw_tbl_end_row(c);
-        c->in_table = 0;
-        nhw_nl(c, 1);
+        if (c->code_tbl_depth > 0) {
+            c->code_tbl_depth--;
+            if (c->code_tbl_depth == 0) c->code_tbl_lang = STR_EMPTY;
+            nhw_nl(c, 1);
+        } else {
+            nhw_tbl_end_row(c);
+            c->in_table = 0;
+            nhw_nl(c, 1);
+        }
     } else if (str_eq_nocase(name, STR("tr")) && c->in_table) nhw_tbl_end_row(c);
     else if ((str_eq_nocase(name, STR("th")) || str_eq_nocase(name, STR("td"))) && c->in_table) nhw_tbl_end_cell(c);
     else if (str_eq_nocase(name, STR("ul")) || str_eq_nocase(name, STR("ol"))) {
@@ -434,21 +696,16 @@ static void nhw_on_close(NhwCtx *c, Str name) {
     else if (str_eq_nocase(name, STR("blockquote"))) {
         if (c->quote_depth > 0) c->quote_depth--;
         nhw_nl(c, 1);
-    } else if (str_eq_nocase(name, STR("pre")) && c->pre_depth > 0 && --c->pre_depth == 0 && !c->in_cell) {
-        if (!c->pre_lang_set && c->pre_fence_nl_pos > 0 && c->pre_fence_nl_pos + 1 < c->out.len) {
-            Str body = str_make(c->out.data + c->pre_fence_nl_pos + 1, c->out.len - (c->pre_fence_nl_pos + 1));
-            SynLang det = syn_detect_lang(body);
-            if (det != SYN_LANG_PLAIN && det != SYN_LANG_MARKDOWN) {
-                Str nm = syn_lang_label(det);
-                if (nm.len > 0) (void)nhw_insert_fence_tag(c, nm);
+    } else if (str_eq_nocase(name, STR("pre"))) {
+        if (c->in_cell) {
+            if (c->cell_pre_depth > 0 && --c->cell_pre_depth == 0 && c->cell_pre_line_open) {
+                nhw_inline(c, STR("`"));
+                c->cell_pre_line_open = 0;
             }
+        } else if (c->pre_depth > 0 && --c->pre_depth == 0) {
+            nhw_close_pre_fence(c);
         }
-        c->pre_fence_nl_pos = 0;
-        c->pre_lang_set = 0;
-        nhw_nl(c, 0);
-        nhw_out(c, STR("```\n\n"));
-        c->at_line_start = 1;
-    } else if ((nhw_head_lv(name) > 0 || nhw_is_block(name)) && !c->in_cell) nhw_nl(c, 1);
+    } else if ((nhw_head_lv(name) > 0 || nhw_is_block(name)) && !c->in_cell && c->pre_depth == 0) nhw_nl(c, 1);
 }
 
 b32 note_html_to_markdown(Arena *a, Str html, Str *out_md) {
@@ -483,6 +740,13 @@ b32 note_html_to_markdown(Arena *a, Str html, Str *out_md) {
             else if ((ctx.pend_tag == NHW_PEND_PRE || ctx.pend_tag == NHW_PEND_CODE) &&
                      str_eq_nocase(tok.name, STR("class"))) {
                 nhw_try_class_lang(&ctx, nhw_unescape(ctx.scratch, tok.value));
+            } else if (ctx.pend_tag == NHW_PEND_DIV && str_eq_nocase(tok.name, STR("class"))) {
+                Str dcls = nhw_unescape(ctx.scratch, tok.value);
+                if (nhw_cls_has_any(dcls, kNhwCodeTblCls, countof(kNhwCodeTblCls))) {
+                    ctx.code_div_active = 1;
+                    ctx.code_div_level = ctx.div_depth;
+                    ctx.code_div_lang = nhw_extract_class_lang(dcls);
+                }
             }
         } else if ((tok.kind == XML_TEXT || tok.kind == XML_CDATA) && ctx.skip_depth == 0) {
             nhw_text(&ctx, (tok.kind == XML_TEXT) ? nhw_unescape(ctx.scratch, tok.value) : tok.value);
@@ -490,10 +754,7 @@ b32 note_html_to_markdown(Arena *a, Str html, Str *out_md) {
     }
     if (ctx.pend_tag != NHW_PEND_NONE) nhw_flush_pend(&ctx);
     if (ctx.in_table) nhw_tbl_end_row(&ctx);
-    if (ctx.pre_depth > 0) {
-        nhw_nl(&ctx, 0);
-        nhw_out(&ctx, STR("```\n"));
-    }
+    if (ctx.pre_depth > 0) nhw_close_pre_fence(&ctx);
     b32 ok = !ctx.oom;
     if (ok && ctx.out.len > 0) {
         Str res = str_make(ctx.out.data, ctx.out.len);
@@ -572,6 +833,7 @@ static NoteHtmlWyCache *nhw_sync_cache(NoteTab *tab) {
     hc->doc_ready = pt->lang_manual = pt->md_wysiwyg = 1;
     pt->tab_uid = tab->tab_uid;
     pt->lang = SYN_LANG_MARKDOWN;
+    pt->view_id = VIEW_MD_HYBRID;
     pt->doc_mode = NOTE_MODE_HTML;
     pt->is_scratch = tab->is_scratch;
     pt->preferred_x_px = IDX_NONE;
@@ -593,6 +855,83 @@ static NoteHtmlWyCache *nhw_sync_cache(NoteTab *tab) {
     hc->doc_bytes = tab->doc.total_bytes;
     hc->orig_ptr = tab->doc.orig_map.data;
     return hc;
+}
+
+static NoteTab *note_html_wy_preview_tab_for(NoteTab *tab, b32 sync_now) {
+    if (!tab) return 0;
+    if (sync_now) {
+        NoteHtmlWyCache *hc = nhw_sync_cache(tab);
+        return hc ? &hc->preview_tab : 0;
+    }
+    for (i32 i = 0; i < NHW_CACHE_SLOTS; ++i) {
+        NoteHtmlWyCache *c = g_html_wy_cache[i];
+        if (c && c->doc_ready && c->tab_uid == tab->tab_uid) return &c->preview_tab;
+    }
+    return 0;
+}
+NoteTab *note_html_wy_preview_tab_pub(NoteTab *tab, b32 sync_now) { return note_html_wy_preview_tab_for(tab, sync_now); }
+
+static void note_html_wy_handle_keys(NoteApp *app, NoteTab *tab, const OS_Input *inp,
+                                     f64 now_sec, b32 *out_redraw) {
+    if (!app || !tab || !inp) return;
+    NoteHtmlWyCache *hc = nhw_sync_cache(tab);
+    if (!hc) return;
+    NoteTab *pt = &hc->preview_tab;
+    b32 moved = 0;
+    i32 lh = i32_max(1, editor_line_height(app));
+    i32 page_ln = i32_max(NHW_PAGE_MIN_LN, (app->anchors.editor_rect.h - editor_text_pad_y(app)) / lh - 1);
+    for (isize i = 0; !inp->ime_active && i < inp->key_count; ++i) {
+        OS_Key k = inp->keys[i].key;
+        u32 m = inp->keys[i].mods;
+        b32 ctrl = (m & OS_MOD_CTRL) != 0u, shift = (m & OS_MOD_SHIFT) != 0u;
+        if ((m & OS_MOD_ALT) != 0u) continue;
+        if (k == OS_KEY_ESCAPE || (ctrl && !shift && k == OS_KEY_A)) {
+            if (k == OS_KEY_ESCAPE) doc_clear_sel(&pt->doc);
+            else doc_select_all(&pt->doc);
+            pt->preferred_x_px = IDX_NONE;
+            moved = 1;
+        } else if (ctrl && !shift && k == OS_KEY_C) {
+            i64 slo = 0, shi = 0;
+            if (!doc_sel_range(&pt->doc, &slo, &shi) || shi <= slo) {
+                doc_line_bounds(&pt->doc, doc_line_from_offset(&pt->doc, pt->doc.cursor), &slo, &shi, 0);
+            }
+            if (shi > slo) {
+                i64 clen = i64_min(shi - slo, (i64)NHW_MAX_OUT_BYTES);
+                u8 *cbuf = (u8 *)os_mem_alloc((usize)clen);
+                if (cbuf) {
+                    i64 got = doc_read_bytes(&pt->doc, slo, cbuf, clen);
+                    if (got > 0) os_clipboard_set(str_make(cbuf, (isize)got));
+                    os_mem_free(cbuf);
+                }
+            }
+        } else if (k == OS_KEY_LEFT || k == OS_KEY_RIGHT) {
+            b32 rt = (k == OS_KEY_RIGHT);
+            i64 lo = 0, hi = 0;
+            i64 dst = (!shift && !ctrl && doc_sel_range(&pt->doc, &lo, &hi)) ? (rt ? hi : lo)
+                      : (ctrl ? (rt ? doc_word_right(&pt->doc, pt->doc.cursor) : doc_word_left(&pt->doc, pt->doc.cursor))
+                              : (rt ? doc_step_right(&pt->doc, pt->doc.cursor) : doc_step_left(&pt->doc, pt->doc.cursor)));
+            doc_move_cursor(&pt->doc, dst, shift);
+            pt->preferred_x_px = IDX_NONE;
+            moved = 1;
+        } else if (k == OS_KEY_UP || k == OS_KEY_DOWN || k == OS_KEY_PAGE_UP || k == OS_KEY_PAGE_DOWN) {
+            i32 dy = (k == OS_KEY_UP) ? -1 : ((k == OS_KEY_DOWN) ? 1 : ((k == OS_KEY_PAGE_UP) ? -page_ln : page_ln));
+            editor_move_vertical_visual(app, pt, dy, shift);
+            moved = 1;
+        } else if (k == OS_KEY_HOME || k == OS_KEY_END) {
+            b32 is_end = (k == OS_KEY_END);
+            if (ctrl) {
+                doc_move_cursor(&pt->doc, is_end ? pt->doc.total_bytes : 0, shift);
+                pt->preferred_x_px = IDX_NONE;
+            } else editor_move_home_end(app, pt, is_end, shift, 1);
+            moved = 1;
+        }
+    }
+    if (moved) {
+        note_app_ensure_cursor_visible(app, pt);
+        app->caret_blink_epoch = now_sec;
+        app->caret_visible = 1;
+        if (out_redraw) *out_redraw = 1;
+    }
 }
 void note_html_wysiwyg_toggle(NoteApp *app) {
     if (!app) return;
@@ -648,25 +987,6 @@ static void note_html_wy_draw_viewport(NoteUi *ui, NoteTab *tab, Rect ed_r) {
     }
     NoteHtmlWyCache *hc = nhw_sync_cache(tab);
     if (!hc) return;
-    if (app->focus == FOCUS_EDITOR && app->popover == POP_NONE && ui->f.inp && hc->preview_tab.doc.has_sel) {
-        const OS_Input *inp = ui->f.inp;
-        for (isize ki = 0; ki < inp->key_count; ++ki) {
-            if (inp->keys[ki].key == OS_KEY_C && (inp->keys[ki].mods & OS_MOD_CTRL) != 0u &&
-                (inp->keys[ki].mods & (OS_MOD_ALT | OS_MOD_SHIFT)) == 0u) {
-                i64 slo = 0, shi = 0;
-                if (doc_sel_range(&hc->preview_tab.doc, &slo, &shi) && shi > slo) {
-                    i64 clen = i64_min(shi - slo, (i64)NHW_MAX_OUT_BYTES);
-                    u8 *cbuf = (u8 *)os_mem_alloc((usize)clen);
-                    if (cbuf) {
-                        i64 got = doc_read_bytes(&hc->preview_tab.doc, slo, cbuf, clen);
-                        if (got > 0) os_clipboard_set(str_make(cbuf, (isize)got));
-                        os_mem_free(cbuf);
-                    }
-                }
-                break;
-            }
-        }
-    }
     draw_editor_viewport(ui, &hc->preview_tab, ed_r);
     app->fast_paint.valid = 0;
 }

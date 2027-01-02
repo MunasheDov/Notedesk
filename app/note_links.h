@@ -616,13 +616,7 @@ b32 note_links_format_tooltip(NoteApp *app, const NoteTab *tab, Str raw_target, 
         }
         return sb.len > 0;
     }
-    if (kind == NLK_KIND_ANCHOR) {
-        StrBuf sb = sb_from_buf(out, cap);
-        nlk_sb_trunc(&sb, s, NLK_URL_TIP_MAX);
-        b32 wy = (tab && (tab->md_wysiwyg || tab->view_id == VIEW_MD_HYBRID || tab->view_id == VIEW_WORD)) ? 1 : 0;
-        sb_cstr(&sb, wy ? " \xE2\x80\x94 Click to jump to heading" : " \xE2\x80\x94 Ctrl+Click to jump to heading");
-        return sb.len > 0;
-    }
+    if (kind == NLK_KIND_ANCHOR) return nlk_format_anchor_tooltip(tab, s, out, cap);
 
     ArenaTemp scratch = scratch_begin(0, 0);
     char *resolved = arena_push_raw(scratch.arena, char, PATH_CAP);
@@ -717,16 +711,36 @@ static b32 note_links_handle_hit(NoteUi *ui, NoteTab *tab, Str target, Rect rect
 /* ---- Link Open Dispatch (Web / OS URI / Heading Anchor / Folder / Native Tab / Default App) ---- */
 
 static void nlk_jump_tab_line_col(NoteApp *app, NoteTab *dst, i64 line_1based, i32 col_1based) {
+    i64 prev_cur = dst->doc.cursor;
+    i64 prev_top = dst->top_line;
     i64 tot = doc_total_lines(&dst->doc);
     i64 line_no = i64_clamp(1, line_1based, i64_max(1, tot));
+    i64 target_ln = line_no - 1;
     i64 ls = 0;
     i64 le = 0;
-    doc_line_bounds(&dst->doc, line_no - 1, &ls, &le, 0);
+    doc_line_bounds(&dst->doc, target_ln, &ls, &le, 0);
     i64 off = ls;
     for (i32 c_i = 1; c_i < col_1based && off < le; ++c_i) off = doc_step_right(&dst->doc, off);
+    note_fold_reveal_line(dst, target_ln);
     doc_move_cursor(&dst->doc, off, 0);
     dst->preferred_x_px = IDX_NONE;
     note_app_center_cursor(app, dst);
+    i64 dest_top = dst->top_line;
+    if (f32_abs(dst->scroll_rem_px) > NE_HALF_ROUND) {
+        i32 lh = i32_max(1, editor_line_height(app));
+        f32 dl = (dst->scroll_px_off + dst->scroll_rem_px) / (f32)lh;
+        dest_top = i64_clamp(0, dst->top_line + (i64)((dl >= 0.0f) ? (dl + NE_HALF_ROUND) : (dl - NE_HALF_ROUND)), i64_max(0, tot - 1));
+    }
+    NoteTab *hist_tab = dst;
+    if (app && app->tabs && dst->doc_mode == NOTE_MODE_HTML) {
+        for (i32 i = 0; i < app->tab_count; ++i) {
+            if (app->tabs[i].tab_uid == dst->tab_uid) {
+                hist_tab = &app->tabs[i];
+                break;
+            }
+        }
+    }
+    note_tab_hist_record_jump(hist_tab, prev_cur, prev_top, dst->doc.cursor, dest_top);
 }
 
 b32 note_links_open_target(NoteApp *app, NoteTab *tab, Str raw_target) {
@@ -782,9 +796,9 @@ b32 note_links_open_target(NoteApp *app, NoteTab *tab, Str raw_target) {
     if (kind == NLK_KIND_ANCHOR) {
         scratch_end(scratch);
         if (!tab) return 0;
-        i64 target_ln = nlk_find_heading_line(&tab->doc, tab->lang, s);
+        i64 target_ln = nlk_find_epub_anchor_line(tab, s);
         if (target_ln < 0) {
-            note_app_set_status_fmt(app, "Heading not found: %.*s", (i32)s.len, s.cdata ? s.cdata : "");
+            note_app_set_status_fmt(app, "Section not found: %.*s", (i32)s.len, s.cdata ? s.cdata : "");
             return 0;
         }
         nlk_jump_tab_line_col(app, tab, target_ln + 1, 1);
@@ -864,7 +878,7 @@ static b32 nlk_find_confirmed_at_col(NoteApp *app, const NoteTab *tab, f64 now_s
         b32 prose_anchor = (tab && (tab->lang == SYN_LANG_MARKDOWN || tab->lang == SYN_LANG_ORG ||
                                     tab->lang == SYN_LANG_ASCIIDOC || tab->lang == SYN_LANG_LATEX ||
                                     tab->word_mode)) ? 1 : 0;
-        if (!prose_anchor || nlk_find_heading_line(&tab->doc, tab->lang, sp.target) < 0) return 0;
+        if (!prose_anchor || nlk_find_epub_anchor_line(tab, sp.target) < 0) return 0;
     }
     if (nlk_needs_disk_confirm(lstr, &sp)) {
         ArenaTemp scratch = scratch_begin(0, 0);

@@ -344,7 +344,11 @@ static inline i32 note_tab_xfer_adopt(NoteApp *app, const char *xfer_path,
         t->hex_mode = hex_mode ? 1 : 0;
         note_tab_sync_view_id(t);
         if (view_id < (u32)VIEW_COUNT && t->view_id != (NoteViewId)view_id) {
+            NoteAppV3State *v3_sup = note_app_v3_ensure(app);
+            b32 prev_sup = v3_sup ? v3_sup->hist_suppress_view : 0;
+            if (v3_sup) v3_sup->hist_suppress_view = 1;
             (void)note_tab_set_view(app, t, (NoteViewId)view_id);
+            if (v3_sup) v3_sup->hist_suppress_view = prev_sup;
         }
 
         i64 cur_pos = i64_clamp(0, cursor, t->doc.total_bytes);

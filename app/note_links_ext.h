@@ -43,6 +43,9 @@ enum {
     NLK_WWW_TLD_MIN          = 2,
     NLK_FILE_SCHEME_LEN      = 7,
     NLK_HELP_SCHEME_LEN      = 7,
+    NLK_EPUB_SCHEME_LEN      = 7,
+    NLK_PCT_STEP             = 2,
+    NLK_PCT_SHIFT            = 4,
     NLK_SCHEME_MIN_LEN       = 2,
     NLK_SCHEME_MAX_LEN       = 16,
     NLK_SCHEME_SL_LEN        = 3,
@@ -170,6 +173,11 @@ static inline b32 nlk_is_help_uri(Str s) {
             nlk_has_no_ctrl_or_space(s)) ? 1 : 0;
 }
 
+static inline b32 nlk_is_epub_uri(Str s) {
+    return (str_starts_with_nocase(s, STR("epub://")) && s.len > NLK_EPUB_SCHEME_LEN &&
+            nlk_has_no_ctrl_or_space(s)) ? 1 : 0;
+}
+
 static b32 nlk_in_backtick_span(Str line, isize col) {
     if (!line.data || col < 0 || col >= line.len) return 0;
     b32 inside = 0;
@@ -208,7 +216,10 @@ static b32 nlk_is_dangerous_scheme(Str s) {
 }
 
 static b32 nlk_is_safe_os_uri(Str s) {
-    if (nlk_is_http_url(s) || nlk_is_file_uri(s) || nlk_is_help_uri(s) || !nlk_has_no_ctrl_or_space(s)) return 0;
+    if (nlk_is_http_url(s) || nlk_is_file_uri(s) || nlk_is_help_uri(s) || nlk_is_epub_uri(s) ||
+        !nlk_has_no_ctrl_or_space(s)) {
+        return 0;
+    }
     isize col = nlk_scheme_colon(s);
     if (col == IDX_NONE || col + 1 >= s.len) return 0;
     Str sch = str_slice(s, 0, col);
@@ -224,7 +235,7 @@ static b32 nlk_is_anchor_target(Str s) {
         u8 ch = s.data[i];
         if (ch <= (u8)ASCII_SPACE || ch == (u8)NLK_BIN_DEL || ch == '#') return 0;
         if (ascii_is_alnum(ch) || ch >= (u8)UTF8_ASCII_LIMIT) has_body = 1;
-        else if (ch != '-' && ch != '_' && ch != '.') return 0;
+        else if (ch != '-' && ch != '_' && ch != '.' && ch != ':') return 0;
     }
     return has_body;
 }
@@ -234,6 +245,7 @@ static NoteLinkKind nlk_classify_target(Str s) {
     if (nlk_is_web_url(s)) return NLK_KIND_WEB;
     if (nlk_is_file_uri(s)) return NLK_KIND_FILE;
     if (nlk_is_help_uri(s)) return NLK_KIND_HELP;
+    if (nlk_is_epub_uri(s)) return NLK_KIND_ANCHOR;
     if (nlk_is_safe_os_uri(s)) return NLK_KIND_URI;
     if (nlk_is_anchor_target(s)) return NLK_KIND_ANCHOR;
     return NLK_KIND_FILE;
@@ -794,6 +806,130 @@ static i64 nlk_find_heading_line(const NoteDoc *doc, SynLang lang, Str anchor) {
     if (pri_nm != IDX_NONE) return pri_nm;
     if (org_ex != IDX_NONE) return org_ex;
     return org_nm;
+}
+
+static Str nlk_pct_decode(Arena *a, Str s) {
+    if (!a || !s.data || s.len <= 0 || str_find(s, STR("%")) < 0) return s;
+    u8 *dst = arena_push_raw(a, u8, s.len + 1);
+    isize n = 0;
+    for (isize i = 0; i < s.len; ++i) {
+        i32 hi = (s.data[i] == '%' && i + NLK_PCT_STEP < s.len) ? str_hex_val(s.data[i + 1]) : IDX_NONE;
+        i32 lo = (hi >= 0) ? str_hex_val(s.data[i + NLK_PCT_STEP]) : IDX_NONE;
+        if (lo >= 0) {
+            dst[n++] = (u8)((hi << NLK_PCT_SHIFT) | lo);
+            i += NLK_PCT_STEP;
+        } else dst[n++] = s.data[i];
+    }
+    dst[n] = 0u;
+    return str_make(dst, n);
+}
+
+static b32 nlk_tsv_next_row(Str raw, isize *io_pos, Str *out_c0, Str *out_c1, Str *out_c2) {
+    while (*io_pos < raw.len) {
+        isize ls = *io_pos;
+        while (*io_pos < raw.len && raw.data[*io_pos] != '\n') (*io_pos)++;
+        isize le = (*io_pos > ls && raw.data[*io_pos - 1] == '\r') ? (*io_pos - 1) : *io_pos;
+        if (*io_pos < raw.len && raw.data[*io_pos] == '\n') (*io_pos)++;
+        if (le <= ls) continue;
+        Cut c1 = str_cut(str_slice(raw, ls, le), '\t');
+        Cut c2 = c1.ok ? str_cut(c1.tail, '\t') : (Cut){0};
+        if (!c2.ok) continue;
+        *out_c0 = c1.head;
+        *out_c1 = c2.head;
+        *out_c2 = c2.tail;
+        return 1;
+    }
+    return 0;
+}
+
+static i64 nlk_scan_anchors_tsv(const NoteAsset *a, Str want_path, Str want_frag) {
+    if (!a || !a->bytes || a->len <= 0) return IDX_NONE;
+    Str raw = str_make(a->bytes, a->len), c0 = STR_EMPTY, rp = STR_EMPTY, rid = STR_EMPTY;
+    i64 m_ex = IDX_NONE, m_nc = IDX_NONE, m_ce = IDX_NONE, m_cn = IDX_NONE, m_ie = IDX_NONE, m_in = IDX_NONE;
+    isize pos = 0;
+    while (m_ex == IDX_NONE && nlk_tsv_next_row(raw, &pos, &c0, &rp, &rid)) {
+        i64 ln = IDX_NONE;
+        if (!str_parse_i64(str_trim(c0), &ln) || ln < 0) continue;
+        if (want_path.len > 0) {
+            b32 pe = str_eq(rp, want_path), pn = pe || str_eq_nocase(rp, want_path);
+            b32 ie = str_eq(rid, want_frag), inc = ie || str_eq_nocase(rid, want_frag);
+            if (pe && ie) m_ex = ln;
+            else if (pn && inc && m_nc == IDX_NONE) m_nc = ln;
+            else if (want_frag.len > 0) {
+                if (pe && rid.len == 0 && m_ce == IDX_NONE) m_ce = ln;
+                else if (pn && rid.len == 0 && m_cn == IDX_NONE) m_cn = ln;
+                else if (ie && m_ie == IDX_NONE) m_ie = ln;
+                else if (inc && m_in == IDX_NONE) m_in = ln;
+            }
+        } else if (want_frag.len > 0) {
+            if (str_eq(rid, want_frag)) m_ex = ln;
+            else if (str_eq_nocase(rid, want_frag) && m_nc == IDX_NONE) m_nc = ln;
+        }
+    }
+    if (m_ex != IDX_NONE) return m_ex;
+    if (m_nc != IDX_NONE) return m_nc;
+    if (m_ce != IDX_NONE) return m_ce;
+    if (m_cn != IDX_NONE) return m_cn;
+    return (m_ie != IDX_NONE) ? m_ie : m_in;
+}
+
+static i64 nlk_scan_toc_tsv_slug(const NoteAsset *a, Str raw_slug) {
+    if (!a || !a->bytes || a->len <= 0 || raw_slug.len <= 0) return IDX_NONE;
+    ArenaTemp sc = scratch_begin(0, 0);
+    char *wex_b = arena_push_raw(sc.arena, char, NLK_SLUG_CAP), *wnm_b = arena_push_raw(sc.arena, char, NLK_SLUG_CAP);
+    char *gex_b = arena_push_raw(sc.arena, char, NLK_SLUG_CAP), *gnm_b = arena_push_raw(sc.arena, char, NLK_SLUG_CAP);
+    Str wex = nlk_slugify_heading(raw_slug, wex_b, NLK_SLUG_CAP, 0), wnm = nlk_slugify_heading(raw_slug, wnm_b, NLK_SLUG_CAP, 1);
+    i64 m_ex = IDX_NONE, m_nm = IDX_NONE;
+    Str raw = str_make(a->bytes, a->len), c0 = STR_EMPTY, c1 = STR_EMPTY, title = STR_EMPTY;
+    isize pos = 0;
+    while (wnm.len > 0 && m_ex == IDX_NONE && nlk_tsv_next_row(raw, &pos, &c0, &c1, &title)) {
+        i64 ln = IDX_NONE;
+        if (!str_parse_i64(str_trim(c1), &ln) || ln < 0) continue;
+        if (wex.len > 0 && str_eq(nlk_slugify_heading(title, gex_b, NLK_SLUG_CAP, 0), wex)) m_ex = ln;
+        else if (m_nm == IDX_NONE && str_eq(nlk_slugify_heading(title, gnm_b, NLK_SLUG_CAP, 1), wnm)) m_nm = ln;
+    }
+    scratch_end(sc);
+    return (m_ex != IDX_NONE) ? m_ex : m_nm;
+}
+
+static i64 nlk_find_epub_anchor_line(const NoteTab *tab, Str target) {
+    if (!tab) return IDX_NONE;
+    i64 max_ln = i64_max(0, doc_total_lines(&tab->doc) - 1), ln = IDX_NONE;
+    const NoteAsset *anc = tab->assets ? note_asset_store_find(tab->assets, STR("__notedesk_anchors__.tsv")) : 0;
+    const NoteAsset *toc = tab->assets ? note_asset_store_find(tab->assets, STR("__notedesk_toc__.tsv")) : 0;
+    if (nlk_is_epub_uri(target)) {
+        ArenaTemp sc = scratch_begin(0, 0);
+        Cut cf = str_cut(str_slice(target, NLK_EPUB_SCHEME_LEN, target.len), '#');
+        Str path = nlk_pct_decode(sc.arena, cf.ok ? cf.head : str_slice(target, NLK_EPUB_SCHEME_LEN, target.len));
+        Str frag = cf.ok ? nlk_pct_decode(sc.arena, cf.tail) : STR_EMPTY;
+        if (anc) ln = nlk_scan_anchors_tsv(anc, path, frag);
+        if (ln < 0 && frag.len > 0) ln = nlk_find_heading_line(&tab->doc, tab->lang, str_fmt(sc.arena, "#%.*s", (i32)frag.len, frag.cdata));
+        if (ln < 0 && frag.len > 0 && toc) ln = nlk_scan_toc_tsv_slug(toc, frag);
+        scratch_end(sc);
+        return (ln >= 0) ? i64_clamp(0, ln, max_ln) : IDX_NONE;
+    }
+    ln = nlk_find_heading_line(&tab->doc, tab->lang, target);
+    if (ln >= 0) return ln;
+    if (nlk_is_anchor_target(target) && (anc || toc)) {
+        ArenaTemp sc = scratch_begin(0, 0);
+        Str frag = nlk_pct_decode(sc.arena, str_slice(target, 1, target.len));
+        if (anc) ln = nlk_scan_anchors_tsv(anc, STR_EMPTY, frag);
+        if (ln < 0 && toc) ln = nlk_scan_toc_tsv_slug(toc, frag);
+        scratch_end(sc);
+        return (ln >= 0) ? i64_clamp(0, ln, max_ln) : IDX_NONE;
+    }
+    return IDX_NONE;
+}
+
+static b32 nlk_format_anchor_tooltip(const NoteTab *tab, Str s, char *out, isize cap) {
+    StrBuf sb = sb_from_buf(out, cap);
+    nlk_sb_trunc(&sb, s, NLK_URL_TIP_MAX);
+    b32 wy = (tab && (tab->md_wysiwyg || tab->view_id == VIEW_MD_HYBRID || tab->view_id == VIEW_WORD)) ? 1 : 0;
+    i64 ln = tab ? nlk_find_epub_anchor_line(tab, s) : IDX_NONE;
+    if (ln >= 0) sb_fmt(&sb, " \xE2\x80\x94 %s to jump to section (line %lld)", wy ? "Click" : "Ctrl+Click", ln + 1);
+    else if (tab) sb_cstr(&sb, " \xE2\x80\x94 Section not found");
+    else sb_fmt(&sb, " \xE2\x80\x94 %s to jump to section", wy ? "Click" : "Ctrl+Click");
+    return sb.len > 0;
 }
 
 /* ---- Optional Unity GUID / fileID / Project-Root Hooks (Guarded for Standalone Tests) ---- */
