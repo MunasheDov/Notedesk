@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.4.5
+- Fixed mouse wheel scrolling in the Output Console, navigation history menu, Unity Inspector, and SQLite autocomplete popup so scrolling down moves down as expected.
+- Made the Output Console open and close per tab: switching to another tab hides the panel unless you pin it, and switching back restores that tab's output.
+- Fixed running Python files so NoteDesk falls back between `python3`, `python`, and `py` instead of failing when only `python` is installed.
+- Made manual language choices stick reliably on Scratch and extensionless files, including when typing, saving, switching tabs, reopening closed tabs, or restarting.
+- Fixed Markdown WYSIWYG so the toggle stays available and behaves consistently when switching between raw text, Markdown, Word Mode, and Hex View.
+- Fixed the configured Code Font setting so it is now used in Code mode and the Output Console instead of only inside Markdown code blocks.
+- Cleaned up internal code across the app and tools, making the binaries slightly smaller.
+
 ## 0.4.4
 - Fixed Graphviz `.dot` preview so graphs render cleanly again instead of showing a blank canvas, and made zoomed-in SVG curves smoother with a clearer dark-mode background swatch.
 - Fixed Word Mode so center and right alignment also apply to headings, hidden alignment markers no longer inflate the word count, ruler indent handles no longer cover tick labels, and long Reveal Codes lines end with an ellipsis instead of clipping mid-character.
