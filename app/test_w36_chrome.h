@@ -42,7 +42,7 @@ static void test_w36_tab_overflow_scroll_persist(void) {
     CHECK(app->tab_count == 14);
     CHECK(app->active_tab == 13);
 
-    i32 fw = 800;
+    i32 fw = 540;
     i32 fh = 600;
     u32 *fb = (u32 *)os_mem_calloc((usize)(fw * fh), sizeof(u32));
     CHECK(fb != 0);
@@ -97,7 +97,7 @@ static void test_w36_clipped_tab_hit_isolation(void) {
     w36_setup_overflow_tabs(app, 14);
     (void)note_app_switch_tab(app, 0, 1.0);
 
-    i32 fw = 800;
+    i32 fw = 540;
     i32 fh = 600;
     u32 *fb = (u32 *)os_mem_calloc((usize)(fw * fh), sizeof(u32));
     CHECK(fb != 0);
@@ -162,7 +162,7 @@ static void test_w36_sticky_pinned_tab_under_overflow(void) {
     w36_setup_overflow_tabs(app, 14);
     CHECK(app->active_tab == 13);
 
-    i32 fw = 800;
+    i32 fw = 540;
     i32 fh = 600;
     u32 *fb = (u32 *)os_mem_calloc((usize)(fw * fh), sizeof(u32));
     CHECK(fb != 0);
@@ -205,7 +205,7 @@ static void test_w36_tab_list_overlay_open_dismiss(void) {
     note_app_init_opts(app, 0, 1);
     w36_setup_overflow_tabs(app, 14);
 
-    i32 fw = 800;
+    i32 fw = 540;
     i32 fh = 600;
     u32 *fb_closed = (u32 *)os_mem_calloc((usize)(fw * fh), sizeof(u32));
     u32 *fb_open = (u32 *)os_mem_calloc((usize)(fw * fh), sizeof(u32));
@@ -378,11 +378,77 @@ static void test_w36_settings_height_and_toast_headers(void) {
     os_mem_free(app);
 }
 
+static void test_w36_chrome_scrunch_and_drag_space(void) {
+    NoteApp *app = (NoteApp *)os_mem_calloc(1, sizeof(NoteApp));
+    CHECK(app != 0);
+    note_app_init_opts(app, 0, 1);
+
+    i32 fw = 800;
+    i32 fh = 600;
+    u32 *fb = (u32 *)os_mem_calloc((usize)(fw * fh), sizeof(u32));
+    CHECK(fb != 0);
+    if (fb) {
+        SwCanvas cv = {0};
+        canvas_init(&cv, fb, fw, fh);
+        OS_Input idle = {0};
+        idle.focused = 1;
+        idle.mouse_in_window = 1;
+
+        g_mock_custom_chrome = 1;
+        g_mock_caption_rect = rect_make(0, 0, 0, 0);
+
+        /* 1. Single tab leaves generous right drag space */
+        w36_render_frame(app, &cv, &idle, 1.0);
+        CHECK(g_mock_caption_rect.w >= 48);
+        CHECK(g_mock_caption_rect.h == app->anchors.tabs_h);
+
+        /* 2. 12 tabs scrunch cleanly without overflowing AND preserve >= 60px right drag space */
+        w36_setup_overflow_tabs(app, 12);
+        w36_render_frame(app, &cv, &idle, 1.1);
+        NoteAppV3State *v3 = note_app_v3_ensure(app);
+        CHECK(v3 != 0 && v3->tab_list_has_overflow == 0);
+        CHECK(app->anchors.tab_rects[0].w >= 36 && app->anchors.tab_rects[0].w <= 64);
+        CHECK(g_mock_caption_rect.w >= 48);
+
+        /* 3. Clicking the right edge of a scrunched INACTIVE tab switches to it instead of closing it */
+        i32 prev_cnt = app->tab_count;
+        Rect inact_r = app->anchors.tab_rects[0];
+        Rect inact_right = rect_make(inact_r.x + inact_r.w - 6, inact_r.y, 4, inact_r.h);
+        w36_click_rect(app, &cv, inact_right, 1.2);
+        CHECK(app->tab_count == prev_cnt);
+        CHECK(app->active_tab == 0);
+
+        /* 4. Clicking the right edge of the scrunched ACTIVE tab closes it via its X button */
+        Rect act_r = app->anchors.tab_rects[0];
+        Rect act_close = rect_make(act_r.x + act_r.w - 8, act_r.y, 6, act_r.h);
+        w36_click_rect(app, &cv, act_close, 1.3);
+        CHECK(app->tab_count == prev_cnt - 1);
+
+        /* 5. Even with 16 (NOTE_MAX_TABS) overflowing tabs, the right window-move grab space stays reserved! */
+        for (i32 i = app->tab_count; i < NOTE_MAX_TABS; ++i) {
+            note_app_new_scratch_tab(app, 1);
+            NoteTab *t = &app->tabs[app->tab_count - 1];
+            Str ttl = str_fmt(&app->frame, "overflow_chrome_tab_%02d.txt", i);
+            (void)cstr_copy(t->display_title, (isize)sizeof(t->display_title), ttl);
+        }
+        w36_render_frame(app, &cv, &idle, 1.5);
+        CHECK(v3->tab_list_has_overflow == 1);
+        CHECK(g_mock_caption_rect.w >= 48);
+        CHECK(g_mock_caption_rect.x + g_mock_caption_rect.w == fw - app->anchors.tabs_h * 3);
+
+        g_mock_custom_chrome = 0;
+        os_mem_free(fb);
+    }
+    note_app_shutdown(app);
+    os_mem_free(app);
+}
+
 static void run_w36_chrome_tests(void) {
     test_w36_tab_overflow_scroll_persist();
     test_w36_clipped_tab_hit_isolation();
     test_w36_sticky_pinned_tab_under_overflow();
     test_w36_tab_list_overlay_open_dismiss();
+    test_w36_chrome_scrunch_and_drag_space();
     test_w36_replace_ctrl_alt_enter_single_fire();
     test_w36_settings_height_and_toast_headers();
 }

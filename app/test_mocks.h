@@ -470,13 +470,17 @@ void os_set_window_title(const char *title) {
     cstr_copy_cstr(g_mock_window_title, (isize)sizeof(g_mock_window_title), title ? title : "");
 }
 void os_set_cursor(OS_Cursor cursor) {}
-b32  os_window_has_custom_chrome(void) { return 0; }
+static b32  g_mock_custom_chrome = 0;
+static Rect g_mock_caption_rect = {0};
+b32  os_window_has_custom_chrome(void) { return g_mock_custom_chrome; }
 b32  os_window_get_placement(OS_WindowPlacement *out) {
     if (!out) return 0;
     mem_zero(out, sizeof(*out));
     return 0;
 }
-void os_window_set_caption_rect(i32 x, i32 y, i32 w, i32 h) {}
+void os_window_set_caption_rect(i32 x, i32 y, i32 w, i32 h) {
+    g_mock_caption_rect = rect_make(x, y, w, h);
+}
 void os_window_set_ime_spot(i32 x, i32 y, i32 w, i32 h) {
     g_mock_ime_x = x;
     g_mock_ime_y = y;

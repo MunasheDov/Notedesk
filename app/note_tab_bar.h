@@ -151,8 +151,10 @@ typedef struct {
     i32   tabs_h;
     i32   f12;
     i32   lh12;
+    i32   gap_s;
     i32   gap_m;
     i32   tab_x_w;
+    i32   close_always_w;
     f32   dot_r;
     i32   dot_d;
     Color dirty_dot_col;
@@ -186,8 +188,15 @@ static void draw_tab_bar_item(NoteUi *ui, ChromeAnchors *ca, const TabDrawCtx *t
     b32 is_act = (ti == app->active_tab);
     b32 is_drag_src = (tc->drag_vis && ti == tab_h_to_idx0(app->dragging_tab));
 
-    Rect xr = rect_make(dtr.x + dtr.w - tc->tab_x_w, dtr.y, tc->tab_x_w, i32_max(1, dtr.h - 1));
-    b32 show_close = (!is_pin && dtr.w >= tc->tab_x_w * 2) ? 1 : 0;
+    b32 compact = (dtr.w < tc->close_always_w) ? 1 : 0;
+    i32 pad_x = compact ? tc->gap_s : tc->gap_m;
+    i32 close_w = compact ? i32_min(tc->tab_x_w, dtr.w / 2) : tc->tab_x_w;
+    Rect xr = rect_make(dtr.x + dtr.w - close_w, dtr.y, close_w, i32_max(1, dtr.h - 1));
+    b32 show_close = 0;
+    if (!is_pin) {
+        if (!compact && dtr.w >= tc->tab_x_w * 2) show_close = 1;
+        else if (is_act && dtr.w >= close_w + pad_x * 2) show_close = 1;
+    }
     Rect hit_xr = show_close ? rect_intersect(xr, clip_r) : rect_make(0, 0, 0, 0);
     b32 close_vis = (show_close && hit_xr.w >= NC_MIN_TAB_XW / 2 && hit_xr.h > 0) ? 1 : 0;
 
@@ -245,8 +254,9 @@ static void draw_tab_bar_item(NoteUi *ui, ChromeAnchors *ca, const TabDrawCtx *t
     }
 
     i32 tab_ty = dtr.y + (dtr.h - tc->lh12) / 2;
-    i32 content_r = dtr.x + dtr.w - (show_close ? (tc->tab_x_w + tc->gap_m) : tc->gap_m);
-    i32 text_x = dtr.x + tc->gap_m;
+    i32 close_pad = compact ? 0 : pad_x;
+    i32 content_r = dtr.x + dtr.w - (show_close ? (close_w + close_pad) : pad_x);
+    i32 text_x = dtr.x + pad_x;
     if (has_dot && text_x + tc->dot_d <= content_r) {
         Color dcol = is_miss ? tc->warn_col : (nt->is_diff ? th->accent_bg : tc->dirty_dot_col);
         if (is_drag_src) dcol.a = NC_DRAG_DIM_A;
@@ -255,7 +265,7 @@ static void draw_tab_bar_item(NoteUi *ui, ChromeAnchors *ca, const TabDrawCtx *t
         draw_circle_aa(c, (f32)text_x + tc->dot_r, (f32)dtr.y + (f32)(dtr.h - 1) * NC_HALF_F32,
                        tc->dot_r, dcol, rgba(0, 0, 0, 0), 0.0f);
         canvas_pop_clip(c);
-        text_x += tc->dot_d + tc->gap_m;
+        text_x += tc->dot_d + pad_x;
     }
     if (is_pin && text_x + tc->gap_m <= content_r) {
         draw_rect_fill(c, rect_make(dtr.x + NC_PIN_MARK_W, dtr.y + dtr.h / 2 - NC_PIN_MARK_HALF,
@@ -328,18 +338,25 @@ static void draw_tab_bar(NoteUi *ui, ChromeAnchors *ca) {
     draw_rect_fill(c, bar, th->tab_bg);
     draw_rect_fill(c, rect_get_bottom(bar, 1), th->bar_border);
 
+    i32 gap_s = ui_sc(z, (f32)NC_GAP_S, NC_GAP_XS);
     i32 gap_m = ui_sc(z, (f32)NC_GAP_M, NC_GAP_S);
     i32 win_btn_w = tabs_h;
     i32 win_ctrl_w = custom_chrome ? (win_btn_w * NC_WIN_BTN_COUNT) : 0;
     Rect win_ctrl_r = rect_cut_right(&bar, win_ctrl_w);
     i32 win_ctrl_x0 = win_ctrl_r.x;
-    i32 drag_min_w = custom_chrome ? ui_sc(z, NC_WIN_DRAG_MIN_DP, NC_MIN_NEW_TAB_W) : 0;
+    i32 drag_min_w = custom_chrome
+                         ? i32_min(ui_sc(z, NC_WIN_DRAG_MIN_DP, NC_MIN_WIN_DRAG_W),
+                                   i32_max(0, bar.w / NC_WIN_DRAG_MAX_DIV))
+                         : 0;
     i32 new_tab_w = i32_max(tabs_h, ui_sc(z, NC_NEW_TAB_W_DP, NC_MIN_NEW_TAB_W));
     i32 tab_x_w = ui_sc(z, NC_TAB_XW_DP, NC_MIN_TAB_XW);
     i32 scroll_btn_w = ui_sc(z, (f32)NC_TAB_XW_DP, NC_MIN_TAB_XW);
     i32 tab_max_w = ui_sc(z, NC_TAB_CAP_DP, NC_MIN_TAB_CAP);
-    i32 norm_min_w = ui_sc(z, NC_TAB_MIN_W_DP, NC_MIN_TAB_W);
-    i32 pin_min_w = i32_max(tab_x_w, ui_sc(z, NC_TAB_MIN_W_DP * NC_HALF_F32, NC_MIN_TAB_XW));
+    i32 pref_min_w = ui_sc(z, NC_TAB_PREF_MIN_DP, NC_MIN_TAB_PREF_W);
+    i32 scrunch_min_w = ui_sc(z, NC_TAB_MIN_W_DP, NC_MIN_TAB_W);
+    i32 close_always_w = ui_sc(z, NC_TAB_CLOSE_MIN_DP, NC_MIN_TAB_CLOSE_W);
+    i32 pin_min_w = i32_max(tab_x_w + gap_s, ui_sc(z, NC_TAB_PIN_MIN_DP, NC_MIN_TAB_PIN_W));
+    i32 pin_max_w = i32_max(pin_min_w, pref_min_w);
 
     f32 dot_r = f32_max(NC_DIRTY_DOT_R_MIN, NC_DIRTY_DOT_R_DP * z);
     i32 dot_d = i32_max(NC_DIRTY_DOT_MIN_D, (i32)(dot_r + dot_r + NC_HALF_F32));
@@ -352,6 +369,7 @@ static void draw_tab_bar(NoteUi *ui, ChromeAnchors *ca) {
     mem_zero(tab_labels, sizeof(tab_labels));
     i32 pinned_total_w = 0;
     i32 unpinned_total_w = 0;
+    i32 unpin_cnt = 0;
 
     for (i32 ti = 0; ti < app->tab_count; ++ti) {
         NoteTabChromeMeta meta = note_tab_chrome_meta(app, &app->tabs[ti]);
@@ -360,19 +378,66 @@ static void draw_tab_bar(NoteUi *ui, ChromeAnchors *ca) {
         i32 dot_lead = meta.has_dot ? (dot_d + gap_m) : 0;
         i32 want_w = os_text_width(OS_FONT_BOLD, f12, tlabel) + dot_lead +
                      (meta.is_pin ? gap_m : tab_x_w) + gap_m * NC_TAB_PAD_MULT;
-        i32 min_w = meta.is_pin ? pin_min_w : norm_min_w;
-        i32 max_w = meta.is_pin ? i32_min(tab_max_w, norm_min_w) : tab_max_w;
+        i32 min_w = meta.is_pin ? pin_min_w : pref_min_w;
+        i32 max_w = meta.is_pin ? pin_max_w : tab_max_w;
         tab_widths[ti] = i32_clamp(min_w, want_w, i32_max(min_w, max_w));
-        if (meta.is_pin) pinned_total_w += tab_widths[ti];
-        else unpinned_total_w += tab_widths[ti];
+        if (meta.is_pin) {
+            pinned_total_w += tab_widths[ti];
+        } else {
+            unpinned_total_w += tab_widths[ti];
+            unpin_cnt++;
+        }
+    }
+
+    i32 tab_area_max = i32_max(0, bar.w - new_tab_w - drag_min_w);
+    /* Chrome-style water-filling scrunch: shrink wide unpinned tabs first, down to scrunch_min_w */
+    if (unpin_cnt > 0 && pinned_total_w + unpinned_total_w > tab_area_max) {
+        i32 avail_unpin = i32_max(0, tab_area_max - pinned_total_w);
+        if (unpin_cnt * scrunch_min_w >= avail_unpin) {
+            unpinned_total_w = 0;
+            for (i32 ti = 0; ti < app->tab_count; ++ti) {
+                if (!note_tab_is_pinned(&app->tabs[ti])) {
+                    tab_widths[ti] = scrunch_min_w;
+                    unpinned_total_w += scrunch_min_w;
+                }
+            }
+        } else {
+            i32 lo = scrunch_min_w;
+            i32 hi = tab_max_w;
+            while (lo < hi) {
+                i32 mid = lo + (hi - lo + 1) / 2;
+                i32 sum = 0;
+                for (i32 ti = 0; ti < app->tab_count; ++ti) {
+                    if (!note_tab_is_pinned(&app->tabs[ti])) sum += i32_min(tab_widths[ti], mid);
+                }
+                if (sum <= avail_unpin) lo = mid;
+                else hi = mid - 1;
+            }
+            i32 rem = avail_unpin;
+            unpinned_total_w = 0;
+            for (i32 ti = 0; ti < app->tab_count; ++ti) {
+                if (!note_tab_is_pinned(&app->tabs[ti])) {
+                    i32 nw = i32_min(tab_widths[ti], lo);
+                    tab_widths[ti] = nw;
+                    unpinned_total_w += nw;
+                    rem -= nw;
+                }
+            }
+            for (i32 ti = 0; ti < app->tab_count && rem > 0; ++ti) {
+                if (!note_tab_is_pinned(&app->tabs[ti]) && tab_widths[ti] == lo && lo < tab_max_w) {
+                    tab_widths[ti]++;
+                    unpinned_total_w++;
+                    rem--;
+                }
+            }
+        }
     }
 
     i32 total_tabs_w = pinned_total_w + unpinned_total_w;
-    i32 tab_area_max = i32_max(0, bar.w - new_tab_w - drag_min_w);
     enum { NC_TAB_CTRL_CNT = 3 };
     b32 has_overflow = (total_tabs_w > tab_area_max && app->tab_count > 1) ? 1 : 0;
     i32 ctrl_w = has_overflow ? (scroll_btn_w * NC_TAB_CTRL_CNT) : 0;
-    i32 strip_w = i32_max(0, bar.w - new_tab_w - ctrl_w);
+    i32 strip_w = i32_max(0, bar.w - new_tab_w - ctrl_w - drag_min_w);
     if (!has_overflow) strip_w = i32_min(strip_w, total_tabs_w);
 
     /* Fitts' law tab strip: sticky pinned tabs at left, scrollable unpinned tabs to the right */
@@ -417,7 +482,8 @@ static void draw_tab_bar(NoteUi *ui, ChromeAnchors *ca) {
                     tab_h_is_valid(app->dragging_tab) && tab_h_to_idx0(app->dragging_tab) < app->tab_count &&
                     inp->btn_down[OS_MBTN_LEFT]);
     TabDrawCtx tc = {
-        tabs_h, f12, fm12.line_height, gap_m, tab_x_w, dot_r, dot_d, dirty_dot_col, warn_col, drag_vis,
+        tabs_h, f12, fm12.line_height, gap_s, gap_m, tab_x_w, close_always_w,
+        dot_r, dot_d, dirty_dot_col, warn_col, drag_vis,
     };
 
     draw_tab_bar_strip(ui, ca, &tc, pin_strip, 0, 1, tab_widths, tab_labels, &close_tab_idx, &switch_tab_idx);
@@ -435,7 +501,14 @@ static void draw_tab_bar(NoteUi *ui, ChromeAnchors *ca) {
     Rect list_btn_r = rect_make(0, 0, 0, 0);
     if (has_overflow && v3_st) {
         enum { NC_TAB_SCROLL_STEP_MIN = 80 };
-        i32 step = i32_max(NC_TAB_SCROLL_STEP_MIN, norm_min_w);
+        i32 step = i32_max(NC_TAB_SCROLL_STEP_MIN, pref_min_w);
+        if (ui->f.allow_input && (ui_wheel_has_y(inp) || ui_wheel_has_x(inp)) &&
+            ui_region_contains(unpin_strip, inp->mouse_x, inp->mouse_y)) {
+            f32 axis = ui_wheel_has_x(inp) ? inp->scroll_x : inp->scroll_y;
+            i32 dir = (axis > 0.0f) ? 1 : -1;
+            v3_st->tab_scroll_x = i32_clamp(0, v3_st->tab_scroll_x + dir * step, max_scroll_x);
+            *ui->f.needs_redraw = 1;
+        }
         prev_r = rect_make(ctrl_x, 0, scroll_btn_w, plus_h);
         next_r = rect_make(ctrl_x + scroll_btn_w, 0, scroll_btn_w, plus_h);
         list_btn_r = rect_make(ctrl_x + scroll_btn_w * 2, 0, scroll_btn_w, plus_h);
@@ -465,7 +538,7 @@ static void draw_tab_bar(NoteUi *ui, ChromeAnchors *ca) {
         if (!has_overflow) v3_st->tab_list_open = 0;
     }
 
-    i32 plus_x = i32_min(ctrl_x, i32_max(0, win_ctrl_x0 - new_tab_w));
+    i32 plus_x = i32_min(ctrl_x, i32_max(0, win_ctrl_x0 - drag_min_w - new_tab_w));
     Rect new_tab_r = rect_make(plus_x, 0, new_tab_w, plus_h);
     UiBtnResult plus_res = ui_button(&ui->f, new_tab_r, STR("+"), f14, 1, 0, 0, 1);
     if (plus_res.clicked) {
