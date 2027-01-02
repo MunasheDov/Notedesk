@@ -93,6 +93,7 @@ enum {
     LC_FP_ALIGN_MASK     = 7,
     LC_MAX_FRAME_STRIDE  = 1048576,
     LC_PROC_STATUS_CAP   = 2048,
+    LC_CRASH_TIMEOUT_SEC = 3,
 };
 
 /* ---- Thread-Local Filesystem Error & Rich Stat ---- */
@@ -348,6 +349,9 @@ static int lc_capture_backtrace(void **out, int max_frames, const void *uctx) {
 static void lc_signal_handler(int sig, siginfo_t *si, void *uctx) {
     if (g_in_crash) _exit(LC_EXIT_SIG_BASE + sig);
     g_in_crash = 1;
+    /* Guarantee termination if any libc lock is held during SIGABRT/malloc corruption */
+    signal(SIGALRM, SIG_DFL);
+    (void)alarm(LC_CRASH_TIMEOUT_SEC);
 
     LcBuf b = { g_report_buf, 0, (isize)sizeof(g_report_buf) };
     g_report_buf[0] = 0;
@@ -472,6 +476,13 @@ void os_crash_init(const char *app_name, const char *version, const char *crash_
     if (elen > 0) g_exe_path[elen] = 0;
 
     signal(SIGPIPE, SIG_IGN);
+#ifdef __GLIBC__
+    {
+        /* Pre-load libgcc_s.so.1 outside signal context so backtrace() never dlopen/malloc-deadlocks */
+        void *warm[1];
+        (void)backtrace(warm, 1);
+    }
+#endif
 
     stack_t ss;
     mem_zero(&ss, sizeof(ss));

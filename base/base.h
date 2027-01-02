@@ -204,6 +204,7 @@ typedef struct {
     ArenaChunk *cur;
     isize       default_chunk;
     b32         owns_mem;
+    i32         temp_count;
 } Arena;
 
 typedef struct {
@@ -345,12 +346,14 @@ static inline void *arena_alloc_aligned(Arena *a, isize elem_size, isize count, 
 #define arena_new(a, T)         arena_push((a), T, 1)
 
 static inline ArenaTemp arena_temp_begin(Arena *a) {
+    a->temp_count++;
     ArenaTemp t = { a, a->cur, a->beg };
     return t;
 }
 
 static inline void arena_temp_end(ArenaTemp t) {
     Arena *a = t.arena;
+    if (a->temp_count > 0) a->temp_count--;
     if (a->owns_mem) {
         while (a->cur && a->cur != t.saved_cur) {
             ArenaChunk *prev = a->cur->prev;
@@ -399,6 +402,16 @@ static inline ArenaTemp scratch_begin(Arena *const *conflicts, isize conflict_co
 
 static inline void scratch_end(ArenaTemp scratch) {
     arena_temp_end(scratch);
+}
+
+static inline void scratch_trim_idle(void) {
+    Arena *pool = os_scratch_pool();
+    if (!pool) return;
+    for (isize i = 0; i < BASE_SCRATCH_COUNT; ++i) {
+        if (pool[i].cur && pool[i].temp_count == 0) {
+            arena_destroy(&pool[i]);
+        }
+    }
 }
 
 /* ---- Fast Non-Cryptographic Hashes (FNV-1a / SplitMix64) ---- */

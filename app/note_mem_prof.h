@@ -241,7 +241,7 @@ void note_mem_trim_caches(NoteApp *app) {
             app->viewstate_cache = 0;
         }
     }
-    os_scratch_release();
+    scratch_trim_idle();
     os_mem_trim();
 }
 

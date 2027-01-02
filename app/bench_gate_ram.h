@@ -7,6 +7,8 @@
  * across realistic workloads + post-close leak/retention verification.
  */
 
+#include <errno.h>
+#include <poll.h>
 #include <signal.h>
 
 enum {
@@ -22,6 +24,7 @@ enum {
     BGR_MD_SECTIONS     = 90,
     BGR_LIVE_WAIT_MS    = 4000,
     BGR_LIVE_STEP_MS    = 50,
+    BGR_CTL_TIMEOUT_MS  = 10000,
     BGR_SMAPS_MAX_ENTS  = 128,
     BGR_SMAPS_TOP_K     = 8,
 };
@@ -514,16 +517,30 @@ static b32 bgr_ctl_exec(const char *sock, const char *cmd_str, char *out_buf, is
         return 0;
     }
     isize tot = 0;
+    b32 timed_out = 0;
     while (out_buf && tot + 1 < out_cap) {
+        struct pollfd p;
+        p.fd = pfd[0];
+        p.events = POLLIN | POLLHUP | POLLERR;
+        p.revents = 0;
+        int pr = poll(&p, 1, BGR_CTL_TIMEOUT_MS);
+        if (pr <= 0) {
+            if (pr < 0 && errno == EINTR) continue;
+            timed_out = 1;
+            break;
+        }
         isize n = (isize)read(pfd[0], out_buf + tot, (usize)(out_cap - 1 - tot));
         if (n <= 0) break;
         tot += n;
     }
     if (out_buf && out_cap > 0) out_buf[tot] = 0;
     close(pfd[0]);
+    if (timed_out) {
+        kill(pid, SIGKILL);
+    }
     int st = 0;
     (void)waitpid(pid, &st, 0);
-    return (WIFEXITED(st) && WEXITSTATUS(st) == 0) ? 1 : 0;
+    return (!timed_out && WIFEXITED(st) && WEXITSTATUS(st) == 0) ? 1 : 0;
 }
 
 static u64 bgr_parse_kv_u64(Str text, const char *key) {
