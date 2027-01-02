@@ -412,7 +412,7 @@ static b32 pdfr_raw_stream(PdfRDoc *d, Str body, Str *od, Str *oraw) {
     if (p < body.len && body.data[p] == '\r') p++;
     if (p < body.len && body.data[p] == '\n') p++;
     isize slen = IDX_NONE;
-    if (pdfr_dict_int(d, *od, "Length", &slen) && slen >= 0 && p + slen <= body.len) {
+    if (pdfr_dict_int(d, *od, "Length", &slen) && slen >= 0 && slen <= body.len - p) {
         *oraw = str_make(body.data + p, slen);
         return 1;
     }
@@ -539,14 +539,14 @@ static void pdfr_unpack_objstm(PdfRDoc *d, i32 num, Str dict) {
         isize on = 0;
         isize oo = 0;
         if (!pdfr_read_int(dec.data, first, &p, &on) || !pdfr_read_int(dec.data, first, &p, &oo) ||
-            on <= 0 || oo < 0) break;
+            on <= 0 || oo < 0 || first < 0 || first > dec.len || oo > dec.len - first) break;
         nums[valid] = (i32)on;
         offs[valid++] = first + oo;
     }
     for (i32 i = 0; i < valid; ++i) {
         isize st = offs[i];
         isize en = (i + 1 < valid && offs[i + 1] > st) ? offs[i + 1] : dec.len;
-        if (st >= dec.len || en > dec.len || en <= st) continue;
+        if (st < 0 || st >= dec.len || en > dec.len || en <= st) continue;
         PdfRObj *o = pdfr_obj_upsert(d, nums[i], 0);
         if (o) {
             o->ext_data = dec.data + st;
@@ -590,7 +590,7 @@ static void pdfr_scan_objects(PdfRDoc *d) {
                         if (sp < len && s[sp] == '\r') sp++;
                         if (sp < len && s[sp] == '\n') sp++;
                         isize sl = IDX_NONE;
-                        if (pdfr_dict_int(0, od, "Length", &sl) && sl >= 0 && sp + sl <= len) scan = sp + sl;
+                        if (pdfr_dict_int(0, od, "Length", &sl) && sl >= 0 && sl <= len - sp) scan = sp + sl;
                         else {
                             isize es = pdfr_find_kw(s, len, sp, "endstream", PDFR_NINE, 0);
                             scan = (es >= 0) ? (es + PDFR_NINE) : len;

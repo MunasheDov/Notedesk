@@ -236,7 +236,7 @@ static void epubw_emit_block(EpubWriteCtx *w, NoteProseIter *it, const NoteProse
         ch->has_content = 1;
     } else if (blk->kind == PROSE_CODE_FENCE) {
         (void)xml_buf_append_cstr(b, "<pre><code>");
-        for (i64 ln = blk->start_line; ln <= blk->end_line; ++ln) {
+        for (i64 ln = blk->start_line; ln < blk->end_line; ++ln) {
             Str code_ln = note_prose_read_line(it, ln);
             (void)xml_buf_append_escaped(b, code_ln);
             (void)xml_buf_append_cstr(b, "\n");
@@ -252,7 +252,7 @@ static void epubw_emit_block(EpubWriteCtx *w, NoteProseIter *it, const NoteProse
             (void)xml_buf_append_cstr(b, "</th>");
         }
         (void)xml_buf_append_cstr(b, "</tr></thead><tbody>\n");
-        for (i64 ln = blk->tbl_body_start; ln <= blk->end_line; ++ln) {
+        for (i64 ln = blk->tbl_body_start; ln < blk->end_line; ++ln) {
             i32 rnc = note_prose_tbl_row(it, ln, w->tbl_cells);
             (void)xml_buf_append_cstr(b, "<tr>");
             for (i32 c = 0; c < blk->tbl_cols; ++c) {

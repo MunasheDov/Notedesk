@@ -838,7 +838,7 @@ static void n3d_gltf_emit_mesh(Note3dMesh *m, const N3dJson *j, const N3dGltfBuf
                 b = c;
                 c = tmp;
             }
-            if ((i32)a < vtake && (i32)b < vtake && (i32)c < vtake &&
+            if (vtake > 0 && a < (u32)vtake && b < (u32)vtake && c < (u32)vtake &&
                 !n3d_push_tri(m, n3d_vert_h_from_idx0(base_v + (i32)a), n3d_vert_h_from_idx0(base_v + (i32)b), n3d_vert_h_from_idx0(base_v + (i32)c), mat_h, obj_h)) break;
         }
     }

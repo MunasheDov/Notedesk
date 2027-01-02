@@ -385,9 +385,23 @@ void os_fast_exit(i32 code) {
 
 isize os_get_cli_args(Arena *a, Str *out_args, isize max_args) {
     if (!a || !out_args || max_args <= 0) return 0;
-    u8 *buf = 0;
+    int fd = open("/proc/self/cmdline", O_RDONLY | O_CLOEXEC);
+    if (fd < 0) return 0;
+    isize cap = KB(LINUX_CMDLINE_MAX_KB);
+    u8 *buf = (u8 *)os_mem_alloc((usize)cap);
+    if (!buf) {
+        close(fd);
+        return 0;
+    }
     isize len = 0;
-    if (!os_fs_read_file("/proc/self/cmdline", KB(LINUX_CMDLINE_MAX_KB), &buf, &len) || !buf || len <= 0) {
+    while (len < cap) {
+        isize r = (isize)read(fd, buf + len, (usize)(cap - len));
+        if (r > 0) len += (isize)r;
+        else if (r < 0 && errno == EINTR) continue;
+        else break;
+    }
+    close(fd);
+    if (len <= 0) {
         os_mem_free(buf);
         return 0;
     }

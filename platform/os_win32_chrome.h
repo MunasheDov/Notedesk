@@ -970,10 +970,16 @@ void os_open_path(const char *path) { if (win32_has_no_ctrl(path, 0)) win32_shel
 
 b32 os_get_home_dir(char *out, isize cap) {
     if (!out || cap <= 1) return 0;
-    DWORD n = GetEnvironmentVariableA("USERPROFILE", out, (DWORD)cap);
-    if (n > 0 && (isize)n < cap) return 1;
-    out[0] = 0;
-    return 0;
+    wchar_t *wbuf = (wchar_t *)os_mem_alloc((usize)WIN32_PATH_CAP * sizeof(wchar_t));
+    if (!wbuf) {
+        out[0] = 0;
+        return 0;
+    }
+    DWORD n = win32_get_environment_variable_w(L"USERPROFILE", wbuf, (DWORD)WIN32_PATH_CAP);
+    b32 ok = (n > 0 && n < (DWORD)WIN32_PATH_CAP && win32_wide_to_utf8(wbuf, (isize)n, out, cap) > 0) ? 1 : 0;
+    os_mem_free(wbuf);
+    if (!ok) out[0] = 0;
+    return ok;
 }
 
 #include "platform/os_win32_ipc.h"

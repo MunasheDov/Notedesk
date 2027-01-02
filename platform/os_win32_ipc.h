@@ -50,6 +50,7 @@ typedef struct {
     char              endpoint[PATH_CAP];
     b32               stopping;
     b32               req_ready;
+    b32               req_in_use;
     b32               has_client;
     u8               *req_buf;
     isize             req_len;
@@ -269,7 +270,7 @@ static b32 win32_ipc_write_reply(Win32IpcState *st, HANDLE pipe, const u8 *data,
 static b32 win32_ipc_publish_req(Win32IpcState *st, const u8 *src, isize len) {
     b32 published = 0;
     win32_lock_acquire(&st->lock);
-    if (!st->stopping) {
+    if (!st->stopping && !st->req_in_use) {
         if (len + 1 > st->req_cap) {
             isize ncap = isize_max(len + 1, (isize)WIN32_IPC_BUF_INIT);
             u8 *nb = (u8 *)os_mem_realloc(st->req_buf, (usize)ncap);
@@ -472,6 +473,7 @@ b32 os_ipc_listen(OS_IpcServer *srv, const char *endpoint) {
         if (st->io_ev) CloseHandle(st->io_ev);
         if (st->wake_ev) CloseHandle(st->wake_ev);
         os_mem_free(st->req_buf);
+        win32_lock_destroy(&st->lock);
         os_mem_free(st);
         CloseHandle(p);
         return 0;
@@ -489,6 +491,7 @@ b32 os_ipc_listen(OS_IpcServer *srv, const char *endpoint) {
         CloseHandle(st->io_ev);
         CloseHandle(st->wake_ev);
         os_mem_free(st->req_buf);
+        win32_lock_destroy(&st->lock);
         os_mem_free(st);
         CloseHandle(p);
         return 0;
@@ -560,6 +563,7 @@ b32 os_ipc_poll_req_view(OS_IpcServer *srv, const u8 **out_data, isize *out_len)
     win32_lock_acquire(&st->lock);
     if (st->req_ready && st->req_len > 0 && st->req_buf) {
         ready = 1;
+        st->req_in_use = 1;
         data = st->req_buf;
         len = st->req_len;
     }
@@ -605,6 +609,7 @@ static b32 win32_ipc_submit_reply(Win32IpcState *st, const u8 *data, isize len) 
             }
         }
         st->req_ready = 0;
+        st->req_in_use = 0;
         st->req_len = 0;
         if (st->wake_ev) ResetEvent(st->wake_ev);
         SetEvent(st->reply_ev);

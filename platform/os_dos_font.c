@@ -124,8 +124,9 @@ static b32 dos_ttf_init(DosTtfFace *f, const u8 *data, isize len) {
         if (roff + DTF_CMAP_REC > len) break;
         u16 plat = dtf_u16(data + roff);
         u16 enc = dtf_u16(data + roff + 2);
-        isize sub_off = cmap_o + (isize)dtf_u32(data + roff + DTF_OFF_4);
-        if (sub_off + 2 > len) continue;
+        u64 sub_off64 = (u64)cmap_o + (u64)dtf_u32(data + roff + DTF_OFF_4);
+        if (sub_off64 + 2u > (u64)len) continue;
+        isize sub_off = (isize)sub_off64;
         u16 fmt = dtf_u16(data + sub_off);
         b32 is_uni = (plat == DTF_CMAP_UNI) ||
                      (plat == DTF_CMAP_WIN && (enc == DTF_WIN_BMP || enc == DTF_WIN_FULL));
@@ -145,8 +146,9 @@ static u16 dos_ttf_find_glyph(const DosTtfFace *f, u32 cp) {
         u32 hi = dtf_u32(f->data + f->cmap12_off + DTF_OFF_12);
         while (lo < hi) {
             u32 mid = lo + ((hi - lo) >> 1);
-            isize goff = f->cmap12_off + DTF_CMAP12_HDR + (isize)mid * DTF_CMAP12_GRP;
-            if (goff + DTF_CMAP12_GRP > f->len) break;
+            u64 goff64 = (u64)f->cmap12_off + (u64)DTF_CMAP12_HDR + (u64)mid * (u64)DTF_CMAP12_GRP;
+            if (goff64 + (u64)DTF_CMAP12_GRP > (u64)f->len) break;
+            isize goff = (isize)goff64;
             u32 sc = dtf_u32(f->data + goff);
             u32 ec = dtf_u32(f->data + goff + DTF_OFF_4);
             if (cp < sc) hi = mid;
@@ -249,7 +251,7 @@ static b32 dos_ttf_glyph_range(const DosTtfFace *f, u16 gid, isize *out_off, isi
         o0 = dtf_u32(f->data + lo);
         o1 = dtf_u32(f->data + lo + DTF_OFF_4);
     }
-    if (o1 <= o0 || (isize)o1 > f->glyf_len) return 0;
+    if (o1 <= o0 || (u64)o1 > (u64)f->glyf_len) return 0;
     *out_off = f->glyf_off + (isize)o0;
     *out_len = (isize)(o1 - o0);
     return 1;

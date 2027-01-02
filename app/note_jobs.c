@@ -69,23 +69,19 @@ static struct {
     char           upd_delta_sha256[UPD_SHA256_HEX_CAP];
     i64            upd_delta_size;
     b32            upd_delta_available;
-    char           opt_fallback_url[URL_CAP];
-    char           opt_pubkey[NOTE_UPD_PUBKEY_CAP];
-    char           opt_cache_dir[PATH_CAP];
-
     OS_Thread      dialog_thread;
-    b32            dialog_active;
-    b32            dialog_ready;
-    b32            dialog_is_save;
+    b32            dialog_active, dialog_ready, dialog_is_save, dialog_accepted;
     i32            dialog_tab_idx;
-    b32            dialog_accepted;
     char           dialog_path[PATH_CAP];
-
     OS_FontFamily *fonts_buf;
     isize          fonts_count;
-    b32            fonts_loading;
-    b32            fonts_ready;
+    b32            fonts_loading, fonts_ready;
 } g_jobs;
+static struct {
+    char fallback_url[URL_CAP];
+    char pubkey[NOTE_UPD_PUBKEY_CAP];
+    char cache_dir[PATH_CAP];
+} g_upd_opts;
 
 static void note_upd_wake_locked(void) {
     g_jobs.upd_dirty = 1;
@@ -796,15 +792,15 @@ b32 note_jobs_take_wakeup(void) {
 }
 
 void note_updater_set_check_opts(const char *fallback_url, const char *pubkey, const char *cache_dir) {
-    cstr_copy_cstr(g_jobs.opt_fallback_url, (isize)sizeof(g_jobs.opt_fallback_url), fallback_url ? fallback_url : "");
-    cstr_copy_cstr(g_jobs.opt_pubkey, (isize)sizeof(g_jobs.opt_pubkey), pubkey ? pubkey : "");
-    cstr_copy_cstr(g_jobs.opt_cache_dir, (isize)sizeof(g_jobs.opt_cache_dir), cache_dir ? cache_dir : "");
+    cstr_copy_cstr(g_upd_opts.fallback_url, (isize)sizeof(g_upd_opts.fallback_url), fallback_url ? fallback_url : "");
+    cstr_copy_cstr(g_upd_opts.pubkey, (isize)sizeof(g_upd_opts.pubkey), pubkey ? pubkey : "");
+    cstr_copy_cstr(g_upd_opts.cache_dir, (isize)sizeof(g_upd_opts.cache_dir), cache_dir ? cache_dir : "");
 }
 void note_updater_get_check_opts(char *out_fallback, isize fb_cap, char *out_pubkey, isize pk_cap,
                                  char *out_cache_dir, isize cd_cap) {
-    if (out_fallback && fb_cap > 0) cstr_copy_cstr(out_fallback, fb_cap, g_jobs.opt_fallback_url);
-    if (out_pubkey && pk_cap > 0) cstr_copy_cstr(out_pubkey, pk_cap, g_jobs.opt_pubkey);
-    if (out_cache_dir && cd_cap > 0) cstr_copy_cstr(out_cache_dir, cd_cap, g_jobs.opt_cache_dir);
+    if (out_fallback && fb_cap > 0) cstr_copy_cstr(out_fallback, fb_cap, g_upd_opts.fallback_url);
+    if (out_pubkey && pk_cap > 0) cstr_copy_cstr(out_pubkey, pk_cap, g_upd_opts.pubkey);
+    if (out_cache_dir && cd_cap > 0) cstr_copy_cstr(out_cache_dir, cd_cap, g_upd_opts.cache_dir);
 }
 
 void note_updater_check_async(const char *manifest_url) {

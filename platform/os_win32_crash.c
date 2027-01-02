@@ -493,6 +493,14 @@ static LONG WINAPI win32_crash_filter(EXCEPTION_POINTERS *ep) {
             DWORD64 img_base = 0;
             PRUNTIME_FUNCTION rf = RtlLookupFunctionEntry(g_wc_ctx.Rip, &img_base, 0);
             if (!rf) {
+                if ((g_wc_ctx.Rsp & (sizeof(DWORD64) - 1u)) != 0u) break;
+                MEMORY_BASIC_INFORMATION mbi;
+                mem_zero(&mbi, sizeof(mbi));
+                if (!VirtualQuery((LPCVOID)(uptr)g_wc_ctx.Rsp, &mbi, sizeof(mbi)) || mbi.State != MEM_COMMIT) break;
+                uptr r_end = (uptr)mbi.BaseAddress + (uptr)mbi.RegionSize;
+                if ((uptr)g_wc_ctx.Rsp + sizeof(DWORD64) > r_end) break;
+                DWORD prot = mbi.Protect & (DWORD)BYTE_MASK;
+                if (prot == PAGE_NOACCESS || prot == PAGE_EXECUTE) break;
                 g_wc_ctx.Rip = *(DWORD64 *)(uptr)g_wc_ctx.Rsp;
                 g_wc_ctx.Rsp += sizeof(DWORD64);
             } else {
@@ -740,7 +748,7 @@ void os_show_fatal_dialog(const char *title, const char *summary,
 }
 
 b32 os_crash_maybe_run_viewer(int argc, char **argv) {
-    for (int i = 1; i < argc; ++i) {
+    for (int i = 0; i < argc; ++i) {
         if (!argv[i]) continue;
         Str a = str_from_cstr(argv[i]);
         if (str_starts_with(a, STR("--crash-report="))) {

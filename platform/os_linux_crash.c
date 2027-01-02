@@ -519,6 +519,8 @@ void os_reveal_in_file_manager(const char *file_path) {
 
     pid_t pid = fork();
     if (pid == 0) {
+        pid_t grand = fork();
+        if (grand != 0) _exit(0);
         int devnull = open("/dev/null", O_RDWR);
         if (devnull >= 0) {
             dup2(devnull, STDIN_FILENO);
@@ -542,6 +544,9 @@ void os_reveal_in_file_manager(const char *file_path) {
         }
         execlp("xdg-open", "xdg-open", parent, (char *)0);
         _exit(LC_EXEC_FAIL_CODE);
+    } else if (pid > 0) {
+        int st = 0;
+        (void)waitpid(pid, &st, 0);
     }
 }
 

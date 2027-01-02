@@ -29,7 +29,7 @@ enum {
     NPLG_WASM_IO_BASE = 4096, NPLG_WASM_ALIGN = 8, NPLG_WASM_OUT_CAP = 65536,
     NPLG_WASM_ARGS_SIX = 6, NPLG_WASM_ARGS_FOUR = 4, NPLG_GUEST_TIMEOUT_MS = 3000,
     NPLG_PING_TIMEOUT_MS = 1500, NPLG_COMP_TIMEOUT_MS = 5000, NPLG_COMP_POLL_MS = 50,
-    NPLG_COMP_LOG_CAP = 4096, NPLG_CC_ARGV_CAP = 12, NPLG_COMPILERS_COUNT = 3,
+    NPLG_COMP_LOG_CAP = 4096, NPLG_DISC_BUF_CAP = 256, NPLG_CC_ARGV_CAP = 12, NPLG_COMPILERS_COUNT = 3,
     NPLG_GUEST_ARGV_CAP = 3,
     NPLG_DRAW_HDR_BYTES = 16, NPLG_DRAW_MAX_OPS = 2048, NPLG_DRAW_MAX_CLIPS = 16,
     NPLG_DRAW_U32_BYTES = 4, NPLG_DRAW_MAX_THICK = 16, NPLG_DRAW_DEF_FPX = 12,
@@ -312,13 +312,19 @@ static b32 nplg_wasm_call(NoteApp *app, NotePluginSlot *p, Str op, Str payload,
 
 static b32 nplg_drain_proc(OS_Subproc *proc, char *log, isize cap, isize *io_len,
                            f64 deadline, i32 *out_exit, b32 *out_timed_out) {
+    u8 disc[NPLG_DISC_BUF_CAP];
     for (b32 draining = 0;;) {
-        isize got = (*io_len + 1 < cap)
-                        ? os_subproc_read_avail(proc, (u8 *)(log + *io_len), cap - 1 - *io_len,
-                                                draining ? 0 : NPLG_COMP_POLL_MS) : 0;
-        if (got > 0) *io_len += got;
+        isize got = 0;
+        if (*io_len + 1 < cap) {
+            got = os_subproc_read_avail(proc, (u8 *)(log + *io_len), cap - 1 - *io_len,
+                                        draining ? 0 : NPLG_COMP_POLL_MS);
+            if (got > 0) *io_len += got;
+        } else {
+            got = os_subproc_read_avail(proc, disc, (isize)sizeof(disc),
+                                        draining ? 0 : NPLG_COMP_POLL_MS);
+        }
         if (draining) {
-            if (got <= 0 || *io_len + 1 >= cap) return 1;
+            if (got <= 0) return 1;
             continue;
         }
         if (!os_subproc_is_alive(proc, out_exit)) draining = 1;

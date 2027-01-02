@@ -150,7 +150,7 @@ static f64 note_next_timer_deadline(const NoteApp *app, b32 focused, b32 visible
     if (app->agent_ipc_active && os_ipc_wait_fd(&app->agent_ipc) < 0 && !os_ipc_wait_handle(&app->agent_ipc)) {
         note_min_deadline(&next_t, now + NOTE_AGENT_IPC_POLL_SEC);
     }
-    if (focused && app->focus == FOCUS_EDITOR && app->tw.caret_blink_sec > 0.0) {
+    if (focused && (app->focus == FOCUS_EDITOR || app->focus == FOCUS_CONSOLE) && app->tw.caret_blink_sec > 0.0) {
         f64 p = app->tw.caret_blink_sec;
         f64 el = (now >= app->caret_blink_epoch) ? (now - app->caret_blink_epoch) : 0.0;
         note_min_deadline(&next_t, app->caret_blink_epoch + (f64)((i64)(el / p) + 1) * p);
@@ -189,7 +189,7 @@ static f64 note_next_timer_deadline(const NoteApp *app, b32 focused, b32 visible
 
 static b32 note_caret_will_flip(const NoteApp *app, b32 focused, f64 now) {
     b32 want = 0;
-    if (app->focus == FOCUS_EDITOR && focused && app->tw.caret_blink_sec > 0.0) {
+    if ((app->focus == FOCUS_EDITOR || app->focus == FOCUS_CONSOLE) && focused && app->tw.caret_blink_sec > 0.0) {
         f64 el = (now >= app->caret_blink_epoch) ? (now - app->caret_blink_epoch) : 0.0;
         want = ((((i64)(el / app->tw.caret_blink_sec)) & 1) == 0) ? 1 : 0;
     }

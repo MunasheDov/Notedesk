@@ -445,7 +445,7 @@ static inline b32 upd_manifest_check_policy(const UpdateManifest *mf, u64 last_s
                                             i64 now_unix, char *err, isize err_cap) {
     if (err && err_cap > 0) err[0] = 0;
     if (!mf) return 0;
-    if (mf->seq > 0u && last_seen_seq > 0u && mf->seq < last_seen_seq) {
+    if (last_seen_seq > 0u && mf->seq < last_seen_seq) {
         if (err && err_cap > 0) cstr_copy_cstr(err, err_cap, "Manifest rollback rejected (seq)");
         return 0;
     }
