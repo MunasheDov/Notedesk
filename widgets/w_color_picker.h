@@ -613,22 +613,20 @@ static void wcp_rebuild_plane_cache(WColorSpace mode, f32 h, i32 rw, i32 rh) {
                     C = k0 + t * k1 / f32_max(WCP_EPS, 1.0f - k2 * t);
                 } else {
                     f32 t = (s - WCP_HSL_MID) / (1.0f - WCP_HSL_MID), k0 = cs.C_mid;
-                    f32 k1 = (1.0f - WCP_HSL_MID) * cs.C_mid * cs.C_mid / f32_max(WCP_EPS, WCP_HSL_MID * cs.C_0);
+                    f32 k1 = (1.0f - WCP_HSL_MID) * cs.C_mid * cs.C_mid * WCP_HSL_INV * WCP_HSL_INV / f32_max(WCP_EPS, cs.C_0);
                     f32 k2 = 1.0f - k1 / f32_max(WCP_EPS, cs.C_max - cs.C_mid);
                     C = k0 + t * k1 / f32_max(WCP_EPS, 1.0f - k2 * t);
                 }
                 lab = (WcpLab){ L_hsl, C * a_, C * b_ };
             } else if (mode == WCP_OKHSV) {
-                f32 L_v = 1.0f - s * s0 / f32_max(WCP_EPS, s0 + smax.T - smax.T * k_hsv * s);
-                f32 C_v = s * smax.T * s0 / f32_max(WCP_EPS, s0 + smax.T - smax.T * k_hsv * s);
-                f32 L = l * L_v, C = l * C_v;
-                f32 lv_t = wcp_toe(L_v);
-                if (L_v > WCP_EPS) {
-                    f32 sc = lv_t / L_v;
-                    L *= sc;
-                    C *= sc;
-                }
-                lab = (WcpLab){ wcp_toe_inv(L), C * a_, C * b_ };
+                f32 den = f32_max(WCP_EPS, s0 + smax.T - smax.T * k_hsv * s);
+                f32 L_v = 1.0f - s * s0 / den;
+                f32 C_v = s * smax.T * s0 / den;
+                f32 L = l * L_v;
+                f32 L_new = wcp_toe_inv(L);
+                f32 C = (l * C_v) * (L > WCP_EPS ? (L_new / L) : 0.0f);
+                f32 sc = wcp_okhsv_scale(a_, b_, L_v, C_v);
+                lab = (WcpLab){ L_new * sc, C * sc * a_, C * sc * b_ };
             } else {
                 f32 C = s * WCP_OKLCH_MAX_C;
                 lab = (WcpLab){ f32_clamp(0.0f, l, 1.0f), C * a_, C * b_ };

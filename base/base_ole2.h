@@ -284,11 +284,13 @@ static inline b32 ole2_open(const u8 *data, isize len, Arena *a, Ole2File *out) 
         u32 slots = entries_per_sec - 1u;
         while (fat_loaded < num_fat && cur_dif != OLE2_ENDOFCHAIN && cur_dif != OLE2_FREESECT) {
             if (dif_step >= num_difat || cur_dif >= f.total_sectors || !ole2_vis_mark(dvis, cur_dif)) {
+                arena_temp_end(dtmp);
                 arena_temp_end(root_tmp);
                 return 0;
             }
             const u8 *dp = ole2_sector_ptr(&f, cur_dif);
             if (!dp) {
+                arena_temp_end(dtmp);
                 arena_temp_end(root_tmp);
                 return 0;
             }
@@ -297,6 +299,7 @@ static inline b32 ole2_open(const u8 *data, isize len, Arena *a, Ole2File *out) 
                 if (fsec == OLE2_FREESECT || fsec == OLE2_ENDOFCHAIN) break;
                 const u8 *sp = ole2_sector_ptr(&f, fsec);
                 if (!sp) {
+                    arena_temp_end(dtmp);
                     arena_temp_end(root_tmp);
                     return 0;
                 }
@@ -320,10 +323,12 @@ static inline b32 ole2_open(const u8 *data, isize len, Arena *a, Ole2File *out) 
         u32 *msecs = 0;
         i32 mcnt = 0;
         if (!ole2_collect_fat_chain(&f, first_mfat, (i32)num_mfat, a, &msecs, &mcnt)) {
+            arena_temp_end(mtmp);
             arena_temp_end(root_tmp);
             return 0;
         }
         if ((u64)mcnt > (u64)I32_MAX / (u64)entries_per_sec) {
+            arena_temp_end(mtmp);
             arena_temp_end(root_tmp);
             return 0;
         }
@@ -331,6 +336,7 @@ static inline b32 ole2_open(const u8 *data, isize len, Arena *a, Ole2File *out) 
         for (i32 i = 0; i < mcnt; ++i) {
             const u8 *sp = ole2_sector_ptr(&f, msecs[i]);
             if (!sp) {
+                arena_temp_end(mtmp);
                 arena_temp_end(root_tmp);
                 return 0;
             }
@@ -402,6 +408,7 @@ static inline b32 ole2_open(const u8 *data, isize len, Arena *a, Ole2File *out) 
     }
 
     *out = f;
+    arena_temp_commit(root_tmp);
     return 1;
 }
 
@@ -434,6 +441,7 @@ static inline b32 ole2_read_stream(const Ole2File *f, i32 entry_idx, Arena *out_
     if (want == 0) {
         dst[0] = 0u;
         *out_bytes = str_make(dst, 0);
+        arena_temp_commit(out_tmp);
         return 1;
     }
 
@@ -454,6 +462,7 @@ static inline b32 ole2_read_stream(const Ole2File *f, i32 entry_idx, Arena *out_
     isize done = 0;
     while (done < want) {
         if (cur == OLE2_ENDOFCHAIN || cur == OLE2_FREESECT || cur >= tbl_lim || !ole2_vis_mark(vis, cur)) {
+            arena_temp_end(vis_tmp);
             arena_temp_end(out_tmp);
             return 0;
         }
@@ -464,11 +473,13 @@ static inline b32 ole2_read_stream(const Ole2File *f, i32 entry_idx, Arena *out_
             u64 sec_idx = moff >> f->sector_shift;
             u64 in_sec = moff & ((u64)f->sector_size - 1ull);
             if (moff + (u64)take > f->mini_stream_size || sec_idx >= (u64)f->mini_stream_sec_count) {
+                arena_temp_end(vis_tmp);
                 arena_temp_end(out_tmp);
                 return 0;
             }
             const u8 *sp = ole2_sector_ptr(f, f->mini_stream_secs[(isize)sec_idx]);
             if (!sp) {
+                arena_temp_end(vis_tmp);
                 arena_temp_end(out_tmp);
                 return 0;
             }
@@ -476,6 +487,7 @@ static inline b32 ole2_read_stream(const Ole2File *f, i32 entry_idx, Arena *out_
         } else {
             src = ole2_sector_ptr(f, cur);
             if (!src) {
+                arena_temp_end(vis_tmp);
                 arena_temp_end(out_tmp);
                 return 0;
             }
@@ -488,5 +500,6 @@ static inline b32 ole2_read_stream(const Ole2File *f, i32 entry_idx, Arena *out_
     arena_temp_end(vis_tmp);
     dst[want] = 0u;
     *out_bytes = str_make(dst, want);
+    arena_temp_commit(out_tmp);
     return 1;
 }

@@ -344,6 +344,7 @@ static b32 x11_xdnd_run_drag(void) {
 
     g_x11.ungrab_pointer(g_win.dpy, CurrentTime);
     g_x11.flush(g_win.dpy);
+    g_win.clear_btn_down = 1;
 
     if (released && cur_target != None && target_accepted) {
         x11_xdnd_send_msg(cur_target, g_xdnd.atom_drop, 0L, (long)(drop_time ? drop_time : CurrentTime), 0L, 0L);

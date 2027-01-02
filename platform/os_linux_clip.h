@@ -229,8 +229,11 @@ static Str x11_clip_request_target(Atom target, Arena *scratch, XEvent **io_save
 
 Str os_clipboard_get(Arena *scratch) {
     if (!g_win.dpy || !g_win.win || !scratch) return STR_EMPTY;
-    if (g_win.clip_mode == X11_CLIP_TEXT && g_win.clip_owned && g_win.clip_owned_len > 0) {
-        return str_clone(scratch, str_make(g_win.clip_owned, g_win.clip_owned_len));
+    if (g_win.clip_mode != X11_CLIP_NONE) {
+        if (g_win.clip_mode == X11_CLIP_TEXT && g_win.clip_owned && g_win.clip_owned_len > 0) {
+            return str_clone(scratch, str_make(g_win.clip_owned, g_win.clip_owned_len));
+        }
+        return STR_EMPTY;
     }
     XEvent *saved = 0;
     isize saved_len = 0;
@@ -250,6 +253,9 @@ Str os_clipboard_get(Arena *scratch) {
 }
 
 static void x11_incr_reset(void) {
+    if (g_win.dpy && g_win.incr_requestor != None && g_win.incr_requestor != g_win.win) {
+        g_x11.select_input(g_win.dpy, g_win.incr_requestor, NoEventMask);
+    }
     os_mem_free(g_win.incr_data);
     g_win.incr_data = 0;
     g_win.incr_state = X11_INCR_IDLE;

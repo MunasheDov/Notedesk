@@ -132,6 +132,7 @@ static struct {
     Time            clip_time;
     char           *clip_owned;
     isize           clip_owned_len;
+    b32             clear_btn_down;
     ClipBlob        clip[CLIP_FMT_COUNT];
 
     X11IncrState    incr_state;
@@ -750,6 +751,10 @@ void os_window_poll(OS_Input *inp) {
     PROF_BEGIN("x11_poll");
     mem_zero(inp->btn_pressed, sizeof(inp->btn_pressed));
     mem_zero(inp->btn_released, sizeof(inp->btn_released));
+    if (g_win.clear_btn_down) {
+        g_win.clear_btn_down = 0;
+        mem_zero(inp->btn_down, sizeof(inp->btn_down));
+    }
     inp->scroll_x = 0.0f;
     inp->scroll_y = 0.0f;
     inp->scroll_is_smooth = 0;
@@ -762,17 +767,14 @@ void os_window_poll(OS_Input *inp) {
     inp->ime_active = 0;
     inp->ime_changed = 0;
     inp->exposed = 0;
-
     if (g_win.wake_pipe[0] >= 0) {
         u8 drain[X11_WAKE_DRAIN_CAP];
-        while (read(g_win.wake_pipe[0], drain, sizeof(drain)) > 0) {
-        }
+        while (read(g_win.wake_pipe[0], drain, sizeof(drain)) > 0) { }
     }
     if (!g_win.dpy) {
         PROF_END();
         return;
     }
-
     x11_clipboard_apply_pending();
     b32 got_cfg = 0;
     i32 cfg_w = 0;
@@ -794,6 +796,7 @@ void os_window_poll(OS_Input *inp) {
                 if ((Atom)ev.xclient.data.l[0] == g_win.wm_delete) g_win.running = 0;
                 break;
             case Expose:
+                if (ev.xany.window != g_win.win) break;
                 if (g_win.mapped && !g_win.minimized) g_win.occluded = 0;
                 if (ev.xexpose.count == 0) {
                     i32 lp = g_win.fb_last_presented;
@@ -807,20 +810,24 @@ void os_window_poll(OS_Input *inp) {
                 }
                 break;
             case MapNotify:
+                if (ev.xany.window != g_win.win) break;
                 g_win.mapped = 1;
                 g_win.minimized = 0;
                 g_win.occluded = 0;
                 g_win.exposed = 1;
                 break;
             case UnmapNotify:
+                if (ev.xany.window != g_win.win) break;
                 g_win.mapped = 0;
                 g_win.minimized = 1;
                 break;
             case VisibilityNotify:
+                if (ev.xany.window != g_win.win) break;
                 g_win.occluded = (ev.xvisibility.state == VisibilityFullyObscured) ? 1 : 0;
                 if (!g_win.occluded) g_win.exposed = 1;
                 break;
             case ConfigureNotify:
+                if (ev.xany.window != g_win.win) break;
                 got_cfg = 1;
                 cfg_w = (i32)ev.xconfigure.width;
                 cfg_h = (i32)ev.xconfigure.height;
@@ -833,6 +840,7 @@ void os_window_poll(OS_Input *inp) {
                 inp->mouse_x = ev.xmotion.x;
                 inp->mouse_y = ev.xmotion.y;
                 inp->mods = x11_mods(ev.xmotion.state);
+                inp->btn_down[OS_MBTN_LEFT] = (ev.xmotion.state & Button1Mask) != 0 ? 1 : 0;
                 g_win.mouse_in_window = 1;
                 if (g_win.custom_chrome) x11_chrome_update_cursor(ev.xmotion.x, ev.xmotion.y);
                 break;
@@ -852,6 +860,7 @@ void os_window_poll(OS_Input *inp) {
             case FocusOut:
                 g_win.focused = 0;
                 mem_zero(g_win.key_down_bits, sizeof(g_win.key_down_bits));
+                if (ev.xfocus.mode != NotifyGrab && ev.xfocus.mode != NotifyUngrab) mem_zero(inp->btn_down, sizeof(inp->btn_down));
                 if (g_win.xic && g_x11.unset_ic_focus) g_x11.unset_ic_focus(g_win.xic);
                 break;
             case ButtonPress: {

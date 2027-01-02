@@ -324,8 +324,11 @@ static inline void re_patch_jmps(BaseRegex *re, i32 head, i32 target) {
     }
 }
 
+enum { RE_ATOM_EMPTY = -2 };
+
 static inline b32 re_apply_quant(BaseRegex *re, i32 atom_start, u8 qch, b32 lazy,
                                  char *err_out, isize err_cap) {
+    if (atom_start == RE_ATOM_EMPTY) return 1;
     if (atom_start < 0 || atom_start >= re->prog_len) {
         re_set_err(err_out, err_cap, "nothing to repeat");
         return 0;
@@ -409,7 +412,7 @@ static inline b32 base_regex_compile(BaseRegex *re, Str pattern, b32 case_insens
                 BaseRegexInst sv = { RE_OP_SAVE, 0, (u16)(fr->cap_idx * 2 + 1), 0, 0, 0 };
                 if (!re_push_inst(re, sv)) goto fail_complex;
             }
-            i32 g_start = fr->full_start;
+            i32 g_start = (re->prog_len == fr->full_start) ? RE_ATOM_EMPTY : fr->full_start;
             frames[--depth].last_atom = g_start;
         } else if (ch == '|') {
             p++;
@@ -649,7 +652,9 @@ static inline b32 base_regex_find(const BaseRegex *re, Str text, isize from_off,
                 matched = 1;
                 break;
             }
-            if (pos < text.len && re_inst_matches(re, ins, cp)) {
+            if (pos < text.len &&
+                !(ins->op == RE_OP_ANY && cp == '\r' && pos + 1 < text.len && text.data[pos + 1] == '\n') &&
+                re_inst_matches(re, ins, cp)) {
                 re_add_thread(re, nlist, &nlen, stack, stack_cap, visited, next_gen,
                               clist[i].pc + 1, clist[i].caps, text, next_pos,
                               at_line_start, at_line_end);

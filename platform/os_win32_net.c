@@ -288,7 +288,12 @@ b32 os_fs_remove(const char *path) {
     if (!path || !path[0]) return 0;
     wchar_t wpath[WIN32_PATH_CAP];
     win32_utf8_to_wide(path, cstr_len(path), wpath, WIN32_PATH_CAP);
-    return win32_delete_file_w(wpath) ? 1 : 0;
+    if (win32_delete_file_w(wpath)) return 1;
+    DWORD attr = win32_get_file_attributes_w(wpath);
+    if (attr != INVALID_FILE_ATTRIBUTES && (attr & FILE_ATTRIBUTE_DIRECTORY) != 0) {
+        return RemoveDirectoryW(wpath) ? 1 : 0;
+    }
+    return 0;
 }
 
 b32 os_fs_rename(const char *old_path, const char *new_path) {

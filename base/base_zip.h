@@ -312,6 +312,7 @@ static inline b32 zip_open(const u8 *data, isize len, Arena *a, ZipArchive *out)
     out->len     = len;
     out->entries = entries;
     out->count   = count;
+    arena_temp_commit(tmp);
     return 1;
 }
 
@@ -375,6 +376,7 @@ static inline b32 zip_extract(const ZipArchive *z, const ZipEntry *e, Arena *out
 
     dst[uncomp] = 0u;
     *out_bytes = str_make(dst, uncomp);
+    arena_temp_commit(out_tmp);
     return 1;
 }
 

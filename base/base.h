@@ -368,6 +368,10 @@ static inline void arena_temp_end(ArenaTemp t) {
     a->beg = t.saved_beg;
 }
 
+static inline void arena_temp_commit(ArenaTemp t) {
+    if (t.arena && t.arena->temp_count > 0) t.arena->temp_count--;
+}
+
 /* ---- Thread-Local Alternating Scratch Arena Pair (Eliminates Arena Coloring & Large Stacks) ---- */
 
 enum {

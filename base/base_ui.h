@@ -203,8 +203,25 @@ static inline b32 textbox_sel_range(const TextBox *tb, isize *out_lo, isize *out
     return 1;
 }
 
+static inline isize textbox_utf8_trunc(const u8 *s, isize n) {
+    enum { TB_UTF8_LEN_2 = 2, TB_UTF8_LEN_3 = 3, TB_UTF8_LEN_4 = 4 };
+    if (n <= 0 || !s) return 0;
+    isize start = n;
+    while (start > 0 && (s[start - 1] & UTF8_CONT_MASK) == UTF8_CONT_TAG) start--;
+    if (start > 0 && s[start - 1] > ASCII_DEL) {
+        u8 lead = s[start - 1];
+        isize need = 1;
+        if ((lead & UTF8_LEAD2_MASK) == UTF8_LEAD2_TAG) need = TB_UTF8_LEN_2;
+        else if ((lead & UTF8_LEAD3_MASK) == UTF8_LEAD3_TAG) need = TB_UTF8_LEN_3;
+        else if ((lead & UTF8_LEAD4_MASK) == UTF8_LEAD4_TAG) need = TB_UTF8_LEN_4;
+        if (n - (start - 1) < need) return start - 1;
+    }
+    return n;
+}
+
 static inline void textbox_set(TextBox *tb, Str s) {
     isize n = isize_min(s.len, (isize)BASE_TEXTBOX_CAP - 1);
+    if (n < s.len) n = textbox_utf8_trunc(s.data, n);
     if (n > 0) mem_copy(tb->buf, s.data, (usize)n);
     tb->buf[n] = 0;
     tb->len = n;
@@ -266,6 +283,22 @@ static inline b32 textbox_insert(TextBox *tb, const u8 *bytes, isize len) {
         if (bytes[i] != '\r' && bytes[i] != '\n') clean_len++;
     }
     if (clean_len <= 0) return changed;
+    isize last_i = 0;
+    for (isize i = 0, w0 = 0; i < len && w0 < clean_len; ++i) {
+        if (bytes[i] != '\r' && bytes[i] != '\n') {
+            last_i = i;
+            w0++;
+        }
+    }
+    if (last_i + 1 < len) {
+        isize keep = textbox_utf8_trunc(bytes, last_i + 1);
+        isize nc = 0;
+        for (isize i = 0; i < keep; ++i) {
+            if (bytes[i] != '\r' && bytes[i] != '\n') nc++;
+        }
+        clean_len = nc;
+        if (clean_len <= 0) return changed;
+    }
     mem_move(tb->buf + tb->cursor + clean_len, tb->buf + tb->cursor, (usize)(tb->len - tb->cursor));
     isize w = 0;
     for (isize i = 0; i < len && w < clean_len; ++i) {
@@ -678,7 +711,8 @@ static inline b32 ui_textbox_impl(const UiFrame *ui, Rect r, TextBox *tb, Str pl
             if (ui->inp->ime_active) os_window_ime_commit();
             clicked = 1;
             isize hit_pos = textbox_pos_from_x(tb, px, ui->inp->mouse_x - (r.x + pad_x) + tb->scroll_x);
-            textbox_apply_click(tb, hit_pos, ui->inp->mouse_x, ui->inp->mouse_y, os_now_sec(), focused, 0);
+            textbox_apply_click(tb, hit_pos, ui->inp->mouse_x, ui->inp->mouse_y, os_now_sec(), focused,
+                                (ui->inp->mods & OS_MOD_SHIFT) != 0);
         }
     }
     if ((!focused && !clicked) || !ui->inp->btn_down[OS_MBTN_LEFT]) {

@@ -733,10 +733,10 @@ b32 os_fs_write_file_atomic_fast(const char *path, const u8 *data, isize len) {
 }
 
 b32 os_fs_remove(const char *path) {
-    if (!path || !path[0]) {
-        return 0;
-    }
-    return unlink(path) == 0 ? 1 : 0;
+    if (!path || !path[0]) return 0;
+    if (unlink(path) == 0) return 1;
+    if (errno == EISDIR || errno == EPERM) return rmdir(path) == 0 ? 1 : 0;
+    return 0;
 }
 
 b32 os_fs_touch(const char *path) {

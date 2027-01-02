@@ -166,12 +166,13 @@ b32 os_subproc_spawn(const char *exe_path, const char *const *argv, OS_Subproc *
     return os_subproc_spawn_ex(exe_path, argv, 0, out);
 }
 b32 os_subproc_write_all(OS_Subproc *p, const u8 *data, isize len, i32 timeout_ms) {
-    (void)timeout_ms;
     if (!p || len < 0) return 0;
     if (len == 0) return 1;
     if (!data || !p->h_in) return 0;
+    u64 deadline = (timeout_ms > 0) ? (os_now_ns() + (u64)timeout_ms * (u64)WIN32_PROC_NS_PER_MS) : 0u;
     isize done = 0;
     while (done < len) {
+        if (timeout_ms > 0 && os_now_ns() >= deadline) return 0;
         DWORD chunk = (DWORD)isize_min(len - done, (isize)WIN32_PROC_IO_CHUNK);
         DWORD wrote = 0;
         if (!WriteFile((HANDLE)p->h_in, data + done, chunk, &wrote, 0) || wrote == 0) return 0;

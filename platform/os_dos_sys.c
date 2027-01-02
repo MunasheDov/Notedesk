@@ -81,6 +81,7 @@ struct DosMemBlk {
 static DosMemBlk *g_dos_heap_head = 0;
 
 void *os_mem_alloc(usize size) {
+    if (size > USIZE_MAX - DOS_MEM_ALIGN - DOS_MEM_HDR_BYTES) return 0;
     usize need = dos_align_up(size ? size : 1u);
     DosMemBlk *prev = 0;
     for (DosMemBlk *b = g_dos_heap_head; b; prev = b, b = b->next) {
@@ -160,6 +161,7 @@ typedef struct {
 } DosHostHdr;
 
 void *os_mem_alloc(usize size) {
+    if (size > USIZE_MAX - DOS_MEM_ALIGN - DOS_MEM_HDR_BYTES) return 0;
     usize need = size ? size : 1u;
     usize total = dos_align_up(need + DOS_MEM_HDR_BYTES);
     void *raw = mmap(0, total, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, IDX_NONE, 0);
@@ -270,7 +272,8 @@ void os_thread_join(OS_Thread t) { (void)t; }
 u64 os_now_ns(void) {
 #ifdef __DJGPP__
     uclock_t u = uclock();
-    return ((u64)u * (u64)DOS_NS_PER_SEC_U64) / (u64)UCLOCKS_PER_SEC;
+    return (u64)(u / UCLOCKS_PER_SEC) * (u64)DOS_NS_PER_SEC_U64 +
+           ((u64)(u % UCLOCKS_PER_SEC) * (u64)DOS_NS_PER_SEC_U64) / (u64)UCLOCKS_PER_SEC;
 #else
     struct timespec ts;
     if (clock_gettime(CLOCK_MONOTONIC, &ts) != 0) return 0u;

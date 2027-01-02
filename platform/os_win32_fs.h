@@ -234,7 +234,13 @@ b32 os_fs_writer_commit(OS_FileWriter *w) {
     if (!w || !w->open) return 0;
     HANDLE hf = (HANDLE)w->h;
     b32 ok = !w->failed;
-    if (ok && !FlushFileBuffers(hf)) win32_fs_set_gle(GetLastError());
+    if (ok && !FlushFileBuffers(hf)) {
+        DWORD fgle = GetLastError();
+        if (fgle != ERROR_INVALID_FUNCTION) {
+            win32_fs_set_gle(fgle);
+            ok = 0;
+        }
+    }
     if (!CloseHandle(hf)) ok = 0;
     w->open = 0;
     w->h = 0;

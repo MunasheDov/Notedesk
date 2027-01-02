@@ -297,6 +297,7 @@ void *os_mem_alloc(usize size) {
 }
 
 void *os_mem_calloc(usize count, usize elem_size) {
+    if (elem_size != 0u && count > USIZE_MAX / elem_size) return 0;
     usize total = count * elem_size;
     return HeapAlloc(GetProcessHeap(), HEAP_ZERO_MEMORY, total ? total : 1);
 }
