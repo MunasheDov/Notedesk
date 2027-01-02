@@ -18,6 +18,7 @@ enum {
     MD_HL_ELLIPSIS_BYTES = 3,
     MD_HL_BULLET_STYLES  = 3,
     MD_HL_BULLET_SQ_MIN  = 4,
+    MD_HL_SEL_TINT_ALPHA = 96,
 };
 
 static const f32 MD_HL_RING_RAD_ADD   = 0.3f;
@@ -69,6 +70,108 @@ static i32 md_draw_inline_runs(SwCanvas *c, const ThemePalette *th, Str seg, i32
                                i32 row_y, i32 row_h, OS_FontStyle base_style, i32 px, f32 dpi, i32 tab_w,
                                Color base_col, TextDeco base_deco, b32 has_bg, u32 bg_px,
                                const OS_Input *inp, MdLinkHit *out_link);
+
+/* ---- Shared Selection Clipping & Styled Multi-Cursor Selection ---- */
+
+static inline b32 md_wy_clip_sel_row(i64 line_doc_start, i32 seg_start, i32 seg_end,
+                                     b32 is_last_subrow, i64 slo, i64 shi,
+                                     i64 *out_lo, i64 *out_hi, b32 *out_past_eol) {
+    if (shi <= slo) return 0;
+    i64 row_lo = line_doc_start + (i64)seg_start;
+    i64 row_hi = line_doc_start + (i64)seg_end;
+    i64 ov_lo = i64_max(slo, row_lo);
+    i64 ov_hi = i64_min(shi, row_hi);
+    b32 past_eol = is_last_subrow && slo <= row_hi && shi > row_hi;
+    if (ov_hi <= ov_lo && !past_eol) return 0;
+    *out_lo = ov_lo;
+    *out_hi = ov_hi;
+    *out_past_eol = past_eol;
+    return 1;
+}
+
+static b32 note_draw_sel_span_style(SwCanvas *c, const ThemePalette *th, Str lstr,
+                                    i64 line_doc_start, i32 seg_start, i32 seg_end,
+                                    b32 is_last_subrow, i64 slo, i64 shi,
+                                    i32 base_x, i32 row_y, i32 lh,
+                                    OS_FontStyle font_st, i32 fpx, i32 eff_tab_w) {
+    i64 ov_lo = 0;
+    i64 ov_hi = 0;
+    b32 past_eol = 0;
+    if (!md_wy_clip_sel_row(line_doc_start, seg_start, seg_end, is_last_subrow,
+                            slo, shi, &ov_lo, &ov_hi, &past_eol)) {
+        return 0;
+    }
+    i32 bx0 = (ov_hi > ov_lo) ? (i32)(ov_lo - line_doc_start) : seg_end;
+    i32 bx1 = (ov_hi > ov_lo) ? (i32)(ov_hi - line_doc_start) : seg_end;
+    i32 sx0 = base_x + note_measure_span_px(lstr, seg_start, bx0, 0, font_st, fpx, eff_tab_w);
+    i32 sx1 = base_x + note_measure_span_px(lstr, seg_start, bx1, 0, font_st, fpx, eff_tab_w);
+    if (past_eol) sx1 += i32_max(NE_SEL_EOL_MIN_W, fpx / 2);
+    draw_rect_fill(c, rect_make(sx0, row_y, i32_max(MD_HL_MIN_W, sx1 - sx0), lh), th->sel_bg);
+    return 1;
+}
+
+static b32 note_draw_sel_row_style(SwCanvas *c, const ThemePalette *th, const NoteTab *tab,
+                                   Str lstr, i64 line_doc_start, i32 seg_start, i32 seg_end,
+                                   b32 is_last_subrow, b32 has_sel, i64 sel_lo, i64 sel_hi,
+                                   i32 base_x, i32 row_y, i32 lh,
+                                   OS_FontStyle font_st, i32 fpx, i32 eff_tab_w) {
+    b32 hit = 0;
+    if (has_sel && note_draw_sel_span_style(c, th, lstr, line_doc_start, seg_start, seg_end,
+                                            is_last_subrow, sel_lo, sel_hi,
+                                            base_x, row_y, lh, font_st, fpx, eff_tab_w)) {
+        hit = 1;
+    }
+    const NoteTabV3Ext *ext = note_tab_v3_get(tab);
+    if (!ext || ext->mc.count <= 0 || ext->mc.mc_edit_gen != tab->doc.edit_gen) return hit;
+    i32 cnt = i32_clamp(0, ext->mc.count, NOTE_MC_MAX_CURSORS);
+    for (i32 k = 0; k < cnt; ++k) {
+        NoteSubCursor sc = ext->mc.curs[k];
+        if (!sc.has_sel || sc.cur == sc.anc) continue;
+        if (note_draw_sel_span_style(c, th, lstr, line_doc_start, seg_start, seg_end,
+                                     is_last_subrow, i64_min(sc.cur, sc.anc), i64_max(sc.cur, sc.anc),
+                                     base_x, row_y, lh, font_st, fpx, eff_tab_w)) {
+            hit = 1;
+        }
+    }
+    return hit;
+}
+
+static isize md_find_closing_delim(Str s, isize from, u8 ch, i32 count, b32 word_boundary) {
+    for (isize i = from; i + (isize)count <= s.len; ++i) {
+        if (s.data[i] == '\\' && i + 1 < s.len) {
+            i++;
+            continue;
+        }
+        i32 k = 0;
+        while (k < count && s.data[i + k] == ch) k++;
+        if (k < count || i == from || (ch == '*' && s.data[i - 1] == ' ')) continue;
+        if (word_boundary && i + (isize)count < s.len && ascii_is_alnum(s.data[i + count])) continue;
+        return i;
+    }
+    return IDX_NONE;
+}
+
+static b32 md_parse_emph_delim(Str s, isize pos, OS_FontStyle base_st,
+                               isize *out_i0, isize *out_i1, isize *out_next,
+                               OS_FontStyle *out_st) {
+    u8 ch = s.data[pos];
+    if ((ch != '*' && ch != '_') || (ch == '_' && pos > 0 && ascii_is_alnum(s.data[pos - 1]))) {
+        return 0;
+    }
+    i32 rd = 1;
+    while (rd < MD_INLINE_DELIM_TRIPLE && pos + (isize)rd < s.len && s.data[pos + rd] == ch) rd++;
+    if (pos + (isize)rd >= s.len || s.data[pos + rd] == ' ') return 0;
+    isize ed = md_find_closing_delim(s, pos + (isize)rd, ch, rd, ch == '_');
+    if (ed == IDX_NONE) return 0;
+    *out_st = (rd == MD_INLINE_DELIM_TRIPLE)
+                  ? OS_FONT_BOLD_ITALIC
+                  : ((rd == 2) ? OS_FONT_BOLD
+                               : ((base_st == OS_FONT_BOLD) ? OS_FONT_BOLD_ITALIC : OS_FONT_ITALIC));
+    *out_i0 = pos + (isize)rd;
+    *out_i1 = ed;
+    *out_next = ed + (isize)rd;
+    return 1;
+}
 
 /* ---- Shared Find Matcher & Styled Mono/Code Row Find Highlighter ---- */
 
@@ -361,26 +464,30 @@ static i32 md_draw_fence_row(NoteUi *ui, const NoteTab *tab, const VisRowInfo *v
     i32 card_w = 0;
     i32 card_x = md_fence_card_x(text_r, text_pad_x, &card_w);
     Color card_bg = md_blend_color(th->bg, th->bar_bg, MD_BLEND_CARD_PCT);
-    if (vr->md_kind == MD_ROW_FENCE_OPEN) {
-        md_draw_card_strip(c, card_x, vr->y, card_w, vr->row_h, md_blend_color(th->bg, th->bar_bg, MD_BLEND_HDR_PCT), th->bar_border, 1, 1);
-        (void)ovl_draw_line_tint_rect(app, c, th, vr->line_idx, rect_make(card_x + 1, vr->y + 1, i32_max(0, card_w - 2), i32_max(0, vr->row_h - 2)), dpi, 0, 0);
-        i32 lpx = i32_max(UI_FONT_PX_MIN, fpx - ui_sc(dpi, (f32)MD_PAD_XS, 1));
-        Str lbl = (vr->md_fence_lang != SYN_LANG_PLAIN) ? syn_lang_label((SynLang)vr->md_fence_lang) : STR("Code");
-        draw_text(c, OS_FONT_BOLD, lpx, card_x + ui_sc(dpi, (f32)MD_CODE_PAD_X, MD_CODE_PAD_MIN),
-                  vr->y + (vr->row_h - os_font_metrics(OS_FONT_BOLD, lpx).line_height) / 2, lbl, th->muted_text);
-        Rect cr = md_fence_copy_rect(text_r, text_pad_x, vr->y, vr->row_h, fpx, dpi);
-        b32 chot = hot && ui_region_contains(cr, ui->f.inp->mouse_x, ui->f.inp->mouse_y);
-        draw_rect_fill(c, cr, chot ? th->hover_bg : md_blend_color(th->bar_bg, th->active_bg, MD_BLEND_PILL_PCT));
-        draw_rect_outline(c, cr, chot ? th->accent_bg : th->bar_border, 1);
-        Str ctxt = STR("Copy");
-        draw_text(c, OS_FONT_REGULAR, lpx, cr.x + (cr.w - os_text_width(OS_FONT_REGULAR, lpx, ctxt)) / 2,
-                  cr.y + (cr.h - os_font_metrics(OS_FONT_REGULAR, lpx).line_height) / 2, ctxt, chot ? th->text : th->muted_text);
-        return card_x + card_w;
-    }
-    if (vr->md_kind == MD_ROW_FENCE_CLOSE) {
-        i32 sh = i32_clamp(MD_PAD_MD, vr->row_h / 2, i32_max(MD_PAD_MD, vr->row_h - MD_PAD_SM));
-        md_draw_card_strip(c, card_x, vr->y, card_w, sh, card_bg, th->bar_border, 0, 1);
-        (void)ovl_draw_line_tint_rect(app, c, th, vr->line_idx, rect_make(card_x + 1, vr->y, i32_max(0, card_w - 2), i32_max(0, sh - 1)), dpi, 0, 0);
+    if (vr->md_kind != MD_ROW_FENCE_BODY) {
+        if (vr->md_kind == MD_ROW_FENCE_OPEN) {
+            md_draw_card_strip(c, card_x, vr->y, card_w, vr->row_h, md_blend_color(th->bg, th->bar_bg, MD_BLEND_HDR_PCT), th->bar_border, 1, 1);
+            (void)ovl_draw_line_tint_rect(app, c, th, vr->line_idx, rect_make(card_x + 1, vr->y + 1, i32_max(0, card_w - 2), i32_max(0, vr->row_h - 2)), dpi, 0, 0);
+            i32 lpx = i32_max(UI_FONT_PX_MIN, fpx - ui_sc(dpi, (f32)MD_PAD_XS, 1));
+            Str lbl = (vr->md_fence_lang != SYN_LANG_PLAIN) ? syn_lang_label((SynLang)vr->md_fence_lang) : STR("Code");
+            draw_text(c, OS_FONT_BOLD, lpx, card_x + ui_sc(dpi, (f32)MD_CODE_PAD_X, MD_CODE_PAD_MIN),
+                      vr->y + (vr->row_h - os_font_metrics(OS_FONT_BOLD, lpx).line_height) / 2, lbl, th->muted_text);
+            Rect cr = md_fence_copy_rect(text_r, text_pad_x, vr->y, vr->row_h, fpx, dpi);
+            b32 chot = hot && ui_region_contains(cr, ui->f.inp->mouse_x, ui->f.inp->mouse_y);
+            draw_rect_fill(c, cr, chot ? th->hover_bg : md_blend_color(th->bar_bg, th->active_bg, MD_BLEND_PILL_PCT));
+            draw_rect_outline(c, cr, chot ? th->accent_bg : th->bar_border, 1);
+            Str ctxt = STR("Copy");
+            draw_text(c, OS_FONT_REGULAR, lpx, cr.x + (cr.w - os_text_width(OS_FONT_REGULAR, lpx, ctxt)) / 2,
+                      cr.y + (cr.h - os_font_metrics(OS_FONT_REGULAR, lpx).line_height) / 2, ctxt, chot ? th->text : th->muted_text);
+        } else {
+            i32 sh = i32_clamp(MD_PAD_MD, vr->row_h / 2, i32_max(MD_PAD_MD, vr->row_h - MD_PAD_SM));
+            md_draw_card_strip(c, card_x, vr->y, card_w, sh, card_bg, th->bar_border, 0, 1);
+            (void)ovl_draw_line_tint_rect(app, c, th, vr->line_idx, rect_make(card_x + 1, vr->y, i32_max(0, card_w - 2), i32_max(0, sh - 1)), dpi, 0, 0);
+        }
+        if (has_sel && sel_lo <= vr->line_doc_start + (i64)lstr.len && sel_hi > vr->line_doc_start) {
+            Color tint = rgba(th->sel_bg.r, th->sel_bg.g, th->sel_bg.b, MD_HL_SEL_TINT_ALPHA);
+            draw_rect_fill(c, rect_make(card_x + 1, vr->y, i32_max(0, card_w - 2), vr->row_h), tint);
+        }
         return card_x + card_w;
     }
     md_draw_card_strip(c, card_x, vr->y, card_w, vr->row_h, card_bg, th->bar_border, 0, 0);
@@ -393,6 +500,11 @@ static i32 md_draw_fence_row(NoteUi *ui, const NoteTab *tab, const VisRowInfo *v
     if (find_q.len > 0 && md_hl_find_on_styled_row(c, th, lstr, vr->seg_start, vr->seg_end, vr->line_doc_start,
                                                    find_q, app->find_case_sensitive, app->find_whole_word,
                                                    sel_lo, sel_hi, has_sel, code_x, body_y, lh, OS_FONT_CODE, fpx, eff_tab_w)) {
+        row_hl = 1;
+    }
+    if (note_draw_sel_row_style(c, th, tab, lstr, vr->line_doc_start, vr->seg_start, vr->seg_end,
+                                vr->is_last_subrow, has_sel, sel_lo, sel_hi,
+                                code_x, body_y, lh, OS_FONT_CODE, fpx, eff_tab_w)) {
         row_hl = 1;
     }
     const SynSpan *use_sp = (vr->syn_base_off >= 0) ? spans : 0;

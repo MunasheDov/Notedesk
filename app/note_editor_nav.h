@@ -93,44 +93,62 @@ static i64 editor_nav_step_visible_line(const NoteTab *tab, i64 from_ln, i32 dir
     return (vis < from_ln) ? vis : from_ln;
 }
 
+typedef struct {
+    f32          dpi;
+    i32          fpx;
+    i32          lh;
+    i32          eff_tw;
+    i32          wrap_w;
+    u8          *lbuf;
+    NoteWrapSeg *segs;
+    i64          line_idx;
+    i64          lstart;
+    Str          lstr;
+    MdLineInfo   inf;
+    i32          nseg;
+    i32          rel_cur;
+    i32          cur_sub;
+} EditorNavLineCtx;
+
+static void editor_nav_prepare_cur_line(const NoteApp *app, const NoteTab *tab,
+                                        Arena *a, EditorNavLineCtx *out) {
+    mem_zero(out, sizeof(*out));
+    out->dpi = editor_dpi(app);
+    out->fpx = editor_font_px(app);
+    out->lh = editor_line_height(app);
+    out->eff_tw = note_tab_effective_tab_width(app, tab);
+    out->wrap_w = editor_compute_wrap_w(app, tab);
+    out->lbuf = arena_push_raw(a, u8, NOTE_LINE_READ_CAP);
+    out->segs = arena_push_raw(a, NoteWrapSeg, NOTE_WRAP_MAX_SEGS);
+    out->line_idx = doc_line_from_offset(&tab->doc, tab->doc.cursor);
+    out->nseg = editor_nav_read_wrap_line(app, tab, out->line_idx, out->lbuf, out->lh, out->fpx,
+                                          out->dpi, out->eff_tw, out->wrap_w, out->segs,
+                                          &out->lstart, &out->lstr, &out->inf);
+    out->rel_cur = (i32)i64_clamp(0, tab->doc.cursor - out->lstart, (i64)out->lstr.len);
+    out->cur_sub = editor_nav_find_subrow(out->segs, out->nseg, out->rel_cur);
+}
+
 static void editor_move_vertical_visual(const NoteApp *app, NoteTab *tab,
                                         i32 delta_rows, b32 extend_sel) {
     if (!app || !tab || delta_rows == 0) return;
     i64 total_lines = doc_total_lines(&tab->doc);
     if (total_lines <= 0) return;
 
-    f32 dpi = editor_dpi(app);
-    i32 fpx = editor_font_px(app);
-    i32 lh = editor_line_height(app);
-    i32 eff_tw = note_tab_effective_tab_width(app, tab);
-    i32 wrap_w = editor_compute_wrap_w(app, tab);
-
     ArenaTemp scratch = scratch_begin(0, 0);
-    u8 *lbuf = arena_push_raw(scratch.arena, u8, NOTE_LINE_READ_CAP);
-    NoteWrapSeg *segs = arena_push_raw(scratch.arena, NoteWrapSeg, NOTE_WRAP_MAX_SEGS);
-
-    i64 cur_ln = doc_line_from_offset(&tab->doc, tab->doc.cursor);
-    i64 cur_lstart = 0;
-    Str cur_str = STR_EMPTY;
-    MdLineInfo cur_inf;
-    mem_zero(&cur_inf, sizeof(cur_inf));
-    i32 cur_nseg = editor_nav_read_wrap_line(app, tab, cur_ln, lbuf, lh, fpx, dpi, eff_tw,
-                                             wrap_w, segs, &cur_lstart, &cur_str, &cur_inf);
-
-    i32 rel_cur = (i32)i64_clamp(0, tab->doc.cursor - cur_lstart, (i64)cur_str.len);
-    i32 cur_sub = editor_nav_find_subrow(segs, cur_nseg, rel_cur);
-    i32 cur_x = md_nav_x_for_byte(&cur_inf, cur_str, segs[cur_sub].start, segs[cur_sub].end,
-                                  rel_cur, fpx, dpi, eff_tw);
+    EditorNavLineCtx nc;
+    editor_nav_prepare_cur_line(app, tab, scratch.arena, &nc);
+    i32 cur_x = md_nav_x_for_byte(&nc.inf, nc.lstr, nc.segs[nc.cur_sub].start, nc.segs[nc.cur_sub].end,
+                                  nc.rel_cur, nc.fpx, nc.dpi, nc.eff_tw);
     if (tab->preferred_x_px < 0 || (tab->preferred_x_px == 0 && cur_x > 0)) {
         tab->preferred_x_px = cur_x;
     }
 
-    i64 dst_ln = cur_ln;
-    i32 dst_sub = cur_sub;
-    i32 dst_nseg = cur_nseg;
-    i64 dst_lstart = cur_lstart;
-    Str dst_str = cur_str;
-    MdLineInfo dst_inf = cur_inf;
+    i64 dst_ln = nc.line_idx;
+    i32 dst_sub = nc.cur_sub;
+    i32 dst_nseg = nc.nseg;
+    i64 dst_lstart = nc.lstart;
+    Str dst_str = nc.lstr;
+    MdLineInfo dst_inf = nc.inf;
 
     b32 wrap = note_tab_effective_word_wrap(app, tab);
     if (!wrap) {
@@ -142,9 +160,9 @@ static void editor_move_vertical_visual(const NoteApp *app, NoteTab *tab,
             dst_ln = next_ln;
         }
         dst_sub = 0;
-        if (dst_ln != cur_ln) {
-            dst_nseg = editor_nav_read_wrap_line(app, tab, dst_ln, lbuf, lh, fpx, dpi, eff_tw,
-                                                 wrap_w, segs, &dst_lstart, &dst_str, &dst_inf);
+        if (dst_ln != nc.line_idx) {
+            dst_nseg = editor_nav_read_wrap_line(app, tab, dst_ln, nc.lbuf, nc.lh, nc.fpx, nc.dpi, nc.eff_tw,
+                                                 nc.wrap_w, nc.segs, &dst_lstart, &dst_str, &dst_inf);
         }
     } else if (delta_rows > 0) {
         i32 rem = delta_rows;
@@ -161,8 +179,8 @@ static void editor_move_vertical_visual(const NoteApp *app, NoteTab *tab,
                     break;
                 }
                 dst_ln = next_ln;
-                dst_nseg = editor_nav_read_wrap_line(app, tab, dst_ln, lbuf, lh, fpx, dpi, eff_tw,
-                                                     wrap_w, segs, &dst_lstart, &dst_str, &dst_inf);
+                dst_nseg = editor_nav_read_wrap_line(app, tab, dst_ln, nc.lbuf, nc.lh, nc.fpx, nc.dpi, nc.eff_tw,
+                                                     nc.wrap_w, nc.segs, &dst_lstart, &dst_str, &dst_inf);
                 dst_sub = 0;
                 rem--;
             }
@@ -181,8 +199,8 @@ static void editor_move_vertical_visual(const NoteApp *app, NoteTab *tab,
                     break;
                 }
                 dst_ln = next_ln;
-                dst_nseg = editor_nav_read_wrap_line(app, tab, dst_ln, lbuf, lh, fpx, dpi, eff_tw,
-                                                     wrap_w, segs, &dst_lstart, &dst_str, &dst_inf);
+                dst_nseg = editor_nav_read_wrap_line(app, tab, dst_ln, nc.lbuf, nc.lh, nc.fpx, nc.dpi, nc.eff_tw,
+                                                     nc.wrap_w, nc.segs, &dst_lstart, &dst_str, &dst_inf);
                 dst_sub = i32_max(0, dst_nseg - 1);
                 rem--;
             }
@@ -190,10 +208,10 @@ static void editor_move_vertical_visual(const NoteApp *app, NoteTab *tab,
     }
 
     dst_sub = i32_clamp(0, dst_sub, i32_max(0, dst_nseg - 1));
-    isize seg_s = (isize)segs[dst_sub].start;
-    isize seg_e = (isize)segs[dst_sub].end;
+    isize seg_s = (isize)nc.segs[dst_sub].start;
+    isize seg_e = (isize)nc.segs[dst_sub].end;
     isize hit = md_nav_byte_for_x(&dst_inf, dst_str, (i32)seg_s, (i32)seg_e,
-                                  tab->preferred_x_px, fpx, dpi, eff_tw);
+                                  tab->preferred_x_px, nc.fpx, nc.dpi, nc.eff_tw);
     /* Soft-wrap boundary guard: keep caret on dst_sub rather than wrapping onto dst_sub + 1 */
     if (dst_sub + 1 < dst_nseg && hit >= seg_e && seg_e > seg_s) {
         hit = seg_e - 1;
@@ -217,49 +235,33 @@ static void editor_move_home_end(const NoteApp *app, NoteTab *tab,
         return;
     }
 
-    f32 dpi = editor_dpi(app);
-    i32 fpx = editor_font_px(app);
-    i32 lh = editor_line_height(app);
-    i32 eff_tw = note_tab_effective_tab_width(app, tab);
-    i32 wrap_w = editor_compute_wrap_w(app, tab);
-
     ArenaTemp scratch = scratch_begin(0, 0);
-    u8 *lbuf = arena_push_raw(scratch.arena, u8, NOTE_LINE_READ_CAP);
-    NoteWrapSeg *segs = arena_push_raw(scratch.arena, NoteWrapSeg, NOTE_WRAP_MAX_SEGS);
-
-    i64 cur_ln = doc_line_from_offset(&tab->doc, tab->doc.cursor);
-    i64 lstart = 0;
-    Str lstr = STR_EMPTY;
-    MdLineInfo inf;
-    mem_zero(&inf, sizeof(inf));
-    i32 nseg = editor_nav_read_wrap_line(app, tab, cur_ln, lbuf, lh, fpx, dpi, eff_tw,
-                                         wrap_w, segs, &lstart, &lstr, &inf);
-    i32 rel_cur = (i32)i64_clamp(0, tab->doc.cursor - lstart, (i64)lstr.len);
-    i32 cur_sub = editor_nav_find_subrow(segs, nseg, rel_cur);
+    EditorNavLineCtx nc;
+    editor_nav_prepare_cur_line(app, tab, scratch.arena, &nc);
 
     if (!is_end) {
-        if (wrap && nseg > 1 && cur_sub > 0) {
-            i32 dst_rel = (rel_cur != segs[cur_sub].start) ? segs[cur_sub].start : segs[0].start;
-            doc_move_cursor(&tab->doc, lstart + (i64)dst_rel, extend_sel);
-        } else if (md_wy && inf.marker_len > 0) {
-            i32 vis_start = i32_clamp(0, inf.marker_len, (i32)lstr.len);
-            i64 dst = (rel_cur == vis_start && !read_only && !extend_sel)
-                          ? lstart : (lstart + (i64)vis_start);
+        if (wrap && nc.nseg > 1 && nc.cur_sub > 0) {
+            i32 dst_rel = (nc.rel_cur != nc.segs[nc.cur_sub].start) ? nc.segs[nc.cur_sub].start : nc.segs[0].start;
+            doc_move_cursor(&tab->doc, nc.lstart + (i64)dst_rel, extend_sel);
+        } else if (md_wy && nc.inf.marker_len > 0) {
+            i32 vis_start = i32_clamp(0, nc.inf.marker_len, (i32)nc.lstr.len);
+            i64 dst = (nc.rel_cur == vis_start && !read_only && !extend_sel)
+                          ? nc.lstart : (nc.lstart + (i64)vis_start);
             doc_move_cursor(&tab->doc, dst, extend_sel);
         } else {
             doc_move_home(&tab->doc, extend_sel);
         }
     } else {
-        if (wrap && nseg > 1 && cur_sub + 1 < nseg) {
-            i32 seg_s = segs[cur_sub].start;
-            i32 vis_end = segs[cur_sub].end;
+        if (wrap && nc.nseg > 1 && nc.cur_sub + 1 < nc.nseg) {
+            i32 seg_s = nc.segs[nc.cur_sub].start;
+            i32 vis_end = nc.segs[nc.cur_sub].end;
             if (vis_end > seg_s) {
                 vis_end--;
-                while (vis_end > seg_s && (lstr.data[vis_end] & UTF8_CONT_MASK) == UTF8_CONT_TAG) {
+                while (vis_end > seg_s && (nc.lstr.data[vis_end] & UTF8_CONT_MASK) == UTF8_CONT_TAG) {
                     vis_end--;
                 }
             }
-            if (rel_cur < vis_end) doc_move_cursor(&tab->doc, lstart + (i64)vis_end, extend_sel);
+            if (nc.rel_cur < vis_end) doc_move_cursor(&tab->doc, nc.lstart + (i64)vis_end, extend_sel);
             else doc_move_end(&tab->doc, extend_sel);
         } else {
             doc_move_end(&tab->doc, extend_sel);

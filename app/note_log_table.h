@@ -592,8 +592,7 @@ static void note_log_refresh_filter(const NoteTab *tab, const NoteTableState *ts
     Str q = textbox_str(&ux->filter_box);
     u8 mask = note_log_get_sev_mask(tab), delim = note_tbl_delim(tab->lang);
     u64 qh = ((q.len > 0) ? hash64_str(q) : 1u) ^ ((u64)mask * LOG_UI_HASH_MIX);
-    if (ux->filter_doc_gen == doc->edit_gen && ux->filter_doc_bytes == doc->total_bytes &&
-        ux->filter_q_hash == qh && ux->filter_has_header == ts->has_header && ux->filter_delim == delim) return;
+    if (note_tbl_ux_filter_cache_hit(ux, doc, qh, ts->has_header, delim)) return;
     ux->vis_count = 0;
     i64 lim = i64_min(doc_total_lines(doc), (i64)NOTE_TBL_SORT_MAX_ROWS);
     ArenaTemp sc = scratch_begin(0, 0);
@@ -613,21 +612,10 @@ static void note_log_refresh_filter(const NoteTab *tab, const NoteTableState *ts
             }
             if (!qhit) continue;
         }
-        if (ux->vis_count >= ux->vis_cap) {
-            i64 ncap = (ux->vis_cap > 0) ? (ux->vis_cap * 2) : (i64)NTBL_UX_VIS_INIT_CAP;
-            i64 *nr = (i64 *)os_mem_realloc(ux->vis_rows, (usize)ncap * sizeof(i64));
-            if (!nr) break;
-            ux->vis_rows = nr;
-            ux->vis_cap = ncap;
-        }
-        ux->vis_rows[ux->vis_count++] = r;
+        if (!note_tbl_ux_vis_push(ux, r)) break;
     }
     scratch_end(sc);
-    ux->filter_doc_gen = doc->edit_gen;
-    ux->filter_doc_bytes = doc->total_bytes;
-    ux->filter_q_hash = qh;
-    ux->filter_has_header = ts->has_header;
-    ux->filter_delim = delim;
+    note_tbl_ux_filter_cache_store(ux, doc, qh, ts->has_header, delim);
 }
 static i64 note_log_doc_row_to_vis(const NoteTab *tab, const NoteTableState *ts, i64 doc_row) {
     if (!note_tbl_ux_filter_active(tab, ts)) return i64_max(0, doc_row - (ts->has_header ? 1 : 0));
@@ -762,10 +750,7 @@ static NoteTblSortStatus note_log_sort_by_col(NoteDoc *doc, u8 delim, i32 col, b
                 first_out = 0;
             }
         }
-        if (!out.failed && dl.has_trailing_eol) note_tbl_buf_push(&out, eol_b, eol_len);
-        if (!out.failed && (out.len != dl.src_len || !mem_eq(out.data, dl.src, (usize)out.len))) {
-            status = note_tbl_replace_span(doc, 0, doc->total_bytes, out.data, out.len, now_sec) ? NOTE_TBL_SORT_CHANGED : NOTE_TBL_SORT_ERR;
-        }
+        status = note_tbl_sort_commit_buf(doc, &dl, &out, eol_b, eol_len, now_sec);
         note_tbl_buf_free(&out);
     }
     scratch_end(sc);
@@ -790,27 +775,8 @@ static void note_log_draw_toolbar(NoteUi *ui, NoteTab *tab, NoteTableState *ts, 
     Rect row = rect_make(bar_r.x + gap, bar_r.y, i32_max(0, bar_r.w - gap * 2), i32_max(1, bar_r.h - 1));
     NoteTblUxExt *ux = note_tbl_ux_ext_ensure(ts);
     if (ux) {
-        if (ux->filter_box.len > 0 && row.w >= row.h) {
-            Rect fx_r = rect_cut_right(&row, row.h);
-            UiBtnResult fxres = ui_icon_button(&ui->f, fx_r, DRAW_ICON_CLOSE, 1, 0, 0, 1);
-            if (fxres.hovered) chrome_set_tooltip(ui, &app->anchors, fx_r, STR("Clear log filter"), 1);
-            if (fxres.clicked) {
-                textbox_clear(&ux->filter_box);
-                ts->scroll_row = 0;
-                *ui->f.needs_redraw = 1;
-            }
-        }
-        i32 fw = ui_sc(z, (f32)LOG_UI_FLT_W_DP, LOG_UI_FLT_MIN_W);
-        if (row.w >= fw + gap) {
-            Rect flt_r = rect_cut_right(&row, fw);
-            b32 f_foc = (ux->filter_focused && app->focus == FOCUS_EDITOR && app->popover == POP_NONE) ? 1 : 0;
-            if (ui_textbox(&ui->f, flt_r, &ux->filter_box, STR("Filter\xE2\x80\xA6"), f_foc)) {
-                ux->filter_focused = 1;
-                app->focus = FOCUS_EDITOR;
-                *ui->f.needs_redraw = 1;
-            }
-            if (row.w >= gap) (void)rect_cut_right(&row, gap);
-        }
+        note_tbl_draw_filter_box(ui, ts, ux, &row, ui_sc(z, (f32)LOG_UI_FLT_W_DP, LOG_UI_FLT_MIN_W),
+                                 gap, STR("Clear log filter"), 0);
     }
     u8 mask = note_log_get_sev_mask(tab);
     static const char *const kSevLbl[] = { "All", "ERR", "WARN", "INFO", "DBG" };

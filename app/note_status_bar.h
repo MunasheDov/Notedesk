@@ -102,105 +102,11 @@ static void chrome_draw_overlay_controls(NoteUi *ui, ChromeAnchors *ca, Rect *ro
     if (cr.hovered) chrome_set_tooltip(ui, ca, ca->overlay_clear_btn, note_cmd_fmt_tip(app, note_tr_c(app, "Clear hints"), CMD_OVERLAY_CLEAR), 0);
 }
 
-enum {
-    NC_WC_CMT_OPEN_LEN = 4,
-    NC_WC_CMT_DASH_N   = 2,
-};
-
 void note_status_count_words_no_html_cmt(const NoteDoc *doc, i64 lo, i64 hi,
                                          i64 *out_chars, i64 *out_words, b32 *out_approx);
 void note_status_count_words_no_html_cmt(const NoteDoc *doc, i64 lo, i64 hi,
                                          i64 *out_chars, i64 *out_words, b32 *out_approx) {
-    static const u8 kCmtOpen[NC_WC_CMT_OPEN_LEN] = { '<', '!', '-', '-' };
-    if (out_chars) *out_chars = 0;
-    if (out_words) *out_words = 0;
-    if (out_approx) *out_approx = 0;
-    if (!doc || hi <= lo) return;
-
-    lo = i64_clamp(0, lo, doc->total_bytes);
-    hi = i64_clamp(lo, hi, doc->total_bytes);
-    i64 span = hi - lo;
-    if (span <= 0) return;
-    if (span > (i64)NPOL_STATS_SCAN_CAP) {
-        if (out_approx) *out_approx = 1;
-        if (out_chars) *out_chars = span;
-        return;
-    }
-
-    ArenaTemp scratch = scratch_begin(0, 0);
-    u8 *buf = arena_push_raw(scratch.arena, u8, NPOL_STATS_CHUNK_SZ);
-    i64 chars = 0, words = 0, cmt_chars = 0, cmt_words = 0;
-    b32 in_word = 0, cmt_in_word = 0, in_cmt = 0;
-    i32 open_m = 0, close_m = 0;
-    i64 pos = lo;
-
-    while (pos < hi) {
-        i64 to_read = i64_min((i64)NPOL_STATS_CHUNK_SZ, hi - pos);
-        i64 got = doc_read_bytes(doc, pos, buf, to_read);
-        if (got <= 0) break;
-        for (i64 i = 0; i < got; ++i) {
-            u8 b = buf[i];
-            if (in_cmt) {
-                if ((b & (u8)UTF8_CONT_MASK) != (u8)UTF8_CONT_TAG) {
-                    cmt_chars++;
-                    b32 cw = note_polish_is_word_byte(b);
-                    if (cw && !cmt_in_word) cmt_words++;
-                    cmt_in_word = cw;
-                }
-                if (b == '-') {
-                    if (close_m < NC_WC_CMT_DASH_N) close_m++;
-                } else if (b == '>' && close_m == NC_WC_CMT_DASH_N) {
-                    in_cmt = 0;
-                    close_m = 0;
-                    cmt_chars = 0;
-                    cmt_words = 0;
-                    cmt_in_word = 0;
-                    in_word = 0;
-                } else {
-                    close_m = 0;
-                }
-                continue;
-            }
-            if (b == kCmtOpen[open_m]) {
-                open_m++;
-                if (open_m == NC_WC_CMT_OPEN_LEN) {
-                    in_cmt = 1;
-                    open_m = 0;
-                    close_m = 0;
-                    cmt_chars = NC_WC_CMT_OPEN_LEN;
-                    cmt_words = 0;
-                    cmt_in_word = 0;
-                    in_word = 0;
-                }
-                continue;
-            }
-            if (open_m > 0) {
-                chars += (i64)open_m;
-                open_m = 0;
-                in_word = 0;
-                if (b == kCmtOpen[0]) {
-                    open_m = 1;
-                    continue;
-                }
-            }
-            if ((b & (u8)UTF8_CONT_MASK) != (u8)UTF8_CONT_TAG) {
-                chars++;
-                b32 is_w = note_polish_is_word_byte(b);
-                if (is_w && !in_word) words++;
-                in_word = is_w;
-            }
-        }
-        pos += got;
-    }
-    scratch_end(scratch);
-    if (in_cmt) {
-        chars += cmt_chars;
-        words += cmt_words;
-    } else if (open_m > 0) {
-        chars += (i64)open_m;
-    }
-    if (out_chars) *out_chars = chars;
-    if (out_words) *out_words = words;
+    note_count_utf8_words_chars_ex(doc, lo, hi, 1, out_chars, out_words, out_approx);
 }
 
 static inline b32 chrome_tab_strips_html_cmt(const NoteTab *tab) {
@@ -208,25 +114,7 @@ static inline b32 chrome_tab_strips_html_cmt(const NoteTab *tab) {
 }
 
 static void chrome_cached_doc_stats(const NoteTab *tab, i64 *out_chars, i64 *out_words, b32 *out_approx) {
-    static u64 s_uid = 0, s_gen = 0;
-    static i64 s_bytes = -1, s_chars = 0, s_words = 0;
-    static b32 s_approx = 0, s_strip = 0;
-    if (!tab) return;
-    b32 strip = chrome_tab_strips_html_cmt(tab);
-    if (!strip) {
-        note_cached_doc_stats(tab, out_chars, out_words, out_approx);
-        return;
-    }
-    if (s_uid != tab->tab_uid || s_gen != tab->doc.edit_gen || s_bytes != tab->doc.total_bytes || s_strip != strip) {
-        note_status_count_words_no_html_cmt(&tab->doc, 0, tab->doc.total_bytes, &s_chars, &s_words, &s_approx);
-        s_uid = tab->tab_uid;
-        s_gen = tab->doc.edit_gen;
-        s_bytes = tab->doc.total_bytes;
-        s_strip = strip;
-    }
-    if (out_chars) *out_chars = s_chars;
-    if (out_words) *out_words = s_words;
-    if (out_approx) *out_approx = s_approx;
+    note_cached_doc_stats_ex(tab, chrome_tab_strips_html_cmt(tab), out_chars, out_words, out_approx);
 }
 
 static Str chrome_cached_word_count_lbl(NoteApp *app, const NoteTab *tab) {
@@ -314,6 +202,37 @@ static Str chrome_doc_stats_tip(NoteApp *app, const NoteTab *tab) {
     return str_fmt(&app->frame, "%.*s \xC2\xB7 %.*s \xC2\xB7 %.*s", (i32)ls.len, ls.cdata, (i32)ws.len, ws.cdata, (i32)cs.len, cs.cdata);
 }
 
+static void chrome_status_draw_enc_pill(NoteUi *ui, ChromeAnchors *ca, const NoteTab *tab,
+                                        NoteAppV3State *v3, Rect *row, i32 gap_s, i32 f11) {
+    chrome_draw_status_sep(ui->f.c, ui->th, row, gap_s);
+    Str enc_lbl = tab->doc.is_binary ? note_tr(ui->app, STR("Binary")) : doc_encoding_label(tab->doc.encoding);
+    chrome_status_pop_pill(ui, ca, row, gap_s, f11, enc_lbl, POP_ENCODING,
+                           note_tr(ui->app, STR("Text Encoding (Reopen / Save with Encoding)")), 0, &ca->enc_btn);
+    if (v3) v3->encoding_btn_rect = ca->enc_btn;
+}
+
+static void chrome_status_draw_codec_and_missing(NoteUi *ui, ChromeAnchors *ca, const NoteTab *tab,
+                                                 Rect *row, i32 gap_s, i32 f11, i32 lh11,
+                                                 b32 skip_bin_codec, i32 sql_pend) {
+    NoteApp *app = ui->app;
+    if (tab->codec_id != CODEC_ID_RAW_TEXT && (!skip_bin_codec || tab->codec_id != CODEC_ID_BIN)) {
+        const char *cn = note_codec_short_name(tab->codec_id);
+        if (cn && cn[0]) chrome_draw_status_pill(ui->f.c, row, gap_s, f11, lh11, str_from_cstr(cn), ui->th->accent_bg);
+    }
+    if (sql_pend > 0) {
+        Str plbl = str_fmt(&app->frame, "Pending: %d", sql_pend);
+        chrome_draw_status_pill(ui->f.c, row, gap_s, f11, lh11, plbl, chrome_warn_amber(ui->th));
+    }
+    if (tab->missing_file) {
+        if (chrome_draw_status_action_pill(ui, ca, row, gap_s, f11, lh11,
+                                           note_tr(app, STR("Missing")), chrome_warn_amber(ui->th),
+                                           STR("File missing on disk \xC2\xB7 Click to retry reload"))) {
+            (void)note_app_reload_active_tab(app);
+            *ui->f.needs_redraw = 1;
+        }
+    }
+}
+
 static void draw_status_bar(NoteUi *ui, NoteTab *tab, ChromeAnchors *ca) {
     NoteApp *app = ui->app;
     SwCanvas *c = ui->f.c;
@@ -348,50 +267,16 @@ static void draw_status_bar(NoteUi *ui, NoteTab *tab, ChromeAnchors *ca) {
     if (tab && !tab->is_diff) {
         note_tab_sync_view_id(tab);
         if (tab->view_id == VIEW_SQLITE) {
-            if (tab->codec_id != CODEC_ID_RAW_TEXT) {
-                const char *cn = note_codec_short_name(tab->codec_id);
-                if (cn && cn[0]) chrome_draw_status_pill(c, &row, gap_s, f11, fm11.line_height, str_from_cstr(cn), th->accent_bg);
-            }
-            i32 sql_pend = note_sqlite_pending_count(tab);
-            if (sql_pend > 0) {
-                Str plbl = str_fmt(&app->frame, "Pending: %d", sql_pend);
-                chrome_draw_status_pill(c, &row, gap_s, f11, fm11.line_height, plbl, chrome_warn_amber(th));
-            }
-            if (tab->missing_file) {
-                if (chrome_draw_status_action_pill(ui, ca, &row, gap_s, f11, fm11.line_height,
-                                                   note_tr(app, STR("Missing")), chrome_warn_amber(th),
-                                                   STR("File missing on disk \xC2\xB7 Click to retry reload"))) {
-                    (void)note_app_reload_active_tab(app);
-                    *ui->f.needs_redraw = 1;
-                }
-            }
+            chrome_status_draw_codec_and_missing(ui, ca, tab, &row, gap_s, f11, fm11.line_height,
+                                                 0, note_sqlite_pending_count(tab));
         } else if (tab->view_id == VIEW_BIN_INFO || tab->view_id == VIEW_HEX) {
-            chrome_draw_status_sep(c, th, &row, gap_s);
-            Str enc_lbl = tab->doc.is_binary ? note_tr(app, STR("Binary")) : doc_encoding_label(tab->doc.encoding);
-            chrome_status_pop_pill(ui, ca, &row, gap_s, f11, enc_lbl, POP_ENCODING,
-                                   note_tr(app, STR("Text Encoding (Reopen / Save with Encoding)")), 0, &ca->enc_btn);
-            if (v3) v3->encoding_btn_rect = ca->enc_btn;
+            chrome_status_draw_enc_pill(ui, ca, tab, v3, &row, gap_s, f11);
             chrome_draw_status_sep(c, th, &row, gap_s);
             note_draw_status_muted(c, th, &row, gap_s, f11, fm11.line_height, NC_STAT_PILL_PAD, NC_STAT_MIN_LEFT_W,
                                    note_fmt_bytes_compact(&app->frame, tab->doc.total_bytes));
-            if (tab->codec_id != CODEC_ID_RAW_TEXT && tab->codec_id != CODEC_ID_BIN) {
-                const char *cn = note_codec_short_name(tab->codec_id);
-                if (cn && cn[0]) chrome_draw_status_pill(c, &row, gap_s, f11, fm11.line_height, str_from_cstr(cn), th->accent_bg);
-            }
-            if (tab->missing_file) {
-                if (chrome_draw_status_action_pill(ui, ca, &row, gap_s, f11, fm11.line_height,
-                                                   note_tr(app, STR("Missing")), chrome_warn_amber(th),
-                                                   STR("File missing on disk \xC2\xB7 Click to retry reload"))) {
-                    (void)note_app_reload_active_tab(app);
-                    *ui->f.needs_redraw = 1;
-                }
-            }
+            chrome_status_draw_codec_and_missing(ui, ca, tab, &row, gap_s, f11, fm11.line_height, 1, 0);
         } else {
-            chrome_draw_status_sep(c, th, &row, gap_s);
-            Str enc_lbl = tab->doc.is_binary ? note_tr(app, STR("Binary")) : doc_encoding_label(tab->doc.encoding);
-            chrome_status_pop_pill(ui, ca, &row, gap_s, f11, enc_lbl, POP_ENCODING,
-                                   note_tr(app, STR("Text Encoding (Reopen / Save with Encoding)")), 0, &ca->enc_btn);
-            if (v3) v3->encoding_btn_rect = ca->enc_btn;
+            chrome_status_draw_enc_pill(ui, ca, tab, v3, &row, gap_s, f11);
             chrome_draw_status_sep(c, th, &row, gap_s);
             Str lang_lbl = (tab->lang == SYN_LANG_PLAIN) ? note_tr(app, syn_lang_label(tab->lang)) : syn_lang_label(tab->lang);
             Str lang_tip = tab->lang_manual ? note_tr_fmt1(app, I18N_KEY_TIP_LANG_MANUAL, lang_lbl)
@@ -437,18 +322,7 @@ static void draw_status_bar(NoteUi *ui, NoteTab *tab, ChromeAnchors *ca) {
                 }
             }
             note_draw_status_muted(c, th, &row, gap_s, f11, fm11.line_height, NC_STAT_PILL_PAD, NC_STAT_MIN_LEFT_W, chrome_status_sel(app, tab));
-            if (tab->codec_id != CODEC_ID_RAW_TEXT) {
-                const char *cn = note_codec_short_name(tab->codec_id);
-                if (cn && cn[0]) chrome_draw_status_pill(c, &row, gap_s, f11, fm11.line_height, str_from_cstr(cn), th->accent_bg);
-            }
-            if (tab->missing_file) {
-                if (chrome_draw_status_action_pill(ui, ca, &row, gap_s, f11, fm11.line_height,
-                                                   note_tr(app, STR("Missing")), chrome_warn_amber(th),
-                                                   STR("File missing on disk \xC2\xB7 Click to retry reload"))) {
-                    (void)note_app_reload_active_tab(app);
-                    *ui->f.needs_redraw = 1;
-                }
-            }
+            chrome_status_draw_codec_and_missing(ui, ca, tab, &row, gap_s, f11, fm11.line_height, 0, 0);
             if (tab->word_mode) chrome_draw_status_pill(c, &row, gap_s, f11, fm11.line_height, note_tr_ctx(app, STR("status"), STR("Word")), th->accent_bg);
             i32 mc_n = note_mc_count(tab);
             if (mc_n > 1) {

@@ -45,24 +45,12 @@ static void note_setup_pop_on_open(void) {
 
 static b32 note_default_apps_register_ex(NoteApp *app, b32 register_types, b32 add_context_menu) {
     ArenaTemp scratch = scratch_begin(0, 0);
-    char *exe = arena_push(scratch.arena, char, PATH_CAP);
-    if (!os_get_exe_path(exe, PATH_CAP) || !exe[0]) {
-        if (app) note_app_set_status(app, "Could not locate NoteDesk executable");
-        scratch_end(scratch);
-        return 0;
-    }
-
+    char *exe = 0;
     u8 *png = 0;
     isize png_len = 0;
-    isize ic_cnt = 0;
-    const OS_IconImage *icons = note_window_icons(&ic_cnt);
-    const OS_IconImage *ic = (icons && ic_cnt > 0) ? &icons[ic_cnt - 1] : 0;
-    if (ic && ic->argb && ic->w > 0 && ic->h > 0) {
-        if (!os_encode_png(ic->argb, ic->w, ic->h, &png, &png_len)) {
-            os_mem_free(png);
-            png = 0;
-            png_len = 0;
-        }
+    if (!note_os_reg_prepare(app, scratch.arena, &exe, &png, &png_len)) {
+        scratch_end(scratch);
+        return 0;
     }
 
     const char *const *exts = register_types ? kNoteAssocExts : 0;

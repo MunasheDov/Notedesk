@@ -11,7 +11,7 @@
 
 enum {
     NHW_MAX_IN_BYTES = 4 * 1024 * 1024, NHW_MAX_OUT_BYTES = 8 * 1024 * 1024, NHW_ARENA_PAD = 4096,
-    NHW_MAX_HEADING  = 6,  NHW_MAX_LIST_D = 8,  NHW_ENT_MAX_SCAN = 16, NHW_HEAD_TAG_LEN = 2,
+    NHW_MAX_HEADING  = 6,  NHW_MAX_LIST_D = 8,  NHW_HEAD_TAG_LEN = 2,
     NHW_TAIL_TWO     = 2,  NHW_CLOSE_LEN  = 2,  NHW_NUM_BUF_CAP  = 24, NHW_FMT_SLOTS    = 5,
     NHW_BAR_MIN_H    = 22, NHW_BAR_PAD_M  = 6,  NHW_BAR_GAP_MIN  = 4,  NHW_BTN_PAD_MIN  = 10,
     NHW_BAR_V_PAD    = 4,  NHW_LBL_CAP    = 128, NHW_MIN_BODY_H  = 24, NHW_FENCE_LEN    = 3,
@@ -20,8 +20,7 @@ enum {
 };
 static const f32 NHW_BAR_H_DP = 26.0f, NHW_BAR_PAD_DP = 8.0f, NHW_BAR_GAP_DP = 6.0f, NHW_BTN_PAD_DP = 16.0f;
 
-typedef struct { const char *name; u32 cp; } NhwEntity;
-static const NhwEntity kNhwEntities[] = {
+static const XmlEntity kNhwEntities[] = {
     { "nbsp", ' ' }, { "ensp", ' ' }, { "emsp", ' ' }, { "thinsp", ' ' }, { "mdash", 0x2014u }, { "ndash", 0x2013u },
     { "hellip", 0x2026u }, { "lsquo", 0x2018u }, { "rsquo", 0x2019u }, { "ldquo", 0x201Cu }, { "rdquo", 0x201Du },
     { "copy", 0x00A9u }, { "reg", 0x00AEu }, { "trade", 0x2122u }, { "bull", 0x2022u }, { "middot", 0x00B7u },
@@ -60,39 +59,25 @@ static const char *const kNhwCodeCellCls[] = {
     "sourceCode", "code", "rouge-code", "blob-code",
 };
 static Str nhw_unescape(Arena *a, Str raw) {
-    if (!a || !raw.data || raw.len <= 0 || str_find(raw, STR("&")) < 0) return (raw.data && raw.len > 0) ? raw : STR_EMPTY;
-    u8 *dst = arena_push_raw(a, u8, raw.len + 1);
-    isize out_n = 0;
-    for (isize i = 0; i < raw.len; ++i) {
-        if (raw.data[i] == '&') {
-            isize lim = isize_min(raw.len, i + NHW_ENT_MAX_SCAN), semi = IDX_NONE;
-            for (isize j = i + 1; j < lim && semi == IDX_NONE; ++j) {
-                if (raw.data[j] == ';') semi = j;
-            }
-            if (semi > i + 1) {
-                Str ent = str_make(raw.data + i + 1, semi - i - 1);
-                u32 cp = 0u;
-                b32 ok = xml_decode_entity(ent, &cp);
-                for (isize k = 0; !ok && k < countof(kNhwEntities); ++k) {
-                    if (str_eq_cstr(ent, kNhwEntities[k].name)) {
-                        cp = kNhwEntities[k].cp;
-                        ok = 1;
-                    }
-                }
-                if (ok) {
-                    u8 enc[UTF8_LEN_4];
-                    isize en = utf8_encode(cp, enc);
-                    mem_copy(dst + out_n, enc, (usize)en);
-                    out_n += en;
-                    i = semi;
-                    continue;
-                }
-            }
-        }
-        dst[out_n++] = raw.data[i];
+    if (!raw.data || raw.len <= 0) return STR_EMPTY;
+    if (!a) return raw;
+    return xml_unescape_ex(a, raw, kNhwEntities, countof(kNhwEntities));
+}
+
+static const NhwInlineSpec *nhw_find_inline(Str name) {
+    for (isize i = 0; i < countof(kNhwInlines); ++i) {
+        if (str_eq_nocase(name, str_from_cstr(kNhwInlines[i].tag))) return &kNhwInlines[i];
     }
-    dst[out_n] = 0u;
-    return str_make(dst, out_n);
+    return 0;
+}
+
+static Str nhw_next_ws_tok(Str s, isize *io_pos) {
+    isize i = *io_pos;
+    while (i < s.len && ascii_is_space(s.data[i])) i++;
+    isize st = i;
+    while (i < s.len && !ascii_is_space(s.data[i])) i++;
+    *io_pos = i;
+    return str_slice(s, st, i);
 }
 
 static b32 nhw_tag_in(Str name, const char *const *list, isize n) {
@@ -335,10 +320,8 @@ static b32 nhw_insert_fence_tag(NhwCtx *c, Str tag) {
 
 static b32 nhw_cls_has_any(Str cls, const char *const *list, isize n) {
     for (isize i = 0; i < cls.len;) {
-        while (i < cls.len && ascii_is_space(cls.data[i])) i++;
-        isize s = i;
-        while (i < cls.len && !ascii_is_space(cls.data[i])) i++;
-        if (i > s && nhw_tag_in(str_slice(cls, s, i), list, n)) return 1;
+        Str tok = nhw_next_ws_tok(cls, &i);
+        if (tok.len > 0 && nhw_tag_in(tok, list, n)) return 1;
     }
     return 0;
 }
@@ -346,11 +329,8 @@ static b32 nhw_cls_has_any(Str cls, const char *const *list, isize n) {
 static Str nhw_extract_class_lang(Str cls) {
     static const char *const kPfxs[] = { "language-", "lang-", "brush:" };
     for (isize i = 0; i < cls.len;) {
-        while (i < cls.len && ascii_is_space(cls.data[i])) i++;
-        isize s = i;
-        while (i < cls.len && !ascii_is_space(cls.data[i])) i++;
-        if (i <= s) break;
-        Str tok = str_slice(cls, s, i);
+        Str tok = nhw_next_ws_tok(cls, &i);
+        if (tok.len <= 0) break;
         for (isize pi = 0; pi < countof(kPfxs); ++pi) {
             Str pfx = str_from_cstr(kPfxs[pi]);
             if (str_starts_with_nocase(tok, pfx)) {
@@ -368,6 +348,15 @@ static void nhw_try_class_lang(NhwCtx *c, Str cls) {
     if (!c || c->pre_depth <= 0 || c->pre_lang_set || cls.len <= 0) return;
     Str lang = nhw_extract_class_lang(cls);
     if (lang.len > 0) (void)nhw_insert_fence_tag(c, lang);
+}
+
+static inline void nhw_peek_flush_td(b32 *io_in_td, b32 td_has_pre, b32 td_pre_ml, b32 td_only_dig,
+                                     i32 *io_pre_cnt, i32 *io_ml_cnt, i32 *io_bad_cnt) {
+    if (!*io_in_td) return;
+    if (td_has_pre) (*io_pre_cnt)++;
+    if (td_pre_ml) (*io_ml_cnt)++;
+    if (!td_has_pre && !td_only_dig) (*io_bad_cnt)++;
+    *io_in_td = 0;
 }
 
 static b32 nhw_peek_code_table(const XmlReader *r_in, b32 in_code_div, Str *out_lang) {
@@ -414,22 +403,13 @@ static b32 nhw_peek_code_table(const XmlReader *r_in, b32 in_code_div, Str *out_
                 if (!ascii_is_digit(ch) && !ascii_is_space(ch)) td_only_dig = 0;
             }
         }
-        if (flush_td && in_td) {
-            if (td_has_pre) pre_td_cnt++;
-            if (td_pre_ml) ml_pre_cnt++;
-            if (!td_has_pre && !td_only_dig) bad_sib_cnt++;
-            in_td = 0;
-        }
+        if (flush_td) nhw_peek_flush_td(&in_td, td_has_pre, td_pre_ml, td_only_dig, &pre_td_cnt, &ml_pre_cnt, &bad_sib_cnt);
         if (open_td) {
             in_td = pend_td_attrs = td_only_dig = 1;
             td_has_pre = td_pre_ml = td_pre_d = 0;
         }
     }
-    if (in_td) {
-        if (td_has_pre) pre_td_cnt++;
-        if (td_pre_ml) ml_pre_cnt++;
-        if (!td_has_pre && !td_only_dig) bad_sib_cnt++;
-    }
+    nhw_peek_flush_td(&in_td, td_has_pre, td_pre_ml, td_only_dig, &pre_td_cnt, &ml_pre_cnt, &bad_sib_cnt);
     return (has_code_cls || (has_lineno_td && pre_td_cnt > 0) ||
             (tr_cnt == 1 && !has_th && ml_pre_cnt > 0 && bad_sib_cnt == 0)) ? 1 : 0;
 }
@@ -547,14 +527,13 @@ static void nhw_on_open(NhwCtx *c, XmlReader *r, Str name, b32 sc) {
         return;
     }
     if (c->pre_depth == 0) {
-        for (isize i = 0; i < countof(kNhwInlines); ++i) {
-            if (str_eq_nocase(name, str_from_cstr(kNhwInlines[i].tag))) {
-                if (c->fmt_depth[kNhwInlines[i].slot]++ == 0) {
-                    nhw_flush_sp(c);
-                    nhw_inline(c, str_from_cstr(kNhwInlines[i].open_md));
-                }
-                return;
+        const NhwInlineSpec *inl = nhw_find_inline(name);
+        if (inl) {
+            if (c->fmt_depth[inl->slot]++ == 0) {
+                nhw_flush_sp(c);
+                nhw_inline(c, str_from_cstr(inl->open_md));
             }
+            return;
         }
     }
     if (str_eq_nocase(name, STR("code"))) {
@@ -652,13 +631,12 @@ static void nhw_on_close(NhwCtx *c, Str name) {
         return;
     }
     if (c->pre_depth == 0) {
-        for (isize i = 0; i < countof(kNhwInlines); ++i) {
-            if (str_eq_nocase(name, str_from_cstr(kNhwInlines[i].tag))) {
-                if (c->fmt_depth[kNhwInlines[i].slot] > 0 && --c->fmt_depth[kNhwInlines[i].slot] == 0) {
-                    nhw_inline(c, str_from_cstr(kNhwInlines[i].close_md));
-                }
-                return;
+        const NhwInlineSpec *inl = nhw_find_inline(name);
+        if (inl) {
+            if (c->fmt_depth[inl->slot] > 0 && --c->fmt_depth[inl->slot] == 0) {
+                nhw_inline(c, str_from_cstr(inl->close_md));
             }
+            return;
         }
     }
     if (str_eq_nocase(name, STR("code")) && c->code_depth > 0 && --c->code_depth == 0 &&

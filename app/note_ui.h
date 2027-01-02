@@ -112,6 +112,7 @@ b32      note_app_reload_active_tab(NoteApp *app);
 void     note_app_record_closed_tab(NoteApp *app, const NoteTab *t);
 b32      note_app_reopen_closed_tab(NoteApp *app);
 b32      note_find_matching_bracket(const NoteDoc *doc, i64 cursor, i64 *out_a, i64 *out_b);
+b32      note_os_reg_prepare(NoteApp *app, Arena *a, char **out_exe, u8 **out_png, isize *out_png_len);
 b32      note_app_register_open_with(NoteApp *app, b32 unregister);
 
 /* ---- Popovers & Views (app/note_views.c + app/note_popovers.c) ---- */
@@ -134,6 +135,7 @@ void note_app_toggle_md_wysiwyg(NoteApp *app);
 void note_app_tick_font_preview(NoteApp *app, f64 now_sec);
 void note_app_open_find(NoteApp *app, b32 with_replace);
 void note_app_open_goto(NoteApp *app);
+b32  note_app_jump_line_col(NoteApp *app, i64 line_1based, i64 col_1based);
 void note_app_ensure_cursor_visible(NoteApp *app, NoteTab *tab);
 void note_app_center_cursor(NoteApp *app, NoteTab *tab);
 void note_tab_detect_indent(const NoteApp *app, NoteTab *tab);
@@ -642,148 +644,149 @@ Str         note_bundled_changelog(void);
 b32         note_links_format_tooltip(NoteApp *app, const NoteTab *tab, Str raw_target, char *out, isize cap);
 b32         note_links_open_target(NoteApp *app, NoteTab *tab, Str raw_target);
 
+enum {
+    NOTE_SPLIT_ACT_NONE       = 0,
+    NOTE_SPLIT_ACT_RESET      = 1,
+    NOTE_SPLIT_ACT_DRAG       = 2,
+    NOTE_SPLIT_STYLE_SIDE_R   = 0,
+    NOTE_SPLIT_STYLE_DOCK_TOP = 1,
+    NOTE_SPLIT_STYLE_CENTER_V = 2,
+};
+
 static const f32 NOTE_SIDEBAR_DIV_DP     = 5.0f;
+static const f32 NOTE_SPLIT_ROUND_HALF   = 0.5f;
 static const f64 NOTE_SIDEBAR_DBLCLK_SEC = 0.42;
 
-static inline b32 note_sidebar_cut_with_resize(NoteUi *ui, Rect *io_rem, NoteSidebarResize *rs,
-                                               Str bar_label, f32 def_dp, f32 min_dp, f32 max_dp,
-                                               i32 min_px, i32 min_remain_px,
-                                               Rect *out_side_r, b32 *out_committed) {
-    if (out_committed) *out_committed = 0;
-    if (!ui || !ui->app || !ui->f.c || !io_rem || !rs || !out_side_r) return 0;
-    NoteApp *app = ui->app;
-    SwCanvas *c = ui->f.c;
+static inline void note_split_invalidate_view(NoteApp *app, b32 include_split) {
+    if (!app) return;
+    app->fast_paint.valid = 0;
+    NoteTab *at = note_app_active_tab(app);
+    if (at) at->max_scroll_valid = 0;
+    if (include_split && app->split_active && app->tabs &&
+        tab_h_is_valid(app->split_tab) && tab_h_to_idx0(app->split_tab) < app->tab_count) {
+        app->tabs[tab_h_to_idx0(app->split_tab)].max_scroll_valid = 0;
+    }
+}
+
+static inline i32 note_split_bar_step(NoteUi *ui, Rect div_r, i32 mouse_axis, i32 edge_axis,
+                                      b32 *io_dragging, i32 *io_grab, f64 *io_last_click_t,
+                                      b32 *out_over, b32 *out_committed) {
     const OS_Input *inp = ui->f.inp;
+    b32 over = ui->f.allow_input && ui_region_contains(div_r, inp->mouse_x, inp->mouse_y);
+    if (out_over) *out_over = over;
+    b32 committed = 0;
+    b32 reset = 0;
+    if (over && inp->btn_pressed[OS_MBTN_LEFT]) {
+        if (*io_last_click_t > 0.0 && (ui->now_sec - *io_last_click_t) <= NOTE_SIDEBAR_DBLCLK_SEC) {
+            *io_dragging = 0;
+            *io_last_click_t = 0.0;
+            reset = 1;
+            committed = 1;
+        } else {
+            *io_dragging = 1;
+            if (io_grab) *io_grab = mouse_axis - edge_axis;
+            *io_last_click_t = ui->now_sec;
+        }
+        if (ui->f.needs_redraw) *ui->f.needs_redraw = 1;
+    }
+    if (*io_dragging && !inp->btn_down[OS_MBTN_LEFT]) {
+        *io_dragging = 0;
+        committed = 1;
+        if (ui->f.needs_redraw) *ui->f.needs_redraw = 1;
+    }
+    if (out_committed) *out_committed = committed;
+    if (reset) return NOTE_SPLIT_ACT_RESET;
+    return *io_dragging ? NOTE_SPLIT_ACT_DRAG : NOTE_SPLIT_ACT_NONE;
+}
+
+static inline void note_split_bar_draw(NoteUi *ui, Rect div_r, Str bar_label,
+                                       b32 hot_div, i32 style) {
+    SwCanvas *c = ui->f.c;
     const ThemePalette *th = ui->th;
+    note_surface_begin(c, NOTE_WT_SPLIT_BAR, bar_label, div_r, UI_WF_ENABLED);
+    if (hot_div && ui->f.cursor) {
+        *ui->f.cursor = (style == NOTE_SPLIT_STYLE_DOCK_TOP) ? OS_CURSOR_NS : OS_CURSOR_EW;
+    }
+    Color idle_bg = (style == NOTE_SPLIT_STYLE_CENTER_V) ? th->tab_bg : th->bar_bg;
+    draw_rect_fill(c, div_r, hot_div ? th->accent_bg : idle_bg);
+    if (!hot_div) {
+        if (style == NOTE_SPLIT_STYLE_SIDE_R) {
+            draw_rect_fill(c, rect_get_right(div_r, 1), th->bar_border);
+        } else if (style == NOTE_SPLIT_STYLE_DOCK_TOP) {
+            draw_rect_fill(c, rect_get_top(div_r, 1), th->bar_border);
+        } else if (div_r.w >= 2) {
+            draw_rect_fill(c, rect_make(div_r.x + div_r.w / 2, div_r.y, 1, div_r.h), th->bar_border);
+        }
+    }
+    note_surface_end(c);
+}
+
+static inline b32 note_dock_cut_with_resize_ex(NoteUi *ui, Rect *io_rem, NoteSidebarResize *rs,
+                                               Str bar_label, f32 def_dp, f32 min_dp, f32 max_dp,
+                                               i32 min_px, i32 min_remain_px, b32 is_bottom,
+                                               Rect *out_pane_r, b32 *out_committed) {
+    if (out_committed) *out_committed = 0;
+    if (!ui || !ui->app || !ui->f.c || !io_rem || !rs || !out_pane_r) return 0;
+    NoteApp *app = ui->app;
+    const OS_Input *inp = ui->f.inp;
     f32 z = (ui->f.scale > 0.0f) ? ui->f.scale : 1.0f;
 
-    i32 div_w = ui_sc(z, NOTE_SIDEBAR_DIV_DP, NOTE_SIDEBAR_DIV_MIN);
-    i32 max_px = i32_min(ui_sc(z, max_dp, min_px), io_rem->w - min_remain_px - div_w);
-    if (max_px < min_px || io_rem->h <= 0) {
+    i32 div_sz = ui_sc(z, NOTE_SIDEBAR_DIV_DP, NOTE_SIDEBAR_DIV_MIN);
+    i32 span = is_bottom ? io_rem->h : io_rem->w;
+    i32 cross = is_bottom ? io_rem->w : io_rem->h;
+    i32 max_px = i32_min(ui_sc(z, max_dp, min_px), span - min_remain_px - div_sz);
+    if (max_px < min_px || cross <= 0) {
         rs->dragging = 0;
         return 0;
     }
 
     f32 cur_dp = (rs->width_dp > 0.0f) ? f32_clamp(min_dp, rs->width_dp, max_dp) : def_dp;
-    i32 side_w = i32_clamp(min_px, ui_sc(z, cur_dp, min_px), max_px);
-    Rect div_r = rect_make(io_rem->x + side_w, io_rem->y, div_w, io_rem->h);
+    i32 pane_sz = i32_clamp(min_px, ui_sc(z, cur_dp, min_px), max_px);
+    i32 bot_y = io_rem->y + io_rem->h;
+    Rect div_r = is_bottom
+                     ? rect_make(io_rem->x, bot_y - pane_sz - div_sz, io_rem->w, div_sz)
+                     : rect_make(io_rem->x + pane_sz, io_rem->y, div_sz, io_rem->h);
+    i32 mouse_axis = is_bottom ? inp->mouse_y : inp->mouse_x;
+    i32 edge_axis = is_bottom ? (bot_y - pane_sz) : (io_rem->x + pane_sz);
 
-    b32 over_div = ui->f.allow_input && ui_region_contains(div_r, inp->mouse_x, inp->mouse_y);
-    if (over_div && inp->btn_pressed[OS_MBTN_LEFT]) {
-        if (rs->last_click_t > 0.0 && (ui->now_sec - rs->last_click_t) <= NOTE_SIDEBAR_DBLCLK_SEC) {
-            rs->width_dp = def_dp;
-            rs->dragging = 0;
-            rs->last_click_t = 0.0;
-            side_w = i32_clamp(min_px, ui_sc(z, def_dp, min_px), max_px);
-            if (out_committed) *out_committed = 1;
-            app->fast_paint.valid = 0;
-            NoteTab *at = note_app_active_tab(app);
-            if (at) at->max_scroll_valid = 0;
-            if (ui->f.needs_redraw) *ui->f.needs_redraw = 1;
-        } else {
-            rs->dragging = 1;
-            rs->grab_dx = inp->mouse_x - (io_rem->x + side_w);
-            rs->last_click_t = ui->now_sec;
-            if (ui->f.needs_redraw) *ui->f.needs_redraw = 1;
-        }
-    }
-    if (rs->dragging && !inp->btn_down[OS_MBTN_LEFT]) {
-        rs->dragging = 0;
-        if (out_committed) *out_committed = 1;
-        if (ui->f.needs_redraw) *ui->f.needs_redraw = 1;
-    }
-    if (rs->dragging) {
-        i32 target_w = i32_clamp(min_px, (inp->mouse_x - rs->grab_dx) - io_rem->x, max_px);
-        rs->width_dp = f32_clamp(min_dp, (f32)target_w / z, max_dp);
-        side_w = target_w;
-        app->fast_paint.valid = 0;
-        NoteTab *at = note_app_active_tab(app);
-        if (at) at->max_scroll_valid = 0;
-        if (app->split_active && app->tabs &&
-            tab_h_is_valid(app->split_tab) && tab_h_to_idx0(app->split_tab) < app->tab_count) {
-            app->tabs[tab_h_to_idx0(app->split_tab)].max_scroll_valid = 0;
-        }
+    b32 over_div = 0;
+    i32 act = note_split_bar_step(ui, div_r, mouse_axis, edge_axis,
+                                  &rs->dragging, &rs->grab_dx, &rs->last_click_t,
+                                  &over_div, out_committed);
+    if (act == NOTE_SPLIT_ACT_RESET) {
+        rs->width_dp = def_dp;
+        pane_sz = i32_clamp(min_px, ui_sc(z, def_dp, min_px), max_px);
+        note_split_invalidate_view(app, !is_bottom);
+    } else if (act == NOTE_SPLIT_ACT_DRAG) {
+        i32 raw_sz = is_bottom ? (bot_y - (mouse_axis - rs->grab_dx))
+                               : ((mouse_axis - rs->grab_dx) - io_rem->x);
+        pane_sz = i32_clamp(min_px, raw_sz, max_px);
+        rs->width_dp = f32_clamp(min_dp, (f32)pane_sz / z, max_dp);
+        note_split_invalidate_view(app, !is_bottom);
         if (ui->f.needs_redraw) *ui->f.needs_redraw = 1;
     }
 
-    *out_side_r = rect_cut_left(io_rem, side_w);
-    div_r = rect_cut_left(io_rem, div_w);
-
-    note_surface_begin(c, NOTE_WT_SPLIT_BAR, bar_label, div_r, UI_WF_ENABLED);
-    b32 hot_div = (over_div || rs->dragging) ? 1 : 0;
-    if (hot_div && ui->f.cursor) *ui->f.cursor = OS_CURSOR_EW;
-    draw_rect_fill(c, div_r, hot_div ? th->accent_bg : th->bar_bg);
-    if (!hot_div) {
-        draw_rect_fill(c, rect_get_right(div_r, 1), th->bar_border);
-    }
-    note_surface_end(c);
+    *out_pane_r = is_bottom ? rect_cut_bottom(io_rem, pane_sz) : rect_cut_left(io_rem, pane_sz);
+    div_r = is_bottom ? rect_cut_bottom(io_rem, div_sz) : rect_cut_left(io_rem, div_sz);
+    note_split_bar_draw(ui, div_r, bar_label, (over_div || rs->dragging) ? 1 : 0,
+                        is_bottom ? NOTE_SPLIT_STYLE_DOCK_TOP : NOTE_SPLIT_STYLE_SIDE_R);
     return 1;
+}
+
+static inline b32 note_sidebar_cut_with_resize(NoteUi *ui, Rect *io_rem, NoteSidebarResize *rs,
+                                               Str bar_label, f32 def_dp, f32 min_dp, f32 max_dp,
+                                               i32 min_px, i32 min_remain_px,
+                                               Rect *out_side_r, b32 *out_committed) {
+    return note_dock_cut_with_resize_ex(ui, io_rem, rs, bar_label, def_dp, min_dp, max_dp,
+                                        min_px, min_remain_px, 0, out_side_r, out_committed);
 }
 
 static inline b32 note_bottom_dock_cut_with_resize(NoteUi *ui, Rect *io_rem, NoteSidebarResize *rs,
                                                    Str bar_label, f32 def_dp, f32 min_dp, f32 max_dp,
                                                    i32 min_px, i32 min_remain_px,
                                                    Rect *out_dock_r, b32 *out_committed) {
-    if (out_committed) *out_committed = 0;
-    if (!ui || !ui->app || !ui->f.c || !io_rem || !rs || !out_dock_r) return 0;
-    NoteApp *app = ui->app;
-    SwCanvas *c = ui->f.c;
-    const OS_Input *inp = ui->f.inp;
-    const ThemePalette *th = ui->th;
-    f32 z = (ui->f.scale > 0.0f) ? ui->f.scale : 1.0f;
-
-    i32 div_h = ui_sc(z, NOTE_SIDEBAR_DIV_DP, NOTE_SIDEBAR_DIV_MIN);
-    i32 max_px = i32_min(ui_sc(z, max_dp, min_px), io_rem->h - min_remain_px - div_h);
-    if (max_px < min_px || io_rem->w <= 0) {
-        rs->dragging = 0;
-        return 0;
-    }
-
-    f32 cur_dp = (rs->width_dp > 0.0f) ? f32_clamp(min_dp, rs->width_dp, max_dp) : def_dp;
-    i32 dock_h = i32_clamp(min_px, ui_sc(z, cur_dp, min_px), max_px);
-    i32 bot_y = io_rem->y + io_rem->h;
-    Rect div_r = rect_make(io_rem->x, bot_y - dock_h - div_h, io_rem->w, div_h);
-
-    b32 over_div = ui->f.allow_input && ui_region_contains(div_r, inp->mouse_x, inp->mouse_y);
-    if (over_div && inp->btn_pressed[OS_MBTN_LEFT]) {
-        if (rs->last_click_t > 0.0 && (ui->now_sec - rs->last_click_t) <= NOTE_SIDEBAR_DBLCLK_SEC) {
-            rs->width_dp = def_dp;
-            rs->dragging = 0;
-            rs->last_click_t = 0.0;
-            dock_h = i32_clamp(min_px, ui_sc(z, def_dp, min_px), max_px);
-            if (out_committed) *out_committed = 1;
-            app->fast_paint.valid = 0;
-            if (ui->f.needs_redraw) *ui->f.needs_redraw = 1;
-        } else {
-            rs->dragging = 1;
-            rs->grab_dx = inp->mouse_y - (bot_y - dock_h);
-            rs->last_click_t = ui->now_sec;
-            if (ui->f.needs_redraw) *ui->f.needs_redraw = 1;
-        }
-    }
-    if (rs->dragging && !inp->btn_down[OS_MBTN_LEFT]) {
-        rs->dragging = 0;
-        if (out_committed) *out_committed = 1;
-        if (ui->f.needs_redraw) *ui->f.needs_redraw = 1;
-    }
-    if (rs->dragging) {
-        i32 target_h = i32_clamp(min_px, bot_y - (inp->mouse_y - rs->grab_dx), max_px);
-        rs->width_dp = f32_clamp(min_dp, (f32)target_h / z, max_dp);
-        dock_h = target_h;
-        app->fast_paint.valid = 0;
-        if (ui->f.needs_redraw) *ui->f.needs_redraw = 1;
-    }
-
-    *out_dock_r = rect_cut_bottom(io_rem, dock_h);
-    div_r = rect_cut_bottom(io_rem, div_h);
-
-    note_surface_begin(c, NOTE_WT_SPLIT_BAR, bar_label, div_r, UI_WF_ENABLED);
-    b32 hot_div = (over_div || rs->dragging) ? 1 : 0;
-    if (hot_div && ui->f.cursor) *ui->f.cursor = OS_CURSOR_NS;
-    draw_rect_fill(c, div_r, hot_div ? th->accent_bg : th->bar_bg);
-    if (!hot_div) draw_rect_fill(c, rect_get_top(div_r, 1), th->bar_border);
-    note_surface_end(c);
-    return 1;
+    return note_dock_cut_with_resize_ex(ui, io_rem, rs, bar_label, def_dp, min_dp, max_dp,
+                                        min_px, min_remain_px, 1, out_dock_r, out_committed);
 }
 
 static inline b32 note_ratio_split_h(NoteUi *ui, Rect pane_r, NoteRatioSplit *rs,
@@ -793,50 +796,31 @@ static inline b32 note_ratio_split_h(NoteUi *ui, Rect pane_r, NoteRatioSplit *rs
     if (out_committed) *out_committed = 0;
     if (!ui || !ui->app || !ui->f.c || !rs || !out_left || !out_right) return 0;
     NoteApp *app = ui->app;
-    SwCanvas *c = ui->f.c;
     const OS_Input *inp = ui->f.inp;
-    const ThemePalette *th = ui->th;
     f32 z = (ui->f.scale > 0.0f) ? ui->f.scale : 1.0f;
 
     i32 div_w = ui_sc(z, NOTE_SIDEBAR_DIV_DP, NOTE_SIDEBAR_DIV_MIN);
     i32 avail_w = i32_max(2, pane_r.w - div_w);
     i32 min_p = i32_min(min_pane_px, avail_w / 2);
     f32 cur_r = (rs->ratio > 0.0f) ? f32_clamp(min_ratio, rs->ratio, max_ratio) : def_ratio;
-    i32 left_w = i32_clamp(min_p, (i32)((f32)avail_w * cur_r + 0.5f), i32_max(min_p, avail_w - min_p));
+    i32 left_w = i32_clamp(min_p, (i32)((f32)avail_w * cur_r + NOTE_SPLIT_ROUND_HALF), i32_max(min_p, avail_w - min_p));
     Rect div_r = rect_make(pane_r.x + left_w, pane_r.y, div_w, pane_r.h);
 
     b32 did_commit = 0;
-    b32 over_div = ui->f.allow_input && ui_region_contains(div_r, inp->mouse_x, inp->mouse_y);
-    if (over_div && inp->btn_pressed[OS_MBTN_LEFT]) {
-        if (rs->last_click_t > 0.0 && (ui->now_sec - rs->last_click_t) <= NOTE_SIDEBAR_DBLCLK_SEC) {
-            rs->ratio = def_ratio;
-            rs->dragging = 0;
-            rs->last_click_t = 0.0;
-            left_w = i32_clamp(min_p, (i32)((f32)avail_w * def_ratio + 0.5f), i32_max(min_p, avail_w - min_p));
-            did_commit = 1;
-            app->fast_paint.valid = 0;
-            NoteTab *at = note_app_active_tab(app);
-            if (at) at->max_scroll_valid = 0;
-            if (ui->f.needs_redraw) *ui->f.needs_redraw = 1;
-        } else {
-            rs->dragging = 1;
-            rs->last_click_t = ui->now_sec;
-            if (ui->f.needs_redraw) *ui->f.needs_redraw = 1;
-        }
-    }
-    if (rs->dragging && !inp->btn_down[OS_MBTN_LEFT]) {
-        rs->dragging = 0;
-        did_commit = 1;
-        if (ui->f.needs_redraw) *ui->f.needs_redraw = 1;
-    }
+    b32 over_div = 0;
+    i32 act = note_split_bar_step(ui, div_r, inp->mouse_x, pane_r.x + left_w,
+                                  &rs->dragging, 0, &rs->last_click_t,
+                                  &over_div, &did_commit);
     if (out_committed) *out_committed = did_commit;
-    if (rs->dragging) {
+    if (act == NOTE_SPLIT_ACT_RESET) {
+        rs->ratio = def_ratio;
+        left_w = i32_clamp(min_p, (i32)((f32)avail_w * def_ratio + NOTE_SPLIT_ROUND_HALF), i32_max(min_p, avail_w - min_p));
+        note_split_invalidate_view(app, 0);
+    } else if (act == NOTE_SPLIT_ACT_DRAG) {
         f32 nr = (f32)(inp->mouse_x - pane_r.x - div_w / 2) / (f32)avail_w;
         rs->ratio = f32_clamp(min_ratio, nr, max_ratio);
-        left_w = i32_clamp(min_p, (i32)((f32)avail_w * rs->ratio + 0.5f), i32_max(min_p, avail_w - min_p));
-        app->fast_paint.valid = 0;
-        NoteTab *at = note_app_active_tab(app);
-        if (at) at->max_scroll_valid = 0;
+        left_w = i32_clamp(min_p, (i32)((f32)avail_w * rs->ratio + NOTE_SPLIT_ROUND_HALF), i32_max(min_p, avail_w - min_p));
+        note_split_invalidate_view(app, 0);
         if (ui->f.needs_redraw) *ui->f.needs_redraw = 1;
     }
 
@@ -844,60 +828,42 @@ static inline b32 note_ratio_split_h(NoteUi *ui, Rect pane_r, NoteRatioSplit *rs
     *out_left = rect_cut_left(&rem, left_w);
     div_r = rect_cut_left(&rem, div_w);
     *out_right = rem;
-
-    note_surface_begin(c, NOTE_WT_SPLIT_BAR, bar_label, div_r, UI_WF_ENABLED);
-    b32 hot_div = (over_div || rs->dragging) ? 1 : 0;
-    if (hot_div && ui->f.cursor) *ui->f.cursor = OS_CURSOR_EW;
-    draw_rect_fill(c, div_r, hot_div ? th->accent_bg : th->tab_bg);
-    if (!hot_div && div_r.w >= 2) {
-        draw_rect_fill(c, rect_make(div_r.x + div_r.w / 2, div_r.y, 1, div_r.h), th->bar_border);
-    }
-    note_surface_end(c);
+    note_split_bar_draw(ui, div_r, bar_label, (over_div || rs->dragging) ? 1 : 0, NOTE_SPLIT_STYLE_CENTER_V);
     return (rs->dragging || did_commit) ? 1 : 0;
 }
 
-static inline b32 note_path_is_3d_model(const char *path) {
-    if (!path || !path[0]) return 0;
+static inline b32 note_path_has_ext_any(const char *path, const char *const *exts, isize n) {
+    if (!path || !path[0] || !exts || n <= 0) return 0;
     Str p = str_from_cstr(path);
-    return (str_ends_with_nocase(p, STR(".obj")) ||
-            str_ends_with_nocase(p, STR(".glb")) ||
-            str_ends_with_nocase(p, STR(".gltf")) ||
-            str_ends_with_nocase(p, STR(".stl")) ||
-            str_ends_with_nocase(p, STR(".ply"))) ? 1 : 0;
+    for (isize i = 0; i < n; ++i) {
+        if (str_ends_with_nocase(p, str_from_cstr(exts[i]))) return 1;
+    }
+    return 0;
+}
+
+static inline b32 note_path_is_3d_model(const char *path) {
+    static const char *const kExts[] = { ".obj", ".glb", ".gltf", ".stl", ".ply" };
+    return note_path_has_ext_any(path, kExts, countof(kExts));
 }
 
 static inline b32 note_path_is_auto_3d_preview(const char *path) {
-    if (!path || !path[0]) return 0;
-    Str p = str_from_cstr(path);
-    return (str_ends_with_nocase(p, STR(".glb")) ||
-            str_ends_with_nocase(p, STR(".gltf")) ||
-            str_ends_with_nocase(p, STR(".stl")) ||
-            str_ends_with_nocase(p, STR(".ply"))) ? 1 : 0;
+    static const char *const kExts[] = { ".glb", ".gltf", ".stl", ".ply" };
+    return note_path_has_ext_any(path, kExts, countof(kExts));
 }
 
 static inline b32 note_path_is_unity_previewable(const char *path) {
-    if (!path || !path[0]) return 0;
-    Str p = str_from_cstr(path);
-    return (str_ends_with_nocase(p, STR(".unity")) ||
-            str_ends_with_nocase(p, STR(".prefab")) ||
-            str_ends_with_nocase(p, STR(".mat")) ||
-            str_ends_with_nocase(p, STR(".asset")) ||
-            str_ends_with_nocase(p, STR(".anim")) ||
-            str_ends_with_nocase(p, STR(".controller"))) ? 1 : 0;
+    static const char *const kExts[] = { ".unity", ".prefab", ".mat", ".asset", ".anim", ".controller" };
+    return note_path_has_ext_any(path, kExts, countof(kExts));
 }
 
 static inline b32 note_tab_supports_visual_preview(const NoteTab *tab) {
+    static const char *const kExts[] = { ".svg", ".dot", ".gv", ".mtl" };
     if (!tab || tab->is_diff) return 0;
     if (note_path_is_3d_model(tab->path)) return 1;
     if (tab->doc.is_binary) return 0;
     if (tab->view_id == VIEW_VISUAL_PREVIEW) return 1;
     if (tab->lang == SYN_LANG_DOT || tab->lang == SYN_LANG_OBJ || tab->lang == SYN_LANG_UNITY_YAML) return 1;
-    if (!tab->path[0]) return 0;
-    Str p = str_from_cstr(tab->path);
-    return (str_ends_with_nocase(p, STR(".svg")) ||
-            str_ends_with_nocase(p, STR(".dot")) ||
-            str_ends_with_nocase(p, STR(".gv")) ||
-            str_ends_with_nocase(p, STR(".mtl")) ||
+    return (note_path_has_ext_any(tab->path, kExts, countof(kExts)) ||
             note_path_is_unity_previewable(tab->path)) ? 1 : 0;
 }
 

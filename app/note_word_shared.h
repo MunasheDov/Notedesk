@@ -48,7 +48,8 @@ typedef struct {
     b32   check_done;
 } NoteWordBlockPrefix;
 
-static inline b32 note_word_pos_in_tag_pair(Str line, isize pos, Str open, Str close) {
+static inline b32 note_word_find_enclosing_tag(Str line, isize pos, Str open, Str close,
+                                               isize *out_s, isize *out_e) {
     if (line.len < open.len + close.len) return 0;
     b32 single_star = (open.len == 1 && open.data[0] == '*' && close.len == 1 && close.data[0] == '*');
     isize p = 0;
@@ -76,7 +77,11 @@ static inline b32 note_word_pos_in_tag_pair(Str line, isize pos, Str open, Str c
                 continue;
             }
             isize span_e = p + close.len;
-            if (pos >= span_s + open.len && pos <= p) return 1;
+            if (pos >= span_s + open.len && pos <= p) {
+                if (out_s) *out_s = span_s;
+                if (out_e) *out_e = span_e;
+                return 1;
+            }
             in_span = 0;
             p = span_e;
             continue;
@@ -84,6 +89,10 @@ static inline b32 note_word_pos_in_tag_pair(Str line, isize pos, Str open, Str c
         p++;
     }
     return 0;
+}
+
+static inline b32 note_word_pos_in_tag_pair(Str line, isize pos, Str open, Str close) {
+    return note_word_find_enclosing_tag(line, pos, open, close, 0, 0);
 }
 
 static inline NoteWordBlockPrefix note_word_parse_block_prefix(Str line, b32 single_space_after) {

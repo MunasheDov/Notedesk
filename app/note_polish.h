@@ -33,6 +33,8 @@ enum {
     NPOL_BANNER_GAP_MIN   = 4,
     NPOL_BANNER_BPAD_MIN  = 12,
     NPOL_BANNER_MSG_CAP   = 192,
+    NPOL_WC_CMT_OPEN_LEN  = 4,
+    NPOL_WC_CMT_DASH_N    = 2,
 };
 
 static const f32 NPOL_BANNER_H_DP     = 30.0f;
@@ -504,18 +506,26 @@ static inline b32 note_polish_is_word_byte(u8 b) {
     return (ascii_is_alnum(b) || b == '_' || b >= (u8)UTF8_ASCII_LIMIT) ? 1 : 0;
 }
 
-static void note_count_utf8_words_chars(const NoteDoc *doc, i64 lo, i64 hi,
-                                        i64 *out_chars, i64 *out_words, b32 *out_approx) {
+static inline void note_wc_step_byte(u8 b, i64 *io_chars, i64 *io_words, b32 *io_in_word) {
+    if ((b & (u8)UTF8_CONT_MASK) != (u8)UTF8_CONT_TAG) {
+        (*io_chars)++;
+        b32 is_w = note_polish_is_word_byte(b);
+        if (is_w && !*io_in_word) (*io_words)++;
+        *io_in_word = is_w;
+    }
+}
+
+static void note_count_utf8_words_chars_ex(const NoteDoc *doc, i64 lo, i64 hi, b32 strip_html_cmt,
+                                           i64 *out_chars, i64 *out_words, b32 *out_approx) {
+    static const u8 kCmtOpen[NPOL_WC_CMT_OPEN_LEN] = { '<', '!', '-', '-' };
     if (out_chars) *out_chars = 0;
     if (out_words) *out_words = 0;
     if (out_approx) *out_approx = 0;
     if (!doc || hi <= lo) return;
-
     lo = i64_clamp(0, lo, doc->total_bytes);
     hi = i64_clamp(lo, hi, doc->total_bytes);
     i64 span = hi - lo;
     if (span <= 0) return;
-
     if (span > (i64)NPOL_STATS_SCAN_CAP) {
         if (out_approx) *out_approx = 1;
         if (out_chars) *out_chars = span;
@@ -524,30 +534,73 @@ static void note_count_utf8_words_chars(const NoteDoc *doc, i64 lo, i64 hi,
 
     ArenaTemp scratch = scratch_begin(0, 0);
     u8 *buf = arena_push_raw(scratch.arena, u8, NPOL_STATS_CHUNK_SZ);
-    i64 chars = 0;
-    i64 words = 0;
-    b32 in_word = 0;
-    i64 pos = lo;
-
-    while (pos < hi) {
-        i64 to_read = i64_min((i64)NPOL_STATS_CHUNK_SZ, hi - pos);
-        i64 got = doc_read_bytes(doc, pos, buf, to_read);
+    i64 chars = 0, words = 0, cmt_chars = 0, cmt_words = 0;
+    b32 in_word = 0, cmt_in_word = 0, in_cmt = 0;
+    i32 open_m = 0, close_m = 0;
+    for (i64 pos = lo; pos < hi;) {
+        i64 got = doc_read_bytes(doc, pos, buf, i64_min((i64)NPOL_STATS_CHUNK_SZ, hi - pos));
         if (got <= 0) break;
         for (i64 i = 0; i < got; ++i) {
             u8 b = buf[i];
-            if ((b & (u8)UTF8_CONT_MASK) != (u8)UTF8_CONT_TAG) {
-                chars++;
-                b32 is_w = note_polish_is_word_byte(b);
-                if (is_w && !in_word) words++;
-                in_word = is_w;
+            if (!strip_html_cmt) {
+                note_wc_step_byte(b, &chars, &words, &in_word);
+                continue;
             }
+            if (in_cmt) {
+                note_wc_step_byte(b, &cmt_chars, &cmt_words, &cmt_in_word);
+                if (b == '-') {
+                    if (close_m < NPOL_WC_CMT_DASH_N) close_m++;
+                } else if (b == '>' && close_m == NPOL_WC_CMT_DASH_N) {
+                    in_cmt = 0;
+                    close_m = 0;
+                    cmt_chars = 0;
+                    cmt_words = 0;
+                    cmt_in_word = 0;
+                    in_word = 0;
+                } else {
+                    close_m = 0;
+                }
+                continue;
+            }
+            if (b == kCmtOpen[open_m]) {
+                if (++open_m == NPOL_WC_CMT_OPEN_LEN) {
+                    in_cmt = 1;
+                    open_m = 0;
+                    close_m = 0;
+                    cmt_chars = NPOL_WC_CMT_OPEN_LEN;
+                    cmt_words = 0;
+                    cmt_in_word = 0;
+                    in_word = 0;
+                }
+                continue;
+            }
+            if (open_m > 0) {
+                chars += (i64)open_m;
+                open_m = 0;
+                in_word = 0;
+                if (b == kCmtOpen[0]) {
+                    open_m = 1;
+                    continue;
+                }
+            }
+            note_wc_step_byte(b, &chars, &words, &in_word);
         }
         pos += got;
     }
     scratch_end(scratch);
-
+    if (in_cmt) {
+        chars += cmt_chars;
+        words += cmt_words;
+    } else if (open_m > 0) {
+        chars += (i64)open_m;
+    }
     if (out_chars) *out_chars = chars;
     if (out_words) *out_words = words;
+}
+
+static void note_count_utf8_words_chars(const NoteDoc *doc, i64 lo, i64 hi,
+                                        i64 *out_chars, i64 *out_words, b32 *out_approx) {
+    note_count_utf8_words_chars_ex(doc, lo, hi, 0, out_chars, out_words, out_approx);
 }
 
 static Str note_fmt_commas_i64(Arena *a, i64 v) {
@@ -625,20 +678,29 @@ static Str note_format_sel_status(Arena *a, NoteTab *tab) {
     return str_from_cstr(tab->sel_stat_buf);
 }
 
-static void note_cached_doc_stats(const NoteTab *tab, i64 *out_chars, i64 *out_words, b32 *out_approx) {
+static void note_cached_doc_stats_ex(const NoteTab *tab, b32 strip_html_cmt,
+                                     i64 *out_chars, i64 *out_words, b32 *out_approx) {
     static u64 s_uid = 0, s_gen = 0;
     static i64 s_bytes = -1, s_chars = 0, s_words = 0;
-    static b32 s_approx = 0;
+    static b32 s_approx = 0, s_strip = 0;
     if (!tab) return;
-    if (s_uid != tab->tab_uid || s_gen != tab->doc.edit_gen || s_bytes != tab->doc.total_bytes) {
-        note_count_utf8_words_chars(&tab->doc, 0, tab->doc.total_bytes, &s_chars, &s_words, &s_approx);
+    b32 strip = strip_html_cmt ? 1 : 0;
+    if (s_uid != tab->tab_uid || s_gen != tab->doc.edit_gen ||
+        s_bytes != tab->doc.total_bytes || s_strip != strip) {
+        note_count_utf8_words_chars_ex(&tab->doc, 0, tab->doc.total_bytes, strip,
+                                       &s_chars, &s_words, &s_approx);
         s_uid = tab->tab_uid;
         s_gen = tab->doc.edit_gen;
         s_bytes = tab->doc.total_bytes;
+        s_strip = strip;
     }
     if (out_chars) *out_chars = s_chars;
     if (out_words) *out_words = s_words;
     if (out_approx) *out_approx = s_approx;
+}
+
+static void note_cached_doc_stats(const NoteTab *tab, i64 *out_chars, i64 *out_words, b32 *out_approx) {
+    note_cached_doc_stats_ex(tab, 0, out_chars, out_words, out_approx);
 }
 
 static Str note_format_doc_stats_tooltip(Arena *a, const NoteTab *tab) {
@@ -701,35 +763,16 @@ static void note_draw_status_muted(SwCanvas *c, const ThemePalette *th, Rect *ro
 /* ---- Bracket Match Finding & Highlight Rendering ---- */
 
 static b32 note_bracket_partner(u8 ch, u8 *out_match, i32 *out_dir) {
-    if (ch == '(') {
-        *out_match = ')';
-        *out_dir = 1;
-        return 1;
-    }
-    if (ch == '[') {
-        *out_match = ']';
-        *out_dir = 1;
-        return 1;
-    }
-    if (ch == '{') {
-        *out_match = '}';
-        *out_dir = 1;
-        return 1;
-    }
-    if (ch == ')') {
-        *out_match = '(';
-        *out_dir = -1;
-        return 1;
-    }
-    if (ch == ']') {
-        *out_match = '[';
-        *out_dir = -1;
-        return 1;
-    }
-    if (ch == '}') {
-        *out_match = '{';
-        *out_dir = -1;
-        return 1;
+    static const struct { u8 ch; u8 match; i32 dir; } kBrk[] = {
+        { '(', ')', 1 }, { '[', ']', 1 }, { '{', '}', 1 },
+        { ')', '(', -1 }, { ']', '[', -1 }, { '}', '{', -1 },
+    };
+    for (isize i = 0; i < countof(kBrk); ++i) {
+        if (kBrk[i].ch == ch) {
+            *out_match = kBrk[i].match;
+            *out_dir = kBrk[i].dir;
+            return 1;
+        }
     }
     return 0;
 }
@@ -925,24 +968,12 @@ b32 note_app_register_open_with(NoteApp *app, b32 unregister) {
     }
 
     ArenaTemp scratch = scratch_begin(0, 0);
-    char *exe = arena_push(scratch.arena, char, PATH_CAP);
-    if (!os_get_exe_path(exe, PATH_CAP) || !exe[0]) {
-        if (app) note_app_set_status(app, "Could not locate NoteDesk executable");
-        scratch_end(scratch);
-        return 0;
-    }
-
+    char *exe = 0;
     u8 *png = 0;
     isize png_len = 0;
-    isize ic_cnt = 0;
-    const OS_IconImage *icons = note_window_icons(&ic_cnt);
-    const OS_IconImage *ic = (icons && ic_cnt > 0) ? &icons[ic_cnt - 1] : 0;
-    if (ic && ic->argb && ic->w > 0 && ic->h > 0) {
-        if (!os_encode_png(ic->argb, ic->w, ic->h, &png, &png_len)) {
-            os_mem_free(png);
-            png = 0;
-            png_len = 0;
-        }
+    if (!note_os_reg_prepare(app, scratch.arena, &exe, &png, &png_len)) {
+        scratch_end(scratch);
+        return 0;
     }
 
     b32 ok = os_register_open_with("NoteDesk", exe, kNoteOpenWithExts,

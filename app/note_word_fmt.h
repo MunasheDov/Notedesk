@@ -55,11 +55,18 @@ static b32 word_fmt_replace_range(NoteTab *tab, i64 lo, i64 hi, Str repl,
     return ok;
 }
 
-static i32 word_fmt_parse_align_line(Str line) {
+static Str word_fmt_unwrap_comment(Str line) {
     Str t = str_trim(line);
-    if (t.len < WFMT_DIR_CMT_OPEN + WFMT_DIR_CMT_CLOSE) return WFMT_ALIGN_NONE;
-    if (!str_starts_with(t, STR("<!--")) || !str_ends_with(t, STR("-->"))) return WFMT_ALIGN_NONE;
-    Str inner = str_trim(str_slice(t, WFMT_DIR_CMT_OPEN, t.len - WFMT_DIR_CMT_CLOSE));
+    if (t.len < WFMT_DIR_CMT_OPEN + WFMT_DIR_CMT_CLOSE ||
+        !str_starts_with(t, STR("<!--")) || !str_ends_with(t, STR("-->"))) {
+        return STR_EMPTY;
+    }
+    return str_trim(str_slice(t, WFMT_DIR_CMT_OPEN, t.len - WFMT_DIR_CMT_CLOSE));
+}
+
+static i32 word_fmt_parse_align_line(Str line) {
+    Str inner = word_fmt_unwrap_comment(line);
+    if (inner.len <= 0) return WFMT_ALIGN_NONE;
     if (str_eq_nocase(inner, STR("align:center"))) return WFMT_ALIGN_CENTER_V;
     if (str_eq_nocase(inner, STR("align:right"))) return WFMT_ALIGN_RIGHT_V;
     if (str_eq_nocase(inner, STR("align:justify"))) return WFMT_ALIGN_JUST_V;
@@ -68,11 +75,25 @@ static i32 word_fmt_parse_align_line(Str line) {
 }
 
 static b32 word_fmt_is_pagebreak_line(Str line) {
-    Str t = str_trim(line);
-    if (t.len < WFMT_DIR_CMT_OPEN + WFMT_DIR_CMT_CLOSE) return 0;
-    if (!str_starts_with(t, STR("<!--")) || !str_ends_with(t, STR("-->"))) return 0;
-    Str inner = str_trim(str_slice(t, WFMT_DIR_CMT_OPEN, t.len - WFMT_DIR_CMT_CLOSE));
-    return str_eq_nocase(inner, STR("pagebreak"));
+    Str inner = word_fmt_unwrap_comment(line);
+    return (inner.len > 0 && str_eq_nocase(inner, STR("pagebreak"))) ? 1 : 0;
+}
+
+static void word_fmt_append_wrapped(u8 *dst, isize *io_p, Str open, Str body, Str close) {
+    isize p = *io_p;
+    if (open.len > 0) {
+        mem_copy(dst + p, open.data, (usize)open.len);
+        p += open.len;
+    }
+    if (body.len > 0) {
+        mem_copy(dst + p, body.data, (usize)body.len);
+        p += body.len;
+    }
+    if (close.len > 0) {
+        mem_copy(dst + p, close.data, (usize)close.len);
+        p += close.len;
+    }
+    *io_p = p;
 }
 
 static b32 word_fmt_is_blank_line(Str line) {
@@ -169,49 +190,6 @@ static inline b32 word_fmt_is_word_byte(u8 ch) {
     return (ascii_is_alnum(ch) || ch == '_') ? 1 : 0;
 }
 
-static b32 word_fmt_find_enclosing_tag(Str line, isize pos, Str open, Str close,
-                                       isize *out_s, isize *out_e) {
-    if (line.len < open.len + close.len) return 0;
-    b32 single_star = (open.len == 1 && open.data[0] == '*' && close.len == 1 && close.data[0] == '*');
-    isize p = 0;
-    b32 in_span = 0;
-    isize span_s = 0;
-    while (p < line.len) {
-        if (line.data[p] == '\\' && p + 1 < line.len) {
-            p += 2;
-            continue;
-        }
-        if (!in_span) {
-            if (p + open.len <= line.len && str_eq_nocase(str_slice(line, p, p + open.len), open)) {
-                if (single_star && p + 1 < line.len && line.data[p + 1] == '*') {
-                    p += 2;
-                    continue;
-                }
-                in_span = 1;
-                span_s = p;
-                p += open.len;
-                continue;
-            }
-        } else if (p + close.len <= line.len && str_eq_nocase(str_slice(line, p, p + close.len), close)) {
-            if (single_star && p + 1 < line.len && line.data[p + 1] == '*') {
-                p += 2;
-                continue;
-            }
-            isize span_e = p + close.len;
-            if (pos >= span_s + open.len && pos <= p) {
-                if (out_s) *out_s = span_s;
-                if (out_e) *out_e = span_e;
-                return 1;
-            }
-            in_span = 0;
-            p = span_e;
-            continue;
-        }
-        p++;
-    }
-    return 0;
-}
-
 typedef struct { u32 bit; const char *open; const char *close; } WordFmtDelim;
 static const WordFmtDelim kWordFmtDelims[] = {
     { WORD_FMT_UNDERLINE, "<u>", "</u>" },
@@ -283,7 +261,7 @@ static b32 note_word_try_insert_pending_fmt(NoteApp *app, NoteTab *tab, Str type
             Str cl = str_from_cstr(kWordFmtDelims[i].close);
             isize ss = 0;
             isize se = 0;
-            if (word_fmt_find_enclosing_tag(line, pos, o, cl, &ss, &se)) {
+            if (note_word_find_enclosing_tag(line, pos, o, cl, &ss, &se)) {
                 tot_open_l += o.len;
                 tot_close_l += cl.len;
                 if (!found_span || ss < best_s) {
@@ -455,10 +433,8 @@ static b32 word_fmt_toggle_inline_range(NoteTab *tab, i64 lo, i64 hi, Str open, 
             ok = word_fmt_replace_range(tab, nlo, hi + (i64)close.len, sel,
                                         ncur, keep_sel ? nlo : ncur, keep_sel, now_sec);
         } else {
-            mem_copy(obuf, open.data, (usize)open.len);
-            mem_copy(obuf + open.len, sel.data, (usize)sel.len);
-            mem_copy(obuf + open.len + sel.len, close.data, (usize)close.len);
-            isize olen = open.len + sel.len + close.len;
+            isize olen = 0;
+            word_fmt_append_wrapped(obuf, &olen, open, sel, close);
             i64 inner_lo = lo + (i64)open.len;
             i64 ncur = keep_sel ? (inner_lo + (i64)sel.len) : (orig_cur + (i64)open.len);
             ok = word_fmt_replace_range(tab, lo, hi, str_make(obuf, olen),
@@ -513,7 +489,7 @@ static b32 word_fmt_toggle_inline(NoteTab *tab, NoteWordFmtCmd cmd, Str open, St
             b32 ok = 0;
             isize es = 0;
             isize ee = 0;
-            if (word_fmt_find_enclosing_tag(line, pos, open, close, &es, &ee) &&
+            if (note_word_find_enclosing_tag(line, pos, open, close, &es, &ee) &&
                 !(es + open.len == w0 && ee - close.len == w1)) {
                 /* Word is inside a wider styled span: split the span around this word */
                 isize in_s = es + open.len;
@@ -525,25 +501,10 @@ static b32 word_fmt_toggle_inline(NoteTab *tab, NoteWordFmtCmd cmd, Str open, St
                 u8 *ob = arena_push_raw(scratch.arena, u8, (usize)cap);
                 if (ob) {
                     isize p = 0;
-                    if (left_n > 0) {
-                        mem_copy(ob + p, open.data, (usize)open.len);
-                        p += open.len;
-                        mem_copy(ob + p, line.data + in_s, (usize)left_n);
-                        p += left_n;
-                        mem_copy(ob + p, close.data, (usize)close.len);
-                        p += close.len;
-                    }
+                    if (left_n > 0) word_fmt_append_wrapped(ob, &p, open, str_make(line.data + in_s, left_n), close);
                     i64 ncur = lstart + (i64)es + (i64)p + (i64)(pos - w0);
-                    mem_copy(ob + p, line.data + w0, (usize)word_n);
-                    p += word_n;
-                    if (right_n > 0) {
-                        mem_copy(ob + p, open.data, (usize)open.len);
-                        p += open.len;
-                        mem_copy(ob + p, line.data + w1, (usize)right_n);
-                        p += right_n;
-                        mem_copy(ob + p, close.data, (usize)close.len);
-                        p += close.len;
-                    }
+                    word_fmt_append_wrapped(ob, &p, STR_EMPTY, str_make(line.data + w0, word_n), STR_EMPTY);
+                    if (right_n > 0) word_fmt_append_wrapped(ob, &p, open, str_make(line.data + w1, right_n), close);
                     ok = word_fmt_replace_range(tab, lstart + (i64)es, lstart + (i64)ee,
                                                 str_make(ob, p), ncur, ncur, 0, now_sec);
                 }
@@ -574,10 +535,9 @@ static b32 word_fmt_toggle_inline(NoteTab *tab, NoteWordFmtCmd cmd, Str open, St
     }
 
     u8 pair[WFMT_EXTRA_CAP];
-    isize plen = open.len + close.len;
-    if (plen > WFMT_EXTRA_CAP) return 0;
-    mem_copy(pair, open.data, (usize)open.len);
-    mem_copy(pair + open.len, close.data, (usize)close.len);
+    isize plen = 0;
+    if (open.len + close.len > WFMT_EXTRA_CAP) return 0;
+    word_fmt_append_wrapped(pair, &plen, open, STR_EMPTY, close);
     return word_fmt_replace_range(tab, cur, cur, str_make(pair, plen),
                                   cur + (i64)open.len, cur + (i64)open.len, 0, now_sec);
 }
@@ -709,33 +669,26 @@ static b32 word_fmt_apply_block(NoteTab *tab, NoteWordFmtCmd cmd, f64 now_sec) {
         return 0;
     }
 
-    b32 all_match = 1;
+    b32 nonempty_match = 1;
+    b32 all_lines_match = 1;
     b32 any_nonempty = 0;
     for (i64 li = first_ln; li <= last_ln; ++li) {
         i64 lr = doc_read_line(&tab->doc, li, lbuf, NOTE_LINE_READ_CAP, 0, 0);
         Str ln = str_make(lbuf, (isize)lr);
-        if (str_trim(ln).len == 0) continue;
-        any_nonempty = 1;
+        b32 ne = (str_trim(ln).len > 0) ? 1 : 0;
+        if (ne) any_nonempty = 1;
         i32 blk = 0;
         i32 hlvl = 0;
         word_fmt_parse_line_blk(ln, 0, 0, &blk, &hlvl);
         if (!word_fmt_blk_matches_cmd(blk, hlvl, cmd)) {
-            all_match = 0;
-            break;
-        }
-    }
-    if (!any_nonempty) {
-        for (i64 li = first_ln; li <= last_ln; ++li) {
-            i64 lr = doc_read_line(&tab->doc, li, lbuf, NOTE_LINE_READ_CAP, 0, 0);
-            i32 blk = 0;
-            i32 hlvl = 0;
-            word_fmt_parse_line_blk(str_make(lbuf, (isize)lr), 0, 0, &blk, &hlvl);
-            if (!word_fmt_blk_matches_cmd(blk, hlvl, cmd)) {
-                all_match = 0;
+            all_lines_match = 0;
+            if (ne) {
+                nonempty_match = 0;
                 break;
             }
         }
     }
+    b32 all_match = any_nonempty ? nonempty_match : all_lines_match;
     b32 remove_mode = (cmd == NOTE_WFMT_NORMAL) ? 1 : all_match;
 
     i64 out_cap = span_bytes + line_cnt * (i64)WFMT_NUM_PFX_CAP + WFMT_EXTRA_CAP;
@@ -850,9 +803,8 @@ static b32 word_fmt_apply_align(NoteTab *tab, NoteWordFmtCmd cmd, f64 now_sec) {
         i64 ps = doc_offset_from_line(&tab->doc, para_top);
         Str eol = word_fmt_eol_str(&tab->doc);
         u8 ins[WFMT_EXTRA_CAP];
-        mem_copy(ins, dir_str.data, (usize)dir_str.len);
-        mem_copy(ins + dir_str.len, eol.data, (usize)eol.len);
-        isize ilen = dir_str.len + eol.len;
+        isize ilen = 0;
+        word_fmt_append_wrapped(ins, &ilen, dir_str, eol, STR_EMPTY);
         i64 new_cur = orig_cur + (i64)ilen;
         ok = word_fmt_replace_range(tab, ps, ps, str_make(ins, ilen), new_cur, new_cur, 0, now_sec);
     }
@@ -963,12 +915,7 @@ b32 note_word_exec_fmt(NoteApp *app, NoteWordFmtCmd cmd, f64 now_sec) {
         Str tag = STR("<!-- pagebreak -->");
         u8 ins[WFMT_EXTRA_CAP];
         isize p = 0;
-        mem_copy(ins + p, eol.data, (usize)eol.len);
-        p += eol.len;
-        mem_copy(ins + p, tag.data, (usize)tag.len);
-        p += tag.len;
-        mem_copy(ins + p, eol.data, (usize)eol.len);
-        p += eol.len;
+        word_fmt_append_wrapped(ins, &p, eol, tag, eol);
         i64 lo = 0;
         i64 hi = 0;
         (void)doc_sel_range(&tab->doc, &lo, &hi);

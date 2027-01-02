@@ -15,7 +15,6 @@ enum {
     MD_WY_CODE_LT_R      = 178,
     MD_WY_CODE_LT_G      = 84,
     MD_WY_CODE_LT_B      = 24,
-    MD_WY_SEL_TINT_ALPHA = 96,
     MD_WY_TBL_INLINE_MAX = 512,
 };
 
@@ -141,122 +140,19 @@ static isize md_nav_byte_for_x(const MdLineInfo *inf, Str lstr, i32 seg_start, i
     return note_byte_from_x_px(lstr, seg_start, seg_end, x_px, OS_FONT_MONO, fpx, eff_tw);
 }
 
-/* ---- WYSIWYG Selection Highlights (Fenced Code Blocks & Inline Prose) ---- */
-
-static b32 md_wy_draw_sel_span_style(SwCanvas *c, const ThemePalette *th, Str lstr,
-                                     i64 line_doc_start, i32 seg_start, i32 seg_end,
-                                     b32 is_last_subrow, i64 slo, i64 shi,
-                                     i32 base_x, i32 row_y, i32 lh,
-                                     OS_FontStyle font_st, i32 fpx, i32 eff_tab_w) {
-    if (shi <= slo) return 0;
-    i64 row_lo = line_doc_start + (i64)seg_start;
-    i64 row_hi = line_doc_start + (i64)seg_end;
-    i64 ov_lo = i64_max(slo, row_lo);
-    i64 ov_hi = i64_min(shi, row_hi);
-    b32 past_eol = is_last_subrow && slo <= row_hi && shi > row_hi;
-    if (ov_hi <= ov_lo && !past_eol) return 0;
-    i32 bx0 = (ov_hi > ov_lo) ? (i32)(ov_lo - line_doc_start) : seg_end;
-    i32 bx1 = (ov_hi > ov_lo) ? (i32)(ov_hi - line_doc_start) : seg_end;
-    i32 sx0 = base_x + note_measure_span_px(lstr, seg_start, bx0, 0, font_st, fpx, eff_tab_w);
-    i32 sx1 = base_x + note_measure_span_px(lstr, seg_start, bx1, 0, font_st, fpx, eff_tab_w);
-    if (past_eol) sx1 += i32_max(NE_SEL_EOL_MIN_W, fpx / 2);
-    draw_rect_fill(c, rect_make(sx0, row_y, i32_max(MD_HL_MIN_W, sx1 - sx0), lh), th->sel_bg);
-    return 1;
-}
-
-static b32 md_wy_draw_code_sel_all(SwCanvas *c, const ThemePalette *th, const NoteTab *tab,
-                                   const VisRowInfo *vr, Str lstr, b32 has_sel, i64 sel_lo, i64 sel_hi,
-                                   i32 code_x, i32 body_y, i32 lh, i32 fpx, i32 eff_tab_w) {
-    b32 hit = 0;
-    if (has_sel && md_wy_draw_sel_span_style(c, th, lstr, vr->line_doc_start, vr->seg_start, vr->seg_end,
-                                             vr->is_last_subrow, sel_lo, sel_hi,
-                                             code_x, body_y, lh, OS_FONT_CODE, fpx, eff_tab_w)) {
-        hit = 1;
-    }
-    const NoteTabV3Ext *ext = note_tab_v3_get(tab);
-    if (!ext || ext->mc.count <= 0 || ext->mc.mc_edit_gen != tab->doc.edit_gen) return hit;
-    i32 cnt = i32_clamp(0, ext->mc.count, NOTE_MC_MAX_CURSORS);
-    for (i32 k = 0; k < cnt; ++k) {
-        NoteSubCursor sc = ext->mc.curs[k];
-        if (!sc.has_sel || sc.cur == sc.anc) continue;
-        if (md_wy_draw_sel_span_style(c, th, lstr, vr->line_doc_start, vr->seg_start, vr->seg_end,
-                                      vr->is_last_subrow, i64_min(sc.cur, sc.anc), i64_max(sc.cur, sc.anc),
-                                      code_x, body_y, lh, OS_FONT_CODE, fpx, eff_tab_w)) {
-            hit = 1;
-        }
-    }
-    return hit;
-}
-
-static i32 md_wy_draw_fence_row(NoteUi *ui, const NoteTab *tab, const VisRowInfo *vr, Str lstr, Rect text_r,
-                                i32 text_pad_x, i32 lh, i32 fpx, f32 dpi, i32 eff_tab_w, b32 hot,
-                                const SynSpan *spans, i32 span_count, Str find_q,
-                                i64 sel_lo, i64 sel_hi, b32 has_sel) {
-    if (vr->md_kind != MD_ROW_FENCE_BODY) {
-        i32 end_x = md_draw_fence_row(ui, tab, vr, lstr, text_r, text_pad_x, lh, fpx, dpi, eff_tab_w,
-                                      hot, spans, span_count, find_q, sel_lo, sel_hi, has_sel);
-        if (has_sel && sel_lo <= vr->line_doc_start + (i64)lstr.len && sel_hi > vr->line_doc_start) {
-            i32 card_w = 0;
-            i32 card_x = md_fence_card_x(text_r, text_pad_x, &card_w);
-            Color tint = rgba(ui->th->sel_bg.r, ui->th->sel_bg.g, ui->th->sel_bg.b, MD_WY_SEL_TINT_ALPHA);
-            draw_rect_fill(ui->f.c, rect_make(card_x + 1, vr->y, i32_max(0, card_w - 2), vr->row_h), tint);
-        }
-        return end_x;
-    }
-    NoteApp *app = ui->app;
-    SwCanvas *c = ui->f.c;
-    const ThemePalette *th = ui->th;
-    i32 card_w = 0;
-    i32 card_x = md_fence_card_x(text_r, text_pad_x, &card_w);
-    Color card_bg = md_blend_color(th->bg, th->bar_bg, MD_BLEND_CARD_PCT);
-    md_draw_card_strip(c, card_x, vr->y, card_w, vr->row_h, card_bg, th->bar_border, 0, 0);
-    i32 code_x = card_x + ui_sc(dpi, (f32)MD_CODE_PAD_X, MD_CODE_PAD_MIN) - (app->word_wrap ? 0 : tab->scroll_x);
-    i32 body_y = vr->y + vr->md_pad_top;
-    Rect clip_r = rect_make(card_x + 1, vr->y, i32_max(0, card_w - 2), vr->row_h);
-    canvas_push_clip(c, clip_r);
-    b32 row_hl = editor_draw_row_overlay_bg_style(app, c, th, lstr, vr->line_idx, vr->seg_start, vr->seg_end,
-                                                  body_y, lh, clip_r, code_x, OS_FONT_CODE, fpx, dpi, eff_tab_w);
-    if (find_q.len > 0 && md_hl_find_on_styled_row(c, th, lstr, vr->seg_start, vr->seg_end, vr->line_doc_start,
-                                                   find_q, app->find_case_sensitive, app->find_whole_word,
-                                                   sel_lo, sel_hi, has_sel, code_x, body_y, lh, OS_FONT_CODE, fpx, eff_tab_w)) {
-        row_hl = 1;
-    }
-    if (md_wy_draw_code_sel_all(c, th, tab, vr, lstr, has_sel, sel_lo, sel_hi,
-                                code_x, body_y, lh, fpx, eff_tab_w)) {
-        row_hl = 1;
-    }
-    const SynSpan *use_sp = (vr->syn_base_off >= 0) ? spans : 0;
-    i32 use_n = (vr->syn_base_off >= 0) ? span_count : 0;
-    i32 use_b = (vr->syn_base_off >= 0) ? vr->syn_base_off : 0;
-    if (app->syntax_highlight && vr->md_level == 1u && vr->md_fence_lang != SYN_LANG_PLAIN && lstr.len > 0) {
-        b32 cov = 0;
-        for (i32 i = 0; use_sp && i < use_n && use_sp[i].start < use_b + (i32)lstr.len; ++i) {
-            if (use_sp[i].end > use_b) cov = 1;
-        }
-        if (!cov) {
-            SynSpan *ls = arena_push_raw(&app->frame, SynSpan, MD_LINE_SPAN_CAP);
-            use_n = syn_tokenize(lstr, (SynLang)vr->md_fence_lang, ls, MD_LINE_SPAN_CAP);
-            use_sp = ls;
-            use_b = 0;
-        }
-    }
-    i32 end_x = md_draw_code_text_row(c, th, lstr, vr->seg_start, vr->seg_end, code_x, body_y, lh, fpx, dpi, eff_tab_w,
-                                      app->show_whitespace, use_sp, use_n, use_b, vr->is_last_subrow,
-                                      tab->doc.eol, !row_hl, color_pack_xrgb(card_bg));
-    canvas_pop_clip(c);
-    return end_x;
-}
+/* ---- WYSIWYG Selection Highlights (Inline Prose) ---- */
 
 static b32 md_wy_draw_inline_sel_one(SwCanvas *c, const ThemePalette *th, const VisRowInfo *vr, Str seg,
                                      i32 tx, i32 content_y, i32 hl_h, OS_FontStyle st, i32 use_px,
                                      f32 dpi, i32 tab_w, i64 slo, i64 shi, MdHlRect *hls, i32 *io_hl_n) {
-    if (shi <= slo) return 0;
+    i64 ov_lo = 0;
+    i64 ov_hi = 0;
+    b32 past_eol = 0;
+    if (!md_wy_clip_sel_row(vr->line_doc_start, vr->seg_start, vr->seg_end, vr->is_last_subrow,
+                            slo, shi, &ov_lo, &ov_hi, &past_eol)) {
+        return 0;
+    }
     i64 row_lo = vr->line_doc_start + (i64)vr->seg_start;
-    i64 row_hi = vr->line_doc_start + (i64)vr->seg_end;
-    i64 ov_lo = i64_max(slo, row_lo);
-    i64 ov_hi = i64_min(shi, row_hi);
-    b32 past_eol = vr->is_last_subrow && slo <= row_hi && shi > row_hi;
-    if (ov_hi <= ov_lo && !past_eol) return 0;
     i32 sx0 = tx;
     i32 sx1 = tx;
     if (ov_hi > ov_lo) {
@@ -530,20 +426,15 @@ static i32 md_tbl_inline_pass(SwCanvas *c, const ThemePalette *th, Str s, i32 st
                 continue;
             }
         }
-        if ((ch == '*' || ch == '_') && (ch != '_' || pos == 0 || !ascii_is_alnum(s.data[pos - 1]))) {
-            i32 rd = 1;
-            while (rd < MD_INLINE_DELIM_TRIPLE && pos + (isize)rd < s.len && s.data[pos + rd] == ch) rd++;
-            if (pos + (isize)rd < s.len && s.data[pos + rd] != ' ') {
-                isize ed = md_find_closing_delim(s, pos + (isize)rd, ch, rd, ch == '_');
-                if (ed != IDX_NONE) {
-                    OS_FontStyle st = (rd == MD_INLINE_DELIM_TRIPLE)
-                                          ? OS_FONT_BOLD_ITALIC
-                                          : ((rd == 2) ? OS_FONT_BOLD
-                                                       : ((base_st == OS_FONT_BOLD) ? OS_FONT_BOLD_ITALIC : OS_FONT_ITALIC));
-                    x = md_tbl_emit_run(c, st, fpx, x, row_y, row_h, str_slice(s, pos + (isize)rd, ed), base_col, base_deco);
-                    pos = ed + (isize)rd;
-                    continue;
-                }
+        if (ch == '*' || ch == '_') {
+            isize i0 = 0;
+            isize i1 = 0;
+            isize next_p = pos;
+            OS_FontStyle st = base_st;
+            if (md_parse_emph_delim(s, pos, base_st, &i0, &i1, &next_p, &st)) {
+                x = md_tbl_emit_run(c, st, fpx, x, row_y, row_h, str_slice(s, i0, i1), base_col, base_deco);
+                pos = next_p;
+                continue;
             }
         }
         isize r0 = pos++;

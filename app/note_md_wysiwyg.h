@@ -61,7 +61,6 @@ typedef struct {
 } MdLineInfo;
 #include "app/note_md_hl.h"
 static Color md_inline_code_color(const ThemePalette *th);
-static i32 md_wy_draw_fence_row(NoteUi *ui, const NoteTab *tab, const VisRowInfo *vr, Str lstr, Rect text_r, i32 text_pad_x, i32 lh, i32 fpx, f32 dpi, i32 eff_tab_w, b32 hot, const SynSpan *spans, i32 span_count, Str find_q, i64 sel_lo, i64 sel_hi, b32 has_sel);
 static b32 md_wy_draw_inline_sel(SwCanvas *c, const ThemePalette *th, const NoteTab *tab, const VisRowInfo *vr, Str seg, i32 tx, i32 content_y, i32 hl_h, OS_FontStyle st, i32 use_px, f32 dpi, i32 tab_w, i64 sel_lo, i64 sel_hi, b32 has_sel, MdHlRect *hls, i32 *io_hl_n);
 static inline isize md_skip_spaces(Str s, isize p, i32 max_sp) {
     isize lim = isize_min(s.len, p + (isize)max_sp);
@@ -560,20 +559,6 @@ static b32 md_list_needs_loose_gap(const NoteDoc *doc, i64 line_idx, Str line, i
 /* ---- Inline Rich Prose Parser & Renderer ---- */
 static inline b32 md_is_esc_punct(u8 c) { return c == '*' || c == '_' || c == '`' || c == '~' || c == '[' || c == ']' || c == '\\'; }
 static inline b32 md_is_inline_stop(u8 c) { return md_is_esc_punct(c) || c == '<' || c == '='; }
-static isize md_find_closing_delim(Str s, isize from, u8 ch, i32 count, b32 word_boundary) {
-    for (isize i = from; i + (isize)count <= s.len; ++i) {
-        if (s.data[i] == '\\' && i + 1 < s.len) {
-            i++;
-            continue;
-        }
-        i32 k = 0;
-        while (k < count && s.data[i + k] == ch) k++;
-        if (k < count || i == from || (ch == '*' && s.data[i - 1] == ' ')) continue;
-        if (word_boundary && i + (isize)count < s.len && ascii_is_alnum(s.data[i + count])) continue;
-        return i;
-    }
-    return IDX_NONE;
-}
 static b32 md_try_parse_link(Str s, isize pos, Str *out_label, Str *out_url, isize *out_next) {
     if (md_tbl_is_escaped(s, pos)) return 0;
     isize rp = IDX_NONE;
@@ -705,27 +690,21 @@ static i32 md_draw_inline_runs(SwCanvas *c, const ThemePalette *th, Str seg, i32
                 continue;
             }
         }
-        if ((ch == '*' || ch == '_') && (ch != '_' || pos == 0 || !ascii_is_alnum(seg.data[pos - 1]))) {
-            i32 rd = 1;
-            while (rd < MD_INLINE_DELIM_TRIPLE && pos + (isize)rd < seg.len && seg.data[pos + rd] == ch) rd++;
-            if (pos + (isize)rd < seg.len && seg.data[pos + rd] != ' ') {
-                isize ed = md_find_closing_delim(seg, pos + (isize)rd, ch, rd, ch == '_');
-                if (ed != IDX_NONE) {
-                    OS_FontStyle st = (rd == MD_INLINE_DELIM_TRIPLE)
-                                          ? OS_FONT_BOLD_ITALIC
-                                          : ((rd == 2) ? OS_FONT_BOLD
-                                                       : ((base_style == OS_FONT_BOLD) ? OS_FONT_BOLD_ITALIC : OS_FONT_ITALIC));
-                    isize i0 = pos + (isize)rd, i1 = ed;
-                    if (i1 - i0 >= MD_INLINE_DELIM_TRIPLE && seg.data[i0] == '`' && seg.data[i1 - 1] == '`') {
-                        st = OS_FONT_CODE;
-                        i0++;
-                        i1--;
-                    }
-                    md_run_or_hit(c, st, px, &pen_26_6, &prev_cp, text_y, seg, i0, i1,
-                                  base_col, base_deco, has_bg, bg_px, tab_w, base_26_6, out_link);
-                    pos = ed + (isize)rd;
-                    continue;
+        if (ch == '*' || ch == '_') {
+            isize i0 = 0;
+            isize i1 = 0;
+            isize next_p = pos;
+            OS_FontStyle st = base_style;
+            if (md_parse_emph_delim(seg, pos, base_style, &i0, &i1, &next_p, &st)) {
+                if (i1 - i0 >= MD_INLINE_DELIM_TRIPLE && seg.data[i0] == '`' && seg.data[i1 - 1] == '`') {
+                    st = OS_FONT_CODE;
+                    i0++;
+                    i1--;
                 }
+                md_run_or_hit(c, st, px, &pen_26_6, &prev_cp, text_y, seg, i0, i1,
+                              base_col, base_deco, has_bg, bg_px, tab_w, base_26_6, out_link);
+                pos = next_p;
+                continue;
             }
         }
         isize r0 = pos++;
@@ -911,7 +890,7 @@ static i32 md_draw_row(NoteUi *ui, const NoteTab *tab, const VisRowInfo *vr, Str
     SwCanvas *c = ui->f.c;
     const ThemePalette *th = ui->th;
     if (vr->md_kind == MD_ROW_FENCE_OPEN || vr->md_kind == MD_ROW_FENCE_BODY || vr->md_kind == MD_ROW_FENCE_CLOSE) {
-        return md_wy_draw_fence_row(ui, tab, vr, lstr, text_r, text_pad_x, lh, fpx, dpi, eff_tab_w, hot, spans, span_count, find_q, sel_lo, sel_hi, has_sel);
+        return md_draw_fence_row(ui, tab, vr, lstr, text_r, text_pad_x, lh, fpx, dpi, eff_tab_w, hot, spans, span_count, find_q, sel_lo, sel_hi, has_sel);
     }
     i32 card_w = 0, card_x = md_fence_card_x(text_r, text_pad_x, &card_w);
     if (vr->md_kind == MD_ROW_IMAGE) {

@@ -399,6 +399,33 @@ static Str note_updater_active_changelog_raw(const NoteApp *app, Str *out_fallba
     return cl;
 }
 
+static b32 upd_changelog_next_line(Str *io_rem, Str *out_line) {
+    while (io_rem->len > 0) {
+        Cut ln = str_cut(*io_rem, '\n');
+        *io_rem = ln.ok ? ln.tail : STR_EMPTY;
+        Str raw = ln.head;
+        if (raw.len > 0 && raw.data[raw.len - 1] == '\r') raw.len--;
+        Str line = str_trim(raw);
+        if (line.len == 0) continue;
+        if (line.len >= 2 && line.data[0] == '#' && line.data[1] == ' ') continue;
+        *out_line = line;
+        return 1;
+    }
+    *out_line = STR_EMPTY;
+    return 0;
+}
+
+static Str upd_changelog_strip_prefix(Str line, b32 *out_subhdr, b32 *out_bullet) {
+    b32 is_subhdr = (line.len >= NUP_SUBHDR_PFX_LEN && line.data[0] == '#' && line.data[1] == '#' &&
+                     line.data[2] == '#' && line.data[NUP_SUBHDR_PFX_LEN - 1] == ' ');
+    b32 is_bullet = (!is_subhdr && line.len >= 2 &&
+                     (line.data[0] == '-' || line.data[0] == '*') && line.data[1] == ' ');
+    if (out_subhdr) *out_subhdr = is_subhdr;
+    if (out_bullet) *out_bullet = is_bullet;
+    return is_subhdr ? str_trim(str_slice(line, NUP_SUBHDR_PFX_LEN, line.len))
+                     : (is_bullet ? str_trim(str_slice(line, 2, line.len)) : line);
+}
+
 /* Builds normalized plain text matching note_updater_changelog_layout byte-for-byte. */
 static Str note_updater_changelog_flat(Arena *a, Str cl, Str empty_fallback) {
     if (cl.len <= 0) return empty_fallback;
@@ -407,15 +434,8 @@ static Str note_updater_changelog_flat(Arena *a, Str cl, Str empty_fallback) {
     if (!buf) return STR_EMPTY;
     StrBuf sb = sb_from_buf(buf, cap);
     Str rem = cl;
-    while (rem.len > 0) {
-        Cut ln = str_cut(rem, '\n');
-        rem = ln.ok ? ln.tail : STR_EMPTY;
-        Str raw = ln.head;
-        if (raw.len > 0 && raw.data[raw.len - 1] == '\r') raw.len--;
-        Str line = str_trim(raw);
-        if (line.len == 0) continue;
-        if (line.len >= 2 && line.data[0] == '#' && line.data[1] == ' ') continue;
-
+    Str line = STR_EMPTY;
+    while (upd_changelog_next_line(&rem, &line)) {
         char ver_buf[UPD_VER_CAP] = {0};
         Str hdr_lbl = STR_EMPTY;
         if (upd_changelog_parse_header(line, ver_buf, &hdr_lbl)) {
@@ -423,11 +443,9 @@ static Str note_updater_changelog_flat(Arena *a, Str cl, Str empty_fallback) {
             sb_str(&sb, hdr_lbl);
             continue;
         }
-        b32 is_subhdr = (line.len >= NUP_SUBHDR_PFX_LEN && line.data[0] == '#' && line.data[1] == '#' &&
-                         line.data[2] == '#' && line.data[NUP_SUBHDR_PFX_LEN - 1] == ' ');
-        b32 is_bullet = (!is_subhdr && line.len >= 2 && (line.data[0] == '-' || line.data[0] == '*') && line.data[1] == ' ');
-        Str raw_body = is_subhdr ? str_trim(str_slice(line, NUP_SUBHDR_PFX_LEN, line.len))
-                                 : (is_bullet ? str_trim(str_slice(line, 2, line.len)) : line);
+        b32 is_subhdr = 0;
+        b32 is_bullet = 0;
+        Str raw_body = upd_changelog_strip_prefix(line, &is_subhdr, &is_bullet);
         Str body = nup_parse_md_inline(a, raw_body, 0, 0, 0);
         if (sb.len > 0) sb_char(&sb, '\n');
         if (is_bullet) sb_str(&sb, STR("- "));

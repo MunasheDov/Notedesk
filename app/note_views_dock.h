@@ -110,77 +110,6 @@ static void note_gutter_draw_bookmark(SwCanvas *c, const ThemePalette *th,
     }
 }
 
-static void note_views_layout_and_draw_docks(NoteUi *ui, Rect *io_ed_r) {
-    if (!ui || !ui->app || !io_ed_r || io_ed_r->w <= 0 || io_ed_r->h <= 0) return;
-    NoteApp *app = ui->app;
-    NoteTab *tab = note_app_active_tab(app);
-    f32 z = ui->f.scale;
-
-    /* 1. Slim 28dp Word Format Bar at top when Word Mode is active */
-    if (tab && tab->word_mode && !app->distraction_free && !tab->is_diff && !tab->hex_mode) {
-        i32 bar_h = ui_sc(z, NVD_WBAR_H_DP, NVD_WBAR_MIN_H);
-        if (io_ed_r->h > bar_h + NVD_MIN_EDITOR_H) {
-            Rect bar_r = rect_cut_top(io_ed_r, bar_h);
-            note_word_draw_format_bar(ui, bar_r);
-        }
-    }
-
-    /* 2. Resizable Document Outline sidebar on left when viewport >= 520px */
-    if (app->show_outline && io_ed_r->w >= NVD_OUTLINE_MIN_EDW) {
-        NoteAppV3State *v3 = note_app_v3_ensure(app);
-        Rect side_r = {0};
-        b32 committed = 0;
-        if (v3 && note_sidebar_cut_with_resize(ui, io_ed_r, &v3->outline_resize,
-                                               STR("outline_resize"),
-                                               NVD_OUTLINE_W_DP, NVD_OUTLINE_MIN_DP, NVD_OUTLINE_MAX_DP,
-                                               NVD_OUTLINE_MIN_W, NVD_OUTLINE_REM_W, &side_r, &committed)) {
-            if (committed) note_app_mark_config_dirty(app, 0, ui->now_sec);
-            NoteUi side_ui = *ui;
-            if (v3->outline_resize.dragging || committed) side_ui.f.allow_input = 0;
-            note_word_draw_outline(&side_ui, side_r);
-        }
-    }
-
-    /* 3. Resizable bottom dock: Reveal Codes (96dp) OR Search Panel (180dp) */
-    b32 show_search = (app->show_search_panel && io_ed_r->h >= NVD_SEARCH_MIN_EDH) ? 1 : 0;
-    b32 show_codes = (app->show_reveal_codes && io_ed_r->h >= NVD_CODES_MIN_EDH) ? 1 : 0;
-    b32 pick_search = (show_search && (app->focus == FOCUS_SEARCH_PANEL || !show_codes)) ? 1 : 0;
-    if (pick_search || show_codes) {
-        NoteAppV3State *v3 = note_app_v3_ensure(app);
-        Rect dock_r = {0};
-        b32 dcommit = 0;
-        if (v3 && note_bottom_dock_cut_with_resize(ui, io_ed_r,
-                                                   pick_search ? &v3->search_dock_resize : &v3->codes_dock_resize,
-                                                   pick_search ? STR("search_dock_resize") : STR("codes_dock_resize"),
-                                                   pick_search ? NVD_SEARCH_H_DP : NVD_CODES_H_DP,
-                                                   pick_search ? NVD_SEARCH_MIN_H_DP : NVD_CODES_MIN_H_DP,
-                                                   pick_search ? NVD_SEARCH_MAX_H_DP : NVD_CODES_MAX_H_DP,
-                                                   pick_search ? NVD_SEARCH_MIN_H : NVD_CODES_MIN_H,
-                                                   NVD_DOCK_REM_MIN_H, &dock_r, &dcommit)) {
-            NoteUi dock_ui = *ui;
-            if ((pick_search ? v3->search_dock_resize.dragging : v3->codes_dock_resize.dragging) || dcommit) dock_ui.f.allow_input = 0;
-            if (pick_search) note_search_panel_draw(&dock_ui, dock_r);
-            else note_word_draw_reveal_codes(&dock_ui, dock_r);
-        }
-    }
-
-    /* 4. 20dp Horizontal Ruler directly above editor in Word Mode */
-    tab = note_app_active_tab(app);
-    if (tab && tab->word_mode && !tab->is_diff && !tab->hex_mode) {
-        i32 ruler_h = ui_sc(z, NVD_RULER_H_DP, NVD_RULER_MIN_H);
-        if (io_ed_r->h > ruler_h + NVD_MIN_EDITOR_H) {
-            Rect ruler_r = rect_cut_top(io_ed_r, ruler_h);
-            i32 sb_w = ui_sc(z, app->tw.sbar_w, NE_VBAR_MIN_W);
-            i32 avail_w = i32_max(1, io_ed_r->w - sb_w);
-            i32 gutter_w = editor_gutter_width(app, tab);
-            i32 margin_x = editor_margin_px(app, tab, avail_w, editor_font_px(app), gutter_w);
-            i32 page_x = io_ed_r->x + margin_x + gutter_w;
-            i32 page_w = i32_max(1, avail_w - margin_x * 2 - gutter_w);
-            note_word_draw_ruler(ui, ruler_r, page_x, page_w);
-        }
-    }
-}
-
 static void note_views_draw_single_pane(NoteUi *ui, Rect pane_r) {
     NoteTab *tab = note_app_active_tab(ui->app);
     if (tab && tab->hex_mode && !tab->is_diff) {
@@ -196,19 +125,6 @@ static void note_views_draw_single_pane(NoteUi *ui, Rect pane_r) {
     } else {
         draw_editor_viewport(ui, tab, pane_r);
     }
-}
-
-static void note_views_render_editor_area(NoteUi *ui, NoteTab *tab, ChromeAnchors *ca) {
-    (void)tab;
-    Rect ed_r = ca->editor_rect;
-    note_views_layout_and_draw_docks(ui, &ed_r);
-    ca->editor_rect = ed_r;
-    NoteUi pane_ui = *ui;
-    if (note_addr_bar_dropdown_hit(ui->app, ui->f.inp->mouse_x, ui->f.inp->mouse_y)) {
-        pane_ui.f.allow_input = 0;
-    }
-    (void)note_split_render_panes(&pane_ui, ed_r, note_views_draw_single_pane);
-    note_addr_bar_draw_overlay(ui);
 }
 
 static b32 note_views_tab_is_sheet(const NoteTab *tab) {

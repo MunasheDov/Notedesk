@@ -159,15 +159,8 @@ static i32 note_updater_changelog_layout(Arena *a, SwCanvas *c, const ThemePalet
     isize flat_pos = 0;
 
     Str rem = changelog;
-    while (rem.len > 0) {
-        Cut ln = str_cut(rem, '\n');
-        rem = ln.ok ? ln.tail : STR_EMPTY;
-        Str raw = ln.head;
-        if (raw.len > 0 && raw.data[raw.len - 1] == '\r') raw.len--;
-        Str line = str_trim(raw);
-        if (line.len == 0) continue;
-        if (line.len >= 2 && line.data[0] == '#' && line.data[1] == ' ') continue;
-
+    Str line = STR_EMPTY;
+    while (upd_changelog_next_line(&rem, &line)) {
         char ver_buf[UPD_VER_CAP] = {0};
         Str hdr_lbl = STR_EMPTY;
         if (upd_changelog_parse_header(line, ver_buf, &hdr_lbl)) {
@@ -220,11 +213,9 @@ static i32 note_updater_changelog_layout(Arena *a, SwCanvas *c, const ThemePalet
             continue;
         }
 
-        b32 is_subhdr = (line.len >= NUP_SUBHDR_PFX_LEN && line.data[0] == '#' && line.data[1] == '#' &&
-                         line.data[2] == '#' && line.data[NUP_SUBHDR_PFX_LEN - 1] == ' ');
-        b32 is_bullet = (!is_subhdr && line.len >= 2 && (line.data[0] == '-' || line.data[0] == '*') && line.data[1] == ' ');
-        Str raw_body = is_subhdr ? str_trim(str_slice(line, NUP_SUBHDR_PFX_LEN, line.len))
-                                 : (is_bullet ? str_trim(str_slice(line, 2, line.len)) : line);
+        b32 is_subhdr = 0;
+        b32 is_bullet = 0;
+        Str raw_body = upd_changelog_strip_prefix(line, &is_subhdr, &is_bullet);
         NupMdSpan *line_spans = (a && (draw || (ctx && ctx->rows)))
                                     ? arena_push_raw(a, NupMdSpan, NUP_MAX_LINE_SPANS)
                                     : 0;

@@ -536,36 +536,23 @@ b32 note_split_render_panes(NoteUi *ui, Rect ed_r, void (*draw_one)(NoteUi *, Re
 
     static f64 s_split_last_click_t = 0.0;
     Rect div_r = rect_make(ed_r.x + left_w, ed_r.y, div_w, ed_r.h);
-    b32 over_div = ui->f.allow_input && ui_region_contains(div_r, inp->mouse_x, inp->mouse_y);
-    if (over_div && inp->btn_pressed[OS_MBTN_LEFT]) {
-        if (s_split_last_click_t > 0.0 && (ui->now_sec - s_split_last_click_t) <= NOTE_SIDEBAR_DBLCLK_SEC) {
-            app->split_ratio = NSPLIT_RATIO_DEF;
-            app->split_dragging = 0;
-            s_split_last_click_t = 0.0;
-            left_w = i32_clamp(min_pane, (i32)((f32)avail_w * app->split_ratio + NSPLIT_ROUND_HALF),
-                               i32_max(min_pane, avail_w - min_pane));
-            app->tabs[app->active_tab].max_scroll_valid = 0;
-            app->tabs[tab_h_to_idx0(app->split_tab)].max_scroll_valid = 0;
-            app->fast_paint.valid = 0;
-            note_app_mark_config_dirty(app, 0, ui->now_sec);
-            *ui->f.needs_redraw = 1;
-        } else {
-            app->split_dragging = 1;
-            s_split_last_click_t = ui->now_sec;
-        }
-    }
-    if (app->split_dragging && !inp->btn_down[OS_MBTN_LEFT]) {
-        app->split_dragging = 0;
-        note_app_mark_config_dirty(app, 0, ui->now_sec);
-    }
-    if (app->split_dragging) {
+    b32 over_div = 0;
+    b32 did_commit = 0;
+    i32 act = note_split_bar_step(ui, div_r, inp->mouse_x, ed_r.x + left_w,
+                                  &app->split_dragging, 0, &s_split_last_click_t,
+                                  &over_div, &did_commit);
+    if (did_commit) note_app_mark_config_dirty(app, 0, ui->now_sec);
+    if (act == NOTE_SPLIT_ACT_RESET) {
+        app->split_ratio = NSPLIT_RATIO_DEF;
+        left_w = i32_clamp(min_pane, (i32)((f32)avail_w * app->split_ratio + NSPLIT_ROUND_HALF),
+                           i32_max(min_pane, avail_w - min_pane));
+        note_split_invalidate_view(app, 1);
+    } else if (act == NOTE_SPLIT_ACT_DRAG) {
         f32 nr = (f32)(inp->mouse_x - ed_r.x) / (f32)i32_max(1, ed_r.w);
         app->split_ratio = f32_clamp(NSPLIT_RATIO_MIN, nr, NSPLIT_RATIO_MAX);
         left_w = i32_clamp(min_pane, (i32)((f32)avail_w * app->split_ratio + NSPLIT_ROUND_HALF),
                            i32_max(min_pane, avail_w - min_pane));
-        app->tabs[app->active_tab].max_scroll_valid = 0;
-        app->tabs[tab_h_to_idx0(app->split_tab)].max_scroll_valid = 0;
-        app->fast_paint.valid = 0;
+        note_split_invalidate_view(app, 1);
         *ui->f.needs_redraw = 1;
     }
 
@@ -612,14 +599,8 @@ b32 note_split_render_panes(NoteUi *ui, Rect ed_r, void (*draw_one)(NoteUi *, Re
         return 0;
     }
 
-    note_surface_begin(c, NOTE_WT_SPLIT_BAR, STR("split_bar"), div_r, UI_WF_ENABLED);
-    b32 hot_div = (over_div || app->split_dragging) ? 1 : 0;
-    if (hot_div && ui->f.cursor) *ui->f.cursor = OS_CURSOR_EW;
-    draw_rect_fill(c, div_r, hot_div ? th->accent_bg : th->tab_bg);
-    if (!hot_div && div_r.w >= 2) {
-        draw_rect_fill(c, rect_make(div_r.x + div_r.w / 2, div_r.y, 1, div_r.h), th->bar_border);
-    }
-    note_surface_end(c);
+    note_split_bar_draw(ui, div_r, STR("split_bar"), (over_div || app->split_dragging) ? 1 : 0,
+                        NOTE_SPLIT_STYLE_CENTER_V);
     if (toggled_mode) {
         b32 cur_same = (tab_h_to_idx0(app->split_tab) == app->active_tab) ? 1 : 0;
         note_split_toggle(app, !cur_same);

@@ -19,7 +19,6 @@
 #include "app/note_unity_meta.h"
 #define NOTE_VIEW_DRV_IMPL
 #include "app/note_polish.h"
-static void note_v3_draw_find_match_badge(NoteUi *ui, NoteTab *tab, Rect *io_r1, i32 f12, i32 lh12, i32 gap_m);
 static inline b32  note_tab_wants_line_numbers(const NoteApp *app, const NoteTab *tab);
 static inline void note_tab_toggle_line_numbers(NoteApp *app, NoteTab *tab);
 #include "app/note_chrome.h"
@@ -77,20 +76,7 @@ void note_app_open_find(NoteApp *app, b32 with_replace) {
     app->goto_open = 0;
     app->find_open = 1;
     if (with_replace) app->replace_open = 1;
-    NoteTab *tab = note_app_active_tab(app);
-    if (tab) {
-        i64 lo = 0;
-        i64 hi = 0;
-        if (doc_sel_range(&tab->doc, &lo, &hi) && hi - lo > 0 && hi - lo <= NV_SEL_PREFILL_MAX) {
-            u8 buf[NV_SEL_PREFILL_MAX + 1];
-            i64 n = doc_read_bytes(&tab->doc, lo, buf, hi - lo);
-            b32 single_line = 1;
-            for (i64 i = 0; i < n; ++i) {
-                if (buf[i] == '\n' || buf[i] == '\r') single_line = 0;
-            }
-            if (single_line && n > 0) textbox_set(&app->find_box, str_make(buf, (isize)n));
-        }
-    }
+    note_search_prefill_from_sel(app, &app->find_box, NV_SEL_PREFILL_MAX);
     textbox_select_all(&app->find_box);
     app->focus = FOCUS_FIND;
 }
@@ -221,6 +207,60 @@ void note_app_center_cursor(NoteApp *app, NoteTab *tab) {
     tab->scroll_rem_px = 0.0f;
     tab->scroll_vel_px = 0.0f;
     editor_clamp_scroll_pos(tab, max_top_line, max_top_sub);
+}
+
+b32 note_app_jump_line_col(NoteApp *app, i64 line_1based, i64 col_1based) {
+    NoteTab *tab = note_app_active_tab(app);
+    if (!tab || tab->is_diff) return 0;
+    i64 tot = doc_total_lines(&tab->doc);
+    i64 clamped_ln = i64_clamp(1, line_1based, i64_max(1, tot));
+    i64 ls = 0;
+    i64 le = 0;
+    doc_line_bounds(&tab->doc, clamped_ln - 1, &ls, &le, 0);
+    i64 off = ls;
+    for (i64 ci = 1; ci < col_1based && off < le; ++ci) {
+        off = doc_step_right(&tab->doc, off);
+    }
+    i64 prev_cur = tab->doc.cursor;
+    i64 prev_top = tab->top_line;
+    doc_move_cursor(&tab->doc, off, 0);
+    note_fold_reveal_line(tab, clamped_ln - 1);
+    tab->preferred_x_px = IDX_NONE;
+    note_app_center_cursor(app, tab);
+    note_tab_hist_record_jump(tab, prev_cur, prev_top, tab->doc.cursor, tab->top_line);
+    app->focus = FOCUS_EDITOR;
+    app->fast_paint.valid = 0;
+    app->immediate_redraw = 1;
+    return 1;
+}
+
+b32 note_os_reg_prepare(NoteApp *app, Arena *a, char **out_exe, u8 **out_png, isize *out_png_len) {
+    if (out_exe) *out_exe = 0;
+    if (out_png) *out_png = 0;
+    if (out_png_len) *out_png_len = 0;
+    if (!a || !out_exe) return 0;
+    char *exe = arena_push(a, char, PATH_CAP);
+    if (!exe || !os_get_exe_path(exe, PATH_CAP) || !exe[0]) {
+        if (app) note_app_set_status(app, "Could not locate NoteDesk executable");
+        return 0;
+    }
+    *out_exe = exe;
+    u8 *png = 0;
+    isize png_len = 0;
+    isize ic_cnt = 0;
+    const OS_IconImage *icons = note_window_icons(&ic_cnt);
+    const OS_IconImage *ic = (icons && ic_cnt > 0) ? &icons[ic_cnt - 1] : 0;
+    if (ic && ic->argb && ic->w > 0 && ic->h > 0) {
+        if (!os_encode_png(ic->argb, ic->w, ic->h, &png, &png_len)) {
+            os_mem_free(png);
+            png = 0;
+            png_len = 0;
+        }
+    }
+    if (out_png) *out_png = png;
+    else os_mem_free(png);
+    if (out_png_len) *out_png_len = png_len;
+    return 1;
 }
 
 static void note_mark_scratch_edited(NoteApp *app, NoteTab *tab, f64 now_sec) {

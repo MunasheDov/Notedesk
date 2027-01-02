@@ -560,7 +560,6 @@ static i32 chrome_find_match_ordinal(const NoteTab *tab, Str q, u64 qh, b32 cs, 
 
 static void chrome_find_draw_match_badge(NoteUi *ui, ChromeAnchors *ca, NoteTab *tab, Rect *io_r1,
                                          i32 f12, i32 lh12, i32 gap_m) {
-    (void)note_v3_draw_find_match_badge;
     NoteApp *app = ui->app;
     SwCanvas *c = ui->f.c;
     const ThemePalette *th = ui->th;
@@ -673,18 +672,7 @@ static void chrome_goto_submit(NoteApp *app, NoteTab *tab) {
     i64 col_no = 1;
     if (!str_parse_i64(str_trim(parts.head), &line_no)) return;
     if (parts.ok) (void)str_parse_i64(str_trim(parts.tail), &col_no);
-    i64 tot = doc_total_lines(&tab->doc);
-    i64 ls = 0;
-    i64 le = 0;
-    line_no = i64_clamp(1, line_no, i64_max(1, tot));
-    doc_line_bounds(&tab->doc, line_no - 1, &ls, &le, 0);
-    i64 off = ls;
-    for (i64 c_i = 1; c_i < col_no && off < le; ++c_i) off = doc_step_right(&tab->doc, off);
-    i64 prev_cur = tab->doc.cursor;
-    i64 prev_top = tab->top_line;
-    doc_move_cursor(&tab->doc, off, 0);
-    note_app_center_cursor(app, tab);
-    note_tab_hist_record_jump(tab, prev_cur, prev_top, tab->doc.cursor, tab->top_line);
+    (void)note_app_jump_line_col(app, line_no, col_no);
     app->goto_open = 0;
     app->focus = FOCUS_EDITOR;
 }

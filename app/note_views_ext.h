@@ -203,75 +203,6 @@ b32 note_proj_search_is_busy(const NoteApp *app) {
     return busy;
 }
 
-static void note_v3_draw_find_match_badge(NoteUi *ui, NoteTab *tab, Rect *io_r1,
-                                          i32 f12, i32 lh12, i32 gap_m) {
-    NoteApp *app = ui->app;
-    SwCanvas *c = ui->f.c;
-    const ThemePalette *th = ui->th;
-    if (!tab || app->find_box.len <= 0) {
-        app->find_regex_err = 0;
-        if (note_async_find_is_busy(app)) {
-            note_async_find_request(app, tab, STR_EMPTY, 0, 0, 0);
-        }
-        return;
-    }
-
-    Str q = textbox_str(&app->find_box);
-    u64 qh = naf_query_hash(q, app->find_case_sensitive, app->find_whole_word, app->find_regex);
-    if (app->find_count_gen != tab->doc.edit_gen || app->find_query_hash != qh ||
-        app->find_count_tab_uid != tab->tab_uid) {
-        if (tab->doc.total_bytes > (i64)NAF_LARGE_FILE_BYTES) {
-            note_async_find_request(app, tab, q, app->find_case_sensitive,
-                                    app->find_whole_word, app->find_regex);
-        } else {
-            b32 bad = 0;
-            b32 capped = 0;
-            if (app->find_regex) {
-                app->find_match_count = doc_count_matches_regex(
-                    &tab->doc, q, app->find_case_sensitive, NOTE_MAX_FIND_COUNT, &bad);
-                capped = (!bad && app->find_match_count >= NOTE_MAX_FIND_COUNT) ? 1 : 0;
-            } else {
-                app->find_match_count = doc_count_matches_ex2(
-                    &tab->doc, q, app->find_case_sensitive, app->find_whole_word,
-                    NOTE_MAX_FIND_COUNT, &capped);
-            }
-            app->find_regex_err = app->find_regex ? bad : 0;
-            app->find_count_gen = tab->doc.edit_gen;
-            app->find_count_tab_uid = tab->tab_uid;
-            app->find_query_hash = qh;
-            app->find_count_capped = capped;
-        }
-    }
-
-    b32 busy = note_async_find_is_busy(app);
-    b32 is_err = (!busy && app->find_regex_err) ? 1 : 0;
-    Str cnt_s = busy
-        ? note_tr(app, STR("Searching\xE2\x80\xA6"))
-        : (is_err
-               ? note_tr(app, STR("Bad regex"))
-               : (app->find_count_capped
-                      ? note_tr_fmt1(app, I18N_KEY_FIND_MATCH_CAPPED,
-                                     str_fmt(&app->frame, "%d", app->find_match_count))
-                      : note_tr_plural(app, I18N_KEY_FIND_MATCH_ONE,
-                                       I18N_KEY_FIND_MATCH_FEW,
-                                       I18N_KEY_FIND_MATCH_MANY, app->find_match_count)));
-    i32 cw = os_text_width(is_err ? OS_FONT_BOLD : OS_FONT_REGULAR, f12, cnt_s);
-    i32 need_w = is_err ? (cw + NC_STAT_PILL_PAD + gap_m) : (cw + gap_m * 2);
-    if (io_r1->w < need_w) return;
-
-    (void)rect_cut_left(io_r1, gap_m);
-    if (is_err) {
-        Rect br = rect_cut_left(io_r1, cw + NC_STAT_PILL_PAD);
-        draw_rect_fill(c, br, rgba(th->danger_fg.r, th->danger_fg.g, th->danger_fg.b, NC_BADGE_BG_A));
-        draw_rect_outline(c, br, th->danger_fg, 1);
-        draw_text(c, OS_FONT_BOLD, f12, br.x + NC_STAT_PILL_PAD / 2,
-                  br.y + (br.h - lh12) / 2, cnt_s, th->danger_fg);
-    } else {
-        Color tcol = (busy || app->find_match_count > 0) ? th->muted_text : th->danger_fg;
-        draw_text(c, OS_FONT_REGULAR, f12, io_r1->x, io_r1->y + (io_r1->h - lh12) / 2, cnt_s, tcol);
-    }
-}
-
 static i32 note_v3_fold_gutter_extra(const NoteApp *app, const NoteTab *tab) {
     if (!tab || tab->md_wysiwyg || tab->word_mode) return 0;
     const NoteTabV3Ext *ext = note_tab_v3_get(tab);
@@ -407,49 +338,13 @@ static void note_v3_draw_fold_pill_at(SwCanvas *c, const ThemePalette *th, const
               pr.y + (pr.h - pfm.line_height) / 2, ell, fg);
 }
 
-static b32 note_v3_draw_sel_span(SwCanvas *c, const ThemePalette *th, Str lstr,
-                                 i64 line_doc_start, i32 seg_start, i32 seg_end,
-                                 b32 is_last_subrow, i64 slo, i64 shi,
-                                 i32 base_x, i32 row_y, i32 lh, i32 fpx, i32 eff_tab_w) {
-    if (shi <= slo) return 0;
-    i64 row_lo = line_doc_start + (i64)seg_start;
-    i64 row_hi = line_doc_start + (i64)seg_end;
-    i64 ov_lo = i64_max(slo, row_lo);
-    i64 ov_hi = i64_min(shi, row_hi);
-    b32 past_eol = is_last_subrow && slo <= row_hi && shi > row_hi;
-    if (ov_hi <= ov_lo && !past_eol) return 0;
-    i32 bx0 = (ov_hi > ov_lo) ? (i32)(ov_lo - line_doc_start) : seg_end;
-    i32 bx1 = (ov_hi > ov_lo) ? (i32)(ov_hi - line_doc_start) : seg_end;
-    i32 sx0 = base_x + note_measure_span_px(lstr, seg_start, bx0, 0, OS_FONT_MONO, fpx, eff_tab_w);
-    i32 sx1 = base_x + note_measure_span_px(lstr, seg_start, bx1, 0, OS_FONT_MONO, fpx, eff_tab_w);
-    if (past_eol) sx1 += i32_max(NE_SEL_EOL_MIN_W, fpx / 2);
-    draw_rect_fill(c, rect_make(sx0, row_y, i32_max(2, sx1 - sx0), lh), th->sel_bg);
-    return 1;
-}
-
 static b32 note_v3_draw_sel_row(SwCanvas *c, const ThemePalette *th, const NoteTab *tab,
                                 Str lstr, i64 line_doc_start, i32 seg_start, i32 seg_end,
                                 b32 is_last_subrow, b32 has_sel, i64 sel_lo, i64 sel_hi,
                                 i32 base_x, i32 row_y, i32 lh, i32 fpx, i32 eff_tab_w) {
-    b32 hit = 0;
-    if (has_sel && note_v3_draw_sel_span(c, th, lstr, line_doc_start, seg_start, seg_end,
-                                         is_last_subrow, sel_lo, sel_hi,
-                                         base_x, row_y, lh, fpx, eff_tab_w)) {
-        hit = 1;
-    }
-    const NoteTabV3Ext *ext = note_tab_v3_get(tab);
-    if (!ext || ext->mc.count <= 0 || ext->mc.mc_edit_gen != tab->doc.edit_gen) return hit;
-    i32 cnt = i32_clamp(0, ext->mc.count, NOTE_MC_MAX_CURSORS);
-    for (i32 k = 0; k < cnt; ++k) {
-        NoteSubCursor sc = ext->mc.curs[k];
-        if (!sc.has_sel || sc.cur == sc.anc) continue;
-        if (note_v3_draw_sel_span(c, th, lstr, line_doc_start, seg_start, seg_end,
-                                  is_last_subrow, i64_min(sc.cur, sc.anc), i64_max(sc.cur, sc.anc),
-                                  base_x, row_y, lh, fpx, eff_tab_w)) {
-            hit = 1;
-        }
-    }
-    return hit;
+    return note_draw_sel_row_style(c, th, tab, lstr, line_doc_start, seg_start, seg_end,
+                                   is_last_subrow, has_sel, sel_lo, sel_hi,
+                                   base_x, row_y, lh, OS_FONT_MONO, fpx, eff_tab_w);
 }
 
 static void note_v3_draw_row_decor(NoteApp *app, const NoteTab *tab, SwCanvas *c,
@@ -610,7 +505,6 @@ static void note_views_ext_draw_search_dock(NoteUi *ui, Rect dock_r) {
 }
 
 static void note_views_ext_layout_docks(NoteUi *ui, Rect *io_ed_r) {
-    (void)note_views_layout_and_draw_docks;
     if (!ui || !ui->app || !io_ed_r || io_ed_r->w <= 0 || io_ed_r->h <= 0) return;
     NoteApp *app = ui->app;
     NoteTab *tab = note_app_active_tab(app);
@@ -726,7 +620,6 @@ static void note_views_ext_draw_single_pane(NoteUi *ui, Rect pane_r) {
 }
 
 static void note_views_ext_render_editor_area(NoteUi *ui, NoteTab *tab, ChromeAnchors *ca) {
-    (void)note_views_render_editor_area;
     (void)tab;
     Rect ed_r = ca->editor_rect;
     b32 resizing_side = note_dir_browser_layout_and_draw(ui, &ed_r);

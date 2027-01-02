@@ -280,28 +280,7 @@ static i32 qo_collect_symbols(NoteApp *app, Str q, QoSymMatch **out_matches, con
 /* ---- Go to Line (:) & Jump Helper ---- */
 
 static b32 qo_jump_line_col(NoteApp *app, i64 line_1based, i64 col_1based) {
-    NoteTab *tab = note_app_active_tab(app);
-    if (!tab || tab->is_diff) return 0;
-    i64 tot = doc_total_lines(&tab->doc);
-    i64 clamped_ln = i64_clamp(1, line_1based, i64_max(1, tot));
-    i64 ls = 0;
-    i64 le = 0;
-    doc_line_bounds(&tab->doc, clamped_ln - 1, &ls, &le, 0);
-    i64 off = ls;
-    for (i64 ci = 1; ci < col_1based && off < le; ++ci) {
-        off = doc_step_right(&tab->doc, off);
-    }
-    i64 prev_cur = tab->doc.cursor;
-    i64 prev_top = tab->top_line;
-    doc_move_cursor(&tab->doc, off, 0);
-    note_fold_reveal_line(tab, clamped_ln - 1);
-    tab->preferred_x_px = IDX_NONE;
-    note_app_center_cursor(app, tab);
-    note_tab_hist_record_jump(tab, prev_cur, prev_top, tab->doc.cursor, tab->top_line);
-    app->focus = FOCUS_EDITOR;
-    app->fast_paint.valid = 0;
-    app->immediate_redraw = 1;
-    return 1;
+    return note_app_jump_line_col(app, line_1based, col_1based);
 }
 
 static i32 qo_collect_line_rows(NoteApp *app, Str q, QoLineRow out_rows[QO_LINE_ROW_MAX]) {
