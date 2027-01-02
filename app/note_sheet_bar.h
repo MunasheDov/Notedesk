@@ -9,6 +9,9 @@
 #include "app/note_sheet_eval.h"
 #include "app/note_sheet_undo.h"
 
+static void note_sheet_cond_draw_popover(NoteUi *ui, NoteTab *tab, NoteTableState *ts,
+                                         NoteSheetStyles *st, Rect ed_r, i64 r0, i32 c0, i64 r1, i32 c1);
+
 enum {
     NSH_FILL_COUNT = 12, NSH_FG_COUNT = 8, NSH_BAR_H_DP = 28, NSH_BAR_MIN_H = 24,
     NSH_BAR_MIN_ED_H = 240, NSH_BAR_GAP_DP = 4, NSH_BAR_GAP_MIN = 2, NSH_BAR_PAD_DP = 6,

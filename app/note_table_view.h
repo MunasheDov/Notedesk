@@ -16,6 +16,8 @@ static void           note_tbl_log_free(NoteTab *tab);
 static void           nsh_cache_release_for_doc(const NoteDoc *doc);
 static void           note_tbl_autofit_col(const NoteDoc *doc, u8 delim, NoteTableState *ts, i32 col, i32 fpx, f32 dpi);
 static void           note_tbl_begin_edit(NoteApp *app, NoteTab *tab, NoteTableState *ts, i64 row, i32 col, Str replace_text, b32 use_replace);
+static b32            note_tbl_commit_edit(NoteApp *app, NoteTab *tab, NoteTableState *ts, f64 now_sec);
+static void           note_tbl_ensure_layout(const NoteApp *app, NoteTab *tab, NoteTableState *ts);
 static void           note_tbl_ux_ext_free(const NoteTableState *ts);
 static b32            note_tbl_ux_filter_active(const NoteTableState *ts);
 i64                   note_table_visible_data_rows(const NoteTab *tab);
@@ -89,8 +91,8 @@ static void note_tbl_sel_bounds(const NoteTableState *ts, i64 total_rows,
     note_table_sel_bounds(ts->sel_anchor_row, ts->sel_anchor_col, ts->cur_row, ts->cur_col,
                           total_rows, ts->col_count, out_r0, out_c0, out_r1, out_c1);
 }
-#include "app/note_sheet_cond.h"
 #include "app/note_sheet_bar.h"
+#include "app/note_sheet_cond.h"
 static void note_tbl_set_cursor(NoteTableState *ts, i64 row, i32 col, b32 extend_sel) {
     ts->cur_row = row;
     ts->cur_col = col;
@@ -771,7 +773,7 @@ static void note_table_draw_viewport(NoteUi *ui, NoteTab *tab, Rect ed_r) {
     ts->scroll_x = i32_clamp(0, ts->scroll_x, g.lay.max_scroll_x);
     b32 drew_col_bar = g.show_col_bar;
     if (g.show_formula_bar) note_sheet_draw_formula_bar(ui, tab, ts, g.formula_bar_r, g.total_rows);
-    if (g.show_col_bar) note_tbl_draw_col_bar(ui, tab, ts, g.col_bar_r);
+    if (g.show_col_bar) note_sheet_draw_col_bar(ui, tab, ts, g.col_bar_r);
     if (g.show_sheet_bar) note_tbl_draw_sheet_bar(ui, tab, g.sheet_bar_r);
     (void)note_table_draw_sbars(ui, &g.lay, g.sb_w, g.scroll_rows, g.total_cols_w,
                                 &ts->scroll_row, &ts->scroll_rem_px, &ts->scroll_x,

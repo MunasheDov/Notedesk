@@ -13,41 +13,17 @@
 #include "app/note_sheet_heatmap.h"
 
 enum {
-    NCOND_PRESET_COUNT    = 6,
-    NCOND_MAX_VIS_RULES   = 6,
-    NCOND_NUM_OP_COUNT    = 7,
-    NCOND_TXT_OP_COUNT    = 4,
-    NCOND_AUTO_OP_COUNT   = 6,
-    NCOND_POP_W_DP        = 356,
-    NCOND_POP_MIN_W       = 290,
-    NCOND_POP_PAD_DP      = 10,
-    NCOND_POP_PAD_MIN     = 8,
-    NCOND_GAP_DP          = 6,
-    NCOND_GAP_MIN         = 4,
-    NCOND_SGAP_DP         = 4,
-    NCOND_SGAP_MIN        = 3,
-    NCOND_HDR_H_DP        = 24,
-    NCOND_HDR_MIN_H       = 20,
-    NCOND_CTRL_H_DP       = 24,
-    NCOND_CTRL_MIN_H      = 20,
-    NCOND_PILL_H_DP       = 22,
-    NCOND_PILL_MIN_H      = 18,
-    NCOND_CHIP_SZ_DP      = 22,
-    NCOND_CHIP_MIN_SZ     = 18,
-    NCOND_RULE_H_DP       = 22,
-    NCOND_RULE_MIN_H      = 18,
-    NCOND_DOT_SZ_DP       = 10,
-    NCOND_DOT_MIN_SZ      = 8,
-    NCOND_BTN_PAD_DP      = 12,
-    NCOND_BTN_PAD_MIN     = 8,
-    NCOND_SHAD_LAY        = 4,
-    NCOND_SHAD_ALPHA      = 44,
-    NCOND_RULE_STR_CAP    = 96,
-    NCOND_VAL_DISP_MAX    = 18,
-    NCOND_AND_W_DP        = 28,
-    NCOND_AND_MIN_W       = 22,
-    NCOND_FOOTER_H_DP     = 16,
-    NCOND_FOOTER_MIN_H    = 14,
+    NCOND_PRESET_COUNT = 6, NCOND_MAX_VIS_RULES = 6, NCOND_NUM_OP_COUNT = 7, NCOND_TXT_OP_COUNT = 4,
+    NCOND_AUTO_OP_COUNT = 6, NCOND_POP_W_DP = 356, NCOND_POP_MIN_W = 290, NCOND_POP_PAD_DP = 10,
+    NCOND_POP_PAD_MIN = 8, NCOND_GAP_DP = 6, NCOND_GAP_MIN = 4, NCOND_SGAP_DP = 4, NCOND_SGAP_MIN = 3,
+    NCOND_HDR_H_DP = 24, NCOND_HDR_MIN_H = 20, NCOND_CTRL_H_DP = 24, NCOND_CTRL_MIN_H = 20,
+    NCOND_PILL_H_DP = 22, NCOND_PILL_MIN_H = 18, NCOND_CHIP_SZ_DP = 22, NCOND_CHIP_MIN_SZ = 18,
+    NCOND_RULE_H_DP = 22, NCOND_RULE_MIN_H = 18, NCOND_DOT_SZ_DP = 10, NCOND_DOT_MIN_SZ = 8,
+    NCOND_BTN_PAD_DP = 12, NCOND_BTN_PAD_MIN = 8, NCOND_SHAD_LAY = 4, NCOND_SHAD_ALPHA = 44,
+    NCOND_RULE_STR_CAP = 96, NCOND_VAL_DISP_MAX = 18, NCOND_AND_W_DP = 28, NCOND_AND_MIN_W = 22,
+    NCOND_FOOTER_H_DP = 16, NCOND_FOOTER_MIN_H = 14, NCOND_CHEV_DP = 10, NCOND_CHEV_MIN = 8,
+    NCOND_CHEV_GAP_DP = 3, NCOND_CHEV_GAP_MIN = 2, NCOND_FILTER_W_DP = 118, NCOND_FILTER_MIN_W = 72,
+    NCOND_COL_LBL_W_DP = 72, NCOND_COL_LBL_MIN_W = 56,
 };
 
 static const f64 NCOND_EQ_EPS = 1e-9;
@@ -74,25 +50,14 @@ static const char *const kNcondOpLabels[NCOND_OP_COUNT] = {
 
 typedef struct {
     NoteCondOp op;
-    u8         scope_sel;   /* 0 = Column, 1 = Selection */
-    u8         preset_idx;  /* 0..NCOND_PRESET_COUNT - 1 */
-    u8         pad;
-    b32        bold;
-    i32        hover_chip;  /* IDX_NONE when none */
-    i32        focus_box;   /* 0 = val_a, 1 = val_b */
-    i32        target_col;
-    i64        sel_r0;
-    i32        sel_c0;
-    i64        sel_r1;
-    i32        sel_c1;
-    b32        has_header;
-    TextBox    val_a;
-    TextBox    val_b;
+    u8         scope_sel, preset_idx, pad;
+    b32        bold, has_header;
+    i32        hover_chip, focus_box, target_col, sel_c0, sel_c1;
+    i64        sel_r0, sel_r1;
+    TextBox    val_a, val_b;
 } NoteCondUiState;
 
-static inline void ncond_ui_free(void *p) {
-    os_mem_free(p);
-}
+static inline void ncond_ui_free(void *p) { os_mem_free(p); }
 
 static inline NoteCondUiState *note_sheet_cond_ui_ensure(NoteSheetStyles *st) {
     if (!st) return 0;
@@ -100,10 +65,7 @@ static inline NoteCondUiState *note_sheet_cond_ui_ensure(NoteSheetStyles *st) {
         NoteCondUiState *cui = (NoteCondUiState *)os_mem_calloc(1, sizeof(NoteCondUiState));
         if (!cui) return 0;
         cui->op = NCOND_GT;
-        cui->scope_sel = 0u;
-        cui->preset_idx = 0u;
         cui->hover_chip = IDX_NONE;
-        cui->focus_box = 0;
         st->cond_ui = cui;
         st->free_cond_ui = ncond_ui_free;
     }
@@ -112,13 +74,9 @@ static inline NoteCondUiState *note_sheet_cond_ui_ensure(NoteSheetStyles *st) {
 
 /* ---- Rule Engine Helpers ---- */
 
-static inline b32 ncond_op_needs_val(NoteCondOp op) {
-    return (op != NCOND_EMPTY && op != NCOND_NON_EMPTY && !ncond_op_is_auto(op)) ? 1 : 0;
-}
-
-static inline b32 ncond_op_is_numeric(NoteCondOp op) {
-    return (op <= NCOND_BETWEEN) ? 1 : 0;
-}
+static inline b32 ncond_op_needs_val(NoteCondOp op) { return (op != NCOND_EMPTY && op != NCOND_NON_EMPTY && !ncond_op_is_auto(op)) ? 1 : 0; }
+static inline b32 ncond_op_is_numeric(NoteCondOp op) { return (op <= NCOND_BETWEEN) ? 1 : 0; }
+static inline b32 ncond_op_uses_own_colors(NoteCondOp op) { return (ncond_op_is_heatmap(op) || op == NCOND_AUTO_COLOR) ? 1 : 0; }
 
 static inline void ncond_copy_val(char *dst, isize cap, Str src) {
     if (!dst || cap <= 0) return;
@@ -271,10 +229,24 @@ static inline b32 ncond_build_ui_rule(const NoteCondUiState *cui, b32 use_hover,
         out->row_lo = cui->has_header ? 1 : 0;
         out->row_hi = -1;
     }
-    i32 pi = (use_hover && cui->hover_chip >= 0 && cui->hover_chip < NCOND_PRESET_COUNT)
+    i32 pi = (use_hover && !ncond_op_uses_own_colors(cui->op) && cui->hover_chip >= 0 && cui->hover_chip < NCOND_PRESET_COUNT)
              ? cui->hover_chip : i32_clamp(0, (i32)cui->preset_idx, NCOND_PRESET_COUNT - 1);
-    out->bg_rgb = kNcondPresets[pi].bg_rgb;
-    out->fg_rgb = kNcondPresets[pi].fg_rgb;
+    if (cui->op == NCOND_HEATMAP_RYG) {
+        out->bg_rgb = NCOND_HEAT_RYG_HI;
+        out->fg_rgb = NSH_INK_DARK_RGB;
+    } else if (cui->op == NCOND_HEATMAP_GREEN) {
+        out->bg_rgb = NCOND_HEAT_GRN_HI;
+        out->fg_rgb = NSH_INK_DARK_RGB;
+    } else if (cui->op == NCOND_HEATMAP_BLUE) {
+        out->bg_rgb = NCOND_HEAT_BLU_HI;
+        out->fg_rgb = NSH_INK_DARK_RGB;
+    } else if (cui->op == NCOND_AUTO_COLOR) {
+        out->bg_rgb = kNcondAutoCatColors[0].bg_rgb;
+        out->fg_rgb = kNcondAutoCatColors[0].fg_rgb;
+    } else {
+        out->bg_rgb = kNcondPresets[pi].bg_rgb;
+        out->fg_rgb = kNcondPresets[pi].fg_rgb;
+    }
     out->flags = (u16)(NCELL_F_HAS_BG | NCELL_F_HAS_FG | (cui->bold ? NCELL_F_BOLD : 0u));
     Str va = textbox_str(&cui->val_a);
     Str vb = textbox_str(&cui->val_b);
@@ -550,16 +522,11 @@ static void note_sheet_cond_draw_popover(NoteUi *ui, NoteTab *tab, NoteTableStat
     i32 act_col = (table_col_h_is_valid(ts->col_selected) && table_col_h_to_idx0(ts->col_selected) < ts->col_count) ? table_col_h_to_idx0(ts->col_selected) : ts->cur_col;
     note_sheet_cond_sync_scope(cui, ts, act_col, r0, c0, r1, c1);
 
-    i32 f11 = ui_font_px(z, app->tw.font_ui_xs);
-    i32 f12 = ui_font_px(z, app->tw.font_ui_sm);
-    i32 pad = ui_sc(z, (f32)NCOND_POP_PAD_DP, NCOND_POP_PAD_MIN);
-    i32 gap = ui_sc(z, (f32)NCOND_GAP_DP, NCOND_GAP_MIN);
-    i32 sgap = ui_sc(z, (f32)NCOND_SGAP_DP, NCOND_SGAP_MIN);
-    i32 hdr_h = ui_sc(z, (f32)NCOND_HDR_H_DP, NCOND_HDR_MIN_H);
-    i32 ctrl_h = ui_sc(z, (f32)NCOND_CTRL_H_DP, NCOND_CTRL_MIN_H);
-    i32 pill_h = ui_sc(z, (f32)NCOND_PILL_H_DP, NCOND_PILL_MIN_H);
-    i32 chip_sz = ui_sc(z, (f32)NCOND_CHIP_SZ_DP, NCOND_CHIP_MIN_SZ);
-    i32 rule_h = ui_sc(z, (f32)NCOND_RULE_H_DP, NCOND_RULE_MIN_H);
+    i32 f11 = ui_font_px(z, app->tw.font_ui_xs), f12 = ui_font_px(z, app->tw.font_ui_sm);
+    i32 pad = ui_sc(z, (f32)NCOND_POP_PAD_DP, NCOND_POP_PAD_MIN), gap = ui_sc(z, (f32)NCOND_GAP_DP, NCOND_GAP_MIN);
+    i32 sgap = ui_sc(z, (f32)NCOND_SGAP_DP, NCOND_SGAP_MIN), hdr_h = ui_sc(z, (f32)NCOND_HDR_H_DP, NCOND_HDR_MIN_H);
+    i32 ctrl_h = ui_sc(z, (f32)NCOND_CTRL_H_DP, NCOND_CTRL_MIN_H), pill_h = ui_sc(z, (f32)NCOND_PILL_H_DP, NCOND_PILL_MIN_H);
+    i32 chip_sz = ui_sc(z, (f32)NCOND_CHIP_SZ_DP, NCOND_CHIP_MIN_SZ), rule_h = ui_sc(z, (f32)NCOND_RULE_H_DP, NCOND_RULE_MIN_H);
     i32 foot_h = ui_sc(z, (f32)NCOND_FOOTER_H_DP, NCOND_FOOTER_MIN_H);
     i32 pop_w = i32_min(ui_sc(z, (f32)NCOND_POP_W_DP, NCOND_POP_MIN_W), i32_max(NCOND_POP_MIN_W, ed_r.w - pad * 2));
     b32 has_val = ncond_op_needs_val(cui->op);
@@ -585,6 +552,29 @@ static void note_sheet_cond_draw_popover(NoteUi *ui, NoteTab *tab, NoteTableStat
     i32 max_x = i32_max(min_x, ed_r.x + ed_r.w - pop_w - NCOND_SGAP_MIN);
     i32 pref_x = (anc.w > 0) ? (anc.x + anc.w - pop_w) : max_x;
     i32 px = i32_clamp(min_x, pref_x, max_x);
+    /* Shift popover clear of active column / selection X span when space allows */
+    {
+        f32 dpi = editor_dpi(app);
+        i32 fpx = editor_font_px(app);
+        const NoteDoc *doc = note_tbl_doc_const(tab);
+        i64 total_rows = i64_max(1, doc ? doc_total_lines(doc) : 1);
+        i32 gutter_w = note_table_calc_gutter_w(total_rows, fpx, dpi, NTBL_GUTTER_W_DP, NTBL_GUTTER_MIN_W,
+                                                NTBL_GUTTER_PAD_X_DP, NTBL_GUTTER_PAD_MIN, NTBL_GUTTER_MIN_DIGS);
+        i32 col_lo = cui->scope_sel ? i32_clamp(0, c0, i32_max(0, ts->col_count - 1)) : cui->target_col;
+        i32 col_hi = cui->scope_sel ? i32_clamp(col_lo, c1, i32_max(0, ts->col_count - 1)) : cui->target_col;
+        NoteTblUxExt *ux = note_tbl_ux_ext_get(ts);
+        b32 pin0 = (ux && ux->freeze_col0 && ts->col_count > 1 && ts->scroll_x > 0 && col_lo == 0) ? 1 : 0;
+        i32 def_cw = ui_sc(dpi, (f32)NTBL_DEF_COL_W_DP, NTBL_MIN_COL_W_DP);
+        i32 cx0 = ed_r.x + gutter_w + (pin0 ? 0 : (note_table_col_x(ts->col_widths, ts->col_count, col_lo) - ts->scroll_x));
+        i32 hi_w = (col_hi < ts->col_count && ts->col_widths[col_hi] > 0) ? ts->col_widths[col_hi] : def_cw;
+        i32 cx1 = ed_r.x + gutter_w + ((pin0 && col_hi == 0) ? 0 : (note_table_col_x(ts->col_widths, ts->col_count, col_hi) - ts->scroll_x)) + hi_w;
+        if (px < cx1 && px + pop_w > cx0) {
+            i32 right_x = cx1 + gap;
+            i32 left_x = cx0 - gap - pop_w;
+            if (right_x <= max_x) px = i32_max(min_x, right_x);
+            else if (left_x >= min_x) px = i32_min(max_x, left_x);
+        }
+    }
     i32 min_y = ed_r.y + NCOND_SGAP_MIN;
     i32 max_y = i32_max(min_y, ed_r.y + ed_r.h - pop_h - NCOND_SGAP_MIN);
     i32 pref_y = (anc.h > 0) ? (anc.y + anc.h + NCOND_SGAP_MIN) : min_y;
@@ -692,7 +682,8 @@ static void note_sheet_cond_draw_popover(NoteUi *ui, NoteTab *tab, NoteTableStat
         }
     }
 
-    /* Row 4: 6 Semantic color chips + Bold toggle */
+    /* Row 4: 6 Semantic color chips (hidden for Heatmap / Auto-Color) + Bold toggle */
+    b32 show_swatches = !ncond_op_uses_own_colors(cui->op);
     Rect col_row = rect_cut_top(&body, chip_sz);
     (void)rect_cut_top(&body, gap);
     i32 bold_w = os_text_width(OS_FONT_BOLD, f11, STR("Bold")) + bpad;
@@ -703,25 +694,34 @@ static void note_sheet_cond_draw_popover(NoteUi *ui, NoteTab *tab, NoteTableStat
         *ui->f.needs_redraw = 1;
         app->immediate_redraw = 1;
     }
-    for (i32 i = 0; i < NCOND_PRESET_COUNT; ++i) {
-        if (col_row.w < chip_sz) break;
-        Rect sr = rect_cut_left(&col_row, chip_sz);
-        if (col_row.w >= sgap) (void)rect_cut_left(&col_row, sgap);
-        b32 is_cur = ((i32)cui->preset_idx == i) ? 1 : 0;
-        UiBtnResult res = ui_button(&ui->f, sr, STR_EMPTY, f11, 1, is_cur, 0, 1);
-        Rect sw = rect_pad(sr, 2);
-        draw_rect_fill(c, sw, rgb_hex(kNcondPresets[i].bg_rgb));
-        draw_rect_outline(c, sw, (res.hovered || is_cur) ? th->accent_bg : th->bar_border, 1);
-        if (res.hovered) {
-            new_hover_chip = i;
-            chrome_set_tooltip(ui, &app->anchors, sr, str_from_cstr(kNcondPresets[i].name), 1);
+    if (show_swatches) {
+        for (i32 i = 0; i < NCOND_PRESET_COUNT; ++i) {
+            if (col_row.w < chip_sz) break;
+            Rect sr = rect_cut_left(&col_row, chip_sz);
+            if (col_row.w >= sgap) (void)rect_cut_left(&col_row, sgap);
+            b32 is_cur = ((i32)cui->preset_idx == i) ? 1 : 0;
+            UiBtnResult res = ui_button(&ui->f, sr, STR_EMPTY, f11, 1, is_cur, 0, 1);
+            Rect sw = rect_pad(sr, 2);
+            draw_rect_fill(c, sw, rgb_hex(kNcondPresets[i].bg_rgb));
+            draw_rect_outline(c, sw, (res.hovered || is_cur) ? th->accent_bg : th->bar_border, 1);
+            if (res.hovered) {
+                new_hover_chip = i;
+                chrome_set_tooltip(ui, &app->anchors, sr, str_from_cstr(kNcondPresets[i].name), 1);
+            }
+            if (res.clicked) {
+                cui->preset_idx = (u8)i;
+                app->focus = FOCUS_EDITOR;
+                *ui->f.needs_redraw = 1;
+                app->immediate_redraw = 1;
+            }
         }
-        if (res.clicked) {
-            cui->preset_idx = (u8)i;
-            app->focus = FOCUS_EDITOR;
-            *ui->f.needs_redraw = 1;
-            app->immediate_redraw = 1;
-        }
+    } else if (col_row.w > gap) {
+        Str hint = ncond_op_is_heatmap(cui->op) ? STR("Auto gradient scale") : STR("Auto category colors");
+        OS_FontMetrics fm11_h = os_font_metrics(OS_FONT_REGULAR, f11);
+        Str hfit = note_tbl_common_fit_cell(&app->frame, OS_FONT_REGULAR, f11, hint, i32_max(0, col_row.w - gap));
+        canvas_push_clip(c, col_row);
+        draw_text(c, OS_FONT_REGULAR, f11, col_row.x, col_row.y + (col_row.h - fm11_h.line_height) / 2, hfit, th->muted_text);
+        canvas_pop_clip(c);
     }
 
     /* Row 5: Add Rule (primary) + Clear Col */
@@ -789,31 +789,19 @@ static void note_sheet_cond_draw_popover(NoteUi *ui, NoteTab *tab, NoteTableStat
     if (do_add) {
         (void)ncond_commit_ui_rule(app, tab, st, cui);
         *ui->f.needs_redraw = 1;
-    } else if (do_clear_col) {
+    } else if (do_clear_col || remove_idx >= 0) {
         i32 prev_cnt = st->cond_count;
         NoteSheetCondRule *prev_snap = (prev_cnt > 0 && st->cond_rules)
                                            ? (NoteSheetCondRule *)os_mem_alloc((usize)prev_cnt * sizeof(NoteSheetCondRule)) : 0;
         if (prev_snap) mem_copy(prev_snap, st->cond_rules, (usize)prev_cnt * sizeof(NoteSheetCondRule));
-        i32 nrm = note_sheet_cond_clear_col(st, cui->target_col);
+        i32 nrm = do_clear_col ? note_sheet_cond_clear_col(st, cui->target_col)
+                               : (note_sheet_cond_remove_rule(st, remove_idx) ? 1 : 0);
         if (nrm > 0) {
             note_sheet_undo_push_conds(tab, st, prev_snap, prev_cnt);
             tab->doc.dirty = 1;
             app->fast_paint.valid = 0;
             app->immediate_redraw = 1;
-            note_app_set_status_fmt(app, "Cleared %d conditional rule%s", nrm, nrm == 1 ? "" : "s");
-        }
-        os_mem_free(prev_snap);
-        *ui->f.needs_redraw = 1;
-    } else if (remove_idx >= 0) {
-        i32 prev_cnt = st->cond_count;
-        NoteSheetCondRule *prev_snap = (prev_cnt > 0 && st->cond_rules)
-                                           ? (NoteSheetCondRule *)os_mem_alloc((usize)prev_cnt * sizeof(NoteSheetCondRule)) : 0;
-        if (prev_snap) mem_copy(prev_snap, st->cond_rules, (usize)prev_cnt * sizeof(NoteSheetCondRule));
-        if (note_sheet_cond_remove_rule(st, remove_idx)) {
-            note_sheet_undo_push_conds(tab, st, prev_snap, prev_cnt);
-            tab->doc.dirty = 1;
-            app->fast_paint.valid = 0;
-            app->immediate_redraw = 1;
+            if (do_clear_col) note_app_set_status_fmt(app, "Cleared %d conditional rule%s", nrm, nrm == 1 ? "" : "s");
         }
         os_mem_free(prev_snap);
         *ui->f.needs_redraw = 1;
@@ -824,4 +812,185 @@ static void note_sheet_cond_draw_popover(NoteUi *ui, NoteTab *tab, NoteTableStat
         cui->hover_chip = IDX_NONE;
         *ui->f.needs_redraw = 1;
     }
+}
+
+/* ---- Palette / Toolbar Helper & Stable Column Action Strip ---- */
+
+b32 note_sheet_cond_toggle_active(NoteApp *app, NoteTab *tab) {
+    if (!app || !tab || (!syn_lang_is_table(tab->lang) && !tab->sheets) || tab->doc.is_binary) {
+        if (app) note_app_set_status(app, "Conditional coloring requires a spreadsheet or CSV/TSV tab");
+        return 0;
+    }
+    NoteTableState *ts = note_tab_ensure_table_state(tab);
+    if (!ts) return 0;
+    note_tbl_ensure_layout(app, tab, ts);
+    if (ts->editing) (void)note_tbl_commit_edit(app, tab, ts, app->last_time_sec);
+    i32 col = (table_col_h_is_valid(ts->col_selected) && table_col_h_to_idx0(ts->col_selected) < ts->col_count)
+              ? table_col_h_to_idx0(ts->col_selected) : i32_clamp(0, ts->cur_col, i32_max(0, ts->col_count - 1));
+    NoteSheetStyles *st = note_sheet_styles_ensure(tab);
+    if (!st) return 0;
+    if (st->color_menu == NSH_MENU_COND) {
+        st->color_menu = NSH_MENU_NONE;
+    } else {
+        st->color_menu = NSH_MENU_COND;
+        st->hover_swatch = 0;
+        note_sheet_cond_sync_open(st, tab, ts, col);
+    }
+    app->focus = FOCUS_EDITOR;
+    app->fast_paint.valid = 0;
+    app->immediate_redraw = 1;
+    return 1;
+}
+
+static void note_sheet_draw_col_bar(NoteUi *ui, NoteTab *tab, NoteTableState *ts, Rect bar_r) {
+    NoteApp *app = ui->app;
+    SwCanvas *c = ui->f.c;
+    const ThemePalette *th = ui->th;
+    f32 z = ui->f.scale;
+    b32 col_explicit = (table_col_h_is_valid(ts->col_selected) && table_col_h_to_idx0(ts->col_selected) < ts->col_count) ? 1 : 0;
+    i32 col = col_explicit ? table_col_h_to_idx0(ts->col_selected) : i32_clamp(0, ts->cur_col, i32_max(0, ts->col_count - 1));
+    if (col < 0 || col >= ts->col_count) return;
+    i32 f11 = ui_font_px(z, app->tw.font_ui_xs), gap = ui_sc(z, (f32)NTBL_BAR_GAP_DP, NTBL_BAR_GAP_MIN);
+    i32 sep_w = ui_sc(z, (f32)NTBL_COL_SEP_W_DP, NTBL_COL_SEP_MIN_W);
+    OS_FontMetrics fm11 = os_font_metrics(OS_FONT_BOLD, f11);
+    note_surface_begin(c, NOTE_WT_FORMAT_BAR, STR("col_action_bar"), bar_r, UI_WF_NONE);
+    draw_rect_fill(c, bar_r, th->bar_bg);
+    draw_rect_fill(c, rect_get_bottom(bar_r, 1), th->bar_border);
+    Rect row = rect_make(bar_r.x + gap, bar_r.y, i32_max(0, bar_r.w - gap * 2), i32_max(1, bar_r.h - 1));
+    if (col_explicit && row.w >= row.h) {
+        Rect cls_r = rect_cut_right(&row, row.h);
+        UiBtnResult cr = ui_icon_button(&ui->f, cls_r, DRAW_ICON_CLOSE, 1, 0, 0, 1);
+        if (cr.clicked) {
+            ts->col_selected = table_col_h_nil();
+            *ui->f.needs_redraw = 1;
+        }
+        if (cr.hovered) chrome_set_tooltip(ui, &app->anchors, cls_r, STR("Clear column selection"), 1);
+    }
+    NoteTblUxExt *ux = note_tbl_ux_ext_ensure(ts);
+    if (ux) {
+        i32 frz_w = os_text_width(OS_FONT_BOLD, f11, STR("Freeze A")) + ui_sc(z, (f32)NSH_BTN_PAD_DP, NSH_BTN_PAD_MIN);
+        if (row.w >= frz_w + gap) {
+            Rect fr = rect_cut_right(&row, frz_w);
+            UiBtnResult fres = ui_button(&ui->f, fr, STR("Freeze A"), f11, 1, ux->freeze_col0, 0, 1);
+            if (ux->freeze_col0 && fr.w > 2) draw_rect_fill(c, rect_get_bottom(fr, NTBL_STRIPE_H), th->accent_bg);
+            if (fres.hovered) chrome_set_tooltip(ui, &app->anchors, fr, STR("Pin Column A while scrolling horizontally"), 1);
+            if (fres.clicked) {
+                ux->freeze_col0 = !ux->freeze_col0;
+                *ui->f.needs_redraw = 1;
+                app->immediate_redraw = 1;
+            }
+            if (row.w >= gap) (void)rect_cut_right(&row, gap);
+        }
+        if (ux->filter_box.len > 0 && row.w >= row.h) {
+            Rect fx_r = rect_cut_right(&row, row.h);
+            UiBtnResult fxres = ui_icon_button(&ui->f, fx_r, DRAW_ICON_CLOSE, 1, 0, 0, 1);
+            if (fxres.hovered) chrome_set_tooltip(ui, &app->anchors, fx_r, STR("Clear row filter"), 1);
+            if (fxres.clicked) {
+                textbox_clear(&ux->filter_box);
+                ts->scroll_row = 0;
+                *ui->f.needs_redraw = 1;
+            }
+        }
+        i32 fw = ui_sc(z, (f32)NCOND_FILTER_W_DP, NCOND_FILTER_MIN_W);
+        if (row.w >= fw + gap) {
+            Rect flt_r = rect_cut_right(&row, fw);
+            b32 f_foc = (ux->filter_focused && app->focus == FOCUS_EDITOR && app->popover == POP_NONE) ? 1 : 0;
+            if (ui_textbox(&ui->f, flt_r, &ux->filter_box, STR("Filter\xE2\x80\xA6"), f_foc)) {
+                ux->filter_focused = 1;
+                ts->editing = 0;
+                ts->editing_in_fx = 0;
+                app->focus = FOCUS_EDITOR;
+                *ui->f.needs_redraw = 1;
+            }
+            if (row.w >= gap) (void)rect_cut_right(&row, gap);
+        }
+    }
+    char abuf[NOTE_TBL_ALPHA_BUF_CAP];
+    Str hname = note_tbl_col_alpha_label(col, abuf, (isize)sizeof(abuf));
+    if (ts->has_header) {
+        ArenaTemp st_tmp = scratch_begin(0, 0);
+        u8 *lb = arena_push_raw(st_tmp.arena, u8, NOTE_LINE_READ_CAP), *tb = arena_push_raw(st_tmp.arena, u8, NOTE_TBL_CELL_TEXT_CAP);
+        NoteTblCell *cs = arena_push_raw(st_tmp.arena, NoteTblCell, NOTE_TBL_MAX_COLS);
+        const NoteDoc *hdoc = note_tbl_doc_const(tab);
+        i32 nc = hdoc ? note_tbl_read_parse(hdoc, 0, note_tbl_delim(tab->lang), lb, cs, tb) : 0;
+        if (col < nc && cs[col].text_len > 0) hname = str_clone(&app->frame, str_make(tb + cs[col].text_off, cs[col].text_len));
+        scratch_end(st_tmp);
+    }
+    /* Fixed-width Col label slot so action buttons never jump horizontally across columns */
+    i32 slot_w = i32_min(ui_sc(z, (f32)NCOND_COL_LBL_W_DP, NCOND_COL_LBL_MIN_W), row.w);
+    if (slot_w > gap) {
+        Str full_lbl = str_fmt(&app->frame, "Col: %.*s", (i32)hname.len, hname.cdata);
+        Str fit_lbl = note_tbl_common_fit_cell(&app->frame, OS_FONT_BOLD, f11, full_lbl, i32_max(0, slot_w - gap));
+        Rect lr = rect_cut_left(&row, slot_w);
+        canvas_push_clip(c, lr);
+        if (fit_lbl.len > 0) {
+            draw_text(c, OS_FONT_BOLD, f11, lr.x, lr.y + (lr.h - fm11.line_height) / 2,
+                      fit_lbl, col_explicit ? th->accent_bg : th->muted_text);
+        }
+        canvas_pop_clip(c);
+        if (!str_eq(fit_lbl, full_lbl) && ui_region_contains(lr, ui->f.inp->mouse_x, ui->f.inp->mouse_y)) {
+            chrome_set_tooltip(ui, &app->anchors, lr, full_lbl, 1);
+        }
+        nsh_bar_sep(c, th, &row, sep_w);
+    }
+    static const char *const kSortLbls[] = { "Sort \xE2\x86\x91", "Sort \xE2\x86\x93" };
+    static const u32 kSortCmds[] = { CMD_TABLE_SORT_ASC, CMD_TABLE_SORT_DESC };
+    for (i32 si = 0; si < (i32)countof(kSortCmds); ++si) {
+        if (nsh_bar_btn(ui, &row, gap, f11, str_from_cstr(kSortLbls[si]), STR("Sort column"),
+                        table_col_h_to_idx0(ts->sort_col) == col && ts->sort_desc == si)) {
+            ts->ctx_col = table_col_h_from_idx0(col);
+            (void)note_table_exec_cmd(app, kSortCmds[si], ui->now_sec);
+        }
+    }
+    nsh_bar_sep(c, th, &row, sep_w);
+    static const char *const kFmtLbls[] = { "Auto", "Text", "Num", "$", "%", "Date" };
+    for (u32 fi = 0; fi <= COL_FMT_DATE; ++fi) {
+        if (nsh_bar_btn(ui, &row, gap, f11, str_from_cstr(kFmtLbls[fi]),
+                        str_fmt(&app->frame, "Format column as %s", kFmtLbls[fi]), ts->col_fmt[col] == (u8)fi)) {
+            (void)note_tbl_apply_col_fmt(app, tab, col, (NoteColFmt)fi, ui->now_sec);
+        }
+    }
+    nsh_bar_sep(c, th, &row, sep_w);
+    static const char *const kRuleLbls[] = { "Trim", "Fill \xE2\x86\x93", "Dedupe" };
+    static const u32 kRuleIds[] = { TBL_COL_RULE_TRIM, TBL_COL_RULE_FILL_DOWN, TBL_COL_RULE_DEDUPE_ROW };
+    for (i32 ri = 0; ri < (i32)countof(kRuleIds); ++ri) {
+        if (nsh_bar_btn(ui, &row, gap, f11, str_from_cstr(kRuleLbls[ri]), STR("Apply rule to column"), 0)) {
+            (void)note_tbl_apply_col_rule(app, tab, col, kRuleIds[ri], ui->now_sec);
+        }
+    }
+    nsh_bar_sep(c, th, &row, sep_w);
+    NoteSheetStyles *cst = note_sheet_styles_active(tab);
+    i32 ccnt = note_sheet_cond_count_for_col(cst, col);
+    Str clbl = (ccnt > 0) ? str_fmt(&app->frame, "Cond (%d)", ccnt) : STR("Cond");
+    i32 chev_sz = ui_sc(z, (f32)NCOND_CHEV_DP, NCOND_CHEV_MIN);
+    i32 hpad = ui_sc(z, (f32)NSH_BTN_PAD_DP, NSH_BTN_PAD_MIN) / 2;
+    i32 cgap = ui_sc(z, (f32)NCOND_CHEV_GAP_DP, NCOND_CHEV_GAP_MIN);
+    i32 cbw = hpad * 2 + os_text_width(OS_FONT_BOLD, f11, clbl) + cgap + chev_sz;
+    if (row.w >= cbw) {
+        Rect cr = rect_cut_left(&row, cbw);
+        b32 copen = (cst && cst->color_menu == NSH_MENU_COND) ? 1 : 0;
+        b32 cact = (copen || ccnt > 0) ? 1 : 0;
+        UiStyle trans_st = *ui->f.style;
+        trans_st.text = rgba(0, 0, 0, 0);
+        trans_st.accent_fg = rgba(0, 0, 0, 0);
+        UiFrame bf = ui->f;
+        bf.style = &trans_st;
+        UiBtnResult cres = ui_button(&bf, cr, clbl, f11, 1, copen, 0, 1);
+        OS_FontStyle cfst = copen ? OS_FONT_BOLD : OS_FONT_REGULAR;
+        OS_FontMetrics cfm = os_font_metrics(cfst, f11);
+        canvas_push_clip(c, cr);
+        draw_text(c, cfst, f11, cr.x + hpad, cr.y + (cr.h - cfm.line_height) / 2, clbl, th->text);
+        Rect chev_r = rect_make(cr.x + cr.w - hpad - chev_sz, cr.y + (cr.h - chev_sz) / 2, chev_sz, chev_sz);
+        draw_icon_aa(c, chev_r, DRAW_ICON_CHEVRON_DOWN, copen ? th->accent_bg : th->muted_text);
+        canvas_pop_clip(c);
+        if (cact && cr.w > 2) draw_rect_fill(c, rect_get_bottom(cr, NTBL_STRIPE_H), th->accent_bg);
+        if (cres.hovered) chrome_set_tooltip(ui, &app->anchors, cr, STR("Conditional cell & column coloring"), 1);
+        if (cres.clicked) {
+            (void)note_sheet_cond_toggle_active(app, tab);
+            cst = note_sheet_styles_active(tab);
+            *ui->f.needs_redraw = 1;
+        }
+        if (cst) cst->cond_btn_r = cr;
+    }
+    note_surface_end(c);
 }

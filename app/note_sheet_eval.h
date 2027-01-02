@@ -17,48 +17,20 @@
 #include "app/note_sheet_refs.h"
 
 enum {
-    NSH_EVAL_MAX_CELLS       = 4096,
-    NSH_EVAL_MAX_DEPTH       = 16,
-    NSH_EVAL_MAX_CDEPTH      = 8,
-    NSH_EVAL_MAX_SCALAR_ARGS = 3,
-    NSH_EVAL_CRIT_EQ         = 0,
-    NSH_EVAL_CRIT_NE         = 1,
-    NSH_EVAL_CRIT_LT         = 2,
-    NSH_EVAL_CRIT_LE         = 3,
-    NSH_EVAL_CRIT_GT         = 4,
-    NSH_EVAL_CRIT_GE         = 5,
-    NSH_EVAL_CRIT_CAP        = 64,
+    NSH_EVAL_MAX_CELLS = 4096, NSH_EVAL_MAX_DEPTH = 16, NSH_EVAL_MAX_CDEPTH = 8,
+    NSH_EVAL_MAX_SCALAR_ARGS = 3, NSH_EVAL_CRIT_EQ = 0, NSH_EVAL_CRIT_NE = 1,
+    NSH_EVAL_CRIT_LT = 2, NSH_EVAL_CRIT_LE = 3, NSH_EVAL_CRIT_GT = 4, NSH_EVAL_CRIT_GE = 5,
+    NSH_EVAL_CRIT_CAP = 64, NSH_EVAL_CV_CIRC = 6, NSH_EVAL_VISIT_MAX = 24, NSH_EVAL_ROW_SHIFT = 32,
 };
 
 typedef u8 NoteSheetFnKind;
 enum {
-    NSH_FN_NONE    = 0,
-    NSH_FN_SUM     = 1,
-    NSH_FN_AVG     = 2,
-    NSH_FN_MIN     = 3,
-    NSH_FN_MAX     = 4,
-    NSH_FN_COUNT   = 5,
-    NSH_FN_COUNTA  = 6,
-    NSH_FN_PRODUCT = 7,
-    NSH_FN_MEDIAN  = 8,
-    NSH_FN_STDEV   = 9,
-    NSH_FN_VAR     = 10,
-    NSH_FN_SUMSQ   = 11,
-    NSH_FN_ABS     = 12,
-    NSH_FN_ROUND   = 13,
-    NSH_FN_FLOOR   = 14,
-    NSH_FN_CEIL    = 15,
-    NSH_FN_SQRT    = 16,
-    NSH_FN_MOD     = 17,
-    NSH_FN_POW     = 18,
-    NSH_FN_CLAMP   = 19,
-    NSH_FN_IF      = 20,
-    NSH_FN_IFERROR = 21,
-    NSH_FN_AND     = 22,
-    NSH_FN_OR      = 23,
-    NSH_FN_NOT     = 24,
-    NSH_FN_COUNTIF = 25,
-    NSH_FN_SUMIF   = 26,
+    NSH_FN_NONE = 0, NSH_FN_SUM = 1, NSH_FN_AVG = 2, NSH_FN_MIN = 3, NSH_FN_MAX = 4,
+    NSH_FN_COUNT = 5, NSH_FN_COUNTA = 6, NSH_FN_PRODUCT = 7, NSH_FN_MEDIAN = 8,
+    NSH_FN_STDEV = 9, NSH_FN_VAR = 10, NSH_FN_SUMSQ = 11, NSH_FN_ABS = 12, NSH_FN_ROUND = 13,
+    NSH_FN_FLOOR = 14, NSH_FN_CEIL = 15, NSH_FN_SQRT = 16, NSH_FN_MOD = 17, NSH_FN_POW = 18,
+    NSH_FN_CLAMP = 19, NSH_FN_IF = 20, NSH_FN_IFERROR = 21, NSH_FN_AND = 22, NSH_FN_OR = 23,
+    NSH_FN_NOT = 24, NSH_FN_COUNTIF = 25, NSH_FN_SUMIF = 26,
 };
 
 /* Single source of truth for formula lookup, live cheatsheet card, fx hints, and gen_help.c. */
@@ -117,23 +89,33 @@ typedef struct {
 } NshScanStats;
 
 typedef struct {
+    u64 keys[NSH_EVAL_VISIT_MAX];
+    i32 len;
+} NshVisitStack;
+
+static inline u64 nsh_visit_key(i64 row, i32 col) { return ((u64)(u32)row << NSH_EVAL_ROW_SHIFT) | (u64)(u32)col; }
+static inline b32 nsh_visit_has(const NshVisitStack *vs, i64 row, i32 col) {
+    if (!vs || row < 0 || col < 0) return 0;
+    u64 k = nsh_visit_key(row, col);
+    for (i32 i = 0; i < vs->len; ++i) if (vs->keys[i] == k) return 1;
+    return 0;
+}
+
+typedef struct {
     const NoteDoc *doc;
     Arena         *arena;
+    NshVisitStack *vis;
     Str            expr;
     isize          pos;
-    u8            *lbuf;
+    u8            *lbuf, *tbuf;
     NoteTblCell   *cells;
-    u8            *tbuf;
     u8             delim;
     i64            cur_row;
-    i32            cur_col;
-    b32            has_header;
-    i32            depth;
-    i32            cell_depth;
-    b32            div0;
-    b32            name_err;
-    b32            err;
+    i32            cur_col, depth, cell_depth;
+    b32            has_header, div0, name_err, circ, err;
 } NshEvalCtx;
+
+static inline b32 nsh_ctx_fail(const NshEvalCtx *ctx) { return (ctx->err || ctx->div0 || ctx->circ) ? 1 : 0; }
 
 static void nsh_accum_val(NshScanStats *st, f64 v) {
     st->sum += v;
@@ -156,13 +138,17 @@ static void nsh_accum_val(NshScanStats *st, f64 v) {
     st->num_cnt++;
 }
 
+static b32 nsh_eval_formula_f64_v(Arena *arena, const NoteDoc *doc, u8 delim, Str raw_text,
+                                  i64 cur_row, i32 cur_col, b32 has_header, i32 cell_depth,
+                                  NshVisitStack *vis, f64 *out_v, b32 *out_div0, b32 *out_name_err, b32 *out_circ);
 static b32 nsh_eval_formula_f64(Arena *arena, const NoteDoc *doc, u8 delim, Str raw_text,
                                 i64 cur_row, i32 cur_col, b32 has_header, i32 cell_depth,
                                 f64 *out_v, b32 *out_div0, b32 *out_name_err);
 
 static void nsh_scan_rect_ex(Arena *arena, const NoteDoc *doc, u8 delim, i64 r0, i32 c0, i64 r1, i32 c1,
                              i64 skip_row, i32 skip_col, b32 has_header, i32 max_cells, i32 cell_depth,
-                             u8 *lbuf, NoteTblCell *cells, u8 *tbuf, NshScanStats *st, b32 *io_div0) {
+                             NshVisitStack *vis, u8 *lbuf, NoteTblCell *cells, u8 *tbuf,
+                             NshScanStats *st, b32 *io_div0, b32 *io_circ) {
     i64 ra = i64_max(0, i64_min(r0, r1));
     i64 rb = i64_min(i64_max(r0, r1), doc_total_lines(doc) - 1);
     i32 ca = i32_clamp(0, i32_min(c0, c1), NOTE_TBL_MAX_COLS - 1);
@@ -173,6 +159,10 @@ static void nsh_scan_rect_ex(Arena *arena, const NoteDoc *doc, u8 delim, i64 r0,
                                                 NOTE_TBL_MAX_COLS, tbuf, NOTE_TBL_CELL_TEXT_CAP, 0) : 0;
         for (i32 c = ca; c <= cb && st->scanned < max_cells; ++c) {
             if (skip_row >= 0 && r == skip_row && c == skip_col) continue;
+            if (nsh_visit_has(vis, r, c)) {
+                if (io_circ) *io_circ = 1;
+                return;
+            }
             st->scanned++;
             if (c >= nc || cells[c].text_len <= 0) continue;
             Str cell = str_trim(str_make(tbuf + cells[c].text_off, cells[c].text_len));
@@ -182,9 +172,13 @@ static void nsh_scan_rect_ex(Arena *arena, const NoteDoc *doc, u8 delim, i64 r0,
             if (cell.data[0] != '=') {
                 if (note_tbl_str_is_numeric(cell, &v)) nsh_accum_val(st, v);
             } else if (arena && cell_depth < NSH_EVAL_MAX_CDEPTH) {
-                b32 cdiv0 = 0;
-                if (nsh_eval_formula_f64(arena, doc, delim, cell, r, c, has_header, cell_depth + 1, &v, &cdiv0, 0)) {
+                b32 cdiv0 = 0, ccirc = 0;
+                if (nsh_eval_formula_f64_v(arena, doc, delim, cell, r, c, has_header, cell_depth + 1,
+                                           vis, &v, &cdiv0, 0, &ccirc)) {
                     nsh_accum_val(st, v);
+                } else if (ccirc) {
+                    if (io_circ) *io_circ = 1;
+                    return;
                 } else if (cdiv0 && io_div0) {
                     *io_div0 = 1;
                 }
@@ -197,7 +191,7 @@ static void nsh_scan_rect(Arena *arena, const NoteDoc *doc, u8 delim, i64 r0, i3
                           i32 max_cells, i32 cell_depth, u8 *lbuf, NoteTblCell *cells, u8 *tbuf,
                           NshScanStats *st, b32 *io_div0) {
     nsh_scan_rect_ex(arena, doc, delim, r0, c0, r1, c1, IDX_NONE, IDX_NONE, 1,
-                     max_cells, cell_depth, lbuf, cells, tbuf, st, io_div0);
+                     max_cells, cell_depth, 0, lbuf, cells, tbuf, st, io_div0, 0);
 }
 
 static b32 nsh_consume_sep(NshEvalCtx *ctx) {
@@ -263,6 +257,12 @@ static void nsh_skip_to_rparen(NshEvalCtx *ctx) {
 
 static f64 nsh_eval_expr(NshEvalCtx *ctx);
 
+static const struct { const char *pfx; i32 op; } kNshCritOps[] = {
+    { ">=", NSH_EVAL_CRIT_GE }, { "<=", NSH_EVAL_CRIT_LE }, { "<>", NSH_EVAL_CRIT_NE },
+    { "!=", NSH_EVAL_CRIT_NE }, { "==", NSH_EVAL_CRIT_EQ }, { ">", NSH_EVAL_CRIT_GT },
+    { "<", NSH_EVAL_CRIT_LT }, { "=", NSH_EVAL_CRIT_EQ },
+};
+
 static b32 nsh_parse_criteria(NshEvalCtx *ctx, i32 *out_op, b32 *out_is_num, f64 *out_num,
                               char *txt_buf, isize txt_cap, Str *out_txt) {
     nsh_skip_ws(ctx->expr, &ctx->pos);
@@ -278,30 +278,16 @@ static b32 nsh_parse_criteria(NshEvalCtx *ctx, i32 *out_op, b32 *out_is_num, f64
             ctx->err = 1;
             return 0;
         }
-        Str raw = str_trim(str_slice(ctx->expr, start, ctx->pos));
-        ctx->pos++;
-        if (str_starts_with(raw, STR(">="))) {
-            *out_op = NSH_EVAL_CRIT_GE;
-            raw = str_trim(str_slice(raw, 2, raw.len));
-        } else if (str_starts_with(raw, STR("<="))) {
-            *out_op = NSH_EVAL_CRIT_LE;
-            raw = str_trim(str_slice(raw, 2, raw.len));
-        } else if (str_starts_with(raw, STR("<>")) || str_starts_with(raw, STR("!="))) {
-            *out_op = NSH_EVAL_CRIT_NE;
-            raw = str_trim(str_slice(raw, 2, raw.len));
-        } else if (str_starts_with(raw, STR("=="))) {
-            *out_op = NSH_EVAL_CRIT_EQ;
-            raw = str_trim(str_slice(raw, 2, raw.len));
-        } else if (raw.len > 0 && raw.data[0] == '>') {
-            *out_op = NSH_EVAL_CRIT_GT;
-            raw = str_trim(str_slice(raw, 1, raw.len));
-        } else if (raw.len > 0 && raw.data[0] == '<') {
-            *out_op = NSH_EVAL_CRIT_LT;
-            raw = str_trim(str_slice(raw, 1, raw.len));
-        } else if (raw.len > 0 && raw.data[0] == '=') {
-            *out_op = NSH_EVAL_CRIT_EQ;
-            raw = str_trim(str_slice(raw, 1, raw.len));
+    Str raw = str_trim(str_slice(ctx->expr, start, ctx->pos));
+    ctx->pos++;
+    for (isize oi = 0; oi < (isize)countof(kNshCritOps); ++oi) {
+        Str pfx = str_from_cstr(kNshCritOps[oi].pfx);
+        if (str_starts_with(raw, pfx)) {
+            *out_op = kNshCritOps[oi].op;
+            raw = str_trim(str_slice(raw, pfx.len, raw.len));
+            break;
         }
+    }
         f64 nv = 0.0;
         if (raw.len > 0 && note_tbl_str_is_numeric(raw, &nv)) {
             *out_is_num = 1;
@@ -313,7 +299,7 @@ static b32 nsh_parse_criteria(NshEvalCtx *ctx, i32 *out_op, b32 *out_is_num, f64
         return 1;
     }
     f64 nv = nsh_eval_expr(ctx);
-    if (ctx->err || ctx->div0) return 0;
+    if (nsh_ctx_fail(ctx)) return 0;
     *out_is_num = 1;
     *out_num = nv;
     return 1;
@@ -393,11 +379,15 @@ static f64 nsh_eval_cond_agg(NshEvalCtx *ctx, b32 is_sum) {
                                          NOTE_TBL_MAX_COLS, stb, NOTE_TBL_CELL_TEXT_CAP, 0);
             }
         }
-        for (i32 c = ca; c <= cb && scanned < NSH_EVAL_MAX_CELLS; ++c) {
+        for (i32 c = ca; c <= cb && scanned < NSH_EVAL_MAX_CELLS && !ctx->circ; ++c) {
             i32 sc = sca + (c - ca);
             if ((crng.skip_self && ctx->cur_row >= 0 && r == ctx->cur_row && c == ctx->cur_col) ||
                 (has_sum_rng && srng.skip_self && ctx->cur_row >= 0 && sr == ctx->cur_row && sc == ctx->cur_col)) {
                 continue;
+            }
+            if (nsh_visit_has(ctx->vis, r, c) || (has_sum_rng && nsh_visit_has(ctx->vis, sr, sc))) {
+                ctx->circ = 1;
+                break;
             }
             scanned++;
             Str cell = (c < nc && ctx->cells[c].text_len > 0)
@@ -408,9 +398,14 @@ static f64 nsh_eval_cond_agg(NshEvalCtx *ctx, b32 is_sum) {
             if (cell.len > 0) {
                 if (cell.data[0] != '=') has_num = note_tbl_str_is_numeric(cell, &num_v);
                 else if (ctx->cell_depth < NSH_EVAL_MAX_CDEPTH) {
-                    b32 cd0 = 0;
-                    has_num = nsh_eval_formula_f64(ctx->arena, ctx->doc, ctx->delim, cell,
-                                                   r, c, ctx->has_header, ctx->cell_depth + 1, &num_v, &cd0, 0);
+                    b32 cd0 = 0, cc = 0;
+                    has_num = nsh_eval_formula_f64_v(ctx->arena, ctx->doc, ctx->delim, cell,
+                                                     r, c, ctx->has_header, ctx->cell_depth + 1,
+                                                     ctx->vis, &num_v, &cd0, 0, &cc);
+                    if (cc) {
+                        ctx->circ = 1;
+                        break;
+                    }
                 }
             }
             if (!nsh_criteria_match(cell, has_num, num_v, op, crit_num_ok, crit_num, crit_txt)) continue;
@@ -424,15 +419,20 @@ static f64 nsh_eval_cond_agg(NshEvalCtx *ctx, b32 is_sum) {
                 if (scell.len > 0) {
                     if (scell.data[0] != '=' && note_tbl_str_is_numeric(scell, &sv)) accum += sv;
                     else if (scell.data[0] == '=' && ctx->cell_depth < NSH_EVAL_MAX_CDEPTH) {
-                        b32 cd0 = 0;
-                        if (nsh_eval_formula_f64(ctx->arena, ctx->doc, ctx->delim, scell,
-                                                 sr, sc, ctx->has_header, ctx->cell_depth + 1, &sv, &cd0, 0)) {
+                        b32 cd0 = 0, cc = 0;
+                        if (nsh_eval_formula_f64_v(ctx->arena, ctx->doc, ctx->delim, scell,
+                                                   sr, sc, ctx->has_header, ctx->cell_depth + 1,
+                                                   ctx->vis, &sv, &cd0, 0, &cc)) {
                             accum += sv;
+                        } else if (cc) {
+                            ctx->circ = 1;
+                            break;
                         }
                     }
                 }
             }
         }
+        if (ctx->circ) break;
     }
     arena_temp_end(tmp);
     return accum;
@@ -441,8 +441,8 @@ static f64 nsh_eval_cond_agg(NshEvalCtx *ctx, b32 is_sum) {
 static f64 nsh_eval_special_fn(NshEvalCtx *ctx, NoteSheetFnKind fn) {
     if (fn == NSH_FN_IF) {
         f64 cond = nsh_eval_expr(ctx);
-        if (ctx->err || ctx->div0 || !nsh_consume_sep(ctx)) {
-            ctx->err = 1;
+        if (nsh_ctx_fail(ctx) || !nsh_consume_sep(ctx)) {
+            if (!ctx->circ) ctx->err = 1;
             nsh_skip_to_rparen(ctx);
             return 0.0;
         }
@@ -450,7 +450,7 @@ static f64 nsh_eval_special_fn(NshEvalCtx *ctx, NoteSheetFnKind fn) {
         f64 res = 0.0;
         if (truthy) {
             res = nsh_eval_expr(ctx);
-            if (ctx->err || ctx->div0) {
+            if (nsh_ctx_fail(ctx)) {
                 nsh_skip_to_rparen(ctx);
                 return 0.0;
             }
@@ -459,7 +459,7 @@ static f64 nsh_eval_special_fn(NshEvalCtx *ctx, NoteSheetFnKind fn) {
             nsh_skip_arg(ctx);
             if (nsh_consume_sep(ctx)) {
                 res = nsh_eval_expr(ctx);
-                if (ctx->err || ctx->div0) {
+                if (nsh_ctx_fail(ctx)) {
                     nsh_skip_to_rparen(ctx);
                     return 0.0;
                 }
@@ -469,6 +469,10 @@ static f64 nsh_eval_special_fn(NshEvalCtx *ctx, NoteSheetFnKind fn) {
     }
     if (fn == NSH_FN_IFERROR) {
         f64 primary = nsh_eval_expr(ctx);
+        if (ctx->circ) {
+            nsh_skip_to_rparen(ctx);
+            return 0.0;
+        }
         b32 failed = (ctx->err || ctx->div0 || ctx->name_err) ? 1 : 0;
         ctx->err = 0;
         ctx->div0 = 0;
@@ -482,7 +486,7 @@ static f64 nsh_eval_special_fn(NshEvalCtx *ctx, NoteSheetFnKind fn) {
         f64 res = primary;
         if (failed) {
             res = nsh_eval_expr(ctx);
-            if (ctx->err || ctx->div0) {
+            if (nsh_ctx_fail(ctx)) {
                 nsh_skip_to_rparen(ctx);
                 return 0.0;
             }
@@ -501,7 +505,7 @@ static f64 nsh_eval_special_fn(NshEvalCtx *ctx, NoteSheetFnKind fn) {
     if (ctx->pos < ctx->expr.len && ctx->expr.data[ctx->pos] != ')') {
         while (argc < NSH_EVAL_MAX_SCALAR_ARGS) {
             args[argc++] = nsh_eval_expr(ctx);
-            if (ctx->err || ctx->div0) {
+            if (nsh_ctx_fail(ctx)) {
                 nsh_skip_to_rparen(ctx);
                 return 0.0;
             }
@@ -558,7 +562,7 @@ static f64 nsh_eval_fn_call(NshEvalCtx *ctx, NoteSheetFnKind fn) {
     f64 out = 0.0;
     nsh_skip_ws(ctx->expr, &ctx->pos);
     if (ctx->pos < ctx->expr.len && ctx->expr.data[ctx->pos] != ')') {
-        while (!ctx->err && !ctx->div0) {
+        while (!nsh_ctx_fail(ctx)) {
             nsh_skip_ws(ctx->expr, &ctx->pos);
             if (ctx->pos >= ctx->expr.len) {
                 ctx->err = 1;
@@ -567,18 +571,19 @@ static f64 nsh_eval_fn_call(NshEvalCtx *ctx, NoteSheetFnKind fn) {
             NshRangeRef rng = {0};
             b32 handled_ref = nsh_parse_range_ref(ctx->arena, ctx->doc, ctx->delim, ctx->expr, &ctx->pos,
                                                   ctx->has_header, 1, 0, &rng, &ctx->name_err, &ctx->err);
-            if (ctx->err || ctx->div0) break;
+            if (nsh_ctx_fail(ctx)) break;
             if (handled_ref) {
                 if (!rng.empty) {
                     nsh_scan_rect_ex(ctx->arena, ctx->doc, ctx->delim, rng.r0, rng.c0, rng.r1, rng.c1,
                                      rng.skip_self ? ctx->cur_row : IDX_NONE,
                                      rng.skip_self ? ctx->cur_col : IDX_NONE,
                                      ctx->has_header, NSH_EVAL_MAX_CELLS, ctx->cell_depth,
-                                     ctx->lbuf, ctx->cells, ctx->tbuf, &st, &ctx->div0);
+                                     ctx->vis, ctx->lbuf, ctx->cells, ctx->tbuf, &st, &ctx->div0, &ctx->circ);
+                    if (nsh_ctx_fail(ctx)) break;
                 }
             } else {
                 f64 v = nsh_eval_expr(ctx);
-                if (ctx->err || ctx->div0) break;
+                if (nsh_ctx_fail(ctx)) break;
                 if (st.scanned < NSH_EVAL_MAX_CELLS) {
                     st.scanned++;
                     st.non_empty++;
@@ -594,7 +599,7 @@ static f64 nsh_eval_fn_call(NshEvalCtx *ctx, NoteSheetFnKind fn) {
             } else break;
         }
     }
-    if (ctx->err || ctx->div0) {
+    if (nsh_ctx_fail(ctx)) {
         nsh_skip_to_rparen(ctx);
     } else if (nsh_expect_rparen(ctx)) {
         if (fn == NSH_FN_SUM) out = st.sum;
@@ -628,7 +633,8 @@ static f64 nsh_eval_fn_call(NshEvalCtx *ctx, NoteSheetFnKind fn) {
 static f64 nsh_eval_scalar_cell(NshEvalCtx *ctx, i64 rr, i32 rc) {
     NshScanStats st = {0};
     nsh_scan_rect_ex(ctx->arena, ctx->doc, ctx->delim, rr, rc, rr, rc, IDX_NONE, IDX_NONE,
-                     ctx->has_header, 1, ctx->cell_depth, ctx->lbuf, ctx->cells, ctx->tbuf, &st, &ctx->div0);
+                     ctx->has_header, 1, ctx->cell_depth, ctx->vis, ctx->lbuf, ctx->cells, ctx->tbuf,
+                     &st, &ctx->div0, &ctx->circ);
     return (st.num_cnt > 0) ? st.sum : 0.0;
 }
 
@@ -641,7 +647,7 @@ static f64 nsh_eval_primary(NshEvalCtx *ctx) {
     if (ctx->expr.data[ctx->pos] == '(') {
         ctx->pos++;
         f64 v = nsh_eval_expr(ctx);
-        if (ctx->err || ctx->div0 || !nsh_expect_rparen(ctx)) return 0.0;
+        if (nsh_ctx_fail(ctx) || !nsh_expect_rparen(ctx)) return 0.0;
         return v;
     }
     if (ctx->expr.data[ctx->pos] == '[' &&
@@ -754,7 +760,7 @@ static f64 nsh_eval_primary(NshEvalCtx *ctx) {
 
 static f64 nsh_eval_postfix(NshEvalCtx *ctx) {
     f64 v = nsh_eval_primary(ctx);
-    while (!ctx->err && !ctx->div0) {
+    while (!nsh_ctx_fail(ctx)) {
         nsh_skip_ws(ctx->expr, &ctx->pos);
         if (ctx->pos < ctx->expr.len && ctx->expr.data[ctx->pos] == '%') {
             ctx->pos++;
@@ -767,7 +773,7 @@ static f64 nsh_eval_postfix(NshEvalCtx *ctx) {
 static f64 nsh_eval_pow(NshEvalCtx *ctx);
 static f64 nsh_eval_unary(NshEvalCtx *ctx) {
     b32 neg = 0;
-    while (!ctx->err && !ctx->div0) {
+    while (!nsh_ctx_fail(ctx)) {
         nsh_skip_ws(ctx->expr, &ctx->pos);
         if (ctx->pos < ctx->expr.len && ctx->expr.data[ctx->pos] == '+') ctx->pos++;
         else if (ctx->pos < ctx->expr.len && ctx->expr.data[ctx->pos] == '-') {
@@ -781,12 +787,12 @@ static f64 nsh_eval_unary(NshEvalCtx *ctx) {
 
 static f64 nsh_eval_pow(NshEvalCtx *ctx) {
     f64 lhs = nsh_eval_postfix(ctx);
-    if (ctx->err || ctx->div0) return 0.0;
+    if (nsh_ctx_fail(ctx)) return 0.0;
     nsh_skip_ws(ctx->expr, &ctx->pos);
     if (ctx->pos < ctx->expr.len && ctx->expr.data[ctx->pos] == '^') {
         ctx->pos++;
         f64 rhs = nsh_eval_unary(ctx);
-        if (ctx->err || ctx->div0) return 0.0;
+        if (nsh_ctx_fail(ctx)) return 0.0;
         return nsh_f64_pow(lhs, rhs, &ctx->div0, &ctx->err);
     }
     return lhs;
@@ -794,14 +800,14 @@ static f64 nsh_eval_pow(NshEvalCtx *ctx) {
 
 static f64 nsh_eval_mul(NshEvalCtx *ctx) {
     f64 lhs = nsh_eval_unary(ctx);
-    while (!ctx->err && !ctx->div0) {
+    while (!nsh_ctx_fail(ctx)) {
         nsh_skip_ws(ctx->expr, &ctx->pos);
         if (ctx->pos >= ctx->expr.len) break;
         u8 op = ctx->expr.data[ctx->pos];
         if (op != '*' && op != '/') break;
         ctx->pos++;
         f64 rhs = nsh_eval_unary(ctx);
-        if (ctx->err || ctx->div0) return 0.0;
+        if (nsh_ctx_fail(ctx)) return 0.0;
         if (op == '*') lhs *= rhs;
         else if (rhs > -NSH_EVAL_ZERO_EPS && rhs < NSH_EVAL_ZERO_EPS) {
             ctx->div0 = 1;
@@ -813,14 +819,14 @@ static f64 nsh_eval_mul(NshEvalCtx *ctx) {
 
 static f64 nsh_eval_add(NshEvalCtx *ctx) {
     f64 lhs = nsh_eval_mul(ctx);
-    while (!ctx->err && !ctx->div0) {
+    while (!nsh_ctx_fail(ctx)) {
         nsh_skip_ws(ctx->expr, &ctx->pos);
         if (ctx->pos >= ctx->expr.len) break;
         u8 op = ctx->expr.data[ctx->pos];
         if (op != '+' && op != '-') break;
         ctx->pos++;
         f64 rhs = nsh_eval_mul(ctx);
-        if (ctx->err || ctx->div0) return 0.0;
+        if (nsh_ctx_fail(ctx)) return 0.0;
         lhs = (op == '+') ? (lhs + rhs) : (lhs - rhs);
     }
     return lhs;
@@ -828,43 +834,23 @@ static f64 nsh_eval_add(NshEvalCtx *ctx) {
 
 static f64 nsh_eval_cmp(NshEvalCtx *ctx) {
     f64 lhs = nsh_eval_add(ctx);
-    if (ctx->err || ctx->div0) return 0.0;
+    if (nsh_ctx_fail(ctx)) return 0.0;
     nsh_skip_ws(ctx->expr, &ctx->pos);
     if (ctx->pos >= ctx->expr.len) return lhs;
-    u8 c0 = ctx->expr.data[ctx->pos];
-    u8 c1 = (ctx->pos + 1 < ctx->expr.len) ? ctx->expr.data[ctx->pos + 1] : 0u;
+    Str rem = str_slice(ctx->expr, ctx->pos, ctx->expr.len);
     i32 op = IDX_NONE;
-    if (c0 == '=' && c1 == '=') {
-        op = NSH_EVAL_CRIT_EQ;
-        ctx->pos += 2;
-    } else if ((c0 == '<' && c1 == '>') || (c0 == '!' && c1 == '=')) {
-        op = NSH_EVAL_CRIT_NE;
-        ctx->pos += 2;
-    } else if (c0 == '<' && c1 == '=') {
-        op = NSH_EVAL_CRIT_LE;
-        ctx->pos += 2;
-    } else if (c0 == '>' && c1 == '=') {
-        op = NSH_EVAL_CRIT_GE;
-        ctx->pos += 2;
-    } else if (c0 == '=') {
-        op = NSH_EVAL_CRIT_EQ;
-        ctx->pos++;
-    } else if (c0 == '<') {
-        op = NSH_EVAL_CRIT_LT;
-        ctx->pos++;
-    } else if (c0 == '>') {
-        op = NSH_EVAL_CRIT_GT;
-        ctx->pos++;
+    for (isize oi = 0; oi < (isize)countof(kNshCritOps); ++oi) {
+        Str pfx = str_from_cstr(kNshCritOps[oi].pfx);
+        if (str_starts_with(rem, pfx)) {
+            op = kNshCritOps[oi].op;
+            ctx->pos += pfx.len;
+            break;
+        }
     }
     if (op == IDX_NONE) return lhs;
     f64 rhs = nsh_eval_add(ctx);
-    if (ctx->err || ctx->div0) return 0.0;
-    if (op == NSH_EVAL_CRIT_EQ) return (f64_abs(lhs - rhs) <= NSH_EVAL_ZERO_EPS) ? 1.0 : 0.0;
-    if (op == NSH_EVAL_CRIT_NE) return (f64_abs(lhs - rhs) > NSH_EVAL_ZERO_EPS) ? 1.0 : 0.0;
-    if (op == NSH_EVAL_CRIT_LT) return (lhs < rhs - NSH_EVAL_ZERO_EPS) ? 1.0 : 0.0;
-    if (op == NSH_EVAL_CRIT_LE) return (lhs <= rhs + NSH_EVAL_ZERO_EPS) ? 1.0 : 0.0;
-    if (op == NSH_EVAL_CRIT_GT) return (lhs > rhs + NSH_EVAL_ZERO_EPS) ? 1.0 : 0.0;
-    return (lhs >= rhs - NSH_EVAL_ZERO_EPS) ? 1.0 : 0.0;
+    if (nsh_ctx_fail(ctx)) return 0.0;
+    return nsh_criteria_match(STR_EMPTY, 1, lhs, op, 1, rhs, STR_EMPTY) ? 1.0 : 0.0;
 }
 
 static f64 nsh_eval_expr(NshEvalCtx *ctx) {
@@ -878,25 +864,44 @@ static f64 nsh_eval_expr(NshEvalCtx *ctx) {
     return v;
 }
 
-static b32 nsh_eval_formula_f64(Arena *arena, const NoteDoc *doc, u8 delim, Str raw_text,
-                                i64 cur_row, i32 cur_col, b32 has_header, i32 cell_depth,
-                                f64 *out_v, b32 *out_div0, b32 *out_name_err) {
+static b32 nsh_eval_formula_f64_v(Arena *arena, const NoteDoc *doc, u8 delim, Str raw_text,
+                                  i64 cur_row, i32 cur_col, b32 has_header, i32 cell_depth,
+                                  NshVisitStack *vis, f64 *out_v, b32 *out_div0, b32 *out_name_err, b32 *out_circ) {
     if (out_div0) *out_div0 = 0;
     if (out_name_err) *out_name_err = 0;
-    if (!arena || !doc || cell_depth > NSH_EVAL_MAX_CDEPTH) return 0;
+    if (out_circ) *out_circ = 0;
+    if (!arena || !doc) return 0;
+    if (cur_row >= 0 && cur_col >= 0 && nsh_visit_has(vis, cur_row, cur_col)) {
+        if (out_circ) *out_circ = 1;
+        return 0;
+    }
+    if (cell_depth > NSH_EVAL_MAX_CDEPTH) return 0;
     Str s = str_trim(raw_text);
     if (s.len < 2 || s.data[0] != '=') return 0;
-    b32 memo_ok = 0;
-    if (nsh_memo_try_f64(doc, delim, has_header, cur_row, cur_col, s, out_v, out_div0, out_name_err, &memo_ok)) {
-        return memo_ok;
+    const NshMemoSlot *ms = nsh_memo_lookup(doc, delim, has_header, cur_row, cur_col, s);
+    if (ms) {
+        if (ms->status == NSH_CV_NUM) {
+            if (out_v) *out_v = ms->val;
+            return 1;
+        }
+        if (ms->status == NSH_EVAL_CV_CIRC && out_circ) *out_circ = 1;
+        if (ms->status == NSH_CV_DIV0 && out_div0) *out_div0 = 1;
+        if (ms->status == NSH_CV_NAME && out_name_err) *out_name_err = 1;
+        return 0;
     }
     Str expr = str_trim(str_slice(s, 1, s.len));
     if (expr.len <= 0) return 0;
+    b32 pushed = 0;
+    if (vis && cur_row >= 0 && cur_col >= 0 && vis->len < NSH_EVAL_VISIT_MAX) {
+        vis->keys[vis->len++] = nsh_visit_key(cur_row, cur_col);
+        pushed = 1;
+    }
     ArenaTemp tmp = arena_temp_begin(arena);
     NshEvalCtx ctx;
     mem_zero(&ctx, sizeof(ctx));
     ctx.doc = doc;
     ctx.arena = arena;
+    ctx.vis = vis;
     ctx.expr = str_clone(arena, expr);
     ctx.delim = delim;
     ctx.cur_row = cur_row;
@@ -908,14 +913,29 @@ static b32 nsh_eval_formula_f64(Arena *arena, const NoteDoc *doc, u8 delim, Str 
     ctx.cells = arena_push_raw(arena, NoteTblCell, NOTE_TBL_MAX_COLS);
     f64 res_v = nsh_eval_expr(&ctx);
     nsh_skip_ws(ctx.expr, &ctx.pos);
-    b32 div0 = ctx.div0, name_err = ctx.name_err;
-    b32 ok = (!div0 && !name_err && !ctx.err && ctx.pos == ctx.expr.len) ? 1 : 0;
+    b32 div0 = ctx.div0, name_err = ctx.name_err, circ = ctx.circ;
+    b32 ok = (!circ && !div0 && !name_err && !ctx.err && ctx.pos == ctx.expr.len) ? 1 : 0;
     arena_temp_end(tmp);
-    nsh_memo_store_f64(doc, delim, has_header, cur_row, cur_col, s, ok, div0, name_err, res_v);
+    if (pushed) vis->len--;
+    if (circ) {
+        if (cell_depth == 0) nsh_memo_store(doc, delim, has_header, cur_row, cur_col, s, NSH_EVAL_CV_CIRC, 0.0, STR_EMPTY);
+    } else {
+        nsh_memo_store_f64(doc, delim, has_header, cur_row, cur_col, s, ok, div0, name_err, res_v);
+    }
     if (out_div0) *out_div0 = div0;
     if (out_name_err) *out_name_err = name_err;
+    if (out_circ) *out_circ = circ;
     if (ok && out_v) *out_v = res_v;
     return ok;
+}
+
+static b32 nsh_eval_formula_f64(Arena *arena, const NoteDoc *doc, u8 delim, Str raw_text,
+                                i64 cur_row, i32 cur_col, b32 has_header, i32 cell_depth,
+                                f64 *out_v, b32 *out_div0, b32 *out_name_err) {
+    NshVisitStack vis;
+    mem_zero(&vis, sizeof(vis));
+    return nsh_eval_formula_f64_v(arena, doc, delim, raw_text, cur_row, cur_col,
+                                  has_header, cell_depth, &vis, out_v, out_div0, out_name_err, 0);
 }
 
 #include "app/note_sheet_eval_ext.h"
@@ -923,15 +943,22 @@ static b32 nsh_eval_formula_f64(Arena *arena, const NoteDoc *doc, u8 delim, Str 
 Str note_sheet_eval_cell_at_pub(const NoteDoc *doc, u8 delim, Str raw_text, i64 cur_row, i32 cur_col,
                                 b32 has_header, char *out_buf, isize out_cap) {
     if (!doc || !out_buf || out_cap <= 2) return STR_EMPTY;
+    const NshMemoSlot *ms = nsh_memo_lookup(doc, delim, has_header, cur_row, cur_col, str_trim(raw_text));
+    if (ms && ms->status == NSH_EVAL_CV_CIRC) {
+        cstr_copy(out_buf, out_cap, STR("#CIRC!"));
+        return str_from_cstr(out_buf);
+    }
     Str cached = STR_EMPTY;
     if (nsh_memo_try_fmt(doc, delim, has_header, cur_row, cur_col, raw_text, out_buf, out_cap, &cached)) return cached;
     ArenaTemp scratch = scratch_begin(0, 0);
+    NshVisitStack vis;
+    mem_zero(&vis, sizeof(vis));
     f64 res_v = 0.0;
-    b32 div0 = 0, name_err = 0, str_ok = 0;
-    b32 ok = nsh_eval_formula_f64(scratch.arena, doc, delim, raw_text, cur_row, cur_col,
-                                  has_header, 0, &res_v, &div0, &name_err);
+    b32 div0 = 0, name_err = 0, circ = 0, str_ok = 0;
+    b32 ok = nsh_eval_formula_f64_v(scratch.arena, doc, delim, raw_text, cur_row, cur_col,
+                                    has_header, 0, &vis, &res_v, &div0, &name_err, &circ);
     Str str_res = STR_EMPTY;
-    if (!ok && !div0 && !name_err) {
+    if (!ok && !div0 && !name_err && !circ) {
         b32 sd0 = 0, sne = 0;
         str_res = nsh_eval_string_formula(scratch.arena, doc, delim, raw_text, cur_row, cur_col,
                                           has_header, out_buf, out_cap, &str_ok, &sd0, &sne);
@@ -943,6 +970,10 @@ Str note_sheet_eval_cell_at_pub(const NoteDoc *doc, u8 delim, Str raw_text, i64 
         }
     }
     scratch_end(scratch);
+    if (circ) {
+        cstr_copy(out_buf, out_cap, STR("#CIRC!"));
+        return str_from_cstr(out_buf);
+    }
     if (div0) {
         cstr_copy(out_buf, out_cap, STR("#DIV/0!"));
         return str_from_cstr(out_buf);
@@ -958,7 +989,6 @@ Str note_sheet_eval_cell_at_pub(const NoteDoc *doc, u8 delim, Str raw_text, i64 
 static Str note_sheet_eval_cell(const NoteDoc *doc, u8 delim, Str raw_text, char *out_buf, isize out_cap) {
     return note_sheet_eval_cell_at_pub(doc, delim, raw_text, IDX_NONE, IDX_NONE, 1, out_buf, out_cap);
 }
-
 Str note_sheet_eval_cell_pub(const NoteDoc *doc, u8 delim, Str raw_text, char *out_buf, isize out_cap) {
     return note_sheet_eval_cell_at_pub(doc, delim, raw_text, IDX_NONE, IDX_NONE, 1, out_buf, out_cap);
 }
