@@ -40,6 +40,12 @@
 #include "app/test_w39_sheets.h"
 #include "app/test_w39_tabs_split.h"
 #include "app/test_w39_pop_ipc.h"
+#include "app/test_w40_base_plat.h"
+#include "app/test_w40_codecs_word.h"
+#include "app/test_w40_vis_3d.h"
+#include "app/test_w40_spell_json_nav.h"
+#include "app/test_w40_fmt_persist.h"
+#include "app/test_w40_editor_ime.h"
 
 static void run_wave_ext_tests(void) {
     run_w29_handle_tests();
@@ -80,4 +86,10 @@ static void run_wave_ext_tests(void) {
     run_w39_sheets_tests();
     run_w39_tabs_split_tests();
     run_w39_pop_ipc_tests();
+    run_w40_base_plat_tests();
+    run_w40_codecs_word_tests();
+    run_w40_vis_3d_tests();
+    run_w40_spell_json_nav_tests();
+    run_w40_fmt_persist_tests();
+    run_w40_editor_ime_tests();
 }

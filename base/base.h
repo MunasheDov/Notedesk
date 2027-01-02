@@ -59,6 +59,7 @@ static const i64   I64_MAX   = 0x7fffffffffffffffll;
 static const i64   I64_MIN   = (-0x7fffffffffffffffll - 1);
 static const u64   U64_MAX   = 0xffffffffffffffffull;
 static const isize ISIZE_MAX = (isize)(~((usize)0) >> 1);
+static const usize USIZE_MAX = ~(usize)0;
 
 #define countof(a) ((isize)(sizeof(a) / sizeof(*(a))))
 #define KB(n)      ((isize)(n) << 10)
