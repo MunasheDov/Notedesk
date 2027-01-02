@@ -25,10 +25,12 @@ enum {
     NTOAST_BG_ALPHA       = 232,
     NTOAST_BORDER_ALPHA   = 235,
     NTOAST_TIP_HASH_SHIFT = 32,
+    NTOAST_HDR_GUARD_MIN  = 110,
 };
 
 static const f64 NTOAST_HOLD_SEC     = 0.85;
 static const f64 NTOAST_FADE_SEC     = 0.25;
+static const f32 NTOAST_HDR_GUARD_DP = 140.0f;
 static const f32 NTOAST_ROUND_HALF   = 0.5f;
 static const f32 NTOAST_CHK_THK_MIN  = 1.35f;
 static const f32 NTOAST_CHK_THK_BASE = 1.5f;
@@ -156,16 +158,29 @@ static void note_toast_tick_and_draw(NoteApp *app, SwCanvas *c, const ThemePalet
 
     Rect ed = app->anchors.editor_rect;
     if (ed.w <= 0 || ed.h <= 0) ed = rect_make(0, 0, c->w, c->h);
+    if (app->anchors.status_h > 0 && app->anchors.status_rect.y > ed.y &&
+        ed.y + ed.h > app->anchors.status_rect.y) {
+        ed.h = app->anchors.status_rect.y - ed.y;
+    }
+
+    const NoteTab *atab = note_app_active_tab(app);
+    b32 hdr_view = (atab && (atab->view_id == VIEW_TABLE || atab->view_id == VIEW_SQLITE ||
+                             (atab->md_wysiwyg && syn_lang_is_table(atab->lang)))) ? 1 : 0;
+    i32 hdr_guard = ui_sc(z, NTOAST_HDR_GUARD_DP, NTOAST_HDR_GUARD_MIN);
 
     i32 px = 0;
     i32 py = 0;
-    if (st->anchor_h > 0) {
+    if (hdr_view || st->anchor_h <= 0) {
+        px = ed.x + ed.w - pill_w - margin;
+        py = ed.y + ed.h - pill_h - margin;
+    } else {
         px = st->anchor_x - pill_w / 2;
         py = st->anchor_y - pill_h - gap;
         if (py < ed.y + margin) py = st->anchor_y + st->anchor_h + gap;
-    } else {
-        px = ed.x + ed.w - pill_w - margin;
-        py = ed.y + margin;
+        if (py < ed.y + hdr_guard && ed.h > hdr_guard + pill_h + margin * 2) {
+            px = ed.x + ed.w - pill_w - margin;
+            py = ed.y + ed.h - pill_h - margin;
+        }
     }
     Rect r = rect_clamp_in(rect_make(px, py, pill_w, pill_h), ed, margin);
 

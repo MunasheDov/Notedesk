@@ -34,6 +34,16 @@ static i32 note_pop_hdr_height(f32 z) {
     return ui_sc(z, POP_HDR_H_DP, POP_HDR_MIN_H);
 }
 
+static i32 note_pop_clamp_above_status(i32 h, const ChromeAnchors *ca, i32 pop_top,
+                                       i32 win_h, i32 bot_pad) {
+    i32 bot_y = (ca && ca->status_h > 0 && ca->status_rect.y > 0)
+                    ? ca->status_rect.y
+                    : (win_h - (ca ? ca->status_h : 0));
+    i32 lim = bot_y - pop_top - bot_pad;
+    if (lim <= 0) return h;
+    return i32_min(h, i32_max(POP_MIN_CLAMP_H, lim));
+}
+
 static void note_pop_step_scroll_ex(NoteUi *ui, Rect hit_r, f32 tot_h, f32 view_h,
                                     f32 wheel_dp, b32 allow_wheel, ScrollState *sc) {
     NoteApp *app = ui->app;

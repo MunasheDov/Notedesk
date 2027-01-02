@@ -23,6 +23,8 @@ static void draw_tab_list_overlay(NoteUi *ui, ChromeAnchors *ca, Rect anchor_r, 
         TLIST_CLOSE_MIN  = 20,
         TLIST_CLOSE_PAD  = 4,
         TLIST_MAX_ROWS   = 16,
+        TLIST_SHAD_LAY   = 3,
+        TLIST_SHAD_A     = 48,
         NC_TAB_CTRL_CNT  = 3,
         NC_PIN_MARK_W    = 2,
         NC_PIN_MARK_H    = 6,
@@ -36,7 +38,8 @@ static void draw_tab_list_overlay(NoteUi *ui, ChromeAnchors *ca, Rect anchor_r, 
     i32 pad = ui_sc(z, TLIST_PAD_DP, TLIST_PAD_MIN);
     i32 pop_w = i32_min(i32_max(TLIST_MIN_W, ui_sc(z, TLIST_W_DP, TLIST_MIN_W)), i32_max(1, c->w - pad * 2));
     i32 vis_rows = i32_min(app->tab_count, TLIST_MAX_ROWS);
-    i32 pop_h = i32_min(pad * 2 + i32_max(1, vis_rows) * row_h, i32_max(row_h + pad * 2, c->h - (anchor_r.y + anchor_r.h) - pad));
+    i32 bot_lim = (ca && ca->status_h > 0 && ca->status_rect.y > 0) ? ca->status_rect.y : c->h;
+    i32 pop_h = i32_min(pad * 2 + i32_max(1, vis_rows) * row_h, i32_max(row_h + pad * 2, bot_lim - (anchor_r.y + anchor_r.h) - pad));
     i32 px = i32_clamp(pad, anchor_r.x + anchor_r.w - pop_w, i32_max(pad, c->w - pop_w - pad));
     i32 py = anchor_r.y + anchor_r.h + 2;
     Rect pr = rect_make(px, py, pop_w, pop_h);
@@ -48,15 +51,17 @@ static void draw_tab_list_overlay(NoteUi *ui, ChromeAnchors *ca, Rect anchor_r, 
             return;
         }
     }
-    if (ui->f.allow_input && inp->btn_pressed[OS_MBTN_LEFT] &&
-        !ui_region_contains(pr, inp->mouse_x, inp->mouse_y) &&
-        !ui_region_contains(anchor_r, inp->mouse_x, inp->mouse_y)) {
+    b32 allow_click = (ui->f.allow_input && (!ca || !ca->clicked_chrome_toggle)) ? 1 : 0;
+    if (allow_click && (inp->btn_pressed[OS_MBTN_LEFT] || inp->btn_pressed[OS_MBTN_RIGHT]) &&
+        !ui_region_contains(pr, inp->mouse_x, inp->mouse_y)) {
         v3->tab_list_open = 0;
         *ui->f.needs_redraw = 1;
         return;
     }
 
-    note_surface_begin(c, NOTE_WT_CHROME_BAR, STR("tab_list_popup"), pr, UI_WF_NONE);
+    UI_VERIFY_LAYER(c, UI_LAYER_POPOVER);
+    note_surface_begin(c, NOTE_WT_POPOVER, STR("tab_list_popup"), pr, UI_WF_NONE);
+    draw_soft_shadow(c, pr, TLIST_SHAD_LAY, TLIST_SHAD_A);
     draw_rect_fill(c, pr, th->bar_bg);
     draw_rect_fill(c, rect_get_top(pr, 1), th->bar_border);
     draw_rect_fill(c, rect_get_bottom(pr, 1), th->bar_border);
@@ -88,9 +93,9 @@ static void draw_tab_list_overlay(NoteUi *ui, ChromeAnchors *ca, Rect anchor_r, 
         if (is_act) draw_rect_fill(c, rr, th->accent_bg);
         else if (rhot) draw_rect_fill(c, rr, th->hover_bg);
 
-        if (xhot && inp->btn_pressed[OS_MBTN_LEFT]) {
+        if (xhot && allow_click && inp->btn_pressed[OS_MBTN_LEFT]) {
             close_idx = ti;
-        } else if (rhot && inp->btn_pressed[OS_MBTN_LEFT]) {
+        } else if (rhot && allow_click && inp->btn_pressed[OS_MBTN_LEFT]) {
             switch_idx = ti;
         }
 
@@ -112,7 +117,7 @@ static void draw_tab_list_overlay(NoteUi *ui, ChromeAnchors *ca, Rect anchor_r, 
     }
     canvas_pop_clip(c);
     note_surface_end(c);
-    (void)ca;
+    UI_VERIFY_LAYER(c, UI_LAYER_BG);
 
     if (close_idx >= 0) {
         note_app_close_tab(app, close_idx, 0);
@@ -122,6 +127,143 @@ static void draw_tab_list_overlay(NoteUi *ui, ChromeAnchors *ca, Rect anchor_r, 
         v3->tab_list_open = 0;
         *ui->f.needs_redraw = 1;
     }
+}
+
+typedef struct {
+    i32   tabs_h;
+    i32   f12;
+    i32   lh12;
+    i32   gap_m;
+    i32   tab_x_w;
+    f32   dot_r;
+    i32   dot_d;
+    Color dirty_dot_col;
+    Color warn_col;
+    b32   drag_vis;
+} TabDrawCtx;
+
+static void draw_tab_bar_item(NoteUi *ui, ChromeAnchors *ca, const TabDrawCtx *tc,
+                              i32 ti, Str tlabel, Rect tr, Rect clip_r,
+                              i32 *io_close_idx, i32 *io_switch_idx) {
+    enum { NC_PIN_MARK_W = 2, NC_PIN_MARK_H = 6, NC_PIN_MARK_HALF = 3, NC_MISS_ACT_A = 44, NC_MISS_INACT_A = 28 };
+    NoteApp *app = ui->app;
+    SwCanvas *c = ui->f.c;
+    const OS_Input *inp = ui->f.inp;
+    const ThemePalette *th = ui->th;
+    const NoteTab *nt = &app->tabs[ti];
+    const char *base_t = nt->display_title[0] ? nt->display_title : (nt->is_diff ? note_tr_c(app, "Diff") : note_tr_c(app, "Scratch"));
+    b32 is_miss = (!nt->is_diff && nt->missing_file) ? 1 : 0;
+    b32 is_dirty = (!nt->is_diff && !nt->is_scratch && nt->doc.dirty) ? 1 : 0;
+    b32 has_dot = (is_dirty || nt->is_diff || is_miss) ? 1 : 0;
+    b32 is_pin = note_tab_is_pinned(nt);
+
+    if (tr.x + tr.w <= clip_r.x || tr.x >= clip_r.x + clip_r.w) return;
+
+    const NoteAppV3State *v3_anim = note_app_v3_get(app);
+    i32 anim_dx = v3_anim ? (i32)v3_anim->tab_anim_off_x[ti] : 0;
+    Rect dtr = rect_make(tr.x + anim_dx, tr.y, tr.w, tr.h);
+    Rect hit_tr = rect_intersect(dtr, clip_r);
+    if (hit_tr.w <= 0 || hit_tr.h <= 0) return;
+
+    b32 is_act = (ti == app->active_tab);
+    b32 is_drag_src = (tc->drag_vis && ti == tab_h_to_idx0(app->dragging_tab));
+
+    Rect xr = rect_make(dtr.x + dtr.w - tc->tab_x_w, dtr.y, tc->tab_x_w, i32_max(1, dtr.h - 1));
+    b32 show_close = (!is_pin && dtr.w >= tc->tab_x_w * 2) ? 1 : 0;
+    Rect hit_xr = show_close ? rect_intersect(xr, clip_r) : rect_make(0, 0, 0, 0);
+    b32 close_vis = (show_close && hit_xr.w >= NC_MIN_TAB_XW / 2 && hit_xr.h > 0) ? 1 : 0;
+
+    b32 thot = note_tab_begin(c, inp, ui->f.allow_input, tlabel, hit_tr);
+    b32 xhot = close_vis && ui->f.allow_input && ui_region_contains(hit_xr, inp->mouse_x, inp->mouse_y);
+    if (thot && !xhot && app->tab_drag_state == TAB_DRAG_IDLE && app->popover == POP_NONE) {
+        if (is_miss) {
+            Str mtip = str_fmt(&app->frame, "Missing file: %s (auto-reloads when restored)",
+                               nt->path[0] ? nt->path : base_t);
+            chrome_set_tooltip(ui, ca, hit_tr, mtip, 1);
+        } else if (nt->is_diff) {
+            chrome_set_tooltip(ui, ca, hit_tr, tlabel, 1);
+        } else {
+            app->tab_hover_hit_frame = 1;
+            app->tab_hover_rect = hit_tr;
+            if (tab_h_to_idx0(app->tab_hover) != ti) {
+                app->tab_hover = tab_h_from_idx0(ti);
+                app->tab_hover_since_sec = ui->now_sec;
+            }
+        }
+    }
+
+    Rect vis_tr = rect_get_top(dtr, i32_max(1, dtr.h - 1));
+    draw_rect_fill(c, vis_tr, is_drag_src ? th->input_bg : (is_act ? th->bar_bg : th->tab_bg));
+    if (is_miss && !is_drag_src) {
+        draw_rect_fill(c, vis_tr, rgba(tc->warn_col.r, tc->warn_col.g, tc->warn_col.b,
+                                       is_act ? (u8)NC_MISS_ACT_A : (u8)NC_MISS_INACT_A));
+    }
+    if (thot && !is_act && !is_drag_src) draw_rect_fill(c, vis_tr, th->hover_bg);
+    draw_rect_fill(c, rect_get_right(dtr, 1), th->bar_border);
+    if (is_act && !is_drag_src) {
+        draw_rect_fill(c, rect_make(dtr.x, tc->tabs_h - 1, i32_max(1, dtr.w - 1), 1), th->bar_bg);
+        draw_rect_fill(c, rect_make(dtr.x, 0, i32_max(1, dtr.w - 1), NC_TAB_STRIPE_H),
+                       is_miss ? tc->warn_col : th->accent_bg);
+    } else if (is_miss && !is_drag_src) {
+        draw_rect_fill(c, rect_make(dtr.x, 0, i32_max(1, dtr.w - 1), NC_TAB_STRIPE_H), tc->warn_col);
+    }
+
+    if (xhot) {
+        *ui->f.cursor = OS_CURSOR_HAND;
+        if (inp->btn_pressed[OS_MBTN_LEFT]) *io_close_idx = ti;
+    } else if (thot) {
+        *ui->f.cursor = OS_CURSOR_HAND;
+        if (inp->btn_pressed[OS_MBTN_MIDDLE]) *io_close_idx = ti;
+        else if (inp->btn_pressed[OS_MBTN_LEFT]) {
+            *io_switch_idx = ti;
+            note_tab_drag_begin(app, ti, inp->mouse_x, inp->mouse_y, tr.x);
+        }
+    }
+    if (ui_region_contains(hit_tr, inp->mouse_x, inp->mouse_y) && ui->f.allow_input &&
+        inp->btn_pressed[OS_MBTN_RIGHT] && app->tab_drag_state == TAB_DRAG_IDLE) {
+        note_app_open_context_menu(app, CTX_TAB, inp->mouse_x, inp->mouse_y, ti);
+        ca->clicked_chrome_toggle = 1;
+        *ui->f.needs_redraw = 1;
+    }
+
+    i32 tab_ty = dtr.y + (dtr.h - tc->lh12) / 2;
+    i32 content_r = dtr.x + dtr.w - (show_close ? (tc->tab_x_w + tc->gap_m) : tc->gap_m);
+    i32 text_x = dtr.x + tc->gap_m;
+    if (has_dot && text_x + tc->dot_d <= content_r) {
+        Color dcol = is_miss ? tc->warn_col : (nt->is_diff ? th->accent_bg : tc->dirty_dot_col);
+        if (is_drag_src) dcol.a = NC_DRAG_DIM_A;
+        else if (nt->is_diff && !is_act) dcol.a = NC_WIN_UNFOCUSED_A;
+        canvas_push_clip(c, rect_make(text_x, dtr.y, i32_max(0, content_r - text_x), i32_max(1, dtr.h - 1)));
+        draw_circle_aa(c, (f32)text_x + tc->dot_r, (f32)dtr.y + (f32)(dtr.h - 1) * NC_HALF_F32,
+                       tc->dot_r, dcol, rgba(0, 0, 0, 0), 0.0f);
+        canvas_pop_clip(c);
+        text_x += tc->dot_d + tc->gap_m;
+    }
+    if (is_pin && text_x + tc->gap_m <= content_r) {
+        draw_rect_fill(c, rect_make(dtr.x + NC_PIN_MARK_W, dtr.y + dtr.h / 2 - NC_PIN_MARK_HALF,
+                                    NC_PIN_MARK_W, NC_PIN_MARK_H), th->accent_bg);
+        text_x += NC_PIN_MARK_W;
+    }
+    i32 clip_w = i32_max(0, content_r - text_x);
+    if (clip_w > 0) {
+        canvas_push_clip(c, rect_make(text_x, dtr.y, clip_w, dtr.h));
+        Color title_col = is_miss ? tc->warn_col : (is_act ? th->text : th->muted_text);
+        if (is_drag_src) title_col.a = NC_DRAG_DIM_A;
+        else if (is_miss && !is_act) title_col.a = NC_WIN_UNFOCUSED_A;
+        draw_text(c, is_act ? OS_FONT_BOLD : OS_FONT_REGULAR, tc->f12, text_x, tab_ty, tlabel, title_col);
+        canvas_pop_clip(c);
+    }
+
+    if (close_vis) {
+        Color x_col = xhot ? th->danger_fg : th->muted_text;
+        if (is_drag_src) x_col.a = NC_DRAG_DIM_A;
+        (void)note_tab_close_hit(c, inp, ui->f.allow_input, hit_xr);
+        Rect xvis = rect_make(xr.x, xr.y, i32_max(1, xr.w - 1), xr.h);
+        if (xhot && !is_drag_src) draw_rect_fill(c, xvis, th->hover_bg);
+        ui_draw_icon_centered(c, xvis, DRAW_ICON_CLOSE, x_col, UI_ICON_RATIO);
+        note_tab_close_end(c);
+    }
+    note_tab_end(c);
 }
 
 static void draw_tab_bar(NoteUi *ui, ChromeAnchors *ca) {
@@ -148,7 +290,8 @@ static void draw_tab_bar(NoteUi *ui, ChromeAnchors *ca) {
     draw_rect_fill(c, bar, th->tab_bg);
     draw_rect_fill(c, rect_get_bottom(bar, 1), th->bar_border);
 
-    i32 gap_m = ui_sc(z, (f32)NC_GAP_M, NC_GAP_S), win_btn_w = tabs_h;
+    i32 gap_m = ui_sc(z, (f32)NC_GAP_M, NC_GAP_S);
+    i32 win_btn_w = tabs_h;
     i32 win_ctrl_w = custom_chrome ? (win_btn_w * NC_WIN_BTN_COUNT) : 0;
     Rect win_ctrl_r = rect_cut_right(&bar, win_ctrl_w);
     i32 win_ctrl_x0 = win_ctrl_r.x;
@@ -169,7 +312,8 @@ static void draw_tab_bar(NoteUi *ui, ChromeAnchors *ca) {
     mem_zero(tab_widths, sizeof(tab_widths));
     Str tab_labels[NOTE_MAX_TABS];
     mem_zero(tab_labels, sizeof(tab_labels));
-    i32 total_tabs_w = 0;
+    i32 pinned_total_w = 0;
+    i32 unpinned_total_w = 0;
 
     for (i32 ti = 0; ti < app->tab_count; ++ti) {
         const NoteTab *nt = &app->tabs[ti];
@@ -186,163 +330,91 @@ static void draw_tab_bar(NoteUi *ui, ChromeAnchors *ca) {
         i32 min_w = is_pin ? pin_min_w : norm_min_w;
         i32 max_w = is_pin ? i32_min(tab_max_w, norm_min_w) : tab_max_w;
         tab_widths[ti] = i32_clamp(min_w, want_w, i32_max(min_w, max_w));
-        total_tabs_w += tab_widths[ti];
+        if (is_pin) pinned_total_w += tab_widths[ti];
+        else unpinned_total_w += tab_widths[ti];
     }
 
+    i32 total_tabs_w = pinned_total_w + unpinned_total_w;
     i32 tab_area_max = i32_max(0, bar.w - new_tab_w - drag_min_w);
-    enum { NC_TAB_CTRL_CNT = 3, NC_PIN_MARK_W = 2, NC_PIN_MARK_H = 6, NC_PIN_MARK_HALF = 3 };
+    enum { NC_TAB_CTRL_CNT = 3 };
     b32 has_overflow = (total_tabs_w > tab_area_max && app->tab_count > 1) ? 1 : 0;
     i32 ctrl_w = has_overflow ? (scroll_btn_w * NC_TAB_CTRL_CNT) : 0;
     i32 strip_w = i32_max(0, bar.w - new_tab_w - ctrl_w);
     if (!has_overflow) strip_w = i32_min(strip_w, total_tabs_w);
 
+    /* Fitts' law tab strip: sticky pinned tabs at left, scrollable unpinned tabs to the right */
+    Rect strip = rect_make(bar.x, bar.y, strip_w, bar.h);
+    i32 pinned_w = i32_min(pinned_total_w, strip.w);
+    Rect pin_strip = rect_make(strip.x, strip.y, pinned_w, strip.h);
+    Rect unpin_strip = rect_make(strip.x + pinned_w, strip.y, i32_max(0, strip.w - pinned_w), strip.h);
+
     NoteAppV3State *v3_st = note_app_v3_ensure(app);
-    i32 max_scroll_x = has_overflow ? i32_max(0, total_tabs_w - strip_w) : 0;
+    i32 max_scroll_x = has_overflow ? i32_max(0, unpinned_total_w - unpin_strip.w) : 0;
     i32 scroll_x = 0;
     if (v3_st) {
-        if (!has_overflow) {
+        if (!has_overflow || max_scroll_x <= 0) {
             v3_st->tab_scroll_x = 0;
         } else {
-            i32 act_x = 0;
-            for (i32 ti = 0; ti < app->active_tab && ti < app->tab_count; ++ti) act_x += tab_widths[ti];
-            i32 act_w = (app->active_tab >= 0 && app->active_tab < app->tab_count) ? tab_widths[app->active_tab] : 0;
-            if (act_x < v3_st->tab_scroll_x) v3_st->tab_scroll_x = act_x;
-            else if (act_x + act_w > v3_st->tab_scroll_x + strip_w) v3_st->tab_scroll_x = act_x + act_w - strip_w;
+            b32 need_auto = (app->active_tab != v3_st->tab_scroll_last_active ||
+                             app->tab_count != v3_st->tab_scroll_last_count) ? 1 : 0;
+            if (need_auto && app->active_tab >= 0 && app->active_tab < app->tab_count &&
+                !note_tab_is_pinned(&app->tabs[app->active_tab])) {
+                i32 act_x = 0;
+                for (i32 ti = 0; ti < app->active_tab; ++ti) {
+                    if (!note_tab_is_pinned(&app->tabs[ti])) act_x += tab_widths[ti];
+                }
+                i32 act_w = tab_widths[app->active_tab];
+                if (act_x < v3_st->tab_scroll_x) v3_st->tab_scroll_x = act_x;
+                else if (act_x + act_w > v3_st->tab_scroll_x + unpin_strip.w) {
+                    v3_st->tab_scroll_x = act_x + act_w - unpin_strip.w;
+                }
+            }
             v3_st->tab_scroll_x = i32_clamp(0, v3_st->tab_scroll_x, max_scroll_x);
         }
+        v3_st->tab_scroll_last_active = app->active_tab;
+        v3_st->tab_scroll_last_count = app->tab_count;
         scroll_x = v3_st->tab_scroll_x;
     }
 
-    /* Fitts' law tab strip: flush at (0, 0), full bar height, zero dead gaps between tabs */
-    Rect strip = rect_make(bar.x, bar.y, strip_w, bar.h);
-    i32 close_tab_idx = IDX_NONE, switch_tab_idx = IDX_NONE;
+    i32 close_tab_idx = IDX_NONE;
+    i32 switch_tab_idx = IDX_NONE;
     mem_zero(ca->tab_rects, sizeof(ca->tab_rects));
 
     b32 drag_vis = (app->tab_drag_state == TAB_DRAG_ACTIVE && app->tab_count >= 1 &&
                     tab_h_is_valid(app->dragging_tab) && tab_h_to_idx0(app->dragging_tab) < app->tab_count &&
                     inp->btn_down[OS_MBTN_LEFT]);
+    TabDrawCtx tc = {
+        tabs_h, f12, fm12.line_height, gap_m, tab_x_w, dot_r, dot_d, dirty_dot_col, warn_col, drag_vis,
+    };
 
-    i32 cur_x = strip.x - scroll_x;
-    canvas_push_clip(c, strip);
-    for (i32 ti = 0; ti < app->tab_count; ++ti) {
-        const NoteTab *nt = &app->tabs[ti];
-        const char *base_t = nt->display_title[0] ? nt->display_title : (nt->is_diff ? note_tr_c(app, "Diff") : note_tr_c(app, "Scratch"));
-        b32 is_miss = (!nt->is_diff && nt->missing_file) ? 1 : 0;
-        b32 is_dirty = (!nt->is_diff && !nt->is_scratch && nt->doc.dirty) ? 1 : 0;
-        b32 has_dot = (is_dirty || nt->is_diff || is_miss) ? 1 : 0;
-        b32 is_pin = note_tab_is_pinned(nt);
-        Str tlabel = tab_labels[ti];
-
-        i32 tw = tab_widths[ti];
-        Rect tr = rect_make(cur_x, strip.y, tw, strip.h);
-        cur_x += tw;
-        ca->tab_rects[ti] = tr;
-        if (tr.x + tr.w <= strip.x || tr.x >= strip.x + strip.w) continue;
-
-        const NoteAppV3State *v3_anim = note_app_v3_get(app);
-        i32 anim_dx = v3_anim ? (i32)v3_anim->tab_anim_off_x[ti] : 0;
-        Rect dtr = rect_make(tr.x + anim_dx, tr.y, tr.w, tr.h);
-
-        b32 is_act = (ti == app->active_tab);
-        b32 is_drag_src = (drag_vis && ti == tab_h_to_idx0(app->dragging_tab));
-
-        Rect xr = rect_make(dtr.x + dtr.w - tab_x_w, dtr.y, tab_x_w, i32_max(1, dtr.h - 1));
-        b32 show_close = (!is_pin && dtr.w >= tab_x_w * 2) ? 1 : 0;
-
-        b32 thot = note_tab_begin(c, inp, ui->f.allow_input, tlabel, dtr);
-        b32 xhot = show_close && ui->f.allow_input && ui_region_contains(xr, inp->mouse_x, inp->mouse_y);
-        if (thot && !xhot && app->tab_drag_state == TAB_DRAG_IDLE && app->popover == POP_NONE) {
-            if (is_miss) {
-                Str mtip = str_fmt(&app->frame, "Missing file: %s (auto-reloads when restored)",
-                                   nt->path[0] ? nt->path : base_t);
-                chrome_set_tooltip(ui, ca, dtr, mtip, 1);
-            } else if (nt->is_diff) {
-                chrome_set_tooltip(ui, ca, dtr, tlabel, 1);
-            } else {
-                app->tab_hover_hit_frame = 1;
-                app->tab_hover_rect = dtr;
-                if (tab_h_to_idx0(app->tab_hover) != ti) {
-                    app->tab_hover = tab_h_from_idx0(ti);
-                    app->tab_hover_since_sec = ui->now_sec;
-                }
-            }
+    if (pin_strip.w > 0) {
+        i32 cur_x = pin_strip.x;
+        canvas_push_clip(c, pin_strip);
+        for (i32 ti = 0; ti < app->tab_count; ++ti) {
+            if (!note_tab_is_pinned(&app->tabs[ti])) continue;
+            i32 tw = tab_widths[ti];
+            Rect tr = rect_make(cur_x, pin_strip.y, tw, pin_strip.h);
+            cur_x += tw;
+            ca->tab_rects[ti] = tr;
+            draw_tab_bar_item(ui, ca, &tc, ti, tab_labels[ti], tr, pin_strip, &close_tab_idx, &switch_tab_idx);
         }
-
-        Rect vis_tr = rect_get_top(dtr, i32_max(1, dtr.h - 1));
-        draw_rect_fill(c, vis_tr, is_drag_src ? th->input_bg : (is_act ? th->bar_bg : th->tab_bg));
-        if (is_miss && !is_drag_src) {
-            enum { NC_MISS_ACT_A = 44, NC_MISS_INACT_A = 28 };
-            draw_rect_fill(c, vis_tr, rgba(warn_col.r, warn_col.g, warn_col.b,
-                                           is_act ? (u8)NC_MISS_ACT_A : (u8)NC_MISS_INACT_A));
-        }
-        if (thot && !is_act && !is_drag_src) draw_rect_fill(c, vis_tr, th->hover_bg);
-        draw_rect_fill(c, rect_get_right(dtr, 1), th->bar_border);
-        if (is_act && !is_drag_src) {
-            draw_rect_fill(c, rect_make(dtr.x, tabs_h - 1, i32_max(1, dtr.w - 1), 1), th->bar_bg);
-            draw_rect_fill(c, rect_make(dtr.x, 0, i32_max(1, dtr.w - 1), NC_TAB_STRIPE_H),
-                           is_miss ? warn_col : th->accent_bg);
-        } else if (is_miss && !is_drag_src) {
-            draw_rect_fill(c, rect_make(dtr.x, 0, i32_max(1, dtr.w - 1), NC_TAB_STRIPE_H), warn_col);
-        }
-
-        if (xhot) {
-            *ui->f.cursor = OS_CURSOR_HAND;
-            if (inp->btn_pressed[OS_MBTN_LEFT]) close_tab_idx = ti;
-        } else if (thot) {
-            *ui->f.cursor = OS_CURSOR_HAND;
-            if (inp->btn_pressed[OS_MBTN_MIDDLE]) close_tab_idx = ti;
-            else if (inp->btn_pressed[OS_MBTN_LEFT]) {
-                switch_tab_idx = ti;
-                note_tab_drag_begin(app, ti, inp->mouse_x, inp->mouse_y, tr.x);
-            }
-        }
-        if (ui_region_contains(dtr, inp->mouse_x, inp->mouse_y) && ui->f.allow_input &&
-            inp->btn_pressed[OS_MBTN_RIGHT] && app->tab_drag_state == TAB_DRAG_IDLE) {
-            note_app_open_context_menu(app, CTX_TAB, inp->mouse_x, inp->mouse_y, ti);
-            ca->clicked_chrome_toggle = 1;
-            *ui->f.needs_redraw = 1;
-        }
-
-        i32 tab_ty = dtr.y + (dtr.h - fm12.line_height) / 2;
-        i32 content_r = dtr.x + dtr.w - (show_close ? (tab_x_w + gap_m) : gap_m);
-        i32 text_x = dtr.x + gap_m;
-        if (has_dot && text_x + dot_d <= content_r) {
-            Color dcol = is_miss ? warn_col : (nt->is_diff ? th->accent_bg : dirty_dot_col);
-            if (is_drag_src) dcol.a = NC_DRAG_DIM_A;
-            else if (nt->is_diff && !is_act) dcol.a = NC_WIN_UNFOCUSED_A;
-            canvas_push_clip(c, rect_make(text_x, dtr.y, i32_max(0, content_r - text_x), i32_max(1, dtr.h - 1)));
-            draw_circle_aa(c, (f32)text_x + dot_r, (f32)dtr.y + (f32)(dtr.h - 1) * NC_HALF_F32,
-                           dot_r, dcol, rgba(0, 0, 0, 0), 0.0f);
-            canvas_pop_clip(c);
-            text_x += dot_d + gap_m;
-        }
-        if (is_pin && text_x + gap_m <= content_r) {
-            draw_rect_fill(c, rect_make(dtr.x + NC_PIN_MARK_W, dtr.y + dtr.h / 2 - NC_PIN_MARK_HALF,
-                                        NC_PIN_MARK_W, NC_PIN_MARK_H), th->accent_bg);
-            text_x += NC_PIN_MARK_W;
-        }
-        i32 clip_w = i32_max(0, content_r - text_x);
-        if (clip_w > 0) {
-            canvas_push_clip(c, rect_make(text_x, dtr.y, clip_w, dtr.h));
-            Color title_col = is_miss ? warn_col : (is_act ? th->text : th->muted_text);
-            if (is_drag_src) title_col.a = NC_DRAG_DIM_A;
-            else if (is_miss && !is_act) title_col.a = NC_WIN_UNFOCUSED_A;
-            draw_text(c, is_act ? OS_FONT_BOLD : OS_FONT_REGULAR, f12, text_x, tab_ty, tlabel, title_col);
-            canvas_pop_clip(c);
-        }
-
-        if (show_close) {
-            Color x_col = xhot ? th->danger_fg : th->muted_text;
-            if (is_drag_src) x_col.a = NC_DRAG_DIM_A;
-            (void)note_tab_close_hit(c, inp, ui->f.allow_input, xr);
-            Rect xvis = rect_make(xr.x, xr.y, i32_max(1, xr.w - 1), xr.h);
-            if (xhot && !is_drag_src) draw_rect_fill(c, xvis, th->hover_bg);
-            ui_draw_icon_centered(c, xvis, DRAW_ICON_CLOSE, x_col, UI_ICON_RATIO);
-            note_tab_close_end(c);
-        }
-        note_tab_end(c);
+        canvas_pop_clip(c);
     }
-    canvas_pop_clip(c);
+
+    if (unpin_strip.w > 0) {
+        i32 cur_x = unpin_strip.x - scroll_x;
+        canvas_push_clip(c, unpin_strip);
+        for (i32 ti = 0; ti < app->tab_count; ++ti) {
+            if (note_tab_is_pinned(&app->tabs[ti])) continue;
+            i32 tw = tab_widths[ti];
+            Rect tr = rect_make(cur_x, unpin_strip.y, tw, unpin_strip.h);
+            cur_x += tw;
+            ca->tab_rects[ti] = tr;
+            draw_tab_bar_item(ui, ca, &tc, ti, tab_labels[ti], tr, unpin_strip, &close_tab_idx, &switch_tab_idx);
+        }
+        canvas_pop_clip(c);
+    }
+
     if (!app->tab_hover_hit_frame) {
         app->tab_hover = tab_h_nil();
         app->tab_hover_since_sec = 0.0;
@@ -350,12 +422,14 @@ static void draw_tab_bar(NoteUi *ui, ChromeAnchors *ca) {
 
     i32 ctrl_x = strip.x + strip.w;
     i32 plus_h = i32_max(NC_MIN_NEW_TAB_H, tabs_h - 1);
+    Rect prev_r = rect_make(0, 0, 0, 0);
+    Rect next_r = rect_make(0, 0, 0, 0);
     Rect list_btn_r = rect_make(0, 0, 0, 0);
     if (has_overflow && v3_st) {
         enum { NC_TAB_SCROLL_STEP_MIN = 80 };
         i32 step = i32_max(NC_TAB_SCROLL_STEP_MIN, norm_min_w);
-        Rect prev_r = rect_make(ctrl_x, 0, scroll_btn_w, plus_h);
-        Rect next_r = rect_make(ctrl_x + scroll_btn_w, 0, scroll_btn_w, plus_h);
+        prev_r = rect_make(ctrl_x, 0, scroll_btn_w, plus_h);
+        next_r = rect_make(ctrl_x + scroll_btn_w, 0, scroll_btn_w, plus_h);
         list_btn_r = rect_make(ctrl_x + scroll_btn_w * 2, 0, scroll_btn_w, plus_h);
         UiBtnResult pres = ui_button(&ui->f, prev_r, STR("<"), f12, (v3_st->tab_scroll_x > 0), 0, 0, 1);
         UiBtnResult nres = ui_button(&ui->f, next_r, STR(">"), f12, (v3_st->tab_scroll_x < max_scroll_x), 0, 0, 1);
@@ -374,6 +448,13 @@ static void draw_tab_bar(NoteUi *ui, ChromeAnchors *ca) {
             *ui->f.needs_redraw = 1;
         }
         ctrl_x += scroll_btn_w * NC_TAB_CTRL_CNT;
+    }
+    if (v3_st) {
+        v3_st->tab_list_has_overflow = has_overflow;
+        v3_st->tab_list_btn_rect = list_btn_r;
+        v3_st->tab_scroll_l_rect = prev_r;
+        v3_st->tab_scroll_r_rect = next_r;
+        if (!has_overflow) v3_st->tab_list_open = 0;
     }
 
     i32 plus_x = i32_min(ctrl_x, i32_max(0, win_ctrl_x0 - new_tab_w));
@@ -409,9 +490,6 @@ static void draw_tab_bar(NoteUi *ui, ChromeAnchors *ca) {
         *ui->f.needs_redraw = 1;
     } else if (switch_tab_idx >= 0 && switch_tab_idx != app->active_tab) {
         if (note_app_switch_tab(app, switch_tab_idx, ui->now_sec)) *ui->f.needs_redraw = 1;
-    }
-    if (has_overflow && v3_st && v3_st->tab_list_open) {
-        draw_tab_list_overlay(ui, ca, list_btn_r, f12, z);
     }
     note_surface_end(c);
 }

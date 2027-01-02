@@ -706,22 +706,43 @@ static void chrome_goto_submit(NoteApp *app, NoteTab *tab) {
 static void chrome_draw_clearable_box(NoteUi *ui, ChromeAnchors *ca, Rect slot, TextBox *tb,
                                       Str placeholder, NoteFocusKind focus_kind) {
     NoteApp *app = ui->app;
-    Rect clr_r = (tb->len > 0 && slot.w > slot.h * 2) ? rect_cut_right(&slot, slot.h) : rect_make(0, 0, 0, 0);
-    if (ui_textbox(&ui->f, slot, tb, placeholder, app->focus == focus_kind)) {
+    SwCanvas *c = ui->f.c;
+    const UiStyle *st = ui->f.style;
+    b32 focused = (app->focus == focus_kind) ? 1 : 0;
+    Rect outer = slot;
+    b32 has_pad = (outer.w > outer.h * 2) ? 1 : 0;
+    Rect clr_slot = has_pad ? rect_cut_right(&slot, outer.h) : rect_make(0, 0, 0, 0);
+    if (ui_textbox(&ui->f, slot, tb, placeholder, focused)) {
         ca->textbox_clicked = 1;
         app->focus = focus_kind;
         *ui->f.needs_redraw = 1;
     }
-    if (clr_r.w > 0) {
-        UiBtnResult cr = ui_icon_button(&ui->f, clr_r, DRAW_ICON_CLOSE, 1, 0, 0, 1);
-        if (cr.clicked) {
-            textbox_clear(tb);
-            chrome_find_reset_cache(app);
-            app->focus = focus_kind;
-            ca->textbox_clicked = 1;
-            *ui->f.needs_redraw = 1;
+    if (has_pad) {
+        Color bdr = focused ? st->active_border : st->input_border;
+        draw_rect_fill(c, clr_slot, st->input_bg);
+        draw_rect_fill(c, rect_make(slot.x + slot.w - 1, outer.y + 1, 1, i32_max(0, outer.h - 2)), st->input_bg);
+        draw_rect_fill(c, rect_get_top(clr_slot, 1), bdr);
+        draw_rect_fill(c, rect_get_bottom(clr_slot, 1), bdr);
+        draw_rect_fill(c, rect_get_right(clr_slot, 1), bdr);
+        Rect clr_r = rect_make(clr_slot.x, clr_slot.y + 1, i32_max(1, clr_slot.w - 1), i32_max(1, clr_slot.h - 2));
+        if (tb->len > 0) {
+            UiBtnResult cr = ui_icon_button(&ui->f, clr_r, DRAW_ICON_CLOSE, 1, 0, 0, 1);
+            if (cr.clicked) {
+                textbox_clear(tb);
+                chrome_find_reset_cache(app);
+                app->focus = focus_kind;
+                ca->textbox_clicked = 1;
+                *ui->f.needs_redraw = 1;
+            }
+            if (cr.hovered) chrome_set_tooltip(ui, ca, clr_r, note_tr(app, STR("Clear")), 1);
+        } else if (ui->f.allow_input && ui_region_contains(clr_r, ui->f.inp->mouse_x, ui->f.inp->mouse_y)) {
+            if (ui->f.cursor) *ui->f.cursor = OS_CURSOR_IBEAM;
+            if (ui->f.inp->btn_pressed[OS_MBTN_LEFT]) {
+                ca->textbox_clicked = 1;
+                app->focus = focus_kind;
+                *ui->f.needs_redraw = 1;
+            }
         }
-        if (cr.hovered) chrome_set_tooltip(ui, ca, clr_r, note_tr(app, STR("Clear")), 1);
     }
 }
 

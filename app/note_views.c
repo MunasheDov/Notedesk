@@ -247,6 +247,13 @@ static b32 note_handle_global_shortcuts(NoteApp *app, NoteTab *tab, const OS_Inp
             app->save_toast.active = 0;
             *out_redraw = 1;
         }
+        NoteAppV3State *v3_esc = app->v3_app ? (NoteAppV3State *)app->v3_app : 0;
+        if (k == OS_KEY_ESCAPE && v3_esc && v3_esc->tab_list_open) {
+            v3_esc->tab_list_open = 0;
+            *out_redraw = 1;
+            consumed = 1;
+            continue;
+        }
         if (k == OS_KEY_ESCAPE && app->popover != POP_NONE) {
             if (app->popover == POP_HELP) {
                 note_help_float_set_open(app, 0, app->help_sheet_tab);
@@ -313,7 +320,9 @@ static b32 note_handle_global_shortcuts(NoteApp *app, NoteTab *tab, const OS_Inp
 
 static b32 note_try_wheel_switch_tab(NoteApp *app, const ChromeAnchors *ca,
                                      const OS_Input *inp, f64 now_sec) {
+    const NoteAppV3State *v3w = note_app_v3_get(app);
     if (!app || !ca || !inp || app->popover != POP_NONE || ca->autoscroll_swallow ||
+        (v3w && v3w->tab_list_open) ||
         app->autoscroll.mode != NOTE_AUTOSCROLL_IDLE || app->tab_drag_state != TAB_DRAG_IDLE ||
         app->tab_count <= 1) {
         return 0;
@@ -688,6 +697,8 @@ b32 note_app_update_and_render(NoteApp *app, const OS_Input *inp, SwCanvas *canv
             if (submit) {
                 for (isize ki = 0; !inp->ime_active && ki < inp->key_count; ++ki) {
                     if (inp->keys[ki].key == OS_KEY_RETURN) {
+                        u32 km = inp->keys[ki].mods & (OS_MOD_CTRL | OS_MOD_SHIFT | OS_MOD_ALT);
+                        if (km == (OS_MOD_CTRL | OS_MOD_ALT)) continue;
                         b32 back = (inp->keys[ki].mods & OS_MOD_SHIFT) != 0;
                         chrome_find_step_ex(app, tab, back, inp->keys[ki].is_repeat);
                     }
@@ -698,8 +709,18 @@ b32 note_app_update_and_render(NoteApp *app, const OS_Input *inp, SwCanvas *canv
             b32 submit = 0;
             if (textbox_handle_input(&app->replace_box, inp, &app->frame, &submit)) pre_redraw = 1;
             if (submit && tab) {
-                (void)chrome_find_replace_one(app, tab, now_sec);
-                pre_redraw = 1;
+                b32 rep_all = 0;
+                for (isize ki = 0; !inp->ime_active && ki < inp->key_count; ++ki) {
+                    u32 km = inp->keys[ki].mods & (OS_MOD_CTRL | OS_MOD_SHIFT | OS_MOD_ALT);
+                    if (inp->keys[ki].key == OS_KEY_RETURN && km == (OS_MOD_CTRL | OS_MOD_ALT)) {
+                        rep_all = 1;
+                        break;
+                    }
+                }
+                if (!rep_all) {
+                    (void)chrome_find_replace_one(app, tab, now_sec);
+                    pre_redraw = 1;
+                }
             }
         } else if (app->focus == FOCUS_GOTO && app->goto_open) {
             b32 submit = 0;
@@ -772,11 +793,13 @@ b32 note_app_update_and_render(NoteApp *app, const OS_Input *inp, SwCanvas *canv
     b32 mid_redraw = 0;
     b32 help_open = note_help_float_is_open(app);
     b32 help_blocks = help_open && note_help_float_blocks_point(app, canvas->w, canvas->h, z, inp->mouse_x, inp->mouse_y);
+    const NoteAppV3State *v3_cur = note_app_v3_get(app);
+    b32 tab_list_open = (!app->distraction_free && v3_cur && v3_cur->tab_list_open) ? 1 : 0;
     NoteUi ui = {
         .app = app, .th = th, .now_sec = now_sec,
         .f = { .c = canvas, .inp = inp, .style = &uist, .scale = z, .dt = frame_dt,
                .allow_input = ((app->popover == POP_NONE || app->popover == POP_HELP) &&
-                               !help_blocks && !ca->autoscroll_swallow &&
+                               !help_blocks && !tab_list_open && !ca->autoscroll_swallow &&
                                app->autoscroll.mode == NOTE_AUTOSCROLL_IDLE) ? 1 : 0,
                .cursor = &cursor, .needs_redraw = &mid_redraw },
     };
@@ -785,7 +808,7 @@ b32 note_app_update_and_render(NoteApp *app, const OS_Input *inp, SwCanvas *canv
     app->hover_tooltip.visible_now = 0;
     PROF_BEGIN("note_fast_paint");
     b32 ed_ok = (app->overlay_count <= 0 && !note_diff_is_active(app)) ? 1 : 0;
-    b32 fast_hit = !inp->drag_hovering &&
+    b32 fast_hit = !inp->drag_hovering && !tab_list_open &&
                    (help_open
                         ? (ed_ok && note_try_help_float_fast_paint(&ui, ca))
                         : ((ed_ok && !note_polish_fast_paint_blocked(app, tab) && note_try_fast_paint(&ui, tab, ca, caret_flipped)) ||
@@ -822,6 +845,17 @@ b32 note_app_update_and_render(NoteApp *app, const OS_Input *inp, SwCanvas *canv
         note_draw_popovers(&ui, ca);
         app->fast_paint.valid = 0;
     }
+    NoteAppV3State *v3_ovl = app->v3_app ? (NoteAppV3State *)app->v3_app : 0;
+    if (v3_ovl && v3_ovl->tab_list_open) {
+        if (app->distraction_free || app->popover != POP_NONE || !v3_ovl->tab_list_has_overflow) {
+            v3_ovl->tab_list_open = 0;
+        } else {
+            ui.f.allow_input = 1;
+            draw_tab_list_overlay(&ui, ca, v3_ovl->tab_list_btn_rect,
+                                  ui_font_px(z, app->tw.font_ui_sm), z);
+            app->fast_paint.valid = 0;
+        }
+    }
     if (note_help_float_is_open(app)) {
         ui.f.allow_input = 1;
         note_help_float_draw(&ui, ca);
@@ -847,7 +881,7 @@ b32 note_app_update_and_render(NoteApp *app, const OS_Input *inp, SwCanvas *canv
         app->hover_tooltip.hover_since_sec = 0.0;
         app->hover_tooltip.visible_now = 0;
     }
-    if (!app->distraction_free && app->popover == POP_NONE &&
+    if (!app->distraction_free && app->popover == POP_NONE && !(v3_ovl && v3_ovl->tab_list_open) &&
         !inp->drag_hovering && tab_h_is_valid(app->tab_hover)) {
         note_draw_tab_preview_card(&ui);
         app->fast_paint.valid = 0;

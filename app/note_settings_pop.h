@@ -266,7 +266,6 @@ static Str note_settings_font_render_btn_label(const NoteApp *app, OS_FontRender
 }
 
 /* ---- Height, Scrollable Layout & Submenu Rect ---- */
-
 static i32 note_settings_content_calc_h(f32 z) {
     i32 hdr = ui_sc(z, POP_SET_HDR_DP, POP_SET_HDR_MIN), chk = ui_sc(z, POP_SET_CHK_STEP_DP, POP_SET_CHK_STEP_MIN);
     i32 spd = ui_sc(z, POP_SET_SPD_DP, POP_SET_SPD_MIN), row = ui_sc(z, SPOP_ROW_STEP_DP, SPOP_ROW_MIN_H);
@@ -276,10 +275,11 @@ static i32 note_settings_content_calc_h(f32 z) {
 }
 static i32 note_settings_top_bar_h(f32 z) { return ui_sc(z, SPOP_PILL_H_DP, SPOP_PILL_MIN_H) + ui_sc(z, POP_SET_DIV_DP, POP_SET_DIV_MIN); }
 static i32 note_settings_footer_h(f32 z) { return ui_sc(z, POP_SET_DIV_DP, POP_SET_DIV_MIN) + ui_sc(z, SPOP_ROW_STEP_DP, SPOP_ROW_MIN_H) * SPOP_FOOT_ROWS; }
-static i32 note_settings_popover_calc_h(f32 z) {
-    return ui_sc(z, POP_SET_PAD_Y_DP, POP_SET_PAD_Y_MIN) * 2 + note_settings_top_bar_h(z) +
-           note_settings_content_calc_h(z) + note_settings_footer_h(z);
+static i32 note_settings_popover_calc_h_ex(f32 z, const ChromeAnchors *ca, i32 pop_top, i32 win_h) {
+    return note_pop_clamp_above_status(ui_sc(z, POP_SET_PAD_Y_DP, POP_SET_PAD_Y_MIN) * 2 + note_settings_top_bar_h(z) +
+                                       note_settings_content_calc_h(z) + note_settings_footer_h(z), ca, pop_top, win_h, POP_SET_BOT_PAD);
 }
+#define note_settings_popover_calc_h(z_) note_settings_popover_calc_h_ex((z_), ca, pop_top, win_h)
 static Rect note_settings_sub_rect(const NoteApp *app, Rect pop_rect, Rect bounds, f32 z, i32 c_w) {
     Rect empty = {0};
     if (!app || app->settings_sub_open == SETTINGS_SUB_NONE || app->settings_show_diag) return empty;
@@ -828,7 +828,7 @@ static void note_draw_settings_popover(NoteUi *ui, ChromeAnchors *ca, Rect pop_r
     i32 div_s = ui_sc(z, POP_SET_DIV_DP, POP_SET_DIV_MIN), gap_s = ui_sc(z, SPOP_GAP_DP, SPOP_GAP_MIN);
     i32 pill_h = ui_sc(z, SPOP_PILL_H_DP, SPOP_PILL_MIN_H), sb_w = ui_sc(z, POP_SB_W_DP, POP_SB_MIN_W);
 
-    Rect bounds = rect_make(0, 0, c->w, c->h);
+    Rect bounds = rect_make(0, 0, c->w, (ca->status_h > 0 && ca->status_rect.y > 0) ? ca->status_rect.y : c->h);
     b32 use_pin = (app->pop_pinned && app->settings_sub_open != SETTINGS_SUB_NONE && !app->settings_show_diag && app->pop_sub_pin_rect.w > 0);
     Rect sub_r = use_pin ? app->pop_sub_pin_rect : note_settings_sub_rect(app, pop_rect, bounds, z, c->w);
     b32 sub_open = (!app->settings_show_diag && app->settings_sub_open != SETTINGS_SUB_NONE && sub_r.w > 0);
