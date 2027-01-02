@@ -821,6 +821,14 @@ static b32 run_qa_agent(i32 jobs, char **extra_argv, i32 extra_argc) {
     return run_cmd_free(&cmd, "[QA-AGENT] tools/qa_agent_runner.py");
 }
 
+static b32 run_gauntlet(i32 jobs, char **extra_argv, i32 extra_argc) {
+    if (!build_target(HOST_OS, CFG_RELEASE, 1, 0, jobs)) return 0;
+    NobCmd cmd = {0};
+    nob_cmd_add(&cmd, "python3", "tools/gauntlet_runner.py");
+    for (i32 i = 0; i < extra_argc; ++i) nob_cmd_push(&cmd, extra_argv[i]);
+    return run_cmd_free(&cmd, "[GAUNTLET] tools/gauntlet_runner.py");
+}
+
 static b32 run_ram_sweep(i32 jobs, char **extra_argv, i32 extra_argc) {
 #ifdef _WIN32
     (void)jobs;
@@ -840,7 +848,7 @@ static b32 run_ram_sweep(i32 jobs, char **extra_argv, i32 extra_argc) {
 enum {
     OPT_CLEAN = 0, OPT_GEN, OPT_LINT, OPT_LINT_STRICT, OPT_NO_LINT,
     OPT_DEV, OPT_DEBUG, OPT_PROF, OPT_RELEASE, OPT_TEST, OPT_TEST_CORE, OPT_VERIFY_UI, OPT_FUZZ_MCTS,
-    OPT_BENCH_CHECK, OPT_RAM_SWEEP, OPT_QA_AGENT, OPT_WIN, OPT_WIN32, OPT_DOS, OPT_DOS_CHECK,
+    OPT_BENCH_CHECK, OPT_RAM_SWEEP, OPT_QA_AGENT, OPT_GAUNTLET, OPT_WIN, OPT_WIN32, OPT_DOS, OPT_DOS_CHECK,
     OPT_WIN_TEST, OPT_DIST, OPT_NDPATCH, OPT_INSTALL, OPT_KIT_CHECK, OPT_ALL, OPT_COUNT
 };
 
@@ -860,6 +868,7 @@ int main(int argc, char **argv) {
         { "release", OPT_RELEASE }, { "build", OPT_RELEASE }, { "test", OPT_TEST },
         { "test-core", OPT_TEST_CORE }, { "verify-ui", OPT_VERIFY_UI }, { "fuzz-mcts", OPT_FUZZ_MCTS },
         { "bench-check", OPT_BENCH_CHECK }, { "ram-sweep", OPT_RAM_SWEEP }, { "qa-agent", OPT_QA_AGENT },
+        { "gauntlet", OPT_GAUNTLET },
         { "win", OPT_WIN }, { "windows", OPT_WIN }, { "win32", OPT_WIN32 }, { "dos", OPT_DOS }, { "dos-check", OPT_DOS_CHECK },
         { "win-test", OPT_WIN_TEST }, { "dist", OPT_DIST }, { "ndpatch", OPT_NDPATCH },
         { "install", OPT_INSTALL }, { "kit-check", OPT_KIT_CHECK }, { "all", OPT_ALL },
@@ -882,7 +891,7 @@ int main(int argc, char **argv) {
             continue;
         }
         if (cstr_eq(a, "-h") || cstr_eq(a, "--help")) {
-            nob_print("Usage: %s [release|build|dev|debug|prof|test|test-core|verify-ui|fuzz-mcts|bench-check|ram-sweep|qa-agent|gen|lint|lint-strict|win|win-test|dist|ndpatch|install|kit-check|all|clean] [-v] [-jN] [--no-lint] [-- <tool-args>]\n", argv[0]);
+            nob_print("Usage: %s [release|build|dev|debug|prof|test|test-core|verify-ui|fuzz-mcts|bench-check|ram-sweep|qa-agent|gauntlet|gen|lint|lint-strict|win|win-test|dist|ndpatch|install|kit-check|all|clean] [-v] [-jN] [--no-lint] [-- <tool-args>]\n", argv[0]);
             return 0;
         }
         b32 matched = 0;
@@ -914,6 +923,7 @@ int main(int argc, char **argv) {
     if (opt[OPT_INSTALL]) return run_install(jobs) ? 0 : 1;
     if (opt[OPT_KIT_CHECK]) return run_kit_check(!opt[OPT_WIN] || opt[OPT_RELEASE], opt[OPT_WIN], jobs) ? 0 : 1;
     if (opt[OPT_QA_AGENT]) return run_qa_agent(jobs, extra_argv, extra_argc) ? 0 : 1;
+    if (opt[OPT_GAUNTLET]) return run_gauntlet(jobs, extra_argv, extra_argc) ? 0 : 1;
 
     if (opt[OPT_ALL]) {
         if (!build_target(TARGET_LINUX, CFG_RELEASE, 1, 0, jobs)) return 1;

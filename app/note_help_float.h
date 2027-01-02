@@ -64,12 +64,7 @@ static Rect note_help_float_calc_rect(const NoteApp *app, const NoteHelpFloatWin
 
 static b32 note_help_float_other_modal(const NoteApp *app) {
     if (!app) return 0;
-    NotePopoverKind p = app->popover;
-    return (p == POP_CONFIRM_CLOSE || p == POP_CHANGELOG || p == POP_PALETTE ||
-            p == POP_KEYBINDS || p == POP_COMPARE || p == POP_THEME_STUDIO ||
-            p == POP_LINK || p == POP_COMMENT || p == POP_HISTORY ||
-            p == POP_PLUGINS || p == POP_ABOUT || p == POP_EXPORT ||
-            p == POP_FIRST_RUN || p == POP_SESSIONS || p == POP_UPDATER) ? 1 : 0;
+    return (app->popover != POP_NONE && app->popover != POP_HELP) ? 1 : 0;
 }
 
 static u8 note_help_float_hit_edges(Rect r, f32 z, i32 mx, i32 my) {

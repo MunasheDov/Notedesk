@@ -893,3 +893,79 @@ b32 os_crash_maybe_run_viewer(int argc, char **argv) {
     }
     return 0;
 }
+
+/* ---- Bounded CoW Fork Batch Runner (Max 2 Concurrent Workers for Headless Multiverse) ---- */
+
+typedef i32 (*LinuxCowFn)(void *ctx, u8 *out_buf, isize out_cap, isize *out_len);
+
+i32 linux_cow_run_batch(LinuxCowFn fn, void **ctxs, u8 **out_bufs, isize out_cap,
+                        isize *out_lens, i32 count, i32 max_concurrent) {
+    if (!fn || !ctxs || !out_bufs || !out_lens || count <= 0 || out_cap <= 0) return 0;
+    enum { LC_COW_HARD_MAX = 2, LC_COW_CAP = 1024 };
+    i32 conc = i32_clamp(1, max_concurrent, LC_COW_HARD_MAX);
+    isize cap = isize_min(out_cap, (isize)LC_COW_CAP);
+    i32 completed = 0;
+    i32 base = 0;
+    while (base < count) {
+        i32 batch = i32_min(conc, count - base);
+        pid_t pids[LC_COW_HARD_MAX] = { 0, 0 };
+        int pfds[LC_COW_HARD_MAX][2] = { { -1, -1 }, { -1, -1 } };
+        for (i32 bi = 0; bi < batch; ++bi) {
+            i32 idx = base + bi;
+            out_lens[idx] = 0;
+            if (pipe(pfds[bi]) != 0) {
+                pfds[bi][0] = -1;
+                pfds[bi][1] = -1;
+                continue;
+            }
+            pid_t pid = fork();
+            if (pid == 0) {
+                close(pfds[bi][0]);
+                u8 local_buf[LC_COW_CAP];
+                mem_zero(local_buf, sizeof(local_buf));
+                isize n = 0;
+                (void)fn(ctxs[idx], local_buf, cap, &n);
+                n = isize_clamp(0, n, cap);
+                if (n > 0) {
+                    isize woff = 0;
+                    while (woff < n) {
+                        isize wr = (isize)write(pfds[bi][1], local_buf + woff, (usize)(n - woff));
+                        if (wr <= 0) break;
+                        woff += (isize)wr;
+                    }
+                }
+                close(pfds[bi][1]);
+                _exit(0);
+            } else if (pid > 0) {
+                close(pfds[bi][1]);
+                pfds[bi][1] = -1;
+                pids[bi] = pid;
+            } else {
+                close(pfds[bi][0]);
+                close(pfds[bi][1]);
+                pfds[bi][0] = -1;
+                pfds[bi][1] = -1;
+            }
+        }
+        for (i32 bi = 0; bi < batch; ++bi) {
+            i32 idx = base + bi;
+            if (pfds[bi][0] >= 0) {
+                isize roff = 0;
+                while (roff < cap) {
+                    isize rd = (isize)read(pfds[bi][0], out_bufs[idx] + roff, (usize)(cap - roff));
+                    if (rd <= 0) break;
+                    roff += (isize)rd;
+                }
+                close(pfds[bi][0]);
+                out_lens[idx] = roff;
+            }
+            if (pids[bi] > 0) {
+                int st = 0;
+                (void)waitpid(pids[bi], &st, 0);
+                completed++;
+            }
+        }
+        base += batch;
+    }
+    return completed;
+}

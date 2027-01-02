@@ -78,9 +78,18 @@ static void test_w26_help_float(void) {
     note_app_toggle_popover(app, POP_TOOLS);
     CHECK(app->popover == POP_TOOLS);
     CHECK(note_help_float_is_open(app) == 1);
+    CHECK(note_help_float_blocks_point(app, 1280, 720, 1.0f, 640, 360) == 0);
     note_app_close_popover(app, 1);
     CHECK(app->popover == POP_NONE);
     CHECK(note_help_float_is_open(app) == 1);
+
+    /* Status-bar dropdowns (e.g. POP_INDENT) must not be occluded by help_float */
+    note_app_toggle_popover(app, POP_INDENT);
+    CHECK(app->popover == POP_INDENT);
+    CHECK(note_help_float_is_open(app) == 1);
+    CHECK(note_help_float_blocks_point(app, 1280, 720, 1.0f, 640, 360) == 0);
+    note_app_close_popover(app, 1);
+    CHECK(app->popover == POP_NONE);
 
     /* Still blocks center once other popover closes */
     CHECK(note_help_float_blocks_point(app, 1280, 720, 1.0f, 640, 360) == 1);

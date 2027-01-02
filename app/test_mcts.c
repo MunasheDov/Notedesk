@@ -730,9 +730,12 @@ static i32 mcts_apply_action(MctsEngine *e, MctsSession *s, const MctsAction *ac
     return viols;
 }
 
-static i32 mcts_run_fuzzer(MctsSession *s, u64 seed, i32 total_steps, MctsEngine *e) {
+#include "app/test_mcts_multiverse.h"
+
+static i32 mcts_run_fuzzer(MctsSession *s, u64 seed, i32 total_steps, MctsEngine *e, MctsGauntletExt *gx) {
     mem_zero(e, sizeof(*e));
     e->rng = seed ? seed : 0x4D4354530001ull;
+    if (gx && gx->corpus_path) mcts_corpus_load(&gx->corpus, gx->corpus_path);
     mcts_tmp_path(e->sqlite_seed_path, PATH_CAP, "seed.db");
     u8 *db = (u8 *)os_mem_alloc(2048u);
     if (db) {
@@ -751,17 +754,24 @@ static i32 mcts_run_fuzzer(MctsSession *s, u64 seed, i32 total_steps, MctsEngine
     i32 rollout = 0;
     i32 viols = 0;
     while (step < total_steps && viols == 0) {
-        mcts_load_seed_doc(e->sqlite_seed_path, s, rollout % MCTS_SEED_COUNT);
+        i32 seed_idx = rollout % MCTS_SEED_COUNT;
+        b32 use_corpus = (gx && gx->corpus.count > 0 && (rollout % 3) == 1) ? 1 : 0;
+        const MctsCorpusItem *cit = use_corpus ? &gx->corpus.items[(rollout / 3) % gx->corpus.count] : 0;
+        if (cit) seed_idx = cit->seed_idx;
+        mcts_load_seed_doc(e->sqlite_seed_path, s, seed_idx);
         rollout++;
         e->oracles.trace_len = 0;
         viols += mcts_step_frame(s, "mcts_seed");
         viols += mcts_verify_invariants(s, "mcts_seed");
+        if (cit && viols == 0) viols += mcts_corpus_replay_prefix(e, s, cit);
         if (viols > 0) break;
 
         i32 path_nodes[MCTS_MAX_DEPTH];
         i32 path_edges[MCTS_MAX_DEPTH];
         f32 path_rewards[MCTS_MAX_DEPTH];
         i32 plen = 0;
+        i32 rollout_new_states = 0;
+        b32 mv_failed = 0;
 
         for (i32 depth = 0; depth < MCTS_MAX_DEPTH && step < total_steps && viols == 0; ++depth) {
             u64 sh = mcts_tiered_state_hash(s);
@@ -787,11 +797,30 @@ static i32 mcts_run_fuzzer(MctsSession *s, u64 seed, i32 total_steps, MctsEngine
             if ((step % MCTS_UNDO_STRIDE) == 0 && viols == 0) {
                 viols += mcts_oracle_undo_roundtrip(s, &e->oracles);
             }
+            if (gx && (step % MCTS_FP_ORACLE_STRIDE) == 0 && viols == 0) {
+                viols += mcts_oracle_fast_paint(s, gx);
+            }
             step++;
 
             u64 next_sh = mcts_tiered_state_hash(s);
             b32 new_state = mcts_set_insert(e->states, MCTS_MAX_STATES, &e->unique_states, next_sh);
             b32 new_edge = mcts_edge_insert(e, sh, acts[ai].action_key);
+            if (new_state) rollout_new_states++;
+            if (gx) {
+                if (new_state || new_edge) gx->stall_steps = 0;
+                else if (++gx->stall_steps == MCTS_STALL_LIMIT) {
+                    gx->stall_dumps++;
+                    mcts_dump_stall_json(s, e, gx->stall_path);
+                }
+                if (viols == 0 && gx->enable_multiverse && depth >= 4 &&
+                    (new_state || s->app->popover != POP_NONE || s->app->split_active)) {
+                    i32 mv_v = mcts_run_multiverse_frontier(e, s, gx, seed_idx);
+                    if (mv_v > 0) {
+                        viols += mv_v;
+                        mv_failed = 1;
+                    }
+                }
+            }
             f32 rew = 0.0f;
             if (new_state) rew += 1.0f;
             if (new_edge) rew += 0.35f;
@@ -809,7 +838,13 @@ static i32 mcts_run_fuzzer(MctsSession *s, u64 seed, i32 total_steps, MctsEngine
                 break;
             }
         }
-        if (viols > 0) mcts_oracle_dump_trace(&e->oracles, seed, rollout);
+        if (viols > 0 && !mv_failed) {
+            mcts_oracle_dump_trace(&e->oracles, seed, rollout);
+            MctsTraceEntry shrunk[MCTS_DDMIN_MAX_TRACE];
+            (void)mcts_ddmin_shrink(e, s, seed_idx, e->oracles.trace, e->oracles.trace_len, shrunk, MCTS_DDMIN_MAX_TRACE);
+        } else if (viols == 0 && gx && rollout_new_states >= 4) {
+            mcts_corpus_record(&gx->corpus, seed_idx, e->oracles.trace, e->oracles.trace_len);
+        }
         mcts_oracle_sample_ram(&e->oracles);
 
         /* Backpropagate discounted cumulative return along the explored MCTS path */
@@ -826,6 +861,7 @@ static i32 mcts_run_fuzzer(MctsSession *s, u64 seed, i32 total_steps, MctsEngine
         }
     }
 
+    if (gx && gx->corpus_path) mcts_corpus_save(&gx->corpus, gx->corpus_path);
     os_mem_free(acts);
     mcts_shutdown_app(s);
     os_fs_remove(e->sqlite_seed_path);
@@ -839,25 +875,8 @@ const char *__lsan_default_suppressions(void) { return "leak:libfontconfig\n"; }
 #endif
 
 int main(int argc, char **argv) {
-    u64 seed = 1337ull;
-    i32 steps = 320;
-    b32 run_stress = 1;
-    b32 run_mcts = 1;
-
-    for (i32 i = 1; i < argc; ++i) {
-        Str a = str_from_cstr(argv[i]);
-        if (str_starts_with(a, STR("--seed="))) {
-            i64 v = 0;
-            if (str_parse_i64(str_slice(a, 7, a.len), &v) && v > 0) seed = (u64)v;
-        } else if (str_starts_with(a, STR("--steps="))) {
-            i64 v = 0;
-            if (str_parse_i64(str_slice(a, 8, a.len), &v) && v > 0) steps = (i32)i64_clamp(1, v, 5000);
-        } else if (str_eq(a, STR("--no-stress"))) {
-            run_stress = 0;
-        } else if (str_eq(a, STR("--stress-only"))) {
-            run_mcts = 0;
-        }
-    }
+    MctsCliOpts opts;
+    mcts_parse_cli_opts(argc, argv, &opts);
 
     char exe_dir[PATH_CAP];
     exe_dir[0] = 0;
@@ -873,19 +892,37 @@ int main(int argc, char **argv) {
     }
     note_ui_verify_register_app(sess.verify);
 
+    if (opts.eval_csv_path || opts.soak_cycles > 0) {
+        i32 rc = opts.eval_csv_path ? mcts_eval_csv_file(&sess, opts.eval_csv_path)
+                                    : mcts_run_soak(&sess, opts.soak_cycles);
+        mcts_shutdown_app(&sess);
+        os_mem_free(sess.fb);
+        ui_verify_destroy(sess.verify);
+        os_font_shutdown();
+        os_scratch_release();
+        return rc ? 1 : 0;
+    }
+
     i32 stress_fails = 0;
-    if (run_stress) {
+    if (opts.run_stress) {
         MctsStressStats st = {0};
         stress_fails = mcts_run_stress_suite(&sess, &st);
     }
 
     i32 mcts_viols = 0;
-    if (run_mcts) {
+    if (opts.run_mcts) {
         MctsEngine *eng = (MctsEngine *)os_mem_calloc(1u, sizeof(MctsEngine));
-        if (!eng) {
+        MctsGauntletExt *gx = (MctsGauntletExt *)os_mem_calloc(1u, sizeof(MctsGauntletExt));
+        if (!eng || !gx) {
+            os_mem_free(eng);
+            os_mem_free(gx);
             ui_verify_destroy(sess.verify);
             return 1;
         }
+        gx->enable_multiverse = opts.enable_multiverse;
+        gx->mv_workers = opts.mv_workers;
+        gx->corpus_path = opts.corpus_path;
+        gx->stall_path = opts.stall_path;
         OS_MemInfo m0 = {0};
         OS_MemInfo m1 = {0};
         (void)os_mem_info(&m0);
@@ -894,26 +931,22 @@ int main(int argc, char **argv) {
         sess.sum_step_ms = 0.0;
         sess.step_frames = 0;
         sess.slowest_label[0] = 0;
-        mcts_viols = mcts_run_fuzzer(&sess, seed, steps, eng);
+        mcts_viols = mcts_run_fuzzer(&sess, opts.seed, opts.steps, eng, gx);
         f64 elapsed_ms = (os_now_sec() - t0) * 1000.0;
         (void)os_mem_info(&m1);
         f64 avg_ms = (sess.step_frames > 0) ? (sess.sum_step_ms / (f64)sess.step_frames) : 0.0;
         const f64 mib = 1048576.0;
-        f64 p50 = 0.0;
-        f64 p95 = 0.0;
-        f64 p99 = 0.0;
-        f64 rss_slope = 0.0;
-        f64 rss_r2 = 0.0;
-        f64 priv_slope = 0.0;
-        f64 priv_r2 = 0.0;
+        f64 p50 = 0.0, p95 = 0.0, p99 = 0.0;
+        f64 rss_slope = 0.0, rss_r2 = 0.0, priv_slope = 0.0, priv_r2 = 0.0;
         mcts_oracle_percentiles(&eng->oracles, &p50, &p95, &p99);
         mcts_oracle_ram_ols(eng->oracles.ram_rss_kb, eng->oracles.ram_count, &rss_slope, &rss_r2);
         mcts_oracle_ram_ols(eng->oracles.ram_priv_kb, eng->oracles.ram_count, &priv_slope, &priv_r2);
         mcts_printf("MCTS_SUMMARY: seed=%llu steps=%d unique_states=%d unique_edges=%d "
                     "widgets_hit=%d max_depth=%d elapsed_ms=%.1f frame_ms(avg=%.2f p50=%.2f p95=%.2f p99=%.2f max=%.2f[%s]) "
                     "rss_mb=%.2f->%.2f peak=%.2f priv=%.2f->%.2f ram_slope(rss=%.1fKB/r R2=%.2f priv=%.1fKB/r R2=%.2f) "
-                    "oracles(undo=%d/%d geom=%d/%d rclk=%d dbl=%d chords=%d) violations=%d status=%s\n",
-                    seed, steps, eng->unique_states, eng->unique_edges,
+                    "oracles(undo=%d/%d geom=%d/%d fp=%d/%d rclk=%d dbl=%d chords=%d) "
+                    "mv(forks=%d br=%d st=%d v=%d) corpus=%d stalls=%d violations=%d status=%s\n",
+                    opts.seed, opts.steps, eng->unique_states, eng->unique_edges,
                     eng->unique_widgets, eng->max_depth_seen, elapsed_ms, avg_ms, p50, p95, p99,
                     sess.max_step_ms, sess.slowest_label[0] ? sess.slowest_label : "none",
                     (f64)m0.rss_bytes / mib, (f64)m1.rss_bytes / mib, (f64)m1.peak_rss_bytes / mib,
@@ -921,11 +954,15 @@ int main(int argc, char **argv) {
                     rss_slope, rss_r2, priv_slope, priv_r2,
                     eng->oracles.undo_checks, eng->oracles.undo_fails,
                     eng->oracles.geom_checks, eng->oracles.geom_fails,
+                    gx->fp_checks, gx->fp_fails,
                     eng->oracles.rclicks, eng->oracles.dblclicks, eng->oracles.chords,
+                    gx->mv_forks, gx->mv_branches, gx->mv_new_states, gx->mv_viols,
+                    gx->corpus.count, gx->stall_dumps,
                     mcts_viols, (mcts_viols == 0) ? "PASS" : "FAIL");
         sess.frame_ms_buf = 0;
         sess.frame_ms_cnt = 0;
         sess.frame_ms_cap = 0;
+        os_mem_free(gx);
         os_mem_free(eng);
     }
 
