@@ -19,13 +19,16 @@ enum {
     WRUL_EIGHTHS_IN    = 8,
     WRUL_HALF_IN       = 4,
     WRUL_MAX_EIGHTHS   = 256,
-    WRUL_TICK_FULL_H   = 8,
-    WRUL_TICK_HALF_H   = 5,
-    WRUL_TICK_EIGHTH_H = 3,
+    WRUL_TICK_FULL_H   = 5,
+    WRUL_TICK_HALF_H   = 3,
+    WRUL_TICK_EIGHTH_H = 2,
     WRUL_FONT_MIN      = 8,
     WRUL_TRI_HW_MIN    = 4,
+    WRUL_TRI_H_MIN     = 4,
+    WRUL_TRI_BAND_DIV  = 3,
     WRUL_HIT_PAD       = 4,
     WRUL_LBL_EDGE_PAD  = 4,
+    WRUL_LBL_GAP       = 2,
     WRUL_TIP_BUF_CAP   = 64,
 };
 
@@ -40,6 +43,7 @@ static const f32 WRUL_SNAP_STEP_IN  = 0.125f;
 static const f32 WRUL_HALF_F32      = 0.5f;
 static const f32 WRUL_FONT_DP       = 9.0f;
 static const f32 WRUL_TRI_HW_DP     = 5.0f;
+static const f32 WRUL_TRI_H_DP      = 5.0f;
 static const f32 WRUL_MIN_PX_PER_IN = 24.0f;
 
 typedef struct {
@@ -204,28 +208,35 @@ void note_word_draw_ruler(NoteUi *ui, Rect ruler_r, i32 page_x, i32 page_w) {
             Str num = str_fmt(&app->frame, "%d", e / WRUL_EIGHTHS_IN);
             i32 nw = os_text_width(OS_FONT_REGULAR, fpx, num);
             i32 nx = tx - nw / 2;
+            i32 clr = tri_hw + WRUL_LBL_GAP;
+            if (nx < x_ml + clr && nx + nw > x_ml - clr) nx = x_ml + clr;
+            if (nx < x_fi + clr && nx + nw > x_fi - clr) nx = x_fi + clr;
+            if (nx < x_mr + clr && nx + nw > x_mr - clr) nx = x_mr - clr - nw;
             if (nx >= page_x + WRUL_LBL_EDGE_PAD && nx + nw <= page_x + page_w - WRUL_LBL_EDGE_PAD) {
                 draw_text(c, OS_FONT_REGULAR, fpx, nx, ty, num, th->muted_text);
             }
         }
     }
 
-    /* Draggable margin & first-line indent triangles (draw_tri_aa) */
+    /* Draggable margin & first-line indent triangles positioned at top/bottom edges */
+    i32 tri_h = i32_clamp(WRUL_TRI_H_MIN, ui_sc(z, WRUL_TRI_H_DP, WRUL_TRI_H_MIN),
+                          i32_max(WRUL_TRI_H_MIN, (ruler_r.h - 2) / WRUL_TRI_BAND_DIV));
     f32 hwf = (f32)tri_hw;
     f32 fy_top = (f32)(ruler_r.y + 1);
-    f32 fy_mid = (f32)mid_y;
+    f32 fy_top_tip = fy_top + (f32)tri_h;
     f32 fy_bot = (f32)(bot_y - 1);
+    f32 fy_bot_tip = fy_bot - (f32)tri_h;
 
     Color col_fi = (g_word_ruler_drag.handle == WRUL_DRAG_FIRST || over_fi) ? th->accent_bg : th->text;
     Color col_ml = (g_word_ruler_drag.handle == WRUL_DRAG_LEFT || over_ml) ? th->accent_bg : th->text;
     Color col_mr = (g_word_ruler_drag.handle == WRUL_DRAG_RIGHT || over_mr) ? th->accent_bg : th->text;
 
-    /* First-line indent: top downward triangle */
-    draw_tri_aa(c, (f32)x_fi - hwf, fy_top, (f32)x_fi + hwf, fy_top, (f32)x_fi, fy_mid, col_fi);
-    /* Left margin: bottom upward triangle */
-    draw_tri_aa(c, (f32)x_ml, fy_mid, (f32)x_ml + hwf, fy_bot, (f32)x_ml - hwf, fy_bot, col_ml);
-    /* Right margin: bottom upward triangle */
-    draw_tri_aa(c, (f32)x_mr, fy_mid, (f32)x_mr + hwf, fy_bot, (f32)x_mr - hwf, fy_bot, col_mr);
+    /* First-line indent: compact top downward triangle */
+    draw_tri_aa(c, (f32)x_fi - hwf, fy_top, (f32)x_fi + hwf, fy_top, (f32)x_fi, fy_top_tip, col_fi);
+    /* Left margin: compact bottom upward triangle */
+    draw_tri_aa(c, (f32)x_ml, fy_bot_tip, (f32)x_ml + hwf, fy_bot, (f32)x_ml - hwf, fy_bot, col_ml);
+    /* Right margin: compact bottom upward triangle */
+    draw_tri_aa(c, (f32)x_mr, fy_bot_tip, (f32)x_mr + hwf, fy_bot, (f32)x_mr - hwf, fy_bot, col_mr);
 
     canvas_pop_clip(c);
     note_surface_end(c);

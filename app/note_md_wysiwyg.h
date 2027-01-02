@@ -462,6 +462,7 @@ static MdLineInfo md_classify_line(NoteApp *app, const NoteTab *tab, i64 line_id
             i32 hpx = md_heading_font_px(fpx, dpi, (u8)lvl), extra = (lvl <= MD_H_RULE_LEVEL) ? ui_sc(dpi, (f32)MD_PAD_SM, MD_PAD_XS) : 0;
             info.kind = MD_ROW_HEADING;
             info.level = (u8)lvl;
+            info.fence_lang = (SynLang)md_para_align_before(doc, line_idx);
             info.marker_len = (i32)md_skip_ws(line, hp);
             info.row_h = os_font_metrics(OS_FONT_BOLD, hpx).line_height + editor_line_pad_y(app) + extra;
             return info;
@@ -756,13 +757,14 @@ static void md_row_inline_layout(const VisRowInfo *vr, Str lstr, Rect text_r, i3
     *out_x = base_x;
     *out_st = (vr->md_kind == MD_ROW_HEADING) ? OS_FONT_BOLD : OS_FONT_REGULAR;
     *out_px = (vr->md_kind == MD_ROW_HEADING) ? md_heading_font_px(fpx, dpi, vr->md_level) : fpx;
+    u8 al = (vr->md_kind == MD_ROW_PARAGRAPH) ? vr->md_level : ((vr->md_kind == MD_ROW_HEADING) ? vr->md_fence_lang : 0u);
     if (vr->md_kind == MD_ROW_QUOTE) *out_x = md_fence_card_x(text_r, text_pad_x, 0) + md_quote_lead_px(vr->md_level, dpi) - hscroll;
     else if (vr->md_kind == MD_ROW_LIST || vr->md_kind == MD_ROW_TASK_UNCHECKED || vr->md_kind == MD_ROW_TASK_CHECKED) {
         *out_x = md_list_text_x(lstr, base_x, vr->md_kind, vr->md_level, fpx, dpi);
-    } else if (vr->md_kind == MD_ROW_PARAGRAPH && (vr->md_level == MD_ALIGN_CENTER || vr->md_level == MD_ALIGN_RIGHT)) {
+    } else if (al == MD_ALIGN_CENTER || al == MD_ALIGN_RIGHT) {
         i32 avail_w = i32_max(1, text_r.w - text_pad_x * 2);
-        i32 rw = md_draw_inline_runs(0, 0, str_slice(lstr, vr->seg_start, vr->seg_end), 0, 0, 0, fpx, OS_FONT_REGULAR, fpx, dpi, tab_w, rgba(0, 0, 0, 0), DECO_NONE, 0, 0u, 0, 0);
-        *out_x = base_x + ((vr->md_level == MD_ALIGN_CENTER) ? i32_max(0, (avail_w - rw) / 2) : i32_max(0, avail_w - rw));
+        i32 rw = md_draw_inline_runs(0, 0, str_slice(lstr, vr->seg_start, vr->seg_end), 0, 0, 0, *out_px, *out_st, *out_px, dpi, tab_w, rgba(0, 0, 0, 0), DECO_NONE, 0, 0u, 0, 0);
+        *out_x = base_x + ((al == MD_ALIGN_CENTER) ? i32_max(0, (avail_w - rw) / 2) : i32_max(0, avail_w - rw));
     }
 }
 static i64 md_hit_doc_offset(const VisRowInfo *vr, Str lstr, i32 mouse_x, const EditorHitCtx *hc) {

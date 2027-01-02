@@ -36,6 +36,10 @@ enum {
     NVP_SVG_NIB_SCALE    = 17,
     NVP_SVG_NIB_SHIFT    = 4,
     NVP_SVG_BYTE_MASK    = 0xFFu,
+    NVP_SVG_SW_INNER_DK  = 96,
+    NVP_SVG_SW_INNER_LT  = 56,
+    NVP_SVG_SW_AUTO_A    = 148,
+    NVP_SVG_SW_DIAG_PAD  = 2,
 };
 
 static const f32 NVP_SVG_PICK_W_DP   = 236.0f;
@@ -388,6 +392,7 @@ static inline void nvp_draw_svg_subbar(NoteUi *ui, NoteVisPreview *vp, Rect bar_
     if (sw_sz >= NVP_SVG_CHECK_SM * 2 && rem.w >= sw_sz) {
         Rect sr = rect_cut_right(&rem, sw_sz);
         sr = rect_make(sr.x, sr.y + (sr.h - sw_sz) / 2, sw_sz, sw_sz);
+        b32 sw_dark = dark_theme;
         if (eff_bg == SVG_BG_CHECK) {
             u8 ca = (u8)(dark_theme ? SVG_CHECK_DARK_A : SVG_CHECK_LIGHT_A);
             u8 cb = (u8)(dark_theme ? SVG_CHECK_DARK_B : SVG_CHECK_LIGHT_B);
@@ -399,9 +404,26 @@ static inline void nvp_draw_svg_subbar(NoteUi *ui, NoteVisPreview *vp, Rect bar_
             else if (eff_bg == SVG_BG_WHITE) show_rgb = SVG_BG_WHITE_RGB;
             else if (eff_bg == SVG_BG_DARK) show_rgb = SVG_BG_DARK_RGB;
             else if (eff_bg == SVG_BG_CUSTOM) show_rgb = eff_rgb;
-            draw_rect_fill(c, sr, rgb_hex(show_rgb));
+            Color sc = rgb_hex(show_rgb);
+            i32 sluma = ((i32)sc.r * DOT_LUMA_R + (i32)sc.g * DOT_LUMA_G + (i32)sc.b * DOT_LUMA_B) >> DOT_LUMA_SHIFT;
+            sw_dark = (sluma < NVP_DARK_LUMA_CUT) ? 1 : 0;
+            draw_rect_fill(c, sr, sc);
+            if (eff_bg == SVG_BG_AUTO && !vp->svg_has_doc_bg) {
+                Color diag_c = sw_dark
+                                   ? rgba(RGBA_MAX, RGBA_MAX, RGBA_MAX, NVP_SVG_SW_AUTO_A)
+                                   : rgba(0, 0, 0, NVP_SVG_SW_INNER_DK);
+                vis_draw_line_fast(c, (f32)(sr.x + NVP_SVG_SW_DIAG_PAD), (f32)(sr.y + sr.h - 1 - NVP_SVG_SW_DIAG_PAD),
+                                   (f32)(sr.x + sr.w - 1 - NVP_SVG_SW_DIAG_PAD), (f32)(sr.y + NVP_SVG_SW_DIAG_PAD),
+                                   1.0f, diag_c);
+            }
         }
-        draw_rect_outline(c, sr, th->bar_border, 1);
+        Rect inner_sr = rect_pad(sr, 1);
+        if (inner_sr.w > 0 && inner_sr.h > 0) {
+            Color in_bdr = sw_dark ? rgba(RGBA_MAX, RGBA_MAX, RGBA_MAX, NVP_SVG_SW_INNER_DK)
+                                   : rgba(0, 0, 0, NVP_SVG_SW_INNER_LT);
+            draw_rect_outline(c, inner_sr, in_bdr, 1);
+        }
+        draw_rect_outline(c, sr, dark_theme ? th->muted_text : th->bar_border, 1);
     }
 
     note_surface_end(c);

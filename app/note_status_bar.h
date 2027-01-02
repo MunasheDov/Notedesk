@@ -102,23 +102,152 @@ static void chrome_draw_overlay_controls(NoteUi *ui, ChromeAnchors *ca, Rect *ro
     if (cr.hovered) chrome_set_tooltip(ui, ca, ca->overlay_clear_btn, note_cmd_fmt_tip(app, note_tr_c(app, "Clear hints"), CMD_OVERLAY_CLEAR), 0);
 }
 
+enum {
+    NC_WC_CMT_OPEN_LEN = 4,
+    NC_WC_CMT_DASH_N   = 2,
+};
+
+void note_status_count_words_no_html_cmt(const NoteDoc *doc, i64 lo, i64 hi,
+                                         i64 *out_chars, i64 *out_words, b32 *out_approx);
+void note_status_count_words_no_html_cmt(const NoteDoc *doc, i64 lo, i64 hi,
+                                         i64 *out_chars, i64 *out_words, b32 *out_approx) {
+    static const u8 kCmtOpen[NC_WC_CMT_OPEN_LEN] = { '<', '!', '-', '-' };
+    if (out_chars) *out_chars = 0;
+    if (out_words) *out_words = 0;
+    if (out_approx) *out_approx = 0;
+    if (!doc || hi <= lo) return;
+
+    lo = i64_clamp(0, lo, doc->total_bytes);
+    hi = i64_clamp(lo, hi, doc->total_bytes);
+    i64 span = hi - lo;
+    if (span <= 0) return;
+    if (span > (i64)NPOL_STATS_SCAN_CAP) {
+        if (out_approx) *out_approx = 1;
+        if (out_chars) *out_chars = span;
+        return;
+    }
+
+    ArenaTemp scratch = scratch_begin(0, 0);
+    u8 *buf = arena_push_raw(scratch.arena, u8, NPOL_STATS_CHUNK_SZ);
+    i64 chars = 0, words = 0, cmt_chars = 0, cmt_words = 0;
+    b32 in_word = 0, cmt_in_word = 0, in_cmt = 0;
+    i32 open_m = 0, close_m = 0;
+    i64 pos = lo;
+
+    while (pos < hi) {
+        i64 to_read = i64_min((i64)NPOL_STATS_CHUNK_SZ, hi - pos);
+        i64 got = doc_read_bytes(doc, pos, buf, to_read);
+        if (got <= 0) break;
+        for (i64 i = 0; i < got; ++i) {
+            u8 b = buf[i];
+            if (in_cmt) {
+                if ((b & (u8)UTF8_CONT_MASK) != (u8)UTF8_CONT_TAG) {
+                    cmt_chars++;
+                    b32 cw = note_polish_is_word_byte(b);
+                    if (cw && !cmt_in_word) cmt_words++;
+                    cmt_in_word = cw;
+                }
+                if (b == '-') {
+                    if (close_m < NC_WC_CMT_DASH_N) close_m++;
+                } else if (b == '>' && close_m == NC_WC_CMT_DASH_N) {
+                    in_cmt = 0;
+                    close_m = 0;
+                    cmt_chars = 0;
+                    cmt_words = 0;
+                    cmt_in_word = 0;
+                    in_word = 0;
+                } else {
+                    close_m = 0;
+                }
+                continue;
+            }
+            if (b == kCmtOpen[open_m]) {
+                open_m++;
+                if (open_m == NC_WC_CMT_OPEN_LEN) {
+                    in_cmt = 1;
+                    open_m = 0;
+                    close_m = 0;
+                    cmt_chars = NC_WC_CMT_OPEN_LEN;
+                    cmt_words = 0;
+                    cmt_in_word = 0;
+                    in_word = 0;
+                }
+                continue;
+            }
+            if (open_m > 0) {
+                chars += (i64)open_m;
+                open_m = 0;
+                in_word = 0;
+                if (b == kCmtOpen[0]) {
+                    open_m = 1;
+                    continue;
+                }
+            }
+            if ((b & (u8)UTF8_CONT_MASK) != (u8)UTF8_CONT_TAG) {
+                chars++;
+                b32 is_w = note_polish_is_word_byte(b);
+                if (is_w && !in_word) words++;
+                in_word = is_w;
+            }
+        }
+        pos += got;
+    }
+    scratch_end(scratch);
+    if (in_cmt) {
+        chars += cmt_chars;
+        words += cmt_words;
+    } else if (open_m > 0) {
+        chars += (i64)open_m;
+    }
+    if (out_chars) *out_chars = chars;
+    if (out_words) *out_words = words;
+}
+
+static inline b32 chrome_tab_strips_html_cmt(const NoteTab *tab) {
+    return (tab && (tab->word_mode || (tab->lang == SYN_LANG_MARKDOWN && tab->md_wysiwyg))) ? 1 : 0;
+}
+
+static void chrome_cached_doc_stats(const NoteTab *tab, i64 *out_chars, i64 *out_words, b32 *out_approx) {
+    static u64 s_uid = 0, s_gen = 0;
+    static i64 s_bytes = -1, s_chars = 0, s_words = 0;
+    static b32 s_approx = 0, s_strip = 0;
+    if (!tab) return;
+    b32 strip = chrome_tab_strips_html_cmt(tab);
+    if (!strip) {
+        note_cached_doc_stats(tab, out_chars, out_words, out_approx);
+        return;
+    }
+    if (s_uid != tab->tab_uid || s_gen != tab->doc.edit_gen || s_bytes != tab->doc.total_bytes || s_strip != strip) {
+        note_status_count_words_no_html_cmt(&tab->doc, 0, tab->doc.total_bytes, &s_chars, &s_words, &s_approx);
+        s_uid = tab->tab_uid;
+        s_gen = tab->doc.edit_gen;
+        s_bytes = tab->doc.total_bytes;
+        s_strip = strip;
+    }
+    if (out_chars) *out_chars = s_chars;
+    if (out_words) *out_words = s_words;
+    if (out_approx) *out_approx = s_approx;
+}
+
 static Str chrome_cached_word_count_lbl(NoteApp *app, const NoteTab *tab) {
     enum { NC_WC_DEBOUNCE_BYTES = 4096 };
     static const f64 NC_WC_DEBOUNCE_SEC = 0.25;
     Arena *a = &app->frame;
     static u64 s_wc_uid = 0, s_wc_gen = 0;
     static i64 s_wc_bytes = -1, s_wc_words = 0;
-    static b32 s_wc_approx = 0;
+    static b32 s_wc_approx = 0, s_wc_strip = 0;
     if (!tab || tab->is_diff || tab->doc.is_binary) return STR_EMPTY;
+    b32 strip = chrome_tab_strips_html_cmt(tab);
     b32 same_tab = (s_wc_uid == tab->tab_uid) ? 1 : 0;
     b32 typing_busy = (same_tab && tab->doc.total_bytes > (i64)NC_WC_DEBOUNCE_BYTES &&
                        app->last_user_edit_sec > 0.0 && app->last_time_sec >= app->last_user_edit_sec &&
                        (app->last_time_sec - app->last_user_edit_sec) < NC_WC_DEBOUNCE_SEC) ? 1 : 0;
-    if (!typing_busy && (!same_tab || s_wc_gen != tab->doc.edit_gen || s_wc_bytes != tab->doc.total_bytes)) {
-        note_cached_doc_stats(tab, 0, &s_wc_words, &s_wc_approx);
+    if (!typing_busy && (!same_tab || s_wc_gen != tab->doc.edit_gen || s_wc_bytes != tab->doc.total_bytes || s_wc_strip != strip)) {
+        chrome_cached_doc_stats(tab, 0, &s_wc_words, &s_wc_approx);
         s_wc_uid = tab->tab_uid;
         s_wc_gen = tab->doc.edit_gen;
         s_wc_bytes = tab->doc.total_bytes;
+        s_wc_strip = strip;
     }
     if (s_wc_approx) {
         Str sz = note_fmt_bytes_compact(a, tab->doc.total_bytes);
@@ -171,11 +300,11 @@ static Str chrome_status_sel(NoteApp *app, NoteTab *tab) {
     return note_tr_fmt2(app, I18N_KEY_STATUS_SEL_CHARS_WORDS, cs, ws);
 }
 static Str chrome_doc_stats_tip(NoteApp *app, const NoteTab *tab) {
-    if (app->ui_lang_idx <= 0) return note_format_doc_stats_tooltip(&app->frame, tab);
+    if (app->ui_lang_idx <= 0 && !chrome_tab_strips_html_cmt(tab)) return note_format_doc_stats_tooltip(&app->frame, tab);
     i64 lines = doc_total_lines(&tab->doc), chars = 0, words = 0;
     b32 approx = 0;
     Str ls = note_tr_plural_str(app, I18N_KEY_N_LINE_ONE, I18N_KEY_N_LINE_FEW, I18N_KEY_N_LINE_MANY, lines, note_fmt_commas_i64(&app->frame, lines));
-    note_cached_doc_stats(tab, &chars, &words, &approx);
+    chrome_cached_doc_stats(tab, &chars, &words, &approx);
     if (approx || tab->doc.is_binary) {
         Str sz = note_fmt_bytes_compact(&app->frame, tab->doc.total_bytes);
         return str_fmt(&app->frame, "%.*s \xC2\xB7 %.*s", (i32)ls.len, ls.cdata, (i32)sz.len, sz.cdata);

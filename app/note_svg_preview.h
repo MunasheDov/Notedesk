@@ -418,16 +418,20 @@ static void svg_parse_walk(SvgParser *p, Str src, SvgStyle init_st, i32 use_dept
             }
         } else if (str_eq_nocase(tag, STR("rect")) && aw > 0.0f && ah > 0.0f) {
             i32 s0 = p->seg_count;
+            i32 csegs = (p->seg_count >= SVG_BEZ_BUDGET_HALF) ? SVG_ROUND_CORNER_N : (SVG_ROUND_CORNER_N * 2);
             vis_emit_rrect_segs(p->segs, &p->seg_count, SVG_MAX_PATH_SEGS, &p->was_capped,
-                                cur.mat, ax, ay, aw, ah, arx, ary, SVG_ROUND_CORNER_N);
+                                cur.mat, ax, ay, aw, ah, arx, ary, csegs);
             b32 root_rect = (use_depth == 0 && p->depth <= 1) ? 1 : 0;
             svg_finish_shape(p, &cur, s0, 1, root_rect);
         } else if ((str_eq_nocase(tag, STR("circle")) && ar > 0.0f) ||
                    (str_eq_nocase(tag, STR("ellipse")) && arx > 0.0f && ary > 0.0f)) {
             i32 s0 = p->seg_count;
             b32 is_c = str_eq_nocase(tag, STR("circle"));
+            f32 rx = is_c ? ar : arx;
+            f32 ry = is_c ? ar : ary;
+            i32 esegs = (p->seg_count >= SVG_BEZ_BUDGET_HALF) ? SVG_CIRCLE_SEGS : (SVG_CIRCLE_SEGS * 2);
             vis_emit_ellipse_segs(p->segs, &p->seg_count, SVG_MAX_PATH_SEGS, &p->was_capped,
-                                  cur.mat, acx, acy, is_c ? ar : arx, is_c ? ar : ary, SVG_CIRCLE_SEGS);
+                                  cur.mat, acx, acy, rx, ry, esegs);
             svg_finish_shape(p, &cur, s0, 1, 0);
         } else if (str_eq_nocase(tag, STR("line"))) {
             i32 s0 = p->seg_count;

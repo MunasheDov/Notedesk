@@ -563,12 +563,47 @@ static void svg_emit_poly(SvgParser *p, const SvgStyle *st, Str pts, b32 closed)
     svg_finish_shape(p, st, s0, closed || st->has_fill, 0);
 }
 
+enum {
+    SVG_BEZ_MIN_STEPS   = 16,
+    SVG_BEZ_MAX_STEPS   = 64,
+    SVG_BEZ_BUDGET_HALF = SVG_MAX_PATH_SEGS / 2,
+};
+
+static const f32 SVG_BEZ_WANG_CUBIC = 0.75f;
+static const f32 SVG_BEZ_WANG_QUAD  = 0.25f;
+static const f32 SVG_BEZ_FLAT_TOL   = 0.08f;
+
+static i32 svg_bezier_steps(const SvgParser *p, SvgMat m, b32 is_cubic,
+                            f32 x0, f32 y0, f32 x1, f32 y1, f32 x2, f32 y2, f32 x3, f32 y3) {
+    if (p && p->seg_count >= SVG_BEZ_BUDGET_HALF) return SVG_BEZIER_STEPS;
+    f32 p0x = 0.0f, p0y = 0.0f, p1x = 0.0f, p1y = 0.0f;
+    f32 p2x = 0.0f, p2y = 0.0f, p3x = 0.0f, p3y = 0.0f;
+    svg_mat_pt(m, x0, y0, &p0x, &p0y);
+    svg_mat_pt(m, x1, y1, &p1x, &p1y);
+    svg_mat_pt(m, x2, y2, &p2x, &p2y);
+    f32 ax = p0x - VIS_TWO * p1x + p2x;
+    f32 ay = p0y - VIS_TWO * p1y + p2y;
+    f32 dd = draw_f32_sqrt(ax * ax + ay * ay);
+    if (is_cubic) {
+        svg_mat_pt(m, x3, y3, &p3x, &p3y);
+        f32 bx = p1x - VIS_TWO * p2x + p3x;
+        f32 by = p1y - VIS_TWO * p2y + p3y;
+        f32 db = draw_f32_sqrt(bx * bx + by * by);
+        if (db > dd) dd = db;
+    }
+    f32 k = is_cubic ? SVG_BEZ_WANG_CUBIC : SVG_BEZ_WANG_QUAD;
+    f32 est = draw_f32_sqrt(k * dd / SVG_BEZ_FLAT_TOL);
+    i32 steps = (est == est) ? (i32)f32_ceil(est) : SVG_BEZ_MIN_STEPS;
+    return i32_clamp(SVG_BEZ_MIN_STEPS, steps, SVG_BEZ_MAX_STEPS);
+}
+
 static void svg_emit_bezier(SvgParser *p, SvgMat m, b32 is_cubic,
                             f32 x0, f32 y0, f32 x1, f32 y1, f32 x2, f32 y2, f32 x3, f32 y3) {
+    i32 steps = svg_bezier_steps(p, m, is_cubic, x0, y0, x1, y1, x2, y2, x3, y3);
     f32 px = x0;
     f32 py = y0;
-    for (i32 i = 1; i <= SVG_BEZIER_STEPS; ++i) {
-        f32 t = (f32)i / (f32)SVG_BEZIER_STEPS;
+    for (i32 i = 1; i <= steps; ++i) {
+        f32 t = (f32)i / (f32)steps;
         f32 u = 1.0f - t;
         f32 nx = is_cubic
                      ? (u * u * u * x0 + VIS_CUBIC_THREE * u * u * t * x1 +

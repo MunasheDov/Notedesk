@@ -276,7 +276,7 @@ static void nvp_sync_model(NoteVisPreview *vp, const NoteTab *tab, NoteVisKind k
     os_mem_free(vp->mtl_lib);
     vp->mtl_lib = 0;
 
-    if (kind == VIS_KIND_SVG || kind == VIS_KIND_DOT) {
+    if (kind == VIS_KIND_SVG) {
         isize len = 0;
         b32 capped = 0;
         u8 *buf = nvp_read_doc_capped(&tab->doc, SVG_MAX_INPUT, &len, &capped);
@@ -372,7 +372,7 @@ static void nvp_rebuild_cache(NoteVisPreview *vp, const NoteTab *tab, NoteVisKin
     vp->was_capped = 0;
     vp->badge[0] = 0;
 
-    if (kind == VIS_KIND_SVG || kind == VIS_KIND_DOT) {
+    if (kind == VIS_KIND_SVG) {
         nvp_sync_model(vp, tab, kind);
         NoteSvgStats st = {0};
         note_svg_doc_render(vp->svg_doc, off, svg_opt, &st);

@@ -27,7 +27,7 @@ enum {
     DOCX_A4_DETECT_MAX_W  = 12080, DOCX_A4_DETECT_MIN_H = 16300,
     DOCX_EMU_IMG_W        = 4572000, DOCX_EMU_IMG_H     = 3048000,
     DOCX_STEP_2           = 2,     DOCX_STEP_3          = 3,   DOCX_STEP_4            = 4,
-    DOCX_H1_SZ            = 40,    DOCX_H_SZ_STEP       = 4,   DOCX_H_SZ_MIN          = 20,
+    DOCX_H1_SZ            = 40,    DOCX_H_SZ_STEP       = 4,   DOCX_H_SZ_MIN          = 20, DOCX_NUM_BUF_CAP = 16,
     DOCX_RF_BOLD          = 1u << 0, DOCX_RF_ITALIC     = 1u << 1, DOCX_RF_UNDER      = 1u << 2,
     DOCX_RF_STRIKE        = 1u << 3, DOCX_RF_HIGHLIGHT  = 1u << 4, DOCX_RF_CODE       = 1u << 5,
 };
@@ -51,7 +51,7 @@ typedef struct { i32 id; Str target; b32 is_image; } DocxExpRel;
 typedef struct { i32 rid; Str name, zip_path; const u8 *bytes; isize len; } DocxExpMedia;
 typedef struct { const char *name; DocxAttrTag tag; } DocxTagMap;
 typedef struct { const char *name; u32 flag; } DocxRFlagMap;
-typedef struct { i32 head_lvl, ilvl; b32 is_code, is_list, list_ord, has_pagebreak; NoteProseAlign align; } DocxParaProps;
+typedef struct { i32 head_lvl, ilvl; b32 is_code, is_quote, is_list, list_ord, has_pagebreak; NoteProseAlign align; } DocxParaProps;
 
 typedef struct {
     NoteCodecImportCtx *ctx;
@@ -63,7 +63,7 @@ typedef struct {
     isize               cell_off[PROSE_TBL_MAX_COLS], cell_len[PROSE_TBL_MAX_COLS];
     DocxParaCmt         para_cmts[DOCX_MAX_PARA_COMMENTS];
     i64                 cur_line, pg_w_twips, pg_h_twips, mar_l_twips, mar_r_twips;
-    i32                 p_depth, tbl_depth, tbl_row_idx, tbl_cols, tr_col, br_pending, img_seq;
+    i32                 p_depth, tbl_depth, tbl_row_idx, tbl_cols, tr_col, br_pending, img_seq, ord_cnt[DOCX_MAX_LIST_LVL + 1];
     b32                 in_ppr, in_r, in_rpr, in_t, in_link, in_code_fence;
     DocxAttrTag         attr_tag;
     u32                 attr_rflag, r_flags;
@@ -115,15 +115,11 @@ static b32 docx_extract_xml(const ZipArchive *za, Arena *a, Str name, isize cap,
     return ent ? zip_extract(za, ent, a, a, cap, out) : 0;
 }
 static const DocxKV *docx_kv_find(const DocxKV *arr, i32 n, Str key, b32 nocase) {
-    for (i32 i = 0; i < n; ++i) {
-        if (nocase ? str_eq_nocase(arr[i].key, key) : str_eq(arr[i].key, key)) return &arr[i];
-    }
+    for (i32 i = 0; i < n; ++i) if (nocase ? str_eq_nocase(arr[i].key, key) : str_eq(arr[i].key, key)) return &arr[i];
     return 0;
 }
 static DocxAttrTag docx_lookup_tag(const DocxTagMap *tbl, isize n, Str name) {
-    for (isize k = 0; k < n; ++k) {
-        if (str_eq_cstr(name, tbl[k].name)) return tbl[k].tag;
-    }
+    for (isize k = 0; k < n; ++k) if (str_eq_cstr(name, tbl[k].name)) return tbl[k].tag;
     return DOCX_AT_NONE;
 }
 static b32 docx_font_is_mono(Str f) {
@@ -199,11 +195,12 @@ static void docx_parse_styles(const ZipArchive *za, Arena *a, DocxImpState *st) 
             else if (sub == DOCX_STEP_2 && str_eq(tok.name, STR("val"))) {
                 i32 lvl = docx_heading_lvl_from_name(tok.value);
                 if (lvl > 0) cur.num = lvl;
-                if (str_contains_nocase(tok.value, STR("code")) || str_contains_nocase(tok.value, STR("verbatim"))) cur.flag = 1;
+                if (str_contains_nocase(tok.value, STR("code")) || str_contains_nocase(tok.value, STR("verbatim"))) cur.flag |= 1;
+                if (str_contains_nocase(tok.value, STR("quote"))) cur.flag |= DOCX_STEP_2;
             } else if (sub == DOCX_STEP_3 && str_eq(tok.name, STR("val"))) {
                 i64 ol = 0;
                 if (str_parse_i64(tok.value, &ol) && ol >= 0 && ol < DOCX_MAX_HEAD_LVL) cur.num = (i32)(ol + 1);
-            } else if (sub == DOCX_STEP_4 && (str_eq(tok.name, STR("ascii")) || str_eq(tok.name, STR("hAnsi"))) && docx_font_is_mono(tok.value)) cur.flag = 1;
+            } else if (sub == DOCX_STEP_4 && (str_eq(tok.name, STR("ascii")) || str_eq(tok.name, STR("hAnsi"))) && docx_font_is_mono(tok.value)) cur.flag |= 1;
         } else if (tok.kind == XML_CLOSE_TAG && str_eq(tok.name, STR("style"))) {
             if (in_st && cur.key.len > 0) {
                 if (cur.num == 0) cur.num = docx_heading_lvl_from_name(cur.key);
@@ -300,9 +297,10 @@ static void docx_parse_comments(const ZipArchive *za, Arena *a, DocxImpState *st
 static void docx_md_put(DocxImpState *st, Str s) {
     if (s.len <= 0 || !s.data) return;
     xml_buf_append_raw(&st->out, s);
-    for (isize i = 0; i < s.len; ++i) {
-        if (s.data[i] == '\n') st->cur_line++;
-    }
+    for (isize i = 0; i < s.len; ++i) if (s.data[i] == '\n') st->cur_line++;
+}
+static void docx_ensure_blank_sep(DocxImpState *st) {
+    if (st->out.len > 0 && (st->out.len < DOCX_STEP_2 || st->out.data[st->out.len - DOCX_STEP_2] != '\n')) docx_md_put(st, STR("\n"));
 }
 static void docx_close_code_fence(DocxImpState *st) {
     if (!st->in_code_fence) return;
@@ -393,6 +391,8 @@ static void docx_flush_paragraph(DocxImpState *st) {
         }
     } else if (st->p.is_code && !st->p.has_pagebreak) {
         if (!st->in_code_fence) {
+            docx_ensure_blank_sep(st);
+            mem_zero(st->ord_cnt, sizeof(st->ord_cnt));
             docx_md_put(st, STR("```\n"));
             st->in_code_fence = 1;
         }
@@ -403,6 +403,10 @@ static void docx_flush_paragraph(DocxImpState *st) {
     } else {
         docx_close_code_fence(st);
         if (ptxt.len > 0 || st->para_cmt_count > 0) {
+            if (!st->p.is_list) {
+                docx_ensure_blank_sep(st);
+                mem_zero(st->ord_cnt, sizeof(st->ord_cnt));
+            }
             if (st->p.align != PROSE_ALIGN_LEFT && ptxt.len > 0) {
                 docx_md_put(st, (st->p.align == PROSE_ALIGN_CENTER) ? STR("<!-- align:center -->\n")
                             : ((st->p.align == PROSE_ALIGN_RIGHT) ? STR("<!-- align:right -->\n") : STR("<!-- align:justify -->\n")));
@@ -414,10 +418,19 @@ static void docx_flush_paragraph(DocxImpState *st) {
                 for (i32 k = 0; k < lvl; ++k) docx_md_put(st, STR("#"));
                 docx_md_put(st, STR(" "));
                 pfx = lvl + 1;
+            } else if (st->p.is_quote) {
+                docx_md_put(st, STR("> "));
+                pfx = DOCX_STEP_2;
             } else if (st->p.is_list) {
-                i32 sp = i32_clamp(0, st->p.ilvl, DOCX_MAX_LIST_LVL) * DOCX_LIST_INDENT_STEP;
+                i32 lv = i32_clamp(0, st->p.ilvl, DOCX_MAX_LIST_LVL), sp = lv * DOCX_LIST_INDENT_STEP;
                 for (i32 k = 0; k < sp; ++k) docx_md_put(st, STR(" "));
-                Str mk = st->p.list_ord ? STR("1. ") : STR("- ");
+                for (i32 k = lv + (st->p.list_ord ? 1 : 0); k <= DOCX_MAX_LIST_LVL; ++k) st->ord_cnt[k] = 0;
+                char nb[DOCX_NUM_BUF_CAP];
+                Str mk = STR("- ");
+                if (st->p.list_ord) {
+                    cstr_fmt(nb, DOCX_NUM_BUF_CAP, "%d. ", ++st->ord_cnt[lv]);
+                    mk = str_from_cstr(nb);
+                }
                 docx_md_put(st, mk);
                 pfx = sp + (i32)mk.len;
             }
@@ -425,7 +438,10 @@ static void docx_flush_paragraph(DocxImpState *st) {
             docx_md_put(st, st->p.is_list ? STR("\n") : STR("\n\n"));
             docx_emit_para_comments(st, pline, pfx);
         }
-        if (st->p.has_pagebreak) docx_md_put(st, STR("<!-- pagebreak -->\n\n"));
+        if (st->p.has_pagebreak) {
+            docx_ensure_blank_sep(st);
+            docx_md_put(st, STR("<!-- pagebreak -->\n\n"));
+        }
     }
     docx_xb_clear(&st->pbuf);
 }
@@ -433,7 +449,11 @@ static void docx_flush_paragraph(DocxImpState *st) {
 static void docx_flush_table_row(DocxImpState *st) {
     if (st->tr_col <= 0) return;
     docx_close_code_fence(st);
-    if (st->tbl_row_idx == 0) st->tbl_cols = st->tr_col;
+    if (st->tbl_row_idx == 0) {
+        docx_ensure_blank_sep(st);
+        mem_zero(st->ord_cnt, sizeof(st->ord_cnt));
+        st->tbl_cols = st->tr_col;
+    }
     i32 cols = i32_max(st->tbl_cols, st->tr_col);
     i64 rline = st->cur_line;
     docx_md_put(st, STR("|"));
@@ -463,7 +483,8 @@ static void docx_handle_attr(DocxImpState *st, const XmlTok *tok) {
     if (at == DOCX_AT_PSTYLE && is_val) {
         const DocxKV *ds = docx_kv_find(st->styles, st->style_count, tok->value, 1);
         st->p.head_lvl = (ds && ds->num > 0) ? ds->num : docx_heading_lvl_from_name(tok->value);
-        if ((ds && ds->flag) || str_contains_nocase(tok->value, STR("code"))) st->p.is_code = 1;
+        if ((ds && (ds->flag & 1)) || str_contains_nocase(tok->value, STR("code"))) st->p.is_code = 1;
+        if ((ds && (ds->flag & DOCX_STEP_2)) || str_contains_nocase(tok->value, STR("quote"))) st->p.is_quote = 1;
     } else if (at == DOCX_AT_JC && is_val) {
         if (str_eq_nocase(tok->value, STR("center"))) st->p.align = PROSE_ALIGN_CENTER;
         else if (str_eq_nocase(tok->value, STR("right"))) st->p.align = PROSE_ALIGN_RIGHT;
@@ -477,7 +498,7 @@ static void docx_handle_attr(DocxImpState *st, const XmlTok *tok) {
         st->p.list_ord = nm ? nm->flag : 0;
     } else if (at == DOCX_AT_RSTYLE && is_val) {
         const DocxKV *ds = docx_kv_find(st->styles, st->style_count, tok->value, 1);
-        if ((ds && ds->flag) || str_contains_nocase(tok->value, STR("code"))) st->r_flags |= DOCX_RF_CODE;
+        if ((ds && (ds->flag & 1)) || str_contains_nocase(tok->value, STR("code"))) st->r_flags |= DOCX_RF_CODE;
     } else if (at == DOCX_AT_RFONTS && docx_font_is_mono(tok->value) &&
                (str_eq(tok->name, STR("ascii")) || str_eq(tok->name, STR("hAnsi")) || str_eq(tok->name, STR("cs")))) {
         st->r_flags |= DOCX_RF_CODE;
@@ -570,7 +591,8 @@ static void docx_handle_open_tag(DocxImpState *st, const XmlTok *tok) {
                 return;
             }
         }
-    } else if (st->in_ppr) st->attr_tag = docx_lookup_tag(kPpr, (isize)(sizeof(kPpr) / sizeof(kPpr[0])), n);
+    } else if (st->in_ppr && str_eq(n, STR("left"))) st->p.is_quote = 1;
+    else if (st->in_ppr) st->attr_tag = docx_lookup_tag(kPpr, (isize)(sizeof(kPpr) / sizeof(kPpr[0])), n);
     if (st->attr_tag == DOCX_AT_NONE) st->attr_tag = docx_lookup_tag(kAny, (isize)(sizeof(kAny) / sizeof(kAny[0])), n);
 }
 
@@ -676,9 +698,7 @@ static b32 codec_docx_probe_meta(const char *path, Str head_bytes, NoteCodecMeta
     (void)head_bytes;
     if (!path || !out_meta) return 0;
     NoteCodecFileView fv = {0};
-    if (!note_codec_read_bounded_preview_file(path, DOCX_MAX_IMPORT_BYTES, DOCX_MAX_IMPORT_BYTES, &fv)) {
-        return 0;
-    }
+    if (!note_codec_read_bounded_preview_file(path, DOCX_MAX_IMPORT_BYTES, DOCX_MAX_IMPORT_BYTES, &fv)) return 0;
     b32 ok = 0;
     ArenaTemp scratch = scratch_begin(0, 0);
     ZipArchive za;
@@ -713,9 +733,7 @@ static b32 codec_docx_probe_meta(const char *path, Str head_bytes, NoteCodecMeta
 /* ---- OOXML Export ---- */
 
 static i32 docx_exp_add_rel(DocxExpState *exp, Str target, b32 is_image) {
-    for (i32 i = 0; i < exp->rel_count; ++i) {
-        if (exp->rels[i].is_image == is_image && str_eq(exp->rels[i].target, target)) return exp->rels[i].id;
-    }
+    for (i32 i = 0; i < exp->rel_count; ++i) if (exp->rels[i].is_image == is_image && str_eq(exp->rels[i].target, target)) return exp->rels[i].id;
     if (exp->rel_count >= DOCX_EXP_MAX_RELS) return IDX_NONE;
     DocxExpRel *rel = &exp->rels[exp->rel_count++];
     rel->id = exp->next_rid++;
@@ -749,9 +767,7 @@ static void docx_exp_emit_drawing(DocxExpState *exp, Str src, Str alt) {
     }
     Str aname = str_from_cstr(a->name);
     i32 rid = IDX_NONE;
-    for (i32 i = 0; i < exp->media_count; ++i) {
-        if (str_eq(exp->media[i].name, aname)) rid = exp->media[i].rid;
-    }
+    for (i32 i = 0; i < exp->media_count; ++i) if (str_eq(exp->media[i].name, aname)) rid = exp->media[i].rid;
     if (rid < 0 && exp->media_count < DOCX_EXP_MAX_MEDIA) {
         XmlBuf b = {0};
         docx_xb_wrap(&b, "media/", aname, 0, 0);
@@ -852,7 +868,7 @@ static void docx_exp_emit_block(DocxExpState *exp, const NoteProseIter *it, cons
                 docx_xb_fmt(&exp->doc, "<w:numPr><w:ilvl w:val=\"%d\"/><w:numId w:val=\"%d\"/></w:numPr>",
                             i32_clamp(0, blk->list_indent / DOCX_LIST_INDENT_STEP, DOCX_MAX_LIST_LVL),
                             blk->list_ordered ? DOCX_NUM_ORDERED_ID : DOCX_NUM_BULLET_ID);
-            } else if (blk->kind == PROSE_QUOTE) xml_buf_append_cstr(&exp->doc, "<w:ind w:left=\"720\"/><w:pBdr><w:left w:val=\"single\" w:sz=\"12\" w:space=\"8\" w:color=\"999999\"/></w:pBdr>");
+            } else if (blk->kind == PROSE_QUOTE) xml_buf_append_cstr(&exp->doc, "<w:pStyle w:val=\"Quote\"/><w:ind w:left=\"720\"/><w:pBdr><w:left w:val=\"single\" w:sz=\"12\" w:space=\"8\" w:color=\"999999\"/></w:pBdr>");
             docx_exp_emit_align(&exp->doc, blk->align);
             xml_buf_append_cstr(&exp->doc, "</w:pPr>");
         }
@@ -885,7 +901,7 @@ static void docx_exp_build_parts(DocxExpState *exp, ZipWriter *zw, b32 has_cmts)
         docx_xb_fmt(&b, "<w:style w:type=\"paragraph\" w:styleId=\"Heading%d\"><w:name w:val=\"heading %d\"/><w:pPr><w:outlineLvl w:val=\"%d\"/></w:pPr><w:rPr><w:b/><w:sz w:val=\"%d\"/></w:rPr></w:style>",
                     h, h, h - 1, i32_max(DOCX_H_SZ_MIN, DOCX_H1_SZ - (h - 1) * DOCX_H_SZ_STEP));
     }
-    xml_buf_append_cstr(&b, "<w:style w:type=\"paragraph\" w:styleId=\"CodeBlock\"><w:name w:val=\"CodeBlock\"/><w:rPr><w:rFonts w:ascii=\"Consolas\" w:hAnsi=\"Consolas\" w:cs=\"Consolas\"/></w:rPr></w:style></w:styles>");
+    xml_buf_append_cstr(&b, "<w:style w:type=\"paragraph\" w:styleId=\"Quote\"><w:name w:val=\"Quote\"/><w:pPr><w:ind w:left=\"720\"/><w:pBdr><w:left w:val=\"single\" w:sz=\"12\" w:space=\"8\" w:color=\"999999\"/></w:pBdr></w:pPr></w:style><w:style w:type=\"paragraph\" w:styleId=\"CodeBlock\"><w:name w:val=\"CodeBlock\"/><w:rPr><w:rFonts w:ascii=\"Consolas\" w:hAnsi=\"Consolas\" w:cs=\"Consolas\"/></w:rPr></w:style></w:styles>");
     docx_exp_add_xml(zw, STR("word/styles.xml"), &b);
     docx_xb_clear(&b);
     xml_buf_append_cstr(&b, kXmlHdr);

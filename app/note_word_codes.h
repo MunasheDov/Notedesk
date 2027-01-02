@@ -238,6 +238,34 @@ static i32 word_codes_measure_caret_x(Str line, const WordCodeTok *toks, i32 nto
     return x;
 }
 
+static i32 word_codes_measure_row_w(Str line, const WordCodeTok *toks, i32 ntok,
+                                    i32 fpx, i32 pill_pad, i32 pill_gap) {
+    i32 w = 0;
+    for (i32 i = 0; i < ntok; ++i) {
+        const WordCodeTok *tk = &toks[i];
+        if (tk->is_tag) {
+            w += os_text_width(OS_FONT_BOLD, fpx, str_from_cstr(tk->label)) + pill_pad * 2 + pill_gap;
+        } else {
+            w += os_text_width(OS_FONT_MONO, fpx, str_slice(line, tk->raw_s, tk->raw_e));
+        }
+    }
+    return w;
+}
+
+static isize word_codes_fit_text_len(Str run, i32 max_w, i32 fpx) {
+    if (!run.data || run.len <= 0 || max_w <= 0) return 0;
+    const u8 *p = run.data;
+    const u8 *end = run.data + run.len;
+    isize best = 0;
+    while (p < end) {
+        (void)utf8_next(&p, end);
+        isize cand = (isize)(p - run.data);
+        if (os_text_width(OS_FONT_MONO, fpx, str_slice(run, 0, cand)) > max_w) break;
+        best = cand;
+    }
+    return best;
+}
+
 static void word_codes_draw_line_row(NoteUi *ui, NoteTab *tab, Rect row_r, i64 line_idx,
                                      b32 is_active, i32 fpx, i32 pill_pad, i32 pill_gap,
                                      i32 pad_x, u8 *lbuf, WordCodeTok *toks) {
@@ -259,14 +287,20 @@ static void word_codes_draw_line_row(NoteUi *ui, NoteTab *tab, Rect row_r, i64 l
     i32 rel_cur = is_active ? (i32)i64_clamp(0, tab->doc.cursor - lstart, lread) : IDX_NONE;
     i32 hscroll = 0;
     i32 inner_w = i32_max(1, row_r.w - pad_x * 2);
-    if (is_active) {
-        i32 cx_raw = word_codes_measure_caret_x(line, toks, ntok, rel_cur, fpx, pill_pad, pill_gap);
-        if (cx_raw > inner_w - pad_x * 2) hscroll = cx_raw - inner_w / 2;
-    }
+    i32 cx_raw = is_active ? word_codes_measure_caret_x(line, toks, ntok, rel_cur, fpx, pill_pad, pill_gap) : 0;
+    if (is_active && cx_raw > inner_w - pad_x * 2) hscroll = cx_raw - inner_w / 2;
 
     OS_FontMetrics fm = os_font_metrics(OS_FONT_MONO, fpx);
     i32 ty = row_r.y + (row_r.h - fm.line_height) / 2;
     i32 x = row_r.x + pad_x - hscroll;
+    i32 right_lim = row_r.x + row_r.w - pad_x;
+    i32 total_w = word_codes_measure_row_w(line, toks, ntok, fpx, pill_pad, pill_gap);
+    Str ell = STR("...");
+    b32 overflows = (x + total_w > right_lim) ? 1 : 0;
+    i32 ell_w = overflows ? os_text_width(OS_FONT_MONO, fpx, ell) : 0;
+    i32 stop_x = overflows ? i32_max(row_r.x + pad_x, right_lim - ell_w) : right_lim;
+    b32 clipped_r = 0;
+
     i32 pill_h = i32_max(WCOD_ROW_H_MIN - 2, row_r.h - 2);
     i32 pill_y = row_r.y + (row_r.h - pill_h) / 2;
     b32 row_hot = ui->f.allow_input && ui_region_contains(row_r, inp->mouse_x, inp->mouse_y);
@@ -274,16 +308,18 @@ static void word_codes_draw_line_row(NoteUi *ui, NoteTab *tab, Rect row_r, i64 l
     i64 del_lo = IDX_NONE;
     i64 del_hi = IDX_NONE;
     i64 jump_off = IDX_NONE;
-    i32 caret_x = IDX_NONE;
+    i32 caret_x = is_active ? (row_r.x + pad_x - hscroll + cx_raw) : IDX_NONE;
 
     canvas_push_clip(c, row_r);
     for (i32 i = 0; i < ntok; ++i) {
         const WordCodeTok *tk = &toks[i];
-        if (is_active && caret_x == IDX_NONE && rel_cur <= tk->raw_s) caret_x = x;
-
         if (tk->is_tag) {
             Str lbl = str_from_cstr(tk->label);
             i32 pw = os_text_width(OS_FONT_BOLD, fpx, lbl) + pill_pad * 2;
+            if (overflows && x + pw > stop_x) {
+                clipped_r = 1;
+                break;
+            }
             Rect pr = rect_make(x, pill_y, pw, pill_h);
             b32 deletable = (tk->raw_e > tk->raw_s && tk->kind != WCOD_TAG_EOL);
             b32 cur_on = is_active && deletable && rel_cur >= tk->raw_s && rel_cur <= tk->raw_e;
@@ -302,32 +338,52 @@ static void word_codes_draw_line_row(NoteUi *ui, NoteTab *tab, Rect row_r, i64 l
                     jump_off = lstart + (i64)tk->raw_s;
                 }
             }
-            if (pr.x + pr.w > row_r.x && pr.x < row_r.x + row_r.w) {
+            if (pr.x + pr.w > row_r.x && pr.x < stop_x) {
                 word_codes_draw_bevel_pill(c, th, pr, lbl, fpx, tk->kind, ph, cur_on);
             }
             x += pw + pill_gap;
-            if (is_active && caret_x == IDX_NONE && rel_cur < tk->raw_e) caret_x = x - pill_gap;
         } else {
             Str run = str_slice(line, tk->raw_s, tk->raw_e);
             i32 rw = os_text_width(OS_FONT_MONO, fpx, run);
-            Rect rr = rect_make(x, row_r.y, i32_max(1, rw), row_r.h);
-            if (is_active && caret_x == IDX_NONE && rel_cur <= tk->raw_e) {
-                caret_x = x + os_text_width(OS_FONT_MONO, fpx, str_slice(line, tk->raw_s, rel_cur));
+            if (overflows && x >= stop_x) {
+                clipped_r = 1;
+                break;
             }
+            if (overflows && x + rw > stop_x) {
+                isize fit_n = word_codes_fit_text_len(run, stop_x - x, fpx);
+                Str fit_run = str_slice(run, 0, fit_n);
+                i32 fw = (fit_n > 0) ? os_text_width(OS_FONT_MONO, fpx, fit_run) : 0;
+                Rect rr = rect_make(x, row_r.y, i32_max(1, fw), row_r.h);
+                if (fit_n > 0 && row_hot && ui_region_contains(rr, inp->mouse_x, inp->mouse_y) &&
+                    inp->btn_pressed[OS_MBTN_LEFT]) {
+                    isize rel_b = textbox_pos_from_x_style(fit_run, inp->mouse_x - x, OS_FONT_MONO, fpx);
+                    jump_off = lstart + (i64)tk->raw_s + (i64)rel_b;
+                }
+                if (fit_n > 0 && x + fw > row_r.x) {
+                    draw_text(c, OS_FONT_MONO, fpx, x, ty, fit_run, is_active ? th->text : th->muted_text);
+                }
+                x += fw;
+                clipped_r = 1;
+                break;
+            }
+            Rect rr = rect_make(x, row_r.y, i32_max(1, rw), row_r.h);
             if (row_hot && ui_region_contains(rr, inp->mouse_x, inp->mouse_y) &&
                 inp->btn_pressed[OS_MBTN_LEFT]) {
                 isize rel_b = textbox_pos_from_x_style(run, inp->mouse_x - x, OS_FONT_MONO, fpx);
                 jump_off = lstart + (i64)tk->raw_s + (i64)rel_b;
             }
-            if (x + rw > row_r.x && x < row_r.x + row_r.w) {
+            if (x + rw > row_r.x && x < stop_x) {
                 draw_text(c, OS_FONT_MONO, fpx, x, ty, run, is_active ? th->text : th->muted_text);
             }
             x += rw;
         }
     }
+    if (clipped_r && ell_w > 0 && right_lim - ell_w >= row_r.x) {
+        i32 ex = i32_clamp(row_r.x + pad_x, x, right_lim - ell_w);
+        draw_text(c, OS_FONT_MONO, fpx, ex, ty, ell, th->muted_text);
+    }
 
-    if (is_active) {
-        if (caret_x == IDX_NONE) caret_x = x;
+    if (is_active && caret_x >= row_r.x && caret_x <= (clipped_r ? stop_x : right_lim)) {
         i32 cw = i32_max(WCOD_CARET_W_MIN, ui_sc(ui->f.scale, (f32)WCOD_CARET_W_MIN, WCOD_CARET_W_MIN));
         draw_rect_fill(c, rect_make(caret_x, row_r.y + 1, cw, i32_max(2, row_r.h - 2)), th->caret);
     }
